@@ -6,7 +6,7 @@ import {
 } from "#veryfront/runtime/tool-call-occurrence.ts";
 import { observeFetchRequestInit, withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { withEnv } from "#veryfront/testing/deno-compat.ts";
-import { createTestApprovalGate } from "#veryfront/tool/approval-gate.test-helpers.ts";
+import { createInputRequestApprovalGate } from "#veryfront/tool/approval-input-request-gate.ts";
 import {
   createPlatformRemoteMCPToolSource,
   createRemoteMCPToolSource,
@@ -24,7 +24,7 @@ it("carries the approved occurrence only to the API for this registered tool", a
   const ctx = { runId, toolCallId: call.id, authToken: "test-token" };
   const input = { issue: 42 };
   const seen: unknown[] = [];
-  const gate = createTestApprovalGate({
+  const gate = createInputRequestApprovalGate({
     apiUrl,
     authToken: ctx.authToken,
     runId,

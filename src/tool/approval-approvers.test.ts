@@ -9,14 +9,14 @@ import {
   snapshotToolApprovalPolicy,
   type ToolApprovalRequest,
 } from "./approval.ts";
-import { createTestApprovalGate } from "./approval-gate.test-helpers.ts";
+import { createInputRequestApprovalGate } from "./approval-input-request-gate.ts";
 
 type SentInit = { body?: string; method?: string };
 
 /** A gate whose API answers each call with the next reply, recording what was sent. */
 function recordingGate(replies: Array<{ body: unknown; status?: number }>) {
   const sent: Array<{ url: string; body?: Record<string, unknown> }> = [];
-  const gate = createTestApprovalGate({
+  const gate = createInputRequestApprovalGate({
     apiUrl: "http://api.test",
     authToken: "maker-token",
     runId: "run-1",

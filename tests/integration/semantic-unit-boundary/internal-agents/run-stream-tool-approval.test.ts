@@ -32,15 +32,9 @@ async function runGatedTool(
   options: { rules?: unknown[]; gated?: boolean } = {},
 ) {
   const asks: ApprovalAsk[] = [];
-  const starts: string[] = [];
   const server = Deno.serve({ hostname: "127.0.0.1", port: 0, onListen: () => {} }, async (req) => {
     if (new URL(req.url).pathname === "/runs/canonical-run-1/approval-requirements") {
       return Response.json({ data: options.rules ?? [] });
-    }
-    if (new URL(req.url).pathname === "/input-requests/ir-1/start") {
-      const { attempt_id } = await req.json();
-      starts.push(req.headers.get("authorization") ?? "");
-      return Response.json({ input_request_id: "ir-1", attempt_id });
     }
     asks.push({
       path: new URL(req.url).pathname,
@@ -101,7 +95,7 @@ async function runGatedTool(
         ...deps(`http://127.0.0.1:${server.addr.port}`),
       },
     );
-    return { body: await response.text(), asks, starts, transfers };
+    return { body: await response.text(), asks, transfers };
   } finally {
     await server.shutdown();
   }
@@ -109,7 +103,7 @@ async function runGatedTool(
 
 describe("internal agent tool approval", () => {
   it("asks a checker through the verified run's input requests and runs the call once approved", async () => {
-    const { body, asks, starts, transfers } = await runGatedTool((apiUrl) => ({
+    const { body, asks, transfers } = await runGatedTool((apiUrl) => ({
       runIdBindsToolAuthorization: true,
       verifiedRunId: "canonical-run-1",
       projectAgentSandbox: { projectId: "project-1", apiUrl, authToken: "run-token" },
@@ -123,7 +117,6 @@ describe("internal agent tool approval", () => {
       name: "transfer-payment",
       arguments: { amount: 2_000_000 },
     });
-    assertEquals(starts, ["Bearer run-token"]);
     assertEquals(transfers, 1);
   });
 

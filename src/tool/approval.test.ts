@@ -10,7 +10,7 @@ import { defineSchema } from "#veryfront/schemas/index.ts";
 import { tool } from "./factory.ts";
 import { list, type ToolApprovalDecision, type ToolApprovalRequest } from "./approval.ts";
 import type { ToolConfig, ToolExecutionDataEvent } from "./types.ts";
-import { createTestApprovalGate } from "./approval-gate.test-helpers.ts";
+import { createInputRequestApprovalGate } from "./approval-input-request-gate.ts";
 import { createToolsFromHostDefinitions, type HostToolSet } from "./host-tools.ts";
 import { wrapHostToolSetWithMcpPolicy } from "../agent/mcp-tool-policy.ts";
 import { wrapHostedChildSteeringMutationTool } from "../agent/hosted/child-steering-tools.ts";
@@ -548,7 +548,7 @@ describe("createInputRequestApprovalGate", () => {
         },
       },
     ];
-    const gate = createTestApprovalGate({
+    const gate = createInputRequestApprovalGate({
       apiUrl: "http://api.test/",
       authToken: "maker-token",
       runId: "run-1",
@@ -601,7 +601,7 @@ describe("createInputRequestApprovalGate", () => {
 
   it("names the MCP server in the default title of a call to an agent's MCP server", async () => {
     const titles: string[] = [];
-    const gate = createTestApprovalGate({
+    const gate = createInputRequestApprovalGate({
       apiUrl: "http://api.test/",
       authToken: "maker-token",
       runId: "run-1",
@@ -627,7 +627,7 @@ describe("createInputRequestApprovalGate", () => {
   describe("binds an approval to the MCP server the call goes to", () => {
     /** A gate whose creation always conflicts, so every call recovers from the run's requests. */
     function recoveringGate(rows: unknown[], posted: SentInit[]) {
-      return createTestApprovalGate({
+      return createInputRequestApprovalGate({
         apiUrl: "http://api.test",
         authToken: "maker-token",
         runId: "run-1",
@@ -706,7 +706,7 @@ describe("createInputRequestApprovalGate", () => {
       // Pinned: the key a call without a server had before servers were part of it, so a
       // retry of a request opened by an earlier release still replays.
       const keys: string[] = [];
-      await createTestApprovalGate({
+      await createInputRequestApprovalGate({
         apiUrl: "http://api.test",
         authToken: "maker-token",
         runId: "run-1",
@@ -735,7 +735,7 @@ describe("createInputRequestApprovalGate", () => {
       seen: Array<{ url: string; prefer: string | null }>,
       options: { pollIntervalMs?: number; requestTimeoutMs?: number } = {},
     ) =>
-      createTestApprovalGate({
+      createInputRequestApprovalGate({
         apiUrl: "http://api.test",
         authToken: "maker-token",
         runId: "run-1",
@@ -833,7 +833,7 @@ describe("createInputRequestApprovalGate", () => {
   it("withdraws the pending approval with an idempotency key when the run is cancelled", async () => {
     const calls: Array<{ url: string; method?: string; headers: Record<string, string> }> = [];
     const controller = new AbortController();
-    const gate = createTestApprovalGate({
+    const gate = createInputRequestApprovalGate({
       apiUrl: "http://api.test",
       authToken: "maker-token",
       runId: "run-1",
@@ -865,7 +865,7 @@ describe("createInputRequestApprovalGate", () => {
 
   it("keys the request by run and tool call, so a retry replays the committed one", async () => {
     const keys: string[] = [];
-    const gate = createTestApprovalGate({
+    const gate = createInputRequestApprovalGate({
       apiUrl: "http://api.test",
       authToken: "maker-token",
       runId: "run-1",
@@ -904,7 +904,7 @@ describe("createInputRequestApprovalGate", () => {
         response: { values: { decision: "approve" } },
       })),
     ];
-    const gate = createTestApprovalGate({
+    const gate = createInputRequestApprovalGate({
       apiUrl: "http://api.test",
       authToken: "maker-token",
       runId: "run-1",
@@ -948,7 +948,7 @@ describe("createInputRequestApprovalGate", () => {
         }],
       })),
     ];
-    const gate = createTestApprovalGate({
+    const gate = createInputRequestApprovalGate({
       apiUrl: "http://api.test",
       authToken: "maker-token",
       runId: "run-1",
@@ -989,7 +989,7 @@ describe("createInputRequestApprovalGate", () => {
       new Response(JSON.stringify({ detail: "conflict" }), { status: 409 }),
       ...pages,
     ];
-    const gate = createTestApprovalGate({
+    const gate = createInputRequestApprovalGate({
       apiUrl: "http://api.test",
       authToken: "maker-token",
       runId: "run-1",
@@ -1020,7 +1020,7 @@ describe("createInputRequestApprovalGate", () => {
         }],
       })),
     ];
-    const gate = createTestApprovalGate({
+    const gate = createInputRequestApprovalGate({
       apiUrl: "http://api.test",
       authToken: "maker-token",
       runId: "run-1",
@@ -1052,7 +1052,7 @@ describe("createInputRequestApprovalGate", () => {
         }],
       })),
     ];
-    const gate = createTestApprovalGate({
+    const gate = createInputRequestApprovalGate({
       apiUrl: "http://api.test",
       authToken: "maker-token",
       runId: "run-1",
@@ -1071,7 +1071,7 @@ describe("createInputRequestApprovalGate", () => {
 
   it("never lets a host id take the anchor of a hashed one", async () => {
     const sent: Array<{ tool_call_id: string }> = [];
-    const gate = createTestApprovalGate({
+    const gate = createInputRequestApprovalGate({
       apiUrl: "http://api.test",
       authToken: "maker-token",
       runId: "run-1",
@@ -1091,7 +1091,7 @@ describe("createInputRequestApprovalGate", () => {
 
   it("anchors a tool call id longer than the Runs API accepts by its hash, and refuses a long name", async () => {
     const sent: Array<{ tool_call_id: string }> = [];
-    const gate = createTestApprovalGate({
+    const gate = createInputRequestApprovalGate({
       apiUrl: "http://api.test",
       authToken: "maker-token",
       runId: "run-1",
@@ -1114,7 +1114,7 @@ describe("createInputRequestApprovalGate", () => {
   });
 
   it("names no checker for a response without an authenticated actor", async () => {
-    const gate = createTestApprovalGate({
+    const gate = createInputRequestApprovalGate({
       apiUrl: "http://api.test",
       authToken: "maker-token",
       runId: "run-1",
@@ -1143,7 +1143,7 @@ describe("createInputRequestApprovalGate", () => {
 
   it("refuses a tool call id that is not valid Unicode, so no two ids share one hashed anchor", async () => {
     let requests = 0;
-    const gate = createTestApprovalGate({
+    const gate = createInputRequestApprovalGate({
       apiUrl: "http://api.test",
       authToken: "maker-token",
       runId: "run-1",
@@ -1162,7 +1162,7 @@ describe("createInputRequestApprovalGate", () => {
   });
 
   it("polls at the request's expiry when it comes before the next polling interval", async () => {
-    const gate = createTestApprovalGate({
+    const gate = createInputRequestApprovalGate({
       apiUrl: "http://api.test",
       authToken: "maker-token",
       runId: "run-1",
@@ -1192,7 +1192,7 @@ describe("createInputRequestApprovalGate", () => {
 
   it("never recovers the approval of an earlier occurrence of a reused provider call id", async () => {
     const keys: string[] = [];
-    const gate = createTestApprovalGate({
+    const gate = createInputRequestApprovalGate({
       apiUrl: "http://api.test",
       authToken: "maker-token",
       runId: "run-1",
@@ -1238,7 +1238,7 @@ describe("createInputRequestApprovalGate", () => {
   it("withdraws a request the API committed when cancellation interrupts its creation", async () => {
     const controller = new AbortController();
     const cancelled: string[] = [];
-    const gate = createTestApprovalGate({
+    const gate = createInputRequestApprovalGate({
       apiUrl: "http://api.test",
       authToken: "maker-token",
       runId: "run-1",
@@ -1290,7 +1290,7 @@ describe("createInputRequestApprovalGate", () => {
           })),
         ),
     ];
-    const gate = createTestApprovalGate({
+    const gate = createInputRequestApprovalGate({
       apiUrl: "http://api.test",
       authToken: "maker-token",
       runId: "run-1",
@@ -1314,7 +1314,7 @@ describe("createInputRequestApprovalGate", () => {
 
   it("asks a second tool under the same call id for its own approval", async () => {
     const keys: string[] = [];
-    const gate = createTestApprovalGate({
+    const gate = createInputRequestApprovalGate({
       apiUrl: "http://api.test",
       authToken: "maker-token",
       runId: "run-1",
@@ -1335,7 +1335,7 @@ describe("createInputRequestApprovalGate", () => {
 
   it("keys a request by its canonical arguments", async () => {
     const keys: string[] = [];
-    const gate = createTestApprovalGate({
+    const gate = createInputRequestApprovalGate({
       apiUrl: "http://api.test",
       authToken: "maker-token",
       runId: "run-1",
@@ -1375,7 +1375,7 @@ describe("createInputRequestApprovalGate", () => {
         }],
       })),
     ];
-    const gate = createTestApprovalGate({
+    const gate = createInputRequestApprovalGate({
       apiUrl: "http://api.test",
       authToken: "maker-token",
       runId: "run-1",
@@ -1412,7 +1412,7 @@ describe("createInputRequestApprovalGate", () => {
           })),
         ),
     ];
-    const gate = createTestApprovalGate({
+    const gate = createInputRequestApprovalGate({
       apiUrl: "http://api.test",
       authToken: "maker-token",
       runId: "run-1",
@@ -1439,7 +1439,7 @@ describe("createInputRequestApprovalGate", () => {
           response: { values: { decision: "approve" } },
         })),
     ];
-    const gate = createTestApprovalGate({
+    const gate = createInputRequestApprovalGate({
       apiUrl: "http://api.test",
       authToken: "maker-token",
       runId: "run-1",
@@ -1453,7 +1453,7 @@ describe("createInputRequestApprovalGate", () => {
   it("stops waiting as expired when polls time out past the request's expiry", async () => {
     let created = false;
     const events: ToolExecutionDataEvent[] = [];
-    const gate = createTestApprovalGate({
+    const gate = createInputRequestApprovalGate({
       apiUrl: "http://api.test",
       authToken: "maker-token",
       runId: "run-1",
@@ -1496,7 +1496,7 @@ describe("createInputRequestApprovalGate", () => {
 
   it("stops waiting as expired when the API still reads the request as open past its expiry", async () => {
     const events: ToolExecutionDataEvent[] = [];
-    const gate = createTestApprovalGate({
+    const gate = createInputRequestApprovalGate({
       apiUrl: "http://api.test",
       authToken: "maker-token",
       runId: "run-1",
@@ -1539,7 +1539,7 @@ describe("createInputRequestApprovalGate", () => {
         }],
       })),
     ];
-    const gate = createTestApprovalGate({
+    const gate = createInputRequestApprovalGate({
       apiUrl: "http://api.test",
       authToken: "maker-token",
       runId: "run-1",
@@ -1558,7 +1558,7 @@ describe("createInputRequestApprovalGate", () => {
       for (const name of ["pollIntervalMs", "requestTimeoutMs"] as const) {
         assertThrows(
           () =>
-            createTestApprovalGate({
+            createInputRequestApprovalGate({
               apiUrl: "http://api.test",
               authToken: "maker-token",
               runId: "run-1",

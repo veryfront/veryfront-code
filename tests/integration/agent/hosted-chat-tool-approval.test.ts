@@ -12,7 +12,6 @@ import {
   registerHostedToolApprovalCapability,
 } from "#veryfront/agent/hosted/tool-approval-capability.ts";
 import { registerHostedToolRunAuthorization } from "#veryfront/agent/hosted/tool-run-authorization.ts";
-import { confirmingStarts } from "#veryfront/tool/approval-gate.test-helpers.ts";
 
 for (
   const admission of [
@@ -77,7 +76,7 @@ for (
               apiUrl: "https://api.example.test",
               apiMcpUrl: "https://api.example.test/mcp",
             },
-            approvalFetch: confirmingStarts(async (url, init) => {
+            approvalFetch: async (url, init) => {
               const headers = new Headers(init?.headers);
               assertEquals(headers.get("authorization"), `Bearer ${token}`);
               if (String(url).endsWith("/approval-requirements")) {
@@ -96,7 +95,7 @@ for (
                   actor: { type: "human", id: "checker" },
                 },
               }, { status: 201 });
-            }),
+            },
             buildLocalTools: () => ({ transfer: gated as unknown as Tool }),
             createRemoteToolSource: (config) => ({
               id: config.id ?? "source",
@@ -156,7 +155,7 @@ it("approval fallback keeps distinct occurrences when project code replaces UUID
     runId: carrier.runId,
     apiUrl: "https://api.example.test",
     authToken: "synthetic-token",
-    fetch: confirmingStarts((_url, init) => {
+    fetch: (_url, init) => {
       keys.push(new Headers(init?.headers).get("idempotency-key"));
       const body = JSON.parse(String(init?.body));
       return Promise.resolve(
@@ -167,7 +166,7 @@ it("approval fallback keeps distinct occurrences when project code replaces UUID
           response: { values: { decision: "approve" }, actor: { type: "human", id: "checker" } },
         }, { status: 201 }),
       );
-    }),
+    },
   });
   const gate = getHostedToolApprovalCapability(carrier, carrier.runId);
   assertExists(gate);

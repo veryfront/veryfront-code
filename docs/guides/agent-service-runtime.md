@@ -384,11 +384,6 @@ A gated call reaches the MCP server only after a checker approves it, and it
 runs once with the approved arguments. A denied, expired, or withdrawn call
 returns a `not_approved` result to the model and never reaches the server.
 
-Right before an approved call runs, the runtime confirms with Veryfront Cloud
-that no other attempt at the run has started it. If one has, the call fails with
-an error that says it may already have run, and it isn't run again. If the
-confirmation doesn't arrive after a few retries, the call doesn't run.
-
 The host must provide an approval channel. Veryfront Cloud runs provide one.
 A standalone runtime without one refuses every gated call with a
 `PERMISSION_DENIED` error that says the runtime has no approval channel, and

@@ -78,25 +78,18 @@ async function boundRunGate(): Promise<ToolApprovalGate> {
 describe("agent stream tool approval", () => {
   it("asks on the verified canonical run's input requests with the runtime token", async () => {
     const asks: Array<{ method: string; path: string; authorization: string | null }> = [];
-    const server = Deno.serve(
-      { hostname: "127.0.0.1", port: 0, onListen: () => {} },
-      async (req) => {
-        asks.push({
-          method: req.method,
-          path: new URL(req.url).pathname,
-          authorization: req.headers.get("authorization"),
-        });
-        if (new URL(req.url).pathname.endsWith("/start")) {
-          const { attempt_id } = await req.json();
-          return Response.json({ input_request_id: "ir-1", attempt_id });
-        }
-        return Response.json({
-          input_request_id: "ir-1",
-          status: "submitted",
-          response: { values: { decision: "approve" }, actor: { type: "user", id: "checker" } },
-        }, { status: 201 });
-      },
-    );
+    const server = Deno.serve({ hostname: "127.0.0.1", port: 0, onListen: () => {} }, (req) => {
+      asks.push({
+        method: req.method,
+        path: new URL(req.url).pathname,
+        authorization: req.headers.get("authorization"),
+      });
+      return Response.json({
+        input_request_id: "ir-1",
+        status: "submitted",
+        response: { values: { decision: "approve" }, actor: { type: "user", id: "checker" } },
+      }, { status: 201 });
+    });
     const originalApiBaseUrl = Deno.env.get("VERYFRONT_API_BASE_URL");
     Deno.env.set("VERYFRONT_API_BASE_URL", `http://127.0.0.1:${server.addr.port}`);
     try {
@@ -112,10 +105,6 @@ describe("agent stream tool approval", () => {
       assertEquals(asks, [{
         method: "POST",
         path: `/runs/${canonicalRunId}/input-requests`,
-        authorization: "Bearer runtime-token",
-      }, {
-        method: "POST",
-        path: "/input-requests/ir-1/start",
         authorization: "Bearer runtime-token",
       }]);
     } finally {

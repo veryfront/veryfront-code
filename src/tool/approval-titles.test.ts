@@ -4,11 +4,11 @@ import { assertEquals } from "#veryfront/testing/assert";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { tool } from "./factory.ts";
 import { list, type ToolApprovalRequest } from "./approval.ts";
-import { createTestApprovalGate } from "./approval-gate.test-helpers.ts";
+import { createInputRequestApprovalGate } from "./approval-input-request-gate.ts";
 
 /** A gate that records the input request it sends and approves the call. */
 function recordingGate(bodies: Record<string, unknown>[]) {
-  return createTestApprovalGate({
+  return createInputRequestApprovalGate({
     apiUrl: "http://api.test",
     authToken: "maker-token",
     runId: "run-1",

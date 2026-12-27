@@ -5,7 +5,7 @@ import { defineSchema } from "#veryfront/schemas/index.ts";
 import { tool } from "./factory.ts";
 import { list } from "./approval.ts";
 import type { ToolExecutionDataEvent } from "./types.ts";
-import { createTestApprovalGate } from "./approval-gate.test-helpers.ts";
+import { createInputRequestApprovalGate } from "./approval-input-request-gate.ts";
 
 const INPUT_REQUEST_ID = "11111111-1111-4111-a111-111111111111";
 const CONVERSATION_ID = "22222222-2222-4222-a222-222222222222";
@@ -49,7 +49,7 @@ function apiRow(overrides: Record<string, unknown> = {}) {
 }
 
 function gateAnswering(rows: unknown[]) {
-  return createTestApprovalGate({
+  return createInputRequestApprovalGate({
     apiUrl: "http://api.test",
     authToken: "maker-token",
     runId: RUN_ID,

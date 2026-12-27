@@ -3,7 +3,7 @@ import { assertEquals } from "#veryfront/testing/assert.ts";
 import { it } from "#veryfront/testing/bdd.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { role, tool } from "#veryfront/tool";
-import { createTestApprovalGate } from "#veryfront/tool/approval-gate.test-helpers.ts";
+import { createInputRequestApprovalGate } from "#veryfront/tool/approval-input-request-gate.ts";
 import { registeredToolCall } from "#veryfront/tool/registered-mcp-server.ts";
 import {
   bindToolCallStartOccurrence,
@@ -49,7 +49,7 @@ function storedRequest(overrides: Record<string, unknown> = {}) {
 /** The Runs API as the gate sees it, recording each request. */
 function runsApi(listed: unknown[], answers: { created?: unknown; polled?: unknown } = {}) {
   const sent: string[] = [];
-  const gate = createTestApprovalGate({
+  const gate = createInputRequestApprovalGate({
     apiUrl: "http://api.test",
     authToken: "maker-token",
     runId: RUN_ID,
