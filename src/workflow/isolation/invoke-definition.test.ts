@@ -164,6 +164,28 @@ describe("calling a described workflow", () => {
     assert(error instanceof Error && error.message === "failed");
   });
 
+  it("gives an output selector the same receiver as a run in this process", async () => {
+    const receivers: unknown[] = [];
+    const define = (id: string, steps: WorkflowNode[]): WorkflowDefinition => ({
+      id,
+      steps,
+      output(this: WorkflowDefinition | undefined) {
+        receivers.push(this?.id);
+        return {};
+      },
+    });
+    const inner = define("inner", [step("one", { tool: toolOf(() => ({})) })]);
+    const definition = define("outer", [subWorkflow("nested", { workflow: inner })]);
+    for (const used of [definition, await messageDefinition(definition)]) {
+      const client = createWorkflowClient({ backend: new MemoryBackend() });
+      client.register(used);
+      const handle = await client.start("outer", {});
+      await handle.settled();
+      await client.destroy();
+    }
+    assertEquals(receivers, ["inner", undefined, "inner", undefined]);
+  });
+
   it("reports what a function changed in the context, also when it throws", async () => {
     const caller = await Caller.create({
       id: "writes",

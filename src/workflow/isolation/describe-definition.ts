@@ -140,6 +140,9 @@ class SkeletonWriter {
   definition(definition: WorkflowDefinition, path: string): DefinitionSkeleton {
     const at = (field: string) => `${path}${field}`;
     const { id, description, version, timeout, introspect, integrationRequirements } = definition;
+    // The workflow executor calls the `output` of a run without a receiver, and that of a nested
+    // workflow with its definition.
+    const outputReceiver = path === "" ? undefined : definition;
     return {
       id,
       description,
@@ -150,7 +153,7 @@ class SkeletonWriter {
       retry: this.#retry(definition.retry, at("retry")),
       inputSchema: this.#schema(definition.inputSchema, at("inputSchema")),
       outputSchema: this.#schema(definition.outputSchema, at("outputSchema")),
-      output: this.#optional(definition.output, definition, at("output"), "context", false),
+      output: this.#optional(definition.output, outputReceiver, at("output"), "context", false),
       onComplete: this.#optional(
         definition.onComplete,
         definition,
