@@ -5,6 +5,7 @@
  * setup and registers one `EvalReportExporter` that writes a completed
  * Veryfront `EvalReport` to MLflow as a run.
  *
+ * @beta
  * @module extensions/ext-eval-report-mlflow
  */
 
