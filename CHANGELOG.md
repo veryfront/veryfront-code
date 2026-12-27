@@ -6,6 +6,32 @@ versions are listed at
 
 ## Unreleased
 
+### Breaking: Source schedule response fixtures require cron
+
+When constructing a typed `listSourceSchedules` response, set `cron` to the same
+expression as `schedule`. The optional `materialized_schedule_id` is the stored
+schedule ID or null if no schedule exists. Older responses can omit this field
+and `health.max_staleness_seconds`.
+
+`createSchedule` returns the schedule for both HTTP 200 (reused) and HTTP 201
+(created).
+
+Affected exports
+
+- `src/api/contract/api.generated#operations changed`
+
+### Breaking: Worker claim and lease renewal timestamps
+
+The run returned by `claimAgentWorkerRun`, `claimExactAgentWorkerRun`,
+`renewAgentWorkerRunLease` and `renewExactAgentWorkerRunLease` now includes the
+stored timestamps returned by the API. When constructing typed response fixtures,
+include `created_at`, `claimed_at`, `last_heartbeat_at` and `finished_at` on each
+run. `created_at` is a string; the other three fields accept a string or null.
+
+Affected exports
+
+- `src/api/contract/api.generated#operations changed`
+
 ### Added: Schedule activation reports whether a schedule already existed
 
 Each result from `activateSourceSchedules` can now include `created`. It is

@@ -1,3 +1,4 @@
+import { inheritConfirmingSource } from "#veryfront/tool/approval-start-gate.ts";
 import { getActiveRunEventSinks } from "#veryfront/runtime/run-event-sink-context.ts";
 import {
   currentPlatformToolName,
@@ -639,7 +640,7 @@ function bindRemoteToolSourceToCredentialOwner(
   source: RemoteToolSource,
   context: ToolExecutionContext,
 ): RemoteToolSource {
-  return propagateBootstrapIdentity(source, {
+  const bound = propagateBootstrapIdentity(source, {
     id: source.id,
     listTools: (nestedContext) =>
       source.listTools(withBoundRemoteToolContext(nestedContext, context, ["authToken"])),
@@ -654,6 +655,7 @@ function bindRemoteToolSourceToCredentialOwner(
         ),
       ),
   });
+  return inheritConfirmingSource(source, bound);
 }
 
 export type RuntimeMcpServerToolSourceDependencies = {
@@ -689,11 +691,11 @@ export function bindRemoteToolSourceToProject(
     defaultProjectId: projectId,
   });
 
-  return inheritTrustedPlatformSource(source, {
+  const bound: RemoteToolSource = inheritTrustedPlatformSource(source, {
     id: source.id,
     ...(source.dispose
       ? {
-        dispose: (context) =>
+        dispose: (context?: ToolExecutionContext) =>
           source.dispose!(context ? withServerProject(context, projectId) : undefined),
       }
       : {}),
@@ -718,6 +720,7 @@ export function bindRemoteToolSourceToProject(
       );
     },
   });
+  return inheritConfirmingSource(source, bound);
 }
 
 function createVeryfrontApiMcpServerToolSource(
@@ -834,7 +837,7 @@ function guardFrameworkKnowledgeSourceCatalog(
   source: RemoteToolSource,
   siblingSources: readonly RemoteToolSource[],
 ): RemoteToolSource {
-  return inheritAgentKnowledgeSource(source, {
+  const guarded = inheritAgentKnowledgeSource(source, {
     id: source.id,
     async listTools(context) {
       await assertNoRemoteToolNameCollision({
@@ -853,6 +856,7 @@ function guardFrameworkKnowledgeSourceCatalog(
       return await source.executeTool(name, input, context);
     },
   });
+  return inheritConfirmingSource(source, guarded);
 }
 
 /** Return remote tool sources for direct agent runtime config. */

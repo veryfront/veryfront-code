@@ -32,6 +32,10 @@ export const scheduleHelp: CommandHelp = {
       description: "Enable debug logging (run only)",
     },
   ],
+  notes: [
+    "Listings show the stored schedule status on the main branch when Cloud is available.",
+    "In JSON, storedSchedule contains id and status, is null if no match exists, and is omitted if the lookup is unavailable.",
+  ],
   examples: [
     "veryfront schedule list",
     "veryfront schedule list --json",

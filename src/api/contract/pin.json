@@ -2,7 +2,7 @@
   "repository": "veryfront/veryfront-api",
   "commit": "fb5d835c1059cc9ca35b17a4e55328abd457e182",
   "path": "src/api/contracts/generated/openapi.sdk.json",
-  "sha256": "9392524204ec6f492d154bae1ba73607fcfda009b533153859f60039f0d055e6",
+  "sha256": "b8fef8cc4c3996163572c7f903d9115f2686eedb77acc6876e61672baf6a2856",
   "baseSha256": "60519b7bbd35c57f0b8c1781643581162db007a6d7b5c96e302c46a2efc67d32",
   "toolTargets": {
     "repository": "veryfront/veryfront-api",
@@ -35,6 +35,14 @@
     "path": "src/api/contracts/generated/openapi.sdk.json",
     "sourceSha256": "c206a3d3bc219bbdd7b5d1b8195f3a017d549497278a0cb460f4f44843664330",
     "change": "Apply only the typed outcome fields on numeric worker claim and lease renewal responses."
+  },
+  "agentWorkerRunTimestamps": {
+    "repository": "veryfront/veryfront-api",
+    "pullRequest": 10233,
+    "commit": "077a024646840d9fc76d33a59646493696b96178",
+    "path": "src/api/contracts/generated/openapi.sdk.json",
+    "sourceSha256": "c00a5fd3c163e2594ae54acb66d8fa4a8fa9da86c47c95a10a79f7c0a7256ec4",
+    "change": "Apply only created_at, claimed_at, last_heartbeat_at and finished_at on numeric and exact worker claim and lease renewal runs."
   },
   "environmentName": {
     "repository": "veryfront/veryfront-api",

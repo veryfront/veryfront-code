@@ -3,7 +3,16 @@ import { it } from "#veryfront/testing/bdd.ts";
 import type { ToolExecutionContext } from "#veryfront/tool/types.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
-import { tool } from "#veryfront/tool";
+import { role, tool } from "#veryfront/tool";
+import { wrapRemoteToolSourceWithMcpPolicy } from "../mcp-tool-policy.ts";
+import {
+  confirmApprovedToolStart,
+  createApprovedToolStarts,
+} from "#veryfront/tool/approval-start-gate.ts";
+import {
+  runWithToolCallOccurrenceDispatch,
+  runWithToolCallOccurrences,
+} from "#veryfront/runtime/tool-call-occurrence.ts";
 import type { AgentConfig, Message } from "../types.ts";
 import { AgentRuntime } from "./index.ts";
 import { scriptedModel } from "./model-runtime.test-helpers.ts";
@@ -259,6 +268,217 @@ it("a rejected MCP action is recoverable, but an uncertain committed result stop
     assertEquals(calls, outcome === "lost-reply" || outcome === "unavailable" ? 2 : 1);
   }
 });
+
+it("a source's denied finalize approval returns the refusal and leaves the run open", async () => {
+  const control = createAdmittedControl({ runId: "run-current" });
+  let asks = 0;
+  let writes = 0;
+  control.context.requestToolApproval = () => {
+    asks++;
+    return Promise.resolve({ approved: false, outcome: "denied" });
+  };
+  const source = wrapRemoteToolSourceWithMcpPolicy({
+    id: "terminal-source",
+    listTools: () => Promise.resolve([]),
+    executeTool: () => {
+      writes++;
+      return Promise.resolve({ run: { run_id: "run-current", status: "completed", output: null } });
+    },
+  }, { approval: "always", approvalPolicy: { approvers: [role("admin")] } });
+  const result = await executeTerminalRunTool(
+    "finalize",
+    { status: "completed", output: null },
+    control.context,
+    (input) => source.executeTool("finalize", input, control.context),
+  );
+  assertEquals((result as { status: string }).status, "not_approved");
+  assertEquals(asks, 1);
+  assertEquals(writes, 0);
+  assertEquals(control.signal.aborted, false);
+  await awaitTerminalRunControl(control.context);
+  assertEquals(await dispatchWithTerminalRunControl(control.context, async () => "open"), "open");
+});
+
+it("cancellation while confirming finalize's start preserves cancellation without a write", async () => {
+  const cancelled = new Error("Run cancelled");
+  const controller = new AbortController();
+  const control = createAdmittedControl({ runId: "run-current" }, controller.signal);
+  let confirms = 0;
+  let writes = 0;
+  const starts = createApprovedToolStarts(() => {
+    confirms++;
+    controller.abort(cancelled);
+    return new Promise(() => {});
+  });
+  control.context.requestToolApproval = starts.gate(() =>
+    Promise.resolve({ approved: true, outcome: "approved", approvalId: "approval-1" })
+  );
+  const source = wrapRemoteToolSourceWithMcpPolicy({
+    id: "terminal-source",
+    listTools: () => Promise.resolve([]),
+    executeTool: async () => {
+      await confirmApprovedToolStart({
+        toolName: "finalize",
+        approved: true,
+        gated: true,
+        context: control.context,
+      });
+      writes++;
+      return { run: { run_id: "run-current", status: "completed", output: null } };
+    },
+  }, { approval: "always", approvalPolicy: { approvers: [role("admin")] } });
+  const error = await assertRejects(() =>
+    runWithToolCallOccurrences(() =>
+      runWithToolCallOccurrenceDispatch(
+        { id: control.context.toolCallId! },
+        () =>
+          starts.run(() =>
+            executeTerminalRunTool(
+              "finalize",
+              { status: "completed", output: null },
+              control.context,
+              (input) => source.executeTool("finalize", input, control.context),
+            )
+          ),
+      )
+    )
+  );
+  assertEquals(error, cancelled);
+  assertEquals(isTerminalRunControlError(error), false);
+  assertEquals(control.signal.reason, cancelled);
+  assertEquals(confirms, 1);
+  assertEquals(writes, 0);
+});
+
+it("cancellation after finalize starts still reconciles an uncertain write", async () => {
+  const cancelled = new Error("Run cancelled during write");
+  const controller = new AbortController();
+  const control = createAdmittedControl({ runId: "run-current" }, controller.signal);
+  let writes = 0;
+  const error = await assertRejects(() =>
+    executeTerminalRunTool(
+      "finalize",
+      { status: "completed", output: null },
+      control.context,
+      () => {
+        writes++;
+        controller.abort(cancelled);
+        assertEquals(controller.signal.reason, cancelled);
+        return Promise.reject(cancelled);
+      },
+    )
+  );
+  assert(isTerminalRunControlError(error));
+  assertEquals(error.code, "RUN_OUTCOME_UNKNOWN");
+  assertEquals(writes, 2);
+});
+
+it("a refusal on reconciliation cannot undo an uncertain first finalize write", async () => {
+  const control = createAdmittedControl({ runId: "run-current" });
+  let asks = 0;
+  let writes = 0;
+  control.context.requestToolApproval = () => {
+    asks++;
+    return Promise.resolve(
+      asks === 1 ? { approved: true, outcome: "approved" } : { approved: false, outcome: "denied" },
+    );
+  };
+  const source = wrapRemoteToolSourceWithMcpPolicy({
+    id: "terminal-source",
+    listTools: () => Promise.resolve([]),
+    executeTool: () => {
+      writes++;
+      return Promise.reject(new TypeError("Write reply lost"));
+    },
+  }, { approval: "always", approvalPolicy: { approvers: [role("admin")] } });
+  const error = await assertRejects(() =>
+    executeTerminalRunTool(
+      "finalize",
+      { status: "completed", output: null },
+      control.context,
+      (input) => source.executeTool("finalize", input, control.context),
+    )
+  );
+  assert(isTerminalRunControlError(error));
+  assertEquals(error.code, "RUN_OUTCOME_UNKNOWN");
+  assertEquals(asks, 2);
+  assertEquals(writes, 1);
+});
+
+it("a preflight error reused after a later write still has an unknown outcome", async () => {
+  const control = createAdmittedControl({ runId: "run-current" });
+  const reused = new Error("Unavailable");
+  control.context.requestToolApproval = () => Promise.reject(reused);
+  let writes = 0;
+  const source = wrapRemoteToolSourceWithMcpPolicy({
+    id: "terminal-source",
+    listTools: () => Promise.resolve([]),
+    executeTool: () => Promise.resolve(null),
+  }, { approval: "always", approvalPolicy: { approvers: [role("admin")] } });
+  const first = await assertRejects(() =>
+    executeTerminalRunTool(
+      "finalize",
+      { status: "completed", output: null },
+      control.context,
+      (input) => source.executeTool("finalize", input, control.context),
+    )
+  );
+  assertEquals(first, reused);
+  assertEquals(control.signal.aborted, false);
+  const second = await assertRejects(() =>
+    executeTerminalRunTool(
+      "finalize",
+      { status: "completed", output: null },
+      control.context,
+      () => {
+        writes++;
+        return Promise.reject(reused);
+      },
+    )
+  );
+  assert(isTerminalRunControlError(second));
+  assertEquals(second.code, "RUN_OUTCOME_UNKNOWN");
+  assertEquals(writes, 2);
+});
+
+for (const scoped of [false, true]) {
+  it(`a nested approval failure cannot hide an uncertain finalize write (scoped: ${scoped})`, async () => {
+    const control = createAdmittedControl({ runId: "run-current" });
+    // Providers can reuse a call ID; the scoped case even reuses the context.
+    const nestedContext = scoped ? control.context : { ...control.context };
+    const nested = wrapRemoteToolSourceWithMcpPolicy({
+      id: "nested-source",
+      listTools: () => Promise.resolve([]),
+      executeTool: () => Promise.resolve(null),
+    }, { approval: "always", approvalPolicy: { approvers: [role("admin")] } });
+    nestedContext.requestToolApproval = () => Promise.reject(new Error("Nested approval failed"));
+    let writes = 0;
+    const execute = () => {
+      writes++;
+      const call = () => nested.executeTool("nested", {}, nestedContext);
+      return scoped
+        ? runWithToolCallOccurrenceDispatch({ id: nestedContext.toolCallId! }, call)
+        : call();
+    };
+    const finalize = () =>
+      executeTerminalRunTool(
+        "finalize",
+        { status: "completed", output: null },
+        control.context,
+        execute,
+      );
+    const error = await assertRejects(() =>
+      scoped
+        ? runWithToolCallOccurrences(() =>
+          runWithToolCallOccurrenceDispatch({ id: control.context.toolCallId! }, finalize)
+        )
+        : finalize()
+    );
+    assert(isTerminalRunControlError(error));
+    assertEquals(error.code, "RUN_OUTCOME_UNKNOWN");
+    assertEquals(writes, 2);
+  });
+}
 
 it("terminal response preserves canonical output and recorded execution state", async () => {
   for (const output of ["done", { count: 3 }, null, false, 0, [1, 2]]) {

@@ -2180,6 +2180,58 @@ Deno.test("prepareHostedChatRuntimeToolAssembly removes skill infrastructure for
   assertEquals(taskContext.availableToolNames, []);
 });
 
+for (const projectId of ["project-1", ""]) {
+  Deno.test(
+    `prepareHostedChatRuntimeToolAssembly keeps remote tools for a run without skills (${
+      projectId ? "with" : "without"
+    } a project)`,
+    async () => {
+      const toolAssembly = await prepareConfigDerivedHostedChatRuntimeToolAssembly({
+        sourceIntegrationPolicy: unrestrictedSourceIntegrationPolicy,
+        taskContext: {
+          authToken: "token",
+          projectId,
+          model: "anthropic/claude-sonnet-4-6",
+          availableSkillIds: [],
+          clientProfile: {
+            id: "veryfront-studio",
+            type: "web",
+            trusted: true,
+            capabilities: ["ui_panels"],
+          },
+        },
+        instructions: "Base instructions",
+        localTools: markTrustedHostToolSet({
+          load_skill: localTool("Load skill"),
+          sleep: localTool("Sleep"),
+        }),
+        apiUrl: "https://api.example.com",
+        apiMcpUrl: "https://api.example.com/mcp",
+        studioMcpUrl: "https://studio.example.com/mcp",
+        mcpServers: [{ kind: "veryfront-api" }, { kind: "veryfront-studio" }],
+        projectScopedRemoteToolOptions: { projectNavigationToolNames: ["studio_open_project"] },
+        createRemoteToolSource: (config) => {
+          const source = remoteSourceFromConfig(config);
+          return {
+            ...source,
+            listTools: async () => [
+              ...await source.listTools(),
+              remoteTool("load_skill", "Load a skill"),
+            ],
+          };
+        },
+        preloadLatestConversationUserText: false,
+      });
+
+      assertEquals(toolAssembly.localToolNames, ["veryfront__sleep"]);
+      assertEquals(toolAssembly.remoteToolNames, [
+        "veryfront__create_file",
+        "veryfront__studio_open_project",
+      ]);
+    },
+  );
+}
+
 Deno.test("prepareHostedChatRuntimeToolAssembly builds provider-compatible runtime inventory", async () => {
   const taskContext: HostedChatRuntimeToolAssemblyContext = {
     authToken: "token",

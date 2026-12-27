@@ -210,5 +210,25 @@
     "digests": {
       "src/api/contract/api.generated#operations changed": "5639c1835c52"
     }
+  },
+  {
+    "reason": "Worker claim and lease renewal runs expose the stored timestamps returned by the API.",
+    "migration": "Include created_at, claimed_at, last_heartbeat_at and finished_at when constructing typed worker claim or lease renewal responses. Only created_at cannot be null.",
+    "breaks": [
+      "src/api/contract/api.generated#operations changed"
+    ],
+    "digests": {
+      "src/api/contract/api.generated#operations changed": "83526e2e214e"
+    }
+  },
+  {
+    "reason": "listSourceSchedules exposes cron, optional materialized_schedule_id and optional health.max_staleness_seconds. createSchedule also returns the schedule on HTTP 200 reuse.",
+    "migration": "Set cron to the schedule expression when constructing typed source schedule response fixtures. Handle both 200 and 201 when mapping createSchedule responses by status.",
+    "breaks": [
+      "src/api/contract/api.generated#operations changed"
+    ],
+    "digests": {
+      "src/api/contract/api.generated#operations changed": "e605b61ca9ee"
+    }
   }
 ]
