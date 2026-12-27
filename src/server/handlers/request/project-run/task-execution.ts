@@ -4,18 +4,21 @@
  * @module server/handlers/request/project-run/task-execution
  */
 
-import { assertProjectModulesRunHere } from "#veryfront/discovery/host-evaluation.ts";
 import type { DiscoveryResult } from "#veryfront/discovery";
 import { NOT_SUPPORTED, TIMEOUT_ERROR } from "#veryfront/errors";
-import { isAbortSignalAborted } from "#veryfront/platform/compat/abort-signal.ts";
 import {
   primordialPromiseCatch,
   primordialPromiseThen,
 } from "#veryfront/platform/compat/primordials/promise.ts";
-import { captureRunSchemaValidation } from "#veryfront/schemas/schema-identity.ts";
 import { isCallableContractSchema } from "#veryfront/schemas/schema-input.ts";
+import { isAgentIsolationEnabled } from "#veryfront/security/sandbox/worker-pool.ts";
 import { captureTaskDefinition } from "#veryfront/task/definition-snapshot.ts";
 import { findProjectRuntimeTask } from "#veryfront/task/project-runtime.ts";
+import {
+  type CapturedRunSchemas,
+  runTaskDefinition,
+  type TaskExecutionLifecycle,
+} from "#veryfront/task/run-definition.ts";
 import type { RunTaskOptions, TaskRunResult } from "#veryfront/task/runner.ts";
 import type { TaskDefinition } from "#veryfront/task/types.ts";
 import { describeToolApproval } from "#veryfront/tool/approval.ts";
@@ -29,11 +32,9 @@ import {
   stripTargetPrefix,
   TOOL_APPROVAL_REQUIRED_CODE,
 } from "./contract.ts";
-import { getProjectRunObservationAbortReason } from "./observation-request.ts";
-import type { CapturedRunSchemas, HostSchemaCapture } from "./schema-capture.ts";
+import type { HostSchemaCapture } from "./schema-capture.ts";
 
 // Captured before project code runs, which shares these globals.
-const IntrinsicReflectApply = Reflect.apply;
 const ReflectApply = Reflect.apply;
 const TaskAbortController = AbortController;
 const TaskAbort = AbortController.prototype.abort;
@@ -131,11 +132,6 @@ export async function executeTaskRun(
   }
 }
 
-export type TaskExecutionLifecycle = {
-  started(): Promise<void>;
-  finished(success: boolean): Promise<void>;
-};
-
 type DiscoveredRun = {
   task: RunTaskOptions["task"];
   input: unknown;
@@ -219,49 +215,30 @@ function resolveToolRun(
   return { task: { id: tool.id, name: tool.id, definition }, input, config: {} };
 }
 
-function resolveTaskRun(
-  request: ProjectRunExecuteRequest,
-  discovery: DiscoveryResult,
-  runChild: RunTaskOptions["runChild"],
-): DiscoveredRun | ProjectRunExecuteResponse {
+function readTaskId(request: ProjectRunExecuteRequest): string {
   const taskId = stripTargetPrefix(request.target, "task:");
   if (taskId === "knowledge-ingest") {
     throw NOT_SUPPORTED.create({
       detail: "Knowledge ingest must be executed through the knowledge ingest executor",
     });
   }
-  const task = findProjectRuntimeTask(discovery, taskId);
-  if (!task) {
-    return { success: false, error: `Task not found: ${taskId}`, logs: null, duration_ms: 0 };
-  }
-  return { task, input: request.input, config: request.config ?? {}, runChild };
+  return taskId;
 }
 
-function observeTaskDefinition(
-  executionDefinition: TaskDefinition,
-  taskSignal: AbortSignal,
-  lifecycle?: TaskExecutionLifecycle,
-): TaskDefinition {
-  const run = executionDefinition.run;
-  return lifecycle
-    ? {
-      ...executionDefinition,
-      run: async (...args: Parameters<typeof run>) => {
-        await lifecycle.started();
-        // Persistence awaited before entry; cancellation during it must not enter project code.
-        if (isAbortSignalAborted(taskSignal)) throw getProjectRunObservationAbortReason(taskSignal);
-        let success = false;
-        try {
-          const value = await IntrinsicReflectApply(run, executionDefinition, args);
-          success = true;
-          return value;
-        } finally {
-          // An abort is not settlement evidence and terminal runs reject new observations.
-          if (!isAbortSignalAborted(taskSignal)) await lifecycle.finished(success);
-        }
-      },
-    }
-    : executionDefinition;
+function taskNotFound(request: ProjectRunExecuteRequest): ProjectRunExecuteResponse {
+  const taskId = stripTargetPrefix(request.target, "task:");
+  return { success: false, error: `Task not found: ${taskId}`, logs: null, duration_ms: 0 };
+}
+
+function resolveTaskRun(
+  request: ProjectRunExecuteRequest,
+  discovery: DiscoveryResult,
+  runChild: RunTaskOptions["runChild"],
+): DiscoveredRun | ProjectRunExecuteResponse {
+  const taskId = readTaskId(request);
+  const task = findProjectRuntimeTask(discovery, taskId);
+  if (!task) return taskNotFound(request);
+  return { task, input: request.input, config: request.config ?? {}, runChild };
 }
 
 export async function executeDiscoveredTaskRun(options: {
@@ -270,7 +247,12 @@ export async function executeDiscoveredTaskRun(options: {
   signal: AbortSignal;
   deps: TaskExecutionDeps;
   control?: TaskDeadlineControl;
-  runChild: ReturnType<typeof createTaskChildRunner>;
+  /** `signal` ends the wait for a child whose caller is gone before the run ends. */
+  runChild: (
+    ...args: [...Parameters<ReturnType<typeof createTaskChildRunner>>, signal?: AbortSignal]
+  ) => Promise<unknown>;
+  /** The run's credential for platform requests the server sends for the task. */
+  authToken?: string;
   onCompleted?: () => void;
   onExecutionOwned?: () => void;
   captureSchemas?: HostSchemaCapture;
@@ -287,30 +269,27 @@ export async function executeDiscoveredTaskRun(options: {
     captureSchemas,
     lifecycle,
   } = options;
-  if (request.kind !== "tool") assertProjectModulesRunHere("Tasks");
+  if (request.kind !== "tool" && isAgentIsolationEnabled()) {
+    const { executeWorkerTaskRun } = await import("./worker-task-execution.ts");
+    const result = await executeWorkerTaskRun({
+      ...options,
+      taskId: readTaskId(request),
+      discover: () => deps.ensureProjectDiscovery(ctx),
+    });
+    if (!result) return taskNotFound(request);
+    if (result.success && !signal.aborted) onCompleted?.();
+    return taskRunResponse(result);
+  }
   const discovery = await deps.ensureProjectDiscovery(ctx);
   const resolved = request.kind === "tool"
     ? resolveToolRun(request, discovery, signal)
-    : resolveTaskRun(request, discovery, options.runChild);
+    : resolveTaskRun(request, discovery, (child) => options.runChild(child));
   if ("success" in resolved) return resolved;
   control?.throwIfExpired();
   const { task, input, config, runChild } = resolved;
   const definition = captureTaskDefinition(task.definition);
-  const pinInput = captureSchemas ? captureRunSchemaValidation(definition.inputSchema) : undefined;
-  const pinOutput = captureSchemas
-    ? captureRunSchemaValidation(definition.outputSchema)
-    : undefined;
-  const schemas = captureSchemas ? await captureSchemas(definition, signal) : undefined;
-  const executionDefinition = schemas
-    ? {
-      ...definition,
-      inputSchema: pinInput!(schemas.input),
-      outputSchema: pinOutput!(schemas.output),
-    }
-    : definition;
-  const observedDefinition = observeTaskDefinition(executionDefinition, signal, lifecycle);
-  const result = await deps.runTask({
-    task: { id: task.id, name: task.name, definition: observedDefinition },
+  const result = await runTaskDefinition({
+    task: { id: task.id, name: task.name, definition },
     targetKind: request.kind === "tool" ? "tool" : "task",
     onExecutionStarted: onExecutionOwned,
     ...(runChild === undefined ? {} : { runChild }),
@@ -326,7 +305,7 @@ export async function executeDiscoveredTaskRun(options: {
     // task sees that, or its deadline, as ctx.signal and can stop cooperatively.
     signal,
     debug: ctx.debug,
-  }, schemas);
+  }, { runTask: (run, schemas) => deps.runTask(run, schemas), captureSchemas, lifecycle });
 
   if (result.success && !signal.aborted) onCompleted?.();
 

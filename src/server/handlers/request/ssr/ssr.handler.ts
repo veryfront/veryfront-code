@@ -142,8 +142,8 @@ export class SSRHandler extends BaseHandler {
     }
 
     // With WORKER_ISOLATION_SSR the page itself renders in the project worker
-    // (see rendering/orchestrator/isolated-page-render.ts); only host-realm
-    // fallbacks are refused, below.
+    // (see rendering/orchestrator/isolated-page-render.ts), and so do custom
+    // not-found and error pages.
     if (requiresIsolatedProjectRuntime(ctx)) {
       return Promise.resolve(this.projectExecutionUnavailable(
         req,
@@ -610,6 +610,8 @@ export class SSRHandler extends BaseHandler {
         // and only a runtime failure raises one.
         const overlayWins = failure.kind === "runtime" && isSSRBuildFailure(failure.error);
         if (overlayWins) return;
+        // The error page would wait for the same worker pool that is out of room.
+        if (failure.kind === "overloaded" && isHostPageRenderingRefused()) return;
         return (await this.tryCustomErrorFallback(
           applicationRequest,
           ctx,
@@ -658,29 +660,25 @@ export class SSRHandler extends BaseHandler {
       dependencySnapshot.cacheKey,
     );
 
-    // Custom 404 and error pages render project code on the host; under
-    // isolated rendering the framework's own 404 is served instead.
-    if (!isHostPageRenderingRefused()) {
-      const notFoundResponse = await tryNotFoundFallback(
-        req,
-        slug,
-        ctx,
-        builder,
-        dependencySnapshot,
-      );
-      if (notFoundResponse) {
-        appendDataResponseMetadata(notFoundResponse.headers, result);
-        return this.respond(notFoundResponse);
-      }
+    const notFoundResponse = await tryNotFoundFallback(
+      req,
+      slug,
+      ctx,
+      builder,
+      dependencySnapshot,
+    );
+    if (notFoundResponse) {
+      appendDataResponseMetadata(notFoundResponse.headers, result);
+      return this.respond(notFoundResponse);
+    }
 
-      const customResponse = await tryErrorPageFallback(req, ctx, builder, {
-        statusCode: 404,
-        pathname: slug || "/",
-      }, dependencySnapshot);
-      if (customResponse) {
-        appendDataResponseMetadata(customResponse.headers, result);
-        return this.respond(customResponse);
-      }
+    const customResponse = await tryErrorPageFallback(req, ctx, builder, {
+      statusCode: 404,
+      pathname: slug || "/",
+    }, dependencySnapshot);
+    if (customResponse) {
+      appendDataResponseMetadata(customResponse.headers, result);
+      return this.respond(customResponse);
     }
 
     const fallbackResult: SSRRenderResult = {
@@ -708,8 +706,6 @@ export class SSRHandler extends BaseHandler {
     nonce: string,
     dependencySnapshot: DependencyPinningSnapshot,
   ): Promise<HandlerResult | null> {
-    // The project's error page would render on the host.
-    if (isHostPageRenderingRefused()) return null;
     const builder = this.createSnapshotResponseBuilder(
       ctx,
       nonce,

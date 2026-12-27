@@ -561,20 +561,36 @@ export function createConnectedLocalRuntime(options: ConnectedLocalRuntimeOption
         encoder.encode({ type: "start", messageId: claim.message_id });
         const streamState = createAgUiEncoderState();
         let leaseFailed = false;
+        let leaseLost = false;
         const failLease = (message: string) => {
           leaseFailed = true;
+          clearInterval(renew);
           controller.abort(new Error(message));
         };
         let renewal: Promise<void> | undefined;
-        const renewAuthority = () => {
-          if (finishing) return Promise.resolve();
-          if (renewal !== undefined) return renewal;
-          renewal = client.renewRunLease({
-            workerId: registered.id,
-            runId: claim.run_id,
-            leaseDurationSeconds: 60,
-          }).then((lease) => {
-            if (!lease) failLease("Veryfront local run lease expired.");
+        const renewLease = async () => {
+          try {
+            const { outcome, run: lease } = await client.renewRunLeaseWithOutcome({
+              workerId: registered.id,
+              runId: claim.run_id,
+              leaseDurationSeconds: 60,
+            });
+            if (outcome === "run_terminal") {
+              terminalCompleted = true;
+              clearInterval(renew);
+              log(
+                `${timestamp()} ${agentLabel} run already ended ${accepted.id}. Local execution stopped.`,
+              );
+              controller.abort(new Error("Veryfront local run has already ended."));
+              return;
+            }
+            if (outcome === "lease_lost") {
+              leaseLost = true;
+              log(
+                `${timestamp()} ${agentLabel} run lease lost ${accepted.id}. Local execution stopped.`,
+              );
+              failLease("Veryfront local run lease lost.");
+            } else if (!lease) failLease("Veryfront local run lease expired.");
             else if (rootWriter) {
               refreshHostedRunEventWriterCapability(rootWriter, {
                 runId: claim!.run_id,
@@ -582,9 +598,16 @@ export function createConnectedLocalRuntime(options: ConnectedLocalRuntimeOption
                   readExternalAgentWorkerRunAuthority(client, claim!.run_id).run_event_token,
               });
             }
-          }).catch(() => failLease("Veryfront local run lease renewal failed.")).finally(() => {
+          } catch {
+            failLease("Veryfront local run lease renewal failed.");
+          } finally {
             renewal = undefined;
-          });
+          }
+        };
+        const renewAuthority = () => {
+          if (finishing || controller.signal.aborted) return Promise.resolve();
+          if (renewal !== undefined) return renewal;
+          renewal = renewLease();
           return renewal;
         };
         const renew = setInterval(() => {
@@ -604,16 +627,17 @@ export function createConnectedLocalRuntime(options: ConnectedLocalRuntimeOption
           finishing = true;
           childScope.abort();
           finalization ??= (async () => {
-            if (terminalCompleted) {
-              await cleanupPlatform();
-              active.delete(run);
-              return;
-            }
             clearInterval(renew);
             input.signal.removeEventListener("abort", abort);
             if (status !== "completed") controller.abort();
             await renewal;
             await Promise.allSettled(childExecutions.values());
+            if (terminalCompleted || leaseLost) {
+              streamMirror.dispose();
+              await cleanupPlatform();
+              active.delete(run);
+              return;
+            }
             let appendError: unknown;
             try {
               streamMirror.enqueue(toolStream?.finish() ?? []);
@@ -666,7 +690,9 @@ export function createConnectedLocalRuntime(options: ConnectedLocalRuntimeOption
           try {
             return await finalization;
           } catch (error) {
-            if (terminalCompleted && !platformCleanupComplete) finalization = undefined;
+            if ((terminalCompleted || leaseLost) && !platformCleanupComplete) {
+              finalization = undefined;
+            }
             throw error;
           }
         };

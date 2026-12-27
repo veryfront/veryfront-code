@@ -1,5 +1,6 @@
 import { API_CLIENT_ERROR, INVALID_ARGUMENT, VeryfrontError } from "#veryfront/errors";
 import { logger as baseLogger } from "#veryfront/utils/logger/logger.ts";
+import type { SourceRevision } from "../../veryfront-api-client/operations.ts";
 import type { VeryfrontApiClient } from "../../veryfront-api-client/index.ts";
 import {
   admitVerifiedSourceContents,
@@ -160,16 +161,26 @@ export async function fetchSourceListingForContext(
   context: ResolvedContentContext,
   sourceKey: string,
   signal?: AbortSignal,
-): Promise<{ files: Array<{ path: string; content?: string }>; contentReused: boolean }> {
+  previous?: { etag: string; files: Array<{ path: string; content?: string }> },
+): Promise<
+  { files: Array<{ path: string; content?: string }>; contentReused: boolean; etag?: string }
+> {
   if (context.sourceType !== "branch") {
     return { files: await fetchFileListForContext(client, context, signal), contentReused: false };
   }
 
   const branch = { type: "branch", name: context.branch ?? "main" } as const;
-  if (hasVerifiedSourceContents(sourceKey)) {
+  if (previous || hasVerifiedSourceContents(sourceKey)) {
+    const sourceRevision: SourceRevision = { ifNoneMatch: previous?.etag };
     let metadata: Awaited<ReturnType<FileListClient["listAllFiles"]>> | undefined;
     try {
-      metadata = await client.listAllFiles({ withoutContent: true, signal }, branch);
+      metadata = await client.listAllFiles(
+        { withoutContent: true, signal, sourceRevision },
+        branch,
+      );
+      if (previous && sourceRevision.notModified) {
+        return { files: previous.files, contentReused: true, etag: previous.etag };
+      }
     } catch (error) {
       // Only a rejected field selection is specific to this query. Transport,
       // authorization and server failures would fail the complete listing
@@ -184,12 +195,17 @@ export async function fetchSourceListingForContext(
       });
     }
     const assembled = metadata && assembleSourceListing(sourceKey, metadata);
-    if (assembled) return { files: assembled, contentReused: true };
+    if (assembled) return { files: assembled, contentReused: true, etag: sourceRevision.etag };
   }
 
-  const files = await client.listAllFiles({ signal }, branch);
+  const sourceRevision: SourceRevision = {};
+  const files = await client.listAllFiles({ signal, sourceRevision }, branch);
   await admitVerifiedSourceContents(sourceKey, files);
-  return { files, contentReused: false };
+  return {
+    files,
+    contentReused: false,
+    etag: hasVerifiedSourceContents(sourceKey) ? sourceRevision.etag : undefined,
+  };
 }
 
 export function fetchFileListForContext(

@@ -1,6 +1,7 @@
 import { toolRegistryInternal } from "#veryfront/tool/registry.ts";
 import { skillRegistryInternal } from "#veryfront/skill/registry.ts";
 import "#veryfront/schemas/_test-setup.ts";
+import { clearRegistryScope } from "#veryfront/registry/project-scoped-registry-manager.ts";
 import { getAgent } from "#veryfront/agent";
 import { toolRegistry } from "#veryfront/tool";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
@@ -12,7 +13,7 @@ import {
   assertRejects,
   assertStrictEquals,
 } from "#veryfront/testing/assert.ts";
-import { afterAll, describe, it } from "#veryfront/testing/bdd.ts";
+import { afterAll, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import {
   runWithCacheKeyContext,
   runWithRegistryScopeNamespace,
@@ -32,6 +33,7 @@ import {
   clearProjectDiscoveryCacheForProject,
   clearProjectDiscoveryCacheForScope,
   ensureProjectDiscovery,
+  ensureProjectSkills,
   PRODUCTION_DISCOVERY_ERROR_RETRY_MS,
 } from "./project-discovery.ts";
 import { agentRegistry } from "#veryfront/agent/composition/composition.ts";
@@ -2444,4 +2446,142 @@ Deno.test("concurrent exact entrypoints never join another selection after finge
     release();
     clearProjectDiscoveryCacheForScope(`${slug}:release:release-exact`);
   }
+});
+
+describe("server/handlers/request/api/project-discovery skills without running code", () => {
+  const release = (projectId: string) => ({
+    projectId,
+    mode: "production" as const,
+    versionId: "release-1",
+  });
+  const preview = (projectId: string) => ({
+    projectId,
+    mode: "preview" as const,
+    versionId: "main",
+  });
+
+  /** A runtime that may not run project code, and a count of its skill file reads. */
+  function createDeniedContext() {
+    const ctx = createHandlerContext("/skills-only", "skills-only", "production", "release-1");
+    ctx.isLocalProject = false;
+    ctx.prepareHostedConfigContext = () => Promise.reject(new Error("must not be called"));
+    let reads = 0;
+    const readFile = ctx.adapter.fs.readFile.bind(ctx.adapter.fs);
+    ctx.adapter.fs.readFile = (path) => {
+      reads++;
+      return readFile(path);
+    };
+    return { ctx, reads: () => reads };
+  }
+  const skillIds = () => [...skillRegistry.getAll().keys()].sort();
+
+  beforeEach(() => skillRegistryInternal.clearAll());
+
+  it("publishes each project's own skills and opens no code file", async () => {
+    const first = createDeniedContext();
+    const second = createDeniedContext();
+    await writeSkillFile(first.ctx, "alpha");
+    await writeSkillFile(second.ctx, "beta");
+    await first.ctx.adapter.fs.writeFile("/skills-only/tools/send.ts", "throw new Error();");
+
+    await Promise.all([
+      runWithCacheKeyContext(release("skills-a"), () => ensureProjectSkills(first.ctx)),
+      runWithCacheKeyContext(release("skills-b"), () => ensureProjectSkills(second.ctx)),
+    ]);
+
+    assertEquals(runWithCacheKeyContext(release("skills-a"), skillIds), ["alpha"]);
+    assertEquals(runWithCacheKeyContext(release("skills-b"), skillIds), ["beta"]);
+    assertEquals(first.reads(), 1);
+  });
+
+  it("rejects a request without a project scope", async () => {
+    const { ctx, reads } = createDeniedContext();
+    await writeSkillFile(ctx, "alpha");
+
+    await assertRejects(() => ensureProjectSkills(ctx), Error, "project scope");
+
+    assertEquals(reads(), 0);
+    assertEquals(skillIds(), []);
+  });
+
+  it("reads a release once, until its scope or its project is cleared", async () => {
+    const { ctx, reads } = createDeniedContext();
+    await writeSkillFile(ctx, "alpha");
+    let version = 1;
+    ctx.adapter.fs.getSourceSnapshotVersion = () => version;
+
+    await runWithCacheKeyContext(release("skills-cached"), async () => {
+      await Promise.all([ensureProjectSkills(ctx), ensureProjectSkills(ctx)]);
+      version++;
+      await ensureProjectSkills(ctx);
+      assertEquals(reads(), 1);
+
+      clearRegistryScope(tryGetRegistryScopeId()!);
+      assertEquals(skillIds(), []);
+      await ensureProjectSkills(ctx);
+      assertEquals(reads(), 2);
+      assertEquals(skillIds(), ["alpha"]);
+
+      clearProjectDiscoveryCacheForProject("skills-cached");
+      await ensureProjectSkills(ctx);
+      assertEquals(reads(), 3);
+    });
+  });
+
+  it("follows the source of a preview, and never caches one without a version", async () => {
+    const { ctx, reads } = createDeniedContext();
+    await writeSkillFile(ctx, "alpha");
+
+    await runWithCacheKeyContext(preview("skills-preview"), async () => {
+      await ensureProjectSkills(ctx);
+      await ensureProjectSkills(ctx);
+      assertEquals(reads(), 2);
+
+      let version = 1;
+      ctx.adapter.fs.getSourceSnapshotVersion = () => version;
+      await ensureProjectSkills(ctx);
+      await ensureProjectSkills(ctx);
+      assertEquals(reads(), 3);
+
+      await writeSkillFile(ctx, "beta");
+      version++;
+      await ensureProjectSkills(ctx);
+      assertEquals(skillIds(), ["alpha", "beta"]);
+    });
+  });
+
+  it("retries a release with a broken skill only after the retry window", async () => {
+    let now = 1_000_000;
+    __setProjectDiscoveryClockForTests(() => now);
+    try {
+      const { ctx, reads } = createDeniedContext();
+      await ctx.adapter.fs.writeFile("/skills-only/skills/broken/SKILL.md", "---\nname: [\n---\n");
+
+      await runWithCacheKeyContext(release("skills-broken"), async () => {
+        await ensureProjectSkills(ctx);
+        now += PRODUCTION_DISCOVERY_ERROR_RETRY_MS - 1;
+        await ensureProjectSkills(ctx);
+        assertEquals(reads(), 1);
+        now += 1;
+        await ensureProjectSkills(ctx);
+        assertEquals(reads(), 2);
+      });
+    } finally {
+      __setProjectDiscoveryClockForTests(undefined);
+    }
+  });
+
+  it("fails while the source cannot be read, and recovers on the next request", async () => {
+    const { ctx } = createDeniedContext();
+    await writeSkillFile(ctx, "alpha");
+    const stat = ctx.adapter.fs.stat.bind(ctx.adapter.fs);
+    ctx.adapter.fs.stat = () => Promise.reject(new Error("source unavailable"));
+
+    await runWithCacheKeyContext(release("skills-unavailable"), async () => {
+      await assertRejects(() => ensureProjectSkills(ctx), Error, "discovery failed");
+      ctx.adapter.fs.stat = stat;
+      await ensureProjectSkills(ctx);
+      assertEquals(skillIds(), ["alpha"]);
+    });
+  });
 });

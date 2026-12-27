@@ -10,10 +10,10 @@ import {
 } from "#veryfront/agent/hosted/run-credential-egress-client.ts";
 import { isAbortSignalAborted } from "#veryfront/platform/compat/abort-signal.ts";
 import {
-  type RunSchemaPairSnapshot,
   serializeCapturedRunSchemaPair,
   snapshotRunSchemaPair,
 } from "#veryfront/schemas/schema-identity.ts";
+import type { RunSchemaCapture } from "#veryfront/task/run-definition.ts";
 import type { ProjectRunExecuteRequest } from "./contract.ts";
 import {
   cancelAcknowledgementBody,
@@ -34,12 +34,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !ArrayIsArray(value);
 }
 
-export type CapturedRunSchemas = Extract<RunSchemaPairSnapshot, { state: "captured" }>;
-
-export type HostSchemaCapture = (
-  definition: { readonly inputSchema?: unknown; readonly outputSchema?: unknown },
-  signal?: AbortSignal,
-) => Promise<CapturedRunSchemas>;
+export type HostSchemaCapture = RunSchemaCapture;
 
 export function createHostSchemaCapture(
   request: ProjectRunExecuteRequest,

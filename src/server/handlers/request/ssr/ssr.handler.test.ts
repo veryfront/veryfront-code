@@ -29,7 +29,7 @@ import {
 } from "#veryfront/utils/perf-timer.ts";
 import { __injectDepsForTests as injectMemoryPressureDeps } from "#veryfront/server/shared/renderer/memory/pressure.ts";
 import { __setHostPageRenderingRefusedForTests } from "#veryfront/rendering/ssr-isolation-gate.ts";
-import { isolatedRenderUnsupported } from "#veryfront/rendering/orchestrator/isolated-page-render.ts";
+import { isolatedRenderUnsupported } from "#veryfront/rendering/isolated-worker-render.ts";
 import { resolveSSRFailure } from "#veryfront/rendering/ssr-outcome.ts";
 
 describe("server/handlers/request/ssr/ssr.handler", () => {
@@ -935,25 +935,18 @@ describe("server/handlers/request/ssr/ssr.handler", () => {
       }
     });
 
-    it("serves the framework 404 without probing project 404 or error pages while SSR isolation is requested", async () => {
-      // Custom 404 and error pages would render project code on the host.
+    it("serves the framework 404 when a project 404 page cannot render in the worker", async () => {
       __setHostPageRenderingRefusedForTests(true);
-      const probed: string[] = [];
       const adapter = createMockAdapter();
-      adapter.fs.stat = (path: string) => {
-        probed.push(path);
-        return Promise.resolve({
+      adapter.fs.stat = () =>
+        Promise.resolve({
           isFile: true,
           isDirectory: true,
           isSymlink: false,
           size: 1,
           mtime: null,
         });
-      };
-      adapter.fs.exists = (path: string) => {
-        probed.push(path);
-        return Promise.resolve(true);
-      };
+      adapter.fs.readFile = () => Promise.resolve("export default function (");
       try {
         const handler = new SSRHandler(createMockSSRService({
           renderPage: () =>
@@ -972,10 +965,39 @@ describe("server/handlers/request/ssr/ssr.handler", () => {
         );
 
         assertEquals(result.response?.status, 404);
-        assertEquals(
-          probed.filter((path) => /404|500|_error|not-found|error\.|\/app(\/|$)/.test(path)),
-          [],
+        assertStringIncludes(await result.response?.text() ?? "", "missing-page");
+      } finally {
+        __setHostPageRenderingRefusedForTests(undefined);
+      }
+    });
+
+    it("does not look for an error page when the worker pool is out of room", async () => {
+      __setHostPageRenderingRefusedForTests(true);
+      const adapter = createMockAdapter();
+      const probed: string[] = [];
+      adapter.fs.stat = (path: string) => {
+        probed.push(path);
+        return Promise.reject(Object.assign(new Error("No test file"), { code: "ENOENT" }));
+      };
+      try {
+        const handler = new SSRHandler(createMockSSRService({
+          renderPage: () =>
+            Promise.resolve({
+              status: 503,
+              html: "<html>busy</html>",
+              isStreaming: false,
+              cacheStrategy: "no-cache" as const,
+              failure: { kind: "overloaded" as const, status: 503, error: new Error("busy") },
+              slug: "busy-page",
+            }),
+        }));
+        const result = await handler.handle(
+          new Request("http://localhost/busy-page"),
+          makeCtx({ adapter, isLocalProject: true }),
         );
+
+        assertEquals(result.response?.status, 503);
+        assertEquals(probed.filter((path) => path.endsWith("/pages")), []);
       } finally {
         __setHostPageRenderingRefusedForTests(undefined);
       }

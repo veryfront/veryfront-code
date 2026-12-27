@@ -4,9 +4,9 @@
  * `WORKER_ISOLATION_SSR` asks for project page modules to be rendered only in
  * the project's worker. With the flag on, no host path may render (and so
  * evaluate) a project page: pages render in the project worker
- * (`orchestrator/isolated-page-render.ts`), and every remaining host render
- * path (custom 404 and error pages, SPA page data) is refused or replaced by
- * framework output. Requesting SSR isolation therefore never silently leaves
+ * (`orchestrator/isolated-page-render.ts`), as do custom 404 and error pages
+ * (`isolated-component-render.ts`), and every remaining host render path (SPA
+ * page data) is refused. Requesting SSR isolation therefore never silently leaves
  * project code on the host realm.
  *
  * @module rendering/ssr-isolation-gate

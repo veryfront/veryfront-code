@@ -2,7 +2,14 @@ import { captureInheritedGetter } from "#veryfront/platform/compat/primordials/a
 import type { FileSystemAdapter, RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { createContext, normalizeParams, parseCookies } from "./context-builder.ts";
 import type { RouteMatch } from "./api-route-matcher.ts";
-import { createError, errorToRFC9457Response, NOT_SUPPORTED, toError } from "#veryfront/errors";
+import {
+  createError,
+  createErrorResponseFromDefinition,
+  errorToRFC9457Response,
+  NOT_SUPPORTED,
+  PROJECT_EXECUTION_UNAVAILABLE,
+  toError,
+} from "#veryfront/errors";
 import {
   detachThrowableForBoundary,
   snapshotThrowableDiagnostic,
@@ -1051,6 +1058,22 @@ async function runAgentHandoffOnHost(
   return await handler(snapshot.request);
 }
 
+/** Run a handed-back agent request on the host, or refuse it before reading it. */
+async function answerAgentHandoff(
+  handoff: WorkerAgentHandoffResponse,
+  clientRequest: Request,
+  pathname: string,
+  allowHostAgentHandoff: boolean,
+): Promise<Response> {
+  if (allowHostAgentHandoff) return await runAgentHandoffOnHost(handoff, clientRequest);
+  const refused = createErrorResponseFromDefinition(PROJECT_EXECUTION_UNAVAILABLE, {
+    detail: "This runtime does not run a project's agents for an API route",
+    instance: pathname,
+  });
+  refused.headers.set("cache-control", "no-store");
+  return refused;
+}
+
 const MAX_WORKER_HANDOFF_HEADERS = 1_024;
 
 function snapshotAgentHandoff(
@@ -1265,6 +1288,7 @@ function executeAppRouteIsolated(
   projectDir: string,
   isLocalProject: boolean,
   applicationIdentity: ApplicationIdentity | null,
+  allowHostAgentHandoff: boolean,
   projectKey?: string,
 ): Promise<Response> {
   const method = uppercaseMethod(getRequestMethod(request));
@@ -1332,7 +1356,7 @@ function executeAppRouteIsolated(
         const response = workerResponse.type === "agent-handoff"
           ? await runInProjectDir(
             handoffProjectDir,
-            () => runAgentHandoffOnHost(workerResponse, request),
+            () => answerAgentHandoff(workerResponse, request, pathname, allowHostAgentHandoff),
           )
           : workerResponseToResponse(
             workerResponse,
@@ -1363,6 +1387,7 @@ function executePagesRouteIsolated(
   projectDir: string,
   isLocalProject: boolean,
   applicationIdentity: ApplicationIdentity | null,
+  allowHostAgentHandoff: boolean,
   projectKey?: string,
 ): Promise<Response> {
   const method = uppercaseMethod(getRequestMethod(request));
@@ -1438,7 +1463,7 @@ function executePagesRouteIsolated(
         const response = workerResponse.type === "agent-handoff"
           ? await runInProjectDir(
             handoffProjectDir,
-            () => runAgentHandoffOnHost(workerResponse, request),
+            () => answerAgentHandoff(workerResponse, request, pathname, allowHostAgentHandoff),
           )
           : workerResponseToResponse(
             workerResponse,
@@ -1493,6 +1518,12 @@ export interface PreparedRouteExecutionOptions {
   readonly applicationIdentity?: ApplicationIdentity | null;
   /** Host-owned project identity for the worker pool's per-project limits. */
   readonly projectKey?: string;
+  /**
+   * Whether the server may run an agent the route hands back to it. Where the
+   * server loads no project code it registers no agents, so the route answers
+   * `project-execution-unavailable` instead.
+   */
+  readonly allowHostAgentHandoff: boolean;
 }
 
 export function executePreparedAppRoute(
@@ -1511,6 +1542,7 @@ export function executePreparedAppRoute(
     options.projectDir,
     options.isLocalProject,
     options.applicationIdentity ?? null,
+    options.allowHostAgentHandoff,
     options.projectKey,
   );
 }
@@ -1531,13 +1563,14 @@ export function executePreparedPagesRoute(
     options.projectDir,
     options.isLocalProject,
     options.applicationIdentity ?? null,
+    options.allowHostAgentHandoff,
     options.projectKey,
   );
 }
 
 export async function resolvePreparedRouteMethods(
   requestedMethod: string | undefined,
-  options: Omit<PreparedRouteExecutionOptions, "isLocalProject">,
+  options: Omit<PreparedRouteExecutionOptions, "isLocalProject" | "allowHostAgentHandoff">,
   methodOptions: { includeFrameworkOptions?: boolean } = {},
 ): Promise<readonly string[]> {
   const semanticContext = await snapshotWorkerSemanticContext();
@@ -1638,6 +1671,7 @@ export function executeAppRoute(
         routeOptions.projectDir,
         isLocalProject,
         routeOptions.applicationIdentity,
+        routeOptions.allowHostProjectCodeExecution,
         // No project key: route options carry no project identity, so the
         // pool counts the request by its read roots.
       );
@@ -1722,6 +1756,7 @@ export function executePagesRoute(
         isolatedProjectDir,
         isLocalProject,
         routeOptions.applicationIdentity,
+        routeOptions.allowHostProjectCodeExecution,
         // No project key: route options carry no project identity, so the
         // pool counts the request by its read roots.
       );

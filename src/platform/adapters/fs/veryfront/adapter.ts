@@ -1131,6 +1131,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
   /** Last successful source check and generation of the materialized snapshot. */
   private sourceSnapshotCheckedAt = 0;
   #sourceSnapshotVersion = nextSourceSnapshotGeneration();
+  #sourceRevision?: { cacheKey: string; version: number; dataGeneration: number; etag: string };
   #sourceSnapshotIdentity: string | undefined;
   #sourceSnapshotFiles: SourceSnapshotFile[] | undefined;
   private hasAppliedSourceSnapshot = false;
@@ -1247,12 +1248,22 @@ export class VeryfrontFSAdapter implements FSAdapter {
   #fetchSourceListing(
     context: ResolvedContentContext,
     signal?: AbortSignal,
+    revalidateKey?: string,
   ): ReturnType<typeof fetchSourceListingForContext> {
+    const revision = this.#sourceRevision;
+    // A reserved-data poke can replace files without advancing the snapshot
+    // version. Never pair that patched array with the old branch validator.
+    const previous = revision && revision.cacheKey === revalidateKey &&
+        revision.version === this.#sourceSnapshotVersion &&
+        revision.dataGeneration === this.#reservedDataGeneration && this.#sourceSnapshotFiles
+      ? { etag: revision.etag, files: this.#sourceSnapshotFiles }
+      : undefined;
     return fetchSourceListingForContext(
       this.client,
       context,
       this.#getSourceContentKey(context),
       signal,
+      previous,
     );
   }
 
@@ -1357,7 +1368,16 @@ export class VeryfrontFSAdapter implements FSAdapter {
     cacheKey: string,
     files: Array<{ path: string; content?: string }>,
     listing: SourceListingStart,
+    etag?: string,
   ): void {
+    this.#sourceRevision = etag
+      ? {
+        cacheKey,
+        version: this.#sourceSnapshotVersion,
+        dataGeneration: listing.dataGeneration,
+        etag,
+      }
+      : undefined;
     const retainedAt = currentTime();
     const startedAt = listing.startedAt;
     this.retainedFileList = {
@@ -1791,7 +1811,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
         this.#noteListingApplied(initializationListing);
         // Retain after the generation bump so the first read can reuse the
         // initialized snapshot even when the configured cache keeps nothing.
-        this.retainFileList(cacheKey, files, initializationListing);
+        this.retainFileList(cacheKey, files, initializationListing, fetchedListing.etag);
         return true;
       });
 
@@ -2254,7 +2274,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
             this.statOps.clearIndex();
             this.dirOps.clearTree();
           }
-          this.retainFileList(effectiveCacheKey, files, warmupListing);
+          this.retainFileList(effectiveCacheKey, files, warmupListing, fetchedListing.etag);
           return true;
         });
 
@@ -2917,7 +2937,11 @@ export class VeryfrontFSAdapter implements FSAdapter {
     // The stat index this listing can vouch for: the refreshing request's
     // credential scope and the index generation as the fetch starts.
     const indexAuthority = this.statOps.captureIndexAuthority();
-    const fetchedListing = await this.#fetchSourceListing(effectiveRefreshContext, signal);
+    const fetchedListing = await this.#fetchSourceListing(
+      effectiveRefreshContext,
+      signal,
+      cacheKey,
+    );
     throwIfAborted(signal);
     let files = fetchedListing.files;
     const result = await this.#runSourceSnapshotMutation(async () => {
@@ -2934,7 +2958,8 @@ export class VeryfrontFSAdapter implements FSAdapter {
       // newer than this listing.
       files = this.#overlayReservedDataPatches(files, refreshListing);
       const listing = { ...fetchedListing, files };
-      const sourceChanged = !sourceSnapshotsEqual(this.#sourceSnapshotFiles, files);
+      const sourceChanged = this.#sourceSnapshotFiles !== files &&
+        !sourceSnapshotsEqual(this.#sourceSnapshotFiles, files);
       if (sourceChanged) {
         this.fileListWarmupFlight = null;
         this.fileListWarmupPromise = null;
@@ -2999,7 +3024,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
       for (const key of this.branchMissRecoveryFailures.keys()) {
         if (key.startsWith(recoveryKeyPrefix)) this.branchMissRecoveryFailures.delete(key);
       }
-      this.retainFileList(cacheKey, files, refreshListing);
+      this.retainFileList(cacheKey, files, refreshListing, fetchedListing.etag);
 
       return { applied: true, sourceChanged };
     });

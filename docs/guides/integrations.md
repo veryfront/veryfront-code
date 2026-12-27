@@ -388,6 +388,25 @@ veryfront integration call gmail__list_emails --project "$VERYFRONT_PROJECT" \
   --args '{"q":"in:inbox","maxResults":1}' --json
 ```
 
+To avoid shell quoting, save the JSON object in a UTF-8 file named
+`args.json`.
+
+```json
+{ "q": "in:inbox", "maxResults": 1 }
+```
+
+Use `--args-file args.json` in place of `--args`. To read the same object
+from standard input, use `--args-file -`.
+
+```bash
+veryfront integration call gmail__list_emails --project "$VERYFRONT_PROJECT" \
+  --connection "$CONNECTION_ID" --expected-generation "$CONNECTION_GENERATION_ID" \
+  --args-file args.json --json
+```
+
+Use only one argument source per call. The input and the complete serialized
+request must each fit within 4 MiB.
+
 `--expected-generation` requires `--connection`. `status --tool` rejects
 `--scope` because the selected connection determines its scope.
 

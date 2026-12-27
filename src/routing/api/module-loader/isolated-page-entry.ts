@@ -13,6 +13,12 @@ import {
 export const ISOLATED_LAYOUT_PROPS_KEY = "__veryfrontIsolatedLayoutProps";
 
 /**
+ * Prop carrying the name and message of the error an error page presents. An
+ * `Error` cannot cross to the worker, so the entry rebuilds one as `err`.
+ */
+export const ISOLATED_ERROR_KEY = "__veryfrontIsolatedError";
+
+/**
  * Source of one render entry that imports the page and its layouts, so they
  * share a single module graph: a context created in a shared project module
  * is the same object for the layout that provides it and the page that reads
@@ -33,6 +39,7 @@ export function createIsolatedPageEntrySource(
     `component(Module${index}, ${JSON.stringify(specifier)})`
   );
   const key = JSON.stringify(ISOLATED_LAYOUT_PROPS_KEY);
+  const errorKey = JSON.stringify(ISOLATED_ERROR_KEY);
   return `import { createElement } from "react";
 ${imports.join("\n")}
 ${classifyComponentExport.toString()}
@@ -47,7 +54,11 @@ function component(namespace, specifier) {
 }
 const [Page, ...layouts] = [${components.join(", ")}];
 export default function VeryfrontIsolatedPage(props) {
-  const { [${key}]: layoutProps = [], ...pageProps } = props;
+  const { [${key}]: layoutProps = [], [${errorKey}]: error, ...pageProps } = props;
+  if (error) {
+    pageProps.err = new Error(error.message);
+    pageProps.err.name = error.name;
+  }
   let element = createElement(Page, pageProps);
   for (let index = 0; index < layouts.length; index++) {
     element = createElement(layouts[index], layoutProps[index] ?? {}, element);
