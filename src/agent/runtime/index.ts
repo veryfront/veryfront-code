@@ -6074,28 +6074,32 @@ export class AgentRuntime {
                 );
                 executionContext.projectId = cacheCtx?.projectId ?? toolContext?.projectId;
                 throwIfAborted(abortSignal);
-                const result = await traceConfiguredToolExecution({
-                  mode: "generate",
-                  agentId: this.id,
-                  toolName: tc.toolName,
-                  toolCallId: tc.toolCallId,
-                  args: toolCall.args,
-                  sensitiveInputs,
-                  admittedTurn,
-                  owner: currentMessages,
-                  failures: this.#permanentToolFailuresFor(currentMessages),
-                  prepareTerminalDispatch,
-                  toolsConfig: runtimeToolsConfig,
-                  toolApprovalRules: this.#toolApprovalRules,
-                  forwardedRemoteToolDefinitions,
-                  context: executionContext,
-                  allowedRemoteToolNames,
-                  remoteToolSources,
-                  inlineMcpServersBlocked: isInlineMcpServersBlocked(this.config),
-                  sourceIntegrationPolicy,
-                  strictConfiguredToolsOnly: hasToolReplacements,
-                  frameworkLocalTools,
-                });
+                const result = await runWithToolCallOccurrenceDispatch(
+                  { id: tc.toolCallId },
+                  () =>
+                    traceConfiguredToolExecution({
+                      mode: "generate",
+                      agentId: this.id,
+                      toolName: tc.toolName,
+                      toolCallId: tc.toolCallId,
+                      args: toolCall.args,
+                      sensitiveInputs,
+                      admittedTurn,
+                      owner: currentMessages,
+                      failures: this.#permanentToolFailuresFor(currentMessages),
+                      prepareTerminalDispatch,
+                      toolsConfig: runtimeToolsConfig,
+                      toolApprovalRules: this.#toolApprovalRules,
+                      forwardedRemoteToolDefinitions,
+                      context: executionContext,
+                      allowedRemoteToolNames,
+                      remoteToolSources,
+                      inlineMcpServersBlocked: isInlineMcpServersBlocked(this.config),
+                      sourceIntegrationPolicy,
+                      strictConfiguredToolsOnly: hasToolReplacements,
+                      frameworkLocalTools,
+                    }),
+                );
                 await this.notifyToolResult({
                   mode: "generate",
                   toolName: tc.toolName,

@@ -71,10 +71,9 @@ import { renamedPlatformToolNameCounterpart } from "#veryfront/tool/platform-too
 import { createInputRequestApprovalGate } from "#veryfront/tool/approval-input-request-gate.ts";
 import type { ToolApprovalGate } from "#veryfront/tool/approval.ts";
 import {
-  type ApprovedCallStartOptions,
-  createApprovedCallStart,
-} from "#veryfront/tool/approved-call-start.ts";
-import { isAgentIsolationEnabled } from "#veryfront/security/sandbox/worker-pool.ts";
+  confirmsApprovedStarts,
+  confirmStartWithPlatform,
+} from "#veryfront/tool/platform-start-confirmation.ts";
 import {
   type ConfirmApprovedToolStart,
   createApprovedToolStarts,
@@ -403,8 +402,8 @@ export interface RuntimeAgentStreamExecutionDeps {
   /** Canonical run UUID the host verified with that capability; approval asks are filed on it. */
   verifiedRunId?: string;
   /**
-   * Confirms the start of an approved call in the project worker; it runs only once it did.
-   * With agent isolation on, the platform that keeps the run's approvals is asked by default.
+   * Confirms the start of an approved call; it runs only once it did. With `CONFIRM_APPROVED_TOOL_STARTS`
+   * or agent isolation on, the platform that keeps the run's approvals is asked by default.
    */
   confirmApprovedToolStart?: ConfirmApprovedToolStart;
   /** Canonical run UUID the host verified with the run's terminal capability; recorded in runtime context. */
@@ -1544,24 +1543,6 @@ function createProviderReplayCheckpointRelay(): {
   };
 }
 
-/** Shorter than the limit for the whole start, so that a request without an answer is sent again. */
-const START_REQUEST_TIMEOUT_MS = 8_000;
-
-/** Lets an approved call start only on the platform's yes. A platform that cannot say so refuses it. */
-function confirmStartWithPlatform(options: ApprovedCallStartOptions): ConfirmApprovedToolStart {
-  const ask = createApprovedCallStart({
-    ...options,
-    requestTimeoutMs: START_REQUEST_TIMEOUT_MS,
-  });
-  return async ({ approvalIds, attemptId, toolName }, signal) => {
-    const answer = await ask({ approvalIds, attemptId }, signal);
-    if (answer === "unsupported") {
-      logger.warn("The platform cannot confirm the start of approved tool calls", { toolName });
-    }
-    return answer === "confirmed" ? "confirmed" : "refused";
-  };
-}
-
 export async function createRuntimeAgentStreamResponse(
   input: RuntimeRunAgentInput,
   agent: Agent,
@@ -1604,7 +1585,7 @@ export async function createRuntimeAgentStreamResponse(
     }
     : undefined;
   const confirmStart = deps.confirmApprovedToolStart ??
-    (approvalApi && isAgentIsolationEnabled() ? confirmStartWithPlatform(approvalApi) : undefined);
+    (approvalApi && confirmsApprovedStarts() ? confirmStartWithPlatform(approvalApi) : undefined);
   const starts = confirmStart && createApprovedToolStarts(confirmStart);
   const trackApprovals = (gate: ToolApprovalGate) => starts ? starts.gate(gate) : gate;
   const requestToolApproval = approvalApi

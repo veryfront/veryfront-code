@@ -130016,11 +130016,44 @@
                             "null"
                           ]
                         },
+                        "created_at": {
+                          "type": "string",
+                          "format": "date-time",
+                          "description": "When the run was created.",
+                          "example": "2026-01-01T00:00:00.123Z"
+                        },
+                        "claimed_at": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time",
+                          "description": "When this worker took the lease, if retained. Renewal preserves this time.",
+                          "example": "2026-01-01T00:00:00.123Z"
+                        },
+                        "last_heartbeat_at": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time",
+                          "description": "Last stored run heartbeat. Run events can advance it independently of lease renewal and worker heartbeat.",
+                          "example": "2026-01-01T00:00:00.123Z"
+                        },
                         "lease_expires_at": {
                           "type": [
                             "string",
                             "null"
                           ]
+                        },
+                        "finished_at": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time",
+                          "description": "When the run finished, if recorded.",
+                          "example": "2026-01-01T00:00:00.123Z"
                         },
                         "effective_deadline_at": {
                           "type": "string",
@@ -130104,7 +130137,11 @@
                         "latest_event_id",
                         "latest_external_event_sequence",
                         "lease_owner",
+                        "created_at",
+                        "claimed_at",
+                        "last_heartbeat_at",
                         "lease_expires_at",
+                        "finished_at",
                         "worker_session"
                       ]
                     },
@@ -131495,11 +131532,44 @@
                             "null"
                           ]
                         },
+                        "created_at": {
+                          "type": "string",
+                          "format": "date-time",
+                          "description": "When the run was created.",
+                          "example": "2026-01-01T00:00:00.123Z"
+                        },
+                        "claimed_at": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time",
+                          "description": "When this worker took the lease, if retained. Renewal preserves this time.",
+                          "example": "2026-01-01T00:00:00.123Z"
+                        },
+                        "last_heartbeat_at": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time",
+                          "description": "Last stored run heartbeat. Run events can advance it independently of lease renewal and worker heartbeat.",
+                          "example": "2026-01-01T00:00:00.123Z"
+                        },
                         "lease_expires_at": {
                           "type": [
                             "string",
                             "null"
                           ]
+                        },
+                        "finished_at": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time",
+                          "description": "When the run finished, if recorded.",
+                          "example": "2026-01-01T00:00:00.123Z"
                         },
                         "effective_deadline_at": {
                           "type": "string",
@@ -131589,7 +131659,11 @@
                         "latest_event_id",
                         "latest_external_event_sequence",
                         "lease_owner",
+                        "created_at",
+                        "claimed_at",
+                        "last_heartbeat_at",
                         "lease_expires_at",
+                        "finished_at",
                         "worker_session",
                         "event_id_encoding"
                       ]
@@ -132977,11 +133051,44 @@
                             "null"
                           ]
                         },
+                        "created_at": {
+                          "type": "string",
+                          "format": "date-time",
+                          "description": "When the run was created.",
+                          "example": "2026-01-01T00:00:00.123Z"
+                        },
+                        "claimed_at": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time",
+                          "description": "When this worker took the lease, if retained. Renewal preserves this time.",
+                          "example": "2026-01-01T00:00:00.123Z"
+                        },
+                        "last_heartbeat_at": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time",
+                          "description": "Last stored run heartbeat. Run events can advance it independently of lease renewal and worker heartbeat.",
+                          "example": "2026-01-01T00:00:00.123Z"
+                        },
                         "lease_expires_at": {
                           "type": [
                             "string",
                             "null"
                           ]
+                        },
+                        "finished_at": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time",
+                          "description": "When the run finished, if recorded.",
+                          "example": "2026-01-01T00:00:00.123Z"
                         },
                         "effective_deadline_at": {
                           "type": "string",
@@ -133071,7 +133178,11 @@
                         "latest_event_id",
                         "latest_external_event_sequence",
                         "lease_owner",
+                        "created_at",
+                        "claimed_at",
+                        "last_heartbeat_at",
                         "lease_expires_at",
+                        "finished_at",
                         "worker_session",
                         "event_id_encoding"
                       ]
@@ -135322,11 +135433,44 @@
                             "null"
                           ]
                         },
+                        "created_at": {
+                          "type": "string",
+                          "format": "date-time",
+                          "description": "When the run was created.",
+                          "example": "2026-01-01T00:00:00.123Z"
+                        },
+                        "claimed_at": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time",
+                          "description": "When this worker took the lease, if retained. Renewal preserves this time.",
+                          "example": "2026-01-01T00:00:00.123Z"
+                        },
+                        "last_heartbeat_at": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time",
+                          "description": "Last stored run heartbeat. Run events can advance it independently of lease renewal and worker heartbeat.",
+                          "example": "2026-01-01T00:00:00.123Z"
+                        },
                         "lease_expires_at": {
                           "type": [
                             "string",
                             "null"
                           ]
+                        },
+                        "finished_at": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time",
+                          "description": "When the run finished, if recorded.",
+                          "example": "2026-01-01T00:00:00.123Z"
                         },
                         "effective_deadline_at": {
                           "type": "string",
@@ -135410,7 +135554,11 @@
                         "latest_event_id",
                         "latest_external_event_sequence",
                         "lease_owner",
+                        "created_at",
+                        "claimed_at",
+                        "last_heartbeat_at",
                         "lease_expires_at",
+                        "finished_at",
                         "worker_session"
                       ]
                     },

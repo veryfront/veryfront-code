@@ -352,6 +352,86 @@ void checkTypes;
 
 // Exercise the canonical decoder boundary rather than a transport that already decoded emptiness.
 describe("contract response decoding", () => {
+  it("decodes stored run timestamps on numeric and exact worker claims and renewals", async () => {
+    const { readVeryfrontApiResponse } = await import(
+      "#veryfront/platform/adapters/veryfront-api-transport.ts"
+    );
+    const { createExecutionApi } = await import("./execution.generated.ts");
+    const worker_id = "22222222-2222-4222-8222-222222222222";
+    const run_id = "run-1";
+    const created_at = "2026-01-01T00:00:00.123Z";
+    type Timestamps = {
+      created_at: string;
+      claimed_at: string | null;
+      last_heartbeat_at: string | null;
+      finished_at: string | null;
+    };
+    const cases: Timestamps[] = [
+      {
+        created_at,
+        claimed_at: "2026-01-01T00:00:01.234Z",
+        last_heartbeat_at: "2026-01-01T00:00:02.345Z",
+        finished_at: "2026-01-01T00:00:03.456Z",
+      },
+      { created_at, claimed_at: null, last_heartbeat_at: null, finished_at: null },
+    ];
+    for (const timestamps of cases) {
+      const run = {
+        run_id,
+        conversation_id: "33333333-3333-4333-8333-333333333333",
+        message_id: "44444444-4444-4444-8444-444444444444",
+        project_id: null,
+        agent_id: "researcher",
+        status: "running",
+        request_snapshot: null,
+        latest_event_id: 1,
+        latest_external_event_sequence: 0,
+        lease_owner: worker_id,
+        lease_expires_at: "2026-01-01T00:01:00.000Z",
+        worker_session: null,
+        ...timestamps,
+      } satisfies NonNullable<
+        & ApiResult<"claimAgentWorkerRun", false>["run"]
+        & ApiResult<"renewAgentWorkerRunLease", false>["run"]
+      >;
+      const exact = {
+        ...run,
+        latest_event_id: "1",
+        event_id_encoding: "postgres-bigint-decimal-v1",
+      } satisfies NonNullable<
+        & ApiResult<"claimExactAgentWorkerRun", false>["run"]
+        & ApiResult<"renewExactAgentWorkerRunLease", false>["run"]
+      >;
+      const api = createExecutionApi({
+        transport: {
+          request(path, init = {}) {
+            const response = path.endsWith("/exact")
+              ? { run: exact }
+              : { run, outcome: path.endsWith("/claim") ? "claimed" : "renewed" };
+            return readVeryfrontApiResponse(
+              Response.json(response),
+              init,
+              "https://api.veryfront.org" + path,
+            );
+          },
+        },
+      });
+      const path = { worker_id, run_id };
+      for (
+        const result of [
+          await api.claimAgentWorkerRun({ path }),
+          await api.claimExactAgentWorkerRun({ path }),
+          await api.renewAgentWorkerRunLease({ path }),
+          await api.renewExactAgentWorkerRunLease({ path }),
+        ]
+      ) {
+        assert(result.run);
+        const { created_at, claimed_at, last_heartbeat_at, finished_at }: Timestamps = result.run;
+        assertEquals({ created_at, claimed_at, last_heartbeat_at, finished_at }, timestamps);
+      }
+    }
+  });
+
   it("accepts bodyless 200 successes with the canonical decoder", async () => {
     const { readVeryfrontApiResponse } = await import(
       "#veryfront/platform/adapters/veryfront-api-transport.ts"

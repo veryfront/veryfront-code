@@ -17,6 +17,18 @@ Affected exports
 
 - `src/api/contract/api.generated#components changed`
 
+### Breaking: Worker claim and lease renewal timestamps
+
+The run returned by `claimAgentWorkerRun`, `claimExactAgentWorkerRun`,
+`renewAgentWorkerRunLease` and `renewExactAgentWorkerRunLease` now includes the
+stored timestamps returned by the API. When constructing typed response fixtures,
+include `created_at`, `claimed_at`, `last_heartbeat_at` and `finished_at` on each
+run. `created_at` is a string; the other three fields accept a string or null.
+
+Affected exports
+
+- `src/api/contract/api.generated#operations changed`
+
 ### Added: Schedule activation reports whether a schedule already existed
 
 Each result from `activateSourceSchedules` can now include `created`. It is
