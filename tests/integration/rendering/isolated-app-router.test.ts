@@ -265,6 +265,19 @@ export default function Page() { throw new Error("wrapped", { cause: notFound() 
     });
   });
 
+  it("shows the loading component for a control result thrown inside it, as the host does", async () => {
+    await inProject({
+      "app/loading.tsx": `export default function Loading() { return <p>Loading</p>; }`,
+      "app/moved/page.tsx": `import { redirect } from "veryfront";
+export default function Page() { throw redirect("/new"); }
+`,
+    }, async (projectDir) => {
+      const host = await render(projectDir, "moved", false);
+      assertStringIncludes(host, "<p>Loading</p>");
+      assertEquals(await render(projectDir, "moved", true), host);
+    });
+  });
+
   it("refuses a page that reads the environment through the framework", async () => {
     await inProject({
       "app/layout.tsx": ROOT_LAYOUT,
