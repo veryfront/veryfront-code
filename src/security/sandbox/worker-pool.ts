@@ -2844,6 +2844,7 @@ let _apiIsolation = false;
 let _dataIsolation = false;
 let _ssrIsolation = false;
 let _agentIsolation = false;
+let _middlewareIsolation = false;
 let _posture: IsolationPosture | null = null;
 
 /** What one isolation surface was asked for versus what it resolved to. */
@@ -2869,6 +2870,7 @@ export interface IsolationPosture {
   data: IsolationSurfacePosture;
   ssr: IsolationSurfacePosture;
   agents: IsolationSurfacePosture;
+  middleware: IsolationSurfacePosture;
   /**
    * Whether this runtime can prepare isolated API route source at all
    * (security/sandbox/isolation-capability.ts). When false with
@@ -2896,24 +2898,32 @@ function resolveFlags(): void {
   const dataFlag = getHostEnvBoolean("WORKER_ISOLATION_DATA", false);
   const ssrFlag = getHostEnvBoolean("WORKER_ISOLATION_SSR", false);
   const agentsFlag = getHostEnvBoolean("WORKER_ISOLATION_AGENTS", false);
+  const middlewareFlag = getHostEnvBoolean("WORKER_ISOLATION_MIDDLEWARE", false);
   const apiRequested = master && apiFlag;
   _dataIsolation = master && dataFlag;
   _ssrIsolation = master && ssrFlag;
   _agentIsolation = master && agentsFlag;
+  _middlewareIsolation = master && middlewareFlag;
 
   const preparationSupported = isIsolatedApiPreparationSupported();
   const hostExecutionGranted = isHostProjectExecutionOverrideEnabled();
   _apiIsolation = apiRequested;
   _flagsResolved = true;
 
-  const effectiveSurfaces = [_apiIsolation, _dataIsolation, _ssrIsolation, _agentIsolation]
-    .filter(Boolean).length;
+  const effectiveSurfaces = [
+    _apiIsolation,
+    _dataIsolation,
+    _ssrIsolation,
+    _agentIsolation,
+    _middlewareIsolation,
+  ].filter(Boolean).length;
   _posture = {
     master,
     api: { requested: apiRequested, effective: _apiIsolation },
     data: { requested: _dataIsolation, effective: _dataIsolation },
     ssr: { requested: _ssrIsolation, effective: _ssrIsolation },
     agents: { requested: _agentIsolation, effective: _agentIsolation },
+    middleware: { requested: _middlewareIsolation, effective: _middlewareIsolation },
     apiPreparationSupported: preparationSupported,
     hostExecutionGranted,
     inForce: effectiveSurfaces > 0,
@@ -2933,14 +2943,16 @@ function resolveFlags(): void {
           "WORKER_ISOLATION_DATA",
           "WORKER_ISOLATION_SSR",
           "WORKER_ISOLATION_AGENTS",
+          "WORKER_ISOLATION_MIDDLEWARE",
         ],
         workerIsolationApi: apiFlag,
         workerIsolationData: dataFlag,
         workerIsolationSsr: ssrFlag,
         workerIsolationAgents: agentsFlag,
+        workerIsolationMiddleware: middlewareFlag,
       },
     );
-  } else if (!master && (apiFlag || dataFlag || ssrFlag || agentsFlag)) {
+  } else if (!master && (apiFlag || dataFlag || ssrFlag || agentsFlag || middlewareFlag)) {
     logger.warn(
       "Worker isolation surface flags are set but WORKER_ISOLATION_ENABLED is not; every surface resolves to off",
       {
@@ -2949,6 +2961,7 @@ function resolveFlags(): void {
         workerIsolationData: dataFlag,
         workerIsolationSsr: ssrFlag,
         workerIsolationAgents: agentsFlag,
+        workerIsolationMiddleware: middlewareFlag,
       },
     );
   } else {
@@ -2964,6 +2977,7 @@ function resolveFlags(): void {
       workerIsolationData: _dataIsolation,
       workerIsolationSsr: _ssrIsolation,
       workerIsolationAgents: _agentIsolation,
+      workerIsolationMiddleware: _middlewareIsolation,
       apiPreparationSupported: preparationSupported,
     });
   }
@@ -3009,6 +3023,7 @@ export function getIsolationPosture(): IsolationPosture {
     data: { requested: false, effective: false },
     ssr: { requested: false, effective: false },
     agents: { requested: false, effective: false },
+    middleware: { requested: false, effective: false },
     apiPreparationSupported: isIsolatedApiPreparationSupported(),
     hostExecutionGranted: false,
     inForce: false,
@@ -3062,6 +3077,16 @@ export function isSSRIsolationEnabled(): boolean {
 export function isAgentIsolationEnabled(): boolean {
   resolveFlags();
   return _agentIsolation;
+}
+
+/**
+ * Whether a server that may not run project code sends root middleware to the
+ * project worker instead of refusing the request.
+ * Controlled by WORKER_ISOLATION_MIDDLEWARE=1 (requires WORKER_ISOLATION_ENABLED=1).
+ */
+export function isMiddlewareIsolationEnabled(): boolean {
+  resolveFlags();
+  return _middlewareIsolation;
 }
 
 function getHostNonNegativeInteger(key: string): number | undefined {

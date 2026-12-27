@@ -4175,6 +4175,8 @@ const WORK_HANDLERS: Record<ProjectWorkKind, () => Promise<ProjectWorkHandler>> 
   agent: async () =>
     (await import("#veryfront/agent/hosted/worker-agent-work.ts")).runWorkerAgentWork,
   task: async () => (await import("#veryfront/task/worker-task-work.ts")).runWorkerTaskWork,
+  middleware: async () =>
+    (await import("#veryfront/middleware/worker-middleware-work.ts")).runWorkerMiddleware,
 };
 
 function loadWorkHandler(kind: ProjectWorkKind): Promise<ProjectWorkHandler> {

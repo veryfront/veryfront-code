@@ -108,6 +108,18 @@ store need no confirmation.
 Project environment variables are available while a tool or a `system` function
 runs, not while a module loads.
 
+With `WORKER_ISOLATION_MIDDLEWARE=1`, a server that may not run project code
+itself runs the project's root `middleware.ts` in the project worker, in a
+process of its own. Without it, such a server answers `503` for a project that
+has middleware. The middleware behaves as it does elsewhere, with these limits:
+
+- It must start reading the request body before it calls `next()`.
+- It can read at most 10 MiB of a body, and return at most 10 MiB of its own. A
+  body it passes on has no limit.
+- A response body it transforms is sent when it is complete, not as a stream.
+- It may run for 30 seconds, without the time `next()` takes.
+- If the worker stops or runs out of time, the server answers `503`.
+
 The project worker also runs the project's tasks. A module's tasks are listed
 without the project's environment variables, so which tasks it exports cannot
 depend on them. The host starts their child

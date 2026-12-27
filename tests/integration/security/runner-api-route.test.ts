@@ -34,9 +34,19 @@ const SCENARIOS: Array<{ name: string; scenario: string; env: Record<string, str
     env: { WORKER_ISOLATION_ENABLED: "1", WORKER_ISOLATION_API: "1" },
   },
   {
-    name: "does not skip project middleware, which no runner serves",
+    name: "does not skip project middleware, which this runner does not serve",
     scenario: "middleware",
     env: RUNNER_SETTINGS,
+  },
+  {
+    name: "answers from behind project middleware that runs in a runner process",
+    scenario: "runner-middleware",
+    // One thread per kind of work: middleware must not hold the one its route needs.
+    env: {
+      ...RUNNER_SETTINGS,
+      WORKER_ISOLATION_MIDDLEWARE: "1",
+      WORKER_MAX_THREADS_PER_PROJECT: "1",
+    },
   },
 ];
 

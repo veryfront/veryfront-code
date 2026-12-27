@@ -238,7 +238,7 @@ const GUARDED_SURFACES: Record<
   },
   "src/server/runtime-handler/project-middleware.ts": {
     surface: "Project middleware",
-    guards: 13,
+    guards: 15,
   },
   "src/server/runtime-handler/project-runtime-context.ts": {
     surface: "Project runtime context capability",

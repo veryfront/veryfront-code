@@ -134,15 +134,35 @@ async function mayHaveMiddleware(path: string, adapter: RuntimeAdapter): Promise
   }
 }
 
+const MIDDLEWARE_FILES = ["middleware.ts", "middleware.js", "middleware.mjs"];
+
+/**
+ * The project's root middleware file, without reading it. A failed lookup
+ * throws: a server that cannot tell must not answer as if there were none.
+ */
+export async function findMiddlewareFile(
+  projectDir: string,
+  adapter: RuntimeAdapter,
+): Promise<string | undefined> {
+  for (const middlewareFile of MIDDLEWARE_FILES) {
+    try {
+      await adapter.fs.stat(join(projectDir, middlewareFile));
+      return middlewareFile;
+    } catch (error) {
+      if (!isNotFoundError(error)) throw error;
+    }
+  }
+  return undefined;
+}
+
 export async function loadMiddlewareFile(
   projectDir: string,
   adapter: RuntimeAdapter,
   options: MiddlewareLoadOptions = {},
 ): Promise<MiddlewareFunction[]> {
-  const middlewareFiles = ["middleware.ts", "middleware.js", "middleware.mjs"];
   const allowHostExecution = isExplicitHostProjectCodeExecutionAllowed(options);
 
-  for (const middlewareFile of middlewareFiles) {
+  for (const middlewareFile of MIDDLEWARE_FILES) {
     const middlewarePath = join(projectDir, middlewareFile);
     // Shared runtimes may inspect project-scoped metadata to determine that no
     // middleware exists, but they must never read or evaluate a discovered

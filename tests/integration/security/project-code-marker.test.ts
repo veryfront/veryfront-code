@@ -142,7 +142,12 @@ const PROJECT_CODE: Record<string, ProjectCodeCase> = {
     answer: REFUSED_PAGE,
     answerWithoutIsolation: REFUSED_ROUTE,
   },
-  middleware: { project: "middleware", runs: "refused", answer: "runtime for project middleware" },
+  middleware: {
+    project: "middleware",
+    runs: "own process",
+    answer: "api-route output",
+    answerWithoutIsolation: "runtime for project middleware",
+  },
 };
 
 /** Files that only export data: evaluating the module is all there is to see. */
@@ -158,6 +163,7 @@ const PROJECT_PROCESSES = {
   WORKER_ISOLATION_DATA: "1",
   WORKER_ISOLATION_SSR: "1",
   WORKER_ISOLATION_AGENTS: "1",
+  WORKER_ISOLATION_MIDDLEWARE: "1",
   WORKER_ISOLATION_PROCESS: "1",
   // Any program that runs its arguments is a launcher.
   WORKER_ISOLATION_PROCESS_LAUNCHER: "/usr/bin/env",
@@ -294,8 +300,6 @@ describe("where project code runs", () => {
       // The process ID also tells a worker thread of the server from a process.
       for (const mark of run.marks) {
         assertNotEquals(mark.pid, run.serverPid, `${mark.kind} ran in the server\n${run.log}`);
-        // A refused root middleware also keeps the API route behind it from running.
-        assert(kindsOf(project).includes(mark.kind), `${mark.kind} ran\n${run.log}`);
       }
       for (const kind of kindsOf(project)) assertRunsAsStated(run, kind);
     });
