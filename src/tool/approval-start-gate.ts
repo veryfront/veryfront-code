@@ -5,7 +5,7 @@
  */
 
 import { PERMISSION_DENIED } from "#veryfront/errors";
-import { getCurrentToolCallOccurrenceIdentity } from "#veryfront/runtime/tool-call-occurrence.ts";
+import { getCurrentToolCallInvocation } from "#veryfront/runtime/tool-call-occurrence.ts";
 import { pushPrivateArray } from "#veryfront/security/private-array.ts";
 import { createPrivateAsyncLocalStorage } from "#veryfront/security/private-async-context.ts";
 import { createPrivateMap } from "#veryfront/security/private-map.ts";
@@ -92,16 +92,6 @@ interface ApprovedCall {
 
 const currentStarts = createPrivateAsyncLocalStorage<StartScope>();
 
-/** A provider may reuse a call id in a later turn, so the runtime's occurrence comes first. */
-function callKey(toolCallId: string | undefined): string | undefined {
-  const dispatched = getCurrentToolCallOccurrenceIdentity();
-  return dispatched && (toolCallId === undefined || dispatched.toolCallId === toolCallId)
-    ? `occurrence:${dispatched.occurrenceId}`
-    : toolCallId === undefined
-    ? undefined
-    : `call:${toolCallId}`;
-}
-
 function refuseStart(toolName: string, cause?: unknown): never {
   throw PERMISSION_DENIED.create({
     detail: `The approved ${toolName} call was not started, because its start was not confirmed. ` +
@@ -139,7 +129,7 @@ export function createApprovedToolStarts(
 
   const scope: StartScope = {
     confirm: async ({ toolName, approved, toolCallId, abortSignal }) => {
-      const key = callKey(toolCallId);
+      const key = getCurrentToolCallInvocation();
       const call = key === undefined ? undefined : calls.get(key);
       if (call) await (call.start ??= askToStart(call, toolCallId, abortSignal));
       // The approval was given, so it must be here to be named.
@@ -154,7 +144,8 @@ export function createApprovedToolStarts(
   return {
     gate: (gate) =>
       inheritAccountApprovalRules(async (request, signal) => {
-        const key = callKey(request.toolCallId);
+        // Not the call id: a provider may reuse it, also for calls that run side by side.
+        const key = getCurrentToolCallInvocation();
         let decision: ToolApprovalDecision | undefined;
         try {
           decision = await gate(request, signal);
@@ -168,11 +159,11 @@ export function createApprovedToolStarts(
           return refuseStart(request.toolName);
         }
         let known = calls.get(key);
-        // A call that already started is over, so a reused call id begins a new one.
-        if (!known || known.start) known = { toolName: request.toolName, approvalIds: [] };
-        for (let index = 0; index < known.approvalIds.length; index++) {
+        // An approval given again changes nothing, also once the start was asked for.
+        for (let index = 0; known && index < known.approvalIds.length; index++) {
           if (known.approvalIds[index] === approvalId) return decision;
         }
+        if (!known || known.start) known = { toolName: request.toolName, approvalIds: [] };
         pushPrivateArray(known.approvalIds, approvalId);
         calls.set(key, known);
         return decision;

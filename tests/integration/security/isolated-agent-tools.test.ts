@@ -28,6 +28,10 @@ import { normalizeSourceIntegrationPolicy } from "#veryfront/integrations/source
 import { registerModelProvider } from "#veryfront/provider";
 import { assertWorkerAgentSupported } from "#veryfront/agent/hosted/worker-agent-stand-ins.ts";
 import { isAgentKnowledgeTool } from "#veryfront/agent/runtime/knowledge-tools.ts";
+import {
+  runWithToolCallOccurrenceDispatch,
+  runWithToolCallOccurrences,
+} from "#veryfront/runtime/tool-call-occurrence.ts";
 import { requireToolApproval, type ToolApprovalDecision } from "#veryfront/tool/approval.ts";
 import { createApprovedToolStarts } from "#veryfront/tool/approval-start-gate.ts";
 import { hasTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
@@ -341,6 +345,11 @@ describe("agent tools in the project worker", () => {
     await assertRejects(() => inRun(() => transfer.execute({ query: "10" }, {})));
   });
 
+  const asDispatched = <T>(operation: () => T): T =>
+    runWithToolCallOccurrences(() =>
+      runWithToolCallOccurrenceDispatch({ id: "call-1" }, operation)
+    );
+
   /** Resumes of one run whose `pay` call needs two approvals. Each resume is one attempt. */
   async function payWithTwoApprovals() {
     const { tools } = await discover(createSharedServerContext());
@@ -363,11 +372,13 @@ describe("agent tools in the project worker", () => {
         publishDataEvent: ({ type }) => void events.push(type),
       };
       return inRun(() =>
-        starts.run(async () => {
-          // A rule of the account asks first, and then the tool itself.
-          const refusal = await requireToolApproval("pay", {}, { query: "10" }, context);
-          return refusal ?? await tools.get("pay")!.execute({ query: "10" }, context);
-        })
+        asDispatched(() =>
+          starts.run(async () => {
+            // A rule of the account asks first, and then the tool itself.
+            const refusal = await requireToolApproval("pay", {}, { query: "10" }, context);
+            return refusal ?? await tools.get("pay")!.execute({ query: "10" }, context);
+          })
+        )
       );
     };
     return { events, resume };

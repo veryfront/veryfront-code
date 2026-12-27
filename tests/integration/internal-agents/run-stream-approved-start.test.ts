@@ -4,6 +4,7 @@ import { it } from "#veryfront/testing/bdd.ts";
 import { agent as createAgent } from "#veryfront/agent";
 import { AgentRunSessionManager } from "#veryfront/internal-agents/session-manager.ts";
 import { createRuntimeAgentStreamResponse } from "#veryfront/internal-agents/run-stream.ts";
+import { runWithToolCallOccurrenceDispatch } from "#veryfront/runtime/tool-call-occurrence.ts";
 import { requireToolApproval } from "#veryfront/tool/approval.ts";
 import {
   type ApprovedToolStart,
@@ -59,18 +60,19 @@ it("asks the host to confirm the start of a call that the run's checker approved
           stream: (_messages, context) =>
             Promise.resolve(
               new ReadableStream<Uint8Array>({
-                async start(controller) {
-                  const call = { ...context, toolCallId: "call-1" };
-                  outcomes.push(await requireToolApproval("pay", {}, { amount: 10 }, call));
-                  outcomes.push(
-                    await confirmApprovedToolStart({
-                      toolName: "pay",
-                      approved: true,
-                      toolCallId: "call-1",
-                    }).then(() => "ran", () => "refused"),
-                  );
-                  controller.close();
-                },
+                start: (controller) =>
+                  runWithToolCallOccurrenceDispatch({ id: "call-1" }, async () => {
+                    const call = { ...context, toolCallId: "call-1" };
+                    outcomes.push(await requireToolApproval("pay", {}, { amount: 10 }, call));
+                    outcomes.push(
+                      await confirmApprovedToolStart({
+                        toolName: "pay",
+                        approved: true,
+                        toolCallId: "call-1",
+                      }).then(() => "ran", () => "refused"),
+                    );
+                    controller.close();
+                  }),
               }),
             ),
         }),

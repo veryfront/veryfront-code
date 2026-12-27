@@ -18,6 +18,8 @@ const dispatch = createPrivateAsyncLocalStorage<
   Readonly<{ occurrenceId: string; toolCallId: string }>
 >();
 
+const invocation = createPrivateAsyncLocalStorage<string>();
+
 /** Internal hosted streaming opt-in. No application context can enable admissions. */
 export function runWithToolCallOccurrences<T>(operation: () => T): T {
   return enabled.run(true, operation);
@@ -42,9 +44,21 @@ export function runWithToolCallOccurrenceDispatch<T>(
   operation: () => T,
 ): T {
   const occurrenceId = getToolCallOccurrence(call);
-  return occurrenceId
-    ? dispatch.run(Object.freeze({ occurrenceId, toolCallId: call.id }), operation)
-    : operation();
+  const dispatched = () =>
+    occurrenceId
+      ? dispatch.run(Object.freeze({ occurrenceId, toolCallId: call.id }), operation)
+      : operation();
+  return enabled.getStore()
+    ? invocation.run(occurrenceId ?? randomUUID(), dispatched)
+    : dispatched();
+}
+
+/**
+ * Tells the running call apart from every other call of its run: its occurrence, or an identity of
+ * this dispatch alone when it has none, as a call resumed from an earlier runtime may.
+ */
+export function getCurrentToolCallInvocation(): string | undefined {
+  return invocation.getStore();
 }
 
 const resumedDispatch = createPrivateAsyncLocalStorage<
