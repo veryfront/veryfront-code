@@ -2,7 +2,7 @@
   "repository": "veryfront/veryfront-api",
   "commit": "fb5d835c1059cc9ca35b17a4e55328abd457e182",
   "path": "src/api/contracts/generated/openapi.sdk.json",
-  "sha256": "fd533bfff0e5752510ca430963b8daac75bd069c51b102a1794ed8fbca1d184a",
+  "sha256": "f15774a48233b8b24bd4904df8d8752effb97b536daac38e1a9289acca76e839",
   "baseSha256": "60519b7bbd35c57f0b8c1781643581162db007a6d7b5c96e302c46a2efc67d32",
   "toolTargets": {
     "repository": "veryfront/veryfront-api",
@@ -43,5 +43,13 @@
     "path": "src/api/contracts/generated/openapi.sdk.json",
     "sourceSha256": "6ba899d6bbf42f1cbe442bd8969dfd1b20b99f4c479b1ab6d7cd2ca043af30fd",
     "change": "Apply only the optional exact name query parameter on listEnvironments."
+  },
+  "scheduleResponses": {
+    "repository": "veryfront/veryfront-api",
+    "pullRequest": 10374,
+    "commit": "3587464e615bd6da70e35f6546625c04b67ca2e2",
+    "path": "src/api/contracts/generated/openapi.sdk.json",
+    "sourceSha256": "e0db6eb05a6a753aa12c2b4966326b7e6d674247b467fa2a51a5a99028ac7b01",
+    "change": "Add cron, runtime_target, concurrency, next_run_at, health_status and health.max_staleness_seconds only to list, get, update and create (201) schedule responses."
   }
 }

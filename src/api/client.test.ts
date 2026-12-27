@@ -264,6 +264,74 @@ void checkTypes;
 
 // Exercise the canonical decoder boundary rather than a transport that already decoded emptiness.
 describe("contract response decoding", () => {
+  it("decodes schedule health and keeps nested values alongside the flat fields", async () => {
+    const { readVeryfrontApiResponse } = await import(
+      "#veryfront/platform/adapters/veryfront-api-transport.ts"
+    );
+    const { createExecutionApi } = await import("./execution.generated.ts");
+    // Selected fields from a schedule response with a staleness budget configured.
+    const record = {
+      schedule: "0 6 * * *",
+      cron: "0 6 * * *",
+      runtime_target_kind: "environment",
+      runtime_target_environment_id: "22222222-2222-4222-8222-222222222222",
+      runtime_target_branch_id: null,
+      runtime_target: {
+        kind: "environment",
+        environment_id: "22222222-2222-4222-8222-222222222222",
+        branch_id: null,
+      },
+      concurrency_policy: "Forbid",
+      concurrency: { policy: "Forbid" },
+      health: { maxStalenessSeconds: 86400, max_staleness_seconds: 86400 },
+      health_status: {
+        state: "healthy",
+        evaluated_at: "2026-12-27T13:42:06.732Z",
+        age_seconds: null,
+        last_run_at: "2026-12-27T06:00:24.636244Z",
+      },
+      next_run_at: "2026-12-28T06:00:00.000Z",
+    } as const;
+    const api = createExecutionApi({
+      transport: {
+        request(path, init = {}) {
+          const created = init.method === "POST";
+          const body = created
+            ? { schedule: record }
+            : path.endsWith("/schedules")
+            ? { data: [record] }
+            : record;
+          return readVeryfrontApiResponse(
+            Response.json(body, { status: created ? 201 : 200 }),
+            init,
+            "https://api.veryfront.org" + path,
+          );
+        },
+      },
+    });
+    const project = { project_reference: "project" };
+    const path = { ...project, schedule_id: "schedule" };
+    const page = await api.listSchedules({ path: project });
+    const found = await api.getSchedule({ path });
+    const updated = await api.updateSchedule({ path, body: { schedule: record.schedule } });
+    const created = await api.createSchedule({
+      path: project,
+      body: { name: "Daily", target: { kind: "task", id: "daily" }, schedule: record.schedule },
+    });
+    assert(page.data[0]);
+    for (const result of [page.data[0], found, updated, created.schedule]) {
+      assertEquals(result.cron, result.schedule);
+      assertEquals(result.runtime_target.kind, result.runtime_target_kind);
+      assertEquals(result.runtime_target.environment_id, result.runtime_target_environment_id);
+      assertEquals(result.runtime_target.branch_id, result.runtime_target_branch_id);
+      assertEquals(result.concurrency.policy, result.concurrency_policy);
+      assert(result.health);
+      assertEquals(result.health.max_staleness_seconds, result.health.maxStalenessSeconds);
+      assertEquals(result.health_status, record.health_status);
+      assertEquals(result.next_run_at, record.next_run_at);
+    }
+  });
+
   it("accepts bodyless 200 successes with the canonical decoder", async () => {
     const { readVeryfrontApiResponse } = await import(
       "#veryfront/platform/adapters/veryfront-api-transport.ts"
