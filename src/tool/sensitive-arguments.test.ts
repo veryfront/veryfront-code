@@ -4,7 +4,7 @@ import { assertEquals, assertRejects, assertThrows } from "#veryfront/testing/as
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { dynamicTool, tool } from "./factory.ts";
 import { role, type ToolApproval, type ToolApprovalRequest } from "./approval.ts";
-import { createInputRequestApprovalGate } from "./approval-input-request-gate.ts";
+import { createTestApprovalGate } from "./approval-gate.test-helpers.ts";
 import { createToolsFromHostDefinitions } from "./host-tools.ts";
 import { toolToProviderDefinition } from "./registry.ts";
 import { readSensitiveArguments } from "./sensitive-arguments.ts";
@@ -108,7 +108,7 @@ describe("sensitiveArguments", () => {
     const bodies: { tool_call?: unknown }[] = [];
     await pay().execute(ARGS, {
       toolCallId: "call-1",
-      requestToolApproval: createInputRequestApprovalGate({
+      requestToolApproval: createTestApprovalGate({
         apiUrl: "http://api.test",
         authToken: "maker-token",
         runId: "run-1",

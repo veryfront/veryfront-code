@@ -29,8 +29,8 @@ describe("agent/hosted/tool-approval-capability", () => {
       apiUrl: "https://api.example.test",
       authToken: "synthetic-host-only-approval",
       runId: "synthetic-run",
-      fetch: (_url, init) => {
-        events.push("request");
+      fetch: (url, init) => {
+        events.push(String(url).endsWith("/start") ? "start" : "request");
         const body = JSON.parse(String(init?.body));
         return Promise.resolve(Response.json({
           ...body,
@@ -52,7 +52,12 @@ describe("agent/hosted/tool-approval-capability", () => {
     });
 
     assertEquals(decision?.approved, true);
-    assertEquals(events, ["hold synthetic-run", "request", "release synthetic-run"]);
+    assertEquals(events, [
+      "hold synthetic-run",
+      "request",
+      "start",
+      "release synthetic-run",
+    ]);
   });
   for (const decision of ["approve", "deny"] as const) {
     it(`${decision === "approve" ? "records" : "does not record"} the request hash of an occurrence whose call was ${decision === "approve" ? "approved" : "denied"}`, async () => {

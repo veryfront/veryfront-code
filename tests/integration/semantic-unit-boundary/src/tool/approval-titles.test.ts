@@ -9,13 +9,13 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { tool } from "#veryfront/tool/factory.ts";
 import { list, type ToolApprovalRequest } from "#veryfront/tool/approval.ts";
-import { createInputRequestApprovalGate } from "#veryfront/tool/approval-input-request-gate.ts";
+import { createTestApprovalGate } from "#veryfront/tool/approval-gate.test-helpers.ts";
 import { role } from "#veryfront/tool";
 import { wrapRemoteToolSourceWithMcpPolicy } from "#veryfront/agent/mcp-tool-policy.ts";
 
 /** A gate that records the input request it sends and approves the call. */
 function recordingGate(bodies: Record<string, unknown>[]) {
-  return createInputRequestApprovalGate({
+  return createTestApprovalGate({
     apiUrl: "http://api.test",
     authToken: "maker-token",
     runId: "run-1",

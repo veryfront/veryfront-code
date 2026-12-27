@@ -12,7 +12,7 @@ import { createToolsFromHostDefinitions, type HostToolSet } from "./host-tools.t
 import { tool } from "./factory.ts";
 import { role, user } from "./approval.ts";
 import type { ToolApprovalDecision, ToolApprovalRequest } from "./approval.ts";
-import { createInputRequestApprovalGate } from "./approval-input-request-gate.ts";
+import { createTestApprovalGate } from "./approval-gate.test-helpers.ts";
 import { createToolsFromRemoteDefinitions } from "./remote-source-tools.ts";
 import { toolToProviderDefinition } from "./registry.ts";
 import { getRemoteToolProvenance } from "./remote-tool-provenance.ts";
@@ -926,7 +926,7 @@ describe("tool/host-tools", () => {
             new Response(JSON.stringify(opened.get(key)!.resource), { status: 201 }),
           );
         };
-        const gate = createInputRequestApprovalGate({
+        const gate = createTestApprovalGate({
           apiUrl: "http://api.test",
           authToken: "maker-token",
           runId: "run-1",

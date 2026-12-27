@@ -8,12 +8,12 @@ import { parseAccountApprovalRules } from "#veryfront/tool/account-approval-rule
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { tool } from "#veryfront/tool/factory.ts";
-import { createInputRequestApprovalGate } from "#veryfront/tool/approval-input-request-gate.ts";
+import { createTestApprovalGate } from "#veryfront/tool/approval-gate.test-helpers.ts";
 import { markTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
 import { executeConfiguredTool } from "#veryfront/agent/runtime/tool-helpers.ts";
 
 Deno.test("account approval rules do not depend on Promise.prototype.then", async () => {
-  const requestToolApproval = createInputRequestApprovalGate({
+  const requestToolApproval = createTestApprovalGate({
     apiUrl: "http://api.test",
     authToken: "run-token",
     runId: "33333333-3333-4333-a333-333333333333",
@@ -102,7 +102,7 @@ const CHANGES: [string, Rule, boolean, object, PropertyKey, PropertyDescriptor][
 
 for (const [change, rule, readOnly, target, key, descriptor] of CHANGES) {
   Deno.test(`account approval rules do not depend on ${change}`, async () => {
-    const requestToolApproval = createInputRequestApprovalGate({
+    const requestToolApproval = createTestApprovalGate({
       apiUrl: "http://api.test",
       authToken: "run-token",
       runId: "33333333-3333-4333-a333-333333333333",
@@ -174,7 +174,7 @@ const HOOKS: [string, Rule, [object, PropertyKey, PropertyDescriptor][]][] = [
 for (const [change, rule, patches] of HOOKS) {
   Deno.test(`account approval rules do not depend on ${change}`, async () => {
     const body = JSON.stringify({ data: [rule] });
-    const requestToolApproval = createInputRequestApprovalGate({
+    const requestToolApproval = createTestApprovalGate({
       apiUrl: "http://api.test",
       authToken: "run-token",
       runId: "33333333-3333-4333-a333-333333333333",

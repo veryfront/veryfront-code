@@ -18,7 +18,7 @@ import {
 import { startHostedChildForkRuntimeWithHostTools } from "../hosted/child-fork-runtime-start.ts";
 import { runWithToolCallOccurrences } from "#veryfront/runtime/tool-call-occurrence.ts";
 import { role, type ToolApproval, type ToolApprovalGate } from "#veryfront/tool/approval.ts";
-import { createInputRequestApprovalGate } from "#veryfront/tool/approval-input-request-gate.ts";
+import { createTestApprovalGate } from "#veryfront/tool/approval-gate.test-helpers.ts";
 import type { RemoteToolSource } from "#veryfront/tool";
 import { markTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
 import type { Agent } from "../types.ts";
@@ -35,7 +35,7 @@ const DESTRUCTIVE_RULE = { match: { destructive: true }, requires: { approval: t
 function platformRun(...answers: Array<() => Response>) {
   const reads: string[] = [];
   const asked: Parameters<ToolApprovalGate>[0][] = [];
-  const platform = createInputRequestApprovalGate({
+  const platform = createTestApprovalGate({
     apiUrl: "http://api.test",
     authToken: "run-token",
     runId: RUN_ID,
@@ -406,7 +406,7 @@ describe("account approval rules on a call", () => {
   it("stops waiting for the rules when the run is cancelled", async () => {
     let answer = () => {};
     const run = new AbortController();
-    const requestToolApproval = createInputRequestApprovalGate({
+    const requestToolApproval = createTestApprovalGate({
       apiUrl: "http://api.test",
       authToken: "run-token",
       runId: RUN_ID,

@@ -13,7 +13,7 @@ import {
   type ToolApprovalPolicy,
   type ToolApprovalRequest,
 } from "./approval.ts";
-import { createInputRequestApprovalGate } from "./approval-input-request-gate.ts";
+import { createTestApprovalGate } from "./approval-gate.test-helpers.ts";
 import { getRuntimeAgentMarkdownDefinitionSchema } from "#veryfront/agent/runtime/agent-definition.ts";
 import {
   agentToolApprovalPolicy,
@@ -26,7 +26,7 @@ type SentInit = { body?: string };
 /** A gate whose API answers each call with the next reply, recording what was sent. */
 function recordingGate(replies: Array<{ body: unknown; status?: number }>) {
   const sent: Array<{ url: string; body?: Record<string, unknown> }> = [];
-  const gate = createInputRequestApprovalGate({
+  const gate = createTestApprovalGate({
     apiUrl: "http://api.test",
     authToken: "maker-token",
     runId: "run-1",

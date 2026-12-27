@@ -5,7 +5,7 @@ import {
   bindToolCallStartOccurrence,
   runWithToolCallOccurrenceDispatch,
 } from "#veryfront/runtime/tool-call-occurrence.ts";
-import { createInputRequestApprovalGate } from "./approval-input-request-gate.ts";
+import { createTestApprovalGate } from "./approval-gate.test-helpers.ts";
 import {
   readRegisteredMcpServer,
   registeredToolCall,
@@ -73,7 +73,7 @@ describe("the identity of an approved call", () => {
 
   it("is remembered for an approved call without an MCP server, not for a denied one", async () => {
     for (const decision of ["approve", "deny"]) {
-      const gate = createInputRequestApprovalGate({
+      const gate = createTestApprovalGate({
         apiUrl: "http://api.test",
         authToken: "maker-token",
         runId: "run-1",

@@ -4,7 +4,7 @@ import { assertEquals, assertThrows } from "#veryfront/testing/assert";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { tool } from "./factory.ts";
 import { list, type ToolApprovalRequest } from "./approval.ts";
-import { createInputRequestApprovalGate } from "./approval-input-request-gate.ts";
+import { createTestApprovalGate } from "./approval-gate.test-helpers.ts";
 import { fillToolApprovalSummary } from "./approval-summary.ts";
 
 const SUMMARY = "Transfer {amount} {currency} to {recipient}";
@@ -27,7 +27,7 @@ async function askedRequest(
   summary?: string,
 ): Promise<Record<string, unknown> | undefined> {
   let body: Record<string, unknown> | undefined;
-  const gate = createInputRequestApprovalGate({
+  const gate = createTestApprovalGate({
     apiUrl: "http://api.test",
     authToken: "maker-token",
     runId: "run-1",

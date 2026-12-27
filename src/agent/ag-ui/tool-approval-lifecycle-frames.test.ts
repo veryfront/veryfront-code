@@ -5,7 +5,7 @@ import { defineSchema } from "#veryfront/schemas/index.ts";
 import { tool } from "#veryfront/tool/factory.ts";
 import { role } from "#veryfront/tool/approval.ts";
 import type { ToolExecutionContext } from "#veryfront/tool/types.ts";
-import { createInputRequestApprovalGate } from "#veryfront/tool/approval-input-request-gate.ts";
+import { createTestApprovalGate } from "#veryfront/tool/approval-gate.test-helpers.ts";
 import { createHostedChatRuntimeAgentAdapter } from "../hosted/chat-runtime-agent-adapter.ts";
 import type { Agent } from "../types.ts";
 import { createAgUiHandler } from "./handler.ts";
@@ -48,7 +48,7 @@ function approvingGate() {
       created_at: "2099-01-01T00:01:00.000Z",
     },
   }];
-  return createInputRequestApprovalGate({
+  return createTestApprovalGate({
     apiUrl: "http://api.test",
     authToken: "maker-token",
     runId: row.run_id,

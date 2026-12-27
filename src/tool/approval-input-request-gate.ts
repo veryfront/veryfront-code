@@ -123,6 +123,10 @@ const HELD_POLL_SECONDS = 20;
 const HELD_POLL_MARGIN_MS = 5_000;
 /** Polls that keep failing past the request's expiry give up after this long, as expired. */
 const EXPIRY_GRACE_MS = 60_000;
+/** How long an approved call waits for the platform to confirm its start before it is given up. */
+const START_GRACE_MS = 60_000;
+/** How the platform answers a path it has no route for, unlike a request it cannot find. */
+const ROUTE_NOT_FOUND = "Route not found";
 /** The Runs API's limit on a tool call id and a tool name. */
 const MAX_RUNS_IDENTIFIER_LENGTH = 128;
 /** How long a gated call waits for a decision when its policy names no expiry. */
@@ -173,6 +177,9 @@ const stringSlice = String.prototype.slice;
 const stringToLowerCase = String.prototype.toLowerCase;
 const objectHasOwn = Object.hasOwn;
 const NativeSet = Set;
+const NativeMap = Map;
+const mapGet = Map.prototype.get;
+const mapSet = Map.prototype.set;
 const setHas = Set.prototype.has;
 const setAdd = Set.prototype.add;
 const randomUUID = crypto.randomUUID.bind(crypto);
@@ -388,6 +395,58 @@ function createGate(
         return undefined;
       },
     );
+  // One attempt per request for as long as this gate lives: a call that asks twice here is still one attempt.
+  const attempts = new NativeMap<string, string>();
+  /**
+   * Tells the platform that this attempt runs the approved call, and returns once it agrees. When another attempt
+   * already started the call, or no answer arrives, it throws and the call does not run. A lost answer is asked
+   * for again as the same attempt, which gets the same answer. A platform without this step runs the call as before.
+   */
+  const start = async (toolName: string, inputRequestId: string, signal?: AbortSignal) => {
+    let attemptId = apply(mapGet, attempts, [inputRequestId]) as string | undefined;
+    if (attemptId === undefined) {
+      attemptId = randomUUID() as string;
+      apply(mapSet, attempts, [inputRequestId, attemptId]);
+    }
+    const deadline = dateNow() + START_GRACE_MS;
+    for (;;) {
+      try {
+        const { response, body } = await observePrivatePromise(
+          send(`/input-requests/${encodeSegment(inputRequestId)}/start`, {
+            method: "POST",
+            signal,
+            body: privateJsonStringify({ attempt_id: attemptId }),
+          }),
+        );
+        if (isTransientStatus(response.status)) throw new TransientApprovalFailure(response, body);
+        const answer = (body ?? {}) as { attempt_id?: unknown; code?: unknown; detail?: unknown };
+        if (response.ok) {
+          if (answer.attempt_id === attemptId) return;
+          throw INVALID_ARGUMENT.create({
+            detail: `The start of the approved ${toolName} call was not confirmed. It did not run.`,
+          });
+        }
+        if (
+          response.status === 404 && typeof answer.detail === "string" &&
+          apply(stringStartsWith, answer.detail, [ROUTE_NOT_FOUND])
+        ) return;
+        if (response.status === 409 && answer.code === "approval_already_started") {
+          throw INVALID_ARGUMENT.create({
+            detail:
+              `Another attempt already started the approved ${toolName} call, so it may already have run. ` +
+              "It was not run again. Check its effect before asking for it again.",
+          });
+        }
+        throw failure(response, body);
+      } catch (error) {
+        if (signal?.aborted || !isRetryableFailure(error) || dateNow() > deadline) throw error;
+        agentLogger.warn("Could not confirm the start of an approved tool call; retrying", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      await wait(pollIntervalMs, signal);
+    }
+  };
   /**
    * Every request on the run about this exact call: the same tool call id, tool, MCP server, arguments and rules,
    * open no longer than this call's expiry allows. `occurrence` narrows it to one occurrence of the call; null takes
@@ -781,6 +840,7 @@ function createGate(
     }
     await announce("updated", current);
     const decision = toDecision(current);
+    if (decision.approved) await start(request.toolName, current.input_request_id, signal);
     if (decision.approved && occurrence) {
       // An explicitly resumed call uses the original request's occurrence.
       const asked = adopted ? created.metadata?.tool_call_occurrence : occurrence;

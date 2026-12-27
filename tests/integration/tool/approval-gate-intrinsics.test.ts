@@ -1,7 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { createInputRequestApprovalGate } from "#veryfront/tool/approval-input-request-gate.ts";
+import { createTestApprovalGate } from "#veryfront/tool/approval-gate.test-helpers.ts";
 import { snapshotToolApprovalPolicy } from "#veryfront/tool/approval.ts";
 
 const ASKED_RULES = {
@@ -32,7 +32,7 @@ describe("approval gate serialization intrinsics", () => {
         }],
       })),
     ];
-    const gate = createInputRequestApprovalGate({
+    const gate = createTestApprovalGate({
       apiUrl: "http://api.test",
       authToken: "maker-token",
       runId: "run-1",
@@ -94,7 +94,7 @@ describe("approval gate serialization intrinsics", () => {
         }],
       })),
     ];
-    const gate = createInputRequestApprovalGate({
+    const gate = createTestApprovalGate({
       apiUrl: "http://api.test",
       authToken: "maker-token",
       runId: "run-1",
@@ -130,7 +130,7 @@ describe("approval gate serialization intrinsics", () => {
   it("asks with the real expiry and request timeout when project code replaces Date, AbortSignal and timers", async () => {
     const sent: Array<{ expires_at: string }> = [];
     let timedOut = false;
-    const gate = createInputRequestApprovalGate({
+    const gate = createTestApprovalGate({
       apiUrl: "http://api.test",
       authToken: "maker-token",
       runId: "run-1",
@@ -172,7 +172,7 @@ describe("approval gate serialization intrinsics", () => {
   });
   it("polls the request it opened even when project code replaces encodeURIComponent", async () => {
     const polled: string[] = [];
-    const gate = createInputRequestApprovalGate({
+    const gate = createTestApprovalGate({
       apiUrl: "http://api.test",
       authToken: "maker-token",
       runId: "run-1",
