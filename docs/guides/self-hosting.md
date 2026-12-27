@@ -108,9 +108,16 @@ come from different releases or environments. A run that finds no room within te
 seconds fails and can be retried. A task that waits for its child runs keeps its
 place.
 
+The project worker runs the project's evals too: it loads their datasets and
+runs their metrics and checks. The host calls the eval's agent or tool and the
+models of judges, reads dataset files, and stores the report. A dataset file
+must be inside the project. An eval whose own code calls a Veryfront Cloud model
+through an agent fails with an error that names the reason. Use an eval of that
+agent.
+
 The host evaluates no other project primitive while the setting is on: runs of
-workflows and evals fail with an error, and prompts, resources, schedules and
-webhooks are not found.
+workflows fail with an error, and prompts, resources, schedules and webhooks are
+not found.
 
 For supported fixed REST tools, create a local source with the exact canonical
 tool IDs the application grants:

@@ -1,4 +1,5 @@
 import { resolveRuntimeModel } from "#veryfront/agent/runtime/model-resolution.ts";
+import { resolveHostManagedJudgeModel } from "#veryfront/agent/runtime/host-model-resolver.ts";
 import {
   createModelRuntimeResolverAbortGuard,
   resolveAgentModelTransport,
@@ -61,9 +62,15 @@ export async function withJudgeModel<T>(
 ): Promise<T> {
   if (model && typeof model === "object") return await call(model);
   const projectRunResolver = createProjectRunInferenceModelResolver();
-  if (!projectRunResolver) return await call(await resolveAmbientJudgeModel(model, signal));
+  // Inside a project worker the host routes the model and makes its calls.
+  const hostModel = projectRunResolver ? undefined : await settleUnlessAborted(
+    resolveHostManagedJudgeModel(model ?? DEFAULT_JUDGE_MODEL),
+    signal,
+  );
+  const resolver = projectRunResolver ?? hostModel?.resolver;
+  if (!resolver) return await call(await resolveAmbientJudgeModel(model, signal));
 
-  const guard = createModelRuntimeResolverAbortGuard(projectRunResolver, signal);
+  const guard = createModelRuntimeResolverAbortGuard(resolver, signal);
   try {
     signal?.throwIfAborted();
     // A cancelled evaluation stops waiting for the catalog at once, as on the
@@ -74,9 +81,9 @@ export async function withJudgeModel<T>(
         agentId: "eval-judge",
         config: { model: model ?? DEFAULT_JUDGE_MODEL },
         context: undefined,
-        modelOverride: undefined,
+        modelOverride: hostModel?.modelId,
         mode: "generate",
-        resolveModelRuntime: projectRunResolver,
+        resolveModelRuntime: resolver,
       }),
       signal,
     );

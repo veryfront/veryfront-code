@@ -5,7 +5,7 @@
  * @module server/handlers/request/api/project-work-runner
  */
 
-import { UNKNOWN_ERROR } from "#veryfront/errors";
+import { isVeryfrontError, PROJECT_WORKER_RESTARTED, UNKNOWN_ERROR } from "#veryfront/errors";
 import { isAbsolute, join } from "#veryfront/compat/path";
 import { prepareHandlerModule } from "#veryfront/routing/api/module-loader/loader.ts";
 import { snapshotWorkerSemanticContext } from "#veryfront/routing/api/route-executor.ts";
@@ -28,6 +28,8 @@ import type { HandlerContext } from "../../types.ts";
 
 /** Describing a module and building a system prompt hold up the start of a run. */
 export const PREPARATION_TIMEOUT_MS = 60_000;
+/** A run's own deadline ends its work. This only bounds a run that has none. */
+export const PROJECT_RUN_TIMEOUT_MS = 7 * 24 * 60 * 60_000;
 
 /** Variables that hold the run's own credential, which stays in the server. */
 const SERVER_ONLY_VARIABLES = ["VERYFRONT_API_TOKEN", "VERYFRONT_API_TOKEN_FILE"];
@@ -104,4 +106,19 @@ export async function prepareProjectWork(
     }
     return JSON.parse(response.output);
   };
+}
+
+/**
+ * Ask the module's handler to describe it, in the worker its work runs in, so
+ * that this needs no worker of its own.
+ */
+export async function requestModuleDescription(run: RunProjectWork): Promise<unknown> {
+  const describe = () => run({ op: "describe-module" }, { timeoutMs: PREPARATION_TIMEOUT_MS });
+  try {
+    return await describe();
+  } catch (error) {
+    if (!isVeryfrontError(error) || error.slug !== PROJECT_WORKER_RESTARTED.slug) throw error;
+    // Another module may have stopped the shared worker. One that stops it itself does so again.
+    return await describe();
+  }
 }

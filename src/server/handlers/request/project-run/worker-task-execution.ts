@@ -14,12 +14,7 @@ import { createProjectDiscoveryConfig, type DiscoveryResult } from "#veryfront/d
 import { discoverItemsWith } from "#veryfront/discovery/discovery-engine.ts";
 import { taskHandler } from "#veryfront/discovery/handlers/task-handler.ts";
 import { type DiscoveryHandler, DiscoveryUnavailableError } from "#veryfront/discovery/types.ts";
-import {
-  getErrorMessage,
-  INVALID_ARGUMENT,
-  isVeryfrontError,
-  PROJECT_WORKER_RESTARTED,
-} from "#veryfront/errors";
+import { getErrorMessage, INVALID_ARGUMENT } from "#veryfront/errors";
 import type { WorkerHostServices } from "#veryfront/security/sandbox/worker-types.ts";
 import type { TaskExecutionLifecycle } from "#veryfront/task/run-definition.ts";
 import { TASK_EXECUTION_FAILED_CODE, type TaskRunResult } from "#veryfront/task/runner.ts";
@@ -42,7 +37,11 @@ import {
   shouldCacheCompletedDiscovery,
   summarizeDiscoveryFailures,
 } from "../api/project-discovery.ts";
-import { PREPARATION_TIMEOUT_MS, type RunProjectWork } from "../api/project-work-runner.ts";
+import {
+  PROJECT_RUN_TIMEOUT_MS,
+  requestModuleDescription,
+  type RunProjectWork,
+} from "../api/project-work-runner.ts";
 import {
   createProjectModuleLoader,
   isProjectWorkOverload,
@@ -53,9 +52,6 @@ import { getProjectRunObservationAbortReason } from "./observation-request.ts";
 import type { HostSchemaCapture } from "./schema-capture.ts";
 
 const logger = serverLogger.component("project-run-execute");
-
-/** The run's own deadline ends a task. This only bounds a task that has none. */
-const TASK_TIMEOUT_MS = 7 * 24 * 60 * 60_000;
 
 /** A task the worker described, and how to run work in its module. */
 class WorkerTask {
@@ -74,21 +70,9 @@ interface DiscoveredTasks {
 /** Tasks per discovery, which already stands for one state of the project's source. */
 const discoveredTasks = new WeakMap<DiscoveryResult, Promise<DiscoveredTasks>>();
 
-/** Describe the module in the worker its tasks run in, so that this needs no worker of its own. */
-async function requestDescription(run: RunProjectWork): Promise<unknown> {
-  const describe = () => run({ op: "describe-module" }, { timeoutMs: PREPARATION_TIMEOUT_MS });
-  try {
-    return await describe();
-  } catch (error) {
-    if (!isVeryfrontError(error) || error.slug !== PROJECT_WORKER_RESTARTED.slug) throw error;
-    // Another module may have stopped the shared worker. One that stops it itself does so again.
-    return await describe();
-  }
-}
-
 async function describeTaskModule(run: RunProjectWork): Promise<Record<string, WorkerTask>> {
   const described = getWorkerTaskModuleDescriptionSchema().safeParse(
-    await requestDescription(run),
+    await requestModuleDescription(run),
   );
   if (!described.success) {
     throw INVALID_ARGUMENT.create({ detail: "The module's tasks cannot be described" });
@@ -273,7 +257,7 @@ export async function executeWorkerTaskRun(
     };
     const output = await task.run(work, {
       signal,
-      timeoutMs: TASK_TIMEOUT_MS,
+      timeoutMs: PROJECT_RUN_TIMEOUT_MS,
       hostServices: createTaskHostServices(options, progress),
       // Whoever cancelled the run is told that its code has stopped.
       waitForStop: true,

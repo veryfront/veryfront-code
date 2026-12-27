@@ -105,6 +105,7 @@ import {
   readSchemaValidationErrors,
   type SchemaValidationError,
 } from "#veryfront/schemas/validation-errors.ts";
+import { join as joinPath } from "#veryfront/compat/path";
 import { CONTROL_PLANE_RUNS_PATH_PREFIX } from "#veryfront/channels/control-plane.ts";
 import {
   requireHostPrivateApiHttps,
@@ -194,6 +195,7 @@ import {
 } from "#veryfront/task/run-output-limit.ts";
 import { type DiscoveredEval, findEvalById, resolveEvalById } from "#veryfront/eval/discovery.ts";
 import { runHostedEval } from "#veryfront/eval/runner.ts";
+import { isAgentIsolationEnabled } from "#veryfront/security/sandbox/worker-pool.ts";
 import { createToolAdapter, resolveToolTargetId } from "#veryfront/eval/tool-adapter.ts";
 import {
   type AgentServiceEvalAdapterConfig,
@@ -5658,7 +5660,31 @@ function createEvalAdapterConfig(input: {
   };
 }
 
+/** Run an eval. A run its project worker had no room for asks for another attempt. */
 async function executeEvalRun(
+  ...args: Parameters<typeof runEvalRequest>
+): Promise<ProjectRunExecuteResponse> {
+  const deps = args[3];
+  const startedAt = deps.now();
+  try {
+    return await runEvalRequest(...args);
+  } catch (error) {
+    if (!isAgentIsolationEnabled()) throw error;
+    const { WorkerEvalUnavailableError } = await import(
+      "./project-run/worker-eval-execution.ts"
+    );
+    if (!(error instanceof WorkerEvalUnavailableError)) throw error;
+    return {
+      success: false,
+      error: error.message,
+      logs: null,
+      duration_ms: Math.max(0, deps.now() - startedAt),
+      retryable: true,
+    };
+  }
+}
+
+async function runEvalRequest(
   request: ProjectRunExecuteRequest,
   ctx: HandlerContext,
   req: Request,
@@ -5678,16 +5704,21 @@ async function executeEvalRun(
   const progressLogger = options.summaryOnly
     ? createKnowledgeEventLogger(progressLogs, "Eval progress logs were truncated")
     : undefined;
-  assertProjectModulesRunHere("Evals");
+  const workerEvals = isAgentIsolationEnabled()
+    ? await import("./project-run/worker-eval-execution.ts")
+    : undefined;
   const discovery = await deps.ensureProjectDiscovery(ctx);
+  const workerLoader = workerEvals?.createWorkerEvalLoader(ctx);
   const evalLookup = {
     projectDir: ctx.projectDir,
     adapter: ctx.adapter,
     config: ctx.config,
     debug: ctx.debug,
     allowHostProjectCodeExecution: ctx.allowHostProjectCodeExecution,
+    ...(workerLoader ? { moduleLoader: workerLoader.moduleLoader } : {}),
   };
   let evalItem = await deps.findEvalById(evalId, evalLookup);
+  workerLoader?.assertDescribed();
 
   if (!evalItem) {
     // Discovery skips files that fail to load. Resolve again to name the cause.
@@ -5709,41 +5740,43 @@ async function executeEvalRun(
     }
   }
 
+  const { id: foundEvalId } = evalItem;
+  const invalidInput = (errors: SchemaValidationError[]): ProjectRunExecuteResponse => ({
+    success: false,
+    error: `Eval "${foundEvalId}" input failed inputSchema validation: ${
+      formatSchemaValidationErrors(errors)
+    }`,
+    error_code: INPUT_VALIDATION_FAILED_CODE,
+    error_detail: { errors },
+    logs: null,
+    duration_ms: Math.max(0, deps.now() - startedAt),
+  });
+  const uncompilableSchema = () =>
+    INVALID_ARGUMENT.create({
+      detail: `Eval "${foundEvalId}" inputSchema could not be compiled`,
+    });
   if (evalItem.definition.inputSchema !== undefined) {
     const check = await checkDeclaredSchema(evalItem.definition.inputSchema, request.input);
-    if (check.outcome === "invalid") {
-      return {
-        success: false,
-        error: `Eval "${evalItem.id}" input failed inputSchema validation: ${
-          formatSchemaValidationErrors(check.errors)
-        }`,
-        error_code: INPUT_VALIDATION_FAILED_CODE,
-        error_detail: { errors: check.errors },
-        logs: null,
-        duration_ms: Math.max(0, deps.now() - startedAt),
-      };
-    }
-    if (check.outcome === "schema_uncompilable") {
-      throw INVALID_ARGUMENT.create({
-        detail: `Eval "${evalItem.id}" inputSchema could not be compiled`,
-      });
-    }
+    if (check.outcome === "invalid") return invalidInput(check.errors);
+    if (check.outcome === "schema_uncompilable") throw uncompilableSchema();
   }
 
   const config = request.config ?? {};
   const definition = withEvalRunConfig(evalItem.definition, config);
+  function logFinishedCase(event: { index: number; total: number; repetition: number }): void {
+    progressLogger?.info("Eval case completed", {
+      case_index: event.index + 1,
+      total_cases: event.total,
+      repetition: event.repetition,
+    });
+  }
   function createEvalProgressOptions(): Pick<RunEvalOptions, "signal" | "onProgress"> {
     return {
       ...(options.signal ? { signal: options.signal } : {}),
       ...(options.summaryOnly
         ? {
           onProgress: (event) => {
-            if (event.type !== "record-finished") return;
-            progressLogger?.info("Eval case completed", {
-              case_index: event.index + 1,
-              total_cases: event.total,
-              repetition: event.repetition,
-            });
+            if (event.type === "record-finished") logFinishedCase(event);
           },
         }
         : {}),
@@ -5817,8 +5850,32 @@ async function executeEvalRun(
     ...createEvalProgressOptions(),
   };
   options.signal?.throwIfAborted();
-  options.onExecutionOwned?.();
-  const report = await deps.runEval(definition, runOptions);
+  let report: EvalReport;
+  if (workerEvals) {
+    const outcome = await workerEvals.runWorkerEval(definition, {
+      adapters,
+      baseDir: ctx.projectDir,
+      runId: request.runId,
+      input: request.input,
+      signal: options.signal,
+      recordTimeoutMs: runOptions.recordTimeoutMs,
+      readTextFile: runOptions.readTextFile ??
+        ((path) => projectFs.readFile(joinPath(ctx.projectDir, path))),
+      ...(options.summaryOnly ? { onProgress: logFinishedCase } : {}),
+      context: {
+        authToken: getRuntimeApiToken(req, ctx),
+        projectId: request.projectId,
+        projectSlug: ctx.projectSlug,
+      },
+      onExecutionOwned: options.onExecutionOwned,
+    });
+    if (outcome.outcome === "invalid-input") return invalidInput(outcome.errors);
+    if (outcome.outcome === "schema-uncompilable") throw uncompilableSchema();
+    report = outcome.report;
+  } else {
+    options.onExecutionOwned?.();
+    report = await deps.runEval(definition, runOptions);
+  }
   options.signal?.throwIfAborted();
   const failed = Math.max(report.summary.failed, countFailedEvalRecords(report));
   const projectReference = ctx.projectSlug ?? request.projectId;

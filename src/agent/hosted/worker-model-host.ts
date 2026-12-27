@@ -30,6 +30,12 @@ import {
   shouldUseApplicationInferenceRuntime,
 } from "../runtime/application-inference-admission.ts";
 import { resolveRuntimeModel, routesDirectWithoutCatalog } from "../runtime/model-resolution.ts";
+import {
+  type AgentModelRuntimeResolver,
+  revokeModelRuntimeResolver,
+  withModelRuntimeResolverCatalog,
+} from "../runtime/model-transport.ts";
+import { createProjectRunInferenceModelResolver } from "../runtime/project-run-inference-credential.ts";
 import { createExecutorModelBroker } from "./executor-model-bridge.ts";
 import { parseExecutorModelData } from "./executor-model-schema.ts";
 import {
@@ -151,6 +157,12 @@ export function createHostAgentModelService(
     deadline: Date.now() + OPERATION_TIMEOUT_MS,
   });
 
+  // The request may be part of a project run, which pays with its own inference
+  // credential. The resolver is drawn once and revoked with the request.
+  let projectRun: { resolver: AgentModelRuntimeResolver | undefined } | undefined;
+  const projectRunResolver = (): AgentModelRuntimeResolver | undefined =>
+    (projectRun ??= { resolver: createProjectRunInferenceModelResolver() }).resolver;
+
   const admissionOf = (admissionId: string): PrivateApplicationInferenceRuntime => {
     const admission = admissions.get(admissionId);
     if (!admission) throw new TypeError("Application inference run is not admitted");
@@ -164,12 +176,18 @@ export function createHostAgentModelService(
     const admission = admissionId === undefined ? undefined : admissionOf(admissionId);
     if (model?.startsWith("local/")) return { managed: false };
     // An admitted run calls with its own credential, whatever the request holds.
-    if (!admission && !isVeryfrontCloudEnabled()) return { managed: false };
+    const projectResolver = admission ? undefined : projectRunResolver();
+    if (!admission && !projectResolver && !isVeryfrontCloudEnabled()) return { managed: false };
     let modelId: string;
     try {
       if (admission) {
         // Routed from the served catalog as the admitted run's credential sees it.
         modelId = await admission.prepareAgent(() => resolveRuntimeModel(model));
+      } else if (projectResolver) {
+        modelId = await withModelRuntimeResolverCatalog(
+          projectResolver,
+          () => resolveRuntimeModel(model),
+        );
       } else {
         if (!routesDirectWithoutCatalog(model)) await warmVeryfrontCloudCatalog();
         modelId = resolveRuntimeModel(model);
@@ -184,12 +202,12 @@ export function createHostAgentModelService(
       if (brokers.size >= MAX_MODELS_PER_REQUEST) {
         throw new TypeError("Too many managed models for one request");
       }
-      const resolveAdmitted = admission?.runtimeOptions.resolveModelRuntime;
+      const resolvePrivate = admission?.runtimeOptions.resolveModelRuntime ?? projectResolver;
       brokers.set(
         key,
         createExecutorModelBroker({
           resolveModelRuntime: (id) =>
-            runInRequestContext(() => resolveAdmitted ? resolveAdmitted(id) : resolveModel(id)),
+            runInRequestContext(() => resolvePrivate ? resolvePrivate(id) : resolveModel(id)),
           allowedModelIds: new Set([modelId]),
         }),
       );
@@ -372,6 +390,7 @@ export function createHostAgentModelService(
     const end = () => {
       for (const streamId of streams.keys()) void closeStream(streamId);
       brokers.clear();
+      revokeModelRuntimeResolver(projectRun?.resolver);
       for (const admissionId of admissions.keys()) finish(admissionId, "cancelled");
     };
     if (signal.aborted) end();

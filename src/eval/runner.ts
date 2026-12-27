@@ -266,7 +266,8 @@ async function runToolTarget(
   return { input, result };
 }
 
-function emitEvalRuntimeMetrics(report: EvalReport): void {
+/** Count the results of a finished eval in this process. */
+export function emitEvalRuntimeMetrics(report: EvalReport): void {
   const baseAttributes = {
     eval_id: report.definitionId,
     target_kind: report.targetKind,
