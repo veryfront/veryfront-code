@@ -405,81 +405,105 @@ function isNameOnly(node: SyntaxNode, parent: SyntaxNode, key: string): boolean 
   }
 }
 
+function syntaxPlugins(path: string): Array<"jsx" | "typescript"> {
+  if (/\.[cm]?jsx?$/.test(path)) return ["jsx"];
+  return path.endsWith(".tsx") ? ["typescript", "jsx"] : ["typescript"];
+}
+
+const MODULE_DECLARATIONS = new Set([
+  "ImportDeclaration",
+  "ExportNamedDeclaration",
+  "ExportAllDeclaration",
+]);
+
+/** A runtime import or re-export of a module that can load code. */
+function isLoaderModuleDeclaration(node: SyntaxNode): boolean {
+  if (!MODULE_DECLARATIONS.has(node.type)) return false;
+  if (node.importKind === "type" || node.exportKind === "type") return false;
+  return LOADER_MODULES.has(literalText(node.source) ?? "");
+}
+
+/** `import(x)` of a computed target, or of a module that can load code. */
+function isLoadingImportCall(node: SyntaxNode): boolean {
+  if (node.type !== "CallExpression") return false;
+  if (!isNode(node.callee) || node.callee.type !== "Import") return false;
+  const target = literalText((node.arguments as unknown[])[0]);
+  return target === undefined || LOADER_MODULES.has(target);
+}
+
+/** A value reference to a loader, or `globalThis["Worker"]`. */
+function isLoaderReference(node: SyntaxNode, parent: SyntaxNode, key: string): boolean {
+  if (node.type === "Identifier") {
+    return LOADER_NAMES.has(node.name as string) && !isNameOnly(node, parent, key);
+  }
+  if (node.type !== "MemberExpression" && node.type !== "OptionalMemberExpression") return false;
+  return node.computed === true && LOADER_NAMES.has(literalText(node.property) ?? "");
+}
+
+function* childNodes(node: SyntaxNode): Generator<[SyntaxNode, string]> {
+  for (const [key, value] of Object.entries(node)) {
+    if (SKIPPED_KEYS.has(key)) continue;
+    for (const child of [value].flat()) {
+      if (isNode(child)) yield [child, key];
+    }
+  }
+}
+
 function countLoaders(source: string, path = "source.ts"): number {
   const program = parse(source, {
     sourceType: "module",
     errorRecovery: true,
-    plugins: /\.[cm]?jsx?$/.test(path)
-      ? ["jsx"]
-      : path.endsWith(".tsx")
-      ? ["typescript", "jsx"]
-      : ["typescript"],
+    plugins: syntaxPlugins(path),
   }).program as unknown as SyntaxNode;
-  let count = 0;
 
-  function visit(node: SyntaxNode, parent: SyntaxNode, key: string): void {
-    if (node.type.startsWith("TS") && !TYPESCRIPT_VALUE_NODES.has(node.type)) return;
-    if (
-      (node.type === "ImportDeclaration" && node.importKind !== "type") ||
-      ((node.type === "ExportNamedDeclaration" || node.type === "ExportAllDeclaration") &&
-        node.exportKind !== "type")
-    ) {
-      if (LOADER_MODULES.has(literalText(node.source) ?? "")) count++;
-    }
-    const isImportCall = node.type === "CallExpression" && isNode(node.callee) &&
-      node.callee.type === "Import";
-    if (isImportCall || node.type === "ImportExpression") {
-      const target = literalText(isImportCall ? (node.arguments as unknown[])[0] : node.source);
-      if (target === undefined || LOADER_MODULES.has(target)) count++;
-    }
-    if (
-      node.type === "Identifier" && LOADER_NAMES.has(node.name as string) &&
-      !isNameOnly(node, parent, key)
-    ) count++;
-    // `globalThis["Worker"]`
-    if (
-      (node.type === "MemberExpression" || node.type === "OptionalMemberExpression") &&
-      node.computed && LOADER_NAMES.has(literalText(node.property) ?? "")
-    ) count++;
-    for (const [childKey, value] of Object.entries(node)) {
-      if (SKIPPED_KEYS.has(childKey)) continue;
-      for (const child of Array.isArray(value) ? value : [value]) {
-        if (isNode(child)) visit(child, node, childKey);
-      }
+  function visit(node: SyntaxNode, parent: SyntaxNode, key: string): number {
+    if (node.type.startsWith("TS") && !TYPESCRIPT_VALUE_NODES.has(node.type)) return 0;
+    let count = isLoaderModuleDeclaration(node) || isLoadingImportCall(node) ||
+        isLoaderReference(node, parent, key)
+      ? 1
+      : 0;
+    for (const [child, childKey] of childNodes(node)) count += visit(child, node, childKey);
+    return count;
+  }
+  return visit(program, program, "program");
+}
+
+function isScannedFile(name: string): boolean {
+  return /\.[cm]?[jt]sx?$/.test(name) && !name.endsWith(".d.ts") &&
+    !/\.(?:test|test-helpers)\.[cm]?[jt]sx?$/.test(name);
+}
+
+async function* sourcePaths(relativeDir: string): AsyncGenerator<string> {
+  for await (const entry of Deno.readDir(`${REPO_ROOT}${relativeDir}`)) {
+    const path = `${relativeDir}${entry.name}`;
+    if (!entry.isDirectory) {
+      if (isScannedFile(entry.name)) yield path;
+    } else if (entry.name !== "node_modules" && entry.name !== "dist") {
+      yield* sourcePaths(`${path}/`);
     }
   }
-  visit(program, program, "program");
-  return count;
+}
+
+/** A cheap text check, so that files without any loader are not parsed. */
+function mayLoadCode(text: string): boolean {
+  return /\bimport\b[^;]*\(|worker_threads|["'](?:node:)?(?:vm|module)["']/.test(text) ||
+    [...LOADER_NAMES].some((name) => text.includes(name));
 }
 
 async function readLoaders(): Promise<Map<string, number>> {
   const found = new Map<string, number>();
-  async function walk(relativeDir: string): Promise<void> {
-    for await (const entry of Deno.readDir(`${REPO_ROOT}${relativeDir}`)) {
-      const path = `${relativeDir}${entry.name}`;
-      if (entry.isDirectory) {
-        if (entry.name !== "node_modules" && entry.name !== "dist") await walk(`${path}/`);
-        continue;
-      }
-      if (
-        !/\.[cm]?[jt]sx?$/.test(entry.name) || entry.name.endsWith(".d.ts") ||
-        /\.(?:test|test-helpers)\.[cm]?[jt]sx?$/.test(entry.name)
-      ) continue;
+  for (const root of SCANNED_ROOTS) {
+    for await (const path of sourcePaths(root)) {
       const text = await Deno.readTextFile(`${REPO_ROOT}${path}`);
-      if (
-        !/\bimport\b[^;]*\(|worker_threads|["'](?:node:)?(?:vm|module)["']/.test(text) &&
-        ![...LOADER_NAMES].some((name) => text.includes(name))
-      ) continue;
-      let count: number;
+      if (!mayLoadCode(text)) continue;
       try {
-        count = countLoaders(text, path);
+        const count = countLoaders(text, path);
+        if (count > 0) found.set(path, count);
       } catch (error) {
         throw new Error(`Could not parse ${path}`, { cause: error });
       }
-      if (count > 0) found.set(path, count);
     }
   }
-  for (const root of SCANNED_ROOTS) await walk(root);
   return found;
 }
 
