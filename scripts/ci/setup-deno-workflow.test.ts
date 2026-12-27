@@ -1846,7 +1846,7 @@ it("opens the next RC only after a successful stable publication on main", async
   ]);
   assertEquals(
     job.if,
-    "${{ !cancelled() && github.ref == 'refs/heads/main' && inputs.maintenance_release_number == '' && needs.version-check.outputs.is_stable == 'true' && needs.version-check.outputs.stable_release_requested == 'true' && needs.release.result == 'success' && needs.publish-public-release.result == 'success' }}",
+    "${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.ref == 'refs/heads/main' && inputs.maintenance_release_number == '' && needs.version-check.outputs.is_stable == 'true' && needs.version-check.outputs.stable_release_requested == 'true' && needs.release.result == 'success' && needs.publish-public-release.result == 'success' }}",
   );
   assertEquals(job.permissions, {});
   assertEquals(job.concurrency, {
@@ -1893,6 +1893,7 @@ type NextRcFixtureOptions = {
   merged?: Array<Record<string, unknown>>;
   corrupt?: string;
   orphan?: string;
+  movedMain?: boolean;
   readError?: number;
   createError?: number;
   effects?: string[];
@@ -1953,7 +1954,7 @@ async function runNextRcFixture(options: NextRcFixtureOptions = {}) {
       repos: {
         getContent: (args: Record<string, unknown>) => {
           reads.push({ name: "getContent", args });
-          if (args.ref !== "main-sha") {
+          if (args.ref !== "main-sha" && args.ref !== "old-main-sha") {
             assertEquals(args.path, "deno.json");
             const version = options.openVersions?.[String(args.ref)];
             if (!version) throw new Error("open PR head is unreadable");
@@ -1967,11 +1968,7 @@ async function runNextRcFixture(options: NextRcFixtureOptions = {}) {
               },
             });
           }
-          assertEquals(
-            args.ref,
-            "main-sha",
-            "all four reads must use the same immutable snapshot",
-          );
+          assert(args.ref === "main-sha" || args.ref === "old-main-sha");
           return Promise.resolve({
             data: {
               type: "file",
@@ -2000,14 +1997,24 @@ async function runNextRcFixture(options: NextRcFixtureOptions = {}) {
         getCommit: (args: Record<string, unknown>) =>
           Promise.resolve({
             data: {
+              parents: [{
+                sha: options.movedMain ? "old-main-sha" : "main-sha",
+              }],
               tree: {
                 sha: args.commit_sha === "main-sha"
                   ? "main-tree"
+                  : args.commit_sha === "old-main-sha"
+                  ? "old-main-tree"
                   : options.orphan,
               },
             },
           }),
-        createTree: recordWrite("createTree", { sha: "next-tree" }),
+        createTree: (args: Record<string, unknown>) =>
+          recordWrite("createTree", {
+            sha: options.movedMain && args.base_tree === "main-tree"
+              ? "moved-tree"
+              : "next-tree",
+          })(args),
         createCommit: recordWrite("createCommit", { sha: "next-sha" }),
         createRef: recordWrite("createRef", {}),
       },
@@ -2032,6 +2039,7 @@ async function runNextRcFixture(options: NextRcFixtureOptions = {}) {
     { repo: { owner: "example", repo: "code" }, runId: 123 },
     {
       info: () => {},
+      warning: () => {},
       setOutput: (name: string, value: unknown) => outputs[name] = value,
     },
     { env: { STABLE_VERSION: options.stable ?? "0.1.1295" } },
@@ -2085,7 +2093,10 @@ it("prepares precisely the four RC version files and opens the normal gated PR",
 it("leaves an existing open or merged preparation PR alone even on a manual branch", async () => {
   for (const key of ["open", "merged"] as const) {
     const result = await runNextRcFixture({
-      [key]: [{ title: "chore(release): prepare 0.1.1296-rc" }],
+      [key]: [{
+        title: "chore(release): prepare 0.1.1296-rc",
+        head: { repo: { full_name: "example/code" } },
+      }],
     });
     assertEquals(result.writes, []);
     assertEquals(result.outputs, {});
@@ -2102,7 +2113,7 @@ it("recognizes differently titled preparation PRs by their immutable version fil
   const open = [{
     number: 7,
     title: "Start the development line",
-    head: { sha: "open-sha" },
+    head: { sha: "open-sha", repo: { full_name: "example/code" } },
   }];
   const prepared = await runNextRcFixture({
     open,
@@ -2115,13 +2126,16 @@ it("recognizes differently titled preparation PRs by their immutable version fil
     openVersions: { "open-sha": "0.1.1295" },
   });
   assertEquals(unrelated.writes.at(-1)?.name, "createPull");
-  const effects: string[] = [];
-  await assertRejects(
-    () => runNextRcFixture({ open, effects }),
-    Error,
-    "unreadable",
-  );
-  assertEquals(effects, []);
+  const unreadable = await runNextRcFixture({ open });
+  assertEquals(unreadable.writes.at(-1)?.name, "createPull");
+  const fork = await runNextRcFixture({
+    open: [{
+      ...open[0],
+      head: { sha: "open-sha", repo: { full_name: "fork/code" } },
+    }],
+    openVersions: { "open-sha": "0.1.1296-rc" },
+  });
+  assertEquals(fork.writes.at(-1)?.name, "createPull");
 });
 
 it("can finish an interrupted run without rewriting its prepared branch", async () => {
@@ -2157,4 +2171,51 @@ it("does not turn a failed read or an uncertain branch write into a retry", asyn
   assertEquals(effects, []);
   await assertRejects(() => runNextRcFixture({ createError: 503, effects }));
   assertEquals(effects, ["createTree", "createCommit", "createRef"]);
+});
+
+it("resumes auto-merge only for its own generated PR and preserves explicit holds", async () => {
+  const pr = {
+    number: 42,
+    title: "chore(release): prepare 0.1.1296-rc",
+    user: { login: "veryfront-code-release[bot]" },
+    head: {
+      ref: "release/prepare-0.1.1296-rc",
+      repo: { full_name: "example/code" },
+    },
+    html_url: "https://github.com/example/code/pull/42",
+    draft: false,
+    labels: [],
+  };
+  assertEquals(
+    (await runNextRcFixture({ open: [pr] })).outputs.pr_url,
+    pr.html_url,
+  );
+  const renamed = await runNextRcFixture({
+    open: [{ ...pr, title: "Start next release" }],
+  });
+  assertEquals(renamed.outputs.pr_url, pr.html_url);
+  assertEquals(renamed.writes, []);
+  for (
+    const held of [
+      { ...pr, draft: true },
+      { ...pr, labels: [{ name: "blocked" }] },
+      { ...pr, user: { login: "maintainer" } },
+      { ...pr, head: { ...pr.head, ref: "manual/rc" } },
+    ]
+  ) {
+    assertEquals((await runNextRcFixture({ open: [held] })).outputs, {});
+  }
+  const fork = await runNextRcFixture({
+    open: [{ ...pr, head: { ...pr.head, repo: { full_name: "fork/code" } } }],
+  });
+  assertEquals(fork.writes.at(-1)?.name, "createPull");
+});
+
+it("recovers an orphan branch against its original parent after unrelated main merges", async () => {
+  const { writes } = await runNextRcFixture({
+    orphan: "next-tree",
+    movedMain: true,
+  });
+  assertEquals(writes.map((write) => write.name), ["createTree", "createPull"]);
+  assertEquals(writes[0].args.base_tree, "old-main-tree");
 });

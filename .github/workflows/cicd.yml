@@ -3341,7 +3341,7 @@ jobs:
   # The App key stays on a fresh runner: repository files are data, never code.
   prepare-next-rc:
     needs: [version-check, release, publish-public-release]
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && inputs.maintenance_release_number == '' && needs.version-check.outputs.is_stable == 'true' && needs.version-check.outputs.stable_release_requested == 'true' && needs.release.result == 'success' && needs.publish-public-release.result == 'success' }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.ref == 'refs/heads/main' && inputs.maintenance_release_number == '' && needs.version-check.outputs.is_stable == 'true' && needs.version-check.outputs.stable_release_requested == 'true' && needs.release.result == 'success' && needs.publish-public-release.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: production
@@ -3387,18 +3387,31 @@ jobs:
             const open = await github.paginate(github.rest.pulls.list, {
               owner, repo, base: "main", state: "open", per_page: 100,
             });
-            if (open.some((pr) => pr.title === title)) {
-              core.info(`${title} already has an open pull request; nothing to do.`);
+            const isOwned = (pr) => pr.user?.login === "veryfront-code-release[bot]" &&
+              pr.head?.repo?.full_name === `${owner}/${repo}` && pr.head.ref === branch;
+            const existingPr = open.find(isOwned) ?? open.find((pr) => pr.title === title &&
+              pr.head?.repo?.full_name === `${owner}/${repo}`);
+            if (existingPr) {
+              // Resume only automation this job owns. Explicit holds remain authoritative.
+              if (isOwned(existingPr) && !existingPr.draft &&
+                  !existingPr.labels?.some((label) => label.name === "blocked")) {
+                core.setOutput("pr_url", existingPr.html_url);
+              }
+              core.info(`${title} already has an open pull request; no new branch needed.`);
               return;
             }
             for (const pr of open) {
-              // A manual preparation PR need not use the generated title or branch.
-              // Read its immutable head as data; an unreadable head is not evidence
-              // that it is safe to open a second bump.
-              const manifest = JSON.parse(await read("deno.json", pr.head.sha));
-              if (manifest.name === "veryfront" && manifest.version === next) {
-                core.info(`Pull request #${pr.number} already prepares ${next}; nothing to do.`);
-                return;
+              // Forks cannot reserve the release line. An unrelated unreadable head
+              // must not prevent the stable publisher from preparing the next RC.
+              if (pr.head?.repo?.full_name !== `${owner}/${repo}`) continue;
+              try {
+                const manifest = JSON.parse(await read("deno.json", pr.head.sha));
+                if (manifest.name === "veryfront" && manifest.version === next) {
+                  core.info(`Pull request #${pr.number} already prepares ${next}; nothing to do.`);
+                  return;
+                }
+              } catch {
+                core.warning(`Cannot inspect version data for pull request #${pr.number}; continuing.`);
               }
             }
             const merged = await github.paginate(github.rest.search.issuesAndPullRequests, {
@@ -3409,13 +3422,31 @@ jobs:
               return;
             }
             const { data: main } = await github.rest.git.getRef({ owner, repo, ref: "heads/main" });
-            const sha = main.object.sha;
-            const manifestSource = await read("deno.json", sha);
-            const manifest = JSON.parse(manifestSource);
+            const manifest = JSON.parse(await read("deno.json", main.object.sha));
             if (manifest.name !== "veryfront") throw new Error("Unexpected framework package name");
             if (manifest.version !== stable) {
               core.info(`Main is already on ${manifest.version}; not changing its release line.`);
               return;
+            }
+            let existing;
+            let orphanCommit;
+            try {
+              existing = (await github.rest.git.getRef({ owner, repo, ref: `heads/${branch}` })).data;
+            } catch (error) {
+              if (error.status !== 404) throw error;
+            }
+            let sha = main.object.sha;
+            if (existing) {
+              orphanCommit = (await github.rest.git.getCommit({ owner, repo, commit_sha: existing.object.sha })).data;
+              if (orphanCommit.parents.length !== 1) throw new Error("Prepared branch must have one parent");
+              sha = orphanCommit.parents[0].sha;
+            }
+            // Validate recovery against the original parent, even if unrelated changes
+            // have reached main since branch creation. Never rewrite an existing branch.
+            const manifestSource = await read("deno.json", sha);
+            const sourceManifest = JSON.parse(manifestSource);
+            if (sourceManifest.name !== "veryfront" || sourceManifest.version !== stable) {
+              throw new Error("Prepared branch parent must be on the stable release line");
             }
             const replaceOne = (source, pattern, replacement, path) => {
               if ([...source.matchAll(pattern)].length !== 1) {
@@ -3451,17 +3482,8 @@ jobs:
               owner, repo, base_tree: parent.tree.sha,
               tree: Object.entries(changes).map(([path, content]) => ({ path, mode: "100644", type: "blob", content })),
             });
-            let existing;
-            try {
-              existing = (await github.rest.git.getRef({ owner, repo, ref: `heads/${branch}` })).data;
-            } catch (error) {
-              if (error.status !== 404) throw error;
-            }
             if (existing) {
-              // Recover a run interrupted between branch creation and PR creation, without
-              // ever force-pushing over a branch with different content.
-              const { data: commit } = await github.rest.git.getCommit({ owner, repo, commit_sha: existing.object.sha });
-              if (commit.tree.sha !== tree.sha) throw new Error(`${branch} already exists with different content`);
+              if (orphanCommit.tree.sha !== tree.sha) throw new Error(`${branch} already exists with different content`);
             } else {
               const { data: commit } = await github.rest.git.createCommit({
                 owner, repo, tree: tree.sha, parents: [sha],

@@ -548,4 +548,12 @@ describe("repository hardening", () => {
     assert(workflow.includes("pull_request_target:"));
     assertEquals(workflow.includes("actions/checkout"), false);
   });
+
+  it("recognizes the release automation in both CLA identity checks", async () => {
+    const workflow = await readText(".github/workflows/cla.yml");
+    const cla = jobBlock(workflow, "cla");
+
+    assert(cla.includes("github.event.pull_request.user.login != 'veryfront-code-release[bot]'"));
+    assert(cla.includes("veryfront-code-release\\[bot\\]"));
+  });
 });
