@@ -1255,8 +1255,12 @@ Deno.test("cached dedicated assignment resolution", async (t) => {
     const { state, resolver } = createCached();
     try {
       await refuses(resolver);
+      await refuses(resolver);
+      assertEquals(state.calls, 1, "a failed lookup is not repeated at once");
+      state.now = 1_000;
       state.answer = () => Promise.reject(new TypeError("connection refused"));
       await refuses(resolver);
+      assertEquals(state.calls, 2);
     } finally {
       resolver.close();
     }
@@ -1265,6 +1269,8 @@ Deno.test("cached dedicated assignment resolution", async (t) => {
   await t.step("an unavailable or unknown answer replaces the last confirmed one", async () => {
     for (
       const answer of [
+        () => new Response("{", { headers: { "content-type": "application/json" } }),
+        () => new Response("<html>", { headers: { "content-type": "text/html" } }),
         unavailable,
         { assignment: "starting", server: null },
         { server: null },
@@ -1278,7 +1284,7 @@ Deno.test("cached dedicated assignment resolution", async (t) => {
         state.answer = () => Response.json(none);
         assertEquals(await resolver.resolve("env"), null);
         state.now = 30_000;
-        state.answer = () => Response.json(answer);
+        state.answer = typeof answer === "function" ? answer : () => Response.json(answer);
         await refuses(resolver);
         state.now = 40_000;
         state.answer = fail;

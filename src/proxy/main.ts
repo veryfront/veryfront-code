@@ -49,7 +49,7 @@ import {
   describeUpstreamErrorCause,
   getReplayableRequestBodies,
   getUpstreamRetryCount,
-  isEveryAttemptRefused,
+  isEveryAttemptUnconnected,
   isRefusedRunDispatch,
   shouldRetryUpstreamRequest,
   waitForUpstreamRetryDelay,
@@ -785,7 +785,7 @@ function forwardToServer(req: Request, url: URL): Promise<Response> {
           // All retries exhausted or non-retryable error
           const ms = Math.round(performance.now() - startTime);
           const dedicatedServerRefused = dedicatedRoutingMode === "assigned" &&
-            !usedSharedServer && isEveryAttemptRefused(attemptErrors);
+            !usedSharedServer && isEveryAttemptUnconnected(attemptErrors);
           if (isRefusedRunDispatch(req, url.pathname, attemptErrors)) {
             // The runtime refused every connection (for example while its pod is
             // being replaced), so neither the run nor its resumed stream started:
@@ -804,7 +804,7 @@ function forwardToServer(req: Request, url: URL): Promise<Response> {
           }
           if (dedicatedServerRefused) {
             proxyLogger.warn(
-              `${DEDICATED_RUNTIME_UNAVAILABLE_STATUS} ${req.method} ${url.pathname} (dedicated server refused connection)`,
+              `${DEDICATED_RUNTIME_UNAVAILABLE_STATUS} ${req.method} ${url.pathname} (no connection to the dedicated server)`,
               { ms, ...describeUpstreamErrorCause(lastError) },
             );
             lifecycle.end(DEDICATED_RUNTIME_UNAVAILABLE_STATUS, lastError as Error);

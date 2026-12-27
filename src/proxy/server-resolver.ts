@@ -549,7 +549,17 @@ export class ServerResolver {
           if (current) this.remember(environmentId, null, this.notRunningTtlMs(), true);
           throw error;
         }
-        const targetUrl = this.lastConfirmedTarget(environmentId);
+        let targetUrl: string | null;
+        try {
+          targetUrl = this.lastConfirmedTarget(environmentId);
+        } catch (unconfirmed) {
+          logger.warn("[ServerResolver] Lookup failed and no assignment is confirmed", {
+            environmentId,
+            error: getErrorMessage(error),
+          });
+          if (current) this.remember(environmentId, null, this.notRunningTtlMs(), true);
+          throw unconfirmed;
+        }
         logger.warn("[ServerResolver] Lookup failed, using the last confirmed assignment", {
           environmentId,
           error: getErrorMessage(error),
@@ -641,6 +651,8 @@ export class ServerResolver {
       .toLowerCase();
     if (contentType !== "application/json") {
       await settleProxyResponseBody(response);
+      // Cached routing refuses every answer it cannot read, like an unknown one.
+      if (this.cacheAssignments) throw new DedicatedServerLookupUnavailable();
       throw new ServerResolverError(
         "Dedicated server API returned an invalid content type",
       );
@@ -657,7 +669,7 @@ export class ServerResolver {
     } catch (error) {
       if (controller.signal.aborted) throw abortReason(controller.signal);
       // The API answered, but not with an assignment this proxy can apply.
-      if (this.requireAssignment && body !== undefined) {
+      if (this.cacheAssignments || (this.requireAssignment && body !== undefined)) {
         throw new DedicatedServerLookupUnavailable();
       }
       throw new ServerResolverError(
@@ -688,11 +700,14 @@ export class ServerResolver {
     return known.targetUrl;
   }
 
-  /** Serve the last confirmed assignment briefly before the next lookup. */
+  /**
+   * Serve the last confirmed assignment for another cache period, so a slow
+   * failing lookup does not delay every request.
+   */
   private postponeLookup(environmentId: string): void {
     const known = this.cache.get(environmentId);
     if (!known) return;
-    const expiresAt = Math.min(this.readClock() + this.notRunningTtlMs(), known.reusableUntil);
+    const expiresAt = Math.min(this.readClock() + this.cacheTtlMs, known.reusableUntil);
     this.cache.set(environmentId, Object.freeze({ ...known, expiresAt }));
   }
 
