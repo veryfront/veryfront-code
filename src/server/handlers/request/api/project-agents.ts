@@ -23,7 +23,11 @@ import {
 import { serverLogger } from "#veryfront/utils";
 import type { HandlerContext } from "../../types.ts";
 import { buildProjectExecutionUnavailableResponse } from "../../utils/project-execution-unavailable.ts";
-import { isProjectWorkOverload, isUndescribedModule } from "./project-worker-discovery.ts";
+import {
+  isProjectWorkOverload,
+  isProjectWorkTimeout,
+  isUndescribedModule,
+} from "./project-worker-discovery.ts";
 import { isProjectCodeError } from "./project-work-runner.ts";
 
 const logger = serverLogger.component("project-agents");
@@ -104,7 +108,8 @@ export async function checkToolInputInWorker(
   try {
     return await check(input, signal);
   } catch (error) {
-    if (isProjectCodeError(error)) return false;
+    // An input whose check runs out of time does so on every try.
+    if (isProjectCodeError(error) || isProjectWorkTimeout(error)) return false;
     if (isProjectWorkOverload(error)) throw error;
     throw unavailable("The project's process could not check the tool's input. Try again", error);
   }

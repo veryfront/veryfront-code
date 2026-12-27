@@ -5,6 +5,7 @@
  * @module server/handlers/request/api/project-worker-discovery
  */
 
+import { isVeryfrontError, TIMEOUT_ERROR } from "#veryfront/errors";
 import { DiscoveryUnavailableError } from "#veryfront/discovery/types.ts";
 import { loadWorkerAgentModule } from "#veryfront/agent/hosted/worker-agent-stand-ins.ts";
 import { isUnreadableSourceError } from "#veryfront/routing/api/module-loader/project-source-snapshot.ts";
@@ -30,6 +31,12 @@ const TOOL_CALL_TIMEOUT_MS = 30 * 60_000;
 export function isProjectWorkOverload(error: unknown): error is Error {
   return error instanceof ProjectBuildLimitError ||
     error instanceof WorkerPoolLimitError && error.budgetOutcome !== "overran";
+}
+
+/** Whether the work itself used up its time. */
+export function isProjectWorkTimeout(error: unknown): boolean {
+  return isVeryfrontError(error) && error.slug === TIMEOUT_ERROR.slug ||
+    error instanceof WorkerPoolLimitError && error.budgetOutcome === "overran";
 }
 
 const undescribedModules = new WeakSet<Error>();

@@ -18,7 +18,7 @@ import {
 } from "#veryfront/channels/invoke.ts";
 import { fromFileUrl } from "#veryfront/compat/path";
 import { deleteEnv, setEnv } from "#veryfront/compat/process.ts";
-import { PROJECT_WORKER_RESTARTED } from "#veryfront/errors";
+import { PROJECT_WORKER_RESTARTED, TIMEOUT_ERROR } from "#veryfront/errors";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
 import { normalizeSourceIntegrationPolicy } from "#veryfront/integrations/source-policy.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
@@ -497,6 +497,13 @@ describe("a project described by its own worker", () => {
     assertEquals(unavailable.status, 503);
     assertEquals((await runTool("echo")).body.isError, false);
     assertEquals(checks(), 1);
+
+    // The same input would use up the time again.
+    await loseWorkerFor(
+      (request) => request.includes("check-tool-input"),
+      () => TIMEOUT_ERROR.create({ detail: "Worker request timed out" }),
+    );
+    assertEquals((await runTool("raw", { query: 1 })).body.isError, true);
   });
 
   it("refuses a tool before the project's process is asked to run it", async () => {
