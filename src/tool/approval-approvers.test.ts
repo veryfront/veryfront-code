@@ -421,4 +421,41 @@ describe("quorum", () => {
       (error: Error) => assertEquals(error.message.includes("HTTP 409"), true),
     );
   });
+
+  it("recovers a request the platform opened under stricter rules, never a looser one", async () => {
+    const stored = (rules: Record<string, unknown>) => ({
+      input_request_id: "ir-1",
+      tool_call_id: "call-1",
+      tool_call: { name: "transfer", arguments: {} },
+      responder_rules: {
+        exclude_run_starters: true,
+        approvers: [{ type: "role", role: "admin" }],
+        ...rules,
+      },
+      ...ASKED_WINDOW,
+      status: "submitted",
+      response: { values: { decision: "approve" } },
+    });
+    for (
+      const [rules, stepUpSeconds, recovers] of [
+        [{ quorum: 2 }, undefined, true],
+        [{ step_up_seconds: 60 }, undefined, true],
+        [{ step_up_seconds: 60 }, 300, true],
+        [{ step_up_seconds: 600 }, 300, false],
+        [{}, 300, false],
+      ] as const
+    ) {
+      const { gate } = recordingGate([
+        { body: { detail: "conflict" }, status: 409 },
+        { body: { data: [stored(rules)] } },
+      ]);
+      const outcome = await gate({
+        toolName: "transfer",
+        toolCallId: "call-1",
+        input: {},
+        policy: { approvers: [role("admin")], ...(stepUpSeconds ? { stepUpSeconds } : {}) },
+      }).then((decision) => decision.approved, () => false);
+      assertEquals(outcome, recovers, JSON.stringify({ rules, stepUpSeconds }));
+    }
+  });
 });

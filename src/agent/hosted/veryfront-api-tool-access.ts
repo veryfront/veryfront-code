@@ -1,3 +1,4 @@
+import { prepareDuringRemoteMcpRequest } from "#veryfront/tool/remote-mcp-dispatch.ts";
 import { platformMcpLegacyName } from "../platform-mcp-tool-source.ts";
 import type {
   HostToolTraceRunner,
@@ -357,6 +358,7 @@ function isSameVeryfrontApiToolAccessProfileScope(
  */
 export function createCachedVeryfrontApiToolVisibility(trace?: HostToolTraceRunner): (
   input: ProfileRequest,
+  prepareCatalog?: () => void,
 ) => Promise<(name: string) => boolean> {
   let cached:
     | { scope: VeryfrontApiToolAccessProfileScope; profile: VeryfrontApiToolAccessProfile }
@@ -422,7 +424,7 @@ export function createCachedVeryfrontApiToolVisibility(trace?: HostToolTraceRunn
     return null;
   }
 
-  return async (input) => {
+  return async (input, prepareCatalog) => {
     if (!input.projectId) {
       return () => true;
     }
@@ -434,10 +436,21 @@ export function createCachedVeryfrontApiToolVisibility(trace?: HostToolTraceRunn
       branch: input.context?.branch,
       runId: input.context?.runId,
     };
-    const profile = cached && isSameVeryfrontApiToolAccessProfileScope(cached.scope, scope) &&
-        isVeryfrontApiToolAccessProfileFresh(cached.profile, input.nowMs)
-      ? cached.profile
-      : await loadProfile(input, scope);
+    let profile: VeryfrontApiToolAccessProfile | null;
+    if (prepareCatalog && input.context && !cached && !inFlight) {
+      profile = await prepareDuringRemoteMcpRequest(
+        input.context,
+        () => loadProfile(input, scope),
+        prepareCatalog,
+      );
+    } else {
+      // Preserve the freshness check after validation, including on refresh.
+      prepareCatalog?.();
+      profile = cached && isSameVeryfrontApiToolAccessProfileScope(cached.scope, scope) &&
+          isVeryfrontApiToolAccessProfileFresh(cached.profile, input.nowMs)
+        ? cached.profile
+        : await loadProfile(input, scope);
+    }
 
     const fresh = profile && isVeryfrontApiToolAccessProfileFresh(profile, input.nowMs)
       ? profile

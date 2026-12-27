@@ -2910,3 +2910,9 @@ it("does not suggest a resource shadowed by a visible definition of the same nam
   assertEquals(result.miss, true);
   assertEquals(Object.hasOwn(result, "suggestedGroup"), false);
 });
+
+it("fits the list query guidance and search contract within the startup budget", () => {
+  const search = createToolSearchDefinition();
+  assert(JSON.stringify(search).length <= 1800);
+  assert(search.description.includes("list only"));
+});

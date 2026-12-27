@@ -191,6 +191,30 @@ describe("ssr-vf-modules", { sanitizeOps: false, sanitizeResources: false }, () 
       assertEquals(result, code);
     });
 
+    it("keeps unrelated UI and schema modules out of a cold chat render", async () => {
+      const modules = new Set<string>();
+      const result = await ssrVfModulesPlugin.transform({
+        code: 'import { Chat, useAppAgent } from "/_vf_modules/_veryfront/chat/index.js?ssr=true";',
+        target: "ssr",
+        projectDir: join(FRAMEWORK_ROOT, `cold-chat-${crypto.randomUUID()}`),
+        reactVersion: REACT_DEFAULT_VERSION,
+        onProgress({ phase, filePath }) {
+          if (phase === "framework:module-transformed" && filePath) {
+            modules.add(filePath.replaceAll("\\", "/"));
+          }
+        },
+      } as TransformContext);
+
+      assertStringIncludes(result, "file://");
+      const includes = (path: string) => [...modules].some((file) => file.endsWith(path));
+      // The SSR transform follows every re-export, even for named imports.
+      assertEquals(includes("/react/components/ui/avatar.tsx"), true);
+      assertEquals(includes("/react/components/ui/button.tsx"), true);
+      assertEquals(includes("/schemas/define.ts"), true);
+      assertEquals(includes("/react/components/ui/index.ts"), false);
+      assertEquals(includes("/schemas/index.ts"), false);
+    });
+
     it("rewrites shared framework imports correctly under concurrent SSR transforms", async () => {
       frameworkFileCache.clear();
       veryfrontTransformCache.clear();

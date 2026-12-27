@@ -5,6 +5,7 @@
  * setup and registers one `EvalReportExporter` that writes a completed
  * Veryfront `EvalReport` to MLflow as a run.
  *
+ * @beta
  * @module extensions/ext-eval-report-mlflow
  */
 
@@ -94,6 +95,7 @@ interface ClassificationMetricSet {
   f1: number;
 }
 
+/** Settings for registering the MLflow eval report exporter. */
 export interface EvalReportMlflowExtensionConfig {
   trackingUri?: string;
   artifactsPort?: string | number;
@@ -135,6 +137,7 @@ interface MlflowRequestOptions {
   retryDelayMs: number;
 }
 
+/** Location returned by an MLflow artifact upload. */
 export interface MlflowArtifactUploadResult {
   artifactPath: string;
   uploadUrl: string;
@@ -1688,6 +1691,7 @@ async function uploadReportArtifacts(input: {
   return uploads.map((upload) => upload.artifactPath);
 }
 
+/** Writes completed eval reports to MLflow Tracking. */
 export class EvalReportMlflowExporter implements EvalReportExporter {
   readonly id: string;
   private readonly config: EvalReportMlflowExtensionConfig & {
@@ -1846,6 +1850,7 @@ export class EvalReportMlflowExporter implements EvalReportExporter {
   }
 }
 
+/** Create a report exporter for an explicitly configured MLflow endpoint. */
 export function createEvalReportMlflowExporter(
   config: EvalReportMlflowExtensionConfig & {
     trackingUri: string;
@@ -1858,6 +1863,7 @@ export function createEvalReportMlflowExporter(
   );
 }
 
+/** Register the MLflow report exporter in a Veryfront project config. */
 const extEvalReportMlflow: ExtensionFactory = (config?: unknown) => {
   const normalizedFactoryConfig = normalizeConfig(config);
   validateConfiguredTransport(normalizedFactoryConfig);

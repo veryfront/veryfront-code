@@ -48,7 +48,8 @@ export interface AgentToolApprovalRule {
 }
 
 /** The most rules one agent may declare. */
-export const MAX_AGENT_TOOL_APPROVAL_RULES = 50;
+export const objectHasOwn = Object.hasOwn;
+const MAX_AGENT_TOOL_APPROVAL_RULES = 50;
 /** The most tool names or patterns one rule may list. */
 const MAX_RULE_TOOLS = 100;
 /** A tool name or pattern: letters, digits, `_`, `-`, `.`, `:` and `*`. */
@@ -199,7 +200,8 @@ export function toolMayBeDestructive(
   annotations: AgentToolApprovalTarget["annotations"],
 ): boolean {
   if (annotations === undefined || annotations === null) return true;
-  return annotations.readOnlyHint !== true && annotations.destructiveHint !== false;
+  return !(objectHasOwn(annotations, "readOnlyHint") && annotations.readOnlyHint === true) &&
+    !(objectHasOwn(annotations, "destructiveHint") && annotations.destructiveHint === false);
 }
 
 /** Whether a rule covers the call: its tool names, when it lists any, and its destructive matcher. */

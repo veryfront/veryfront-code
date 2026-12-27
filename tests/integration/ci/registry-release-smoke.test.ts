@@ -351,6 +351,7 @@ exit 0
       `#!/usr/bin/env bash
 case "\$*" in
   *"--version"*) printf '%s\\n' "Veryfront CLI test" ;;
+  *"bin/veryfront.js eval --list"*) printf '%s\\n' "No evals found." ;;
 esac
 exit 0
 `,
@@ -464,6 +465,7 @@ exit 0
       `#!/usr/bin/env bash
 case "$*" in
   *"--version"*) printf '%s\\n' "Veryfront CLI test" ;;
+  *"bin/veryfront.js eval --list"*) printf '%s\\n' "No evals found." ;;
   *"UNEXPECTEDLY_LOADED"*)
     printf '%s\\n' "install @veryfront/ext-auth-jwt alongside veryfront" >&2
     exit 1
@@ -644,6 +646,7 @@ exit 0
       `#!/usr/bin/env bash
 case "\$*" in
   *"--version"*) printf '%s\\n' "Veryfront CLI test" ;;
+  *"bin/veryfront.js eval --list"*) printf '%s\\n' "No evals found." ;;
   *"UNEXPECTEDLY_LOADED"*)
     printf '%s\\n' "install @veryfront/ext-auth-jwt alongside veryfront" >&2
     exit 1

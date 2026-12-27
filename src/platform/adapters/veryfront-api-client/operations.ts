@@ -6,7 +6,6 @@ import {
   currentRequestContext,
   currentRuntimeRequestContext,
 } from "#veryfront/platform/request-context-access.ts";
-import { usesProjectBranchRoute } from "./project-branch-route.ts";
 import { resolveRequestSignal } from "./ambient-abort.ts";
 import { computeHashBytes, logger as baseLogger } from "#veryfront/utils";
 import type {
@@ -668,41 +667,15 @@ export class VeryfrontAPIOperations {
     return parseDependencyResolutionResponse(raw);
   }
 
-  // The branch endpoint honors include_server_functions for the renderer's
-  // project credential. The general files endpoint filters those routes out.
-  // Keep the same source selection for discovery, execution and bounded reads.
-  #branchFilesUrl(
-    projectRef: string,
-    branchRef: string,
-    pathOrId?: string,
-    options?: ListFilesOptions,
-  ): string {
-    const params = addRuntimeServerFunctionAccess(
-      options ? buildListParams(options) : new URLSearchParams(),
-    );
-    let base = "/projects/" + encodeURIComponent(projectRef);
-    if (usesProjectBranchRoute(this)) {
-      if (branchRef === "." || branchRef === "..") {
-        throw API_CLIENT_ERROR.create({ detail: "Invalid branch name", status: 400 });
-      }
-      base += "/branches/" + encodeURIComponent(branchRef || "main");
-      if (options?.withoutContent) {
-        params.set("fields", "(id,version_id,path,size,type,updated_at)");
-      }
-    } else {
-      params.set("ref", branchFileRef(branchRef));
-      if (options?.withoutContent) params.set("fields", BRANCH_FILE_METADATA_FIELDS);
-    }
-    const suffix = pathOrId === undefined ? "" : "/" + encodeURIComponent(pathOrId);
-    return base + "/files" + suffix + "?" + params;
-  }
-
   async listBranchFiles(
     projectRef: string,
     branchRef = "main",
     options: ListFilesOptions = {},
   ): Promise<FileListResult> {
-    const url = this.#branchFilesUrl(projectRef, branchRef, undefined, options);
+    const params = addRuntimeServerFunctionAccess(buildListParams(options));
+    if (options.withoutContent) params.set("fields", BRANCH_FILE_METADATA_FIELDS);
+    params.set("ref", branchFileRef(branchRef));
+    const url = `/projects/${encodeURIComponent(projectRef)}/files?${params}`;
     logger.debug("listBranchFiles", { projectRef, branchRef, pattern: options.pattern });
 
     const raw = await this.request(url, { signal: options.signal });
@@ -726,7 +699,7 @@ export class VeryfrontAPIOperations {
         this.listBranchFiles(projectRef, branchRef, { ...options, cursor, limit })
       );
     let allFiles: ProjectFile[];
-    if (options.withoutContent && !usesProjectBranchRoute(this)) {
+    if (options.withoutContent) {
       try {
         allFiles = await listPages(METADATA_PAGE_LIMIT);
       } catch (error) {
@@ -759,7 +732,12 @@ export class VeryfrontAPIOperations {
     return withSpan(
       SpanNames.API_GET_FILE,
       async () => {
-        const url = this.#branchFilesUrl(projectRef, branchRef, pathOrId);
+        const params = addRuntimeServerFunctionAccess(
+          new URLSearchParams({ ref: branchFileRef(branchRef) }),
+        );
+        const url = `/projects/${encodeURIComponent(projectRef)}/files/${
+          encodeURIComponent(pathOrId)
+        }?${params}`;
         logger.debug("getBranchFile", { projectRef, branchRef, pathOrId });
 
         const raw = await this.request(url, {
@@ -798,7 +776,12 @@ export class VeryfrontAPIOperations {
     return withSpan(
       SpanNames.API_GET_FILE,
       async () => {
-        const url = this.#branchFilesUrl(projectRef, branchRef, pathOrId);
+        const params = addRuntimeServerFunctionAccess(
+          new URLSearchParams({ ref: branchFileRef(branchRef) }),
+        );
+        const url = `/projects/${encodeURIComponent(projectRef)}/files/${
+          encodeURIComponent(pathOrId)
+        }?${params}`;
         const raw = await this.request(url, {
           expected404: options.expectedMissing === true,
           jsonStringFieldWithinLimit: { fieldName: "content", maximumBytes: admittedMaximum },

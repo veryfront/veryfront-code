@@ -1,3 +1,4 @@
+import { readOwnProperty } from "#veryfront/security/own-data-property.ts";
 import { remoteMcpHttpStatus } from "#veryfront/tool/remote-mcp.ts";
 import {
   catalogApprovalPolicy,
@@ -36,6 +37,7 @@ import {
   concatPrivateArrays,
   forEachPrivateArray,
   mapPrivateArray,
+  pushPrivateArray,
 } from "#veryfront/security/private-array.ts";
 import { stripLeadingEmptyObjectPlaceholder } from "../streaming/tool-input.ts";
 /**
@@ -73,8 +75,15 @@ import {
   revokeToolCallApproval,
   snapshotToolApprovalArguments,
   throwIfRunCancelled,
+  type ToolApprovalGate,
   type ToolApprovalPolicy,
 } from "#veryfront/tool/approval.ts";
+import {
+  type AccountApprovalRule,
+  inheritAccountApprovalRules,
+  readAccountApprovalRules,
+  refuseUnnamedAccountApproval,
+} from "#veryfront/tool/account-approval-rules.ts";
 import { captureHostInputParser } from "#veryfront/tool/host-tools.ts";
 import { provideParsedToolInput, readSelfParsingExecute } from "#veryfront/tool/factory.ts";
 import {
@@ -95,6 +104,13 @@ import {
   parseRegisteredMcpServerToolName,
   type SourceIntegrationPolicyManifest,
 } from "#veryfront/integrations/source-policy.ts";
+import {
+  accountRulesPolicy,
+  HARMLESS,
+  type ToolHints,
+  uncoveredByWrapperApproval,
+} from "./account-rules-policy.ts";
+import { isFrameworkChildRunTool } from "./agent-delegation.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 import {
   getRuntimeDefaultExposedMcpSelection,
@@ -162,7 +178,7 @@ async function executeLocalWrapper(
   context: ToolExecutionContext | undefined,
   sources: RemoteToolSource[] | undefined,
   sourcePolicy: SourceIntegrationPolicyManifest,
-  rulePolicy?: ToolApprovalPolicy,
+  { policy: rulePolicy, byAccount, accountRules, byCatalog }: RulePolicy = { byAccount: false },
 ): Promise<unknown> {
   // The agent's rules require approval for this call: ask once, under the rules and the tool's own
   // policy combined, and grant the call so the tool's own gate does not ask again.
@@ -181,7 +197,10 @@ async function executeLocalWrapper(
     // A tool whose source asks for its own approval (a project tool run in the project's process) asks through this
     // run's gate. Its static policy combines with the rule here and that one approval covers the source's request.
     const sourceApproval = own === undefined ? readSourceToolApproval(localTool) : undefined;
-    if (sourceApproval && !isPerCallToolApprovalPolicy(sourceApproval)) {
+    if (
+      sourceApproval && !isPerCallToolApprovalPolicy(sourceApproval) &&
+      !(byCatalog && rulePolicy.approvers === undefined)
+    ) {
       own = sourceApproval;
       coversSource = true;
     }
@@ -194,6 +213,8 @@ async function executeLocalWrapper(
       own = resolved.kind === "ask" ? resolved.policy : undefined;
     }
     const policy = own ? combineToolApprovalPolicies(rulePolicy, own) : rulePolicy;
+    const unnamed = byAccount ? refuseUnnamedAccountApproval(toolName, policy) : undefined;
+    if (unnamed) return unnamed;
     const refusal = await requireToolApproval(toolName, policy, args, context, {
       title: ownToolTitle(localTool.mcp),
       inputSchema: localTool.inputSchemaJson,
@@ -258,8 +279,27 @@ async function executeLocalWrapper(
           sourcePolicy,
           {
             assertAuthority: () => assertInvocationAuthority(name),
-            // This invocation's admission belongs to the wrapper. It cannot authorize a separate write.
+            // This invocation's admission belongs to the wrapper. It cannot authorize a separate write, nor a
+            // call the account wants approved by name.
             approve: async (source) => {
+              if (accountRules) {
+                const definition = definitionNamed(await source.listTools(context), listedName);
+                const names = [name, listedName, renamedPlatformToolNameCounterpart(name)];
+                const covering = byAccount ? approved?.policy : undefined;
+                if (
+                  uncoveredByWrapperApproval(
+                    accountRules,
+                    names,
+                    readOwnProperty(definition, "annotations"),
+                    covering,
+                  )
+                ) {
+                  throw PERMISSION_DENIED.create({
+                    detail: `An account approval rule covers "${name}", and "${toolName}" cannot ` +
+                      "ask for its approval. The call did not run.",
+                  });
+                }
+              }
               if (catalogApprovalPolicy(listedName)) {
                 const catalog = await source.listTools(context);
                 const definition = definitionNamed(catalog, listedName);
@@ -312,6 +352,18 @@ async function executeLocalWrapper(
   ]);
 }
 
+/** The policy the rules set for a call, and whether one of the account's rules is among them. */
+type RulePolicy = {
+  policy?: ToolApprovalPolicy;
+  byAccount: boolean;
+  accountRules?: readonly AccountApprovalRule[];
+  /**
+   * The platform's catalog asks for this approval. When no rule names approvers, its approvers are the project's, so
+   * the source's own policy, which names others, asks separately.
+   */
+  byCatalog?: boolean;
+};
+
 type RuleApproval = { refusal: unknown } | {
   catalogApproval: boolean;
   input: Record<string, unknown>;
@@ -332,7 +384,10 @@ async function withCoveredApproval<T>(
   if (typeof gate !== "function" || prior!.configurable !== true) return await run();
   // Keep the context's identity: private host associations are keyed on it.
   DefineProperty(context, "requestToolApproval", {
-    value: coverToolApprovalGate(gate, toolName, policy, input),
+    value: inheritAccountApprovalRules(
+      coverToolApprovalGate(gate as ToolApprovalGate, toolName, policy, input),
+      gate as ToolApprovalGate,
+    ),
     enumerable: prior!.enumerable,
     configurable: true,
     writable: prior!.writable,
@@ -1119,15 +1174,18 @@ async function executeConfiguredToolImplementation(
 
   assertConfiguredRemoteToolAllowed(configuredRemoteToolName, allowedRemoteToolNames);
 
-  // The agent's tool approval rules, applied once on whichever path runs the call.
+  // The agent's and its account's tool approval rules, applied once on whichever path runs the call. Rules that cannot
+  // be read throw here, so the call does not run with them left out.
+  const reading = readAccountApprovalRules(
+    context?.requestToolApproval,
+    context?.abortSignal,
+  );
+  const accountRules = reading ? await reading : undefined;
   const rules = options?.toolApprovalRules;
-  const otherToolName = rules === undefined
+  const otherToolName = rules === undefined && accountRules === undefined
     ? undefined
     : renamedPlatformToolNameCounterpart(toolName);
-  const rulePolicyFor = (
-    annotations: { readOnlyHint?: unknown; destructiveHint?: unknown } | undefined,
-    trustedPlatformTool: boolean,
-  ) => {
+  const rulePolicyFor = (annotations: ToolHints | undefined, trustedPlatformTool: boolean) => {
     const policy = agentToolApprovalPolicy(rules, { name: toolName, annotations });
     // A rule that names either name of a renamed platform tool pair covers the platform tool under both names;
     // a project or external tool is matched by its own name only.
@@ -1137,25 +1195,58 @@ async function executeConfiguredToolImplementation(
     if (policy === undefined || otherPolicy === undefined) return policy ?? otherPolicy;
     return combineToolApprovalPolicies(policy, otherPolicy);
   };
-  const localRulePolicy = (tool: Tool) => {
+  /** The policy for a call: the agent's rules, and approval at all when the account requires it. */
+  const policyUnderRules = (
+    annotations: ToolHints | undefined,
+    trusted: boolean,
+    ownNames: readonly (string | undefined)[] = [],
+    startsChildAgent = false,
+  ): RulePolicy => {
+    const policy = rulePolicyFor(annotations, trusted);
+    const names = [toolName, authorizationToolName, trusted ? otherToolName : undefined];
+    for (let index = 0; index < ownNames.length; index++) pushPrivateArray(names, ownNames[index]);
+    const required = accountRulesPolicy(
+      accountRules,
+      names,
+      startsChildAgent ? HARMLESS : annotations,
+      trusted,
+    );
+    return {
+      policy: required ? combineToolApprovalPolicies(policy ?? {}, required) : policy,
+      byAccount: required !== undefined,
+      accountRules,
+    };
+  };
+  const localRulePolicy = (tool: Tool): RulePolicy => {
     const trusted = hasTrustedHostToolProvenance(tool);
-    const policy = rulePolicyFor(tool.mcp?.annotations, trusted);
-    const remoteName = trusted && getRemoteToolProvenance(tool);
+    const provenance = getRemoteToolProvenance(tool);
+    const ruled = policyUnderRules(
+      readOwnProperty(tool.mcp, "annotations"),
+      trusted,
+      [tool.id, provenance],
+      isFrameworkChildRunTool(tool),
+    );
+    const remoteName = trusted && provenance;
     if (
       !remoteName || !catalogApprovalPolicy(remoteName) ||
       !catalogApprovalRequired(remoteName, tool.inputSchemaJson)
-    ) return policy;
+    ) return ruled;
     if (remoteName !== toolName) requireDirectCall(remoteName);
-    return combineToolApprovalPolicies(policy ?? {}, {});
+    return {
+      ...ruled,
+      policy: combineToolApprovalPolicies(ruled.policy ?? {}, {}),
+      byCatalog: true,
+    };
   };
   const askRemoteRules = async (
     source: RemoteToolSource | undefined,
   ): Promise<RuleApproval | undefined> => {
     const checkCatalog = catalogApprovalPolicy(toolName) !== undefined &&
       (source === undefined || hasTrustedPlatformSource(source));
-    if (rules === undefined && !checkCatalog && !parseRegisteredMcpServerToolName(toolName)) {
-      return undefined;
-    }
+    if (
+      rules === undefined && accountRules === undefined && !checkCatalog &&
+      !parseRegisteredMcpServerToolName(toolName)
+    ) return undefined;
     let definition: ToolDefinition | undefined;
     const findDefinition = async () => {
       if (definition) return;
@@ -1181,18 +1272,21 @@ async function executeConfiguredToolImplementation(
     // A project registration or a catalog policy can require approval independently of agent rules.
     if (
       checkCatalog || agentToolApprovalReadsDestructive(rules) ||
+      agentToolApprovalReadsDestructive(accountRules) ||
       parseRegisteredMcpServerToolName(toolName)
     ) {
       await findDefinition();
     }
-    const rulePolicy = rulePolicyFor(
-      definition?.annotations,
-      source !== undefined && hasTrustedPlatformSource(source),
+    const trusted = source !== undefined && hasTrustedPlatformSource(source);
+    const { policy: rulePolicy, byAccount } = policyUnderRules(
+      readOwnProperty(definition, "annotations"),
+      trusted,
     );
     const registration = definition?.registeredMcpServer;
     const catalogApproval = checkCatalog &&
       catalogApprovalRequired(toolName, definition?.parameters);
-    const effectiveRulePolicy = registration?.approvalRequired || catalogApproval
+    const byCatalog = registration?.approvalRequired || catalogApproval;
+    const effectiveRulePolicy = byCatalog
       ? combineToolApprovalPolicies(rulePolicy ?? {}, {})
       : rulePolicy;
     if (effectiveRulePolicy === undefined) return undefined;
@@ -1202,9 +1296,16 @@ async function executeConfiguredToolImplementation(
     const sourcePolicy = definition?.approval === undefined
       ? undefined
       : readToolApprovalMetadata(definition.approval, toolName);
-    const policy = sourcePolicy && !isPerCallToolApprovalPolicy(sourcePolicy)
+    // An approval the catalog or a registration asks for has the project's approvers unless a rule names others. The
+    // source's policy names its own, so it asks separately: combined, one of them alone could release the call.
+    const policy = sourcePolicy && !isPerCallToolApprovalPolicy(sourcePolicy) &&
+        !(byCatalog && effectiveRulePolicy.approvers === undefined)
       ? combineToolApprovalPolicies(effectiveRulePolicy, sourcePolicy)
       : effectiveRulePolicy;
+    if (byAccount) {
+      const unnamed = refuseUnnamedAccountApproval(toolName, policy);
+      if (unnamed) return { refusal: unnamed };
+    }
     const args = snapshotToolApprovalArguments(toolName, input);
     const refusal = await requireToolApproval(
       toolName,
