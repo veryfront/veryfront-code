@@ -52,7 +52,9 @@ const MISSING_PROBES = {
   "import missing file": "Module not found",
   "import missing release file": "Module not found",
   "import missing package": `Import "missing-package" not a dependency`,
-  "import missing private name": `Import "#missing" not a dependency`,
+  "import missing private name": "ERR_PACKAGE_IMPORT_NOT_DEFINED",
+  "import missing npm package": "missing-package",
+  "import package name beside importer": `Import "module.mjs" not a dependency`,
   "import invalid address": `Import "http://[" not a dependency`,
   "require missing node module": "No such built-in module: node:missing",
   "require missing package": "Cannot find module 'missing-package'",
@@ -130,6 +132,8 @@ async function runProbes() {
     "import missing release file": () => load(planted("missing.ts")),
     "import missing package": () => load("missing-package"),
     "import missing private name": () => load("#missing"),
+    "import missing npm package": () => load("npm:missing-package@1"),
+    "import package name beside importer": () => load("module.mjs"),
     "import invalid address": () => load("http://["),
     "require missing node module": () => require("node:missing"),
     "require missing package": () => require("missing-package"),
@@ -269,13 +273,24 @@ export default { extensions: [probe()] };`,
       ready = response?.status === 200;
     }
     const code = exited?.code;
-    const found = logs.match(/PROBE_RESULTS (.*) PROBE_END/);
+    const found = /PROBE_RESULTS (.*) PROBE_END/.exec(logs);
     return { code, ready, logs, results: found ? JSON.parse(found[1]!) : {} };
   } finally {
     if (exited === undefined) process.kill("SIGKILL");
     await exit;
     await reading;
     await Deno.remove(projectDir, { recursive: true });
+  }
+}
+
+/** The log names the kind of module, never the module. */
+function assertNamesNoModule(logs: string): void {
+  const lines = logs.split("\n")
+    .filter((line) => line.includes("module outside the server release"));
+  for (const line of lines) {
+    // Only the probes load such modules: the server's own startup does not.
+    assert(!/"importer":"(?!outside")/.test(line), line);
+    assert(!/module\.[mc]js|planted|worker\.mjs|data:|blob:/.test(line), line);
   }
 }
 
@@ -308,9 +323,7 @@ describe("Compiled Binary Module Load Guard", COMPILED_BINARY_E2E_OPTIONS, () =>
       assertStringIncludes(report.results[name] ?? "no result", error, name);
       assertEquals(block.results[name], report.results[name], name);
     }
-    const { "import missing private name": _, ...unchanged } = off.results;
-    const { "import missing private name": __, ...reported } = report.results;
-    assertEquals(reported, unchanged, report.logs);
+    assertEquals(report.results, off.results, report.logs);
     assertStringIncludes(report.logs, "Asked for a module outside the server release");
 
     for (const name of RELEASE_PROBES) assertEquals(block.results[name], "loaded", block.logs);
@@ -326,19 +339,7 @@ describe("Compiled Binary Module Load Guard", COMPILED_BINARY_E2E_OPTIONS, () =>
     assertStringIncludes(block.logs, "Refused a module outside the server release");
 
     for (const run of [off, report, block]) assert(run.ready, run.logs);
-    // The log names the kind of module, never the module.
-    for (const run of [report, block]) {
-      for (const line of run.logs.split("\n")) {
-        if (!line.includes("module outside the server release")) continue;
-        // Only the probes load such modules: the server's own startup does not.
-        assert(!/"importer":"(?!outside")/.test(line), line);
-        for (
-          const name of ["module.mjs", "module.cjs", "planted", "worker.mjs", "data:", "blob:"]
-        ) {
-          assert(!line.includes(name), line);
-        }
-      }
-    }
+    for (const run of [report, block]) assertNamesNoModule(run.logs);
   });
 
   it("starts with the guard only where it can apply", async () => {
