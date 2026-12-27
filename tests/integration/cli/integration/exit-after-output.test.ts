@@ -297,8 +297,13 @@ describe("CLI commands exit only after their printed output has left", () => {
     );
   });
 
-  it("test in --json mode in a project without tests", async () => {
+  it("test in --json mode when a test fails", async () => {
     await withTempDir(async (dir) => {
+      // An empty project is a successful run. Exercise the failure exit with a real failure.
+      await Deno.writeTextFile(
+        join(dir, "failure.test.ts"),
+        'Deno.test("fixture", () => { throw new Error("fixture failure"); });\n',
+      );
       setJsonMode(true);
       await withCwd(dir, () =>
         assertExitWaitsForOutput(
