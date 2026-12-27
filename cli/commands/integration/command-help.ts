@@ -45,9 +45,11 @@ export const integrationHelp: CommandHelp = {
   ],
   examples: [
     "veryfront integration list --project my-app",
+    "veryfront integration get github --project my-app --json",
     "veryfront integration connect github",
     "veryfront integration connections github --json",
     "veryfront integration tools github",
+    "veryfront integration status github --project my-app --tool github__get_current_user --json",
     "veryfront integration call github__get_current_user --args '{}' --json",
     "veryfront integration connect github --no-browser --redirect-uri veryfront:callback --json",
   ],
