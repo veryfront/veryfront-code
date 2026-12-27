@@ -351,6 +351,7 @@ it("cancellation while confirming finalize's start preserves cancellation withou
 });
 
 it("cancellation after finalize starts still reconciles an uncertain write", async () => {
+  const cancelled = new Error("Run cancelled during write");
   const controller = new AbortController();
   const control = createAdmittedControl({ runId: "run-current" }, controller.signal);
   let writes = 0;
@@ -361,8 +362,9 @@ it("cancellation after finalize starts still reconciles an uncertain write", asy
       control.context,
       () => {
         writes++;
-        controller.abort(new Error("Run cancelled during write"));
-        return Promise.reject(controller.signal.reason);
+        controller.abort(cancelled);
+        assertEquals(controller.signal.reason, cancelled);
+        return Promise.reject(cancelled);
       },
     )
   );
