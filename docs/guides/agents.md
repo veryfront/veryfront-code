@@ -408,8 +408,9 @@ model supports. Provider-native entries contain only a name and description
 until a search loads them. The runtime attaches the provider's native schema on
 the next model step.
 
-Search ranks an exact tool name first, followed by normalized substrings in the
-tool name, description, and input parameter descriptions. A phrase query returns
+Search ranks an exact tool name first, then an exact action after a namespace.
+For example, `get run` ranks `veryfront__get_run` ahead of
+`veryfront__get_run_event`. A phrase query returns
 up to five matches. A group query returns up to ten. The `search`, `query`
 and `names` modes include a compact signature when the runtime can summarize
 the inputs. For example, `(user_id: string, project_reference?: string)`
