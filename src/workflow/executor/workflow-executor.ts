@@ -45,6 +45,13 @@ import { mergeInjectedWorkflowEnv } from "#veryfront/runs/runtime-env.ts";
 import { DAGExecutor } from "./dag-executor.ts";
 import { parseWorkflowInput } from "./workflow-input.ts";
 import { parseWorkflowOutput } from "./output-validation.ts";
+import {
+  callProjectFunction,
+  mapProjectCall,
+  PendingProjectCall,
+  type ProjectCallOptions,
+  startProjectCall,
+} from "./project-callback.ts";
 import { CheckpointManager } from "./checkpoint-manager.ts";
 import { runWithWorkflowTenant, StepExecutor, type StepExecutorConfig } from "./step-executor.ts";
 import { retryTelemetryErrorType } from "./retry-policy.ts";
@@ -386,7 +393,10 @@ export class WorkflowExecutor {
 
     // Steps see the parsed input (schema transforms and defaults applied);
     // the run record keeps the input as submitted (#2107).
-    const parsedInput = parseWorkflowInput(workflow, input);
+    const inputCall = parseWorkflowInput(workflow, input);
+    const parsedInput = inputCall instanceof PendingProjectCall
+      ? await inputCall.answer
+      : inputCall;
 
     // Capture current tenant context for multi-tenant run execution.
     // When a workflow is started from an API route, the request context
@@ -649,7 +659,8 @@ export class WorkflowExecutor {
       throw RESOURCE_NOT_FOUND.create({ detail: `Workflow not found: ${run.workflowId}` });
     }
 
-    const nodes = this.resolveNodes(workflow, run.context);
+    const nodesCall = this.resolveNodes(workflow, run.context);
+    const nodes = nodesCall instanceof PendingProjectCall ? await nodesCall.answer : nodesCall;
     // A waiting run already contains the authoritative event/approval handoff
     // in its persisted context and node states. Restoring an older checkpoint
     // here can erase that decision immediately before execution resumes.
@@ -801,11 +812,14 @@ export class WorkflowExecutor {
           }
         },
         isCurrentExecution: (runId, controller) => this.isCurrentExecution(runId, controller),
-        execute: ({ controller, signal, ownership }) => {
+        execute: async ({ controller, signal, ownership }) => {
           // Admission establishes local ownership before any dynamic steps run.
           // Retain it through terminal hooks as well as the raw DAG operations.
           this.trackExecutionOperation(run.id, lifecycle.promise);
-          const nodes = this.resolveNodes(workflow, run.context);
+          const nodesCall = this.resolveNodes(workflow, run.context, { signal });
+          const nodes = nodesCall instanceof PendingProjectCall
+            ? await nodesCall.answer
+            : nodesCall;
           const tenant = executionTenant(run._tenant);
           const runWithTenantContext: WorkflowRun = tenant
             ? {
@@ -814,7 +828,7 @@ export class WorkflowExecutor {
             }
             : run;
 
-          return runWithWorkflowTenant(tenant, () =>
+          return await runWithWorkflowTenant(tenant, () =>
             this.executeWithTimeout(
               run.id,
               () =>
@@ -836,19 +850,25 @@ export class WorkflowExecutor {
         // selected or default output before completion is persisted (#2175).
         ...(selectOutput
           ? {
-            selectOutput: (context: WorkflowContext) => selectOutput(context),
+            selectOutput: (context: WorkflowContext, signal?: AbortSignal) =>
+              startProjectCall(selectOutput, undefined, [context], { signal }),
           }
           : {}),
         ...(outputSchema
           ? {
-            parseOutput: (output: unknown) => {
-              const parsed = parseWorkflowOutput(workflow, output);
-              return selectOutput ? parsed : output;
-            },
+            parseOutput: (output: unknown, signal?: AbortSignal) =>
+              mapProjectCall(
+                parseWorkflowOutput(workflow, output, { signal }),
+                (parsed) => selectOutput ? parsed : output,
+              ),
           }
           : {}),
         onComplete: async (finalRun) => {
-          await workflow.onComplete?.(finalRun.output, finalRun.context);
+          await (workflow.onComplete &&
+            callProjectFunction(workflow.onComplete, workflow, [
+              finalRun.output,
+              finalRun.context,
+            ]));
           this.config.onComplete?.(finalRun);
         },
         onError: async (errorRun, error, context) => {
@@ -857,7 +877,8 @@ export class WorkflowExecutor {
           // classification: the raw message is user-supplied and reaches the wire via
           // both the span status and the recorded exception.
           setActiveSpanErrorStatus(new Error(retryTelemetryErrorType(error)));
-          await workflow.onError?.(error, context);
+          await (workflow.onError &&
+            callProjectFunction(workflow.onError, workflow, [error, context]));
           this.config.onError?.(errorRun, error);
         },
         onWaitingPersist: (waitingRun, nodeId, waitConfig) =>
@@ -881,31 +902,30 @@ export class WorkflowExecutor {
   /**
    * Resolve workflow nodes from definition
    */
-  private resolveNodes(workflow: WorkflowDefinition, context: WorkflowContext): WorkflowNode[] {
-    let nodes: WorkflowNode[];
-    let staticSteps: boolean;
+  private resolveNodes(
+    workflow: WorkflowDefinition,
+    context: WorkflowContext,
+    options?: ProjectCallOptions,
+  ): WorkflowNode[] | PendingProjectCall<WorkflowNode[]> {
     if (Array.isArray(workflow.steps)) {
-      nodes = workflow.steps;
-      staticSteps = true;
-    } else {
-      nodes = workflow.steps(
-        {
-          input: context.input,
-          context,
-          blobStorage: this.config.blobStorage,
-          blob: this.blobResolver,
-        } satisfies StepBuilderContext,
-      );
-      staticSteps = false;
+      this.validateNodes(workflow.steps, workflow.id);
+      return workflow.steps;
     }
-
-    this.validateNodes(nodes, workflow.id);
-    if (!staticSteps) {
-      nodes = captureWorkflowNodes(nodes, `Workflow "${workflow.id}"`, {
-        emptyElementName: "step",
-      });
-    }
-    return nodes;
+    const builder: StepBuilderContext = {
+      input: context.input,
+      context,
+      blobStorage: this.config.blobStorage,
+      blob: this.blobResolver,
+    };
+    return mapProjectCall(
+      startProjectCall(workflow.steps, workflow, [builder], options),
+      (nodes: WorkflowNode[]) => {
+        this.validateNodes(nodes, workflow.id);
+        return captureWorkflowNodes(nodes, `Workflow "${workflow.id}"`, {
+          emptyElementName: "step",
+        });
+      },
+    );
   }
 
   /**
