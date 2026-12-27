@@ -3044,3 +3044,50 @@ it("fits the list query guidance and search contract within the startup budget",
   assert(JSON.stringify(search).length <= 1800);
   assert(search.description.includes("list only"));
 });
+
+it("resolves compact platform queries like their full forms in previews and loads", () => {
+  const discovery = platform("projects", "Files");
+  const authorized = [
+    ...["veryfront__Read", "veryfront__read", "local"].map((name) => ({
+      ...definition(name, "Document"),
+      discovery,
+    })),
+    { ...definition("veryfront__Read_other", "Other"), discovery: platform("agents", "Files") },
+    { ...definition("outlook__read", "Mail"), discovery },
+    Object.assign(hiddenDefinition("veryfront__Read_hidden", "Hidden"), { discovery }),
+  ];
+  for (
+    const [query, full, expected] of [
+      ["@projects/files", "veryfront__projects__files__", [
+        "local",
+        "veryfront__Read",
+        "veryfront__read",
+      ]],
+      [
+        "@projects/files#Read..Read",
+        "veryfront__projects__files__#veryfront__Read..veryfront__Read",
+        ["veryfront__Read"],
+      ],
+      [
+        "@projects/files#Read..read",
+        "veryfront__projects__files__#veryfront__Read..veryfront__read",
+        ["veryfront__Read", "veryfront__read"],
+      ],
+    ] satisfies [string, string, string[]][]
+  ) {
+    const preview = searchToolExposureMetadata({ query, authorized });
+    assertEquals(preview.matches.map((m) => m.name), expected);
+    assertEquals(preview, searchToolExposureMetadata({ query: full, authorized }));
+    const state = createToolExposureState();
+    const result = searchToolExposure({ query, authorized, state });
+    assertEquals(
+      result,
+      searchToolExposure({ query: full, authorized, state: createToolExposureState() }),
+    );
+    assertEquals([...state.loadedToolNames], expected);
+  }
+  assertEquals(
+    searchToolExposureMetadata({ query: "@projects/fiels", authorized }).suggestedGroup,
+    "veryfront__projects__files__",
+  );
+});
