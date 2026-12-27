@@ -41,7 +41,7 @@ describe("server/starter-module-preparation", () => {
       const modes = getStarterPreparations()
         .filter(({ source }) => source.includes(`from "${name}@${version}"`))
         .map(({ pinning }) => pinning.dependencyPinningCacheKey.split(":")[0]);
-      assertEquals(modes.sort(), ["off", "on"]);
+      assertEquals(modes.toSorted(), ["off", "on"]);
     }
   });
 
