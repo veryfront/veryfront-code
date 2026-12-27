@@ -54,6 +54,17 @@
     }
   },
   {
+    "reason": "ListFilesOptions adds an optional sourceRevision field for conditional branch listings. Omitting it preserves the existing request and response behavior.",
+    "migration": "None.",
+    "compatible": true,
+    "breaks": [
+      "src/platform/adapters/veryfront-api-client/operations#ListFilesOptions changed"
+    ],
+    "digests": {
+      "src/platform/adapters/veryfront-api-client/operations#ListFilesOptions changed": "dc5eb9ae098d"
+    }
+  },
+  {
     "reason": "A command result can say that its output was cut short, in two optional fields.",
     "migration": "None.",
     "compatible": true,
