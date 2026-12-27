@@ -70,6 +70,10 @@ import { isReservedPlatformToolName } from "#veryfront/tool/platform-tool-policy
 import { renamedPlatformToolNameCounterpart } from "#veryfront/tool/platform-tool-renames.ts";
 import { createInputRequestApprovalGate } from "#veryfront/tool/approval-input-request-gate.ts";
 import type { ToolApprovalGate } from "#veryfront/tool/approval.ts";
+import {
+  type ConfirmApprovedToolStart,
+  confirmApprovedToolStarts,
+} from "#veryfront/tool/approval-start-gate.ts";
 import { inheritAccountApprovalRules } from "#veryfront/tool/account-approval-rules.ts";
 import {
   type Agent,
@@ -241,6 +245,13 @@ type SandboxShellToolsExtensionModule = {
  * An approval has its own deadline: the run's session stays open while one is pending, so a wait
  * longer than the session's idle timeout is not cut short.
  */
+function withConfirmedStarts(
+  gate: ToolApprovalGate,
+  confirm: ConfirmApprovedToolStart | undefined,
+): ToolApprovalGate {
+  return confirm ? confirmApprovedToolStarts(gate, confirm) : gate;
+}
+
 function holdSessionWhileWaiting(gate: ToolApprovalGate, hold: () => () => void): ToolApprovalGate {
   return inheritAccountApprovalRules(async (request, signal) => {
     const release = hold();
@@ -393,6 +404,8 @@ export interface RuntimeAgentStreamExecutionDeps {
   runIdBindsToolAuthorization?: boolean;
   /** Canonical run UUID the host verified with that capability; approval asks are filed on it. */
   verifiedRunId?: string;
+  /** Confirms the start of an approved call with the host; the call runs only once it did. */
+  confirmApprovedToolStart?: ConfirmApprovedToolStart;
   /** Canonical run UUID the host verified with the run's terminal capability; recorded in runtime context. */
   canonicalRunId?: string;
   createBashTool?: AgentServiceSandboxToolsOptions["createBashTool"];
@@ -1566,11 +1579,14 @@ export async function createRuntimeAgentStreamResponse(
       deps.projectAgentSandbox?.projectId && deps.projectAgentSandbox.apiUrl &&
       deps.projectAgentSandbox.authToken
     ? holdSessionWhileWaiting(
-      createInputRequestApprovalGate({
-        apiUrl: deps.projectAgentSandbox.apiUrl,
-        authToken: deps.projectAgentSandbox.authToken,
-        runId: deps.verifiedRunId,
-      }),
+      withConfirmedStarts(
+        createInputRequestApprovalGate({
+          apiUrl: deps.projectAgentSandbox.apiUrl,
+          authToken: deps.projectAgentSandbox.authToken,
+          runId: deps.verifiedRunId,
+        }),
+        deps.confirmApprovedToolStart,
+      ),
       () => deps.sessionManager.holdRun(input.runId),
     )
     : undefined;

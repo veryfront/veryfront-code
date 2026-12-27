@@ -28,6 +28,7 @@ import { normalizeSourceIntegrationPolicy } from "#veryfront/integrations/source
 import { registerModelProvider } from "#veryfront/provider";
 import { assertWorkerAgentSupported } from "#veryfront/agent/hosted/worker-agent-stand-ins.ts";
 import { isAgentKnowledgeTool } from "#veryfront/agent/runtime/knowledge-tools.ts";
+import { confirmApprovedToolStarts } from "#veryfront/tool/approval-start-gate.ts";
 import { hasTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
 import { scriptedModel } from "#veryfront/agent/runtime/model-runtime.test-helpers.ts";
 import {
@@ -143,6 +144,14 @@ const PROJECT_FILES: Record<string, string> = {
     "transfer",
     `async (input) => "transferred " + input.query`,
     `approval: { approvers: [{ kind: "user", userId: "${APPROVER}" }], summary: "Transfer {query}" },`,
+  ),
+  "tools/pay.ts": toolSource(
+    "pay",
+    `async (input, context) => {
+      await context.publishDataEvent({ type: "data-paid" });
+      return "paid " + input.query;
+    }`,
+    `approval: { approvers: [{ kind: "user", userId: "${APPROVER}" }] },`,
   ),
   "tools/decides.ts": toolSource(
     "decides",
@@ -272,6 +281,7 @@ describe("agent tools in the project worker", () => {
     assertEquals([...discovery.tools.keys()].sort(), [
       "decides",
       "lookup",
+      "pay",
       "project",
       "publish",
       "transfer",
@@ -324,6 +334,43 @@ describe("agent tools in the project worker", () => {
     assertEquals(asked, [request, request]);
     // Without an approval channel nothing runs.
     await assertRejects(() => inRun(() => transfer.execute({ query: "10" }, {})));
+  });
+
+  it("runs an approved call once when its run is resumed twice", async () => {
+    const { tools } = await discover(createSharedServerContext());
+    const pay = tools.get("pay")!;
+    const events: string[] = [];
+    const startedBy = new Map<string, string>();
+    // One resume is one attempt with its own gate. Both find the same decided approval.
+    const resume = () => {
+      const requestToolApproval = confirmApprovedToolStarts(
+        () => Promise.resolve({ approved: true, outcome: "approved", approvalId: "approval-1" }),
+        async ({ approvalId, attemptId }) => {
+          events.push("asked");
+          const owner = startedBy.get(approvalId) ?? attemptId;
+          startedBy.set(approvalId, owner);
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          events.push(owner === attemptId ? "confirmed" : "refused");
+          return owner === attemptId ? "confirmed" : "refused";
+        },
+      );
+      return inRun(() =>
+        pay.execute({ query: "10" }, {
+          toolCallId: "call-1",
+          requestToolApproval,
+          publishDataEvent: ({ type }) => void events.push(type),
+        })
+      );
+    };
+    const [first, second] = await Promise.allSettled([resume(), resume()]);
+    assertEquals(first, { status: "fulfilled", value: "paid 10" });
+    assertEquals(second.status, "rejected");
+    assertStringIncludes(
+      String((second as PromiseRejectedResult).reason.detail),
+      "already have run",
+    );
+    assertEquals(events.filter((event) => event === "data-paid").length, 1);
+    assert(events.indexOf("data-paid") > events.indexOf("confirmed"));
   });
 
   it("sends a tool's platform calls through the server's own checks", async () => {
