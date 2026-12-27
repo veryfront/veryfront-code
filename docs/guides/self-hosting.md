@@ -303,6 +303,20 @@ veryfront serve
 Open [http://localhost:3000](http://localhost:3000) and confirm the app works
 with the production build.
 
+To use the Veryfront Cloud AI Gateway with `serve`, set both the credential and
+project in the server environment:
+
+```bash
+export VERYFRONT_API_KEY="<API_KEY>"
+export VERYFRONT_PROJECT_SLUG="<PROJECT_SLUG>"
+veryfront serve
+```
+
+`VERYFRONT_API_TOKEN` remains supported and takes precedence over
+`VERYFRONT_API_KEY`. `serve` does not load the stored login or local project
+link that `veryfront dev` uses. A direct provider key, such as
+`OPENAI_API_KEY`, does not need a Cloud project. See [Providers](./providers.md).
+
 ## Create a container
 
 You must ship the whole project directory, not just `dist/`. Add a

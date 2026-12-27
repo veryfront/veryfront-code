@@ -386,6 +386,37 @@ describe("react/agent/useChat status lifecycle", () => {
     }
   });
 
+  it("shows server guidance for a missing Cloud project instead of generic setup", async () => {
+    const restoreDom = installDom();
+    const message = "Set VERYFRONT_PROJECT_SLUG to your project slug.";
+    installMockFetch(() =>
+      Promise.resolve(Response.json({
+        code: "NO_MODEL_CREDENTIALS",
+        error: message,
+        guidance: [message],
+      }, { status: 503 }))
+    );
+    let latest: UseChatResult | null = null;
+    function Capture(): null {
+      latest = useChat({ api: "/api/ag-ui" });
+      return null;
+    }
+    const root = createRoot(document.getElementById("root")!);
+    try {
+      flushSync(() => root.render(<Capture />));
+      await latest!.sendMessage({ text: "Hello" });
+      await settle();
+      assertEquals(latest!.error?.code, "NO_MODEL_CREDENTIALS");
+      assertEquals(latest!.error?.message, message);
+      assertEquals(latest!.error?.guidance, [message]);
+    } finally {
+      flushSync(() => root.unmount());
+      await settle();
+      restoreMockFetch();
+      restoreDom();
+    }
+  });
+
   it("leaves a code-free refusal code-free", async () => {
     // Only a body that names a code gets one: a plain `{"error":...}` refusal
     // must not grow an own `code` property the UI would read as a class.
