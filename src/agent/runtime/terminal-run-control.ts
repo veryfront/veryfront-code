@@ -1,3 +1,4 @@
+import { createPrivateAsyncLocalStorage } from "#veryfront/security/private-async-context.ts";
 import { getCurrentToolCallInvocation } from "#veryfront/runtime/tool-call-occurrence.ts";
 import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
 import { createToolDispatchAttempt } from "#veryfront/tool/dispatch-attempt.ts";
@@ -12,6 +13,8 @@ import type { ToolDefinition, ToolExecutionContext } from "#veryfront/tool/types
 // `execute`) cannot read, copy or strip them. Host code that copies a context
 // carries them over with `inheritTerminalRunControl`.
 const controls = new WeakMap<object, TerminalRunControl>();
+// Host context copies keep the writer's async identity even without an occurrence scope.
+const currentWriter = createPrivateAsyncLocalStorage<object>();
 const credentialOwners = new WeakMap<object, TerminalRunControl | null>();
 const terminalErrors = new WeakSet<object>();
 const dispatches = new WeakMap<object, AdmittedDispatch>();
@@ -178,15 +181,13 @@ class TerminalRunControl {
   constructor(private readonly validateOutput?: (output: unknown) => Promise<unknown>) {}
   readonly controller = new AbortController();
   pending?: Promise<void>;
-  private writer?: { context: ToolExecutionContext; invocation: string | undefined };
+  private writer?: { context: ToolExecutionContext; invocation: string | undefined; token: object };
 
   isWriter(context: ToolExecutionContext | undefined): boolean {
     const writer = this.writer;
     if (!writer || !context || writer.context.toolCallId !== context.toolCallId) return false;
     const invocation = getCurrentToolCallInvocation(context.toolCallId);
-    return writer.invocation === undefined
-      ? invocation === undefined && context === writer.context
-      : invocation === writer.invocation;
+    return currentWriter.getStore() === writer.token && invocation === writer.invocation;
   }
 
   async ready(): Promise<void> {
@@ -303,13 +304,15 @@ class TerminalRunControl {
     this.pending = new Promise<void>((resolve) => {
       release = resolve;
     });
-    this.writer = { context, invocation: getCurrentToolCallInvocation(context.toolCallId) };
+    const token = {};
+    this.writer = { context, invocation: getCurrentToolCallInvocation(context.toolCallId), token };
+    const write = () => currentWriter.run(token, execute);
     try {
       await dispatch.prepare();
       let result: unknown;
       const attempt = createToolDispatchAttempt(context);
       try {
-        result = await attempt.run(execute);
+        result = await attempt.run(write);
         if (attempt.didNotStart(result)) return result;
       } catch (error) {
         if (attempt.didNotStart(error)) throw error;
@@ -317,7 +320,7 @@ class TerminalRunControl {
         // same authenticated call reconciles through the idempotent API kernel.
         try {
           const reconciliation = createToolDispatchAttempt(context);
-          result = await reconciliation.run(execute);
+          result = await reconciliation.run(write);
         } catch {
           const error = terminalOutcome(
             dispatch,

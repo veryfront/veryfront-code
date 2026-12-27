@@ -673,61 +673,72 @@ describe("an approved tool that runs in the server", () => {
     }
   }
 
-  for (const projectBound of [false, true]) {
-    it(`lets the approved terminal writer complete with exactly one start, project-bound=${projectBound}`, async () => {
-      const events: string[] = [];
-      const starts = createApprovedToolStarts(() => {
-        events.push("confirmed");
-        return Promise.resolve("confirmed");
+  for (const scoped of [false, true]) {
+    for (const projectBound of [false, true]) {
+      it(`lets the terminal writer complete without self-wait, project-bound=${projectBound}, scoped=${scoped}`, async () => {
+        const events: string[] = [];
+        const starts = createApprovedToolStarts(() => {
+          events.push("confirmed");
+          return Promise.resolve("confirmed");
+        });
+        const approve = () =>
+          Promise.resolve({
+            approved: true,
+            outcome: "approved" as const,
+            approvalId: "approval-1",
+          });
+        const requestToolApproval = scoped ? starts.gate(approve) : approve;
+        const policySource = markTrustedPlatformSource(wrapRemoteToolSourceWithMcpPolicy({
+          id: "platform",
+          listTools: () =>
+            Promise.resolve([{
+              name: "finalize",
+              description: "Finish",
+              parameters: { type: "object" },
+            }]),
+          executeTool: () => {
+            events.push("written");
+            return Promise.resolve({ run: { run_id: "run-1", status: "completed", output: {} } });
+          },
+        }, mcpPolicy));
+        const source = projectBound
+          ? bindRemoteToolSourceToProject(policySource, "project-1")
+          : policySource;
+        const control = createTerminalRunControl({ runId: "run-1" });
+        const context = control.bind({
+          runId: "run-1",
+          toolCallId: "terminal",
+          requestToolApproval,
+        });
+        admitTerminalDispatch(context, {
+          callId: "terminal",
+          callName: "finalize",
+          agentId: "payer",
+          turn: {},
+          owner: [],
+        }, () => Promise.resolve());
+        const finalize = () =>
+          executeConfiguredTool(
+            "finalize",
+            { status: "completed", output: {} },
+            { finalize: true },
+            context,
+            ["finalize"],
+            [source],
+          );
+        await assertRejects(
+          () =>
+            scoped
+              ? runWithToolCallOccurrences(() =>
+                starts.run(() => runWithToolCallOccurrenceDispatch({ id: "terminal" }, finalize))
+              )
+              : finalize(),
+          Error,
+          "Run is completed",
+        );
+        assertEquals(events, scoped ? ["confirmed", "written"] : ["written"]);
       });
-      const requestToolApproval = starts.gate(() =>
-        Promise.resolve({ approved: true, outcome: "approved", approvalId: "approval-1" })
-      );
-      const policySource = markTrustedPlatformSource(wrapRemoteToolSourceWithMcpPolicy({
-        id: "platform",
-        listTools: () =>
-          Promise.resolve([{
-            name: "finalize",
-            description: "Finish",
-            parameters: { type: "object" },
-          }]),
-        executeTool: () => {
-          events.push("written");
-          return Promise.resolve({ run: { run_id: "run-1", status: "completed", output: {} } });
-        },
-      }, mcpPolicy));
-      const source = projectBound
-        ? bindRemoteToolSourceToProject(policySource, "project-1")
-        : policySource;
-      const control = createTerminalRunControl({ runId: "run-1" });
-      const context = control.bind({ runId: "run-1", toolCallId: "terminal", requestToolApproval });
-      admitTerminalDispatch(context, {
-        callId: "terminal",
-        callName: "finalize",
-        agentId: "payer",
-        turn: {},
-        owner: [],
-      }, () => Promise.resolve());
-      await assertRejects(
-        () =>
-          runWithToolCallOccurrences(() =>
-            starts.run(() =>
-              runWithToolCallOccurrenceDispatch({ id: "terminal" }, () =>
-                executeConfiguredTool(
-                  "finalize",
-                  { status: "completed", output: {} },
-                  { finalize: true },
-                  context,
-                  ["finalize"],
-                  [source],
-                ))
-            )
-          ),
-        Error,
-        "Run is completed",
-      );
-      assertEquals(events, ["confirmed", "written"]);
-    });
+    }
   }
 
   it("tells a refused start of finalize apart from an unknown outcome", async () => {

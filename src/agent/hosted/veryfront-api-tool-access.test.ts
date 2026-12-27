@@ -1,3 +1,4 @@
+import { remoteMcpDispatchObserver } from "#veryfront/tool/remote-mcp-dispatch.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { createApprovedToolStarts } from "#veryfront/tool/approval-start-gate.ts";
 import { wrapRemoteToolSourceWithMcpPolicy } from "#veryfront/agent/mcp-tool-policy.ts";
@@ -355,6 +356,46 @@ Deno.test("access-profile discovery does not borrow a tool approval gate", async
 });
 
 describe("createCachedVeryfrontApiToolVisibility", () => {
+  it("preserves discovery dispatch preparation when removing an approval gate", async () => {
+    const starts = createApprovedToolStarts(() => {
+      throw new Error("no tool start");
+    });
+    const context = {
+      requestToolApproval: starts.gate(() => {
+        throw new Error("no tool approval");
+      }),
+    };
+    const response = Promise.withResolvers<unknown>();
+    const events: string[] = [];
+    const source: RemoteToolSource = {
+      id: "profile",
+      listTools: () => Promise.resolve([]),
+      executeTool: (_name, _args, nextContext) => {
+        assertEquals(nextContext?.requestToolApproval, undefined);
+        const dispatched = remoteMcpDispatchObserver(nextContext);
+        assertEquals(typeof dispatched, "function");
+        events.push("dispatched");
+        dispatched!();
+        return response.promise;
+      },
+    };
+    const visible = await createCachedVeryfrontApiToolVisibility()({
+      source,
+      projectId: "project-1",
+      context,
+    }, () => {
+      events.push("prepared");
+      response.resolve(profile({
+        createServerVisibility: "visible",
+        deleteServerVisibility: "hidden",
+        resolvedAt: new Date().toISOString(),
+      }));
+    });
+    assertEquals(visible("create_server"), true);
+    assertEquals(events, ["dispatched", "prepared"]);
+    assertEquals(typeof context.requestToolApproval, "function");
+  });
+
   function createFilter() {
     const visibility = createCachedVeryfrontApiToolVisibility();
     return async (
