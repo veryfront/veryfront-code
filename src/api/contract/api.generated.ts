@@ -76508,6 +76508,8 @@ export interface operations {
         cursor?: string;
         /** @description Page size, 1 to 100. Defaults to 20. */
         limit?: number;
+        /** @description Match the environment name exactly, including case. All matches are paginated. */
+        name?: string;
         /** @description Sort field: "name" or "updated_at". */
         sort_by?: "name" | "updated_at";
         /** @description Sort order: "asc" or "desc". */

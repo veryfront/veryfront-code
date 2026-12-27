@@ -25,7 +25,8 @@ export const devHelp: CommandHelp = {
     },
     {
       flag: "--env <name>",
-      description: "Shared Cloud environment for local execution (default: preview)",
+      description:
+        "Exact name of one shared Cloud environment for local execution (default: preview)",
     },
     {
       flag: "--no-hmr",
