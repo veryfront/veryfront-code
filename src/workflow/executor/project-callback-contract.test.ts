@@ -25,7 +25,7 @@ import {
   everyCallbackWorkflow,
   FIXTURE_CHILD_RUN_IDS,
   FIXTURE_EVENT_NAME,
-} from "./fixtures/every-callback-workflow.ts";
+} from "./every-callback-workflow.test-helpers.ts";
 
 /** What a run calls in the project's code: a function, a schema, a tool or an agent. */
 type ProjectCode =
