@@ -567,14 +567,13 @@ export function createConnectedLocalRuntime(options: ConnectedLocalRuntimeOption
           controller.abort(new Error(message));
         };
         let renewal: Promise<void> | undefined;
-        const renewAuthority = () => {
-          if (finishing || controller.signal.aborted) return Promise.resolve();
-          if (renewal !== undefined) return renewal;
-          renewal = client.renewRunLeaseWithOutcome({
-            workerId: registered.id,
-            runId: claim.run_id,
-            leaseDurationSeconds: 60,
-          }).then(({ outcome, run: lease }) => {
+        const renewLease = async () => {
+          try {
+            const { outcome, run: lease } = await client.renewRunLeaseWithOutcome({
+              workerId: registered.id,
+              runId: claim.run_id,
+              leaseDurationSeconds: 60,
+            });
             if (outcome === "run_terminal") {
               terminalCompleted = true;
               clearInterval(renew);
@@ -590,9 +589,16 @@ export function createConnectedLocalRuntime(options: ConnectedLocalRuntimeOption
                   readExternalAgentWorkerRunAuthority(client, claim!.run_id).run_event_token,
               });
             }
-          }).catch(() => failLease("Veryfront local run lease renewal failed.")).finally(() => {
+          } catch {
+            failLease("Veryfront local run lease renewal failed.");
+          } finally {
             renewal = undefined;
-          });
+          }
+        };
+        const renewAuthority = () => {
+          if (finishing || controller.signal.aborted) return Promise.resolve();
+          if (renewal !== undefined) return renewal;
+          renewal = renewLease();
           return renewal;
         };
         const renew = setInterval(() => {

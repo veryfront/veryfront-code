@@ -68,6 +68,11 @@ function fixture(
   let runResponseLost = false;
   const registeredWorkers: Record<string, unknown>[] = [];
   const sequences: number[] = [];
+  const renewRunLease = async () => {
+    if (options.renew) return await options.renew();
+    if (options.renewOutcome === "error") throw new Error("API offline");
+    return options.renewOutcome ? null : {};
+  };
   const client = {
     createWorker: (input: Record<string, unknown>) => {
       registeredWorkers.push(input);
@@ -97,24 +102,16 @@ function fixture(
             latest_external_event_sequence: 0,
           },
       ),
-    renewRunLease: () =>
-      options.renew
-        ? options.renew()
-        : options.renewOutcome === "error"
-        ? Promise.reject(new Error("API offline"))
-        : Promise.resolve(options.renewOutcome && options.renewOutcome !== "error" ? null : {}),
-    renewRunLeaseWithOutcome: async () => ({
-      outcome: options.renewOutcome === "lease_lost" || options.renewOutcome === "run_terminal"
-        ? options.renewOutcome
-        : undefined,
-      run: options.renew
-        ? await options.renew()
-        : options.renewOutcome === "error"
-        ? await Promise.reject(new Error("API offline"))
-        : options.renewOutcome
-        ? null
-        : {},
-    }),
+    renewRunLease,
+    renewRunLeaseWithOutcome: () => {
+      const outcome =
+        options.renewOutcome === "lease_lost" || options.renewOutcome === "run_terminal"
+          ? options.renewOutcome
+          : undefined;
+      if (options.renew) return options.renew().then((run) => ({ outcome, run }));
+      if (options.renewOutcome === "error") return Promise.reject(new Error("API offline"));
+      return Promise.resolve({ outcome, run: options.renewOutcome ? null : {} });
+    },
     appendRunEvents: (input: { events: unknown[] }) => {
       batches.push(input.events);
       return Promise.resolve();
