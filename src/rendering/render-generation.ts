@@ -16,7 +16,7 @@ export interface RenderGenerationExecutor {
 
 export interface RenderGenerationOptions {
   executor: RenderGenerationExecutor;
-  /** Interrupt unfinished streams when their executor exits, even during a drain. */
+  /** Interrupt unfinished streams and the graceful drain when their executor exits. */
   executorExit?: AbortSignal;
   /** Release this owner's artifact references; retry safely after failure. */
   releaseArtifacts(): Promise<void>;
@@ -120,15 +120,19 @@ export class RenderGeneration {
 
   async #close(): Promise<void> {
     if (!this.#drainFinished) {
-      if (this.#active.size > 0 && this.#drainTimeoutMs > 0) {
-        let timer: ReturnType<typeof setTimeout> | undefined;
+      // Cancellation may still be waiting on the dead executor. End the grace
+      // period on exit, but keep reservations until stop confirms quiescence.
+      if (this.#active.size > 0 && this.#drainTimeoutMs > 0 && !this.#executorExit?.aborted) {
+        const drained = Promise.withResolvers<void>();
+        const finishDrain = () => drained.resolve();
+        this.#drained = finishDrain;
+        const timer = setTimeout(finishDrain, this.#drainTimeoutMs);
+        this.#executorExit?.addEventListener("abort", finishDrain, { once: true });
         try {
-          await new Promise<void>((resolve) => {
-            this.#drained = resolve;
-            timer = setTimeout(resolve, this.#drainTimeoutMs);
-          });
+          await drained.promise;
         } finally {
           clearTimeout(timer);
+          this.#executorExit?.removeEventListener("abort", finishDrain);
           this.#drained = undefined;
         }
       }
