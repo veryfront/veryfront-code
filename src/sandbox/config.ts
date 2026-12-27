@@ -57,7 +57,10 @@ export interface HostSandboxResponse {
   body: string;
 }
 
-type SendHostSandboxRequest = (request: HostSandboxRequest) => Promise<HostSandboxResponse>;
+type SendHostSandboxRequest = (
+  request: HostSandboxRequest,
+  signal?: AbortSignal,
+) => Promise<HostSandboxResponse>;
 
 /** Stands for the server's API URL and credential, neither of which a project worker knows. */
 const HOST_SANDBOX_API_URL = "https://sandbox-api.invalid";
@@ -88,7 +91,7 @@ async function fetchThroughHost(
     method,
     path: url.slice(HOST_SANDBOX_API_URL.length),
     ...(typeof body === "string" ? { body } : {}),
-  });
+  }, signal ?? undefined);
   const aborted = Promise.withResolvers<never>();
   const onAbort = () => aborted.reject(signal?.reason);
   signal?.addEventListener("abort", onAbort, { once: true });
@@ -104,9 +107,14 @@ async function fetchThroughHost(
   }
 }
 
+/** @internal Whether a response starts only once it is complete, as one from the server does. */
+export function isBufferedSandboxUrl(url: string): boolean {
+  return sendHostSandboxRequest !== undefined && url.startsWith(`${HOST_SANDBOX_API_URL}/`);
+}
+
 /** @internal Send sandbox traffic through the host transport and reject cross-origin redirects. */
 export function fetchSandboxUrl(url: string, init?: RequestInit): Promise<Response> {
-  if (sendHostSandboxRequest && url.startsWith(`${HOST_SANDBOX_API_URL}/`)) {
+  if (sendHostSandboxRequest && isBufferedSandboxUrl(url)) {
     return fetchThroughHost(sendHostSandboxRequest, url, init);
   }
   const origin = urlOriginGetter

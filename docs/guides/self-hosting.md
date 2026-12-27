@@ -79,7 +79,8 @@ modules. The host still runs the agent loop, model calls and tool approvals,
 and sends each tool call to the worker. An agent run fails with an error that
 names the setting when the agent, one of its tools or an agent it delegates to
 uses something the worker cannot provide yet: agent hooks and middleware,
-`mcpServers`, `memory`, `sandbox`, `outputSchema` or a tool `approval` function.
+`mcpServers`, `memory`, `sandbox`, `outputSchema`, a tool `approval` function or
+delegated integration tools.
 Knowledge search and the sandbox API work in a tool: the host sends their
 requests with the credential of the run. Output of a sandbox command arrives
 when the command ends. A tool cannot open a direct connection to a sandbox.

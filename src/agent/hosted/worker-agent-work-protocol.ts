@@ -33,6 +33,13 @@ export const getWorkerKnowledgeSearchSchema = defineSchema((v) =>
 /** Host service that sends one sandbox API request with the run's credential. */
 export const AGENT_SANDBOX_REQUEST_SERVICE = "agent-sandbox-request";
 
+/** Host service that cancels a sandbox API request by its id. */
+export const AGENT_SANDBOX_CANCEL_SERVICE = "agent-sandbox-cancel";
+
+export const getWorkerSandboxRequestIdSchema = defineSchema((v) =>
+  v.object({ id: v.string().uuid() }).strict()
+);
+
 export const getWorkerSandboxRequestSchema = defineSchema((v) =>
   v.object({
     method: v.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]),
@@ -113,7 +120,6 @@ const getToolDescriptionSchema = defineSchema((v) => {
     env: v.array(
       v.object({ name: getNameSchema(), required: v.boolean(), secret: v.boolean() }).strict(),
     ).max(1024).optional(),
-    delegatedIntegrationTools: names().optional(),
     delegatedPlatformTools: names().optional(),
     /** The approval policy the tool declares. */
     approval: record().optional(),

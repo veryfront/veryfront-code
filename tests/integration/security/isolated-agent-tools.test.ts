@@ -166,6 +166,11 @@ const PROJECT_FILES: Record<string, string> = {
       const { Sandbox } = await import("veryfront/sandbox");
       const { searchProjectKnowledge } = await import("veryfront/knowledge");
       const attempt = (run) => run().catch((error) => String(error.detail ?? error.message));
+      if (input.query === "cancel") {
+        const cancelled = await attempt(() =>
+          Sandbox.create({ signal: AbortSignal.timeout(200) }).then(() => "created"));
+        return [cancelled === "created" ? "created" : "cancelled", (await Sandbox.create()).id];
+      }
       return input.query === "sandbox"
         ? await attempt(async () => (await Sandbox.create()).id)
         : await attempt(() => searchProjectKnowledge({ query: input.query }));
@@ -356,9 +361,18 @@ describe("agent tools in the project worker", () => {
 
   it("searches knowledge and creates sandboxes with the run's credential", async () => {
     const requests: string[] = [];
+    let stopped: PromiseWithResolvers<void> | undefined;
     const api = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen: () => {} }, (request) => {
       const { pathname } = new URL(request.url);
       requests.push(`${request.method} ${pathname} ${request.headers.get("Authorization")}`);
+      if (stopped && requests.length === 1) {
+        return new Promise<Response>((resolve) => {
+          request.signal.addEventListener("abort", () => {
+            stopped!.resolve();
+            resolve(new Response());
+          });
+        });
+      }
       if (pathname.endsWith("/sandboxes")) {
         return Response.json({ id: "sandbox-1", status: "running", endpoint: "" });
       }
@@ -391,6 +405,11 @@ describe("agent tools in the project worker", () => {
         assertStringIncludes(String(await call(query)), "no credential");
       }
       assertEquals(requests.length, 2);
+      // A request the tool cancels ends in the server too, while the tool goes on.
+      stopped = Promise.withResolvers<void>();
+      requests.length = 0;
+      assertEquals(await call("cancel", "run-token"), ["cancelled", "sandbox-1"]);
+      await stopped.promise;
     } finally {
       deleteEnv("VERYFRONT_API_URL");
       await api.shutdown();

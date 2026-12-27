@@ -17,8 +17,11 @@ import { deserializeWorkerError } from "#veryfront/security/sandbox/worker-error
 import { callWorkerHost } from "#veryfront/security/sandbox/worker-host-call.ts";
 import {
   MAX_PROJECT_WORK_JSON_BYTES,
+  MAX_WORKER_HOST_CALLS_PER_REQUEST,
   type WorkerHostServices,
 } from "#veryfront/security/sandbox/worker-types.ts";
+
+const encoder = new TextEncoder();
 
 type HostService = WorkerHostServices[string];
 
@@ -43,6 +46,17 @@ function describeError(error: unknown): Record<string, unknown> {
   };
 }
 
+/** `text`, unless it is too large to cross between the server and a worker. */
+function assertJsonSize(text: unknown, what: string): string {
+  if (
+    typeof text !== "string" || text.length > MAX_PROJECT_WORK_JSON_BYTES ||
+    encoder.encode(text).byteLength > MAX_PROJECT_WORK_JSON_BYTES
+  ) {
+    throw INVALID_ARGUMENT.create({ detail: `The call's ${what} is not JSON of a valid size` });
+  }
+  return text;
+}
+
 /** Server side of one service. Create it inside the tool call it belongs to. */
 export function createAgentHostService(
   run: (input: unknown, signal: AbortSignal) => Promise<unknown>,
@@ -50,21 +64,27 @@ export function createAgentHostService(
   const runInToolCall = AsyncLocalStorage.snapshot();
   return async (payload, { signal }) => {
     try {
-      if (typeof payload !== "string" || payload.length > MAX_PROJECT_WORK_JSON_BYTES) {
-        throw INVALID_ARGUMENT.create({ detail: "The call's input is not JSON of a valid size" });
-      }
-      const input: unknown = JSON.parse(payload);
+      const input: unknown = JSON.parse(assertJsonSize(payload, "input"));
       const result = await runInToolCall(() => run(input, signal));
-      return JSON.stringify({ result });
+      return assertJsonSize(JSON.stringify({ result }), "result");
     } catch (error) {
       return JSON.stringify({ error: describeError(error) });
     }
   };
 }
 
-/** Worker side: call a service of the running request and wait for its JSON result. */
-export async function callAgentHostService(service: string, input: unknown): Promise<unknown> {
-  const answer = JSON.parse(await callWorkerHost(service, JSON.stringify(input)) as string) as {
+/**
+ * Worker side: call a service of the running request and wait for its JSON
+ * result. One place is kept free for `urgent` calls, which end other calls.
+ */
+export async function callAgentHostService(
+  service: string,
+  input: unknown,
+  { urgent = false } = {},
+): Promise<unknown> {
+  const maxActive = MAX_WORKER_HOST_CALLS_PER_REQUEST - (urgent ? 0 : 1);
+  const text = await callWorkerHost(service, JSON.stringify(input), maxActive) as string;
+  const answer = JSON.parse(text) as {
     result?: unknown;
     error?: unknown;
   };

@@ -24,9 +24,11 @@ import { hasTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenan
 import { toolToProviderDefinition } from "#veryfront/tool/registry.ts";
 import type { Tool, ToolExecutionContext } from "#veryfront/tool/types.ts";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
+import { AsyncLocalStorage } from "#veryfront/platform/compat/async-context.ts";
 import { callAgentHostService } from "./worker-agent-host-service.ts";
 import {
   AGENT_KNOWLEDGE_SEARCH_SERVICE,
+  AGENT_SANDBOX_CANCEL_SERVICE,
   AGENT_SANDBOX_REQUEST_SERVICE,
   AGENT_TOOL_DATA_EVENT_SERVICE,
   AGENT_TOOL_PLATFORM_CALL_SERVICE,
@@ -48,9 +50,24 @@ enableHostKnowledgeSearch((search) =>
     ProjectKnowledgeLookupOutput
   >
 );
-enableHostSandboxApi((request) =>
-  callAgentHostService(AGENT_SANDBOX_REQUEST_SERVICE, request) as Promise<HostSandboxResponse>
-);
+enableHostSandboxApi(async (request, signal) => {
+  const id = crypto.randomUUID();
+  const inToolCall = AsyncLocalStorage.snapshot();
+  const cancel = () => {
+    inToolCall(() => callAgentHostService(AGENT_SANDBOX_CANCEL_SERVICE, { id }, { urgent: true }))
+      // A tool call that has ended already cancelled its requests.
+      .catch(() => {});
+  };
+  signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    return await callAgentHostService(AGENT_SANDBOX_REQUEST_SERVICE, {
+      id,
+      request,
+    }) as HostSandboxResponse;
+  } finally {
+    signal?.removeEventListener("abort", cancel);
+  }
+});
 
 // Captured before project code runs, which shares these globals.
 const { entries: objectEntries, getPrototypeOf, hasOwn } = Object;
@@ -133,6 +150,9 @@ function describeTool(tool: Tool): WorkerAgentToolDescription {
     if (isPerCallToolApprovalPolicy(tool.approval)) unsupported.push("approval function");
     else approval = describeRecord("approval", tool.approval);
   }
+  if (tool.delegatedIntegrationTools && tool.delegatedIntegrationTools.length > 0) {
+    unsupported.push("delegatedIntegrationTools");
+  }
   if (tool.actsForPerson && tool.actsForPerson.length > 0) unsupported.push("actsForPerson");
   // The answer travels as JSON, which leaves out what is undefined.
   return {
@@ -145,8 +165,6 @@ function describeTool(tool: Tool): WorkerAgentToolDescription {
     mcp: describeRecord("mcp", tool.mcp),
     sensitiveArguments: tool.sensitiveArguments && [...tool.sensitiveArguments],
     env: tool.env?.map(({ name, required, secret }) => ({ name, required, secret })),
-    delegatedIntegrationTools: tool.delegatedIntegrationTools &&
-      [...tool.delegatedIntegrationTools],
     delegatedPlatformTools: tool.delegatedPlatformTools && [...tool.delegatedPlatformTools],
     approval,
     unsupported,
