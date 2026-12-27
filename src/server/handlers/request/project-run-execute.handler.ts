@@ -93,6 +93,7 @@ import {
   getErrorMessage,
   INPUT_VALIDATION_FAILED,
   INVALID_ARGUMENT,
+  ORCHESTRATION_ERROR,
   RESOURCE_NOT_FOUND,
   TIMEOUT_ERROR,
   VeryfrontError,
@@ -2200,12 +2201,28 @@ async function findRunWorkflow(
   }
   assertProjectRunHasProcess(ctx, "workflow-run");
   const { findWorkerWorkflow } = await import("./project-run/worker-workflow-execution.ts");
-  return await findWorkerWorkflow(ctx, workflowId, {
-    projectId: request.projectId,
-    // A cancelled resume still needs the workflow, to cancel the run it stored.
-    signal: request.resume ? new AbortController().signal : signal,
-    discover: () => deps.ensureProjectDiscovery(ctx),
-  });
+  try {
+    return await findWorkerWorkflow(ctx, workflowId, {
+      projectId: request.projectId,
+      signal,
+      keepsWaiting: request.resume !== undefined,
+      discover: () => deps.ensureProjectDiscovery(ctx),
+    });
+  } catch (error) {
+    if (!request.resume || !isAbortSignalAborted(signal)) throw error;
+    // Cancelling the stored run does not need its steps.
+    return {
+      id: workflowId,
+      filePath: "",
+      exportName: "",
+      definition: {
+        id: workflowId,
+        steps: () => {
+          throw ORCHESTRATION_ERROR.create({ detail: "The workflow run was cancelled" });
+        },
+      },
+    };
+  }
 }
 
 async function wasInputCheckNeverStarted(error: unknown): Promise<boolean> {

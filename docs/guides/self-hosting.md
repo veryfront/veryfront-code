@@ -182,7 +182,10 @@ their ids cannot depend on them. These limits apply:
 - One call of a function carries at most about 10 MiB, including the context of
   the run. A long loop adds the results of all its iterations to that context.
 - The runs of a project share half of `WORKER_MAX_ACTIVE_PER_PROJECT` calls to
-  the worker at a time, which is four by default. More wait for their turn.
+  the worker at a time, which is four by default. More wait for their turn, also while the
+  project's workers are busy. That time counts towards the timeout of a step.
+- A check of a run's input or of an approval waits for up to five minutes. Then
+  the run can be started again, or the approval answered again.
 - A function must not wait for another workflow run of the project. It holds its
   call while it waits, and the other run may need it.
 - If the worker stops during a call, the call may already have had an effect,

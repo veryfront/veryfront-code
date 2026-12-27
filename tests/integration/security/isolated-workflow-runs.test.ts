@@ -384,6 +384,21 @@ describe("workflow runs in the project worker", () => {
     assertEquals((await backend.getRun("run-waits"))?.status, "cancelled");
   });
 
+  it("cancels a paused run while the server is busy", async () => {
+    await execute("review");
+    const controller = new AbortController();
+    onWork = () => {
+      controller.abort();
+      throw new WorkerPoolLimitError("project_thread_limit", "busy");
+    };
+    const response = await execute("review", {
+      ...approve({ amount: 5 }),
+      signal: controller.signal,
+    });
+    assertEquals(response.success, false);
+    assertEquals((await backend.getRun("run-review"))?.status, "cancelled");
+  });
+
   it("waits for a busy worker pool", async () => {
     let refusals = 2;
     onWork = (request) => {
@@ -396,11 +411,11 @@ describe("workflow runs in the project worker", () => {
   });
 
   it("lets a run start again when its input was never checked", async () => {
-    const now = performance.now.bind(performance);
+    // The server stays busy for longer than a check waits.
+    const { timeout } = AbortSignal;
+    AbortSignal.timeout = () => timeout.call(AbortSignal, 1_500);
     onWork = (request) => {
       if (!request.input.includes('"op":"call"')) return;
-      // The server stays busy for longer than a call waits.
-      performance.now = () => now() + 6 * 60_000;
       throw new WorkerPoolLimitError("queue_timeout", "busy");
     };
     try {
@@ -409,7 +424,7 @@ describe("workflow runs in the project worker", () => {
       assertStringIncludes(String(response.error), "did not start");
       assertEquals(await backend.getRun("run-report"), null);
     } finally {
-      performance.now = now;
+      AbortSignal.timeout = timeout;
     }
   });
 

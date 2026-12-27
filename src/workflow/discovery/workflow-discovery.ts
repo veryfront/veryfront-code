@@ -225,6 +225,40 @@ function readFileExports<T extends { id: string }>(
   }
 }
 
+/** The workflows directory as the project's filesystem names it. */
+function resolveWorkflowsDir(
+  projectDir: string,
+  config: WorkflowDiscoveryOptions["config"],
+  configuredDir: string,
+): string {
+  const workflowsDir = normalizeProjectRelativeDiscoveryPath(configuredDir);
+  const fsType = config?.fs?.type ?? "local";
+  const useRelativePaths = fsType === "github" || fsType === "veryfront-api";
+  return useRelativePaths ? workflowsDir : join(projectDir, workflowsDir);
+}
+
+/** The files that may declare workflows, in the order of their paths. */
+async function findWorkflowFiles(
+  baseDir: string,
+  adapter: WorkflowDiscoveryOptions["adapter"],
+  debug: boolean,
+) {
+  if (!await adapter.fs.exists(baseDir)) {
+    if (debug) logger.info(`No workflows directory found at ${baseDir}`);
+    return [];
+  }
+  const files = await collectFiles({
+    baseDir,
+    extensions: [".ts", ".tsx", ".js", ".jsx"],
+    recursive: true,
+    ignorePatterns: ["node_modules", ".git", "__tests__", "*.test.*", "*.spec.*"],
+    adapter,
+  });
+  sortValues(files, (left, right) => compareText(left.path, right.path));
+  if (debug) logger.info(`Found ${files.length} potential workflow files`);
+  return files;
+}
+
 /**
  * Discover the workflows of a project from files that `readFile` reads. It may evaluate them in
  * another process. A `DiscoveryUnavailableError` ends the discovery, because it says nothing about
@@ -248,37 +282,13 @@ export async function discoverWorkflowsWith<T extends { id: string }>(
   let baseDir = configuredWorkflowsDir;
 
   try {
-    const workflowsDir = normalizeProjectRelativeDiscoveryPath(configuredWorkflowsDir);
-    const fsType = config?.fs?.type ?? "local";
-    const useRelativePaths = fsType === "github" || fsType === "veryfront-api";
-    baseDir = useRelativePaths ? workflowsDir : join(projectDir, workflowsDir);
+    baseDir = resolveWorkflowsDir(projectDir, config, configuredWorkflowsDir);
 
     if (debug) {
       logger.info(`Scanning ${baseDir} for workflows`);
     }
 
-    // Check if workflows directory exists
-    const dirExists = await adapter.fs.exists(baseDir);
-    if (!dirExists) {
-      if (debug) {
-        logger.info(`No workflows directory found at ${baseDir}`);
-      }
-      return finalizeWorkflowDiscoveryResult(workflows, errors);
-    }
-
-    // Discover workflow files
-    const files = await collectFiles({
-      baseDir,
-      extensions: [".ts", ".tsx", ".js", ".jsx"],
-      recursive: true,
-      ignorePatterns: ["node_modules", ".git", "__tests__", "*.test.*", "*.spec.*"],
-      adapter,
-    });
-    sortValues(files, (left, right) => compareText(left.path, right.path));
-
-    if (debug) {
-      logger.info(`Found ${files.length} potential workflow files`);
-    }
+    const files = await findWorkflowFiles(baseDir, adapter, debug);
 
     // Load and extract workflows from each file
     for (let fileIndex = 0; fileIndex < files.length; fileIndex++) {

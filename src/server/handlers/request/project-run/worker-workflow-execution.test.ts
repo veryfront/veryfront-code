@@ -74,6 +74,23 @@ describe("a call of a workflow function", () => {
     assertEquals(started.length, 2);
   });
 
+  it("of a run waits for a busy server as long as the run lasts", async () => {
+    using time = new FakeTime();
+    let busy = true;
+    const send = createWorkflowSend("project", {
+      exportName: "flow",
+      run: () =>
+        busy
+          ? Promise.reject(new WorkerPoolLimitError("project_thread_limit", "busy"))
+          : Promise.resolve("done"),
+    });
+    const answer = send(request, { call: "tool", signal: new AbortController().signal });
+    await time.tickAsync(30 * MINUTE);
+    busy = false;
+    await time.tickAsync(MINUTE);
+    assertEquals(await answer, "done");
+  });
+
   it("is sent again only when the pool refused it before it started", async () => {
     using time = new FakeTime();
     const lost = new Error("lost");

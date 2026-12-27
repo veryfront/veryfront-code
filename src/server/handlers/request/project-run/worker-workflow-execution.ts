@@ -55,7 +55,7 @@ import { createDescribedModuleFinder, type DescribedModules } from "./described-
 
 const logger = serverLogger.component("project-run-execute");
 
-/** How long work that did not start waits for a busy worker pool. */
+/** How long a check or a new run waits for a busy worker pool. Both can be sent again. */
 const MAX_ADMISSION_WAIT_MS = 5 * 60_000;
 const ADMISSION_RETRY_MS = 1_000;
 
@@ -156,20 +156,24 @@ function wasRestarted(error: unknown): boolean {
     (isVeryfrontError(cause) && cause.slug === PROJECT_WORKER_RESTARTED.slug);
 }
 
-/** Run `work` until the pool admits it. Work that may have started is never repeated. */
+/**
+ * Run `work` until the pool admits it, or fail as it did last once `stopWaiting` ends the wait.
+ * Work that may have started is never repeated.
+ */
 async function untilAdmitted<T>(
   work: () => Promise<T>,
-  signal: AbortSignal,
+  stopWaiting: AbortSignal,
   isRefusal: (error: unknown) => boolean = wasNotAdmitted,
 ): Promise<T> {
-  const giveUpAt = performance.now() + MAX_ADMISSION_WAIT_MS;
   while (true) {
     try {
       return await work();
     } catch (error) {
-      if (!isRefusal(error) || performance.now() >= giveUpAt) throw error;
+      if (!isRefusal(error)) throw error;
+      await sleep(ADMISSION_RETRY_MS, stopWaiting).catch(() => {
+        throw error;
+      });
     }
-    await sleep(ADMISSION_RETRY_MS, signal);
   }
 }
 
@@ -218,8 +222,7 @@ const callSlots = new Map<string, CallSlots>();
 
 /**
  * Hold one of the project's slots for `work`. A step list can start more calls than the pool
- * queues. Half of the project's share stays free for the tools of its agents and for the API
- * routes that a function may call.
+ * queues. Half of the project's share stays free for describing the workflows of other runs.
  */
 async function withCallSlot<T>(
   project: string,
@@ -305,14 +308,23 @@ export function createWorkflowSend(
  *
  * It is described in the environment of the run, which may differ from the one before. No step
  * has started yet, so a busy server is asked again, and a worker that stopped once more. Throws
- * `DiscoveryUnavailableError` when neither helped.
+ * `DiscoveryUnavailableError` when neither helped. A run that `keepsWaiting` asks a busy server
+ * until `signal` is aborted, because it cannot be started again.
  */
 export async function findWorkerWorkflow(
   ctx: HandlerContext,
   workflowId: string,
-  options: { projectId: string; signal: AbortSignal; discover: () => Promise<DiscoveryResult> },
+  options: {
+    projectId: string;
+    signal: AbortSignal;
+    keepsWaiting: boolean;
+    discover: () => Promise<DiscoveryResult>;
+  },
 ): Promise<DiscoveredWorkflow | null> {
-  const { projectId, signal, discover } = options;
+  const { projectId, signal, keepsWaiting, discover } = options;
+  const stopWaiting = keepsWaiting
+    ? signal
+    : AbortSignal.any([signal, AbortSignal.timeout(MAX_ADMISSION_WAIT_MS)]);
   const find = async () => {
     const listed = await findListedWorkflow(ctx, await discover(), workflowId);
     if (!listed) return null;
@@ -326,14 +338,15 @@ export async function findWorkerWorkflow(
     const { id, filePath, exportName } = listed;
     return { id, filePath, exportName, definition };
   };
-  const findWhenAdmitted = () => untilAdmitted(find, signal, wasBusy);
+  const findWhenAdmitted = () => untilAdmitted(find, stopWaiting, wasBusy);
   try {
     return await findWhenAdmitted().catch((error) => {
       if (signal.aborted || wasBusy(error) || !wasRestarted(error)) throw error;
       return findWhenAdmitted();
     });
   } catch (error) {
-    if (signal.aborted || !(wasBusy(error) || wasRestarted(error))) throw error;
+    signal.throwIfAborted();
+    if (!wasBusy(error) && !wasRestarted(error)) throw error;
     throw new DiscoveryUnavailableError(getErrorMessage(error), { cause: causeOf(error) });
   }
 }
