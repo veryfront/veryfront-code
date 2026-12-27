@@ -457,6 +457,10 @@ interface PoolEntry {
   retirementRequested: boolean;
   retirementReason?: string;
   releaseIdleListener: () => void;
+  /** The shorter idle time the latest request asked for, if any. */
+  idleTimeoutMs: number | undefined;
+  /** Runs while the worker is idle and has such an idle time. */
+  idleTimer: ReturnType<typeof setTimeout> | undefined;
   shutdown: Promise<void> | null;
   healthCheckInFlight: boolean;
   preparedModuleCapacityReached: boolean;
@@ -545,6 +549,12 @@ export interface WorkerExecuteOptions {
    * worker stopped, for a caller that reports the code as stopped.
    */
   waitForStop?: boolean;
+  /**
+   * Retires the worker once it has been idle for this long after the request,
+   * when that is sooner than the pool's `idleTimeoutMs`. The worker's latest
+   * request decides.
+   */
+  idleTimeoutMs?: number;
 }
 
 /** The part of {@link ProjectRunnerSpares} the pool uses. */
@@ -1211,6 +1221,8 @@ export class WorkerPool {
       overdueRequests: 0,
       retirementRequested: false,
       releaseIdleListener: () => {},
+      idleTimeoutMs: undefined,
+      idleTimer: undefined,
       shutdown: null,
       healthCheckInFlight: false,
       preparedModuleCapacityReached: false,
@@ -1309,6 +1321,7 @@ export class WorkerPool {
             // Immediate admission stays synchronous so the worker receives the
             // request in the caller's turn; only queued admissions await.
             entry = admitted instanceof Promise ? await admitted : admitted;
+            entry.idleTimeoutMs = options.idleTimeoutMs;
           } catch (error) {
             const current = this.pool.get(projectId);
             if (
@@ -2162,6 +2175,7 @@ export class WorkerPool {
     }
 
     entry.activeRequests++;
+    clearTimeout(entry.idleTimer);
     const now = Date.now();
     entry.lastAccessedAt = now;
     entry.busySince ??= now;
@@ -2648,7 +2662,21 @@ export class WorkerPool {
 
     if (entry.retirementRequested) {
       this.tryFinalizeRetirement(projectId, entry);
+      return;
     }
+
+    this.startIdleTimer(projectId, entry);
+  }
+
+  /** A retiring worker finishes what it has, and waiting requests get a successor. */
+  private startIdleTimer(projectId: string, entry: PoolEntry): void {
+    if (entry.idleTimeoutMs === undefined || entry.activeRequests > 0) return;
+    clearTimeout(entry.idleTimer);
+    entry.idleTimer = setTimeout(
+      () => this.requestRetirement(projectId, entry, "idle_timeout"),
+      entry.idleTimeoutMs,
+    );
+    unrefTimer(entry.idleTimer);
   }
 
   private markPreparedModuleCapacityReached(
@@ -2721,6 +2749,7 @@ export class WorkerPool {
 
   private terminateEntry(entry: PoolEntry): Promise<void> {
     if (entry.shutdown) return entry.shutdown;
+    clearTimeout(entry.idleTimer);
 
     let workerShutdown: Promise<void>;
     try {
