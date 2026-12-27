@@ -1,3 +1,4 @@
+import { legacyFields } from "#veryfront/testing/legacy-fields.ts";
 import { FakeTime } from "#std/testing/time";
 import "#veryfront/schemas/_test-setup.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd";
@@ -5922,7 +5923,7 @@ describe("Sandbox", () => {
     ]);
     const sandbox = new LazySandbox({
       authToken: token,
-      ...{ getAuthToken: () => token },
+      ...legacyFields({ getAuthToken: () => token }),
       apiUrl: "https://api.test.com",
       sandboxId: "renewed-session",
       sandboxEndpoint: "https://sb.test",

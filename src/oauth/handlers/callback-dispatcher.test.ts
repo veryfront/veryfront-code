@@ -1,3 +1,4 @@
+import { legacyFields } from "#veryfront/testing/legacy-fields.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { installMockFetch, restoreMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { assertEquals, assertThrows } from "#std/assert";
@@ -415,7 +416,7 @@ Deno.test("callback dispatcher validates its allowlist and shared route eagerly"
     () =>
       createOAuthCallbackDispatcher([ALPHA_CONFIG], {
         ...options,
-        ...{ skipStateValidation: true },
+        ...legacyFields({ skipStateValidation: true }),
       }),
     Error,
     "state validation cannot be disabled",

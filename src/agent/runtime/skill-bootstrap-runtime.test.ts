@@ -1,3 +1,4 @@
+import { legacyFields } from "#veryfront/testing/legacy-fields.ts";
 import { createToolsFromHostDefinitions } from "#veryfront/tool/host-tools.ts";
 import { traceHostTools } from "#veryfront/tool/tracing.ts";
 import "#veryfront/schemas/_test-setup.ts";
@@ -137,7 +138,7 @@ describe("startup skill and tool bootstrap", () => {
           id: "eager-conflict",
           system: "Help.",
           eagerSkills: ["plan"],
-          ...{ bootstrapSkill: "cite" },
+          ...legacyFields({ bootstrapSkill: "cite" }),
         }),
       VeryfrontError,
     );

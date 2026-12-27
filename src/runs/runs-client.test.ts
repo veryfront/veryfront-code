@@ -1,3 +1,4 @@
+import { legacyFields } from "#veryfront/testing/legacy-fields.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { installMockFetch, restoreMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd";
@@ -1259,7 +1260,7 @@ describe("VeryfrontRunsClient", () => {
 
     const events = await client.events(
       "11111111-1111-4111-8111-111111111111",
-      { ...{ afterEventId: 1 }, limit: 10 },
+      { ...legacyFields({ afterEventId: 1 }), limit: 10 },
     );
 
     assertEquals(events.data[0]?.event_type, "RUN_STARTED");
@@ -1345,7 +1346,7 @@ describe("VeryfrontRunsClient", () => {
       () =>
         createTestClient().events(
           "11111111-1111-4111-8111-111111111111",
-          { cursor: "7", ...{ afterEventId: 0 } },
+          { cursor: "7", ...legacyFields({ afterEventId: 0 }) },
         ),
       Error,
       "Use cursor or afterEventId, not both.",

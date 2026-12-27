@@ -1,3 +1,4 @@
+import { legacyFields } from "#veryfront/testing/legacy-fields.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -74,7 +75,7 @@ describe("agent visibility and listed", () => {
       id: "vis-code-agent",
       system: "Help.",
       model: "openai/gpt-5.4",
-      ...{ visibility: "project" },
+      ...legacyFields({ visibility: "project" }),
       listed: false,
     });
     assertEquals(runtimeConfig(codeAgent).visibility, "project");
@@ -96,7 +97,7 @@ describe("agent visibility and listed", () => {
         agent({
           id: "vis-bad-agent",
           system: "Help.",
-          ...{ visibility: "hidden" },
+          ...legacyFields({ visibility: "hidden" }),
         }),
       Error,
       'Agent "vis-bad-agent" "visibility" must be "account" or "project".',
@@ -124,7 +125,7 @@ describe("agent visibility and listed", () => {
     const ownAgent = agent({
       id: "vis-frozen-agent",
       system: "Help.",
-      ...{ visibility: "project" },
+      ...legacyFields({ visibility: "project" }),
       listed: false,
     });
     const config = ownAgent.config as { visibility?: string; listed?: boolean };

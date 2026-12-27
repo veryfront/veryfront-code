@@ -1,3 +1,4 @@
+import { legacyFields } from "#veryfront/testing/legacy-fields.ts";
 import "#veryfront/schemas/_test-setup.ts";
 /****
  * Redis Workflow Backend Tests
@@ -8487,7 +8488,7 @@ describe("RedisBackend", () => {
       const ttlBackend = new RedisBackend({
         client: mockRedis as unknown as RedisAdapter,
         prefix: "ttl:",
-        ...{ runTtl: 3600 },
+        ...legacyFields({ runTtl: 3600 }),
       });
       await ttlBackend.createRun(createTestRun("run-ttl"));
       await ttlBackend.updateRun("run-ttl", { status: "waiting" });

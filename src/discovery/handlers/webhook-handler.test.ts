@@ -1,3 +1,4 @@
+import { legacyFields } from "#veryfront/testing/legacy-fields.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertStrictEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -21,7 +22,7 @@ describe("discovery/webhook-handler", () => {
       },
       agentMessage: {
         promptTemplate: "Triage {{payload.project.id}}.",
-        ...{ conversationMode: "none" },
+        ...legacyFields({ conversationMode: "none" }),
       },
     });
 

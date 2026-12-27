@@ -1,3 +1,4 @@
+import { legacyFields } from "#veryfront/testing/legacy-fields.ts";
 import "../_helpers/contract-init.ts";
 import React from "react";
 import { renderToString } from "react-dom/server";
@@ -698,7 +699,7 @@ describe("Guide: concepts/webhook.md", () => {
       },
       agentMessage: {
         promptTemplate: "Triage {{payload.summary}} for account {{payload.account.id}}.",
-        ...{ conversationMode: "create_new" },
+        ...legacyFields({ conversationMode: "create_new" }),
       },
     });
 

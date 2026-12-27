@@ -3920,7 +3920,7 @@ export class AgentRuntime {
   readonly #toolApprovalRules: readonly SnapshotAgentToolApprovalRule[] | undefined;
   readonly #finalAnswerStep: boolean;
   private id: string;
-  private config: RuntimeAgentConfig;
+  private readonly config: RuntimeAgentConfig;
   private memory: Memory<Message>;
   private status: AgentStatus = "idle";
 
