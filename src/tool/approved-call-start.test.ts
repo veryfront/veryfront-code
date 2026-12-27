@@ -3,9 +3,13 @@ import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { createApprovedCallStart } from "./approved-call-start.ts";
 
-const START = { approvalIds: ["ir-rule", "ir-own"], attemptId: "attempt-1" };
-const confirm = () =>
-  Response.json({ attempt_id: "attempt-1", input_request_ids: START.approvalIds });
+const START = {
+  approvalIds: ["ir-rule", "ir-own"],
+  attemptId: "0A1B2C3D-0000-4000-8000-000000000001",
+};
+/** As the platform stores and answers it. */
+const ATTEMPT = START.attemptId.toLowerCase();
+const confirm = () => Response.json({ attempt_id: ATTEMPT, input_request_ids: START.approvalIds });
 
 /** An API that gives each start the next of `replies`, and the bodies it was sent. */
 function platform(...replies: Array<() => Response | Promise<Response>>) {
@@ -37,7 +41,7 @@ describe("confirming the start of an approved call", () => {
       url: "http://api.test/runs/run%201/approved-calls/start",
       method: "POST",
       authorization: "Bearer run-token",
-      body: { attempt_id: "attempt-1", input_request_ids: ["ir-rule", "ir-own"] },
+      body: { attempt_id: ATTEMPT, input_request_ids: ["ir-rule", "ir-own"] },
     }]);
   });
 

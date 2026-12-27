@@ -39,7 +39,12 @@ const ROUTE_NOT_FOUND = "Route not found";
 // Captured before project code runs.
 const apply = Reflect.apply;
 const encodeSegment = encodeURIComponent;
+const objectHasOwn = Object.hasOwn;
+const responseStatus = Object.getOwnPropertyDescriptor(Response.prototype, "status")!.get as (
+  this: Response,
+) => number;
 const stringStartsWith = String.prototype.startsWith;
+const stringToLowerCase = String.prototype.toLowerCase;
 
 /**
  * Create the question a runtime asks once per call, after its last approval and right before it runs. A lost answer
@@ -52,25 +57,27 @@ export function createApprovedCallStart(
   const { failure, pollIntervalMs, send } = connectApprovalApi(options);
   const path = `/runs/${encodeSegment(options.runId)}/approved-calls/start`;
 
-  const ask = async (start: ApprovedCallStart, signal: AbortSignal) => {
-    const { response, body } = await observePrivatePromise(send(path, {
-      method: "POST",
-      signal,
-      body: privateJsonStringify({
-        attempt_id: start.attemptId,
-        input_request_ids: start.approvalIds,
-      }),
-    }));
-    if (isTransientStatus(response.status)) throw new TransientApprovalFailure(response, body);
-    const answer = readAnswer(start.attemptId, response, body);
-    if (answer === undefined) throw failure(response, body);
+  const ask = async (attemptId: string, body: string, signal: AbortSignal) => {
+    const { response, body: answered } = await observePrivatePromise(
+      send(path, { method: "POST", signal, body }),
+    );
+    const status = apply(responseStatus, response, []);
+    if (isTransientStatus(status)) throw new TransientApprovalFailure(response, answered);
+    const answer = readAnswer(attemptId, status, answered);
+    if (answer === undefined) throw failure(response, answered);
     return answer;
   };
 
   return async (start, signal) => {
+    // The platform stores and answers UUIDs in lower case.
+    const attemptId = apply(stringToLowerCase, start.attemptId, []) as string;
+    const body = privateJsonStringify({
+      attempt_id: attemptId,
+      input_request_ids: start.approvalIds,
+    })!;
     for (;;) {
       try {
-        return await observePrivatePromise(ask(start, signal));
+        return await observePrivatePromise(ask(attemptId, body, signal));
       } catch (error) {
         if (signal.aborted || !isRetryableFailure(error)) throw error;
         agentLogger.warn("Could not confirm the start of an approved tool call; retrying", {
@@ -85,15 +92,20 @@ export function createApprovedCallStart(
 /** What the platform said about the start; undefined when it said neither yes nor why another attempt has it. */
 function readAnswer(
   attemptId: string,
-  response: Response,
+  status: number,
   body: unknown,
 ): ApprovedCallStartAnswer | undefined {
-  const answer = (body ?? {}) as { attempt_id?: unknown; code?: unknown; detail?: unknown };
-  if (response.ok) return answer.attempt_id === attemptId ? "confirmed" : undefined;
-  if (response.status === 409 && answer.code === "approval_already_started") {
-    return "already_started";
+  // Own fields only: a value project code put on a shared prototype is not the platform's answer.
+  const field = (name: string): unknown =>
+    typeof body === "object" && body !== null && objectHasOwn(body, name)
+      ? (body as Record<string, unknown>)[name]
+      : undefined;
+  if (status === 200) return field("attempt_id") === attemptId ? "confirmed" : undefined;
+  if (status === 409) {
+    return field("code") === "approval_already_started" ? "already_started" : undefined;
   }
-  const routeMissing = response.status === 404 && typeof answer.detail === "string" &&
-    apply(stringStartsWith, answer.detail, [ROUTE_NOT_FOUND]) as boolean;
+  const detail = field("detail");
+  const routeMissing = status === 404 && typeof detail === "string" &&
+    apply(stringStartsWith, detail, [ROUTE_NOT_FOUND]) as boolean;
   return routeMissing ? "unsupported" : undefined;
 }
