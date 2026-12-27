@@ -125,12 +125,14 @@ describe("schedule and webhook listings skip the linked-login check", () => {
     };
   }
 
-  for (const [mode, expectedRequests] of [
-    ["local", 0],
-    ["malformed response", 1],
-    ["missing trigger ID", 1],
-    ["repeated cursor", 2],
-  ] as const) {
+  for (
+    const [mode, expectedRequests] of [
+      ["local", 0],
+      ["malformed response", 1],
+      ["missing trigger ID", 1],
+      ["repeated cursor", 2],
+    ] as const
+  ) {
     it(`keeps the original line for a nonempty listing with ${mode}`, async () => {
       const dir = await linkedProject(["daily"]);
       if (mode === "local") Deno.env.set("VERYFRONT_SERVICE_LAYER", "local");
@@ -156,6 +158,78 @@ describe("schedule and webhook listings skip the linked-login check", () => {
   }
 
   for (const [command, list] of SCHEDULE_LISTINGS) {
+    it(`${command} shows health and preserves a missing run start as null`, async () => {
+      const dir = await linkedProject(["daily", "weekly"]);
+      const daily = stored("daily", "active");
+      const weekly = stored("weekly", "paused");
+      const stale = { state: "stale", last_run_at: "2026-12-01T08:00:00.000Z" };
+      const ignored = { state: "ignored", last_run_at: null };
+      const evaluated_at = "2026-12-03T08:00:00.000Z";
+      installMockFetch(
+        (() =>
+          Promise.resolve(Response.json({
+            data: [
+              { ...daily, health_status: { ...stale, evaluated_at, age_seconds: 172800 } },
+              { ...weekly, health_status: { ...ignored, evaluated_at, age_seconds: null } },
+            ],
+            page_info: { next: null },
+          }))) as typeof fetch,
+      );
+
+      const lines: string[] = [];
+      cliLogger.info = (line) => lines.push(String(line));
+      await list(dir);
+      assertEquals(lines, [
+        "daily -> task:digest (0 8 * * *) [stored: active, health: stale]",
+        "weekly -> task:digest (0 8 * * *) [stored: paused, health: ignored]",
+      ]);
+
+      const output: string[] = [];
+      setJsonMode(true);
+      console.log = (line) => output.push(line);
+      await list(dir);
+      const { data } = JSON.parse(output[0]!);
+      assertEquals(data.items.map((item: { storedSchedule: unknown }) => item.storedSchedule), [
+        { id: daily.id, status: "active", health_status: stale },
+        { id: weekly.id, status: "paused", health_status: ignored },
+      ]);
+    });
+
+    for (const health_status of [null, { state: "degraded" }, "invalid", { last_run_at: 123 }]) {
+      it(`${command} keeps stored status when optional health is ${JSON.stringify(health_status)}`, async () => {
+        const dir = await linkedProject(["daily", "weekly"]);
+        const daily = stored("daily", "active");
+        const weekly = stored("weekly", "paused");
+        const validHealth = { state: "healthy", last_run_at: null };
+        installMockFetch(
+          (() =>
+            Promise.resolve(Response.json({
+              data: [
+                { ...daily, health_status },
+                { ...weekly, health_status: validHealth },
+              ],
+              page_info: { next: null },
+            }))) as typeof fetch,
+        );
+        const lines: string[] = [];
+        cliLogger.info = (line) => lines.push(String(line));
+        await list(dir);
+        assertEquals(lines, [
+          "daily -> task:digest (0 8 * * *) [stored: active]",
+          "weekly -> task:digest (0 8 * * *) [stored: paused, health: healthy]",
+        ]);
+        const output: string[] = [];
+        setJsonMode(true);
+        console.log = (line) => output.push(line);
+        await list(dir);
+        const { data } = JSON.parse(output[0]!);
+        assertEquals(data.items.map((item: { storedSchedule: unknown }) => item.storedSchedule), [
+          { id: daily.id, status: "active" },
+          { id: weekly.id, status: "paused", health_status: validHealth },
+        ]);
+      });
+    }
+
     it(`${command} joins stored states across pages without changing the local list`, async () => {
       const dir = await linkedProject(["daily", "local", "old", "weekly"]);
       const daily = stored("daily", "active");
