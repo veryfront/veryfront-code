@@ -72,18 +72,16 @@ export { getEnv, defineConfigWithEnv } from "${ENVIRONMENT_EXPORTS_KEY}";`,
     ENVIRONMENT_EXPORTS_KEY,
     `import process from "node:process";
 import { defineConfigWithEnv as defineConfig } from "./index.client";
-const read = (name, key) => {
-  if (typeof key !== "string") throw new TypeError(name + " needs a variable name");
-  return process.env[key];
-};
+const read = (mark, key) =>
+  typeof key === "string" && key !== mark ? process.env[key] : undefined;
 export function getEnv(key) {
   return read("${ENVIRONMENT_EXPORT_MARK}getEnv", key);
 }
 export function defineConfigWithEnv(factory, envConfig) {
-  const name = "${ENVIRONMENT_EXPORT_MARK}defineConfigWithEnv";
-  return defineConfig(factory, envConfig ?? {
-    nodeEnv: read(name, "NODE_ENV") ?? read(name, "DENO_ENV") ?? "development",
-  });
+  if (envConfig !== undefined) return defineConfig(factory, envConfig);
+  const mark = "${ENVIRONMENT_EXPORT_MARK}defineConfigWithEnv";
+  const nodeEnv = read(mark, "NODE_ENV") ?? read(mark, "DENO_ENV") ?? "development";
+  return defineConfig(factory, { nodeEnv });
 }`,
   ],
 ]);

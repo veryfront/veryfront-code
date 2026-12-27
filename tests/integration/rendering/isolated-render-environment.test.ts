@@ -21,6 +21,8 @@ import {
   isSSRIsolationEnabled,
 } from "#veryfront/security/sandbox/worker-pool.ts";
 import { runWithTrustedProjectEnv } from "#veryfront/server/project-env/storage.ts";
+import { denoAdapter } from "#veryfront/platform/adapters/runtime/deno/index.ts";
+import { prepareComponentModule } from "#veryfront/routing/api/module-loader/loader.ts";
 import { createRenderer } from "../../../src/rendering/index.ts";
 import { resolveSSRFailure } from "../../../src/rendering/ssr-outcome.ts";
 import { withTestContext } from "../../_helpers/context.ts";
@@ -52,6 +54,17 @@ export default function Page() {
   return <p>{process.env.GREETING} {String(process.env.MISSING)} {String(process.env.HOME)}</p>;
 }
 `,
+  key: `import { getEnv } from "veryfront";
+export default function Page() { return <p>hello {String(getEnv(undefined))}</p>; }
+`,
+  module: `import { greeting } from "../../lib/greeting.ts";
+const again = process.env.GREETING;
+export default function Page() { return <p>{greeting} {again}</p>; }
+`,
+  client: `"use client";
+const greeting = process.env.GREETING;
+export default function Page() { return <p>{greeting}</p>; }
+`,
   suspended: `import { Suspense, use } from "react";
 import { getEnv } from "veryfront";
 const later = new Promise((resolve) => setTimeout(resolve, 20));
@@ -59,6 +72,18 @@ function Late() { use(later); return <p>{getEnv("GREETING")}</p>; }
 export default function Page() { return <Suspense fallback="wait"><Late /></Suspense>; }
 `,
 };
+
+/** The host runs no data function for a project with an environment of its own. */
+const DATA_PAGE = `export function getServerData() {
+  return {
+    props: {
+      greeting: process.env.GREETING,
+      token: String(process.env.VERYFRONT_API_TOKEN),
+    },
+  };
+}
+export default function Page({ greeting, token }) { return <p>{greeting + ":" + token}</p>; }
+`;
 
 async function setIsolation(on: boolean): Promise<void> {
   for (const flag of ISOLATION_FLAGS) {
@@ -74,8 +99,11 @@ async function inProject(run: (projectDir: string) => Promise<void>): Promise<vo
   await withTestContext("isolated-render-environment", async ({ projectDir }) => {
     const files = {
       "app/layout.tsx": ROOT_LAYOUT,
+      "lib/greeting.ts": `export const greeting = process.env.GREETING;`,
       ...Object.fromEntries(
-        Object.entries(PAGES).map(([slug, source]) => [`app/${slug}/page.tsx`, source]),
+        Object.entries({ ...PAGES, data: DATA_PAGE }).map((
+          [slug, source],
+        ) => [`app/${slug}/page.tsx`, source]),
       ),
     };
     for (const [path, source] of Object.entries(files)) {
@@ -147,6 +175,49 @@ export default function Page() {
       for (const [index, greeting] of greetings.entries()) {
         assertStringIncludes(pages[index]!, `${greeting}:undefined`);
       }
+    });
+  });
+
+  it("gives data functions the environment, without the server's credential", async () => {
+    await inProject(async (projectDir) => {
+      await setIsolation(true);
+      const env = { GREETING: "hello", VERYFRONT_API_TOKEN: "not-for-pages" };
+      assertStringIncludes(await render(projectDir, "data", env), "<p>hello:undefined</p>");
+    });
+  });
+
+  it("tells an empty environment from none", async () => {
+    await inProject(async (projectDir) => {
+      await setIsolation(true);
+      await assertRejects(() => render(projectDir, "client", undefined));
+      assertStringIncludes(await render(projectDir, "client", {}), "<p></p>");
+    });
+  });
+
+  it("checks for an environment when it reuses a build", async () => {
+    await inProject(async (projectDir) => {
+      const { fs } = denoAdapter;
+      const snapshotFs = Object.assign(Object.create(fs), {
+        getSourceSnapshotIdentity: () => Promise.resolve("environment-test"),
+        getSourceSnapshotFingerprint: () => Promise.resolve("one"),
+      });
+      const adapter = Object.assign(Object.create(denoAdapter), { fs: snapshotFs });
+      const prepare = (slug: string) =>
+        prepareComponentModule({
+          projectDir,
+          modulePath: join(projectDir, `app/${slug}/page.tsx`),
+          adapter,
+        });
+      const withEnvironment = (slug: string) =>
+        runWithTrustedProjectEnv({}, {}, () => prepare(slug));
+      const refusal = "without a project environment";
+
+      const built = await withEnvironment("named");
+      await assertRejects(() => prepare("named"), Error, refusal);
+      assertEquals((await withEnvironment("named")).sha256, built.sha256);
+
+      await assertRejects(() => prepare("namespace"), Error, refusal);
+      await withEnvironment("namespace");
     });
   });
 

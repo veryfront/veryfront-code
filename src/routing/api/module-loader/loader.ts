@@ -379,6 +379,8 @@ function prepareWorkerModule(
               ...render,
             }),
         );
+        // Not part of the build: requests with and without an environment share one.
+        if (kind === "render" || kind === "component") assertEnvironmentAvailable(source);
         const bytes = new TextEncoder().encode(source);
         if (bytes.byteLength > MAX_WORKER_MODULE_SOURCE_BYTES) {
           if (reportSizeError) throw new PreparedHandlerSizeError(bytes.byteLength);
@@ -2950,7 +2952,6 @@ function buildTranspiledModuleSourceUncached(options: {
       logger.debug(`transpiled size ${js.length} bytes`);
       dataImports?.assertRemoved(js);
       if (workerRender) assertRenderedExports(js);
-      if (workerRender) assertEnvironmentAvailable(js);
       // A compiled binary loads the installed files of a package instead.
       if (workerRender && !compiledBinary) await assertRegistryPackages(js, userDeps);
 
