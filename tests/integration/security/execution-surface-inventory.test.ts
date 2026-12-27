@@ -180,7 +180,11 @@ const GUARDED_SURFACES: Record<
   },
   "src/server/handlers/request/project-run-execute.handler.ts": {
     surface: "Project run execution capability",
-    guards: 5,
+    guards: 3,
+  },
+  "src/server/handlers/request/project-run/eval-execution.ts": {
+    surface: "Eval discovery of a project run",
+    guards: 2,
   },
   "src/server/handlers/request/project-run/project-process.ts": {
     surface: "Task and eval runs in a project worker",
