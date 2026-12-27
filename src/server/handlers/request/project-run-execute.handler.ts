@@ -279,6 +279,7 @@ import {
   type WorkflowWaitingDependency,
   type WorkflowWaitingDetails,
 } from "./project-run/contract.ts";
+import { assertProjectRunHasProcess } from "./project-run/project-process.ts";
 import {
   cancelAcknowledgementBody,
   createDirectRunEventAppend,
@@ -5704,6 +5705,7 @@ async function runEvalRequest(
   const progressLogger = options.summaryOnly
     ? createKnowledgeEventLogger(progressLogs, "Eval progress logs were truncated")
     : undefined;
+  if (isAgentIsolationEnabled()) assertProjectRunHasProcess(ctx);
   const workerEvals = isAgentIsolationEnabled()
     ? await import("./project-run/worker-eval-execution.ts")
     : undefined;

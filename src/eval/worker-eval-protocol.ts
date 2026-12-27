@@ -14,7 +14,7 @@ import {
   MAX_SCHEMA_VALIDATION_ERRORS,
   type SchemaValidationError,
 } from "#veryfront/schemas/validation-errors.ts";
-import type { EvalReport } from "./types.ts";
+import type { EvalRecord, EvalReport } from "./types.ts";
 
 /** Host service the worker calls once, right before the eval's code starts. */
 export const EVAL_STARTED_SERVICE = "eval-started";
@@ -26,6 +26,11 @@ export const EVAL_TARGET_CANCEL_SERVICE = "eval-target-cancel";
 export const EVAL_READ_FILE_SERVICE = "eval-read-file";
 /** Host service that receives each finished case. */
 export const EVAL_CASE_FINISHED_SERVICE = "eval-case-finished";
+
+/** Host service that receives one record of the finished eval's report. */
+export const EVAL_RECORD_SERVICE = "eval-record";
+/** Host service that says whether the last failed model call was refused, and forgets it. */
+export const EVAL_MODEL_DENIAL_SERVICE = "eval-model-denial";
 
 export const getWorkerEvalWorkInputSchema = defineSchema((v) => {
   const text = () => v.string().min(1).max(1024);
@@ -91,11 +96,30 @@ export const getWorkerEvalCaseFinishedSchema = defineSchema((v) =>
     repetition: v.number().int().min(1),
   }).strict()
 );
+export const getWorkerEvalModelDenialSchema = defineSchema((v) =>
+  v.object({
+    kind: v.enum([
+      "billing",
+      "spend-limit",
+      "project-required",
+      "unauthorized",
+      "forbidden",
+      "egress-blocked",
+      "inference-policy",
+    ]),
+    code: v.string(),
+    message: v.string(),
+  }).strict().nullable()
+);
 export type WorkerEvalCaseFinished = InferSchema<
   ReturnType<typeof getWorkerEvalCaseFinishedSchema>
 >;
 
-/** What came of an eval: its report, or why it did not start. */
+/**
+ * What came of an eval: its report, or why it did not start. The worker sends
+ * the report's records on their own, ahead of the report, which is then of a
+ * size that can cross in one piece.
+ */
 export type WorkerEvalOutcome =
   | { outcome: "report"; report: EvalReport }
   | { outcome: "invalid-input"; errors: SchemaValidationError[] }
@@ -104,15 +128,6 @@ export type WorkerEvalOutcome =
 /** The parts of a report the server itself reads. The rest is stored as it is. */
 const getReadReportPartsSchema = defineSchema((v) => {
   const count = () => v.number().int().min(0);
-  const results = () =>
-    v.array(
-      v.object({
-        name: v.string(),
-        severity: v.enum(["gate", "soft", "budget"]),
-        pass: v.boolean().optional(),
-        skipped: v.boolean().optional(),
-      }).passthrough(),
-    ).optional();
   return v.object({
     kind: v.literal("eval-report"),
     startedAt: v.string(),
@@ -132,18 +147,35 @@ const getReadReportPartsSchema = defineSchema((v) => {
         }).passthrough(),
       ),
     }).passthrough(),
-    records: v.array(
-      v.object({
-        id: v.string(),
-        durationMs: v.number().min(0),
-        completed: v.boolean(),
-        error: v.string().optional(),
-        metrics: results(),
-        checks: results(),
-      }).passthrough(),
-    ),
+    records: v.array(v.unknown()).max(0),
   }).passthrough();
 });
+
+/** The parts of a record the server itself reads. */
+const getReadRecordPartsSchema = defineSchema((v) => {
+  const results = () =>
+    v.array(
+      v.object({
+        name: v.string(),
+        severity: v.enum(["gate", "soft", "budget"]),
+        pass: v.boolean().optional(),
+        skipped: v.boolean().optional(),
+      }).passthrough(),
+    ).optional();
+  return v.object({
+    id: v.string(),
+    durationMs: v.number().min(0),
+    completed: v.boolean(),
+    error: v.string().optional(),
+    metrics: results(),
+    checks: results(),
+  }).passthrough();
+});
+
+/** Whether a worker sent a record the server can read. */
+export function isWorkerEvalRecord(value: unknown): value is EvalRecord {
+  return getReadRecordPartsSchema().safeParse(value).success;
+}
 
 function isEvalReport(value: unknown): value is EvalReport {
   return getReadReportPartsSchema().safeParse(value).success;

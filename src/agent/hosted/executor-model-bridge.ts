@@ -86,6 +86,8 @@ export function createExecutorModelBroker(options: {
   allowedModelIds: ReadonlySet<string>;
   beforeModelDispatch?: ExecutorModelDispatchGate;
   normalizeModelCall?: ExecutorModelCallNormalizer;
+  /** Sees each failed call as the provider threw it. The executor gets only a curated failure. */
+  onModelFailure?: (error: unknown) => void;
 }): ReadonlyMap<string, ExecutorOperation> {
   const resolve = options.resolveModelRuntime;
   if (typeof resolve !== "function") throw new TypeError("Managed model resolver is required");
@@ -93,6 +95,14 @@ export function createExecutorModelBroker(options: {
   const models = new Map<string, ModelRuntime>();
   const beforeModelDispatch = options.beforeModelDispatch;
   const normalizeModelCall = options.normalizeModelCall;
+  const onModelFailure = options.onModelFailure;
+  const modelFailureOrThrow = (error: unknown, context: ExecutorOperationContext) => {
+    context.signal.throwIfAborted();
+    onModelFailure?.(error);
+    const failure = executorModelFailure(error);
+    if (failure) return failure;
+    throw new TypeError("Managed model operation failed");
+  };
   let sequence = 0;
   const getModel = (id: string): ModelRuntime => {
     if (!allowed.has(id)) throw new TypeError("Managed model is not allowed");
@@ -380,13 +390,6 @@ function modelMetadata(id: string, model: ModelRuntime) {
       ? { reconcilesProviderMetadata: true }
       : {}),
   };
-}
-
-function modelFailureOrThrow(error: unknown, context: ExecutorOperationContext) {
-  context.signal.throwIfAborted();
-  const failure = executorModelFailure(error);
-  if (failure) return failure;
-  throw new TypeError("Managed model operation failed");
 }
 
 function throwProviderStreamError(value: unknown, rawEnvelope = false): void {

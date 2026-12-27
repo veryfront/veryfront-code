@@ -45,8 +45,14 @@ import {
   MAX_HOST_AGENT_MODEL_RECORD_CHUNKS,
 } from "./worker-model-bridge.ts";
 
-/** Distinct models one request may route. */
+/** Distinct models one request may route, unless its service allows more. */
 const MAX_MODELS_PER_REQUEST = 8;
+
+export interface HostAgentModelServiceOptions {
+  maxModels?: number;
+  /** Sees each failed model call as the provider threw it. The worker does not. */
+  onModelFailure?: (error: unknown) => void;
+}
 /** Admitted application inference runs one request may hold. */
 const MAX_ADMISSIONS_PER_REQUEST = 8;
 /** Model streams one request may hold open. */
@@ -125,6 +131,7 @@ type RunInRequestContext = <T>(fn: () => T) => T;
  */
 export function createHostAgentModelService(
   runInRequestContext: RunInRequestContext,
+  { maxModels = MAX_MODELS_PER_REQUEST, onModelFailure }: HostAgentModelServiceOptions = {},
 ): WorkerHostServices[string] {
   const binding = Object.freeze({
     allocationId: "project-worker",
@@ -199,7 +206,7 @@ export function createHostAgentModelService(
     if (!modelId.startsWith(VERYFRONT_CLOUD_MODEL_PREFIX)) return { managed: false };
     const key = brokerKey(modelId, admissionId);
     if (!brokers.has(key)) {
-      if (brokers.size >= MAX_MODELS_PER_REQUEST) {
+      if (brokers.size >= maxModels) {
         throw new TypeError("Too many managed models for one request");
       }
       const resolvePrivate = admission?.runtimeOptions.resolveModelRuntime ?? projectResolver;
@@ -209,6 +216,7 @@ export function createHostAgentModelService(
           resolveModelRuntime: (id) =>
             runInRequestContext(() => resolvePrivate ? resolvePrivate(id) : resolveModel(id)),
           allowedModelIds: new Set([modelId]),
+          ...(onModelFailure ? { onModelFailure } : {}),
         }),
       );
     }
@@ -438,9 +446,10 @@ export function createHostAgentModelService(
  */
 export function withHostAgentModelService(
   services: WorkerHostServices | undefined,
+  options?: HostAgentModelServiceOptions,
 ): WorkerHostServices {
   return {
     ...services,
-    [HOST_AGENT_MODEL_SERVICE]: createHostAgentModelService(AsyncLocalStorage.snapshot()),
+    [HOST_AGENT_MODEL_SERVICE]: createHostAgentModelService(AsyncLocalStorage.snapshot(), options),
   };
 }

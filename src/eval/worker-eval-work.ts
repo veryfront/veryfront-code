@@ -14,15 +14,20 @@ import { AsyncLocalStorage } from "#veryfront/platform/compat/async-context.ts";
 import type { ProjectWorkHandler } from "#veryfront/security/sandbox/project-work-handler.ts";
 import { checkDeclaredSchema } from "#veryfront/task/io-contract.ts";
 import { isEvalDefinition } from "./factory.ts";
+import { explainHostModelFailuresWith } from "./judge-model.ts";
+import { ReportedModelAccessDenialError } from "./model-access.ts";
 import { runHostedEval } from "./runner.ts";
 import type { EvalExample, RunEvalOptions } from "./types.ts";
 import { readOwnEvalEnvironmentContextText } from "./validation.ts";
 import {
   EVAL_CASE_FINISHED_SERVICE,
+  EVAL_MODEL_DENIAL_SERVICE,
   EVAL_READ_FILE_SERVICE,
+  EVAL_RECORD_SERVICE,
   EVAL_STARTED_SERVICE,
   EVAL_TARGET_CANCEL_SERVICE,
   EVAL_TARGET_SERVICE,
+  getWorkerEvalModelDenialSchema,
   getWorkerEvalWorkInputSchema,
   type WorkerEvalCaseFinished,
   type WorkerEvalModuleDescription,
@@ -40,6 +45,14 @@ enableWorkerProjectApis();
 refuseHostModelsForAgents(
   "Code of an eval in a project worker cannot call an agent directly. Use an eval of that agent",
 );
+
+// The server knows from the provider's own error whether a judge's model was refused.
+explainHostModelFailuresWith(async (error) => {
+  const denial = getWorkerEvalModelDenialSchema().parse(
+    await callAgentHostService(EVAL_MODEL_DENIAL_SERVICE, null),
+  );
+  return denial ? new ReportedModelAccessDenialError(denial) : error;
+});
 
 // Captured before project code runs, which shares these globals.
 const { entries: objectEntries, hasOwn } = Object;
@@ -144,7 +157,8 @@ async function runExportedEval(
   await callAgentHostService(EVAL_STARTED_SERVICE, null);
   const report = await runHostedEval(definition, options);
   await notices;
-  return { outcome: "report", report };
+  for (const record of report.records) await callAgentHostService(EVAL_RECORD_SERVICE, record);
+  return { outcome: "report", report: { ...report, records: [] } };
 }
 
 /** Handle one eval work request inside the project worker. */

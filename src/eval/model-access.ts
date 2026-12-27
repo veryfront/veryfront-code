@@ -45,6 +45,13 @@ export interface EvalModelAccessDenial {
   message: string;
 }
 
+/** A denial another process classified from the provider's own error. */
+export class ReportedModelAccessDenialError extends Error {
+  constructor(readonly denial: EvalModelAccessDenial) {
+    super(denial.message);
+  }
+}
+
 const DENIAL_ERRORS = {
   billing: EVAL_MODEL_ACCESS_DENIED,
   "spend-limit": EVAL_MODEL_SPEND_LIMIT_EXCEEDED,
@@ -275,6 +282,7 @@ function findDenial(
   if (seen.has(error)) return undefined;
   seen.add(error);
 
+  if (error instanceof ReportedModelAccessDenialError) return error.denial;
   if (error instanceof ProviderError) return classifyProviderError(error);
   if (error instanceof OutboundRequestBlockedError) {
     const blocked = classifyOutboundRequestBlocked(error);

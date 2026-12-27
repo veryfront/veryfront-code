@@ -108,7 +108,7 @@ const PROJECT_FILES: Record<string, string> = {
     import { datasets, evalAgent, judges, metrics } from "veryfront/eval";
     export default evalAgent({
       target: "agent:guide",
-      dataset: datasets.inline([{ id: "one", input: "France" }]),
+      dataset: datasets.inline([{ id: "one", input: "France" }, { id: "two", input: "Spain" }]),
       metrics: [metrics.judge.rubric({
         rubric: "Names a city",
         judge: judges.llm.rubric({ model: "veryfront-cloud/openai/gpt-test" }),
@@ -158,6 +158,8 @@ const PROJECT_FILES: Record<string, string> = {
   "evals/broken.eval.ts": `throw new Error("cannot load");`,
 };
 
+let grantsHostExecution = true;
+
 function createSharedServerContext(publicKeyPem: string): HandlerContext {
   const adapter = createMockAdapter();
   for (const [path, source] of Object.entries(PROJECT_FILES)) {
@@ -173,6 +175,8 @@ function createSharedServerContext(publicKeyPem: string): HandlerContext {
     adapter: { ...adapter, fs: adapter.fs, env: createCtx(publicKeyPem).adapter.env },
     // Marks a server that many projects share.
     prepareHostedConfigContext: () => Promise.reject(new Error("must not be called")),
+    // Without it, only a runner process may run the project's code.
+    allowHostProjectCodeExecution: grantsHostExecution,
   } as unknown as HandlerContext;
 }
 
@@ -218,6 +222,7 @@ describe("eval runs in the project worker", () => {
     await useWorkersThatReadTheFramework();
     asked = [];
     uploaded = [];
+    grantsHostExecution = true;
   });
 
   afterEach(async () => {
@@ -361,12 +366,63 @@ describe("eval runs in the project worker", () => {
       const response = await run("judged");
       assertEquals(uploaded[0]?.records[0]?.metrics?.[0]?.explanation, "Names Paris");
       assertEquals(response.success, true);
-      assertEquals(authorizations, [`Bearer ${INFERENCE_TOKEN}`]);
+      assertEquals(authorizations, Array(2).fill(`Bearer ${INFERENCE_TOKEN}`));
     } finally {
       restoreMockFetch();
       clearModelProviders();
       __resetVeryfrontCloudCatalogForTests();
     }
+  });
+
+  for (
+    const { status, body, detail } of [
+      { status: 401, body: {}, detail: "rejected the API credential" },
+      { status: 403, body: {}, detail: "denied the credential access" },
+      {
+        status: 402,
+        body: { slug: "insufficient-credits", status: 402, detail: "No credits left" },
+        detail: "nsufficient",
+      },
+    ]
+  ) {
+    it(`stops at the first judge model refused with ${status}`, async () => {
+      seedServedCatalogForTests();
+      installMockFetch(
+        (() => Promise.resolve(Response.json(body, { status }))) as typeof fetch,
+      );
+      try {
+        const response = await run("judged");
+        assertEquals(response.success, false);
+        assertStringIncludes(response.error ?? "", "stopped at its first refused model request");
+        assertStringIncludes(response.error ?? "", 'metric "judge.rubric"');
+        assertStringIncludes(response.error ?? "", detail);
+        assertEquals([asked, uploaded], [["France"], []]);
+      } finally {
+        restoreMockFetch();
+        clearModelProviders();
+        __resetVeryfrontCloudCatalogForTests();
+      }
+    });
+  }
+
+  it("stores a report larger than one message to the server", async () => {
+    const text = `Paris ${"a".repeat(3_000_000)}`;
+    const response = await run("capital", { config: { repetitions: 2 } }, {
+      createEvalAgentAdapter: () => () => Promise.resolve({ text }),
+    });
+    assertEquals([response.success, response.error], [true, undefined]);
+    assertEquals(
+      uploaded[0]?.records.map((record) => (record.output as { text: string }).text === text),
+      Array(4).fill(true),
+    );
+  });
+
+  it("refuses a run that has neither a runner process nor host execution", async () => {
+    grantsHostExecution = false;
+    const response = await run("capital");
+    assertEquals(response.success, false);
+    assertStringIncludes(response.error ?? "", "WORKER_ISOLATION_PROCESS");
+    assertEquals(asked, []);
   });
 
   it("names what an eval cannot do in the project worker", async () => {

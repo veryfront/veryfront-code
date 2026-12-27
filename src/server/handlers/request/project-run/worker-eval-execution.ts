@@ -16,16 +16,23 @@ import { DiscoveryUnavailableError } from "#veryfront/discovery/types.ts";
 import { getErrorMessage, INVALID_ARGUMENT } from "#veryfront/errors";
 import { assertProjectRelativeDatasetPath } from "#veryfront/eval/datasets.ts";
 import type { EvalModuleLoader } from "#veryfront/eval/discovery.ts";
+import {
+  classifyEvalModelAccessDenial,
+  type EvalModelAccessDenial,
+} from "#veryfront/eval/model-access.ts";
 import { emitEvalRuntimeMetrics } from "#veryfront/eval/runner.ts";
 import type {
   EvalDefinition,
   EvalExample,
   EvalProgressEvent,
+  EvalRecord,
   RunEvalOptions,
 } from "#veryfront/eval/types.ts";
 import {
   EVAL_CASE_FINISHED_SERVICE,
+  EVAL_MODEL_DENIAL_SERVICE,
   EVAL_READ_FILE_SERVICE,
+  EVAL_RECORD_SERVICE,
   EVAL_STARTED_SERVICE,
   EVAL_TARGET_CANCEL_SERVICE,
   EVAL_TARGET_SERVICE,
@@ -34,12 +41,17 @@ import {
   getWorkerEvalReadFileSchema,
   getWorkerEvalTargetCallSchema,
   getWorkerEvalTargetCancelSchema,
+  isWorkerEvalRecord,
   parseWorkerEvalOutcome,
   type WorkerEvalModuleDescription,
   type WorkerEvalOutcome,
   type WorkerEvalWorkInput,
 } from "#veryfront/eval/worker-eval-protocol.ts";
-import type { WorkerHostServices } from "#veryfront/security/sandbox/worker-types.ts";
+import {
+  MAX_PROJECT_WORK_JSON_BYTES,
+  type WorkerHostServices,
+} from "#veryfront/security/sandbox/worker-types.ts";
+import { utf8ByteLength } from "#veryfront/utils/utf8-byte-length.ts";
 import type { HandlerContext } from "../../types.ts";
 import { getProjectWorkerScope } from "../api/project-discovery.ts";
 import {
@@ -54,6 +66,10 @@ import {
 
 /** Calls of the target one run may have open, or cancelled ahead of their start. */
 const MAX_TARGET_CALLS = 64;
+/** Distinct models the judges of one eval may use. */
+const MAX_JUDGE_MODELS = 64;
+/** Memory the records of one report may take in the server, as JSON. */
+const MAX_REPORT_RECORDS_LENGTH = 128 * 1024 * 1024;
 
 /** How to run the eval a stand-in was described from. Copies of a stand-in keep it. */
 const WORKER_EVAL = Symbol("worker-eval");
@@ -128,12 +144,20 @@ export function createWorkerEvalLoader(ctx: HandlerContext): {
   };
 }
 
+/** How far the eval got, as this server knows it. */
+interface EvalProgress {
+  started: boolean;
+  records: EvalRecord[];
+}
+
 /** Create them in the run's async context, which they answer in. */
 function createEvalHostServices(
   definition: EvalDefinition,
   options: WorkerEvalRunOptions,
-  start: () => void,
+  progress: EvalProgress,
 ): WorkerHostServices {
+  let recordsLength = 0;
+  let denial: EvalModelAccessDenial | undefined;
   const { adapters, readTextFile, onProgress, runId, context } = options;
   // Null marks a call that was cancelled before it arrived.
   const calls = new Map<string, AbortController | null>();
@@ -146,6 +170,8 @@ function createEvalHostServices(
   async function callTarget(input: unknown, runSignal: AbortSignal): Promise<unknown> {
     const parsed = getWorkerEvalTargetCallSchema().safeParse(input);
     if (!parsed.success) throw INVALID_ARGUMENT.create({ detail: "Invalid eval target call" });
+    // An eval that did not report its start may run again, so nothing may have run yet.
+    if (!progress.started) throw INVALID_ARGUMENT.create({ detail: "The eval has not started" });
     const { callId, repetition } = parsed.data;
     const example: EvalExample = { input: undefined, ...parsed.data.example };
     if (calls.has(callId)) {
@@ -174,8 +200,28 @@ function createEvalHostServices(
     ...createProjectApiServices(context),
     [EVAL_STARTED_SERVICE]: createAgentHostService((_input, signal) => {
       signal.throwIfAborted();
-      start();
+      if (progress.started) throw INVALID_ARGUMENT.create({ detail: "The eval already started" });
+      progress.started = true;
+      options.onExecutionOwned?.();
       return Promise.resolve(null);
+    }),
+    [EVAL_RECORD_SERVICE]: createAgentHostService((record) => {
+      if (!isWorkerEvalRecord(record)) {
+        throw INVALID_ARGUMENT.create({ detail: "The eval returned an invalid record" });
+      }
+      recordsLength += JSON.stringify(record).length;
+      if (recordsLength > MAX_REPORT_RECORDS_LENGTH) {
+        throw INVALID_ARGUMENT.create({
+          detail: "The eval's report is too large. Split its dataset into several evals",
+        });
+      }
+      progress.records.push(record);
+      return Promise.resolve(null);
+    }),
+    [EVAL_MODEL_DENIAL_SERVICE]: createAgentHostService(() => {
+      const last = denial ?? null;
+      denial = undefined;
+      return Promise.resolve(last);
     }),
     [EVAL_TARGET_SERVICE]: createAgentHostService(callTarget),
     [EVAL_TARGET_CANCEL_SERVICE]: createAgentHostService((input) => {
@@ -193,7 +239,13 @@ function createEvalHostServices(
       const file = getWorkerEvalReadFileSchema().safeParse(input);
       if (!file.success) throw INVALID_ARGUMENT.create({ detail: "Invalid dataset path" });
       assertProjectRelativeDatasetPath(file.data.path);
-      return await readTextFile(file.data.path);
+      const text = await readTextFile(file.data.path);
+      if (utf8ByteLength(JSON.stringify({ result: text })) > MAX_PROJECT_WORK_JSON_BYTES) {
+        throw INVALID_ARGUMENT.create({
+          detail: "The dataset file is larger than the 10 MiB an eval may read at once",
+        });
+      }
+      return text;
     }),
     ...(onProgress
       ? {
@@ -205,6 +257,11 @@ function createEvalHostServices(
         }),
       }
       : {}),
+  }, {
+    maxModels: MAX_JUDGE_MODELS,
+    onModelFailure: (error) => {
+      denial = classifyEvalModelAccessDenial(error) ?? denial;
+    },
   });
 }
 
@@ -232,7 +289,7 @@ export async function runWorkerEval(
   if (!target || !definition.source) {
     throw INVALID_ARGUMENT.create({ detail: "This eval was not described by the project worker" });
   }
-  let started = false;
+  const progress: EvalProgress = { started: false, records: [] };
   const work: WorkerEvalWorkInput = {
     op: "run",
     exportName: target.exportName,
@@ -251,26 +308,26 @@ export async function runWorkerEval(
     output = await target.run(work, {
       signal: options.signal,
       timeoutMs: PROJECT_RUN_TIMEOUT_MS,
-      hostServices: createEvalHostServices(definition, options, () => {
-        if (started) throw INVALID_ARGUMENT.create({ detail: "The eval already started" });
-        started = true;
-        options.onExecutionOwned?.();
-      }),
+      hostServices: createEvalHostServices(definition, options, progress),
       // Whoever cancelled the run is told that its code has stopped.
       waitForStop: true,
     });
   } catch (error) {
     options.signal?.throwIfAborted();
     // Once the eval started, its target may have had effects.
-    if (started || !isProjectWorkOverload(error)) throw error;
+    if (progress.started || !isProjectWorkOverload(error)) throw error;
     throw new WorkerEvalUnavailableError(getErrorMessage(error), { cause: error });
   }
   const outcome = parseWorkerEvalOutcome(output);
   if (!outcome) throw INVALID_ARGUMENT.create({ detail: "The eval returned an invalid report" });
   if (outcome.outcome !== "report") return outcome;
+  if (outcome.report.summary.records !== progress.records.length) {
+    throw INVALID_ARGUMENT.create({ detail: "The eval returned an incomplete report" });
+  }
   // The report describes the eval this run started, whatever its code did.
   const report = {
     ...outcome.report,
+    records: progress.records,
     runId: options.runId,
     definitionId: definition.id,
     targetKind: definition.targetKind,

@@ -113,9 +113,15 @@ place.
 The project worker runs the project's evals too: it loads their datasets and
 runs their metrics and checks. The host calls the eval's agent or tool and the
 models of judges, reads dataset files, and stores the report. A dataset file
-must be inside the project. An eval whose own code calls a Veryfront Cloud model
-through an agent fails with an error that names the reason. Use an eval of that
-agent.
+must be inside the project. The file, and the recorded result of each case, may
+hold up to 10 MiB. Evals are listed without the project's environment variables,
+as tasks are. An eval whose own code calls a Veryfront Cloud model through an
+agent fails with an error that names the reason. Use an eval of that agent.
+
+A server that many projects share runs tasks and evals only in a process of
+their own: also set `WORKER_ISOLATION_PROCESS=1` and
+`WORKER_ISOLATION_PROCESS_LAUNCHER`. Without them, these runs fail with an error
+that names the settings.
 
 The host evaluates no other project primitive while the setting is on: runs of
 workflows fail with an error, and prompts, resources, schedules and webhooks are
