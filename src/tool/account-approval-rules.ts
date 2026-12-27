@@ -118,7 +118,7 @@ async function untilAborted<T>(reading: Promise<T>, signal: AbortSignal): Promis
   return (outcome as { value: T }).value;
 }
 
-/** Every wait goes through a private promise: project code in this process can replace the built-in ones' hooks. */
+/** The rules, awaited through the framework's own promises. */
 async function readRules(
   read: ReadAccountApprovalRules,
 ): Promise<readonly AccountApprovalRule[] | undefined> {
@@ -176,12 +176,12 @@ function ownRecord(value: unknown, key: string): Record<string, unknown> {
   return field as Record<string, unknown>;
 }
 
-/** A frozen record that reads nothing from `Object.prototype`, which project code in this process can change. */
+/** A frozen record with no inherited fields. */
 function record<T extends object>(fields: T): T {
   return objectFreeze(objectAssign(objectCreate(null), fields));
 }
 
-/** @internal `value`, which awaiting never takes for a promise even when project code gave every object a `then`. */
+/** @internal `value`, which awaiting never takes for a promise. */
 export function notThenable<T extends object>(value: T): T {
   return objectHasOwn(value, "then") ? value : defineOwnDataProperty(value, "then", undefined);
 }

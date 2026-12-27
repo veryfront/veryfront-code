@@ -1,7 +1,7 @@
 const defineProperty = Object.defineProperty;
 const hasOwn = Object.hasOwn;
 
-/** `target[key]` when the target itself has it, never a value project code put on every object. */
+/** `target[key]` when the target itself has it, never an inherited value. */
 export function readOwnProperty<T extends object, K extends keyof T>(
   target: T | undefined,
   key: K,

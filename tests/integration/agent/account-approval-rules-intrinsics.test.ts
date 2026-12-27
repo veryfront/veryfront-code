@@ -12,7 +12,7 @@ import { createInputRequestApprovalGate } from "#veryfront/tool/approval-input-r
 import { markTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
 import { executeConfiguredTool } from "#veryfront/agent/runtime/tool-helpers.ts";
 
-Deno.test("account approval rules hold when project code replaced Promise.prototype.then", async () => {
+Deno.test("account approval rules do not depend on Promise.prototype.then", async () => {
   const requestToolApproval = createInputRequestApprovalGate({
     apiUrl: "http://api.test",
     authToken: "run-token",
@@ -70,7 +70,7 @@ const DESTRUCTIVE: Rule = { match: { destructive: true }, requires: { approval: 
 const isRule = (value: unknown) =>
   typeof value === "object" && value !== null && Object.hasOwn(value, "policy");
 
-/** Built-ins project code could change so that a rule goes missing or no longer matches. */
+/** Built-ins that reading and matching the rules must not depend on. */
 const CHANGES: [string, Rule, boolean, object, PropertyKey, PropertyDescriptor][] = [
   ["Array.prototype.then", NAMED, false, Array.prototype, "then", {
     value(this: unknown[], resolve: (value: unknown) => void) {
@@ -101,7 +101,7 @@ const CHANGES: [string, Rule, boolean, object, PropertyKey, PropertyDescriptor][
 ];
 
 for (const [change, rule, readOnly, target, key, descriptor] of CHANGES) {
-  Deno.test(`account approval rules hold when project code changed ${change}`, async () => {
+  Deno.test(`account approval rules do not depend on ${change}`, async () => {
     const requestToolApproval = createInputRequestApprovalGate({
       apiUrl: "http://api.test",
       authToken: "run-token",
@@ -172,7 +172,7 @@ const HOOKS: [string, Rule, [object, PropertyKey, PropertyDescriptor][]][] = [
 ];
 
 for (const [change, rule, patches] of HOOKS) {
-  Deno.test(`account approval rules hold when project code changed ${change}`, async () => {
+  Deno.test(`account approval rules do not depend on ${change}`, async () => {
     const body = JSON.stringify({ data: [rule] });
     const requestToolApproval = createInputRequestApprovalGate({
       apiUrl: "http://api.test",

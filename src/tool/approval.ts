@@ -1151,7 +1151,7 @@ function minDefined(a: number | undefined, b: number | undefined): number | unde
   return a < b ? a : b;
 }
 
-/** The policy's own fields alone, so nothing project code put on every object reads as part of it. */
+/** The policy's own fields alone. */
 function ownPolicy(policy: ToolApprovalPolicy): ToolApprovalPolicy {
   return objectAssign(objectCreate(null), policy);
 }
