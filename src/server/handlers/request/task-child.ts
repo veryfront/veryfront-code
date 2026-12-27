@@ -1,3 +1,5 @@
+import { MAX_CONVERSATION_RUN_EVENT_APPEND_REQUEST_BYTES } from "#veryfront/agent/conversation/run-event-limits.ts";
+import { utf8ByteLength } from "#veryfront/utils/utf8-byte-length.ts";
 import { cancelPrivateStream } from "#veryfront/security/private-stream.ts";
 import {
   readRunReply,
@@ -13,6 +15,15 @@ const readJson = Response.prototype.json;
 const stringify = JSON.stringify;
 const hasOwn = Object.hasOwn;
 const apply = Reflect.apply;
+
+function serializeHostAdmission(payload: unknown): string {
+  const body = stringify(payload);
+  const limit = MAX_CONVERSATION_RUN_EVENT_APPEND_REQUEST_BYTES;
+  if (utf8ByteLength(body, limit) > limit) {
+    throw ORCHESTRATION_ERROR.create({ detail: "Task child admission exceeds the 10 MiB limit" });
+  }
+  return body;
+}
 
 /** Ingress owns credentials; task code gets only a parent-bound child capability. */
 export function createTaskChildRunner(binding: {
@@ -46,6 +57,10 @@ export function createTaskChildRunner(binding: {
       Authorization: `Bearer ${binding.authToken}`,
       "Content-Type": "application/json",
     });
+    const payload = { target: request.target, input: request.input ?? null };
+    const admission = binding.hostAppend
+      ? { send: binding.hostAppend, body: serializeHostAdmission(payload) }
+      : undefined;
     const start = await appendParentStep(
       binding,
       binding.fetch,
@@ -58,12 +73,11 @@ export function createTaskChildRunner(binding: {
     if (!start.ok) {
       throw ORCHESTRATION_ERROR.create({ detail: `Task child start failed (${start.status})` });
     }
-    const payload = { target: request.target, input: request.input ?? null };
     let receipt: unknown;
-    if (binding.hostAppend) {
-      const admitted = await binding.hostAppend(
+    if (admission) {
+      const admitted = await admission.send(
         "task-child",
-        stringify(payload),
+        admission.body,
         binding.signal,
         key,
       );

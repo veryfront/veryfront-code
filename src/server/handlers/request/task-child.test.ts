@@ -84,6 +84,36 @@ describe("Task child runner", () => {
       "task-child-start",
     ]]);
   });
+  it("rejects oversized host admissions before writing a durable child start", async () => {
+    const calls: string[] = [];
+    const run = createTaskChildRunner({
+      runId: "run_parent",
+      projectId,
+      apiUrl: "https://api.example.test",
+      eventToken,
+      authToken: "private-auth",
+      signal: new AbortController().signal,
+      hostAppend: async (endpoint) => {
+        calls.push(endpoint);
+        return { status: 403, body: null };
+      },
+      fetch: () => {
+        throw new Error("Unexpected direct request");
+      },
+    });
+    await assertRejects(
+      () =>
+        run({
+          target: { type: "task", id: "large" },
+          input: "🌊".repeat(10 * 1024 * 1024 / 4),
+          idempotencyKey: "child",
+        }),
+      Error,
+      "10 MiB",
+    );
+    assertEquals(calls, []);
+  });
+
   it("admits through the host after start and only reads the admitted child directly", async () => {
     const calls: string[] = [];
     const key = await computeHash(parentId + ":child");

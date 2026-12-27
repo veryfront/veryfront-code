@@ -277,6 +277,11 @@ never revalidated. See [Run input and output](./run-input-output.md#schema-ident
 
 Project runtimes provide `ctx.runChild({ target, input, idempotencyKey })`. It creates a durable child under the current Task, waits for completion, and returns its output. Children inherit the parent project, runtime, and original credential. Failed or cancelled children throw; a failed or cancelled parent cancels its descendants. Reuse the same key and input when retrying an invocation. Local CLI contexts omit this capability.
 
+When the host broker admits a child, the JSON object containing `target` and `input` must fit in
+10 MiB of UTF-8. Larger requests fail before the parent records a child start. Parallel child
+requests share the upload channel and can wait for their responses independently. The channel
+deadline includes time spent waiting to upload.
+
 ```ts
 if (!ctx.runChild) throw new Error("Project runtime required");
 const result = await ctx.runChild({

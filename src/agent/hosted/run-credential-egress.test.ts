@@ -266,6 +266,39 @@ describe("host run credential egress", () => {
     assertEquals(await requests[0]!.text(), "🌊");
     assertEquals(requests[0]!.url, "https://api.example.test/runs/fixed/embedding-contexts");
   });
+  it("drops cancelled waiters and releases the reader after a truncated body", async () => {
+    const started = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const reads: JsonValue[] = [];
+    const { operation, context, requests } = setup(undefined, undefined, async function* (_, id) {
+      reads.push(id);
+      if (id === 1) {
+        started.resolve();
+        await resume.promise;
+        yield "{";
+      } else {
+        yield "{}";
+      }
+    });
+    const read = (id: number, signal = context.signal) =>
+      collect(operation, {
+        routeId: "run.events",
+        bodyRef: { id, bytes: 2 },
+      }, { ...context, signal });
+    const first = assertRejects(() => read(1));
+    await started.promise;
+    const controller = new AbortController();
+    const cancelled = assertRejects(() => read(2, controller.signal));
+    const last = read(3);
+    controller.abort();
+    await cancelled;
+    assertEquals(reads, [1]);
+    resume.resolve();
+    await Promise.all([first, last]);
+    assertEquals(reads, [1, 3]);
+    assertEquals(requests.length, 1);
+  });
+
   it("cancels a pending append read on revocation without fetching", async () => {
     const started = Promise.withResolvers<AbortSignal>();
     const { operation, context, requests, vault } = setup(
