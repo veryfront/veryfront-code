@@ -114,5 +114,79 @@
     "digests": {
       "src/api/contract/api.generated#operations changed": "b2f0c9e78c38"
     }
+  },
+  {
+    "reason": "sanitizeData was deprecated: it rewrote input instead of encoding output.",
+    "migration": "Validate input with a schema and encode output where you render it.",
+    "breaks": [
+      ".#sanitizeData export-removed"
+    ],
+    "digests": {
+      ".#sanitizeData export-removed": "removed"
+    }
+  },
+  {
+    "reason": "sanitizeData was deprecated: it rewrote input instead of encoding output.",
+    "migration": "Validate input with a schema and encode output where you render it.",
+    "breaks": [
+      "./index.client#sanitizeData export-removed"
+    ],
+    "digests": {
+      "./index.client#sanitizeData export-removed": "removed"
+    }
+  },
+  {
+    "reason": "sanitizeData was deprecated: it rewrote input instead of encoding output.",
+    "migration": "Validate input with a schema and encode output where you render it.",
+    "breaks": [
+      "./security#sanitizeData export-removed"
+    ],
+    "digests": {
+      "./security#sanitizeData export-removed": "removed"
+    }
+  },
+  {
+    "reason": "These helpers were deprecated and have safer replacements.",
+    "migration": "Use SecurityConfigLoader for loadSecurityConfig and isValidSecurityConfig, and validateLexicalPath for validatePathSync.",
+    "breaks": [
+      "./security#isValidSecurityConfig export-removed",
+      "./security#loadSecurityConfig export-removed",
+      "./security#validatePathSync export-removed"
+    ],
+    "digests": {
+      "./security#isValidSecurityConfig export-removed": "removed",
+      "./security#loadSecurityConfig export-removed": "removed",
+      "./security#validatePathSync export-removed": "removed"
+    }
+  },
+  {
+    "reason": "executeRemoteIntegrationTool was deprecated.",
+    "migration": "Use runRemoteIntegrationTool.",
+    "breaks": [
+      "./integrations#executeRemoteIntegrationTool export-removed"
+    ],
+    "digests": {
+      "./integrations#executeRemoteIntegrationTool export-removed": "removed"
+    }
+  },
+  {
+    "reason": "The older task discovery helpers were deprecated.",
+    "migration": "Use discoverProjectTaskRuntime, and findProjectRuntimeTask with its result.",
+    "breaks": [
+      "./task#deriveTaskId export-removed",
+      "./task#DiscoveredTask export-removed",
+      "./task#discoverTasks export-removed",
+      "./task#findTaskById export-removed",
+      "./task#TaskDiscoveryOptions export-removed",
+      "./task#TaskDiscoveryResult export-removed"
+    ],
+    "digests": {
+      "./task#deriveTaskId export-removed": "removed",
+      "./task#DiscoveredTask export-removed": "removed",
+      "./task#discoverTasks export-removed": "removed",
+      "./task#findTaskById export-removed": "removed",
+      "./task#TaskDiscoveryOptions export-removed": "removed",
+      "./task#TaskDiscoveryResult export-removed": "removed"
+    }
   }
 ]

@@ -1,7 +1,7 @@
 export const BROWSER_SAFE_EXPORTS = [
   // Client/SSR-safe mirror of the root barrel (server bootstrap surface removed).
   // The import rewriter redirects `veryfront` here for browser/ssr; it must ship
-  // in the npm package (built to esm/src/index.client.js) or that redirect 404s.
+  // in the npm package (built to esm/src/public.client.js) or that redirect 404s.
   "./index.client",
   "./head",
   "./router",
@@ -14,11 +14,9 @@ export const BROWSER_SAFE_EXPORTS = [
   "./chat/ag-ui",
   "./chat/protocol",
   "./chat/types",
-  "./chat/message-prep",
   "./internal/chat/message-prep",
   "./markdown",
   "./mdx",
-  "./agent/identity",
   "./internal/agent/identity",
   "./schemas",
   "./platform/env",
@@ -48,6 +46,8 @@ export const BROWSER_SAFE_DNT_TIMER_MODULES = [
 // injects Node shim/polyfill imports for runtime features they do not use in
 // the browser-safe graph.
 export const BROWSER_SAFE_TRANSITIVE_MODULES = [
+  // Hosted pages load the browser root from this file by path.
+  "src/index.client.js",
   "src/extensions/contracts.js",
   "src/schemas/index.js",
   "src/platform/compat/process/env.js",

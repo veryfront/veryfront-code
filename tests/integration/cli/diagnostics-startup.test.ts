@@ -105,7 +105,7 @@ describe("public diagnostics startup graph", () => {
     );
     const config = JSON.parse(await Deno.readTextFile(new URL("deno.json", root)));
     assertEquals(
-      config.exports["./integrations/diagnostics"],
+      config.exports["./internal/integrations/diagnostics"],
       "./src/integrations/error-context.ts",
     );
     assertEquals(

@@ -155,8 +155,13 @@ export type { RedisAdapter, RedisBackendConfig } from "./backends/redis.ts";
 // the keys the executor writes into `run.nodeStates`, including composite
 // children, so a project can join metadata to run state to build its own view.
 // =============================================================================
-export { getAllWorkflowIds, getWorkflow, registerWorkflow, workflowRegistry } from "./registry.ts";
-export type { NodeInfo, WorkflowMetadata } from "./registry.ts";
+export {
+  getAllWorkflowIds,
+  getWorkflow,
+  registerWorkflow,
+  workflowRegistry,
+} from "./registry-public.ts";
+export type { NodeInfo, WorkflowMetadata } from "./registry-public.ts";
 
 // =============================================================================
 // Client API

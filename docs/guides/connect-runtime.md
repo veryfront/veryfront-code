@@ -43,11 +43,11 @@ these credentials in browser code, event payloads, or source control.
 Create `app/api/runtime/route.ts`:
 
 ```ts
+import { agent } from "veryfront/agent";
 import {
-  agent,
   ConversationRunEventEncoder,
   createExternalAgentWorkerClient,
-} from "veryfront/agent";
+} from "veryfront/agent/service";
 import { Conversation, createConversationsApiTransport } from "veryfront/conversations";
 import { getEnv } from "veryfront/platform/env";
 

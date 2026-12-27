@@ -41,8 +41,10 @@ export function readNameStatuses(root: string): NameStatuses {
   );
 }
 
-/** The page note for an entry point where only some names are stable. */
-export function stableNamesNote(names: string[]): string {
+/** The page note for an entry point where only some names are stable, if any. */
+export function stableNamesNote(names: string[], exported: string[]): string | undefined {
+  // The list can outlive the other names: the check still compares with the last release.
+  if (exported.every((name) => names.includes(name))) return undefined;
   return `**Only these names are stable:** ${
     names.map((name) => `\`${name}\``).join(", ")
   }. Every other name on this page can change or move in a minor release.`;

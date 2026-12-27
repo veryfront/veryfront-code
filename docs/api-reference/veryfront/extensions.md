@@ -628,28 +628,3 @@ import type { InferInput, InferSchema, InferShape } from "veryfront/extensions/s
 | `ValidationIssue`              | A single validation issue with location context.                                                                                              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/schema/schema-validator.ts) |
 | `ValidationResult`             | Discriminated union of validation outcomes.                                                                                                   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/schema/schema-validator.ts) |
 | `ValidationSuccess`            | Successful validation outcome.                                                                                                                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/schema/schema-validator.ts) |
-
-### `veryfront/extensions/types`
-
-**Deprecated:** this import path repeats another one and will be removed.
-
-Core types for the veryfront extension system.
-
-```ts
-import type { Capability, Extension, ExtensionConfigEntry } from "veryfront/extensions/types";
-```
-
-#### Types
-
-| Name                        | Description                                                                                                        | Source                                                                                  |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------- |
-| `Capability`                | Declares a system capability an extension requires. Object-based for extensibility -- scoping fields vary by type. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/types.ts) |
-| `Extension`                 | Public API contract for extension.                                                                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/types.ts) |
-| `ExtensionConfigEntry`      | Entry shape for extension config.                                                                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/types.ts) |
-| `ExtensionContext`          | Context for extension.                                                                                             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/types.ts) |
-| `ExtensionContractMetadata` | Public API contract for extension contract metadata.                                                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/types.ts) |
-| `ExtensionFactory`          | Public API contract for extension factory.                                                                         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/types.ts) |
-| `ExtensionLogger`           | Public API contract for extension logger.                                                                          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/types.ts) |
-| `ExtensionSource`           | Public API contract for extension source.                                                                          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/types.ts) |
-| `PackageContractMetadata`   |                                                                                                                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/types.ts) |
-| `ResolvedExtension`         | Public API contract for resolved extension.                                                                        | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/types.ts) |

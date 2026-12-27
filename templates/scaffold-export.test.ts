@@ -23,8 +23,8 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { readTextFile, stat } from "#veryfront/testing/deno-compat.ts";
 import * as scaffold from "./scaffold.ts";
 
-/** The public subpath. Changing it is a breaking change for every consumer. */
-const EXPORT_SUBPATH = "./scaffold";
+/** The subpath our own services import. Move them before changing it. */
+const EXPORT_SUBPATH = "./internal/scaffold";
 const EXPORT_SOURCE = "./templates/scaffold.ts";
 
 /**
@@ -44,7 +44,7 @@ async function readDenoExports(): Promise<Record<string, string>> {
 }
 
 describe("scaffold export", () => {
-  it("is a declared public subpath", async () => {
+  it("is a declared subpath", async () => {
     const exports = await readDenoExports();
 
     assertEquals(
@@ -73,7 +73,7 @@ describe("scaffold export", () => {
     for (const name of REQUIRED_EXPORTS) {
       assert(
         name in scaffold,
-        `veryfront/scaffold no longer exports "${name}"`,
+        `veryfront/internal/scaffold no longer exports "${name}"`,
       );
     }
 

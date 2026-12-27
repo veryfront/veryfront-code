@@ -501,7 +501,7 @@ lists the complete properties for these contracts.
      createHostedRunEventWriterCapability,
      executeHostedChildForkWithPreparedTools,
      executeHostedDurableChildFork,
-   } from "veryfront/agent";
+   } from "veryfront/internal/agent";
 
    const rootWriter = createHostedRunEventWriterCapability({
      apiUrl,

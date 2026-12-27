@@ -29,7 +29,7 @@ Deno.test("ws contracts stay behind the dedicated Node-only package subpath", ()
   const extensionImports = extensionConfig.imports as Record<string, string>;
 
   assertEquals(
-    rootExports["./extensions/websocket"],
+    rootExports["./internal/extensions/websocket"],
     "./src/extensions/websocket/index.ts",
   );
   assertEquals(

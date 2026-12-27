@@ -96,23 +96,8 @@
         "veryfrontStudioMcpServer"
       ]
     },
-    "./agent/pause-checkpoint": {
-      "status": "internal"
-    },
-    "./runtime/managed-recovery-snapshot": {
-      "status": "internal"
-    },
-    "./agent/executor-runtime": {
-      "status": "internal"
-    },
-    "./agent/managed-broker": {
-      "status": "internal"
-    },
-    "./agent/trusted-broker": {
-      "status": "internal"
-    },
-    "./agent/identity": {
-      "status": "internal"
+    "./agent/service": {
+      "status": "beta"
     },
     "./eval": {
       "status": "stable"
@@ -123,20 +108,11 @@
     "./eval/agent-service": {
       "status": "beta"
     },
-    "./channels/control-plane": {
-      "status": "internal"
-    },
-    "./channels/invoke": {
-      "status": "internal"
-    },
     "./tool": {
       "status": "stable"
     },
     "./workflow": {
       "status": "stable"
-    },
-    "./workflow/registry": {
-      "status": "remove"
     },
     "./workflow/blob": {
       "status": "beta"
@@ -147,14 +123,8 @@
     "./workflow/claude-code": {
       "status": "beta"
     },
-    "./workflow/claude-code/types": {
-      "status": "remove"
-    },
     "./workflow/claude-code/react": {
       "status": "beta"
-    },
-    "./workflow/discovery": {
-      "status": "internal"
     },
     "./schemas": {
       "status": "stable"
@@ -222,9 +192,6 @@
     "./events": {
       "status": "beta"
     },
-    "./events/canonical-v1": {
-      "status": "internal"
-    },
     "./events/ag-ui": {
       "status": "beta"
     },
@@ -264,24 +231,6 @@
     "./observability": {
       "status": "beta"
     },
-    "./observability/otlp-setup": {
-      "status": "internal"
-    },
-    "./errors/general": {
-      "status": "remove"
-    },
-    "./errors/module": {
-      "status": "remove"
-    },
-    "./utils": {
-      "status": "internal"
-    },
-    "./utils/logger": {
-      "status": "internal"
-    },
-    "./release-assets": {
-      "status": "internal"
-    },
     "./oauth": {
       "status": "stable"
     },
@@ -291,26 +240,11 @@
         "resolveHostedVeryfrontCloudModelId"
       ]
     },
-    "./provider/veryfront-cloud/cli-context": {
-      "status": "internal"
-    },
-    "./provider/shared": {
-      "status": "internal"
-    },
-    "./provider/openai-reasoning": {
-      "status": "internal"
-    },
-    "./provider/types": {
-      "status": "internal"
-    },
     "./fs": {
       "status": "stable"
     },
     "./integrations": {
       "status": "stable"
-    },
-    "./integrations/diagnostics": {
-      "status": "internal"
     },
     "./sandbox": {
       "status": "stable",
@@ -343,9 +277,6 @@
     "./extensions": {
       "status": "beta"
     },
-    "./extensions/types": {
-      "status": "remove"
-    },
     "./extensions/llm": {
       "status": "beta"
     },
@@ -361,38 +292,8 @@
     "./extensions/content": {
       "status": "beta"
     },
-    "./extensions/distributed": {
-      "status": "internal"
-    },
-    "./extensions/distributed/agent-memory-support": {
-      "status": "internal"
-    },
-    "./extensions/distributed/cache-support": {
-      "status": "internal"
-    },
-    "./extensions/distributed/rate-limit-support": {
-      "status": "internal"
-    },
-    "./extensions/distributed/routing-invalidation-support": {
-      "status": "internal"
-    },
-    "./extensions/dev-ui": {
-      "status": "internal"
-    },
-    "./extensions/dev-ui/protocol": {
-      "status": "internal"
-    },
-    "./extensions/rendering": {
-      "status": "internal"
-    },
     "./extensions/contracts": {
       "status": "beta"
-    },
-    "./extensions/compat": {
-      "status": "internal"
-    },
-    "./extensions/first-party-import": {
-      "status": "internal"
     },
     "./extensions/css": {
       "status": "beta"
@@ -418,17 +319,8 @@
     "./extensions/observability": {
       "status": "beta"
     },
-    "./extensions/websocket": {
-      "status": "internal"
-    },
-    "./platform": {
-      "status": "internal"
-    },
     "./platform/env": {
       "status": "stable"
-    },
-    "./platform/path": {
-      "status": "internal"
     },
     "./testing": {
       "status": "stable"
@@ -442,26 +334,8 @@
     "./cli": {
       "status": "stable"
     },
-    "./scaffold": {
-      "status": "internal"
-    },
-    "./chat/message-prep": {
-      "status": "internal"
-    },
     "./server": {
       "status": "beta"
-    },
-    "./server/http-broker": {
-      "status": "internal"
-    },
-    "./server/http-runtime": {
-      "status": "internal"
-    },
-    "./server/http-resolver": {
-      "status": "internal"
-    },
-    "./server/http-host": {
-      "status": "internal"
     },
     "./internal/agent": {
       "status": "internal"

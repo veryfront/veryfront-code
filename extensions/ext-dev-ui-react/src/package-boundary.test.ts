@@ -33,7 +33,7 @@ Deno.test("React Dev UI browser build maps only the public protocol subpath", ()
     ["veryfront/internal/extensions/dev-ui/protocol"],
   );
   assertEquals(
-    new URL(rootConfig.exports["./extensions/dev-ui/protocol"], rootConfigUrl)
+    new URL(rootConfig.exports["./internal/extensions/dev-ui/protocol"], rootConfigUrl)
       .href,
     new URL(
       browserImportMap.imports["veryfront/internal/extensions/dev-ui/protocol"],

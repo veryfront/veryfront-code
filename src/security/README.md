@@ -14,17 +14,17 @@ trusted-proxy identity. Public rate limiting belongs to
 
 ## Published surface
 
-The root entrypoint exports the following groups:
+[`public.ts`](./public.ts) exports the following groups:
 
-| Area             | Runtime exports                                                                                                                                  |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| HTTP handlers    | `BaseHandler`, `AuthHandler`, `CsrfHandler`, `SecurityConfigLoader`, deprecated `loadSecurityConfig` and `isValidSecurityConfig`                 |
-| Input boundaries | `validateRequestLimits`, `readBodyWithLimit`, `parseJsonBody`, `parseFormData`, `parseQueryParams`, `createValidatedHandler`                     |
-| CORS             | `cors`, `corsSimple`, `validateOrigin`, `validateOriginSync`, `applyCORSHeaders`, `applyCORSHeadersSync`, `handleCORSPreflight`                  |
-| CSRF             | `generateCsrfToken`, `validateCsrf`, `applyCsrfCookie`                                                                                           |
-| Responses        | `ResponseBuilder`, `createResponseBuilder`, `applySecurityHeaders`, `buildCacheControl`, `generateNonce`                                         |
-| Paths and files  | `validatePath`, `validateLexicalPath`, deprecated `validatePathSync`, `createValidator`, `createSecureFs`, `SecureFs`, `wrapAdapterWithSecurity` |
-| Deno permissions | `BUILD_HELPER_PERMISSIONS`, `SERVER_PERMISSIONS`, `WORKFLOW_RUN_PERMISSIONS`                                                                     |
+| Area             | Runtime exports                                                                                                                 |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| HTTP handlers    | `BaseHandler`, `AuthHandler`, `CsrfHandler`, `SecurityConfigLoader`                                                             |
+| Input boundaries | `validateRequestLimits`, `readBodyWithLimit`, `parseJsonBody`, `parseFormData`, `parseQueryParams`, `createValidatedHandler`    |
+| CORS             | `cors`, `corsSimple`, `validateOrigin`, `validateOriginSync`, `applyCORSHeaders`, `applyCORSHeadersSync`, `handleCORSPreflight` |
+| CSRF             | `generateCsrfToken`, `validateCsrf`, `applyCsrfCookie`                                                                          |
+| Responses        | `ResponseBuilder`, `createResponseBuilder`, `applySecurityHeaders`, `buildCacheControl`, `generateNonce`                        |
+| Paths and files  | `validatePath`, `validateLexicalPath`, `createValidator`, `createSecureFs`, `SecureFs`, `wrapAdapterWithSecurity`               |
+| Deno permissions | `BUILD_HELPER_PERMISSIONS`, `SERVER_PERMISSIONS`, `WORKFLOW_RUN_PERMISSIONS`                                                    |
 
 Types are exported beside their owning runtime contracts. The exact runtime
 inventory is regression-pinned in [`index.test.ts`](./index.test.ts); adding or
@@ -42,9 +42,9 @@ the same value. A failed configuration load fails the current request and
 remains retryable for a later request.
 
 `SecurityConfigLoader` is the canonical runtime configuration loader. Call
-`ensureLoaded()` before reading its derived values. The deprecated
-`loadSecurityConfig()` and `isValidSecurityConfig()` exports remain for source
-compatibility. They delegate to the canonical loader/schema behavior;
+`ensureLoaded()` before reading its derived values. The package
+no longer exports the deprecated `loadSecurityConfig()` and
+`isValidSecurityConfig()`; projects on the hosted platform can still import them. They delegate to the canonical loader/schema behavior;
 `loadSecurityConfig()` propagates load and validation failures and returns
 `null` only when no security policy is configured.
 
