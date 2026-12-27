@@ -42,6 +42,8 @@ export interface ProjectCallOptions {
  * is no answer, for example because the process stopped; the caller then sees an interrupted call
  * and never mistakes it for an answer. Stop the work and settle once `signal` aborts: callers wait
  * for that, as they do for an ordinary asynchronous function.
+ * Calls outside an execution, such as the check of a run's input or of an approval answer, have no
+ * signal. Limit the time of every call, because nothing else ends those.
  *
  * `args` are the caller's own objects. Apply what the function wrote to a context argument to it
  * before resolving.
