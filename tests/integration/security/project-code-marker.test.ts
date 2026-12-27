@@ -164,7 +164,7 @@ async function runServer(project: Project, env: Record<string, string>): Promise
     const { kind, ...answer } = JSON.parse(json!);
     answers.set(kind, answer);
   }
-  const serverPid = Number(stdout.match(/^server (\d+)$/m)?.[1]);
+  const serverPid = Number(/^server (\d+)$/m.exec(stdout)?.[1]);
   assert(Number.isInteger(serverPid), log);
   return { serverPid, marks: parseMarks(log), answers, log };
 }
@@ -212,14 +212,14 @@ describe("where project code runs", () => {
     for await (
       const entry of Deno.readDir(new URL("../../../src/discovery/handlers", import.meta.url))
     ) {
-      const kind = entry.name.match(/^(.+)-handler\.ts$/)?.[1];
+      const kind = /^(.+)-handler\.ts$/.exec(entry.name)?.[1];
       if (kind) handlers.push(kind);
     }
     // These two read markdown and evaluate no project module.
     const evaluated = handlers.filter((kind) =>
       !["skill", "runtime-agent-markdown"].includes(kind)
     );
-    assertEquals(evaluated.sort(), Object.keys(DISCOVERED_FILES).sort());
+    assertEquals(new Set(evaluated), new Set(Object.keys(DISCOVERED_FILES)));
     for (const [kind, files] of Object.entries(DISCOVERED_FILES)) {
       assert(PROJECT_CODE[kind], `${kind} is not in PROJECT_CODE`);
       assertStringIncludes(Object.values(files).join("\n"), ` ${kind} load `);

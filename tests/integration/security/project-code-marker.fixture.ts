@@ -52,8 +52,9 @@ function modelReply(): Response {
     { choices: [{ index: 0, delta }] },
     { choices: [{ index: 0, delta: {}, finish_reason: first ? "tool_calls" : "stop" }] },
   ];
+  const events = [...chunks.map((chunk) => JSON.stringify(chunk)), "[DONE]"];
   return new Response(
-    `${chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("")}data: [DONE]\n\n`,
+    events.map((event) => `data: ${event}\n\n`).join(""),
     { headers: { "content-type": "text/event-stream" } },
   );
 }
