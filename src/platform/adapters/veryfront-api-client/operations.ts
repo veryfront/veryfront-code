@@ -691,7 +691,8 @@ export class VeryfrontAPIOperations {
     const conditional = !options.cursor && options.withoutContent
       ? revision?.ifNoneMatch
       : undefined;
-    const raw = await this.request(url, {
+    let needsListing = false;
+    let raw = await this.request(url, {
       signal: options.signal,
       ...(revision && {
         headers: {
@@ -701,9 +702,12 @@ export class VeryfrontAPIOperations {
         onResponse: async (response, init, url, signal) => {
           const tag = response.headers.get("etag");
           const etag = tag && /^W\/"vf-source-v1-[a-f0-9]{64}"$/.test(tag) ? tag : undefined;
-          if (conditional && response.status === 304 && etag === conditional) {
-            revision.etag = etag;
-            revision.notModified = true;
+          if (conditional && response.status === 304) {
+            // An intermediary may strip or rewrite the tag. A bodyless reply
+            // cannot be used as a listing or certify the previous snapshot.
+            needsListing = etag !== conditional;
+            revision.etag = needsListing ? undefined : etag;
+            revision.notModified = !needsListing;
             return null;
           }
           const body = await readVeryfrontApiResponse(response, init, url, signal);
@@ -715,6 +719,9 @@ export class VeryfrontAPIOperations {
         },
       }),
     });
+    if (needsListing) {
+      raw = await this.request(url, { signal: options.signal });
+    }
     if (revision?.notModified) {
       return { files: [], page_info: { self: null, first: null, next: null, prev: null } };
     }

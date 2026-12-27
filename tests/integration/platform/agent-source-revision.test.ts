@@ -27,10 +27,12 @@ function reader(token: string) {
   const { client } = adapter as unknown as {
     client: {
       initialize: () => Promise<void>;
+      getFile: (path: string) => Promise<{ path: string; content: string }>;
       getProjectId: () => string;
       getCachedProject: () => { provider: string; layout: string };
     };
   };
+  client.getFile = (path) => Promise.resolve({ path, content: "patched" });
   client.initialize = () => Promise.resolve();
   client.getProjectId = () => "project-123";
   client.getCachedProject = () => ({ provider: "veryfront", layout: "default" });
@@ -45,6 +47,7 @@ function branch(count: number) {
     changed: false,
     inconsistent: false,
     denied: false,
+    invalidTag: undefined as "missing" | "strong" | undefined,
   };
   const fetch = async (input: string | URL | Request, init?: RequestInit) => {
     const request = new Request(input, init);
@@ -57,6 +60,8 @@ function branch(count: number) {
     if (state.denied) return new Response(null, { status: 403 });
     if (request.headers.get("if-none-match") === etag) {
       state.validations++;
+      if (state.invalidTag === "missing") return new Response(null, { status: 304 });
+      if (state.invalidTag === "strong") headers.etag = etag.slice(2);
       return new Response(null, { status: 304, headers });
     }
     if (start === 0) state.listings++;
@@ -131,6 +136,45 @@ describe("agent source revision checks", () => {
       }
     });
   }
+
+  for (const invalidTag of ["missing", "strong"] as const) {
+    it(`lists unconditionally once after a 304 with a ${invalidTag} tag`, async () => {
+      const { state, fetch } = branch(2);
+      const adapter = reader("config");
+      try {
+        await withMockFetch(fetch, async () => {
+          await adapter.initialize();
+          state.invalidTag = invalidTag;
+          await adapter.ensureSourceSnapshotFresh(checks[0], { maxAgeMs: 0 });
+          assertEquals(state.validations, 1);
+          assertEquals(state.listings, 2);
+        });
+      } finally {
+        adapter.dispose();
+      }
+    });
+  }
+
+  it("drops the validator after a reserved-data patch without a version bump", async () => {
+    const { state, fetch } = branch(2);
+    const adapter = reader("runtime");
+    try {
+      await withMockFetch(fetch, async () => {
+        await adapter.initialize();
+        const version = adapter.getSourceSnapshotVersion();
+        const before = await adapter.getSourceSnapshotFingerprint();
+        await adapter.refreshReservedDataPaths(["knowledge/churn/note.md"]);
+        assertEquals(adapter.getSourceSnapshotVersion(), version);
+        assertNotEquals(await adapter.getSourceSnapshotFingerprint(), before);
+        await adapter.ensureSourceSnapshotFresh(checks[0], { maxAgeMs: 0 });
+        assertEquals(state.validations, 0);
+        assertEquals(state.listings, 2);
+        assertEquals(await adapter.getSourceSnapshotFingerprint(), before);
+      });
+    } finally {
+      adapter.dispose();
+    }
+  });
 
   it("does not validate a listing assembled across revisions", async () => {
     const { state, fetch } = branch(101);
