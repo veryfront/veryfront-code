@@ -8,12 +8,10 @@ import {
   schemaToJsonSchema,
 } from "#veryfront/schemas/json-schema.ts";
 import { schemaIdentitySha256 } from "#veryfront/schemas/schema-identity.ts";
+import { MAX_SCHEMA_VALIDATION_ERRORS } from "#veryfront/schemas/validation-errors.ts";
 import type { Tool } from "#veryfront/tool/types.ts";
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
-import {
-  captureWorkflowDefinition,
-  captureWorkflowNodes,
-} from "../executor/workflow-definition-snapshot.ts";
+import { captureWorkflowDefinition } from "../executor/workflow-definition-snapshot.ts";
 import type {
   RetryConfig,
   WorkflowDefinition,
@@ -61,6 +59,8 @@ export interface DescribedWorkflow {
 // deno-lint-ignore no-explicit-any -- a project function with any signature
 type AnyFunction = (...args: any[]) => unknown;
 
+const MAX_ISSUE_TEXT_CODE_UNITS = 65_536;
+
 const PLAIN_SETTINGS = [
   "description",
   "checkpoint",
@@ -105,8 +105,12 @@ function checkSchema(schema: Schema<unknown>, value: unknown): SchemaAnswer {
   if (result.success) return { success: true, data: result.data };
   return {
     success: false,
-    issues: (result.issues ?? []).map(({ path, message, code }) => ({ path, message, code })),
-    ...(result.error instanceof Error ? { message: result.error.message } : {}),
+    // A workflow reports no more than this, and a large input can have an issue for each entry.
+    issues: (result.issues ?? []).slice(0, MAX_SCHEMA_VALIDATION_ERRORS)
+      .map(({ path, message, code }) => ({ path, message, code })),
+    ...(result.error instanceof Error
+      ? { message: result.error.message.slice(0, MAX_ISSUE_TEXT_CODE_UNITS) }
+      : {}),
   };
 }
 
@@ -187,7 +191,15 @@ class SkeletonWriter {
       lists: {},
     };
     const field = (name: string, call: WorkflowCallKind = "context", mayBeAsync = true) => {
-      const value = this.#dataOrFunction(values[name], config, `${path}${name}`, call, mayBeAsync);
+      // The workflow executor calls the `input` of a step without a receiver.
+      const receiver = config.type === "step" && name === "input" ? undefined : config;
+      const value = this.#dataOrFunction(
+        values[name],
+        receiver,
+        `${path}${name}`,
+        call,
+        mayBeAsync,
+      );
       if (value) skeleton.fields[name] = value;
     };
     field("skip");
@@ -361,13 +373,11 @@ export async function describeWorkflowDefinition(
   return await writer.finish(writer.definition(captureWorkflowDefinition(definition), ""));
 }
 
-/** Describe the step list a builder function returned. */
+/** Describe a captured step list that a builder function returned. */
 export async function describeWorkflowSteps(
-  steps: unknown,
+  steps: readonly WorkflowNode[],
   options: DescribeWorkflowOptions = {},
 ): Promise<DescribedWorkflow> {
   const writer = new SkeletonWriter(options);
-  // Whether an empty list is allowed depends on the node, so the workflow executor decides that.
-  const nodes = captureWorkflowNodes(steps, "Workflow steps", { allowEmpty: true });
-  return await writer.finish(writer.nodes(nodes, "steps"));
+  return await writer.finish(writer.nodes(steps, "steps"));
 }

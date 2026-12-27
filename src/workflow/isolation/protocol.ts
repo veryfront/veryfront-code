@@ -6,7 +6,8 @@
  * with arguments and receives what the project code answered.
  *
  * Values travel as JSON strings, because a workflow context can be nested deeper than a transport
- * accepts for structured messages.
+ * accepts for structured messages. A value arrives as a stored run would read it back, so a date is
+ * a string. A value that JSON would empty, such as a map or a function, is refused.
  *
  * @module
  */
@@ -38,6 +39,7 @@ export const MAX_WORKFLOW_REFERENCE_CODE_UNITS = 4_096;
 
 const MAX_ERROR_TEXT_CODE_UNITS = 65_536;
 const MAX_ERROR_CONTEXT_CODE_UNITS = 262_144;
+const MAX_ERROR_CAUSES = 4;
 
 /** What each argument of a call is, by the kind of function. */
 export const WORKFLOW_CALL_ARGUMENTS = {
@@ -153,10 +155,13 @@ export interface WorkflowSkeletonMessage {
 /**
  * A step list that a builder function returned.
  *
- * References in it exist only in the process that built it. The recipe lets that process, or a new
- * one, build the list again and check that it is the same list.
+ * References in it exist only in the process that built it. The recipe finds the list there. A
+ * process that no longer has it builds it again and checks that the description is the same. Values
+ * the builder creates for itself, such as a random id, are then new, as after a resumed run.
  */
 export interface StepListRecipe {
+  /** The `buildId` of the call that built the list. */
+  buildId: string;
   ref: string;
   within?: StepListRecipe;
   args: string;
@@ -168,6 +173,11 @@ export interface WorkflowCallRequest {
   /** The described definition the reference belongs to. */
   definitionSha256: string;
   ref: string;
+  /**
+   * Names the list that a call to a steps function builds. Use a new one for each call, so two runs
+   * with the same input do not share the functions of one list.
+   */
+  buildId?: string;
   /** The step list that holds the reference, when a builder returned it. */
   within?: StepListRecipe;
   /** Made with {@link encodeCallArguments}. */
@@ -178,7 +188,9 @@ export interface ProjectErrorMessage {
   name: string;
   message: string;
   stack?: string;
-  code?: string;
+  /** Other own fields of the error, such as `status`, which a `retryIf` can read. */
+  fields?: Record<string, unknown>;
+  cause?: ProjectErrorMessage;
   /** Set for an error of the framework's error registry. */
   registered?: {
     slug: string;
@@ -224,11 +236,25 @@ export type SchemaAnswer =
   | { success: true; data?: unknown }
   | { success: false; issues: ValidationIssue[]; message?: string };
 
+function isEmptiedByJson(value: unknown): boolean {
+  return typeof value === "function" || typeof value === "symbol" ||
+    (typeof value === "number" && !Number.isFinite(value)) ||
+    value instanceof Map || value instanceof Set || value instanceof Promise ||
+    value instanceof ArrayBuffer || ArrayBuffer.isView(value);
+}
+
+/** Drop tenant fields at any depth: a loop passes on the whole contexts of its iterations. */
+function messageValue(key: string, value: unknown): unknown {
+  if (key === "_tenant") return undefined;
+  if (isEmptiedByJson(value)) throw new TypeError(`JSON cannot hold a ${typeof value} here`);
+  return value;
+}
+
 /** Serialize a value for a message, or `undefined` for a value JSON leaves out. */
 export function toCallJson(value: unknown, label: string): string | undefined {
   let text: string | undefined;
   try {
-    text = JSON.stringify(value);
+    text = JSON.stringify(value, messageValue);
   } catch (cause) {
     throw NOT_SUPPORTED.create({ detail: `${label} cannot be sent as JSON`, cause });
   }
@@ -249,12 +275,6 @@ export function assertCallJsonSize(text: string, label: string): void {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function withoutTenant(context: unknown): unknown {
-  if (!isRecord(context)) return context;
-  const { _tenant: _tenant, ...shared } = context;
-  return shared;
 }
 
 function refuseBlobStorage(holder: Record<string, unknown>): void {
@@ -278,17 +298,18 @@ const TOOL_CONTEXT_FIELDS = [
 function encodeArgument(role: ArgumentRole, value: unknown): unknown {
   switch (role) {
     case "value":
-      return value;
     case "context":
-      return withoutTenant(value);
+      return value;
     case "error":
       return encodeProjectError(value);
     case "builder": {
       const builder = value as Record<string, unknown>;
       refuseBlobStorage(builder);
+      const context = builder.context as Record<string, unknown>;
       return {
-        input: builder.input,
-        context: withoutTenant(builder.context),
+        // A run passes one object as both, and a builder may rely on that.
+        ...(builder.input === context.input ? { sharesInput: true } : { input: builder.input }),
+        context,
         // Only the steps function of a run receives a blob resolver, not that of a nested workflow.
         blob: "blob" in builder,
       };
@@ -318,7 +339,8 @@ const unavailableBlob = () =>
 
 function decodeBuilder(value: unknown): Record<string, unknown> {
   if (!isRecord(value) || !isRecord(value.context)) throw malformedMessage();
-  const { input, context } = value;
+  const { context } = value;
+  const input = value.sharesInput === true ? value.context.input : value.input;
   if (value.blob !== true) return { input, context };
   return {
     input,
@@ -393,9 +415,9 @@ export function decodeCallArguments(
   return { args, ...(context ? { context } : {}) };
 }
 
-function sendableErrorContext(context: unknown): unknown {
+function sendable(value: unknown): unknown {
   try {
-    const text = JSON.stringify(context);
+    const text = JSON.stringify(value, messageValue);
     return text !== undefined && text.length <= MAX_ERROR_CONTEXT_CODE_UNITS
       ? JSON.parse(text)
       : undefined;
@@ -405,23 +427,55 @@ function sendableErrorContext(context: unknown): unknown {
   }
 }
 
-/** Describe an error so that retry rules and recorded error codes work on the other side. */
+const ERROR_TEXT_FIELDS = new Set(["name", "message", "stack", "cause", "__proto__"]);
+
+/** Own data fields that a JSON message can hold. */
+function errorFields(error: Error): Record<string, unknown> | undefined {
+  const fields: Record<string, unknown> = {};
+  for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(error))) {
+    if (!descriptor.enumerable || ERROR_TEXT_FIELDS.has(key)) continue;
+    const value = sendable(descriptor.value);
+    if (value !== undefined) fields[key] = value;
+  }
+  const all = sendable(fields) as Record<string, unknown> | undefined;
+  return all && Object.keys(all).length > 0 ? all : undefined;
+}
+
+/**
+ * Describe an error so that retry rules and recorded error codes work on the other side. Its class
+ * is lost, except for the framework's own errors.
+ */
 export function encodeProjectError(thrown: unknown): ProjectErrorMessage {
+  try {
+    return encodeError(thrown, MAX_ERROR_CAUSES);
+  } catch {
+    // Reading the error runs project code when it defines getters.
+    return { name: "Error", message: "The project threw an error that cannot be read" };
+  }
+}
+
+function encodeError(thrown: unknown, causes: number): ProjectErrorMessage {
   const error = ensureError(thrown);
-  const code = (error as { code?: unknown }).code;
   const message: ProjectErrorMessage = {
     name: String(error.name).slice(0, MAX_ERROR_TEXT_CODE_UNITS),
     message: String(error.message).slice(0, MAX_ERROR_TEXT_CODE_UNITS),
     ...(typeof error.stack === "string"
       ? { stack: error.stack.slice(0, MAX_ERROR_TEXT_CODE_UNITS) }
       : {}),
-    ...(typeof code === "string" ? { code: code.slice(0, MAX_ERROR_TEXT_CODE_UNITS) } : {}),
   };
   if (error instanceof OutputSchemaValidationError) {
     return { ...message, outputErrors: error.detail.errors };
   }
   const registered = snapshotVeryfrontError(error);
-  if (!registered) return message;
+  if (!registered) {
+    return {
+      ...message,
+      fields: errorFields(error),
+      ...(error.cause instanceof Error && causes > 0
+        ? { cause: encodeError(error.cause, causes - 1) }
+        : {}),
+    };
+  }
   const { slug, category, status, title, suggestion, detail, instance } = registered;
   return {
     ...message,
@@ -433,7 +487,7 @@ export function encodeProjectError(thrown: unknown): ProjectErrorMessage {
       suggestion,
       detail,
       instance,
-      context: sendableErrorContext(registered.context),
+      context: sendable(registered.context),
     },
   };
 }
@@ -442,17 +496,19 @@ function restoreError(message: ProjectErrorMessage): Error {
   if (message.registered) return new VeryfrontError(message.message, message.registered);
   const outputErrors = readSchemaValidationErrors(message.outputErrors);
   if (outputErrors) return new OutputSchemaValidationError(message.message, outputErrors);
-  const error = new Error(message.message);
+  const cause = message.cause && restoreError(message.cause);
+  const error = new Error(message.message, cause && { cause });
   error.name = message.name;
-  return message.code === undefined ? error : Object.assign(error, { code: message.code });
+  return Object.assign(error, message.fields);
 }
 
 function isProjectErrorMessage(value: unknown): value is ProjectErrorMessage {
   const isText = (item: unknown) => typeof item === "string";
   const isOptionalText = (item: unknown) => item === undefined || isText(item);
   if (!isRecord(value) || !isText(value.name) || !isText(value.message)) return false;
-  if (!isOptionalText(value.stack) || !isOptionalText(value.code)) return false;
-  const { registered } = value;
+  const { stack, fields, cause, registered } = value;
+  if (!isOptionalText(stack) || (fields !== undefined && !isRecord(fields))) return false;
+  if (cause !== undefined && !isProjectErrorMessage(cause)) return false;
   if (registered === undefined) return true;
   return isRecord(registered) && isText(registered.slug) && isText(registered.category) &&
     isText(registered.title) && Number.isInteger(registered.status) &&

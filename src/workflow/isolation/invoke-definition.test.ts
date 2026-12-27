@@ -54,15 +54,16 @@ class Caller {
     ref: string,
     kind: WorkflowCallKind,
     args: unknown[],
-    extra: { within?: StepListRecipe; signal?: AbortSignal } = {},
+    extra: { within?: StepListRecipe; signal?: AbortSignal; buildId?: string } = {},
   ): Promise<WorkflowCallReply> {
-    const { within, signal } = extra;
+    const { within, signal, buildId } = extra;
     return overTheWire(
       await this.invoker.invoke(
         overTheWire({
           version: WORKFLOW_CALL_PROTOCOL_VERSION,
           definitionSha256: this.invoker.description.sha256,
           ref,
+          buildId,
           within,
           args: encodeCallArguments(kind, args),
         }),
@@ -78,9 +79,16 @@ class Caller {
     args: unknown[],
     within?: StepListRecipe,
   ): Promise<StepListRecipe> {
-    const reply = await this.call(ref, kind, args, { within });
+    const buildId = crypto.randomUUID();
+    const reply = await this.call(ref, kind, args, { within, buildId });
     assert(reply.status === "returned" && reply.stepListSha256, JSON.stringify(reply));
-    return { ref, within, args: encodeCallArguments(kind, args), sha256: reply.stepListSha256 };
+    return {
+      buildId,
+      ref,
+      within,
+      args: encodeCallArguments(kind, args),
+      sha256: reply.stepListSha256,
+    };
   }
 }
 
@@ -201,6 +209,12 @@ describe("calling a described workflow", () => {
     assertEquals(writesOf(reply), undefined);
   });
 
+  it("leaves out the tenant of the contexts that a loop passes on", () => {
+    const iteration = { iteration: 1, previousResults: [{ _tenant: { token: "secret-token" } }] };
+    const args = encodeCallArguments("loop", [{ input: {} }, iteration]);
+    assertEquals(JSON.parse(args), [[{ input: {} }], [{ iteration: 1, previousResults: [{}] }]]);
+  });
+
   it("carries a context that is nested deeper than a structured message may be", async () => {
     let nested: unknown = "bottom";
     for (let depth = 0; depth < 900; depth++) nested = { nested };
@@ -226,6 +240,11 @@ describe("calling a described workflow", () => {
     ) as SchemaAnswer;
     assert(!refused.success);
     assertEquals(refused.issues.map(({ path }) => path), [["items", 0]]);
+
+    const many = valueOf(
+      await caller.call("inputSchema", "value", [{ items: Array(1_000).fill(1) }]),
+    ) as SchemaAnswer;
+    assert(!many.success && many.issues.length === 20);
   });
 });
 
@@ -308,6 +327,51 @@ describe("calling into a step list that a function built", () => {
     assertEquals(builds.count, 2);
   });
 
+  it("keeps the functions of two runs with the same input apart", async () => {
+    let builds = 0;
+    const caller = await Caller.create({
+      id: "stateful",
+      steps: () => {
+        const id = ++builds;
+        return [step("work", { tool: toolOf(() => id) })];
+      },
+    });
+    const first = await caller.build("steps", "builder", builder("same"));
+    const second = await caller.build("steps", "builder", builder("same"));
+    const answers = [];
+    for (const within of [first, second, first]) {
+      answers.push(valueOf(await caller.call("steps/0/tool", "tool", [{}, {}], { within })));
+    }
+    assertEquals(answers, [1, 2, 1]);
+  });
+
+  it("passes one object as the input and the input of the context", async () => {
+    const caller = await Caller.create({
+      id: "shared",
+      steps: ({ input, context }) => {
+        (input as { changed?: boolean }).changed = true;
+        return [step("work", { tool: "registered", input: { same: context.input === input } })];
+      },
+    });
+    const input = { greeting: "hello" };
+    const reply = await caller.call("steps", "builder", [{ input, context: { input } }], {
+      buildId: "1",
+    });
+    assert(JSON.stringify(valueOf(reply)).includes('"same":true'));
+    assertEquals(writesOf(reply)?.set, [["input", { greeting: "hello", changed: true }]]);
+  });
+
+  it("does not report a list that cannot be described as an error of the project", async () => {
+    const caller = await Caller.create({
+      id: "dated",
+      steps: () => [step("work", { tool: "registered", input: { at: new Date(0) } })],
+    });
+    const reply = await caller.call("steps", "builder", builder("hello"), { buildId: "1" });
+    assert(unanswered(reply).includes("not JSON"));
+    const unnamed = await caller.call("steps", "builder", builder("hello"));
+    assert(unanswered(unnamed).includes("needs a build id"));
+  });
+
   it("builds a list again in a new process, also inside another list", async () => {
     const builds = { count: 0 };
     const caller = await Caller.create(counting(builds));
@@ -348,7 +412,7 @@ describe("calling into a step list that a function built", () => {
     const reply = await caller.call("steps/0/workflow/steps", "builder", [{
       input: {},
       context: {},
-    }]);
+    }], { buildId: "1" });
     assertEquals(reply.status, "threw");
   });
 });
@@ -371,14 +435,19 @@ describe("a call that gets no answer from project code", () => {
     for (const args of ["", "{}", "[]", "[[],[1,2]]", "[[],[1]]"]) {
       assert((await refused({ args })).includes("malformed"), args);
     }
-    const within = { ref: "steps/0/tool", args: "[[],[]]", sha256: "0" };
+    const within = { buildId: "1", ref: "steps/0/tool", args: "[[],[]]", sha256: "0" };
     assert((await refused({ within })).includes("does not build a step list"));
   });
 
-  it("does not start for an aborted signal", async () => {
+  it("does not start for an aborted signal, also not to build a list", async () => {
     let calls = 0;
-    const caller = await Caller.create(oneStep(toolOf(() => ++calls)));
+    const caller = await Caller.create({
+      id: "aborted",
+      steps: () => [step("one", { tool: toolOf(() => ++calls), input: { calls: ++calls } })],
+    });
+    const within = { buildId: "1", ref: "steps", args: '[[{"context":{}}]]', sha256: "0" };
     const reply = await caller.call("steps/0/tool", "tool", [{}, {}], {
+      within,
       signal: AbortSignal.abort(new Error("stopped")),
     });
     assertEquals(unanswered(reply), "stopped");
@@ -393,10 +462,41 @@ describe("a call that gets no answer from project code", () => {
     assert(unanswered(reply).includes("exceeds"));
   });
 
-  it("is reported when the result is not JSON", async () => {
-    const caller = await Caller.create(oneStep(toolOf(() => 1n)));
-    const reply = await caller.call("steps/0/tool", "tool", [{}, {}]);
-    assert(unanswered(reply).includes("cannot be sent as JSON"));
+  it("is reported when JSON cannot hold the result", async () => {
+    let result: unknown;
+    const caller = await Caller.create(oneStep(toolOf(() => result)));
+    const call = () => caller.call("steps/0/tool", "tool", [{}, {}]);
+    for (result of [1n, () => 1, { nested: new Map([[1, 2]]) }, Number.NaN, new Uint8Array(1)]) {
+      assert(unanswered(await call()).includes("cannot be sent as JSON"));
+    }
+    // As a stored run reads it back.
+    result = { at: new Date(0), absent: undefined };
+    assertEquals(valueOf(await call()), { at: "1970-01-01T00:00:00.000Z" });
+  });
+
+  it("reports a promise from a function that must answer at once as an error", async () => {
+    const caller = await Caller.create({
+      id: "asynchronous",
+      steps: [step("one", { tool: "registered" })],
+      output: () => Promise.reject(new Error("not awaited")),
+    });
+    const reply = await caller.call("output", "context", [{ input: {} }]);
+    assert(reply.status === "threw" && reply.error.message.includes("asynchronous"));
+  });
+
+  it("reports an error of the project even when its changes cannot be sent", async () => {
+    const caller = await Caller.create({
+      id: "unsendable",
+      steps: [step("one", {
+        tool: "registered",
+        input: (context: WorkflowContext) => {
+          context.big = 1n;
+          throw new Error("the reason");
+        },
+      })],
+    });
+    const reply = await caller.call("steps/0/input", "context", [{ input: {} }]);
+    assert(reply.status === "threw" && reply.error.message === "the reason");
   });
 });
 
@@ -413,15 +513,21 @@ describe("errors in messages", () => {
     );
   });
 
-  it("keeps the name, message, code and stack of another error", () => {
-    const original = Object.assign(new TypeError("reset"), { code: "ECONNRESET" });
+  it("keeps the name, message, stack, fields and cause of another error", () => {
+    const cause = Object.assign(new Error("socket"), { code: "ECONNRESET" });
+    const original = Object.assign(new TypeError("reset", { cause }), {
+      status: 429,
+      callback: () => {},
+    });
     const error = roundTrip(original);
     assertEquals([error.name, error.message, error.stack], [
       "TypeError",
       "reset",
       original.stack,
     ]);
-    assertEquals((error as { code?: unknown }).code, "ECONNRESET");
+    assertEquals({ ...error }, { name: "TypeError", status: 429 });
+    assert(error.cause instanceof Error);
+    assertEquals({ ...error.cause }, { name: "Error", code: "ECONNRESET" });
     assertEquals(roundTrip("just text").message, "just text");
   });
 
@@ -430,6 +536,15 @@ describe("errors in messages", () => {
     const error = roundTrip(new OutputSchemaValidationError("bad output", errors));
     assert(error instanceof OutputSchemaValidationError);
     assertEquals(error.detail.errors, errors);
+  });
+
+  it("reports an error that cannot be read", () => {
+    const hostile = Object.defineProperty(new Error(), "message", {
+      get() {
+        throw hostile;
+      },
+    });
+    assert(roundTrip(hostile) instanceof Error);
   });
 
   it("drops error context that cannot be sent", () => {
