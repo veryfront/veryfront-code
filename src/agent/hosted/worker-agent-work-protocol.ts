@@ -17,6 +17,47 @@ import { getExecutorProjectCallContextSchema } from "./executor-project-context.
 /** Host service that receives the data events a tool publishes while it runs. */
 export const AGENT_TOOL_DATA_EVENT_SERVICE = "agent-tool-data-event";
 
+/** Host service that searches the knowledge of the run's project. */
+export const AGENT_KNOWLEDGE_SEARCH_SERVICE = "agent-knowledge-search";
+
+export const getWorkerKnowledgeSearchSchema = defineSchema((v) =>
+  v.object({
+    input: v.record(v.string(), getJsonValueSchema()),
+    config: v.object({
+      contentDir: v.string().max(4096).optional(),
+      scope: getJsonValueSchema().optional(),
+    }).strict(),
+  }).strict()
+);
+
+/** Host service that sends one sandbox API request with the run's credential. */
+export const AGENT_SANDBOX_REQUEST_SERVICE = "agent-sandbox-request";
+
+/** Host service that cancels a sandbox API request by its id. */
+export const AGENT_SANDBOX_CANCEL_SERVICE = "agent-sandbox-cancel";
+
+export const getWorkerSandboxRequestIdSchema = defineSchema((v) =>
+  v.object({ id: v.string().uuid() }).strict()
+);
+
+export const getWorkerSandboxRequestSchema = defineSchema((v) =>
+  v.object({
+    method: v.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]),
+    path: v.string().max(16_384),
+    body: v.string().optional(),
+  }).strict()
+);
+
+/** Host service that runs a platform operation the calling tool declares. */
+export const AGENT_TOOL_PLATFORM_CALL_SERVICE = "agent-tool-platform-call";
+
+export const getWorkerPlatformCallSchema = defineSchema((v) =>
+  v.object({
+    name: v.string().min(1).max(1024),
+    input: v.record(v.string(), getJsonValueSchema()),
+  }).strict()
+);
+
 const getNameSchema = defineSchema((v) => v.string().min(1).max(1024));
 
 /**
@@ -79,7 +120,6 @@ const getToolDescriptionSchema = defineSchema((v) => {
     env: v.array(
       v.object({ name: getNameSchema(), required: v.boolean(), secret: v.boolean() }).strict(),
     ).max(1024).optional(),
-    delegatedIntegrationTools: names().optional(),
     delegatedPlatformTools: names().optional(),
     /** The approval policy the tool declares. */
     approval: record().optional(),

@@ -10,6 +10,11 @@ import { ensureBuiltinSchemaValidator } from "#veryfront/extensions/builtin-sche
 import { CANONICAL_INVOKE_AGENT_TOOL_ID } from "#veryfront/agent/runtime/agent-delegation.ts";
 import { AGENT_DELEGATE_TOOL_PREFIX } from "#veryfront/agent/runtime/agent-delegation-names.ts";
 import { getAgentExecutionConfig } from "#veryfront/agent/runtime/execution-config.ts";
+import {
+  enableHostKnowledgeSearch,
+  type ProjectKnowledgeLookupOutput,
+} from "#veryfront/knowledge/index.ts";
+import { enableHostSandboxApi, type HostSandboxResponse } from "#veryfront/sandbox/config.ts";
 import type { Agent } from "#veryfront/agent/types.ts";
 import type { ProjectWorkHandler } from "#veryfront/security/sandbox/project-work-handler.ts";
 import { callWorkerHost, holdWorkerRequest } from "#veryfront/security/sandbox/worker-host-call.ts";
@@ -19,8 +24,14 @@ import { hasTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenan
 import { toolToProviderDefinition } from "#veryfront/tool/registry.ts";
 import type { Tool, ToolExecutionContext } from "#veryfront/tool/types.ts";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
+import { AsyncLocalStorage } from "#veryfront/platform/compat/async-context.ts";
+import { callAgentHostService, MAX_ORDINARY_HOST_CALLS } from "./worker-agent-host-service.ts";
 import {
+  AGENT_KNOWLEDGE_SEARCH_SERVICE,
+  AGENT_SANDBOX_CANCEL_SERVICE,
+  AGENT_SANDBOX_REQUEST_SERVICE,
   AGENT_TOOL_DATA_EVENT_SERVICE,
+  AGENT_TOOL_PLATFORM_CALL_SERVICE,
   getWorkerAgentWorkInputSchema,
   type WorkerAgentModuleDescription,
   type WorkerAgentToolDescription,
@@ -34,6 +45,29 @@ type ModuleItem = WorkerAgentModuleDescription["items"][number];
 // handler first, so the validator is there for them.
 ensureBuiltinSchemaValidator();
 leaveSkillSelectorsUnresolved();
+enableHostKnowledgeSearch((search) =>
+  callAgentHostService(AGENT_KNOWLEDGE_SEARCH_SERVICE, search) as Promise<
+    ProjectKnowledgeLookupOutput
+  >
+);
+enableHostSandboxApi(async (request, signal) => {
+  const id = crypto.randomUUID();
+  const inToolCall = AsyncLocalStorage.snapshot();
+  const cancel = () => {
+    inToolCall(() => callAgentHostService(AGENT_SANDBOX_CANCEL_SERVICE, { id }, { urgent: true }))
+      // A tool call that has ended already cancelled its requests.
+      .catch(() => {});
+  };
+  signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    return await callAgentHostService(AGENT_SANDBOX_REQUEST_SERVICE, {
+      id,
+      request,
+    }) as HostSandboxResponse;
+  } finally {
+    signal?.removeEventListener("abort", cancel);
+  }
+});
 
 // Captured before project code runs, which shares these globals.
 const { entries: objectEntries, getPrototypeOf, hasOwn } = Object;
@@ -116,6 +150,9 @@ function describeTool(tool: Tool): WorkerAgentToolDescription {
     if (isPerCallToolApprovalPolicy(tool.approval)) unsupported.push("approval function");
     else approval = describeRecord("approval", tool.approval);
   }
+  if (tool.delegatedIntegrationTools && tool.delegatedIntegrationTools.length > 0) {
+    unsupported.push("delegatedIntegrationTools");
+  }
   if (tool.actsForPerson && tool.actsForPerson.length > 0) unsupported.push("actsForPerson");
   // The answer travels as JSON, which leaves out what is undefined.
   return {
@@ -128,8 +165,6 @@ function describeTool(tool: Tool): WorkerAgentToolDescription {
     mcp: describeRecord("mcp", tool.mcp),
     sensitiveArguments: tool.sensitiveArguments && [...tool.sensitiveArguments],
     env: tool.env?.map(({ name, required, secret }) => ({ name, required, secret })),
-    delegatedIntegrationTools: tool.delegatedIntegrationTools &&
-      [...tool.delegatedIntegrationTools],
     delegatedPlatformTools: tool.delegatedPlatformTools && [...tool.delegatedPlatformTools],
     approval,
     unsupported,
@@ -244,15 +279,18 @@ function createToolContext(call: ToolCall, signal: AbortSignal): ToolExecutionCo
       approved = false;
       return NativePromise.resolve({ approved: true, outcome: "approved" });
     },
-    executePlatformTool: (name) =>
-      NativePromise.reject(
-        NOT_SUPPORTED.create({
-          detail: `Platform operation "${name}" is not available to tools in a project worker`,
-        }),
-      ),
-    // Tools may publish without waiting, so the call stays open until each event is delivered.
+    // A tool may leave an operation or an event unawaited. The call stays open until each settles.
+    executePlatformTool: (name, input) => {
+      const operation = callAgentHostService(AGENT_TOOL_PLATFORM_CALL_SERVICE, { name, input });
+      holdWorkerRequest(operation);
+      return operation;
+    },
     publishDataEvent: (event) => {
-      const published = callWorkerHost(AGENT_TOOL_DATA_EVENT_SERVICE, stringify(event));
+      const published = callWorkerHost(
+        AGENT_TOOL_DATA_EVENT_SERVICE,
+        stringify(event),
+        MAX_ORDINARY_HOST_CALLS,
+      );
       holdWorkerRequest(published);
       return published.then(() => {});
     },

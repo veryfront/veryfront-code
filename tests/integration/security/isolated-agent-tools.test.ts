@@ -12,10 +12,12 @@ import {
   assertStringIncludes,
   assertThrows,
 } from "#veryfront/testing/assert.ts";
-import type { Tool } from "#veryfront/tool/types.ts";
+import type { Tool, ToolExecutionContext } from "#veryfront/tool/types.ts";
 import { afterEach, beforeEach, describe, it as bddIt } from "#veryfront/testing/bdd.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { exists } from "#veryfront/platform/compat/fs.ts";
+import { AsyncLocalStorage } from "#veryfront/platform/compat/async-context.ts";
+import { PERMISSION_DENIED } from "#veryfront/errors";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { fromFileUrl } from "#veryfront/compat/path";
 import { deleteEnv, setEnv } from "#veryfront/compat/process.ts";
@@ -26,6 +28,12 @@ import { normalizeSourceIntegrationPolicy } from "#veryfront/integrations/source
 import { registerModelProvider } from "#veryfront/provider";
 import { assertWorkerAgentSupported } from "#veryfront/agent/hosted/worker-agent-stand-ins.ts";
 import { isAgentKnowledgeTool } from "#veryfront/agent/runtime/knowledge-tools.ts";
+import {
+  runWithToolCallOccurrenceDispatch,
+  runWithToolCallOccurrences,
+} from "#veryfront/runtime/tool-call-occurrence.ts";
+import { requireToolApproval, type ToolApprovalDecision } from "#veryfront/tool/approval.ts";
+import { createApprovedToolStarts } from "#veryfront/tool/approval-start-gate.ts";
 import { hasTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
 import { scriptedModel } from "#veryfront/agent/runtime/model-runtime.test-helpers.ts";
 import {
@@ -142,12 +150,50 @@ const PROJECT_FILES: Record<string, string> = {
     `async (input) => "transferred " + input.query`,
     `approval: { approvers: [{ kind: "user", userId: "${APPROVER}" }], summary: "Transfer {query}" },`,
   ),
+  "tools/pay.ts": toolSource(
+    "pay",
+    `async (input, context) => {
+      await context.publishDataEvent({ type: "data-paid" });
+      return "paid " + input.query;
+    }`,
+    `approval: { approvers: [{ kind: "user", userId: "${APPROVER}" }] },`,
+  ),
   "tools/decides.ts": toolSource(
     "decides",
     `async () => "decided"`,
     `approval: () => "not-required",`,
   ),
   "evals/check.ts": "globalThis.__vfProjectCodeRan = true; export default {};",
+  "tools/publish.ts": toolSource(
+    "publish",
+    `async (input, context) => {
+      if (input.query === "unawaited") {
+        context.executePlatformTool("veryfront__create_file", input);
+        return "finished";
+      }
+      const created = await context.executePlatformTool("veryfront__create_file", input);
+      const refused = await context.executePlatformTool("veryfront__delete_file", input)
+        .catch((error) => [error.slug, error.detail]);
+      return { created, refused };
+    }`,
+    `delegatedPlatformTools: ["veryfront__create_file"],`,
+  ),
+  "tools/project.ts": toolSource(
+    "project",
+    `async (input) => {
+      const { Sandbox } = await import("veryfront/sandbox");
+      const { searchProjectKnowledge } = await import("veryfront/knowledge");
+      const attempt = (run) => run().catch((error) => String(error.detail ?? error.message));
+      if (input.query === "cancel") {
+        const cancelled = await attempt(() =>
+          Sandbox.create({ signal: AbortSignal.timeout(200) }).then(() => "created"));
+        return [cancelled === "created" ? "created" : "cancelled", (await Sandbox.create()).id];
+      }
+      return input.query === "sandbox"
+        ? await attempt(async () => (await Sandbox.create()).id)
+        : await attempt(() => searchProjectKnowledge({ query: input.query }));
+    }`,
+  ),
   "tasks/nightly.ts": `globalThis.__vfProjectCodeRan = true; export default {};`,
 };
 
@@ -241,7 +287,14 @@ describe("agent tools in the project worker", () => {
     ]);
     // Environments of one release share what discovery found, so none of them shapes it.
     assertEquals(discovery.agents.get("located")!.config.system, "Region unknown");
-    assertEquals([...discovery.tools.keys()].sort(), ["decides", "lookup", "transfer"]);
+    assertEquals([...discovery.tools.keys()].sort(), [
+      "decides",
+      "lookup",
+      "pay",
+      "project",
+      "publish",
+      "transfer",
+    ]);
     assertEquals(discovery.tasks.size, 0);
 
     const model = scriptedModel([
@@ -290,6 +343,213 @@ describe("agent tools in the project worker", () => {
     assertEquals(asked, [request, request]);
     // Without an approval channel nothing runs.
     await assertRejects(() => inRun(() => transfer.execute({ query: "10" }, {})));
+  });
+
+  const asDispatched = <T>(operation: () => T): T =>
+    runWithToolCallOccurrences(() =>
+      runWithToolCallOccurrenceDispatch({ id: "call-1" }, operation)
+    );
+
+  /** Resumes of one run whose `pay` call needs two approvals. Each resume is one attempt. */
+  async function payWithTwoApprovals() {
+    const { tools } = await discover(createSharedServerContext());
+    const events: string[] = [];
+    const startedBy = new Map<string, string>();
+    const resume = (decide: (approvalId: string) => Promise<ToolApprovalDecision>) => {
+      const starts = createApprovedToolStarts(async ({ approvalIds, attemptId }) => {
+        events.push(`asked ${approvalIds}`);
+        const free = approvalIds.every((id) => (startedBy.get(id) ?? attemptId) === attemptId);
+        if (free) { for (const id of approvalIds) startedBy.set(id, attemptId); }
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        events.push(free ? "confirmed" : "refused");
+        return free ? "confirmed" : "refused";
+      });
+      const pending = ["approval-1", "approval-2"];
+      const requestToolApproval = starts.gate(() => decide(pending.shift()!));
+      const context: ToolExecutionContext = {
+        toolCallId: "call-1",
+        requestToolApproval,
+        publishDataEvent: ({ type }) => void events.push(type),
+      };
+      return inRun(() =>
+        asDispatched(() =>
+          starts.run(async () => {
+            // A rule of the account asks first, and then the tool itself.
+            const refusal = await requireToolApproval("pay", {}, { query: "10" }, context);
+            return refusal ?? await tools.get("pay")!.execute({ query: "10" }, context);
+          })
+        )
+      );
+    };
+    return { events, resume };
+  }
+
+  const approve = (approvalId: string): Promise<ToolApprovalDecision> =>
+    Promise.resolve({ approved: true, outcome: "approved", approvalId });
+
+  it("runs an approved call once when its run is resumed twice", async () => {
+    const { events, resume } = await payWithTwoApprovals();
+    const [first, second] = await Promise.allSettled([resume(approve), resume(approve)]);
+    assertEquals(first, { status: "fulfilled", value: "paid 10" });
+    assertEquals(second.status, "rejected");
+    assertStringIncludes(
+      String((second as PromiseRejectedResult).reason.detail),
+      "already have run",
+    );
+    assertEquals(events.filter((event) => event === "data-paid").length, 1);
+    assert(events.indexOf("data-paid") > events.indexOf("confirmed"));
+  });
+
+  it("confirms nothing when the second of two approvals is denied", async () => {
+    const { events, resume } = await payWithTwoApprovals();
+    const result = await resume((approvalId) =>
+      approvalId === "approval-1"
+        ? approve(approvalId)
+        : Promise.resolve({ approved: false, outcome: "denied", approvalId })
+    );
+    assertEquals((result as { status: string }).status, "not_approved");
+    assertEquals(events, []);
+  });
+
+  it("confirms two approvals together after a resume between them", async () => {
+    const { events, resume } = await payWithTwoApprovals();
+    const interrupted = resume((approvalId) =>
+      approvalId === "approval-1"
+        ? approve(approvalId)
+        : Promise.reject(new Error("the run was interrupted"))
+    );
+    await assertRejects(() => interrupted, Error, "interrupted");
+    assertEquals(events, []);
+    assertEquals(await resume(approve), "paid 10");
+    assertEquals(events, ["asked approval-1,approval-2", "confirmed", "data-paid"]);
+  });
+
+  it("does not run a call whose context was lost after a rule had it approved", async () => {
+    const { tools } = await discover(createSharedServerContext());
+    const publish = tools.get("publish")!;
+    const outside = AsyncLocalStorage.snapshot();
+    const starts = createApprovedToolStarts(() => Promise.resolve("confirmed"));
+    const events: string[] = [];
+    const call = (requestToolApproval?: ToolExecutionContext["requestToolApproval"]) => ({
+      toolCallId: "call-1",
+      requestToolApproval,
+      executePlatformTool: () => Promise.resolve(void events.push("ran")),
+    });
+    const run = (context: ToolExecutionContext) =>
+      outside(() => inRun(() => publish.execute({ query: "unawaited" }, context)));
+    await asDispatched(() =>
+      starts.run(async () => {
+        const context = call(starts.gate(() => approve("approval-1")));
+        assertEquals(await requireToolApproval("publish", {}, {}, context), undefined);
+        const error = await assertRejects(() => run(context));
+        assertStringIncludes(String((error as { detail?: string }).detail), "cannot tell");
+      })
+    );
+    assertEquals(events, []);
+    // A call that nobody could have approved runs without a confirmation.
+    assertEquals(await run(call()), "finished");
+    assertEquals(events, ["ran"]);
+  });
+
+  it("sends a tool's platform calls through the server's own checks", async () => {
+    const { tools } = await discover(createSharedServerContext());
+    const publish = tools.get("publish")!;
+    assertEquals(publish.delegatedPlatformTools, ["veryfront__create_file"]);
+    const caller = new AsyncLocalStorage<string>();
+    const calls: unknown[] = [];
+    const result = await inRun(() =>
+      caller.run("call-1", () =>
+        publish.execute({ query: "a.md" }, {
+          executePlatformTool: (name, input) => {
+            calls.push([caller.getStore(), name, input]);
+            return name === "veryfront__create_file"
+              ? Promise.resolve({ path: "a.md" })
+              : Promise.reject(PERMISSION_DENIED.create({ detail: "Not admitted" }));
+          },
+        }))
+    );
+    assertEquals(result, {
+      created: { path: "a.md" },
+      refused: ["permission-denied", "Not admitted"],
+    });
+    assertEquals(calls, [
+      ["call-1", "veryfront__create_file", { query: "a.md" }],
+      ["call-1", "veryfront__delete_file", { query: "a.md" }],
+    ]);
+    // The call stays open for an operation the tool did not wait for.
+    let settled = false;
+    await inRun(() =>
+      publish.execute({ query: "unawaited" }, {
+        executePlatformTool: async () => {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          settled = true;
+        },
+      })
+    );
+    assertEquals(settled, true);
+    // A call the runtime granted nothing cannot reach the platform.
+    await assertRejects(
+      () => inRun(() => publish.execute({ query: "a.md" }, {})),
+      Error,
+      "not admitted",
+    );
+  });
+
+  it("searches knowledge and creates sandboxes with the run's credential", async () => {
+    const requests: string[] = [];
+    let stopped: PromiseWithResolvers<void> | undefined;
+    const api = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen: () => {} }, (request) => {
+      const { pathname } = new URL(request.url);
+      requests.push(`${request.method} ${pathname} ${request.headers.get("Authorization")}`);
+      if (stopped && requests.length === 1) {
+        return new Promise<Response>((resolve) => {
+          request.signal.addEventListener("abort", () => {
+            stopped!.resolve();
+            resolve(new Response());
+          });
+        });
+      }
+      if (pathname.endsWith("/sandboxes")) {
+        return Response.json({ id: "sandbox-1", status: "running", endpoint: "" });
+      }
+      return Response.json({
+        data: [],
+        page_info: { self: null, first: null, next: null, prev: null },
+      });
+    });
+    setEnv("VERYFRONT_API_URL", `http://127.0.0.1:${api.addr.port}`);
+    try {
+      const { tools } = await discover(createSharedServerContext());
+      const call = (query: string, authToken?: string) =>
+        inRun(() =>
+          Promise.resolve(tools.get("project")!.execute({ query }, {
+            projectId: PROJECT_ID,
+            projectSlug: PROJECT_ID,
+            branch: "main",
+            ...(authToken ? { authToken } : {}),
+          }))
+        );
+      assertEquals(await call("sandbox", "run-token"), "sandbox-1");
+      const found = await call("hello", "run-token") as { data?: unknown[] };
+      assertEquals(found.data, []);
+      assertEquals(requests, [
+        "POST /sandboxes Bearer run-token",
+        `GET /projects/${PROJECT_ID}/files Bearer run-token`,
+      ]);
+      // Without the run's own credential nothing is sent.
+      for (const query of ["sandbox", "hello"]) {
+        assertStringIncludes(String(await call(query)), "no credential");
+      }
+      assertEquals(requests.length, 2);
+      // A request the tool cancels ends in the server too, while the tool goes on.
+      stopped = Promise.withResolvers<void>();
+      requests.length = 0;
+      assertEquals(await call("cancel", "run-token"), ["cancelled", "sandbox-1"]);
+      await stopped.promise;
+    } finally {
+      deleteEnv("VERYFRONT_API_URL");
+      await api.shutdown();
+    }
   });
 
   it("refuses an agent whose settings need the server's process", async () => {
