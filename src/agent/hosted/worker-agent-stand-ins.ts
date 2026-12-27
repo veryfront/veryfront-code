@@ -13,7 +13,7 @@
  * @module agent/hosted/worker-agent-stand-ins
  */
 
-import { INVALID_ARGUMENT, NOT_SUPPORTED } from "#veryfront/errors";
+import { INVALID_ARGUMENT, NOT_SUPPORTED, PERMISSION_DENIED } from "#veryfront/errors";
 import { agent as createAgent } from "#veryfront/agent/factory.ts";
 import { getAgent } from "#veryfront/agent/composition/index.ts";
 import { resolveVisibleRegistryTool } from "#veryfront/agent/runtime/tool-helpers.ts";
@@ -24,9 +24,12 @@ import { dynamicTool, type DynamicToolConfig } from "#veryfront/tool/factory.ts"
 import { toolRegistry } from "#veryfront/tool/registry.ts";
 import type { Tool, ToolExecutionContext, ToolExecutionDataEvent } from "#veryfront/tool/types.ts";
 import { captureExecutorProjectCallContext } from "./executor-project-context.ts";
+import { createAgentHostService } from "./worker-agent-host-service.ts";
 import {
   AGENT_TOOL_DATA_EVENT_SERVICE,
+  AGENT_TOOL_PLATFORM_CALL_SERVICE,
   getWorkerAgentModuleDescriptionSchema,
+  getWorkerPlatformCallSchema,
   type WorkerAgentModuleDescription,
   type WorkerAgentToolContext,
   type WorkerAgentToolDescription,
@@ -106,8 +109,21 @@ function toToolContext(context: ToolExecutionContext | undefined): WorkerAgentTo
   };
 }
 
-function createDataEventService(context: ToolExecutionContext | undefined): WorkerHostServices {
+function createToolHostServices(context: ToolExecutionContext | undefined): WorkerHostServices {
+  // The runtime grants this function to one call of one tool. It checks the
+  // tool's declaration, the run's grant and the approval rules on every use.
+  const executePlatformTool = context?.executePlatformTool;
   return {
+    [AGENT_TOOL_PLATFORM_CALL_SERVICE]: createAgentHostService(async (input) => {
+      const call = getWorkerPlatformCallSchema().safeParse(input);
+      if (!call.success) throw INVALID_ARGUMENT.create({ detail: "Invalid platform call" });
+      if (!executePlatformTool) {
+        throw PERMISSION_DENIED.create({
+          detail: `Platform operation "${call.data.name}" is not admitted for this tool call`,
+        });
+      }
+      return await executePlatformTool(call.data.name, call.data.input);
+    }),
     [AGENT_TOOL_DATA_EVENT_SERVICE]: async (payload) => {
       const event: unknown = typeof payload === "string" ? JSON.parse(payload) : undefined;
       if (
@@ -122,19 +138,12 @@ function createDataEventService(context: ToolExecutionContext | undefined): Work
   };
 }
 
-function toolProblems(description: WorkerAgentToolDescription): string[] {
-  const problems = [...description.unsupported];
-  if (description.delegatedIntegrationTools?.length) problems.push("delegatedIntegrationTools");
-  if (description.delegatedPlatformTools?.length) problems.push("delegatedPlatformTools");
-  return problems;
-}
-
 function createToolStandIn(
   description: WorkerAgentToolDescription,
   source: { exportName: string; inlineName?: string },
   run: RunWorkerAgentWork,
 ): Tool {
-  const unsupported = toolProblems(description);
+  const { unsupported } = description;
   const standIn = dynamicTool({
     ...(description.id === undefined ? {} : { id: description.id }),
     description: description.description,
@@ -145,6 +154,7 @@ function createToolStandIn(
     display: description.display,
     mcp: description.mcp,
     sensitiveArguments: description.sensitiveArguments,
+    delegatedPlatformTools: description.delegatedPlatformTools,
     approval: description.approval,
     execute: async (input: unknown, context?: ToolExecutionContext) => {
       if (unsupported.length > 0) {
@@ -157,12 +167,15 @@ function createToolStandIn(
         // `dynamicTool` asked for the approval before it called this function.
         approved: description.approval !== undefined,
         context: toToolContext(context),
-      }, { signal: context?.abortSignal, hostServices: createDataEventService(context) });
+      }, { signal: context?.abortSignal, hostServices: createToolHostServices(context) });
       return (output as { result?: unknown }).result;
     },
   } as DynamicToolConfig);
   return Object.assign(standIn, {
     ...(description.env ? { env: description.env } : {}),
+    ...(description.delegatedIntegrationTools
+      ? { delegatedIntegrationTools: description.delegatedIntegrationTools }
+      : {}),
     [UNSUPPORTED]: unsupported,
   });
 }

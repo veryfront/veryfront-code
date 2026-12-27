@@ -16,6 +16,8 @@ import type { Tool } from "#veryfront/tool/types.ts";
 import { afterEach, beforeEach, describe, it as bddIt } from "#veryfront/testing/bdd.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { exists } from "#veryfront/platform/compat/fs.ts";
+import { AsyncLocalStorage } from "#veryfront/platform/compat/async-context.ts";
+import { PERMISSION_DENIED } from "#veryfront/errors";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { fromFileUrl } from "#veryfront/compat/path";
 import { deleteEnv, setEnv } from "#veryfront/compat/process.ts";
@@ -148,6 +150,16 @@ const PROJECT_FILES: Record<string, string> = {
     `approval: () => "not-required",`,
   ),
   "evals/check.ts": "globalThis.__vfProjectCodeRan = true; export default {};",
+  "tools/publish.ts": toolSource(
+    "publish",
+    `async (input, context) => {
+      const created = await context.executePlatformTool("veryfront__create_file", input);
+      const refused = await context.executePlatformTool("veryfront__delete_file", input)
+        .catch((error) => [error.slug, error.detail]);
+      return { created, refused };
+    }`,
+    `delegatedPlatformTools: ["veryfront__create_file"],`,
+  ),
   "tasks/nightly.ts": `globalThis.__vfProjectCodeRan = true; export default {};`,
 };
 
@@ -241,7 +253,7 @@ describe("agent tools in the project worker", () => {
     ]);
     // Environments of one release share what discovery found, so none of them shapes it.
     assertEquals(discovery.agents.get("located")!.config.system, "Region unknown");
-    assertEquals([...discovery.tools.keys()].sort(), ["decides", "lookup", "transfer"]);
+    assertEquals([...discovery.tools.keys()].sort(), ["decides", "lookup", "publish", "transfer"]);
     assertEquals(discovery.tasks.size, 0);
 
     const model = scriptedModel([
@@ -290,6 +302,39 @@ describe("agent tools in the project worker", () => {
     assertEquals(asked, [request, request]);
     // Without an approval channel nothing runs.
     await assertRejects(() => inRun(() => transfer.execute({ query: "10" }, {})));
+  });
+
+  it("sends a tool's platform calls through the server's own checks", async () => {
+    const { tools } = await discover(createSharedServerContext());
+    const publish = tools.get("publish")!;
+    assertEquals(publish.delegatedPlatformTools, ["veryfront__create_file"]);
+    const caller = new AsyncLocalStorage<string>();
+    const calls: unknown[] = [];
+    const result = await inRun(() =>
+      caller.run("call-1", () =>
+        publish.execute({ query: "a.md" }, {
+          executePlatformTool: (name, input) => {
+            calls.push([caller.getStore(), name, input]);
+            return name === "veryfront__create_file"
+              ? Promise.resolve({ path: "a.md" })
+              : Promise.reject(PERMISSION_DENIED.create({ detail: "Not admitted" }));
+          },
+        }))
+    );
+    assertEquals(result, {
+      created: { path: "a.md" },
+      refused: ["permission-denied", "Not admitted"],
+    });
+    assertEquals(calls, [
+      ["call-1", "veryfront__create_file", { query: "a.md" }],
+      ["call-1", "veryfront__delete_file", { query: "a.md" }],
+    ]);
+    // A call the runtime granted nothing cannot reach the platform.
+    await assertRejects(
+      () => inRun(() => publish.execute({ query: "a.md" }, {})),
+      Error,
+      "not admitted",
+    );
   });
 
   it("refuses an agent whose settings need the server's process", async () => {

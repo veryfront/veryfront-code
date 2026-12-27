@@ -19,8 +19,10 @@ import { hasTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenan
 import { toolToProviderDefinition } from "#veryfront/tool/registry.ts";
 import type { Tool, ToolExecutionContext } from "#veryfront/tool/types.ts";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
+import { callAgentHostService } from "./worker-agent-host-service.ts";
 import {
   AGENT_TOOL_DATA_EVENT_SERVICE,
+  AGENT_TOOL_PLATFORM_CALL_SERVICE,
   getWorkerAgentWorkInputSchema,
   type WorkerAgentModuleDescription,
   type WorkerAgentToolDescription,
@@ -244,12 +246,8 @@ function createToolContext(call: ToolCall, signal: AbortSignal): ToolExecutionCo
       approved = false;
       return NativePromise.resolve({ approved: true, outcome: "approved" });
     },
-    executePlatformTool: (name) =>
-      NativePromise.reject(
-        NOT_SUPPORTED.create({
-          detail: `Platform operation "${name}" is not available to tools in a project worker`,
-        }),
-      ),
+    executePlatformTool: (name, input) =>
+      callAgentHostService(AGENT_TOOL_PLATFORM_CALL_SERVICE, { name, input }),
     // Tools may publish without waiting, so the call stays open until each event is delivered.
     publishDataEvent: (event) => {
       const published = callWorkerHost(AGENT_TOOL_DATA_EVENT_SERVICE, stringify(event));

@@ -17,6 +17,16 @@ import { getExecutorProjectCallContextSchema } from "./executor-project-context.
 /** Host service that receives the data events a tool publishes while it runs. */
 export const AGENT_TOOL_DATA_EVENT_SERVICE = "agent-tool-data-event";
 
+/** Host service that runs a platform operation the calling tool declares. */
+export const AGENT_TOOL_PLATFORM_CALL_SERVICE = "agent-tool-platform-call";
+
+export const getWorkerPlatformCallSchema = defineSchema((v) =>
+  v.object({
+    name: v.string().min(1).max(1024),
+    input: v.record(v.string(), getJsonValueSchema()),
+  }).strict()
+);
+
 const getNameSchema = defineSchema((v) => v.string().min(1).max(1024));
 
 /**
