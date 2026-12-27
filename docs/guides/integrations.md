@@ -412,7 +412,8 @@ request must each fit within 4 MiB.
 
 Without `--tool`, `integration status` adds `next_step` when the requested scope
 has no connected connection. It names the connect command for the resolved
-project, for example `veryfront integration connect github --project <PROJECT_SLUG>`.
+project, for example `veryfront integration connect github --project "<PROJECT_SLUG>"`.
+For project scope, the command includes `--scope project`.
 Status still exits 0 and preserves `status`, `connections`, and any
 `selected_connection`. Connectors configured through project environment
 variables get no connect hint.

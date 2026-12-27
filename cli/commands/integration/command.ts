@@ -69,10 +69,16 @@ export function requireIntegrationTarget(options: IntegrationCommandOptions): st
 }
 
 /** The `connect` command for the project the client resolved, by slug, never by local path. */
-export function connectCommand(client: IntegrationClient, target: string): string {
+export function connectCommand(
+  client: IntegrationClient,
+  target: string,
+  scope: "user" | "project" = "user",
+): string {
   const slug = client.project?.slug;
   const selection = slug && /^[a-z0-9][a-z0-9-]*$/.test(slug) ? ` --project ${slug}` : "";
-  return `veryfront integration connect ${target}${selection}`;
+  return `veryfront integration connect ${target}${selection}${
+    scope === "project" ? " --scope project" : ""
+  }`;
 }
 
 /**
@@ -95,7 +101,7 @@ async function describeUnconnectedTools(
   if (connections.some((row) => row.status === "connected")) return {};
 
   const details = await client.getIntegration(target);
-  if (details.credential_requirement?.mode === "project_credentials") return {};
+  if (details.credential_requirement?.mode !== "oauth_connection") return {};
   const needle = search?.toLowerCase();
   const catalogTools = (Array.isArray(details.tools) ? details.tools : []).filter((tool) => {
     if (!tool || typeof tool !== "object" || Array.isArray(tool)) return false;
@@ -239,9 +245,9 @@ export async function runIntegrationOperation(
       ) {
         try {
           const details = await client.getIntegration(target);
-          if (details.credential_requirement?.mode !== "project_credentials") {
+          if (details.credential_requirement?.mode === "oauth_connection") {
             nextStep = `Connect ${target} first: run ${
-              connectCommand(client, target)
+              connectCommand(client, target, options.scope)
             }, then run this command again.`;
           }
         } catch {

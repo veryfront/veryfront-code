@@ -273,7 +273,7 @@ describe("integration status connect hints", () => {
   function fixture({
     connected = false,
     connections = [] as unknown[],
-    mode = "connect",
+    mode = "oauth_connection",
     catalogFails = false,
   } = {}) {
     const calls: unknown[] = [];
@@ -312,6 +312,20 @@ describe("integration status connect hints", () => {
     ]]);
   });
 
+  it("preserves project scope in the connect command", async () => {
+    const { client, calls, status, connections } = fixture();
+    assertEquals(await runIntegrationOperation({ ...options, scope: "project" }, client), {
+      status,
+      connections,
+      next_step:
+        "Connect github first: run veryfront integration connect github --project acme-support --scope project, then run this command again.",
+    });
+    assertEquals(calls, [["status", "github", "project"], ["connections", "github"], [
+      "catalog",
+      "github",
+    ]]);
+  });
+
   it("preserves a selected expired connection and ignores connected rows in another scope", async () => {
     const { client, status, connections } = fixture({
       connections: [connection, { id: "other", scope: "project", status: "connected" }],
@@ -337,7 +351,11 @@ describe("integration status connect hints", () => {
     });
   }
 
-  for (const setup of [{ mode: "project_credentials" }, { catalogFails: true }]) {
+  for (
+    const setup of [{ mode: "project_credentials" }, { mode: "none" }, { mode: "" }, {
+      catalogFails: true,
+    }]
+  ) {
     it(`preserves successful output when metadata is ${JSON.stringify(setup)}`, async () => {
       const { client, status, connections } = fixture(setup);
       assertEquals(await runIntegrationOperation(options, client), { status, connections });
@@ -392,7 +410,7 @@ describe("tools for an unconnected integration", () => {
         Promise.resolve({
           name: "slack",
           auth: {},
-          credential_requirement: {},
+          credential_requirement: { mode: "oauth_connection" },
           tools: catalogTools,
         }),
     } as unknown as IntegrationClient;
@@ -414,7 +432,12 @@ describe("tools for an unconnected integration", () => {
       listTools: none,
       listConnections: none,
       getIntegration: () =>
-        Promise.resolve({ name: "slack", auth: {}, credential_requirement: {}, tools: [] }),
+        Promise.resolve({
+          name: "slack",
+          auth: {},
+          credential_requirement: { mode: "oauth_connection" },
+          tools: [],
+        }),
     } as unknown as IntegrationClient;
 
     const result = await runIntegrationOperation(
@@ -444,6 +467,18 @@ describe("tools for an unconnected integration", () => {
     assertEquals(await runIntegrationOperation(options, client), { tools: [] });
   });
 
+  for (const mode of ["none", undefined]) {
+    it(`gives no connect hint for credential mode ${mode}`, async () => {
+      const client = {
+        listTools: none,
+        listConnections: none,
+        getIntegration: () =>
+          Promise.resolve({ credential_requirement: { mode }, tools: catalogTools }),
+      } as unknown as IntegrationClient;
+      assertEquals(await runIntegrationOperation(options, client), { tools: [] });
+    });
+  }
+
   it("filters the catalog tools with --search", async () => {
     const client = {
       listTools: none,
@@ -452,7 +487,7 @@ describe("tools for an unconnected integration", () => {
         Promise.resolve({
           name: "slack",
           auth: {},
-          credential_requirement: {},
+          credential_requirement: { mode: "oauth_connection" },
           tools: catalogTools,
         }),
     } as unknown as IntegrationClient;
@@ -527,7 +562,7 @@ describe("tools for an unconnected integration", () => {
         Promise.resolve({
           name: "slack",
           auth: {},
-          credential_requirement: {},
+          credential_requirement: { mode: "oauth_connection" },
           tools: catalogTools,
         }),
     } as unknown as IntegrationClient;
@@ -554,7 +589,12 @@ describe("tools for an unconnected integration", () => {
         listTools: none,
         listConnections: none,
         getIntegration: () =>
-          Promise.resolve({ name: "slack", auth: {}, credential_requirement: {}, tools: [] }),
+          Promise.resolve({
+            name: "slack",
+            auth: {},
+            credential_requirement: { mode: "oauth_connection" },
+            tools: [],
+          }),
         ...override,
       } as unknown as IntegrationClient;
 
@@ -574,7 +614,7 @@ describe("tools for an unconnected integration", () => {
         Promise.resolve({
           name: "slack",
           auth: {},
-          credential_requirement: {},
+          credential_requirement: { mode: "oauth_connection" },
           tools: [null, "slack__send_message", [catalogTools[1]], ...catalogTools],
         }),
     } as unknown as IntegrationClient;
