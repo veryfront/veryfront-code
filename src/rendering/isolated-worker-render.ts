@@ -21,6 +21,7 @@ import type {
 import type { DataWorkerAdmission } from "#veryfront/data/server-data-fetcher.ts";
 import type { PreparedRenderModule } from "#veryfront/routing/api/module-loader/loader.ts";
 import { UNSUPPORTED_RENDER_IMPORT_PREFIX } from "#veryfront/routing/api/module-loader/worker-render-plugin.ts";
+import { readIsolatedControlResult } from "./isolated-control-result.ts";
 import { TimeoutError, withTimeoutThrow } from "./utils/stream-utils.ts";
 
 const PREPARED_MODULE_CAPACITY_MESSAGE = "prepared-module retention capacity";
@@ -63,6 +64,10 @@ export async function ensureIsolatedSsrRendererProvider(): Promise<void> {
  */
 export function unsupportedImportRefusal(error: unknown): Error | undefined {
   const message = error instanceof Error ? error.message : String(error);
+  // The bundler's error for a name `GENERATED_FRAMEWORK_SOURCES` withholds.
+  if (message.includes('Ambiguous import "getEnv"')) {
+    return isolatedRenderUnsupported('the import "getEnv" of "veryfront"');
+  }
   const unsupported = message.indexOf(UNSUPPORTED_RENDER_IMPORT_PREFIX);
   if (unsupported === -1) return undefined;
   // "Isolated page rendering does not support <what> yet": name <what>.
@@ -154,7 +159,19 @@ export interface WorkerRenderInput {
   signal?: AbortSignal;
 }
 
-/** Render a prepared module in its project worker and return its markup. */
+/** What a project's component threw in its worker: its name and message. */
+export class ProjectRenderError extends Error {
+  constructor(error: { name: string; message: string }) {
+    super(error.message);
+    this.name = error.name;
+  }
+}
+
+/**
+ * Render a prepared module in its project worker and return its markup.
+ * Rejects with a {@link ProjectRenderError} when a component throws, and with
+ * the control result when it throws `notFound()` or `redirect()`.
+ */
 export async function renderPreparedModuleInWorker(
   input: WorkerRenderInput,
 ): Promise<{ html: string; head: readonly IsolatedHeadRegistration[] }> {
@@ -216,12 +233,12 @@ export async function renderPreparedModuleInWorker(
   throwIfAborted(signal);
   if (response.type === "error") {
     // The component threw while rendering: an application error, as on the host.
-    const error = new Error(response.error.message);
-    error.name = response.error.name;
-    throw error;
+    throw new ProjectRenderError(response.error);
   }
   if (response.type !== "ssr-result") {
     throw new Error(`Unexpected worker response type: ${response.type}`);
   }
+  const control = readIsolatedControlResult(response.html);
+  if (control !== undefined) throw control;
   return { html: response.html, head: response.head ?? [] };
 }

@@ -47,11 +47,26 @@ function sourceKeyOf(target: string): string {
   return target.replace(/^\.\/src\//, "").replace(/\.(?:tsx|ts|jsx|js)$/, "");
 }
 
+/** Key of the module a page's `veryfront` import binds. */
+export const PAGE_ROOT_KEY = "#page-root";
+const WITHHELD_EXPORTS_KEY = "#withheld-exports";
+
+/**
+ * Generated modules. A render does not receive the project's environment, so
+ * `getEnv` would answer wrongly. A name two `export *` provide is ambiguous,
+ * and importing it fails the build.
+ */
+export const GENERATED_FRAMEWORK_SOURCES: ReadonlyMap<string, string> = new Map([
+  [PAGE_ROOT_KEY, `export * from "./index.client";\nexport * from "${WITHHELD_EXPORTS_KEY}";`],
+  [WITHHELD_EXPORTS_KEY, "export const getEnv = undefined;"],
+]);
+
 const RENDERED_FRAMEWORK_KEYS: ReadonlyMap<string, string> = new Map([
   ...MAPPED_SPECIFIERS.map((specifier): [string, string] => [
     specifier,
     sourceKeyOf(frameworkTarget(specifier)),
   ]),
+  ["veryfront", PAGE_ROOT_KEY],
   // The host serves a page the hooks of this module, not its server half.
   ["veryfront/workflow", sourceKeyOf(frameworkTarget("veryfront/workflow/react"))],
 ]);
@@ -83,7 +98,9 @@ export const FRAMEWORK_CONFIG_SOURCE: string = JSON.stringify({ version: VERSION
 
 /** Resolve an import made by bundled framework source to a framework key. */
 export function resolveFrameworkImport(specifier: string, importerKey: string): string | null {
-  if (specifier === FRAMEWORK_CONFIG_KEY) return FRAMEWORK_CONFIG_KEY;
+  if (specifier === FRAMEWORK_CONFIG_KEY || GENERATED_FRAMEWORK_SOURCES.has(specifier)) {
+    return specifier;
+  }
   let key: string;
   if (specifier.startsWith("#veryfront/")) {
     // Some names differ from the source layout, such as `#veryfront/compat/path`.

@@ -54,6 +54,17 @@ interface ErrorBoundarySignal {
   errorBoundaryHtml?: unknown;
 }
 
+/**
+ * What a render throws once an App Router error component rendered as the
+ * response body: the finished document, answered as an uncached 500.
+ */
+export function errorBoundaryRendered(html: string, ssrHash: string): Error {
+  return Object.assign(new Error("app-router-error-boundary-rendered"), {
+    errorBoundaryHtml: html,
+    errorBoundarySsrHash: ssrHash,
+  });
+}
+
 export function findSSRControlOutcome(error: unknown): SSRControlOutcome | null {
   const seen = new Set<unknown>();
   const stack: unknown[] = [error];

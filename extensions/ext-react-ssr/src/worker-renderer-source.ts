@@ -27,14 +27,67 @@ function publishReactDom(): void {
   }
 }
 
+/** The brand of a thrown `notFound()` or `redirect()` (`src/data/helpers.ts`). */
+const CONTROL_RESULT = Symbol.for("veryfront.dataControlResult");
+/** Must equal `ISOLATED_CONTROL_PREFIX` in the framework's `isolated-control-result.ts`. */
+const CONTROL_PREFIX = "<!--veryfront-control-result-->";
+
+interface ControlResult {
+  redirect?: unknown;
+  headers?: unknown;
+  cookies?: unknown;
+}
+
+/** The control result a render threw, on the error or on one it wraps. */
+function findControlResult(thrown: unknown): ControlResult | undefined {
+  const seen = new Set<unknown>();
+  const pending = [thrown];
+  while (pending.length > 0) {
+    const current = pending.pop();
+    if (typeof current !== "object" || current === null || seen.has(current)) continue;
+    if ((current as Record<symbol, unknown>)[CONTROL_RESULT] === true) return current;
+    seen.add(current);
+    const { cause, errors } = current as { cause?: unknown; errors?: unknown };
+    pending.push(cause);
+    if (Array.isArray(errors)) pending.push(...errors);
+  }
+  return undefined;
+}
+
+/**
+ * Render, and answer a thrown `notFound()` or `redirect()` as output. Its brand
+ * is a symbol, which a message to the host drops, so an error cannot carry it.
+ * React escapes text and never starts its output with this prefix.
+ */
+async function renderPage(
+  element: React.ReactNode,
+  options?: Parameters<typeof renderToReadableStream>[1],
+): Promise<ReadableStream<Uint8Array>> {
+  try {
+    return await renderToReadableStream(element, options);
+  } catch (error) {
+    const result = findControlResult(error);
+    if (result === undefined) throw error;
+    const { redirect, headers, cookies } = result;
+    const body = new TextEncoder().encode(
+      CONTROL_PREFIX + JSON.stringify({ redirect, headers, cookies }),
+    );
+    return new ReadableStream({
+      start(controller) {
+        controller.enqueue(body);
+        controller.close();
+      },
+    });
+  }
+}
+
 /** Construct a worker-realm renderer. */
 export const createIsolatedSsrRenderer: IsolatedSsrRendererModule["createIsolatedSsrRenderer"] =
   (): IsolatedSsrRenderer => {
     publishReactDom();
     return Object.freeze({
       createElement: React.createElement as IsolatedSsrRenderer["createElement"],
-      renderToReadableStream:
-        renderToReadableStream as IsolatedSsrRenderer["renderToReadableStream"],
+      renderToReadableStream: renderPage as IsolatedSsrRenderer["renderToReadableStream"],
       // Project page modules prepared for this worker link their React
       // imports to this exact instance, so hooks dispatch to the renderer.
       // A frozen copy of plain data properties: the bundled namespace
