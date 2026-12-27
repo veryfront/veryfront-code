@@ -28,6 +28,7 @@ function createGuard(mode: "report" | "block") {
     mode,
     releaseRoot: ROOT,
     isEmbeddedFile: (path) => EMBEDDED.has(path),
+    fileExists: (path) => !path.includes("missing"),
     hasBuiltin: (url) => url === "node:os",
     temporaryFolder: "/var/folders/T",
     projectWorkerUrl: PROJECT_WORKER,
@@ -129,6 +130,17 @@ describe("module load guard", () => {
       assertEquals(guard.resolve("pkg", IMPORT, () => ({ url })).url, url);
       assertEquals(loads, []);
     });
+
+    for (const url of [`${ROOT}src/missing.ts`, "file:///app/missing.mjs"]) {
+      it(`keeps the runtime's error for ${url}`, () => {
+        for (const mode of ["report", "block"] as const) {
+          const { load, loads } = createGuard(mode);
+          const error = assertThrows(() => load(url), TypeError);
+          assertEquals(String(error), `Module not found: ${url}`);
+          assertEquals(loads, []);
+        }
+      });
+    }
 
     it("keeps the runtime's error for an unknown built-in module", () => {
       const { load } = createGuard("report");

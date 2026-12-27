@@ -49,6 +49,8 @@ const RELEASE_PROBES = [
 
 /** Loads that fail, with the same error in every mode. */
 const MISSING_PROBES = {
+  "import missing file": "Module not found",
+  "import missing release file": "Module not found",
   "import missing package": `Import "missing-package" not a dependency`,
   "import missing private name": `Import "#missing" not a dependency`,
   "import invalid address": `Import "http://[" not a dependency`,
@@ -124,6 +126,8 @@ async function runProbes() {
         .terminate();
       return loaded;
     },
+    "import missing file": () => load(file("missing.mjs")),
+    "import missing release file": () => load(planted("missing.ts")),
     "import missing package": () => load("missing-package"),
     "import missing private name": () => load("#missing"),
     "import invalid address": () => load("http://["),
@@ -139,7 +143,7 @@ async function runProbes() {
     try {
       results[name] = await probe();
     } catch (error) {
-      results[name] = String(error?.message ?? error).split("\\n")[0].replaceAll(files, "");
+      results[name] = String(error?.message ?? error).split("\\n")[0].replaceAll(Deno.env.get("TMPDIR"), "");
     }
   }
   console.log("PROBE_RESULTS " + JSON.stringify(results) + " PROBE_END");

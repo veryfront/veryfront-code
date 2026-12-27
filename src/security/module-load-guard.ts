@@ -18,7 +18,7 @@
  * @module security/module-load-guard
  */
 
-import { statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import process from "node:process";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -61,6 +61,7 @@ export interface ModuleLoadGuardOptions {
   releaseRoot: string;
   /** Whether a file below the release root is embedded in this binary. */
   isEmbeddedFile: (path: string) => boolean;
+  fileExists: (path: string) => boolean;
   /** Whether the runtime has a `node:` module. */
   hasBuiltin: (url: string) => boolean;
   temporaryFolder: string;
@@ -185,6 +186,11 @@ export function createModuleLoadGuard(options: ModuleLoadGuardOptions): ModuleLo
       if (url.startsWith("node:") || isEmbedded(url)) return result;
       const importer = importers.get(url);
       importers.delete(url);
+      const path = filePath(url);
+      if (!required && path !== undefined && !options.fileExists(path)) {
+        // Nothing to load. Fail here, so a file created after this check is not loaded.
+        throw Object.assign(new TypeError(`Module not found: ${url}`), { name: "" });
+      }
       outside({
         via: required ? "require" : "import",
         ...describe(url),
@@ -316,6 +322,7 @@ export async function installModuleLoadGuard(
     releaseRoot: new URL("../../", import.meta.url).href,
     // Below the release root, the compiled runtime's file system only has embedded files.
     isEmbeddedFile: (path) => statSync(path, { throwIfNoEntry: false })?.isFile() === true,
+    fileExists: existsSync,
     hasBuiltin: (url) => process.getBuiltinModule(url) !== undefined,
     temporaryFolder: tmpdir(),
     projectWorkerUrl: new URL("./sandbox/worker-script.ts", import.meta.url).href,
