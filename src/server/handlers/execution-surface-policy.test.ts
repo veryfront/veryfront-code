@@ -8,7 +8,9 @@ import { fromFileUrl } from "#veryfront/compat/path";
  *
  * Every surface that refuses to run tenant project code must ask the same
  * question: `requiresIsolatedProjectRuntime(ctx)`, which refuses only when the
- * runtime is shared *and* the host did not grant execution. Asking the
+ * runtime is shared *and* the host did not grant execution. A surface that a
+ * runner process can serve asks it through `resolveProjectExecution(ctx, …)`,
+ * which adds the runner as a third answer. Asking the
  * narrower `isSharedProjectRuntime(ctx)` instead denies hosts that were
  * explicitly granted the capability.
  *
@@ -52,6 +54,12 @@ const NON_GATE_USES: Record<string, string> = {
   "response/cors.ts":
     "Avoids reloading request-scoped hosted config after its separate capability gate admits route inspection.",
 };
+
+/** Either form of the capability question. */
+function asksCapability(source: string): boolean {
+  return callsPredicate(source, "requiresIsolatedProjectRuntime") ||
+    callsPredicate(source, "resolveProjectExecution");
+}
 
 async function readHandlerSources(): Promise<Map<string, string>> {
   const sources = new Map<string, string>();
@@ -115,19 +123,19 @@ describe("server/handlers shared-runtime execution boundary", () => {
 
     const missing = CAPABILITY_GATED_SURFACES.filter((path) => {
       const source = sources.get(path);
-      return !source || !callsPredicate(source, "requiresIsolatedProjectRuntime");
+      return !source || !asksCapability(source);
     });
 
     assertEquals(
       missing,
       [],
       `These surfaces are listed as capability-gated but no longer call ` +
-        `requiresIsolatedProjectRuntime(). Either restore the call or remove the entry ` +
+        `requiresIsolatedProjectRuntime() or resolveProjectExecution(). Either restore the call or remove the entry ` +
         `deliberately. Silently dropping the gate is how a surface stops being enforced.`,
     );
 
     const unlisted = [...sources.keys()]
-      .filter((path) => callsPredicate(sources.get(path)!, "requiresIsolatedProjectRuntime"))
+      .filter((path) => asksCapability(sources.get(path)!))
       .filter((path) => !CAPABILITY_GATED_SURFACES.includes(path))
       .toSorted();
 

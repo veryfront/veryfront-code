@@ -225,6 +225,8 @@ async function enableApiIsolation(): Promise<void> {
 async function disableApiIsolation(): Promise<void> {
   deleteEnv("WORKER_ISOLATION_ENABLED");
   deleteEnv("WORKER_ISOLATION_API");
+  deleteEnv("WORKER_ISOLATION_PROCESS");
+  deleteEnv("WORKER_ISOLATION_PROCESS_LAUNCHER");
   await __resetPoolForTests();
 }
 
@@ -347,6 +349,35 @@ describe("agent-backed API routes in project workers", () => {
     assertStringIncludes(host.body ?? "", "hello from project a");
     assertEquals(worker, host);
   });
+
+  for (const routeFile of ["app/api/ag-ui/route.ts", "pages/api/ag-ui.ts"]) {
+    it(`does not run a handed-back agent where the server may not run project code: ${routeFile}`, async () => {
+      const fake = createFakeAgent("assistant", "must not run");
+      registerIn("project-a", fake.agent);
+      await enableApiIsolation();
+      setEnv("WORKER_ISOLATION_PROCESS", "1");
+      setEnv("WORKER_ISOLATION_PROCESS_LAUNCHER", "/usr/bin/env");
+      const { handler, ctx } = await createRouteHandler({
+        projectId: "project-a",
+        projectDir: PROJECT_DIR,
+        routeFile,
+        workerSource: appRouteSource(`createAgUiHandler("assistant")`),
+        hostModule: {},
+      });
+
+      const response = await handleIn("project-a", handler, {
+        ...ctx,
+        config: {},
+        isLocalProject: false,
+        prepareHostedConfigContext: () => Promise.reject(new Error("not used")),
+      }, agUiRequest());
+
+      assertEquals(response?.status, 503);
+      assertEquals(response?.headers.get("cache-control"), "no-store");
+      assertStringIncludes(await response?.text() ?? "", "project-execution-unavailable");
+      assertEquals(fake.contexts, []);
+    });
+  }
 
   it("streams a project agent from an isolated Pages Router route as on the host", async () => {
     registerIn("project-a", createFakeAgent("assistant", "hello from pages").agent);

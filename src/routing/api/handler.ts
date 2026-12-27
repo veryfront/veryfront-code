@@ -51,11 +51,8 @@ import {
   createApplicationRequest,
   getApplicationPreflightHeaders,
 } from "#veryfront/security/http/application-request.ts";
-import {
-  isHostProjectCodeExecutionAllowed,
-  isSharedProjectRuntime,
-  requiresIsolatedProjectRuntime,
-} from "#veryfront/security/project-locality.ts";
+import { isHostProjectCodeExecutionAllowed } from "#veryfront/security/project-locality.ts";
+import { resolveProjectExecution } from "#veryfront/security/project-execution.ts";
 import { createApplicationAuthRequestHandler } from "#veryfront/security/application-auth/application-auth-runtime.ts";
 import { AuthHandler } from "#veryfront/security/http/auth.ts";
 import {
@@ -301,7 +298,7 @@ export class APIRouteHandler {
   ): Promise<{ frameworkOwned: boolean; response?: Response }> {
     if (request.method.toUpperCase() !== "OPTIONS") return { frameworkOwned: false };
     const isBrowserPreflight = isPreflightRequest(request);
-    if (requiresIsolatedProjectRuntime(ctx)) {
+    if (resolveProjectExecution(ctx, "api-route") === "refuse") {
       // The denied-execution wrapper creates the public fallback response.
       return { frameworkOwned: isBrowserPreflight };
     }
@@ -407,10 +404,11 @@ export class APIRouteHandler {
 
         const method = request.method.toUpperCase();
         const isApiPath = pathname === "/api" || pathname.startsWith("/api/");
+        const execution = resolveProjectExecution(ctx, "api-route");
         if (
           method === "OPTIONS" &&
           isApiPath &&
-          requiresIsolatedProjectRuntime(ctx)
+          execution === "refuse"
         ) {
           return this.automaticPreflight(request, undefined, ctx);
         }
@@ -476,7 +474,7 @@ export class APIRouteHandler {
 
         const isLocalProject = ctx?.isLocalProject === true;
         const allowHostProjectCodeExecution = isHostProjectCodeExecutionAllowed(ctx);
-        if (!allowHostProjectCodeExecution && isSharedProjectRuntime(ctx)) {
+        if (execution === "refuse") {
           const unavailable = createErrorResponseFromDefinition(
             PROJECT_EXECUTION_UNAVAILABLE,
             {
@@ -613,6 +611,7 @@ export class APIRouteHandler {
             isLocalProject,
             applicationIdentity,
             projectKey: workerProjectKey(ctx),
+            allowHostAgentHandoff: execution === "host",
           };
           response = isAppRoute
             ? await executePreparedAppRoute(applicationRequest, match, pathname, preparedOptions)

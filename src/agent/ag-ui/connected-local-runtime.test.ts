@@ -23,6 +23,7 @@ import type { createConnectedLocalPlatformTools } from "./connected-local-platfo
 function fixture(
   options: {
     trustedClaim?: boolean;
+    realLeaseOutcome?: "lease_lost" | "run_terminal";
     helperToken?: string;
     apiBaseUrl?: string;
     childAdmission?: () => Promise<Response>;
@@ -35,7 +36,7 @@ function fixture(
     appendGate?: Promise<void>;
     appendDelayMs?: number;
     appendFailure?: boolean;
-    renewOutcome?: "missing" | "error";
+    renewOutcome?: "missing" | "error" | "lease_lost" | "run_terminal";
     renew?: () => Promise<unknown>;
     studioUrl?: string;
     apiFailure?: { path: string; status: number; detail?: string; invalidJson?: boolean };
@@ -68,6 +69,11 @@ function fixture(
   let runResponseLost = false;
   const registeredWorkers: Record<string, unknown>[] = [];
   const sequences: number[] = [];
+  const renewRunLease = async () => {
+    if (options.renew) return await options.renew();
+    if (options.renewOutcome === "error") throw new Error("API offline");
+    return options.renewOutcome ? null : {};
+  };
   const client = {
     createWorker: (input: Record<string, unknown>) => {
       registeredWorkers.push(input);
@@ -97,12 +103,16 @@ function fixture(
             latest_external_event_sequence: 0,
           },
       ),
-    renewRunLease: () =>
-      options.renew
-        ? options.renew()
-        : options.renewOutcome === "error"
-        ? Promise.reject(new Error("API offline"))
-        : Promise.resolve(options.renewOutcome === "missing" ? null : {}),
+    renewRunLease,
+    renewRunLeaseWithOutcome: () => {
+      const outcome =
+        options.renewOutcome === "lease_lost" || options.renewOutcome === "run_terminal"
+          ? options.renewOutcome
+          : undefined;
+      if (options.renew) return options.renew().then((run) => ({ outcome, run }));
+      if (options.renewOutcome === "error") return Promise.reject(new Error("API offline"));
+      return Promise.resolve({ outcome, run: options.renewOutcome ? null : {} });
+    },
     appendRunEvents: (input: { events: unknown[] }) => {
       batches.push(input.events);
       return Promise.resolve();
@@ -119,8 +129,11 @@ function fixture(
     ? createExternalAgentWorkerClient({
       apiUrl: options.apiBaseUrl ?? "http://localhost:4400",
       authToken: "private",
-      fetch: (() =>
-        Promise.resolve(Response.json({
+      fetch: ((url) => {
+        if (options.realLeaseOutcome && String(url).endsWith("/lease")) {
+          return Promise.resolve(Response.json({ outcome: options.realLeaseOutcome, run: null }));
+        }
+        return Promise.resolve(Response.json({
           credentials: {
             auth_token: "claim-invocation",
             helper_token: options.helperToken,
@@ -150,12 +163,21 @@ function fixture(
             lease_expires_at: null,
             worker_session: null,
           },
-        }))) as typeof fetch,
+        }));
+      }) as typeof fetch,
     })
     : undefined;
   if (trustedClient) {
     const { claimRun: _claimRun, ...methods } = client;
-    Object.assign(trustedClient, methods);
+    if (options.realLeaseOutcome) {
+      const {
+        renewRunLease: _renew,
+        renewRunLeaseWithOutcome: _renewOutcome,
+        completeRun: _complete,
+        ...otherMethods
+      } = methods;
+      Object.assign(trustedClient, otherMethods);
+    } else Object.assign(trustedClient, methods);
   }
   const runtime = createConnectedLocalRuntime({
     apiBaseUrl: options.apiBaseUrl ?? "http://localhost:4400",
@@ -1087,6 +1109,130 @@ describe("connected local execution", () => {
     await read;
     await reader.cancel().catch(() => {});
     assertEquals(f.completed, ["cancelled"]);
+  });
+  for (const outcome of ["run_terminal", "lease_lost"] as const) {
+    it(`stops local execution on ${outcome} renewal`, async () => {
+      using time = new FakeTime();
+      const f = fixture({ renewOutcome: outcome });
+      const run = await f.runtime.admit({
+        agentId: "assistant",
+        threadId: "thread",
+        messages: [],
+        signal: new AbortController().signal,
+      });
+      await time.tickAsync(20_000);
+      assertEquals(run.signal.aborted, true);
+      if (outcome === "lease_lost") {
+        assertEquals(run.signal.reason.message, "Veryfront local run lease lost.");
+        assertEquals(f.logs.some((line) => line.includes("run lease lost")), true);
+      }
+      await run.finish("cancelled");
+      assertEquals(f.completed, []);
+      await f.runtime.dispose();
+      assertEquals(f.completed, []);
+    });
+  }
+  it("surfaces lease loss with the real client's revoked claim credentials", async () => {
+    using time = new FakeTime();
+    const f = fixture({ trustedClaim: true, realLeaseOutcome: "lease_lost" });
+    const run = await f.runtime.admit({
+      agentId: "assistant",
+      threadId: "thread",
+      messages: [],
+      signal: new AbortController().signal,
+    });
+    const stopped = new Promise<void>((resolve) => {
+      run.signal.addEventListener("abort", () => resolve(), { once: true });
+    });
+    await time.tickAsync(20_000);
+    await stopped;
+    await assertRejects(
+      () =>
+        new Response(run.wrapStream(
+          new ReadableStream({
+            start(c) {
+              c.close();
+            },
+          }),
+        )).text(),
+      Error,
+      "Veryfront local run lease lost.",
+    );
+    await f.runtime.dispose();
+    assertEquals(f.logs.some((line) => line.includes("run persistence failed")), false);
+  });
+  for (const outcome of ["lease_lost", "run_terminal"] as const) {
+    it(`retries platform cleanup after ${outcome} without a terminal write`, async () => {
+      using time = new FakeTime();
+      let cleanupAttempts = 0;
+      const f = fixture({
+        trustedClaim: true,
+        realLeaseOutcome: outcome,
+        platformRevoke: () => {
+          cleanupAttempts++;
+          if (cleanupAttempts === 1) return Promise.reject(new Error("cleanup offline"));
+          return Promise.resolve();
+        },
+      });
+      const run = await f.runtime.admit({
+        agentId: "assistant",
+        threadId: "thread",
+        messages: [],
+        signal: new AbortController().signal,
+      });
+      const stopped = new Promise<void>((resolve) => {
+        run.signal.addEventListener("abort", () => resolve(), { once: true });
+      });
+      await time.tickAsync(20_000);
+      await stopped;
+      await assertRejects(() => run.finish("cancelled"), Error, "cleanup offline");
+      await f.runtime.dispose();
+      assertEquals(cleanupAttempts, 2);
+      assertEquals(f.completed, []);
+    });
+  }
+  it("preserves an API terminal result when renewal settles during finalization", async () => {
+    using time = new FakeTime();
+    let resolveRenewal!: (value: unknown) => void;
+    const pending = new Promise<unknown>((resolve) => resolveRenewal = resolve);
+    const f = fixture({ renewOutcome: "run_terminal", renew: () => pending });
+    const run = await f.runtime.admit({
+      agentId: "assistant",
+      threadId: "thread",
+      messages: [],
+      signal: new AbortController().signal,
+    });
+    await time.tickAsync(20_000);
+    const terminal = run.finish("completed");
+    await Promise.resolve();
+    assertEquals(f.completed, []);
+    resolveRenewal(null);
+    await terminal;
+    assertEquals(run.signal.aborted, true);
+    assertEquals(f.completed, []);
+    await f.runtime.dispose();
+  });
+  it("does not report a terminal API run as failed during stream cleanup", async () => {
+    using time = new FakeTime();
+    const f = fixture({ renewOutcome: "run_terminal" });
+    const run = await f.runtime.admit({
+      agentId: "assistant",
+      threadId: "thread",
+      messages: [],
+      signal: new AbortController().signal,
+    });
+    await time.tickAsync(20_000);
+    await assertRejects(() =>
+      new Response(run.wrapStream(
+        new ReadableStream({
+          start(c) {
+            c.close();
+          },
+        }),
+      )).text()
+    );
+    assertEquals(f.completed, []);
+    await f.runtime.dispose();
   });
   for (const outcome of ["missing", "error"] as const) {
     it(`records ${outcome} lease renewal as failure`, async () => {

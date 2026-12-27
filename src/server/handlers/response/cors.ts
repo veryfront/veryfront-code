@@ -4,10 +4,8 @@ import { ResponseBuilder } from "#veryfront/security/index.ts";
 import { getConfig } from "#veryfront/config";
 import { PRIORITY_VERY_HIGH } from "#veryfront/utils/constants/index.ts";
 import { resolveAppRouteFile } from "../request/api/app-router-resolver.ts";
-import {
-  isSharedProjectRuntime,
-  requiresIsolatedProjectRuntime,
-} from "#veryfront/security/project-locality.ts";
+import { isSharedProjectRuntime } from "#veryfront/security/project-locality.ts";
+import { resolveProjectExecution } from "#veryfront/security/project-execution.ts";
 import { getApplicationPreflightHeaders } from "#veryfront/security/http/application-request.ts";
 import { ensurePreviewSourceSnapshotFresh } from "../request/source-snapshot-freshness.ts";
 
@@ -53,7 +51,7 @@ export class CorsHandler extends BaseHandler {
 
     const pathname = new URL(req.url).pathname;
     const isSharedRuntime = isSharedProjectRuntime(ctx);
-    const mustAvoidProjectCode = requiresIsolatedProjectRuntime(ctx);
+    const mustAvoidProjectCode = resolveProjectExecution(ctx, "api-route") === "refuse";
     const isApiPath = pathname === "/api" || pathname.startsWith("/api/");
     const fsWrapper = ctx.adapter.fs as FsWrapper;
     const hasContextualFilesystem = fsWrapper.isContextualMode?.() === true;
