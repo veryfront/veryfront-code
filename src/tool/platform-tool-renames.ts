@@ -115,6 +115,12 @@ export function renamedPlatformToolNameCounterpart(name: string): string | undef
   return translate(name, currentByPrevious) ?? translate(name, previousByCurrent);
 }
 
+/** Whether two names can mean one platform tool: with or without the prefix, before or after a rename. */
+export function isSamePlatformToolName(left: string, right: string): boolean {
+  return left === right ||
+    currentPlatformToolName(bareNameOf(left)) === currentPlatformToolName(bareNameOf(right));
+}
+
 /**
  * Add the other name of each renamed platform tool pair, so a list that names
  * either name of a pair covers that one tool under both. Other names are kept

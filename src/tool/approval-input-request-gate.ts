@@ -781,7 +781,7 @@ function createGate(
     }
     await announce("updated", current);
     const decision = toDecision(current);
-    if (decision.approved && request.mcpServerId && occurrence) {
+    if (decision.approved && occurrence) {
       // An explicitly resumed call uses the original request's occurrence.
       const asked = adopted ? created.metadata?.tool_call_occurrence : occurrence;
       if (typeof asked === "string") {
