@@ -65,6 +65,16 @@ itself, but an enabled isolation surface runs its project worker with the Deno
 credential. Run local integration sources outside effective isolated worker
 surfaces.
 
+A server in proxy mode that does not run project code itself needs
+`WORKER_ISOLATION_PROCESS=1` when an isolation surface is on, and does not start
+without it. The project worker then runs in a process of its own. This works on
+the Deno and compiled servers.
+
+On such a compiled server, set `VERYFRONT_MODULE_LOAD_GUARD=report` to log each
+module outside the server release that the server process imports, requires or
+starts as a worker. Set it to `block` to refuse those modules. It is off by
+default, and `block` stops startup where it cannot apply.
+
 With `WORKER_ISOLATION_API=1`, API routes run in the project worker, but the
 project's agents stay registered in the host process. A route that serves an
 agent by id, such as `createAgUiHandler("assistant")`, resolves its `context`
