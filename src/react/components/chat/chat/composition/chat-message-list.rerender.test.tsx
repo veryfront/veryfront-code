@@ -192,3 +192,41 @@ describe("useChat callbacks", () => {
     }
   });
 });
+
+describe("useChat across renders", () => {
+  it("posts to the current api and re-reads branches after an edit", async () => {
+    const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+      url: "https://example.com/",
+    });
+    const restore = installListDom(dom);
+    const originalFetch = globalThis.fetch;
+    const urls: string[] = [];
+    globalThis.fetch = ((input: RequestInfo | URL) => {
+      urls.push(String(input));
+      return Promise.resolve(new Response("unavailable", { status: 503 }));
+    }) as typeof fetch;
+    let root: Root | undefined;
+    let latest: ReturnType<typeof useChat> | undefined;
+    function Probe({ api }: { api: string }) {
+      latest = useChat({ api, initialMessages: [question("u-1", "Hi"), answer("a-1", "Hello")] });
+      return null;
+    }
+
+    try {
+      const element = document.getElementById("root");
+      assert(element);
+      root = createRoot(element);
+      flushSync(() => root!.render(<Probe api="/api/first" />));
+      flushSync(() => root!.render(<Probe api="/api/second" />));
+      const getBranchesBefore = latest!.getBranches;
+      await latest!.editMessage("u-1", "Hi again");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      assertEquals(urls.at(-1), "/api/second", "sent to the api of the latest render");
+      assert(latest!.getBranches !== getBranchesBefore, "getBranches changed after the edit");
+    } finally {
+      globalThis.fetch = originalFetch;
+      if (root) await unmountReactRoot(root);
+      restore();
+    }
+  });
+});
