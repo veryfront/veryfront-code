@@ -7,6 +7,7 @@
  * @module server/runtime-handler/adapter-factory
  */
 
+import { requestRecord } from "../utils/request-record.ts";
 import { getBaseLogger } from "#veryfront/utils";
 import { CACHE_INVARIANT_VIOLATION, getErrorMessage } from "#veryfront/errors";
 import { createSourceSnapshotChangedError } from "#veryfront/errors/source-snapshot-change.ts";
@@ -352,10 +353,10 @@ async function prepareProxyConfigLoad(
       detail: "Proxy project config requires an authenticated declarative evaluation context",
     });
   }
-  return {
+  return requestRecord({
     cacheKey: opts.projectId ?? opts.projectSlug,
     ...await opts.prepareHostedConfigContext(isLocalProject),
-  };
+  });
 }
 
 /**
@@ -404,13 +405,13 @@ export async function resolveAdapter(
 
   // This host metadata operation needs no source token, tenant configuration or local adapter bootstrap.
   if (isControlPlaneRuntimeCapabilitiesRequest(opts.req.method, opts.pathname)) {
-    return {
+    return requestRecord({
       projectDir: localProjectPath ?? effectiveProjectDir,
       adapter: effectiveAdapter,
       config: undefined,
       configOutcome: "deferred",
       isLocalProject,
-    };
+    });
   }
 
   if (isLocalProject && localProjectPath) {
@@ -479,13 +480,13 @@ export async function resolveAdapter(
         pathname: opts.pathname,
       });
       effectiveConfig = undefined;
-      return {
+      return requestRecord({
         projectDir: effectiveProjectDir,
         adapter: effectiveAdapter,
         config: effectiveConfig,
         configOutcome: "deferred",
         isLocalProject,
-      };
+      });
     }
 
     // Load config via proxy mode with project context.
@@ -735,12 +736,12 @@ export async function resolveAdapter(
     }
   }
 
-  return {
+  return requestRecord({
     projectDir: effectiveProjectDir,
     adapter: effectiveAdapter,
     config: effectiveConfig,
     configOutcome,
     isLocalProject,
     previewDocumentSourceSnapshot,
-  };
+  });
 }
