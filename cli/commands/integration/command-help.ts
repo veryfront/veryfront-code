@@ -28,6 +28,11 @@ export const integrationHelp: CommandHelp = {
         "Require the observed connection generation for call or status --tool; requires --connection and API support",
     },
     { flag: "--args <json>", description: "Native JSON object arguments for one tool call" },
+    {
+      flag: "--args-file <path>",
+      description:
+        "Read a JSON object from a UTF-8 file or - for stdin. Use only with call, without --args.",
+    },
     { flag: "--search <text>", description: "Catalog search or tool-name filter" },
     {
       flag: "--no-browser",

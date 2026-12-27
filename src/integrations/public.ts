@@ -41,6 +41,7 @@ export {
   isIntegrationErrorContext,
   isRemoteIntegrationTool,
   listConnectors,
+  MAX_INTEGRATION_CALL_REQUEST_BYTES,
   MAX_REMOTE_INTEGRATION_TOOL_NAME_LENGTH,
   OAuthConfigSchema,
   OAuthFieldSchema,
