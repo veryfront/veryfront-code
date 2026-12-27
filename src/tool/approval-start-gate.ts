@@ -150,7 +150,8 @@ export function createApprovedToolStarts(
       const key = getCurrentToolCallInvocation(toolCallId);
       const call = key === undefined ? undefined : calls.get(key);
       if (call) {
-        return await (call.start ??= askToStart(call, toolCallId, abortSignal));
+        call.start ??= askToStart(call, toolCallId, abortSignal);
+        return await call.start;
       }
       // The call runs outside its own dispatch, so an approval of it could not be found.
       if (approved || (gated && key === undefined)) refuseUntracked(toolName);
