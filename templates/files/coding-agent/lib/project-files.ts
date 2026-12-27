@@ -186,7 +186,7 @@ export function hostedProjectFiles(
   // Read and save the content the run is on: its preview branch, else `main`.
   const scope = {
     ...(projectReference ? { project_reference: projectReference } : {}),
-    ...(branch ? { branch_id: branch } : {}),
+    ...(branch ? { branch } : {}),
   };
 
   return {
@@ -226,7 +226,7 @@ export function hostedProjectFiles(
       if (file === null) return { escapes: true };
       let result: Record<string, unknown>;
       try {
-        result = record(await execute("veryfront__get_file", { ...scope, path: file }));
+        result = record(await execute("veryfront__get_file", { ...scope, file_path: file }));
       } catch (error) {
         // Only a missing file is not found; other failures (network, server, cancellation) surface.
         if (isNotFound(error)) return { notFound: true };
@@ -240,7 +240,7 @@ export function hostedProjectFiles(
       const file = projectPath(path);
       if (file === null) throw new Error(`Path escapes project directory: ${path}`);
       assertNotErrorResult(
-        record(await execute("veryfront__update_file", { ...scope, path: file, content })),
+        record(await execute("veryfront__update_file", { ...scope, file_path: file, content })),
         "veryfront__update_file",
       );
     },

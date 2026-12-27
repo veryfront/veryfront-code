@@ -10,6 +10,8 @@ import { readSensitiveArguments } from "./sensitive-arguments.ts";
 import { copyToolDiscoveryMetadata } from "./discovery-metadata.ts";
 import { readRegisteredMcpServer } from "./registered-mcp-server.ts";
 import { isToolAllowedBySourcePolicy } from "./platform-tool-policy.ts";
+import { hasTrustedPlatformSource } from "./platform-source-provenance.ts";
+import { listedPlatformToolInput } from "./platform-tool-input-renames.ts";
 import type { SourceIntegrationPolicyManifest } from "#veryfront/integrations/source-policy.ts";
 import { INPUT_VALIDATION_FAILED, PERMISSION_DENIED } from "#veryfront/errors";
 import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
@@ -615,12 +617,17 @@ export function createScopedCatalogWithVisibility(
             `Tool "${executionInput.toolName}" is not advertised by remote source "${input.source.id}"`,
         });
       }
-      const toolInput = hydrateProjectScopedRemoteToolInput({
+      const hydratedInput = hydrateProjectScopedRemoteToolInput({
         toolDefinition,
         activeProjectId,
         toolInput: snapshotToolInput(executionInput.toolName, executionInput.toolInput),
         projectScopedRemoteToolOptions: input.projectScopedRemoteToolOptions,
       });
+      // Before the required-input check, which knows only the listed names. After hydration, so
+      // a renamed project selector never replaces the active project.
+      const toolInput = hasTrustedPlatformSource(input.source)
+        ? listedPlatformToolInput(toolDefinition.name, hydratedInput, toolDefinition.parameters)
+        : hydratedInput;
       validateRequiredToolInput({ toolDefinition, toolInput });
 
       return {

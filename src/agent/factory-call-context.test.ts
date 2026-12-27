@@ -267,7 +267,7 @@ describe("agent/factory call context", () => {
 
     assertStringIncludes(prompt, "You are a custom project agent.");
     assertStringIncludes(prompt, '<project_context>\nproject_reference: "project-1"');
-    assertStringIncludes(prompt, 'branch_id: "branch-9"');
+    assertStringIncludes(prompt, 'branch: "branch-9"');
     assertStringIncludes(prompt, "<environment_context>");
     assertStringIncludes(prompt, "Visible panels: [chat]");
   });

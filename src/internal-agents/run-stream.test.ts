@@ -2261,7 +2261,7 @@ describe("internal-agents/run-stream", () => {
     const prompt = flattenSystemInstructions(system);
     assertStringIncludes(prompt, "You are Custom Agent.");
     assertStringIncludes(prompt, 'project_reference: "project-1"');
-    assertStringIncludes(prompt, "branch_id: main (no branch_id needed for file operations)");
+    assertStringIncludes(prompt, "branch: main (no branch needed for file operations)");
     assertStringIncludes(prompt, "<environment_context>");
     assertStringIncludes(prompt, "Visible panels: [chat]");
     assertStringIncludes(prompt, '<runtime_info>\nmodel: "openai/gpt-5.4-nano"\n</runtime_info>');

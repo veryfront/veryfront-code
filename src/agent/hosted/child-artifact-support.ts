@@ -77,7 +77,7 @@ export function withHostedChildRerunnableFileWriteFallbacks(input: {
         }
 
         const projectReference = normalizedToolInput.project_reference;
-        const branchId = normalizedToolInput.branch_id;
+        const branch = normalizedToolInput.branch ?? normalizedToolInput.branch_id;
         const path = normalizedToolInput.path;
         const content = normalizedToolInput.content;
 
@@ -99,8 +99,8 @@ export function withHostedChildRerunnableFileWriteFallbacks(input: {
         return apply(updateFileExecute, { id: updateToolName }, [
           {
             project_reference: projectReference,
-            ...(typeof branchId === "string" ? { branch_id: branchId } : {}),
-            path,
+            ...(typeof branch === "string" ? { branch } : {}),
+            file_path: path,
             content,
           },
           // The create's own call: the approval gate keys a gated update by its tool name too, so it
@@ -140,7 +140,7 @@ export function getHostedChildWrittenArtifactPath(
     return null;
   }
 
-  const path = input.toolInput.path;
+  const path = input.toolInput.file_path ?? input.toolInput.path;
   return typeof path === "string" ? normalizeHostedChildArtifactPath(path) : null;
 }
 

@@ -304,7 +304,7 @@ describe("default research artifact support", () => {
       {
         toolName: "update_file",
         args: {
-          path: "research/ai-coding-agents/runs/run-1.report.md",
+          file_path: "research/ai-coding-agents/runs/run-1.report.md",
           content: "# report",
           project_reference: "project-1",
         },
@@ -523,4 +523,23 @@ describe("default research artifact support", () => {
 
     assertEquals(calls, []);
   });
+});
+
+Deno.test("default research paths follow the file_path input of update_file", () => {
+  const taskContext = {
+    defaultResearchArtifacts: {
+      currentReportPath: "research/topic/report.md",
+      runReportPath: "research/topic/runs/1/report.md",
+      findingsPath: "research/topic/findings.md",
+      sourcesPath: "research/topic/sources.md",
+    },
+  } as unknown as Parameters<typeof applyDefaultResearchArtifactPath>[2];
+  assertEquals(
+    applyDefaultResearchArtifactPath(
+      "veryfront__update_file",
+      { file_path: "report.md", content: "# Report" },
+      taskContext,
+    ),
+    { file_path: "research/topic/report.md", content: "# Report" },
+  );
 });

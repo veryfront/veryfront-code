@@ -22,6 +22,7 @@ import {
   currentPlatformToolName,
   renamedPlatformToolNameCounterpart,
 } from "#veryfront/tool/platform-tool-renames.ts";
+import { listedPlatformToolInput } from "#veryfront/tool/platform-tool-input-renames.ts";
 import type { AgentMcpToolPolicy } from "./types.ts";
 
 /** Adapt an authenticated, access-filtered platform catalog. */
@@ -38,6 +39,7 @@ export function createPlatformMcpCatalogSource(
   const aliases = createPrivateMap<string, string>();
   const catalog: ToolDefinition[] = [];
   const names = createPrivateSet<string>();
+  const parameters = createPrivateMap<string, unknown>();
   // Prefer an explicitly published canonical definition over a bare wire name.
   // Tool names decide aliases and dispatch, so they are read with captured
   // string and array operations that project code cannot replace.
@@ -56,6 +58,7 @@ export function createPlatformMcpCatalogSource(
     const name = qualified ? definition.name : `veryfront__${definition.name}`;
     if (names.has(name)) return;
     names.add(name);
+    parameters.set(name, definition.parameters);
     if (name !== definition.name) aliases.set(name, definition.name);
     pushPrivateArray(catalog, buildPlatformCatalogDefinition(definition, name, currentRunId));
   });
@@ -78,7 +81,11 @@ export function createPlatformMcpCatalogSource(
         }
         return source.executeTool(
           aliases.get(name) ?? name,
-          bindCurrentRun(name, args, currentRunId),
+          bindCurrentRun(
+            name,
+            listedPlatformToolInput(name, args, parameters.get(name)),
+            currentRunId,
+          ),
           context,
         );
       },
@@ -203,6 +210,7 @@ export function createLivePlatformMcpSource(
   // Keep only wire-name translations. The wrapped source still checks the
   // current project, credentials, access profile, and policy during execution.
   let wireNames = createPrivateMap<string, string>();
+  let parameters = createPrivateMap<string, unknown>();
   const listTools = async (context?: ToolExecutionContext): Promise<ToolDefinition[]> => {
     const catalog = createPlatformMcpCatalogSource(
       source,
@@ -210,7 +218,9 @@ export function createLivePlatformMcpSource(
       currentRun ?? context,
     );
     wireNames = createPrivateMap<string, string>();
-    forEachPrivateArray(catalog.definitions, ({ name }) => {
+    parameters = createPrivateMap<string, unknown>();
+    forEachPrivateArray(catalog.definitions, ({ name, parameters: listed }) => {
+      parameters.set(name, listed);
       wireNames.set(name, catalog.aliases.get(name) ?? name);
     });
     return catalog.definitions;
@@ -222,13 +232,18 @@ export function createLivePlatformMcpSource(
     executeTool: async (name, args, context) => {
       if (!wireNames.has(name)) await listTools(context);
       // A call under the previous name of a renamed tool reaches the listed current one.
-      const wireName = wireNames.get(name) ?? wireNames.get(currentPlatformToolName(name));
+      const listedName = wireNames.has(name) ? name : currentPlatformToolName(name);
+      const wireName = wireNames.get(listedName);
       if (!wireName) {
         throw PERMISSION_DENIED.create({ detail: `Tool "${name}" is not in the platform catalog` });
       }
       return source.executeTool(
         wireName,
-        bindCurrentRun(name, args, trustedCurrentRunId(currentRun ?? context)),
+        bindCurrentRun(
+          name,
+          listedPlatformToolInput(listedName, args, parameters.get(listedName)),
+          trustedCurrentRunId(currentRun ?? context),
+        ),
         context,
       );
     },
