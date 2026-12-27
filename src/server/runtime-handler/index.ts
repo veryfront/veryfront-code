@@ -184,10 +184,8 @@ import {
 } from "./project-runtime-context.ts";
 import { runWithRetainedPreviewDocumentSourceSnapshot } from "#veryfront/server/handlers/request/source-snapshot-freshness.ts";
 import { parseProxyEnvironment } from "./proxy-environment.ts";
-import {
-  isSharedProjectRuntime,
-  requiresIsolatedProjectRuntime,
-} from "#veryfront/security/project-locality.ts";
+import { isSharedProjectRuntime } from "#veryfront/security/project-locality.ts";
+import { resolveProjectExecution } from "#veryfront/security/project-execution.ts";
 
 // Re-export from dedicated module for lightweight imports
 export { parseProxyEnvironment, type ProxyEnvironment } from "./proxy-environment.ts";
@@ -214,7 +212,7 @@ export async function prepareOptionsBeforeProjectMiddleware(input: {
   runInRequestProjectEnv: ProjectEnvironmentRunner;
 }): Promise<RuntimeOptionsMiddlewareAdmission> {
   if (input.request.method !== "OPTIONS") return "not-applicable";
-  if (requiresIsolatedProjectRuntime(input.ctx)) return "bypass-middleware";
+  if (resolveProjectExecution(input.ctx, "api-route") === "refuse") return "bypass-middleware";
 
   const prepareApiAdmission = () =>
     withApiHandler(

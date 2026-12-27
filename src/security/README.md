@@ -426,7 +426,9 @@ The worker pool provides:
 The `WORKER_ISOLATION_ENABLED` and surface-specific
 `WORKER_ISOLATION_API`, `WORKER_ISOLATION_DATA`, and `WORKER_ISOLATION_SSR`
 flags opt trusted local projects into worker execution. They cannot disable the
-shared-runtime boundary.
+shared-runtime boundary: in a shared runtime without the host-execution
+capability, only a separate runner process may run an API route, as described
+below.
 
 `WORKER_ISOLATION_ENABLED` is a gate, not a surface. All three surface flags
 require it, and on its own it enables none of them.
@@ -450,7 +452,24 @@ prepared API source in its local worker pool. A shared multi-project/proxy
 runtime never executes tenant API source in the host process or a same-process
 Worker: API ownership returns the typed
 `project-execution-unavailable` 503 response until the request is routed to a
-genuinely external or dedicated isolated project runtime. Raw-path server-data
+genuinely external or dedicated isolated project runtime, or a runner process
+serves it.
+
+`resolveProjectExecution` (`security/project-execution.ts`) makes that decision
+for every gate on the path of an API request. It answers `host` where the
+runtime has the host-execution capability, `runner` where a runner process may
+serve the route, and `refuse` otherwise. `runner` needs all of
+`WORKER_ISOLATION_ENABLED`, `WORKER_ISOLATION_API`, `WORKER_ISOLATION_PROCESS`
+and an absolute path in `WORKER_ISOLATION_PROCESS_LAUNCHER`, a build that can
+prepare isolated routes and start processes, and a resolved project config.
+
+In `runner` mode the server evaluates no project module. It discovers only the
+skills the project declares in markdown, builds the route without evaluating
+it, and forwards the runner's answer. Pages, project middleware, and a route
+that hands its request to an agent of the project answer 503. Surfaces that no
+runner serves keep calling `requiresIsolatedProjectRuntime`.
+
+Raw-path server-data
 modules are local-only; remote data and renderer-backed module endpoints return
 503 before resolving project modules.
 
@@ -500,7 +519,8 @@ discovery or import.
 
 Executable primitive discovery, API ownership, app-router execution, and root
 project middleware use the same explicit host-execution capability, expressed
-as the single `requiresIsolatedProjectRuntime` predicate. Local development and
+as the single `requiresIsolatedProjectRuntime` predicate, which
+`resolveProjectExecution` asks first. Local development and
 dedicated single-project runtimes grant the capability at their host-owned
 entrypoints. Shared proxy runtimes reject these operations before reading or
 evaluating tenant modules.

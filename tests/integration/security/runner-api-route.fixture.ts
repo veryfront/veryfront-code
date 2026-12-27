@@ -1,0 +1,174 @@
+/**
+ * Subprocess fixture for `runner-api-route.test.ts`.
+ *
+ * Serves one project through the hosted proxy runtime, in all but the control
+ * scenario without the host execution grant. Every code file of the project marks the process that
+ * evaluates it. The scenario is the first argument.
+ */
+import "../../_helpers/contract-init.ts";
+import { assert, assertEquals, assertNotEquals } from "#veryfront/testing/assert.ts";
+import { runWithCacheKeyContext } from "#veryfront/cache/cache-key-builder.ts";
+import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
+import { createVeryfrontHandler } from "#veryfront/server/runtime-handler/index.ts";
+import { resetApiHandler } from "#veryfront/server/handlers/request/api/pages-api-handler.ts";
+import { skillRegistry } from "#veryfront/skill/registry.ts";
+import { getWorkerPool } from "#veryfront/security/sandbox/worker-pool.ts";
+
+const scenario = Deno.args[0];
+Deno.env.set("OTEL_TRACES_ENABLED", "false");
+Deno.env.set("VERYFRONT_TRUST_FORWARDED_HEADERS", "1");
+Deno.env.set("PROXY_MODE", "1");
+Deno.env.set("VERYFRONT_API_INTERNAL_USER", "fixture");
+Deno.env.set("VERYFRONT_API_INTERNAL_PASS", "fixture-password");
+Deno.env.set("VERYFRONT_HOST_ALLOW_INTERNAL_EGRESS", "false");
+Deno.env.set("LOG_LEVEL", "error");
+Deno.env.delete("SERVER_ID");
+Deno.env.delete("ENVIRONMENT_IDS");
+
+const control = Deno.serve(
+  { hostname: "127.0.0.1", port: 0, onListen() {} },
+  () => Response.json({ data: [] }, { headers: { connection: "close" } }),
+);
+const origin = `http://127.0.0.1:${control.addr.port}`;
+Deno.env.set("VERYFRONT_HOST_ALLOWED_INTERNAL_PROVIDER_ORIGINS", origin);
+Deno.env.set("VERYFRONT_API_BASE_URL", `${origin}/api`);
+
+const MARKER = "__projectCodeEvaluated";
+const mark = (file: string) => `(globalThis.${MARKER} ??= []).push(${JSON.stringify(file)});\n`;
+
+const projectDir = "/virtual/app";
+const adapter = createMockAdapter();
+// The hosted source adapter enters one project per request.
+Object.assign(adapter.fs, {
+  isMultiProjectMode: () => true,
+  runWithContext: (
+    _slug: string,
+    _token: string,
+    operation: () => Promise<unknown>,
+    projectId: string,
+    options: { releaseId: string },
+  ) =>
+    runWithCacheKeyContext(
+      { projectId, mode: "production", versionId: options.releaseId },
+      operation,
+    ),
+});
+adapter.env.set("VERYFRONT_API_BASE_URL", `${origin}/api`);
+const files: Record<string, string> = {
+  "app/api/where/route.ts": mark("route") + `
+    export function GET() {
+      return Response.json({ pid: Deno.pid, evaluated: globalThis.${MARKER} });
+    }
+    export function OPTIONS() {
+      return new Response(null, { status: 204, headers: { "x-authored": String(Deno.pid) } });
+    }`,
+  "app/about/page.tsx": mark("page") + "export default function About() { return null; }",
+  "agents/writer.ts": mark("agent") + "throw new Error('evaluated');",
+  "tools/send.ts": mark("tool") + "throw new Error('evaluated');",
+  "skills/triage/SKILL.md": "---\nname: triage\ndescription: Sort requests\n---\nText.\n",
+  ...(scenario === "middleware"
+    ? { "middleware.ts": mark("middleware") + "export default (_ctx, next) => next();" }
+    : {}),
+};
+for (const [path, source] of Object.entries(files)) {
+  adapter.fs.files.set(`${projectDir}/${path}`, source);
+  // Discovery of hosted source uses paths relative to the project.
+  adapter.fs.files.set(path, source);
+}
+
+const handler = createVeryfrontHandler(projectDir, adapter, {
+  projectDir,
+  allowHostProjectCodeExecution: scenario === "granted",
+  config: { fs: { veryfront: { proxyMode: true } } },
+});
+const app = Deno.serve({ hostname: "127.0.0.1", port: 0, onListen() {} }, handler);
+
+function request(path: string, init: RequestInit = {}): Promise<Response> {
+  return fetch(`http://127.0.0.1:${app.addr.port}${path}`, {
+    ...init,
+    headers: {
+      "x-project-slug": "project-a",
+      "x-project-id": "project-a",
+      "x-token": "token-project-a",
+      "x-environment-id": "env-project-a",
+      "x-environment-name": "production",
+      "x-environment": "production",
+      "x-release-id": "release-1",
+    },
+  });
+}
+
+async function assertUnavailable(path: string, init?: RequestInit): Promise<void> {
+  const response = await request(path, init);
+  const body = await response.text();
+  assertEquals(response.status, 503, `${path}: ${body}`);
+  assert(body.includes("project-execution-unavailable"), body);
+}
+
+function assertHostLoadedNothing(): void {
+  assertEquals(Reflect.get(globalThis, MARKER), undefined);
+}
+
+try {
+  switch (scenario) {
+    case "runner": {
+      const response = await request("/api/where");
+      const body = await response.text();
+      assertEquals(response.status, 200, body);
+      const { pid, evaluated } = JSON.parse(body);
+      assertNotEquals(pid, Deno.pid);
+      assertEquals(evaluated, ["route"]);
+
+      const skills = runWithCacheKeyContext(
+        { projectId: "project-a", mode: "production", versionId: "release-1" },
+        () => [...skillRegistry.getAll().keys()],
+      );
+      assertEquals(skills, ["triage"]);
+
+      const options = await request("/api/where", { method: "OPTIONS" });
+      await options.body?.cancel();
+      assertEquals(options.status, 204);
+      assertEquals(options.headers.get("x-authored"), String(pid));
+
+      const missing = await request("/api/missing");
+      await missing.body?.cancel();
+      assertEquals(missing.status, 404);
+
+      await assertUnavailable("/about");
+      assertHostLoadedNothing();
+      break;
+    }
+    case "granted": {
+      // The control: the same project leaves marks in a server that may run it.
+      const response = await request("/api/where");
+      assertEquals((await response.json()).pid, Deno.pid);
+      assertEquals(
+        [...new Set(Reflect.get(globalThis, MARKER) as string[])].sort(),
+        ["agent", "route", "tool"],
+      );
+      break;
+    }
+    case "off": {
+      await assertUnavailable("/api/where");
+      await assertUnavailable("/about");
+      assertEquals(Object.keys(getWorkerPool().getStats().workers), []);
+      assertHostLoadedNothing();
+      break;
+    }
+    case "middleware": {
+      await assertUnavailable("/api/where");
+      await assertUnavailable("/api/where", { method: "OPTIONS" });
+      assertHostLoadedNothing();
+      break;
+    }
+    default:
+      throw new Error(`Unknown scenario: ${scenario}`);
+  }
+} finally {
+  await resetApiHandler();
+  await getWorkerPool().shutdown();
+  await app.shutdown();
+  await control.shutdown();
+}
+// Runtime caches keep unrelated timers alive after the last request.
+Deno.exit(0);
