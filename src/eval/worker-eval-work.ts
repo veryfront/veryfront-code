@@ -15,19 +15,17 @@ import type { ProjectWorkHandler } from "#veryfront/security/sandbox/project-wor
 import { checkDeclaredSchema } from "#veryfront/task/io-contract.ts";
 import { isEvalDefinition } from "./factory.ts";
 import { explainHostModelFailuresWith } from "./judge-model.ts";
-import { ReportedModelAccessDenialError } from "./model-access.ts";
+import { readModelAccessDenialReport, ReportedModelAccessDenialError } from "./model-access.ts";
 import { runHostedEval } from "./runner.ts";
 import type { EvalExample, RunEvalOptions } from "./types.ts";
 import { readOwnEvalEnvironmentContextText } from "./validation.ts";
 import {
   EVAL_CASE_FINISHED_SERVICE,
-  EVAL_MODEL_DENIAL_SERVICE,
   EVAL_READ_FILE_SERVICE,
   EVAL_RECORD_SERVICE,
   EVAL_STARTED_SERVICE,
   EVAL_TARGET_CANCEL_SERVICE,
   EVAL_TARGET_SERVICE,
-  getWorkerEvalModelDenialSchema,
   getWorkerEvalWorkInputSchema,
   type WorkerEvalCaseFinished,
   type WorkerEvalModuleDescription,
@@ -47,10 +45,8 @@ refuseHostModelsForAgents(
 );
 
 // The server knows from the provider's own error whether a judge's model was refused.
-explainHostModelFailuresWith(async (error) => {
-  const denial = getWorkerEvalModelDenialSchema().parse(
-    await callAgentHostService(EVAL_MODEL_DENIAL_SERVICE, null),
-  );
+explainHostModelFailuresWith((error) => {
+  const denial = readModelAccessDenialReport(error);
   return denial ? new ReportedModelAccessDenialError(denial) : error;
 });
 

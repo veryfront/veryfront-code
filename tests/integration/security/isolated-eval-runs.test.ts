@@ -122,6 +122,25 @@ const PROJECT_FILES: Record<string, string> = {
       }).gate()],
     });
   `,
+  "evals/two-judges.eval.ts": `
+    import { datasets, evalAgent, judges } from "veryfront/eval";
+    const ask = (model, record) =>
+      judges.llm.rubric({ model: "veryfront-cloud/openai/" + model })({
+        input: record.input, output: "x", rubric: "Names a city",
+      });
+    export default evalAgent({
+      target: "agent:guide",
+      dataset: datasets.inline([{ id: "one", input: "France" }]),
+      metrics: [],
+      check: async ({ record }) => {
+        const [required, optional] = await Promise.allSettled([
+          ask("gpt-test", record), ask("gpt-other", record),
+        ]);
+        if (required.status !== "fulfilled") throw required.reason;
+        throw new Error("optional: " + optional.reason?.message);
+      },
+    });
+  `,
   "evals/outside.eval.ts": `
     import { datasets, evalAgent } from "veryfront/eval";
     export default evalAgent({
@@ -291,8 +310,8 @@ describe("eval runs in the project worker", () => {
       ensureProjectDiscovery,
       runEval: () => Promise.reject(new Error("must not run here")),
       createEvalAgentAdapter: () => answer,
-      uploadEvalReport: ({ report, reportPath }) => {
-        uploaded.push(report);
+      uploadEvalReport: ({ content, reportPath }) => {
+        uploaded.push(JSON.parse(content!));
         return Promise.resolve(reportPath);
       },
       sleep: () => Promise.resolve(),
@@ -412,6 +431,31 @@ describe("eval runs in the project worker", () => {
     });
   }
 
+  it("blames a refused model on the judge that called it", async () => {
+    seedServedCatalogForTests();
+    installMockFetch(
+      (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const body = await new Request(input, init).text();
+        // The refusal arrives first, so it is there when the other judge fails.
+        if (body.includes("gpt-other")) return Response.json({}, { status: 403 });
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        return Response.json({}, { status: 400 });
+      }) as typeof fetch,
+    );
+    try {
+      const response = await run("two-judges");
+      assertEquals([response.success, response.error], [false, "1 eval record failed"]);
+      assertStringIncludes(
+        uploaded[0]?.records[0]?.error ?? "",
+        "optional: Veryfront Cloud denied",
+      );
+    } finally {
+      restoreMockFetch();
+      clearModelProviders();
+      __resetVeryfrontCloudCatalogForTests();
+    }
+  });
+
   it("stores a report larger than one message to the server", async () => {
     const text = `Paris ${"a".repeat(3_000_000)}`;
     const response = await run("capital", { config: { repetitions: 2 } }, {
@@ -494,6 +538,7 @@ describe("eval runs in the project worker", () => {
         baseDir: PROJECT_DIR,
         runId: "run-1",
         input: undefined,
+        isFailedRecord: (record) => !record.completed,
         readTextFile: () => Promise.reject(new Error("no files")),
         context: { projectId: PROJECT_ID },
         ...options,
@@ -506,7 +551,7 @@ describe("eval runs in the project worker", () => {
     const { outcome, cancelled } = await runUnanswered({ recordTimeoutMs: 100 });
     assert(outcome.status === "fulfilled" && outcome.value.outcome === "report");
     assertEquals(outcome.value.report.summary.failed, 1);
-    assertStringIncludes(outcome.value.report.records[0]?.error ?? "", "did not finish");
+    assertStringIncludes(JSON.parse(outcome.value.records[0]!).error, "did not finish");
     assertEquals(cancelled, ["one"]);
   });
 

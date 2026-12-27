@@ -29,8 +29,6 @@ export const EVAL_CASE_FINISHED_SERVICE = "eval-case-finished";
 
 /** Host service that receives one record of the finished eval's report. */
 export const EVAL_RECORD_SERVICE = "eval-record";
-/** Host service that says whether the last failed model call was refused, and forgets it. */
-export const EVAL_MODEL_DENIAL_SERVICE = "eval-model-denial";
 
 export const getWorkerEvalWorkInputSchema = defineSchema((v) => {
   const text = () => v.string().min(1).max(1024);
@@ -95,21 +93,6 @@ export const getWorkerEvalCaseFinishedSchema = defineSchema((v) =>
     total: v.number().int().min(0),
     repetition: v.number().int().min(1),
   }).strict()
-);
-export const getWorkerEvalModelDenialSchema = defineSchema((v) =>
-  v.object({
-    kind: v.enum([
-      "billing",
-      "spend-limit",
-      "project-required",
-      "unauthorized",
-      "forbidden",
-      "egress-blocked",
-      "inference-policy",
-    ]),
-    code: v.string(),
-    message: v.string(),
-  }).strict().nullable()
 );
 export type WorkerEvalCaseFinished = InferSchema<
   ReturnType<typeof getWorkerEvalCaseFinishedSchema>

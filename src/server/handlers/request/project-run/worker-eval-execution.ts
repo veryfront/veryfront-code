@@ -18,7 +18,7 @@ import { assertProjectRelativeDatasetPath } from "#veryfront/eval/datasets.ts";
 import type { EvalModuleLoader } from "#veryfront/eval/discovery.ts";
 import {
   classifyEvalModelAccessDenial,
-  type EvalModelAccessDenial,
+  createModelAccessDenialReport,
 } from "#veryfront/eval/model-access.ts";
 import { emitEvalRuntimeMetrics } from "#veryfront/eval/runner.ts";
 import type {
@@ -26,11 +26,11 @@ import type {
   EvalExample,
   EvalProgressEvent,
   EvalRecord,
+  EvalReport,
   RunEvalOptions,
 } from "#veryfront/eval/types.ts";
 import {
   EVAL_CASE_FINISHED_SERVICE,
-  EVAL_MODEL_DENIAL_SERVICE,
   EVAL_READ_FILE_SERVICE,
   EVAL_RECORD_SERVICE,
   EVAL_STARTED_SERVICE,
@@ -70,8 +70,8 @@ import {
 const MAX_TARGET_CALLS = 64;
 /** Distinct models the judges of one eval may use. */
 const MAX_JUDGE_MODELS = 64;
-/** Memory the records of one report may take in the server, as JSON. */
-const MAX_REPORT_RECORDS_LENGTH = 128 * 1024 * 1024;
+/** Memory the records of one report may take in the server, which keeps them as JSON text. */
+const MAX_REPORT_RECORDS_LENGTH = 32 * 1024 * 1024;
 
 /** How to run the eval a stand-in was described from. Copies of a stand-in keep it. */
 const WORKER_EVAL = Symbol("worker-eval");
@@ -176,7 +176,9 @@ export function createDatasetFileReader(
 /** How far the eval got, as this server knows it. */
 interface EvalProgress {
   started: boolean;
-  records: EvalRecord[];
+  /** Each record of the report as JSON text: parsed, one can take many times the memory. */
+  records: string[];
+  failedRecords: number;
 }
 
 /** Create them in the run's async context, which they answer in. */
@@ -186,7 +188,6 @@ function createEvalHostServices(
   progress: EvalProgress,
 ): WorkerHostServices {
   let recordsLength = 0;
-  let denial: EvalModelAccessDenial | undefined;
   const { adapters, readTextFile, onProgress, runId, context } = options;
   // Null marks a call that was cancelled before it arrived.
   const calls = new Map<string, AbortController | null>();
@@ -238,19 +239,16 @@ function createEvalHostServices(
       if (!isWorkerEvalRecord(record)) {
         throw INVALID_ARGUMENT.create({ detail: "The eval returned an invalid record" });
       }
-      recordsLength += JSON.stringify(record).length;
+      const text = JSON.stringify(record);
+      recordsLength += text.length;
       if (recordsLength > MAX_REPORT_RECORDS_LENGTH) {
         throw INVALID_ARGUMENT.create({
           detail: "The eval's report is too large. Split its dataset into several evals",
         });
       }
-      progress.records.push(record);
+      progress.records.push(text);
+      if (options.isFailedRecord(record)) progress.failedRecords++;
       return Promise.resolve(null);
-    }),
-    [EVAL_MODEL_DENIAL_SERVICE]: createAgentHostService(() => {
-      const last = denial ?? null;
-      denial = undefined;
-      return Promise.resolve(last);
     }),
     [EVAL_TARGET_SERVICE]: createAgentHostService(callTarget),
     [EVAL_TARGET_CANCEL_SERVICE]: createAgentHostService((input) => {
@@ -288,8 +286,9 @@ function createEvalHostServices(
       : {}),
   }, {
     maxModels: MAX_JUDGE_MODELS,
-    onModelFailure: (error) => {
-      denial = classifyEvalModelAccessDenial(error) ?? denial;
+    explainModelFailure: (error) => {
+      const denial = classifyEvalModelAccessDenial(error);
+      return denial && createModelAccessDenialReport(denial);
     },
   });
 }
@@ -307,18 +306,40 @@ export interface WorkerEvalRunOptions
   /** The run's credential and project, for requests the server sends for the eval's code. */
   context: { authToken?: string; projectId: string; projectSlug?: string };
   onExecutionOwned?: () => void;
+  /** Whether a record counts as failed, read from the record itself. */
+  isFailedRecord: (record: EvalRecord) => boolean;
+}
+
+/** A finished eval. Its report holds no records: they come beside it, as JSON text. */
+export interface WorkerEvalReport {
+  outcome: "report";
+  report: EvalReport;
+  records: readonly string[];
+  failedRecords: number;
+}
+
+/** Put the records of a report into the indented JSON text of that report. */
+export function insertRecords(reportText: string, records: readonly string[]): string {
+  // Only the report's own field is indented by two spaces, and text in it has no line breaks.
+  const field = '\n  "records": []';
+  const start = reportText.indexOf(field);
+  if (start < 0) throw new TypeError("The report has no place for its records");
+  const end = start + field.length;
+  return `${reportText.slice(0, end - 1)}\n    ${records.join(",\n    ")}\n  ]${
+    reportText.slice(end)
+  }`;
 }
 
 /** Run the eval behind a stand-in that {@link createWorkerEvalLoader} loaded. */
 export async function runWorkerEval(
   definition: EvalDefinition,
   options: WorkerEvalRunOptions,
-): Promise<WorkerEvalOutcome> {
+): Promise<Exclude<WorkerEvalOutcome, { outcome: "report" }> | WorkerEvalReport> {
   const target = (definition as EvalStandIn)[WORKER_EVAL];
   if (!target || !definition.source) {
     throw INVALID_ARGUMENT.create({ detail: "This eval was not described by the project worker" });
   }
-  const progress: EvalProgress = { started: false, records: [] };
+  const progress: EvalProgress = { started: false, records: [], failedRecords: 0 };
   const work: WorkerEvalWorkInput = {
     op: "run",
     exportName: target.exportName,
@@ -356,12 +377,17 @@ export async function runWorkerEval(
   // The report describes the eval this run started, whatever its code did.
   const report = {
     ...outcome.report,
-    records: progress.records,
+    records: [],
     runId: options.runId,
     definitionId: definition.id,
     targetKind: definition.targetKind,
     target: definition.target,
   };
   emitEvalRuntimeMetrics(report);
-  return { outcome: "report", report };
+  return {
+    outcome: "report",
+    report,
+    records: progress.records,
+    failedRecords: progress.failedRecords,
+  };
 }

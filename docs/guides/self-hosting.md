@@ -124,7 +124,7 @@ The project worker runs the project's evals too: it loads their datasets and
 runs their metrics and checks. The host calls the eval's agent or tool and the
 models of judges, reads dataset files, and stores the report. A dataset file
 must be inside the project and not a link. The file, and the recorded result of
-each case, may hold up to 10 MiB. Evals are listed without the project's environment variables,
+each case, may hold up to 10 MiB, and all results of a run up to 32 MiB. Evals are listed without the project's environment variables,
 as tasks are. An eval whose own code calls a Veryfront Cloud model through an
 agent fails with an error that names the reason. Use an eval of that agent.
 

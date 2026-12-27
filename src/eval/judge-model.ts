@@ -26,14 +26,13 @@ async function resolveAmbientJudgeModel(
   return resolveModel(resolveRuntimeModel(model ?? DEFAULT_JUDGE_MODEL));
 }
 
-let explainHostModelFailure: (error: unknown) => Promise<unknown> = (error) =>
-  Promise.resolve(error);
+let explainHostModelFailure: (error: unknown) => unknown = (error) => error;
 
 /**
  * @internal A model the host calls fails here without the provider's own
  * error. Let `explain` return the error that a judge fails with instead.
  */
-export function explainHostModelFailuresWith(explain: (error: unknown) => Promise<unknown>): void {
+export function explainHostModelFailuresWith(explain: (error: unknown) => unknown): void {
   explainHostModelFailure = explain;
 }
 
@@ -100,8 +99,7 @@ export async function withJudgeModel<T>(
     );
     return await call(transport.languageModel);
   } catch (error) {
-    signal?.throwIfAborted();
-    throw hostModel ? await explainHostModelFailure(error) : error;
+    throw hostModel ? explainHostModelFailure(error) : error;
   } finally {
     guard.dispose();
   }

@@ -44,15 +44,37 @@ import {
   HOST_AGENT_MODEL_UNARY_OPERATIONS,
   MAX_HOST_AGENT_MODEL_RECORD_CHUNKS,
 } from "./worker-model-bridge.ts";
+import { describeError } from "./worker-agent-host-service.ts";
 
 /** Distinct models one request may route, unless its service allows more. */
 const MAX_MODELS_PER_REQUEST = 8;
 
 export interface HostAgentModelServiceOptions {
   maxModels?: number;
-  /** Sees each failed model call as the provider threw it. The worker does not. */
-  onModelFailure?: (error: unknown) => void;
+  /**
+   * Given a failed call's error as the provider threw it, returns the error the
+   * worker is told instead of the usual curated failure, or undefined.
+   */
+  explainModelFailure?: (error: unknown) => Error | undefined;
 }
+
+/** A failure the service's owner explained, whose details the worker is told. */
+class ExplainedModelFailure extends Error {
+  constructor(override readonly cause: Error) {
+    super(cause.message);
+  }
+}
+
+/** Answer with an explained failure. Any other failure stays a generic one. */
+async function answerExplained(answer: () => Promise<JsonValue>): Promise<unknown> {
+  try {
+    return await answer();
+  } catch (error) {
+    if (error instanceof ExplainedModelFailure) return { error: describeError(error.cause) };
+    throw error;
+  }
+}
+
 /** Admitted application inference runs one request may hold. */
 const MAX_ADMISSIONS_PER_REQUEST = 8;
 /** Model streams one request may hold open. */
@@ -131,7 +153,7 @@ type RunInRequestContext = <T>(fn: () => T) => T;
  */
 export function createHostAgentModelService(
   runInRequestContext: RunInRequestContext,
-  { maxModels = MAX_MODELS_PER_REQUEST, onModelFailure }: HostAgentModelServiceOptions = {},
+  { maxModels = MAX_MODELS_PER_REQUEST, explainModelFailure }: HostAgentModelServiceOptions = {},
 ): WorkerHostServices[string] {
   const binding = Object.freeze({
     allocationId: "project-worker",
@@ -216,7 +238,10 @@ export function createHostAgentModelService(
           resolveModelRuntime: (id) =>
             runInRequestContext(() => resolvePrivate ? resolvePrivate(id) : resolveModel(id)),
           allowedModelIds: new Set([modelId]),
-          ...(onModelFailure ? { onModelFailure } : {}),
+          explainModelFailure: (error) => {
+            const explained = explainModelFailure?.(error);
+            return explained && new ExplainedModelFailure(explained);
+          },
         }),
       );
     }
@@ -419,14 +444,14 @@ export function createHostAgentModelService(
           finish(call.admissionId, call.status);
           return null;
         case "request":
-          return await request(call, signal);
+          return await answerExplained(() => request(call, signal));
         case "cancel":
           requests.get(call.ref)?.abort();
           return null;
         case "stream-open":
           return openStream(call, signal);
         case "stream-read":
-          return await readStream(call.streamId);
+          return await answerExplained(() => readStream(call.streamId));
         case "stream-close":
           await closeStream(call.streamId);
           return null;

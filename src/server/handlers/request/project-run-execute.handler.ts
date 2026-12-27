@@ -5852,6 +5852,8 @@ async function runEvalRequest(
   };
   options.signal?.throwIfAborted();
   let report: EvalReport;
+  let failedRecords: number;
+  let completeReportText = (text: string) => text;
   if (workerEvals) {
     const outcome = await workerEvals.runWorkerEval(definition, {
       adapters,
@@ -5862,6 +5864,7 @@ async function runEvalRequest(
       recordTimeoutMs: runOptions.recordTimeoutMs,
       readTextFile: runOptions.readTextFile ??
         workerEvals.createDatasetFileReader(projectFs, ctx.projectDir),
+      isFailedRecord: evalRecordFailed,
       ...(options.summaryOnly ? { onProgress: logFinishedCase } : {}),
       context: {
         authToken: getRuntimeApiToken(req, ctx),
@@ -5873,19 +5876,24 @@ async function runEvalRequest(
     if (outcome.outcome === "invalid-input") return invalidInput(outcome.errors);
     if (outcome.outcome === "schema-uncompilable") throw uncompilableSchema();
     report = outcome.report;
+    failedRecords = outcome.failedRecords;
+    completeReportText = (text) => workerEvals.insertRecords(text, outcome.records);
   } else {
     options.onExecutionOwned?.();
     report = await deps.runEval(definition, runOptions);
+    failedRecords = countFailedEvalRecords(report);
   }
   options.signal?.throwIfAborted();
-  const failed = Math.max(report.summary.failed, countFailedEvalRecords(report));
+  const failed = Math.max(report.summary.failed, failedRecords);
   const projectReference = ctx.projectSlug ?? request.projectId;
   const requestedReportPath = buildEvalReportPath(report, request);
   let artifact: Record<string, unknown> | null = null;
   let reportPath: string | null = null;
   let uploadError: string | null = null;
   try {
-    const reportContent = serializeEvalReportFile(report, requestedReportPath);
+    const reportContent = completeReportText(
+      serializeEvalReportFile(report, requestedReportPath),
+    );
     artifact = await createEvalReportArtifact(requestedReportPath, reportContent);
     options.signal?.throwIfAborted();
     reportPath = await deps.uploadEvalReport({
