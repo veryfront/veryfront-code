@@ -561,6 +561,7 @@ export function createConnectedLocalRuntime(options: ConnectedLocalRuntimeOption
         encoder.encode({ type: "start", messageId: claim.message_id });
         const streamState = createAgUiEncoderState();
         let leaseFailed = false;
+        let leaseLost = false;
         const failLease = (message: string) => {
           leaseFailed = true;
           clearInterval(renew);
@@ -577,11 +578,19 @@ export function createConnectedLocalRuntime(options: ConnectedLocalRuntimeOption
             if (outcome === "run_terminal") {
               terminalCompleted = true;
               clearInterval(renew);
+              log(
+                `${timestamp()} ${agentLabel} run already ended ${accepted.id}. Local execution stopped.`,
+              );
               controller.abort(new Error("Veryfront local run has already ended."));
               return;
             }
-            if (outcome === "lease_lost") failLease("Veryfront local run lease lost.");
-            else if (!lease) failLease("Veryfront local run lease expired.");
+            if (outcome === "lease_lost") {
+              leaseLost = true;
+              log(
+                `${timestamp()} ${agentLabel} run lease lost ${accepted.id}. Local execution stopped.`,
+              );
+              failLease("Veryfront local run lease lost.");
+            } else if (!lease) failLease("Veryfront local run lease expired.");
             else if (rootWriter) {
               refreshHostedRunEventWriterCapability(rootWriter, {
                 runId: claim!.run_id,
@@ -623,7 +632,7 @@ export function createConnectedLocalRuntime(options: ConnectedLocalRuntimeOption
             if (status !== "completed") controller.abort();
             await renewal;
             await Promise.allSettled(childExecutions.values());
-            if (terminalCompleted) {
+            if (terminalCompleted || leaseLost) {
               streamMirror.dispose();
               await cleanupPlatform();
               active.delete(run);
@@ -681,7 +690,9 @@ export function createConnectedLocalRuntime(options: ConnectedLocalRuntimeOption
           try {
             return await finalization;
           } catch (error) {
-            if (terminalCompleted && !platformCleanupComplete) finalization = undefined;
+            if ((terminalCompleted || leaseLost) && !platformCleanupComplete) {
+              finalization = undefined;
+            }
             throw error;
           }
         };
