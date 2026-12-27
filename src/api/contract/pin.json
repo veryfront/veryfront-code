@@ -2,7 +2,7 @@
   "repository": "veryfront/veryfront-api",
   "commit": "fb5d835c1059cc9ca35b17a4e55328abd457e182",
   "path": "src/api/contracts/generated/openapi.sdk.json",
-  "sha256": "3ab120e1380843269870227160473262457f565c1d5aea2baee6c406f3dce42f",
+  "sha256": "215500df4f0f1d85c184ea019ae8922f43dd09aeb1695a98fb6d6cf237894669",
   "baseSha256": "60519b7bbd35c57f0b8c1781643581162db007a6d7b5c96e302c46a2efc67d32",
   "toolTargets": {
     "repository": "veryfront/veryfront-api",
@@ -51,5 +51,13 @@
     "path": "src/api/contracts/generated/openapi.sdk.json",
     "sourceSha256": "6ba899d6bbf42f1cbe442bd8969dfd1b20b99f4c479b1ab6d7cd2ca043af30fd",
     "change": "Apply only the optional exact name query parameter on listEnvironments."
+  },
+  "apiKeySelfAndIdempotency": {
+    "repository": "veryfront/veryfront-api",
+    "pullRequest": 10105,
+    "commit": "1214f68db7cbcde8502c35baace70b0c18118650",
+    "path": "src/api/contracts/generated/openapi.sdk.json",
+    "sourceSha256": "1ba607eda93b894b3ce0c2fcab174de11a3bfdd6753ca30c4cb069854a97bbbd",
+    "change": "Apply only getApiKeySelf and the createApiKey idempotency-key header, metadata-only 200 replay and 409 conflict response, with its error metadata."
   }
 }

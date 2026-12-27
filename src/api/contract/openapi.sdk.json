@@ -205531,6 +205531,94 @@
                 }
               }
             }
+          },
+          "200": {
+            "description": "Original creation metadata on replay. The secret is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "project_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "format": "uuid"
+                    },
+                    "user_id": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "account_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "format": "uuid"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "key_prefix": {
+                      "type": "string"
+                    },
+                    "expires_at": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "format": "date-time",
+                      "example": "2026-01-01T00:00:00.123Z"
+                    },
+                    "created_at": {
+                      "type": "string",
+                      "format": "date-time",
+                      "example": "2026-01-01T00:00:00.123Z"
+                    },
+                    "scopes": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "scope": {
+                      "type": "string",
+                      "enum": [
+                        "account",
+                        "project"
+                      ],
+                      "description": "Personal keys act as their user across permitted accounts. Account-owned keys are restricted to account_id. Project keys are restricted to project_id."
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "project_id",
+                    "user_id",
+                    "name",
+                    "key_prefix",
+                    "expires_at",
+                    "created_at",
+                    "scopes",
+                    "scope"
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The same Idempotency-Key is in progress or was used with different input",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           }
         },
         "x-documentation-source-tag": "API keys",
@@ -205570,13 +205658,31 @@
               "status": "404"
             },
             {
+              "status": "409"
+            },
+            {
               "status": "500"
             },
             {
               "status": "503"
             }
           ]
-        }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[\\x21-\\x7e]+$",
+              "description": "Optional request key scoped to the caller, credential and project. During retention a matching retry returns 200 with the original metadata only. Save the secret from the first 201 response.",
+              "example": "create-build-key-1"
+            },
+            "required": false,
+            "name": "idempotency-key",
+            "in": "header"
+          }
+        ]
       }
     },
     "/api-keys/{api_key_id}": {
@@ -224763,6 +224869,334 @@
             },
             {
               "status": "500"
+            }
+          ]
+        }
+      }
+    },
+    "/api-keys/self": {
+      "get": {
+        "operationId": "getApiKeySelf",
+        "tags": [
+          "accounts-access/API keys"
+        ],
+        "summary": "Get current API key",
+        "description": "Return the metadata and effective scopes of the API key used for this request, without its secret.",
+        "responses": {
+          "200": {
+            "description": "Calling API key metadata and effective scopes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "project_id": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "uuid"
+                        },
+                        "user_id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "account_id": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "uuid"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "key_prefix": {
+                          "type": "string"
+                        },
+                        "last_used_at": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time",
+                          "example": "2026-01-01T00:00:00.123Z"
+                        },
+                        "expires_at": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time",
+                          "example": "2026-01-01T00:00:00.123Z"
+                        },
+                        "created_at": {
+                          "type": "string",
+                          "format": "date-time",
+                          "example": "2026-01-01T00:00:00.123Z"
+                        },
+                        "updated_at": {
+                          "type": "string",
+                          "format": "date-time",
+                          "example": "2026-01-01T00:00:00.123Z"
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "active",
+                            "expired",
+                            "revoked"
+                          ]
+                        },
+                        "revoked_at": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time",
+                          "example": "2026-01-01T00:00:00.123Z"
+                        },
+                        "scopes": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "scope": {
+                          "type": "string",
+                          "enum": [
+                            "account",
+                            "project"
+                          ],
+                          "description": "Personal keys act as their user across permitted accounts. Account-owned keys are restricted to account_id. Project keys are restricted to project_id."
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "project_id",
+                        "user_id",
+                        "name",
+                        "key_prefix",
+                        "last_used_at",
+                        "expires_at",
+                        "created_at",
+                        "updated_at",
+                        "status",
+                        "revoked_at",
+                        "scopes",
+                        "scope"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "project_id": {
+                          "type": "null"
+                        },
+                        "user_id": {
+                          "type": "null"
+                        },
+                        "account_id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "key_prefix": {
+                          "type": "string"
+                        },
+                        "last_used_at": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time",
+                          "example": "2026-01-01T00:00:00.123Z"
+                        },
+                        "expires_at": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time",
+                          "example": "2026-01-01T00:00:00.123Z"
+                        },
+                        "created_at": {
+                          "type": "string",
+                          "format": "date-time",
+                          "example": "2026-01-01T00:00:00.123Z"
+                        },
+                        "updated_at": {
+                          "type": "string",
+                          "format": "date-time",
+                          "example": "2026-01-01T00:00:00.123Z"
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "active",
+                            "expired",
+                            "revoked"
+                          ]
+                        },
+                        "revoked_at": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time",
+                          "example": "2026-01-01T00:00:00.123Z"
+                        },
+                        "scopes": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "scope": {
+                          "type": "string",
+                          "enum": [
+                            "account",
+                            "project"
+                          ],
+                          "description": "Personal keys act as their user across permitted accounts. Account-owned keys are restricted to account_id. Project keys are restricted to project_id."
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "project_id",
+                        "user_id",
+                        "account_id",
+                        "name",
+                        "key_prefix",
+                        "last_used_at",
+                        "expires_at",
+                        "created_at",
+                        "updated_at",
+                        "status",
+                        "revoked_at",
+                        "scopes",
+                        "scope"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "API key not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Server error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "internal: authentication state is temporarily unavailable and the request was not processed; retry shortly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "x-documentation-source-tag": "API keys",
+        "x-canonical-documentation": {
+          "domain": "accounts-access",
+          "resource": "API keys",
+          "subgroup": "API keys",
+          "name": "Get current API key",
+          "description": "Return the metadata and effective scopes of the API key used for this request, without its secret.",
+          "operationId": "getApiKeySelf"
+        },
+        "x-veryfront-operation": {
+          "contractId": "getApiKeySelf",
+          "domain": "identity-access",
+          "resource": "API keys",
+          "subgroup": "API keys",
+          "audience": "public",
+          "sdk": {
+            "call": "ApiKey.getSelf",
+            "scope": "root",
+            "resource": "ApiKey",
+            "method": "getSelf",
+            "receiver": "static"
+          },
+          "requires": [],
+          "errors": [
+            {
+              "status": "400"
+            },
+            {
+              "status": "401"
+            },
+            {
+              "status": "403"
+            },
+            {
+              "status": "404"
+            },
+            {
+              "status": "500"
+            },
+            {
+              "status": "503"
             }
           ]
         }

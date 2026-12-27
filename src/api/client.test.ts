@@ -17,6 +17,71 @@ function recorder() {
   return { calls, config };
 }
 describe("generated API request transport", () => {
+  it("reads the calling key metadata without a secret", async () => {
+    const { createIdentityAccessApi } = await import("./identity-access.generated.ts");
+    const record = {
+      id: "22222222-2222-4222-8222-222222222222",
+      project_id: null,
+      user_id: "33333333-3333-4333-8333-333333333333",
+      account_id: null,
+      name: "Read-only key",
+      key_prefix: "vf_example",
+      last_used_at: null,
+      expires_at: null,
+      created_at: "2026-01-01T00:00:00.000Z",
+      updated_at: "2026-01-01T00:00:00.000Z",
+      status: "active",
+      revoked_at: null,
+      scopes: ["read"],
+      scope: "account",
+    } satisfies ApiResult<"getApiKeySelf", false>;
+    const { config, calls } = recorder();
+    config.transport = {
+      request(path, init) {
+        calls.push({ path, init });
+        return Promise.resolve(record);
+      },
+    };
+    const result = await createIdentityAccessApi(config).getApiKeySelf();
+    assertEquals(calls[0]?.path, "/api-keys/self");
+    assertEquals(calls[0]?.init?.method, "GET");
+    assertEquals(result, record);
+    assertEquals("key" in result, false);
+  });
+
+  it("sends the creation idempotency header and accepts metadata-only replay", async () => {
+    const { createIdentityAccessApi } = await import("./identity-access.generated.ts");
+    const { config, calls } = recorder();
+    const body = { name: "Build key", scopes: ["read"] };
+    const api = createIdentityAccessApi(config);
+    await api.createApiKey({ body, headers: { "idempotency-key": "create-build-key-1" } });
+    assertEquals(calls[0]?.path, "/api-keys");
+    assertEquals(calls[0]?.init?.method, "POST");
+    assertEquals(calls[0]?.init?.body, JSON.stringify(body));
+    assertEquals(new Headers(calls[0]?.init?.headers).get("idempotency-key"), "create-build-key-1");
+    // The first response has a secret; retries return only the original metadata.
+    type Responses = import("./contract/api.generated.ts").operations["createApiKey"]["responses"];
+    const replay = {
+      id: "22222222-2222-4222-8222-222222222222",
+      project_id: null,
+      user_id: "33333333-3333-4333-8333-333333333333",
+      scope: "account",
+      name: body.name,
+      key_prefix: "vf_example",
+      created_at: "2026-01-01T00:00:00.000Z",
+      expires_at: null,
+      scopes: body.scopes,
+    } satisfies Responses[200]["content"]["application/json"];
+    config.transport = { request: () => Promise.resolve(replay) };
+    assertEquals(
+      await api.createApiKey({ body, headers: { "idempotency-key": "create-build-key-1" } }),
+      replay,
+    );
+    type Conflict = Responses[409]["content"]["application/problem+json"];
+    const conflict: Conflict = { type: "about:blank", title: "Conflict", status: 409 };
+    assertEquals(conflict.status, 409);
+  });
+
   it("sends the exact environment name with the pagination cursor", async () => {
     const { createRuntimeApi } = await import("./runtime.generated.ts");
     const { config, calls } = recorder();
