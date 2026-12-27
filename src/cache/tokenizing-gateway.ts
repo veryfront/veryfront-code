@@ -14,7 +14,7 @@
  */
 
 import { logger } from "#veryfront/utils";
-import type { CacheBackend } from "./types.ts";
+import type { CacheBackend, CacheReadOptions } from "./types.ts";
 import { buildBatchResults } from "./batch-results.ts";
 import { assertPortableCode, detokenizeAllCachePaths, tokenizeAllVeryFrontPaths } from "./paths.ts";
 
@@ -71,7 +71,7 @@ export interface CodeCacheGateway {
   get(key: string): Promise<string | null>;
 
   /** Get raw entries without detokenizing their JSON envelopes. */
-  getBatch?(keys: string[]): Promise<Map<string, string | null>>;
+  getBatch?(keys: string[], options?: CacheReadOptions): Promise<Map<string, string | null>>;
 
   /**
    * Store raw data in cache (no tokenization).
@@ -248,10 +248,17 @@ export class TokenizingCacheGateway implements CodeCacheGateway {
   }
 
   /** Get raw entries without changing tokenized values inside JSON envelopes. */
-  async getBatch(keys: string[]): Promise<Map<string, string | null>> {
-    if (this.backend.getBatch) return await this.backend.getBatch(keys);
-    const values = await Promise.all(keys.map((key) => this.backend.get(key)));
-    return new Map(keys.map((key, index) => [key, values[index] ?? null]));
+  async getBatch(keys: string[], options?: CacheReadOptions): Promise<Map<string, string | null>> {
+    if (keys.length === 0) return new Map();
+    if (this.backend.getBatch) return await this.backend.getBatch(keys, options);
+
+    // Without a native batch these reads are already independent. A failed
+    // read must not discard its neighbours or cause a second round of GETs.
+    const values = new Map<string, string | null>();
+    await Promise.allSettled(
+      keys.map(async (key) => values.set(key, await this.backend.get(key, options))),
+    );
+    return buildBatchResults(keys, (key) => values.get(key) ?? null);
   }
 
   /**

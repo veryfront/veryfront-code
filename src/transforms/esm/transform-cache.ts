@@ -2,7 +2,7 @@ import { getRequestCacheContext } from "#veryfront/cache/request-cache-batcher.t
 import { resolveCacheRequestAuthority } from "#veryfront/cache/request-authority.ts";
 import { buildImmutableL1Scope } from "#veryfront/cache/immutable-l1.ts";
 import { getCacheBaseDir } from "#veryfront/utils/cache-dir.ts";
-import { MAX_BATCH_SIZE } from "#veryfront/utils/constants/limits.ts";
+import { READ_BATCH_MAX_KEYS, readCacheChunkWithFallback } from "./http-cache-batcher.ts";
 import { registerCache } from "#veryfront/utils/memory/index.ts";
 import { logger as baseLogger } from "#veryfront/utils";
 import { buildTransformCacheKey } from "#veryfront/cache/keys.ts";
@@ -356,15 +356,8 @@ export function generateCacheKey(
   return buildTransformCacheKey(filePath, contentHash, ssr, studioEmbed, options);
 }
 
-/** Only concurrent reads share a result; later reads observe writes and retries.
- * Scope queues by request, gateway, authority and cache directory.
- */
 type TransformGateway = NonNullable<ReturnType<typeof getEffectiveCacheGateway>>;
-interface PendingTransformRead {
-  promise: Promise<string | null>;
-  resolve: (value: string | null) => void;
-  reject: (error: unknown) => void;
-}
+type PendingTransformRead = PromiseWithResolvers<string | null>;
 interface TransformReadQueue {
   pending: Map<string, PendingTransformRead>;
   waiting: Map<string, PendingTransformRead>;
@@ -372,56 +365,63 @@ interface TransformReadQueue {
 }
 const transformReads = new WeakMap<object, WeakMap<object, Map<string, TransformReadQueue>>>();
 
-async function getRawTransform(gateway: TransformGateway, key: string): Promise<string | null> {
+function transformReadQueue(
+  request: object,
+  gateway: TransformGateway,
+  scopeKey: string,
+): TransformReadQueue {
+  let gateways = transformReads.get(request);
+  if (!gateways) {
+    gateways = new WeakMap();
+    transformReads.set(request, gateways);
+  }
+  let scopes = gateways.get(gateway);
+  if (!scopes) {
+    scopes = new Map();
+    gateways.set(gateway, scopes);
+  }
+  let queue = scopes.get(scopeKey);
+  if (!queue) {
+    queue = { pending: new Map(), waiting: new Map(), timer: null };
+    scopes.set(scopeKey, queue);
+  }
+  return queue;
+}
+
+async function flushTransformReads(
+  gateway: TransformGateway,
+  reads: TransformReadQueue,
+): Promise<void> {
+  if (reads.timer !== null) clearTimeout(reads.timer);
+  reads.timer = null;
+  const batch = reads.waiting;
+  reads.waiting = new Map();
+  const values = await readCacheChunkWithFallback(gateway, [...batch.keys()]);
+  for (const [key, read] of batch) {
+    reads.pending.delete(key);
+    read.resolve(values.get(key) ?? null);
+  }
+}
+
+/** Share only concurrent reads. Later reads must observe writes and retries. */
+function getRawTransform(gateway: TransformGateway, key: string): Promise<string | null> {
   const request = getRequestCacheContext();
+  if (!request || gateway.type === "memory" || !gateway.getBatch) return gateway.get(key);
   const authority = resolveCacheRequestAuthority();
   const scope = buildImmutableL1Scope(gateway.type, authority);
-  if (!request || scope === null || gateway.type === "memory" || !gateway.getBatch) {
-    return await gateway.get(key);
-  }
+  if (scope === null) return gateway.get(key);
+
   const scopeKey = `${getCacheBaseDir()}\0${authority.tokenSource}\0${scope}`;
-  let gateways = transformReads.get(request);
-  if (!gateways) transformReads.set(request, gateways = new WeakMap());
-  let scopes = gateways.get(gateway);
-  if (!scopes) gateways.set(gateway, scopes = new Map());
-  let queue = scopes.get(scopeKey);
-  if (!queue) scopes.set(scopeKey, queue = { pending: new Map(), waiting: new Map(), timer: null });
-  const reads = queue;
+  const reads = transformReadQueue(request, gateway, scopeKey);
   const existing = reads.pending.get(key);
-  if (existing) return await existing.promise;
-  let resolve!: PendingTransformRead["resolve"];
-  let reject!: PendingTransformRead["reject"];
-  const promise = new Promise<string | null>((accept, fail) => {
-    resolve = accept;
-    reject = fail;
-  });
-  const read = { promise, resolve, reject };
+  if (existing) return existing.promise;
+
+  const read = Promise.withResolvers<string | null>();
   reads.pending.set(key, read);
   reads.waiting.set(key, read);
-  const flush = async (): Promise<void> => {
-    if (reads.timer) clearTimeout(reads.timer);
-    reads.timer = null;
-    const pending = new Map(reads.waiting);
-    reads.waiting.clear();
-    const keys = [...pending.keys()];
-    try {
-      const values = keys.length === 1
-        ? new Map([[keys[0]!, await gateway.get(keys[0]!)]])
-        : await gateway.getBatch!(keys);
-      for (const [key, read] of pending) {
-        if (reads.pending.get(key) === read) reads.pending.delete(key);
-        read.resolve(values.get(key) ?? null);
-      }
-    } catch (error) {
-      for (const [key, read] of pending) {
-        if (reads.pending.get(key) === read) reads.pending.delete(key);
-        read.reject(error);
-      }
-    }
-  };
-  if (reads.waiting.size >= MAX_BATCH_SIZE) void flush();
-  else reads.timer ??= setTimeout(() => void flush(), 1);
-  return await promise;
+  if (reads.waiting.size >= READ_BATCH_MAX_KEYS) void flushTransformReads(gateway, reads);
+  else reads.timer ??= setTimeout(() => void flushTransformReads(gateway, reads), 1);
+  return read.promise;
 }
 
 export async function getCachedTransformAsync(

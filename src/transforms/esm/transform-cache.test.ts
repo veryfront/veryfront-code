@@ -3,8 +3,13 @@ import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { runWithCacheBatching } from "#veryfront/cache/request-cache-batcher.ts";
 import { runWithRuntimeRequestContext } from "#veryfront/platform/runtime-request-context.ts";
+import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { FakeTime } from "#std/testing/time";
-import { type CacheBackend, createTokenizingGateway } from "#veryfront/cache/backend.ts";
+import {
+  ApiCacheBackend,
+  type CacheBackend,
+  createTokenizingGateway,
+} from "#veryfront/cache/backend.ts";
 import { CACHE_DIR_TOKEN } from "#veryfront/cache/paths.ts";
 import { getCacheBaseDir, runWithCacheDir } from "#veryfront/utils/cache-dir.ts";
 import {
@@ -1510,7 +1515,7 @@ describe("transform cache request batches", () => {
           ),
         );
       });
-      assertEquals(calls.sort(), ["one", "two"]);
+      assertEquals(calls.toSorted(), ["one", "two"]);
       assertEquals(forbiddenBatches, 0);
     } finally {
       __injectCachesForTests(null);
@@ -1558,7 +1563,7 @@ describe("transform cache request batches", () => {
       });
       await getCachedTransformAsync("outside");
       assertEquals(batches, 0);
-      assertEquals(calls.sort(), [
+      assertEquals(calls.toSorted(), [
         "first:a",
         "first:b",
         "first:c",
@@ -1573,10 +1578,12 @@ describe("transform cache request batches", () => {
   });
   it("retries rejected batches and coalesces identical pending keys", async () => {
     let batches = 0;
+    const singles: string[] = [];
     const backend: CacheBackend = {
       type: "api",
-      get: () => {
-        throw new Error("expected a batch");
+      get: (key) => {
+        singles.push(key);
+        throw new Error("single read failed");
       },
       getBatch: (keys) => {
         batches++;
@@ -1608,24 +1615,98 @@ describe("transform cache request batches", () => {
           ]);
           assertEquals(values.map((value) => value?.code), ["a", "a", "b"]);
           assertEquals(batches, 2);
+          assertEquals(singles, ["a", "b"]);
         }));
     } finally {
       __injectCachesForTests(null);
     }
   });
-  it("gateway raw batches preserve JSON tokens with and without backend batching", async () => {
-    const raw = JSON.stringify({ code: `${CACHE_DIR_TOKEN}/bundle.js` });
+  async function readInRequest(backend: CacheBackend, keys: string[]) {
+    __injectCachesForTests({
+      cacheBackend: createTokenizingGateway(backend, "test-transform"),
+      localFallback: new Map(),
+    });
+    try {
+      const entries = await runWithRuntimeRequestContext({
+        projectId: "project",
+        projectSlug: "project",
+        token: "token",
+        productionMode: true,
+      }, () => runWithCacheBatching(() => Promise.all(keys.map(getCachedTransformAsync))));
+      return entries.map((entry) => entry?.code);
+    } finally {
+      __injectCachesForTests(null);
+    }
+  }
+
+  it("recovers individual hits when the API batch exceeds the response limit", async () => {
+    const backend = new ApiCacheBackend({
+      apiBaseUrl: "https://93.184.216.34",
+      apiToken: "test-explicit-token",
+      maxResponseBytes: 512,
+      circuitBreakerName: "transform-cache-batch-overflow",
+    });
+    const keys = ["a", "b", "c"];
+    const entry = (key: string) => ({
+      key,
+      found: true,
+      value: JSON.stringify({ code: key.repeat(256), hash: "h", timestamp: 1 }),
+    });
+    const requests: string[] = [];
+    await withMockFetch((input, init) => {
+      const path = new URL(String(input)).pathname;
+      const key = path.slice(path.lastIndexOf("/") + 1);
+      requests.push(key);
+      if (init?.method === "POST") return Promise.resolve(Response.json({ data: keys.map(entry) }));
+      return Promise.resolve(Response.json(entry(key)));
+    }, async () => {
+      const values = await readInRequest(backend, keys);
+      assertEquals(values, keys.map((key) => key.repeat(256)));
+      assertEquals(requests.toSorted(), ["a", "b", "c", "read"]);
+    });
+  });
+
+  it("does not fan out a timeout or credential refusal into individual requests", async () => {
+    for (const failure of ["timeout", "refused"]) {
+      const backend = new ApiCacheBackend({
+        apiBaseUrl: "https://93.184.216.34",
+        apiToken: "test-explicit-token",
+        circuitBreakerName: `transform-cache-batch-${failure}`,
+      });
+      const methods: string[] = [];
+      await withMockFetch((_input, init) => {
+        methods.push(init?.method ?? "GET");
+        return failure === "timeout"
+          ? Promise.reject(new DOMException("Request timed out", "AbortError"))
+          : Promise.resolve(new Response(null, { status: 403 }));
+      }, async () => {
+        assertEquals(await readInRequest(backend, ["a", "b"]), [undefined, undefined]);
+        assertEquals(methods, ["POST"]);
+      });
+    }
+  });
+
+  it("limits each response to 16 transforms and isolates failed fallback reads", async () => {
+    const batches: number[] = [];
+    const keys = Array.from({ length: 18 }, (_, i) => String(i));
+    const singles: string[] = [];
     const backend: CacheBackend = {
       type: "api",
-      get: () => Promise.resolve(raw),
+      get: (key) => {
+        singles.push(key);
+        if (key === "1") throw new Error("unavailable");
+        return Promise.resolve(JSON.stringify({ code: key, hash: "h", timestamp: 1 }));
+      },
+      getBatch: (chunk) => {
+        batches.push(chunk.length);
+        return Promise.reject(new Error("batch unavailable"));
+      },
       set: () => Promise.resolve(),
       del: () => Promise.resolve(),
     };
-    const gateway = createTokenizingGateway(backend, "raw-test");
-    assertEquals(await gateway.getBatch(["a", "b"]), new Map([["a", raw], ["b", raw]]));
-    backend.getBatch = (keys) =>
-      Promise.resolve(new Map(keys.map((key) => [key, key === "a" ? raw : null])));
-    assertEquals(await gateway.getBatch(["a", "b"]), new Map([["a", raw], ["b", null]]));
-    assertEquals(await gateway.getBatch([]), new Map());
+    const values = await readInRequest(backend, keys);
+    assertEquals(batches, [16, 2]);
+    assertEquals(singles.toSorted(), keys.toSorted());
+    assertEquals(values, keys.map((key) => key === "1" ? undefined : key));
   });
 });
