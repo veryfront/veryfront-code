@@ -14,7 +14,10 @@
 import type { EntryStatus } from "../api/public-api-policy.ts";
 import {
   documentedExports,
+  type NameStatuses,
   readEntryStatuses,
+  readNameStatuses,
+  stableNamesNote,
   SYNTHETIC_PARENTS,
 } from "./entry-statuses.ts";
 import { parseArgs } from "#std/flags";
@@ -359,8 +362,6 @@ const DESCRIPTIONS: Record<string, Record<string, string>> = {
     parseJsonBody: "Parse and validate JSON body",
     parseFormData: "Parse multipart form data",
     parseQueryParams: "Parse and validate query params",
-    sanitizeData:
-      "Sanitize data to prevent XSS and prototype pollution attacks",
     createValidationError: "Create an input validation error.",
     CommonSchemas: "Built-in Zod schemas (email, URL, etc.)",
     INPUT_VALIDATION_FAILED:
@@ -756,7 +757,6 @@ const DESCRIPTIONS: Record<string, Record<string, string>> = {
     getRemoteIntegrationToolDefinitions:
       "List integration tool definitions, returning an empty list when discovery is unavailable",
     runRemoteIntegrationTool: "Run a remote integration tool through the API",
-    executeRemoteIntegrationTool: "Deprecated. Use `runRemoteIntegrationTool`",
     listConnectors: "Return readonly array of all connectors",
     registerIntegrationMCP:
       "Register integration tools into the MCP tool registry",
@@ -797,6 +797,7 @@ const DESCRIPTIONS: Record<string, Record<string, string>> = {
 // ---------------------------------------------------------------------------
 
 let entryStatuses = new Map<string, EntryStatus>();
+let names: NameStatuses = { stableNames: new Map(), betaNames: new Map() };
 
 const STATUS_NOTES: Partial<Record<EntryStatus, string>> = {
   beta: "**Beta:** this import path can change in a minor release.",
@@ -816,9 +817,22 @@ function pageStatus(
   return statuses.size === 1 ? [...statuses][0] : undefined;
 }
 
-function statusNote(exportPath: string): string | undefined {
+function statusNote(exportPath: string, exports: CategorizedExports): string | undefined {
   const status = entryStatuses.get(exportPath);
+  const stableNames = names.stableNames.get(exportPath);
+  if (status === "stable" && stableNames) {
+    return stableNamesNote(stableNames, Object.values(exports).flat().map(({ name }) => name));
+  }
   return status && STATUS_NOTES[status];
+}
+
+/** The table text of an export, marked when it is less stable than its path. */
+function descriptionCell(
+  exportPath: string,
+  item: { name: string; description: string },
+): string {
+  const note = names.betaNames.get(exportPath)?.has(item.name) ? "**Beta.** " : "";
+  return escapeMarkdownTableCell(`${note}${item.description}`.trim());
 }
 
 const API_REFERENCE_INDEX_DESCRIPTIONS: Record<string, string> = {
@@ -856,7 +870,6 @@ const API_REFERENCE_INDEX_DESCRIPTIONS: Record<string, string> = {
   "veryfront/tool": "Tool definitions and execution.",
   "veryfront/ui":
     "UI primitives - the base layer for veryfront/chat components.",
-  "veryfront/utils": "Runtime utilities.",
   "veryfront/workflow": "Workflows.",
 };
 
@@ -905,6 +918,7 @@ function createDeepImport(
 function getModuleGroups(): ModuleGroup[] {
   const denoConfig = JSON.parse(Deno.readTextFileSync(`${ROOT}/deno.json`));
   entryStatuses = readEntryStatuses(ROOT);
+  names = readNameStatuses(ROOT);
   const exports = documentedExports<string>(
     denoConfig.exports ?? {},
     entryStatuses,
@@ -2481,7 +2495,9 @@ function generateMD(
   // The page title and description come from frontmatter and are rendered by
   // the docs shell. Do not emit the description as body copy, or API reference
   // pages show duplicate subtitles.
-  const note = status && STATUS_NOTES[status];
+  const note = entry.isSynthetic
+    ? status && STATUS_NOTES[status]
+    : statusNote(entry.exportPath, exports);
   if (note) lines.push(note, "");
   if (entry.isSynthetic) {
     lines.push(
@@ -2592,7 +2608,7 @@ function generateMD(
       lines.push("|------|-------------|--------|");
       for (const e of items) {
         lines.push(
-          `| \`${e.name}\` | ${escapeMarkdownTableCell(e.description)} | ${
+          `| \`${e.name}\` | ${descriptionCell(entry.exportPath, e)} | ${
             sourceCell(e)
           } |`,
         );
@@ -2612,7 +2628,7 @@ function generateMD(
     for (const di of deepImports) {
       lines.push(`### \`${di.deep.importPath}\``);
       lines.push("");
-      const note = statusNote(di.deep.exportPath);
+      const note = statusNote(di.deep.exportPath, di.exports);
       if (note) lines.push(note, "");
       if (di.jsdoc.description) {
         lines.push(di.jsdoc.description);
@@ -2652,7 +2668,7 @@ function generateMD(
         for (const item of items) {
           lines.push(
             `| \`${item.name}\` | ${
-              escapeMarkdownTableCell(item.description)
+              descriptionCell(di.deep.exportPath, item)
             } | ${sourceCell(item)} |`,
           );
         }

@@ -1,7 +1,7 @@
 import { assert, assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import type { DecisionCallOptions, DecisionQuestion } from "veryfront/provider/types";
-import { ProviderRateLimitError, ProviderRequestError } from "veryfront/provider/shared";
+import type { DecisionCallOptions, DecisionQuestion } from "veryfront/internal/provider/types";
+import { ProviderRateLimitError, ProviderRequestError } from "veryfront/internal/provider/shared";
 import { createOpenAIProviderDecisions, OpenAIProvider } from "./index.ts";
 
 const predicate = {

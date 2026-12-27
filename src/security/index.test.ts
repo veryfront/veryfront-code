@@ -2,6 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import * as securityModule from "./index.ts";
+import * as publicSecurityModule from "./public.ts";
 import { AuthHandler } from "./http/auth.ts";
 import { isValidSecurityConfig, loadSecurityConfig, SecurityConfigLoader } from "./http/config.ts";
 import { setCors } from "./http/middleware/index.ts";
@@ -13,18 +14,15 @@ describe("security/index.ts exports", () => {
       await Deno.readTextFile(new URL("../../deno.json", import.meta.url)),
     ) as { exports?: Record<string, string> };
 
-    assertEquals(denoConfig.exports?.["./security"], "./src/security/index.ts");
+    assertEquals(denoConfig.exports?.["./security"], "./src/security/public.ts");
 
-    const publicSecurityModule = await import("veryfront/security");
     assertEquals(publicSecurityModule.AuthHandler, AuthHandler);
     assertEquals(publicSecurityModule.SecurityConfigLoader, SecurityConfigLoader);
-    assertEquals(publicSecurityModule.loadSecurityConfig, loadSecurityConfig);
-    assertEquals(publicSecurityModule.validatePathSync, validatePathSync);
   });
 
   it("keeps the public runtime surface explicit", () => {
     assertEquals(
-      Object.keys(securityModule).sort(),
+      Object.keys(publicSecurityModule).sort(),
       [
         "AuthHandler",
         "BUILD_HELPER_PERMISSIONS",
@@ -61,14 +59,12 @@ describe("security/index.ts exports", () => {
         "generateNonce",
         "getSecurityHeader",
         "handleCORSPreflight",
-        "isValidSecurityConfig",
         "isPreflightRequest",
         "isRequestBodyTooLargeError",
         "parseFormData",
         "parseJsonBody",
         "parseQueryParams",
         "readBodyWithLimit",
-        "sanitizeData",
         "sanitizePathForDisplay",
         "setCors",
         "shouldApplyCORS",
@@ -79,9 +75,7 @@ describe("security/index.ts exports", () => {
         "validatePath",
         "validateLexicalPath",
         "validateRequestLimits",
-        "validatePathSync",
         "wrapAdapterWithSecurity",
-        "loadSecurityConfig",
       ].sort(),
     );
   });

@@ -16,6 +16,8 @@ export interface RenderGenerationExecutor {
 
 export interface RenderGenerationOptions {
   executor: RenderGenerationExecutor;
+  /** Interrupt unfinished streams when their executor exits, even during a drain. */
+  executorExit?: AbortSignal;
   /** Release this owner's artifact references; retry safely after failure. */
   releaseArtifacts(): Promise<void>;
   /** Explicit admission budget. There is no hidden queue. */
@@ -35,6 +37,7 @@ export interface RenderGenerationOptions {
 export class RenderGeneration {
   readonly #render: RenderGenerationExecutor["render"];
   readonly #stop: RenderGenerationExecutor["stop"];
+  readonly #executorExit?: AbortSignal;
   readonly #releaseArtifacts: RenderGenerationOptions["releaseArtifacts"];
   readonly #maxConcurrentRenders: number;
   readonly #drainTimeoutMs: number;
@@ -59,6 +62,7 @@ export class RenderGeneration {
     const { executor, releaseArtifacts } = options;
     this.#render = executor.render.bind(executor);
     this.#stop = executor.stop.bind(executor);
+    this.#executorExit = options.executorExit;
     this.#releaseArtifacts = releaseArtifacts.bind(options);
     this.#maxConcurrentRenders = maxConcurrentRenders;
     this.#drainTimeoutMs = drainTimeoutMs;
@@ -95,6 +99,7 @@ export class RenderGeneration {
         finish,
         request.signal,
         { highWaterMark: 0 },
+        { failureSignal: this.#executorExit },
       );
     } catch (error) {
       finish();

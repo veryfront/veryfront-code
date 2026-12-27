@@ -19661,6 +19661,203 @@ describe("server/handlers/request/project-run-execute.handler cancellation", () 
     assertEquals(callback.init.body, "{}");
   });
 
+  function observableStopHeaders() {
+    return {
+      "x-veryfront-run-stop-token": `header.${
+        btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1_000) + 60 }))
+      }.signature`,
+    };
+  }
+
+  for (const kind of ["task", "tool"] as const) {
+    it(`preserves a ${kind} failure when the deadline passes during the settlement check`, async () => {
+      const clock = manualTaskDeadlineClock();
+      const checking = Promise.withResolvers<void>();
+      const reply = Promise.withResolvers<void>();
+      let failed = false;
+      const handler = new ProjectRunExecuteHandler(
+        createDeps({
+          ensureProjectDiscovery: async (ctx) => {
+            const discovery = await createDeps().ensureProjectDiscovery(ctx);
+            discovery.tools.set(
+              "sync",
+              tool({
+                id: "sync",
+                description: "Sync",
+                inputSchema: defineSchema((v) => v.object({}))(),
+                execute: async () => ({}),
+              }),
+            );
+            return discovery;
+          },
+          runTask: async () => {
+            failed = true;
+            if (kind === "tool") throw new Error("Sync failed");
+            return { success: false, error: "Sync failed", durationMs: 1 };
+          },
+        }),
+        clock,
+      );
+      const signed = await signedRequest("/api/control-plane/runs/run_sync_failure/execute", {
+        runId: "run_sync_failure",
+        kind,
+        target: kind === "task" ? "task:sync-calendar-events" : "tool:sync",
+        projectId: "proj-1",
+        deadlineAt: new Date(clock.now() + 25).toISOString(),
+      }, observableStopHeaders());
+      await withMockFetch(async (input) => {
+        assertStringIncludes(String(input), "/cancellation-status");
+        if (failed) {
+          checking.resolve();
+          await reply.promise;
+        }
+        return Response.json({ stop_requested: false });
+      }, async () => {
+        const pending = handler.handle(signed.request, createCtx(signed.publicKeyPem));
+        try {
+          await waitForBarrier(checking.promise, "missing settlement check");
+          clock.advance(25);
+        } finally {
+          reply.resolve();
+        }
+        const { response } = await pending;
+        assertExists(response);
+        const body = await response.json();
+        assertEquals(body.error, "Sync failed", JSON.stringify(body));
+      });
+    });
+  }
+
+  for (
+    const scenario of [
+      "expired task",
+      "failed workflow",
+      "unowned workflow",
+      "completed workflow",
+    ] as const
+  ) {
+    it(`checks for cancellation after local failure only: ${scenario}`, async () => {
+      const expired = scenario === "expired task";
+      const confirmed = expired || scenario === "failed workflow";
+      const acknowledged = Promise.withResolvers<void>();
+      let starts = 0;
+      const reads: AbortSignal[] = [];
+      let callbacks = 0;
+      const handler = new ProjectRunExecuteHandler(createDeps({
+        runTask: async () => {
+          starts++;
+          return { success: true, durationMs: 0 };
+        },
+        createWorkflowClient: () => ({
+          register: () => {},
+          start: async () => ({ runId: "run_local_stop", settled: async () => {} }),
+          getRun: async () => ({
+            status: scenario === "completed workflow" ? "completed" : "failed",
+          }),
+          cancel: async () => {},
+          waitForExecutionStopped: async () => scenario !== "unowned workflow",
+          destroy: async () => {},
+        }),
+      }));
+      const signed = await signedRequest("/api/control-plane/runs/run_local_stop/execute", {
+        runId: "run_local_stop",
+        kind: expired ? "task" : "workflow",
+        target: expired ? "task:sync-calendar-events" : "workflow:publish",
+        projectId: "proj-1",
+        ...(expired ? { deadlineAt: "2000-01-01T00:00:00Z" } : {}),
+      }, observableStopHeaders());
+      await withMockFetch(async (input, init) => {
+        if (String(input).endsWith("/cancellation-status")) {
+          const signal = observeFetchRequestInit(init).signal;
+          assertExists(signal);
+          reads.push(signal);
+          return Response.json({ stop_requested: expired || reads.length > 1 });
+        }
+        assertStringIncludes(String(input), "/cancellation-ack");
+        callbacks++;
+        acknowledged.resolve();
+        return Response.json({ acknowledged: true });
+      }, async () => {
+        const { response } = await handler.handle(signed.request, createCtx(signed.publicKeyPem));
+        assertExists(response);
+        const body = await response.json();
+        if (expired) assertEquals(body.error_code, "RUN_TIMEOUT");
+        else assertEquals(body.success, scenario === "completed workflow");
+        // An expired task can retire the initial poll before it reaches the transport.
+        // Only a fresh settlement read can still have a live signal.
+        assertEquals(reads.filter((signal) => !signal.aborted).length, confirmed ? 1 : 0);
+        if (!expired) assertEquals(reads.length, confirmed ? 2 : 1);
+        if (confirmed) await waitForBarrier(acknowledged.promise, "no stop acknowledgement");
+      });
+      assertEquals(starts, 0);
+      assertEquals(callbacks, confirmed ? 1 : 0);
+    });
+  }
+
+  for (
+    const cancellation of [false, true, "refused", "malformed", "oversized", "unavailable"] as const
+  ) {
+    it(`rechecks canonical cancellation after task settlement without transport abort (${cancellation})`, async () => {
+      const started = Promise.withResolvers<void>();
+      const settled = Promise.withResolvers<void>();
+      const firstStatus = Promise.withResolvers<void>();
+      const controller = new AbortController();
+      let stopRequested = false;
+      let statusReads = 0;
+      let executionSettled = false;
+      const acknowledgements: boolean[] = [];
+      const handler = new ProjectRunExecuteHandler(createDeps({
+        runTask: async () => {
+          started.resolve();
+          await settled.promise;
+          executionSettled = true;
+          return { success: false, error: "Task child cancelled", durationMs: 1 };
+        },
+      }));
+      const signed = await signedRequest("/api/control-plane/runs/run_settled_cancel/execute", {
+        runId: "run_settled_cancel",
+        kind: "task",
+        target: "task:sync-calendar-events",
+        projectId: "proj-1",
+      }, observableStopHeaders());
+      await withMockFetch(async (input, init) => {
+        if (String(input).endsWith("/cancellation-status")) {
+          statusReads++;
+          const requested = stopRequested;
+          firstStatus.resolve();
+          if (executionSettled) {
+            if (cancellation === "unavailable") throw new Error("Status unavailable");
+            if (cancellation === "refused") {
+              return Response.json({ stop_requested: true }, { status: 403 });
+            }
+            if (cancellation === "oversized") {
+              return new Response('{"stop_requested":true}' + " ".repeat(256));
+            }
+            if (cancellation === "malformed") return Response.json({ stop_requested: "true" });
+          }
+          return Response.json({ stop_requested: requested });
+        }
+        assertStringIncludes(String(input), "/cancellation-ack");
+        assertEquals(observeFetchRequestInit(init).signal?.aborted, false);
+        acknowledgements.push(executionSettled);
+        return Response.json({ acknowledged: true });
+      }, async () => {
+        const pending = handler.handle(
+          new Request(signed.request, { signal: controller.signal }),
+          createCtx(signed.publicKeyPem),
+        );
+        await Promise.all([started.promise, firstStatus.promise]);
+        assertEquals(acknowledgements, [], "a running task cannot acknowledge settlement");
+        stopRequested = cancellation === true;
+        settled.resolve();
+        await pending;
+      });
+      assertEquals(controller.signal.aborted, false, "the API transport has not observed cancel");
+      assertEquals(acknowledgements, cancellation === true ? [true] : []);
+      assertEquals(statusReads, 2, "settlement must independently re-read committed cancellation");
+    });
+  }
+
   for (const cancelled of [false, true]) {
     it(`waits for every knowledge download after a sibling rejects (cancelled: ${cancelled})`, async () => {
       const controller = new AbortController();
@@ -21532,9 +21729,16 @@ describe("server/handlers/request/project-run-execute.handler manual pause (#258
     const calls: string[] = [];
     const controller = new AbortController();
     const reply = Promise.withResolvers<Response>();
-    const watchdog = setTimeout(() => controller.abort(), 1_000);
+    let decisionSignal: AbortSignal | undefined;
+    const watchdog = setTimeout(() => {
+      controller.abort();
+      reply.resolve(Response.json({ stop: false }));
+    }, 1_000);
     try {
-      await withMockFetch(() => reply.promise, async () => {
+      await withMockFetch((_input, init) => {
+        decisionSignal = observeFetchRequestInit(init).signal ?? undefined;
+        return reply.promise;
+      }, async () => {
         const pending = dispatch(
           createHandler(backend, threeSteps(calls), {
             workflowPauseDecisionTimeoutMs: 20,
@@ -21542,19 +21746,17 @@ describe("server/handlers/request/project-run-execute.handler manual pause (#258
           undefined,
           controller.signal,
         );
-        // The old implementation needs a reply to end its unbounded wait.
-        const lateReply = setTimeout(() => reply.resolve(Response.json({ stop: false })), 200);
-        try {
-          const held = await pending;
-          assertEquals(held.status, "waiting");
-          assertEquals(held.waiting_reason, "manual_pause");
-          reply.resolve(Response.json({ stop: false }));
-          await delay(30);
-          assertEquals(calls, ["first"]);
-          assertEquals((await backend.getRun(runId))?.status, "waiting");
-        } finally {
-          clearTimeout(lateReply);
-        }
+        // Dispatch can take longer than the decision deadline. Release the reply
+        // only after the actual pause request expired and the boundary was held.
+        const held = await pending;
+        assertEquals(controller.signal.aborted, false);
+        assertEquals(decisionSignal?.aborted, true);
+        assertEquals(held.status, "waiting");
+        assertEquals(held.waiting_reason, "manual_pause");
+        reply.resolve(Response.json({ stop: false }));
+        await delay(30);
+        assertEquals(calls, ["first"]);
+        assertEquals((await backend.getRun(runId))?.status, "waiting");
       });
     } finally {
       clearTimeout(watchdog);

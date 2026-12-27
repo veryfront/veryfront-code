@@ -139,6 +139,28 @@ describe("putRemoteFileFromLocal", () => {
       await Deno.remove(tempDir, { recursive: true });
     }
   });
+  it("reads the file ID from either name the API uses for it", async () => {
+    const tempDir = await makeTempDir();
+    const localPath = `${tempDir}/note.md`;
+    await Deno.writeTextFile(localPath, "# Note\n");
+    try {
+      for (const answer of [{ id: "file-1" }, { file_id: "file-1" }]) {
+        const client = createMockClient({
+          put: () => Promise.resolve({ path: "knowledge/note.md", ...answer }),
+        });
+        const result = await putRemoteFileFromLocal(
+          client,
+          "my-project",
+          "knowledge/note.md",
+          localPath,
+        );
+        assertEquals(result, { path: "knowledge/note.md", file_id: "file-1" });
+      }
+    } finally {
+      await Deno.remove(tempDir, { recursive: true });
+    }
+  });
+
   it("sends create-only and update-only guards without automatic retries", async () => {
     const tempDir = await makeTempDir();
     const localPath = `${tempDir}/proof.md`;

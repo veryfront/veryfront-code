@@ -3,7 +3,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
-import { join } from "veryfront/platform/path";
+import { join } from "veryfront/internal/platform/path";
 import { StandaloneMCPServer } from "../../../../cli/mcp/standalone.ts";
 
 interface RpcResponse {

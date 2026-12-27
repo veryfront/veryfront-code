@@ -219,12 +219,12 @@ function wireArgumentTitles(
 function wireArgumentVisibility(
   names: readonly string[] | undefined,
   input: Record<string, unknown>,
-): Record<string, "approvers"> | undefined {
+): Record<string, "deciders"> | undefined {
   const marked = sensitiveArgumentsOf(names, input);
   if (marked === undefined) return undefined;
-  const wire: Record<string, "approvers"> = {};
+  const wire: Record<string, "deciders"> = {};
   for (let index = 0; index < marked.length; index++) {
-    setToolApprovalTitle(wire, marked[index]!, "approvers");
+    setToolApprovalTitle(wire, marked[index]!, "deciders");
   }
   return wire;
 }

@@ -208,7 +208,7 @@ describe("createExtensionPackageSpec", () => {
     );
   });
 
-  it("externalizes every public Veryfront contract consumed by Redis", async () => {
+  it("externalizes every Veryfront contract consumed by Redis", async () => {
     const [manifest, actualRootConfig] = await Promise.all([
       Deno.readTextFile("extensions/ext-redis/deno.json").then((source) =>
         JSON.parse(source) as ExtensionManifest
@@ -233,19 +233,17 @@ describe("createExtensionPackageSpec", () => {
         .toSorted(),
       [
         "errors",
-        "errors/general",
-        "errors/module",
-        "extensions/distributed",
-        "extensions/distributed/agent-memory-support",
-        "extensions/distributed/cache-support",
-        "extensions/distributed/rate-limit-support",
-        "extensions/distributed/routing-invalidation-support",
-        "extensions/types",
+        "extensions",
+        "internal/extensions/distributed",
+        "internal/extensions/distributed/agent-memory-support",
+        "internal/extensions/distributed/cache-support",
+        "internal/extensions/distributed/rate-limit-support",
+        "internal/extensions/distributed/routing-invalidation-support",
+        "internal/observability/otlp-setup",
+        "internal/utils/logger",
         "observability",
-        "observability/otlp-setup",
         "platform/env",
-        "utils/logger",
-        "workflow/claude-code/types",
+        "workflow/claude-code",
       ],
     );
   });

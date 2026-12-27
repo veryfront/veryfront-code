@@ -48,11 +48,7 @@ const REQUIRED_EXPORTS = {
   "./mdx": ["MDXProvider", "useMDXComponents"],
   "./agent": [
     "agent",
-    "AgentRuntime",
-    "RunResumeSessionManager",
     "createAgUiHandler",
-    "waitForHumanInput",
-    "getHumanInputRequestSchema",
     "registerAgent",
     "getAgentsAsTools",
     "agentAsTool",

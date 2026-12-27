@@ -358,7 +358,7 @@ with a 4 KiB preview; the framework supplies `veryfront__get_tool_result` for re
 16 KiB per section. The result identifies its total size and next cursor.
 
 ```ts
-import { agent } from "veryfront";
+import { agent } from "veryfront/agent";
 
 export default agent({
   system: "Use tools to answer the user's questions.",

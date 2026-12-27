@@ -2,7 +2,7 @@
  * Eval command - Discover and run eval definitions from the evals/ directory.
  */
 
-import { dirname, isAbsolute, relative, resolve } from "veryfront/platform/path";
+import { dirname, isAbsolute, relative, resolve } from "veryfront/internal/platform/path";
 import { INVALID_ARGUMENT } from "veryfront/errors";
 import { runWithEvalMockToolScope } from "../../../src/agent/runtime/eval-mock-tool-scope.ts";
 import { runWithEvalEnvironmentContext } from "../../../src/agent/runtime/eval-environment-context-scope.ts";

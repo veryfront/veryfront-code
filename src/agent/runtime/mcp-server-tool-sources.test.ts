@@ -2291,7 +2291,8 @@ Deno.test("getRuntimeRemoteToolSources gates the veryfront-api preset", async ()
     approvingContext("approved", asked),
   );
   assertEquals(asked.length, 1);
-  assertEquals(asked, ['veryfront-api:veryfront__delete_file:{"path":"a.md"}']);
+  // The approver sees the input that is sent, under its current name.
+  assertEquals(asked, ['veryfront-api:veryfront__delete_file:{"file_path":"a.md"}']);
   assertEquals(executed, ["veryfront__delete_file"]);
 });
 

@@ -1,7 +1,12 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { API_CLIENT_ERROR } from "#veryfront/errors";
+import { createTestServiceToken } from "#veryfront/proxy/_test-service-token.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
+import {
+  enablePrivateVeryfrontApiClientSourceContext,
+  VeryfrontApiClient,
+} from "../../veryfront-api-client/client.ts";
 import type { VeryfrontFSAdapter } from "./adapter.ts";
 import { fetchSourceListingForContext } from "./adapter-content-context.ts";
 import { createAdapter, getAdapterTestTransport, waitFor } from "./adapter.test-helpers.ts";
@@ -303,6 +308,56 @@ describe("source content reuse across fresh credentials", () => {
     assertEquals(second.counts.metadataListings, 1);
     assertEquals(second.counts.fullListings, 1, "an unknown checksum falls back to full contents");
     second.adapter.dispose();
+  });
+
+  it("downloads a branch once for successive hosted project credentials", async () => {
+    const projectId = "project-123";
+    const [source] = await sourceFiles({ "agents/assistant.ts": "export default {};" });
+    const downloads: string[] = [];
+
+    async function readWithFreshCredential(exp: number): Promise<boolean> {
+      const client = new VeryfrontApiClient({
+        apiBaseUrl: "https://api.example.com",
+        apiToken: createTestServiceToken({ projectId, exp }),
+        projectId,
+        projectSlug: "test-project",
+        proxyMode: true,
+      });
+      enablePrivateVeryfrontApiClientSourceContext(client);
+      const operations = (client as unknown as { operations: object }).operations;
+      Object.defineProperty(operations, "request", {
+        value: (endpoint: string) => {
+          const url = new URL(endpoint, "https://api.example.com");
+          const withoutContent = url.searchParams.has("fields");
+          if (!withoutContent) downloads.push(url.pathname);
+          return Promise.resolve({
+            data: [{
+              path: source!.path,
+              type: "file",
+              size: source!.content.length,
+              updated_at: "2026-10-02T00:00:00.000Z",
+              ...(!withoutContent && { content: source!.content }),
+              // The branch files endpoint reports no checksums.
+              ...(!url.pathname.includes("/branches/") && { checksum: source!.checksum }),
+            }],
+            page_info: { self: null, first: null, next: null, prev: null },
+          });
+        },
+      });
+      const listing = await fetchSourceListingForContext(
+        client,
+        { sourceType: "branch", projectSlug: "test-project", branch: "main" },
+        "source-a",
+      );
+      assertEquals(listing.files[0]?.content, source!.content);
+      return listing.contentReused;
+    }
+
+    const now = Math.floor(Date.now() / 1000);
+    assertEquals(await readWithFreshCredential(now + 600), false);
+    assertEquals(await readWithFreshCredential(now + 601), true);
+    assertEquals(await readWithFreshCredential(now + 602), true);
+    assertEquals(downloads.length, 1, "each credential must not download the branch again");
   });
 
   it("lists published sources with contents and never reuses them", async () => {

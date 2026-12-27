@@ -1,4 +1,4 @@
-import { readRecord } from "veryfront/provider/shared";
+import { readRecord } from "veryfront/internal/provider/shared";
 
 export const GOOGLE_CODE_EXECUTION_TOOL_NAME = "code_execution";
 

@@ -14,7 +14,7 @@ import {
 import { VeryfrontError } from "veryfront/errors";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { cliLogger, VERSION } from "#cli/utils";
-import { firstPartyVersions } from "veryfront/extensions/first-party-import";
+import { firstPartyVersions } from "veryfront/internal/extensions/first-party-import";
 import { _resetEnvironmentConfig } from "#veryfront/config/environment-config.ts";
 import {
   buildFileContentUrl,
@@ -31,7 +31,7 @@ import type { ApiClient } from "#cli/shared/config";
 import { readProjectLink } from "../../shared/project-link.ts";
 import { resetInteractiveMode, setAutoConfirm } from "../../shared/interactive.ts";
 import { computeContentDigest, readSyncTarget, writeSyncTarget } from "../../sync/state.ts";
-import { join } from "veryfront/platform/path";
+import { join } from "veryfront/internal/platform/path";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { deleteEnv, getEnv, makeTempDir, setEnv } from "#veryfront/testing/deno-compat.ts";
 

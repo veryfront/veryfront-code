@@ -10,7 +10,7 @@ import {
   ProviderRateLimitError,
   ProviderRequestError,
   ProviderStreamProtocolError,
-} from "veryfront/provider/shared";
+} from "veryfront/internal/provider/shared";
 import {
   extractOpenAIResponsesUsage,
   MAX_OPENAI_RESPONSES_STREAM_CONTENT_PARTS,

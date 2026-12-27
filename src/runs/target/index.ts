@@ -3,6 +3,7 @@
  * output types, and the canonical Veryfront API transport it sends requests through. The
  * legacy client stays at `veryfront/runs` until the cutover removes it.
  *
+ * @beta
  * @module
  *
  * @example

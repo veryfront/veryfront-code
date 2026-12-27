@@ -3,6 +3,6 @@
     "react": "npm:react@19.2.4",
     "react-dom/client": "npm:react-dom@19.2.4/client",
     "react/jsx-runtime": "npm:react@19.2.4/jsx-runtime",
-    "veryfront/extensions/dev-ui/protocol": "../../../src/extensions/dev-ui/protocol.ts"
+    "veryfront/internal/extensions/dev-ui/protocol": "../../../src/extensions/dev-ui/protocol.ts"
   }
 }

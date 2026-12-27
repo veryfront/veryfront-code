@@ -19,7 +19,7 @@ import { makeTempDir, remove, writeTextFile } from "#veryfront/testing/deno-comp
 import JSZip from "npm:jszip@3.10.1";
 import { PDFDocument, StandardFonts } from "npm:pdf-lib@1.17.1";
 import type { ExtensionContext, ExtensionLogger } from "veryfront/extensions";
-import type { DocumentExtractionProgressEvent } from "veryfront/extensions/compat";
+import type { DocumentExtractionProgressEvent } from "veryfront/internal/extensions/compat";
 import factory, {
   EXTRACTION_TIMEOUT_MS,
   extractWithNativeProcessDeno,

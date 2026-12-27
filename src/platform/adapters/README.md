@@ -6,7 +6,7 @@ The Adapters module provides runtime abstraction layer for cross-platform compat
 
 ```typescript
 // Public runtime adapter type
-import type { RuntimeAdapter } from "veryfront/platform";
+import type { RuntimeAdapter } from "veryfront/internal/platform";
 
 // Internal framework runtime registry
 import { runtime } from "#veryfront/platform/adapters/registry.ts";
@@ -154,10 +154,10 @@ interface RuntimeAdapter {
 
 ## Compatibility Layer
 
-Use `veryfront/platform` for cross-runtime compatibility utilities:
+Use `veryfront/internal/platform` for cross-runtime compatibility utilities:
 
 ```ts
-import { openKv, readTextFile, writeTextFile } from "veryfront/platform";
+import { openKv, readTextFile, writeTextFile } from "veryfront/internal/platform";
 
 // KV store (Deno.Kv compatible API)
 const kv = await openKv("./data.db");

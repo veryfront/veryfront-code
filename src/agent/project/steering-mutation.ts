@@ -102,9 +102,8 @@ function matchesActiveProjectTarget(input: {
     return false;
   }
 
-  const targetBranchId = typeof input.toolInput.branch_id === "string"
-    ? input.toolInput.branch_id
-    : null;
+  const branch = input.toolInput.branch ?? input.toolInput.branch_id;
+  const targetBranchId = typeof branch === "string" && branch !== "main" ? branch : null;
   return targetBranchId === (input.activeBranchId ?? null);
 }
 
@@ -128,14 +127,15 @@ export function getProjectSteeringMutation(
     input.toolName === "create_file" || input.toolName === "update_file" ||
     input.toolName === "delete_file"
   ) {
-    const path = input.toolInput.path;
+    const path = input.toolInput.file_path ?? input.toolInput.path;
     return typeof path === "string" ? getPathMutationFlags(path, steeringPaths) : NO_MUTATION;
   }
 
   if (input.toolName === "move_file") {
-    const paths = [input.toolInput.source_path, input.toolInput.destination_path].filter((
-      path,
-    ): path is string => typeof path === "string");
+    const paths = [
+      input.toolInput.file_path ?? input.toolInput.source_path,
+      input.toolInput.destination_path,
+    ].filter((path): path is string => typeof path === "string");
 
     return mergeMutationFlags(paths.map((path) => getPathMutationFlags(path, steeringPaths)));
   }

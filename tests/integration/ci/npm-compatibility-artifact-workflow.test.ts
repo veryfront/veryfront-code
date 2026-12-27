@@ -83,8 +83,24 @@ async function runArtifactGate(
 }
 
 describe("canonical npm artifact workflow", () => {
+  it("reports a clean server exit before the starter answered", async () => {
+    const server = {
+      exitCode: () => 0,
+      log: () => "Veryfront",
+    };
+    const error = await assertRejects(
+      () => checkMinimumStarterPage(server, "http://localhost/", "bun 1.3.3 dev"),
+      Error,
+      "bun 1.3.3 dev",
+    );
+    assert(error instanceof Error && "devLog" in error);
+    assertStringIncludes(error.message, "HTTP unavailable");
+    assertStringIncludes(error.message, "exit code 0");
+    assertEquals(error.devLog, "Veryfront");
+  });
+
   it("reports the runtime, mode and server log when a starter request times out", async () => {
-    const server = { exited: () => false, log: () => "render started" };
+    const server = { exitCode: () => undefined, log: () => "render started" };
     const error = await assertRejects(
       () =>
         checkMinimumStarterPage(

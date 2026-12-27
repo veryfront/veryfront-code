@@ -10,7 +10,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { VeryfrontError } from "#veryfront/errors";
 import { deleteEnv, getEnv, setEnv } from "#cli/process-env";
 import { refreshLoggerConfig } from "#cli/logger-config";
-import { serverLogger } from "veryfront/utils";
+import { serverLogger } from "veryfront/internal/utils";
 import { resetInteractiveMode, setNonInteractive } from "../shared/interactive.ts";
 import { setJsonMode } from "../shared/json-output.ts";
 import {

@@ -79,7 +79,7 @@ service runtime:
 
 ```ts
 // service.ts
-import { startNodeVeryfrontCloudAgentService } from "veryfront/agent";
+import { startNodeVeryfrontCloudAgentService } from "veryfront/agent/service";
 
 await startNodeVeryfrontCloudAgentService();
 ```
@@ -207,7 +207,7 @@ the service to deployment-owned immutable metadata when it accepts signed
 control-plane runtime invocations:
 
 ```ts
-import { startNodeVeryfrontCloudAgentService } from "veryfront/agent";
+import { startNodeVeryfrontCloudAgentService } from "veryfront/agent/service";
 
 const environmentName = process.env.DEPLOYED_ENVIRONMENT_NAME;
 const releaseId = process.env.DEPLOYED_RELEASE_ID;
@@ -245,7 +245,7 @@ unknown. Mutable labels such as `latest`, branch names,
 or npm dist tags are rejected during startup.
 
 ```ts
-import { startNodeVeryfrontCloudAgentService } from "veryfront/agent";
+import { startNodeVeryfrontCloudAgentService } from "veryfront/agent/service";
 
 const deploymentArtifact = process.env.VERYFRONT_DEPLOYMENT_ARTIFACT ?? null;
 const environmentName = process.env.DEPLOYED_ENVIRONMENT_NAME;
@@ -309,11 +309,8 @@ export default agent({
 ```
 
 ```ts
-import {
-  startNodeVeryfrontCloudAgentService,
-  veryfrontApiMcpServer,
-  veryfrontStudioMcpServer,
-} from "veryfront/agent";
+import { veryfrontApiMcpServer, veryfrontStudioMcpServer } from "veryfront/agent";
+import { startNodeVeryfrontCloudAgentService } from "veryfront/agent/service";
 
 await startNodeVeryfrontCloudAgentService({
   serviceName: "support-agent",
@@ -403,7 +400,8 @@ same service artifact should also run for clients or environments where Studio
 is unavailable, use the literal optional Studio server config:
 
 ```ts
-import { startNodeVeryfrontCloudAgentService, veryfrontApiMcpServer } from "veryfront/agent";
+import { veryfrontApiMcpServer } from "veryfront/agent";
+import { startNodeVeryfrontCloudAgentService } from "veryfront/agent/service";
 
 await startNodeVeryfrontCloudAgentService({
   mcpServers: [
@@ -429,11 +427,8 @@ exact allowed endpoints once at startup. Use the host transport only for those
 immutable endpoints and preserve the guarded source for everything else:
 
 ```ts
-import {
-  startNodeVeryfrontCloudAgentService,
-  veryfrontApiMcpServer,
-  veryfrontStudioMcpServer,
-} from "veryfront/agent";
+import { veryfrontApiMcpServer, veryfrontStudioMcpServer } from "veryfront/agent";
+import { startNodeVeryfrontCloudAgentService } from "veryfront/agent/service";
 import { createRemoteMCPToolSourceFactoryWithTransport } from "veryfront/tool";
 
 function requiredUrl(name: string): string {

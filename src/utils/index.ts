@@ -5,7 +5,7 @@
  *
  * @example Structured logging
  * ```ts
- * import { serverLogger } from "veryfront/utils";
+ * import { serverLogger } from "veryfront/internal/utils";
  *
  * serverLogger.info("Booting server", { project_id: "proj_123" });
  * ```

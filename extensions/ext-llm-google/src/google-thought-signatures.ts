@@ -2,7 +2,7 @@ import {
   type JsonSnapshotValue,
   readRecord,
   snapshotProviderJsonValue,
-} from "veryfront/provider/shared";
+} from "veryfront/internal/provider/shared";
 import {
   createGoogleToolCallCorrelationRegistry,
   type GoogleSupportedPartDataField,

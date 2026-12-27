@@ -226,17 +226,17 @@ Streaming event emitted during command execution.
 
 ### Functions
 
-| Name                                   | Description                                | Source                                                                                             |
-| -------------------------------------- | ------------------------------------------ | -------------------------------------------------------------------------------------------------- |
-| `createAgentServiceSandboxClient`      | Create agent service sandbox client.       | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts) |
-| `createAgentServiceSandboxTools`       | Create agent service sandbox tools.        | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts) |
-| `createHostedSandboxClient`            | Create hosted sandbox client.              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts) |
-| `createHostedSandboxTools`             | Create hosted sandbox tools.               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts) |
-| `createSandboxShellTools`              | Create sandbox shell tools.                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/shell-tools.ts)         |
-| `normalizeBashToolSet`                 | Normalizes bash tool set.                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/shell-tools.ts)         |
-| `renameSandboxFileTools`               | Rename sandbox file tools.                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/shell-tools.ts)         |
-| `resolveDefaultSandboxRuntimeEndpoint` | Resolves default sandbox runtime endpoint. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/lazy-sandbox.ts)        |
-| `unwrapSandboxWorkingDirectoryCommand` | Unwrap sandbox working directory command.  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts) |
+| Name                                   | Description                                    | Source                                                                                             |
+| -------------------------------------- | ---------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `createAgentServiceSandboxClient`      | **Beta.** Create agent service sandbox client. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts) |
+| `createAgentServiceSandboxTools`       | **Beta.** Create agent service sandbox tools.  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts) |
+| `createHostedSandboxClient`            | **Beta.** Create hosted sandbox client.        | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts) |
+| `createHostedSandboxTools`             | **Beta.** Create hosted sandbox tools.         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts) |
+| `createSandboxShellTools`              | Create sandbox shell tools.                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/shell-tools.ts)         |
+| `normalizeBashToolSet`                 | Normalizes bash tool set.                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/shell-tools.ts)         |
+| `renameSandboxFileTools`               | Rename sandbox file tools.                     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/shell-tools.ts)         |
+| `resolveDefaultSandboxRuntimeEndpoint` | Resolves default sandbox runtime endpoint.     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/lazy-sandbox.ts)        |
+| `unwrapSandboxWorkingDirectoryCommand` | Unwrap sandbox working directory command.      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts) |
 
 ### Classes
 
@@ -249,11 +249,11 @@ Streaming event emitted during command execution.
 
 | Name                                         | Description                                                                                     | Source                                                                                                |
 | -------------------------------------------- | ----------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `AgentServiceSandboxBackgroundCommandClient` | Public API contract for agent service sandbox background command client.                        | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts)    |
-| `AgentServiceSandboxClient`                  | Public API contract for agent service sandbox client.                                           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts)    |
-| `AgentServiceSandboxClientOptions`           | Options accepted by agent service sandbox client.                                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts)    |
-| `AgentServiceSandboxToolsOptions`            | Options accepted by agent service sandbox tools.                                                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts)    |
-| `AgentServiceSandboxToolsResult`             | Result returned from agent service sandbox tools.                                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts)    |
+| `AgentServiceSandboxBackgroundCommandClient` | **Beta.** Public API contract for agent service sandbox background command client.              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts)    |
+| `AgentServiceSandboxClient`                  | **Beta.** Public API contract for agent service sandbox client.                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts)    |
+| `AgentServiceSandboxClientOptions`           | **Beta.** Options accepted by agent service sandbox client.                                     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts)    |
+| `AgentServiceSandboxToolsOptions`            | **Beta.** Options accepted by agent service sandbox tools.                                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts)    |
+| `AgentServiceSandboxToolsResult`             | **Beta.** Result returned from agent service sandbox tools.                                     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts)    |
 | `BackgroundCommand`                          | An async background command running in a sandbox.                                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
 | `BackgroundCommandHeartbeatStatus`           | Heartbeat health status for a background command.                                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
 | `BackgroundCommandOutput`                    | A background command with its captured output.                                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
@@ -263,11 +263,11 @@ Streaming event emitted during command execution.
 | `CommandResult`                              | Result of a command execution: stdout, stderr, and exit code.                                   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
 | `CommandStreamEvent`                         | Streaming event emitted during command execution.                                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
 | `CreateSandboxBashTool`                      | Public API contract for sandbox shell tools provider.                                           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/sandbox/shell-tools.ts) |
-| `HostedSandboxBackgroundCommandClient`       | Public API contract for hosted sandbox background command client.                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts)    |
-| `HostedSandboxClient`                        | Public API contract for hosted sandbox client.                                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts)    |
-| `HostedSandboxClientOptions`                 | Options accepted by hosted sandbox client.                                                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts)    |
-| `HostedSandboxToolsOptions`                  | Options accepted by hosted sandbox tools.                                                       | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts)    |
-| `HostedSandboxToolsResult`                   | Result returned from hosted sandbox tools.                                                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts)    |
+| `HostedSandboxBackgroundCommandClient`       | **Beta.** Public API contract for hosted sandbox background command client.                     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts)    |
+| `HostedSandboxClient`                        | **Beta.** Public API contract for hosted sandbox client.                                        | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts)    |
+| `HostedSandboxClientOptions`                 | **Beta.** Options accepted by hosted sandbox client.                                            | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts)    |
+| `HostedSandboxToolsOptions`                  | **Beta.** Options accepted by hosted sandbox tools.                                             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts)    |
+| `HostedSandboxToolsResult`                   | **Beta.** Result returned from hosted sandbox tools.                                            | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts)    |
 | `LazySandboxOptions`                         | Options accepted by lazy sandbox.                                                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/lazy-sandbox.ts)           |
 | `SandboxAccessScope`                         | Sandbox access, storage and lifetime policies.                                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |
 | `SandboxAttachment`                          | Known sandbox connection details used to attach without a lookup round-trip.                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts)                  |

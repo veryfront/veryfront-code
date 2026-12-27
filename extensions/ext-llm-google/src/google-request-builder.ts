@@ -3,20 +3,18 @@ import {
   isGeminiFileUri,
   isImageFileInput,
   jsonValuesEqual,
+  type ModelRuntimeCallOptions,
+  type ModelRuntimePromptMessage,
+  type ModelRuntimeToolDefinition,
   type PayloadFileUrlReader,
   readInlineFileData,
   readRecord,
   readRemoteFileUrl,
   type RemoteFileUrlPolicy,
+  type RuntimeReasoningOption,
   unsupportedFileInputError,
   unwrapToolInputSchema,
-} from "veryfront/provider/shared";
-import type {
-  ModelRuntimeCallOptions,
-  ModelRuntimePromptMessage,
-  ModelRuntimeToolDefinition,
-  RuntimeReasoningOption,
-} from "veryfront/provider/shared";
+} from "veryfront/internal/provider/shared";
 import {
   createGoogleToolCallCorrelationRegistry,
   GOOGLE_CODE_EXECUTION_TOOL_NAME,
@@ -44,7 +42,7 @@ export interface OpenAICompatibleLanguageOptions extends ModelRuntimeCallOptions
   }>;
 }
 
-/** @deprecated Import `ModelRuntimeToolDefinition` from `veryfront/provider/shared` instead. */
+/** @deprecated Import `ModelRuntimeToolDefinition` from `veryfront/internal/provider/shared` instead. */
 export type RuntimeToolDefinition = ModelRuntimeToolDefinition;
 
 type WarningCollector = {

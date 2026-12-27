@@ -1105,7 +1105,7 @@ async function callRemoteTool(
   context: RemoteIntegrationExecutionContext,
   credentialKind: IntegrationRequestCredentialKind | undefined,
   onArguments?: (argumentsJson: string) => void,
-  paymentRequired = false,
+  catalogApproval = false,
 ): Promise<unknown> {
   const requestScope = createIntegrationRequestSignalScope(context.abortSignal);
   let dispatched = false;
@@ -1140,9 +1140,9 @@ async function callRemoteTool(
         credentialReceipt?.markDispatched();
       },
     };
-    const response = paymentRequired
+    const response = catalogApproval
       ? await (await import("#veryfront/agent/hosted/child-run-event-writer-token.ts"))
-        .dispatchHostedPayment(remoteToolName, request)
+        .dispatchApprovedIntegrationCall(remoteToolName, request)
       : await dispatchIntegrationApiRequest({
         ...request,
         ...(approvedCall ? { registeredToolCall: approvedCall } : {}),
@@ -1400,7 +1400,7 @@ export async function runRemoteIntegrationToolForAgent(
   args: Record<string, unknown>,
   context?: ToolExecutionContext,
   onArguments?: (argumentsJson: string) => void,
-  paymentRequired = false,
+  catalogApproval = false,
 ): Promise<unknown> {
   const requestContext = snapshotToolExecutionContext(context, true);
   requestContext.abortSignal?.throwIfAborted();
@@ -1455,7 +1455,7 @@ export async function runRemoteIntegrationToolForAgent(
     requestContext,
     credentialKind,
     onArguments,
-    paymentRequired,
+    catalogApproval,
   );
 }
 

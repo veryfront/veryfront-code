@@ -61,8 +61,8 @@ export function buildHostedChildForkInstructions(
 
   if (projectId) {
     const branchLine = context.branchId
-      ? `branch_id: "${context.branchId}"`
-      : "branch_id: main (no branch_id needed for file operations)";
+      ? `branch: "${context.branchId}"`
+      : "branch: main (no branch needed for file operations)";
     sections.push(`
 <project_context>
 project_reference: "${projectId}"

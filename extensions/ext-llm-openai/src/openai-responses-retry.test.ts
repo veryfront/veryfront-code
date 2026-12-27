@@ -5,7 +5,7 @@ import {
   ProviderQuotaError,
   ProviderRequestError,
   ProviderStreamProtocolError,
-} from "veryfront/provider/shared";
+} from "veryfront/internal/provider/shared";
 import { createOpenAIResponsesRuntime } from "./openai-provider.ts";
 
 const prompt = [{ role: "user", content: [{ type: "text", text: "Hi" }] }] as const;

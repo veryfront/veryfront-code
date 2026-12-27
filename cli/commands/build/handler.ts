@@ -4,7 +4,7 @@ import type { InferSchema } from "veryfront/extensions/schema";
 import { dim } from "#cli/ui";
 import { cliLogger, exitProcessAfterOutput, isVerbose, logSuccess } from "#cli/utils";
 import { runtime } from "#cli/runtime-adapter";
-import { cwd } from "veryfront/platform";
+import { cwd } from "veryfront/internal/platform";
 import { CommonArgs, createArgParser, parseArgsOrThrow } from "#cli/shared/args";
 import { ensureCliBundlerContracts } from "#cli/shared/default-contracts";
 import { showHeader } from "#cli/utils";
@@ -171,8 +171,8 @@ export async function sumEmbeddedOutputSize(
   manifest: { routes: ReadonlyArray<{ file: string }>; assets: ReadonlyArray<{ file: string }> },
   fileSystem?: { stat(path: string): Promise<{ size: number }> },
 ): Promise<number> {
-  const { join } = await import("veryfront/platform/path");
-  const { createFileSystem, isNotFoundError } = await import("veryfront/platform");
+  const { join } = await import("veryfront/internal/platform/path");
+  const { createFileSystem, isNotFoundError } = await import("veryfront/internal/platform");
   const fs = fileSystem ?? createFileSystem();
 
   const files = new Set<string>(["embedded/manifest.json"]);

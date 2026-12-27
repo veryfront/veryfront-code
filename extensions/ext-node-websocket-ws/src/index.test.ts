@@ -3,7 +3,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
   type NodeWebSocketServerProvider,
   NodeWebSocketServerProviderName,
-} from "veryfront/extensions/websocket";
+} from "veryfront/internal/extensions/websocket";
 import extensionPackage from "../deno.json" with { type: "json" };
 import extNodeWebSocketWs, { WsNodeWebSocketServerProvider } from "./index.ts";
 

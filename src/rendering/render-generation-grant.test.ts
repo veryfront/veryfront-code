@@ -931,6 +931,95 @@ describe("renderer generation grant consumption", () => {
     }
   });
 
+  it("keeps client cancellation distinct from executor exit during a response", async () => {
+    const { input, events } = await preparedFixture(1);
+    const client = new AbortController();
+    const dispatch = {
+      ...input.dispatch,
+      createExecutor: () => ({
+        ...input.dispatch.createExecutor(),
+        async render() {
+          return new Response(
+            new ReadableStream({
+              cancel() {
+                events.push("cancel");
+              },
+            }),
+          );
+        },
+      }),
+    };
+    try {
+      const request = new Request(input.request, { signal: client.signal });
+      const response = await renderPreparedGenerationWithGrant({ ...input, request, dispatch });
+      client.abort();
+      assertEquals(await response.text(), "");
+      assertEquals(events, ["prepare", "start", "cancel"]);
+    } finally {
+      await input.pool.close();
+    }
+  });
+
+  it("errors a partial response on executor exit during graceful retirement", async () => {
+    const { input, events, fixture } = await preparedFixture(1);
+    using time = new FakeTime(fixture.now * 1000);
+    const stopped = Promise.withResolvers<void>();
+    let reportExit!: () => Promise<void>;
+    const dispatch = {
+      ...input.dispatch,
+      drainTimeoutMs: 10_000,
+      createExecutor: () => ({
+        ...input.dispatch.createExecutor(),
+        async start(onExit: () => Promise<void>) {
+          reportExit = onExit;
+        },
+        async render() {
+          return new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.enqueue(new Uint8Array([1]));
+              },
+              cancel() {
+                events.push("cancel");
+              },
+            }),
+          );
+        },
+        stop() {
+          events.push("stop");
+          return stopped.promise;
+        },
+      }),
+    };
+    const response = await renderPreparedGenerationWithGrant({ ...input, dispatch });
+    const reader = response.body!.getReader();
+    try {
+      const retirement = input.pool.retire(fixture.identity);
+      assertEquals((await reader.read()).value, new Uint8Array([1]));
+      let outcome = "pending";
+      const read = reader.read().then(
+        () => outcome = "resolved",
+        (error: Error) => outcome = error.message,
+      );
+      await time.runMicrotasks();
+      assertEquals(outcome, "pending");
+      const exit = reportExit();
+      await time.runMicrotasks();
+      assertEquals(outcome, "Prepared executor exited during response body");
+      assertEquals(events, ["prepare", "start", "cancel", "stop"]);
+      await assertRejects(() => renderPreparedGenerationWithGrant(input), Error, "draining");
+      stopped.resolve();
+      await Promise.all([read, retirement, exit]);
+      assertEquals(events, ["prepare", "start", "cancel", "stop", "release"]);
+      const replacement = await renderPreparedGenerationWithGrant(input);
+      assertEquals(await replacement.text(), "rendered");
+    } finally {
+      stopped.resolve();
+      await reader.cancel().catch(() => {});
+      await input.pool.close();
+    }
+  });
+
   it("replaces a ready executor on exit and ignores its late exit reports", async () => {
     const { input, events } = await preparedFixture();
     let reportExit!: () => Promise<void>;

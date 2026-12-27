@@ -2,7 +2,7 @@
   "repository": "veryfront/veryfront-api",
   "commit": "fb5d835c1059cc9ca35b17a4e55328abd457e182",
   "path": "src/api/contracts/generated/openapi.sdk.json",
-  "sha256": "79cc01f25925d404448f0ad6dec88dd188c2960eed7e428b0278edb69a6347d6",
+  "sha256": "51a5e6ef09266cc9df0f85fbf1389b0cbafc57d9b566515e5f956b57a8829e6a",
   "baseSha256": "60519b7bbd35c57f0b8c1781643581162db007a6d7b5c96e302c46a2efc67d32",
   "toolTargets": {
     "repository": "veryfront/veryfront-api",
@@ -27,5 +27,13 @@
     "path": "src/api/contracts/generated/openapi.sdk.json",
     "sourceSha256": "a4124f969862e7fad41885ed37eb985aeaff9f19ba6e63dbd6851664a273c6e5",
     "change": "Remove type and responding_agent_id only from conversation list, create, get and update response records."
+  },
+  "agentWorkerOutcomes": {
+    "repository": "veryfront/veryfront-api",
+    "pullRequest": 10077,
+    "commit": "27589fefd630f7c15b549caa1b643333ab4c0cef",
+    "path": "src/api/contracts/generated/openapi.sdk.json",
+    "sourceSha256": "c206a3d3bc219bbdd7b5d1b8195f3a017d549497278a0cb460f4f44843664330",
+    "change": "Apply only the typed outcome fields on numeric worker claim and lease renewal responses."
   }
 }

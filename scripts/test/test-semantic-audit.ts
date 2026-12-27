@@ -11539,7 +11539,9 @@ function isProcessSpecifier(source: string): boolean {
 }
 
 function isPublicPlatformSpecifier(source: string): boolean {
-  return source === "veryfront/platform" || source === "#veryfront/platform";
+  return source === "veryfront/internal/platform" ||
+    source === "veryfront/platform" ||
+    source === "#veryfront/platform";
 }
 
 function isProcessEffectSpecifier(source: string): boolean {

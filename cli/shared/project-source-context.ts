@@ -4,7 +4,7 @@ import {
   getEnv,
   isExtendedFSAdapter,
   type RuntimeAdapter,
-} from "veryfront/platform";
+} from "veryfront/internal/platform";
 import { captureHostApiEnvironment, getHostEnv } from "#cli/process-env";
 import { runtime } from "#cli/runtime-adapter";
 import {

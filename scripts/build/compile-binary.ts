@@ -79,6 +79,18 @@ export const DEFAULT_INCLUDES = [
   ...Array.from(new Set(Object.values(denoConfig.exports)))
     .filter((path) => path !== denoConfig.exports["./cli"])
     .map((path) => path.slice(2)),
+  // Files that left the package exports. Existing hosted projects still import
+  // them, and a compiled binary can only load the modules it embeds.
+  "src/index.client.ts",
+  "src/index.ts",
+  "src/integrations/index.ts",
+  "src/security/index.ts",
+  "src/task/index.ts",
+  "src/errors/error-registry/general.ts",
+  "src/errors/error-registry/module.ts",
+  "src/extensions/types.ts",
+  "src/workflow/claude-code/types.ts",
+  "src/workflow/registry-public.ts",
   "dist/framework-src",
 ];
 

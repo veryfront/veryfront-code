@@ -14,7 +14,7 @@ import type {
   EmbeddingRuntime,
   ModelRuntime,
   RuntimeAssistantContentPart,
-} from "veryfront/provider/types";
+} from "veryfront/internal/provider/types";
 import { createOpenAIDecisionsRuntime } from "./openai-decisions.ts";
 import {
   buildProviderError,
@@ -47,7 +47,7 @@ import {
   stringifyJsonValue,
   TOOL_INPUT_PENDING_THRESHOLD_MS,
   waitForProviderStreamRetry,
-} from "veryfront/provider/shared";
+} from "veryfront/internal/provider/shared";
 import {
   buildOpenAIChatRequest,
   type OpenAIChatRequestCapabilities,

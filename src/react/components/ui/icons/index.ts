@@ -1,6 +1,7 @@
 /**
  * Ai - Icons
  *
+ * @beta
  * @module react/components/ui/icons
  */
 

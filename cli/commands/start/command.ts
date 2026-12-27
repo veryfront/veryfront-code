@@ -1,8 +1,7 @@
 import { onGlobalError } from "#cli/process-lifecycle";
 import { captureHostApiEnvironment, getHostEnv } from "#cli/process-env";
-import { cwd, getEnv } from "veryfront/platform";
-import { createFileSystem } from "veryfront/platform";
-import { isAbsolute, join, resolve } from "veryfront/platform/path";
+import { createFileSystem, cwd, getEnv } from "veryfront/internal/platform";
+import { isAbsolute, join, resolve } from "veryfront/internal/platform/path";
 import { cliLogger } from "#cli/utils";
 import { exitProcess, registerTerminationSignals } from "#cli/utils";
 import { generateDefaultProjectId } from "../../utils/project.ts";

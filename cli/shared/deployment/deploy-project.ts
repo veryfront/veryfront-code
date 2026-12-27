@@ -7,9 +7,13 @@ import {
   getEnvironmentConfig,
 } from "veryfront/config";
 import { runtime } from "#cli/runtime-adapter";
-import { createFileSystem, isNotFoundError, SOURCE_SNAPSHOT_HEADER } from "veryfront/platform";
-import { join, relative, resolve } from "veryfront/platform/path";
-import { isWithinDirectory, normalizePath } from "veryfront/utils";
+import {
+  createFileSystem,
+  isNotFoundError,
+  SOURCE_SNAPSHOT_HEADER,
+} from "veryfront/internal/platform";
+import { join, relative, resolve } from "veryfront/internal/platform/path";
+import { isWithinDirectory, normalizePath } from "veryfront/internal/utils";
 import {
   HOSTED_ENVIRONMENT_NAMES,
   isHostedEnvironmentName,
@@ -23,7 +27,7 @@ import {
   type ReadyReleaseAssetManifestResponse,
   type ReleaseAssetManifestResponse,
   routeForPage,
-} from "veryfront/release-assets";
+} from "veryfront/internal/release-assets";
 import {
   CONFIG_NOT_DEPLOYABLE,
   DEPLOYMENT_ERROR,

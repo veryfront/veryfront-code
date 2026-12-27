@@ -1,6 +1,6 @@
-import { createFileSystem } from "veryfront/platform";
+import { createFileSystem } from "veryfront/internal/platform";
 import { inspectOkfDocument } from "veryfront/knowledge";
-import { computeHash } from "veryfront/utils";
+import { computeHash } from "veryfront/internal/utils";
 import {
   chunkWithOffsets,
   chunkWithPages,

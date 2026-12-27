@@ -1,6 +1,7 @@
 /**
  * Extension authoring types and runtime helpers.
  *
+ * @beta
  * @module extensions
  * @example
  * ```ts
@@ -27,6 +28,7 @@ export type {
   ExtensionFactory,
   ExtensionLogger,
   ExtensionSource,
+  PackageContractMetadata,
   ResolvedExtension,
 } from "./types.ts";
 

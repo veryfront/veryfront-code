@@ -2,8 +2,8 @@ import { execFile } from "node:child_process";
 import { lstat, stat } from "node:fs/promises";
 import { hostname, platform } from "node:os";
 import { kill, pid } from "node:process";
-import { basename, dirname, join } from "veryfront/platform/path";
-import { computeHash, computeHashBytes } from "veryfront/utils";
+import { basename, dirname, join } from "veryfront/internal/platform/path";
+import { computeHash, computeHashBytes } from "veryfront/internal/utils";
 import { KNOWLEDGE_OUTPUT_CLAIM_DIRECTORY } from "./source-policy.ts";
 
 interface ClaimRecord {

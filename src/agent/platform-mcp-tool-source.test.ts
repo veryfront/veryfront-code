@@ -1,4 +1,5 @@
 import { inheritTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
+import type { JsonSchema } from "#veryfront/tool/schema";
 import { createMcpToolPolicyGate } from "./mcp-tool-policy.ts";
 import {
   assertEquals,
@@ -64,6 +65,48 @@ describe("platform MCP catalog aliases", () => {
     assertEquals(catalog.definitions, [canonicalDefinition]);
     await catalog.source.executeTool("veryfront__get_file", {});
     assertEquals(calls, ["veryfront__get_file"]);
+  });
+});
+
+describe("platform tool inputs that changed name", () => {
+  const properties = (...names: string[]): Record<string, JsonSchema> =>
+    Object.fromEntries(names.map((name) => [name, { type: "string" as const }]));
+  async function sent(
+    tool: string,
+    input: Record<string, unknown>,
+    listed: Record<string, JsonSchema>,
+  ): Promise<Record<string, unknown>[]> {
+    const calls: Record<string, unknown>[] = [];
+    const definitions = [{
+      name: "veryfront__get_file",
+      description: "Read a file",
+      parameters: { type: "object" as const, properties: listed },
+    }];
+    const platform = {
+      id: "platform",
+      listTools: async () => definitions,
+      executeTool: async (_name: string, args: Record<string, unknown>) => {
+        calls.push(args);
+        return {};
+      },
+    };
+    await createLivePlatformMcpSource(platform).executeTool(tool, input);
+    await createPlatformMcpCatalogSource(platform, definitions).source.executeTool(tool, input);
+    return calls;
+  }
+
+  it("sends the previous names of project code under the current names", async () => {
+    const input = { project_reference: "demo", branch_id: "preview", path: "app/page.tsx" };
+    const current = { project_reference: "demo", branch: "preview", file_path: "app/page.tsx" };
+    for (const listed of [properties("branch", "file_path"), {}]) {
+      assertEquals(await sent("veryfront__get_file", input, listed), [current, current]);
+    }
+    assertEquals(input, { project_reference: "demo", branch_id: "preview", path: "app/page.tsx" });
+  });
+
+  it("keeps the previous names for a platform that lists only those", async () => {
+    const input = { path: "app/page.tsx" };
+    assertEquals(await sent("veryfront__get_file", input, properties("path")), [input, input]);
   });
 });
 

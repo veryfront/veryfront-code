@@ -304,9 +304,7 @@ tasks/
   reports/weekly.ts      → task ID: "reports/weekly"
 ```
 
-Canonical project-runtime discovery supports `.ts` and `.tsx` task modules.
-The deprecated standalone `discoverTasks` helper also accepts `.js` and
-`.jsx` and skips test files and `node_modules`. Task IDs preserve nested path
+Task discovery supports `.ts` and `.tsx` modules. Task IDs preserve nested path
 segments and use `/` on every supported operating system.
 
 ## Running tasks

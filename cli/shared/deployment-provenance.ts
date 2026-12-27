@@ -1,8 +1,8 @@
 import { env } from "#cli/process-env";
-import { createFileSystem, getEnv } from "veryfront/platform";
+import { createFileSystem, getEnv } from "veryfront/internal/platform";
 import { runCommand } from "#cli/process-command";
 import { isNotFoundError, lstat, realPath } from "veryfront/fs";
-import { dirname, isAbsolute, join, relative } from "veryfront/platform/path";
+import { dirname, isAbsolute, join, relative } from "veryfront/internal/platform/path";
 import { DEPLOYMENT_ERROR, PUSH_BRANCH_MISMATCH } from "veryfront/errors";
 import type { ApiClient } from "./config.ts";
 

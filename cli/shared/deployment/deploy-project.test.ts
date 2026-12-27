@@ -21,7 +21,7 @@ import {
 } from "veryfront/errors";
 import { observeFetchRequestInit, withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { withTempDir } from "#veryfront/testing/deno-compat.ts";
-import { fromFileUrl, relative } from "veryfront/platform/path";
+import { fromFileUrl, relative } from "veryfront/internal/platform/path";
 import { createApiClient } from "../config.ts";
 import { readProjectLink, writeProjectLink } from "../project-link.ts";
 import { unlinkedProjectMessage } from "../project-resolution.ts";

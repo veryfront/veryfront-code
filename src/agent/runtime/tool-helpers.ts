@@ -1,7 +1,7 @@
 import { remoteMcpHttpStatus } from "#veryfront/tool/remote-mcp.ts";
 import {
+  catalogApprovalPolicy,
   getCatalogToolDefinition,
-  isCatalogPaymentTool,
 } from "#veryfront/integrations/catalog-tool-definition.ts";
 import {
   applyRecoveryToolExecutionPolicy,
@@ -59,6 +59,7 @@ import { getRemoteToolProvenance } from "#veryfront/tool/remote-tool-provenance.
 import { withRemoteToolCatalogRefresh } from "#veryfront/tool/remote-tool-catalog-refresh.ts";
 import { isSkillInfrastructureToolId } from "#veryfront/skill/types.ts";
 import { serverLogger } from "#veryfront/utils";
+import { isLogLevelEnabled, LogLevel } from "#veryfront/utils/logger/logger.ts";
 import {
   combineToolApprovalPolicies,
   coverToolApprovalGate,
@@ -143,10 +144,11 @@ function definitionNamed(definitions: readonly ToolDefinition[], name: string) {
   return undefined;
 }
 
-function paymentApprovalRequired(
+function catalogApprovalRequired(
   name: string,
   schema: ToolDefinition["parameters"] | undefined,
 ): boolean {
+  if (catalogApprovalPolicy(name) === "always") return true;
   if (!schema) {
     throw PERMISSION_DENIED.create({
       detail: `Cannot read the payment approval policy for "${name}". The call did not run.`,
@@ -156,9 +158,9 @@ function paymentApprovalRequired(
     schema["x-veryfront-payment-approval"] === true;
 }
 
-function requireDirectPayment(name: string): never {
+function requireDirectCall(name: string): never {
   throw PERMISSION_DENIED.create({
-    detail: `Call "${name}" directly so a person can approve this payment.`,
+    detail: `Call "${name}" directly so a person can approve this call.`,
   });
 }
 
@@ -267,7 +269,7 @@ async function executeLocalWrapper(
           sourcePolicy,
           {
             assertAuthority: () => assertInvocationAuthority(name),
-            // This invocation's admission belongs to the wrapper. It cannot authorize a separate payment, nor a
+            // This invocation's admission belongs to the wrapper. It cannot authorize a separate write, nor a
             // call the account wants approved by name.
             approve: async (source) => {
               if (accountRules) {
@@ -282,11 +284,11 @@ async function executeLocalWrapper(
                   });
                 }
               }
-              if (isCatalogPaymentTool(listedName)) {
+              if (catalogApprovalPolicy(listedName)) {
                 const catalog = await source.listTools(context);
                 const definition = definitionNamed(catalog, listedName);
-                if (paymentApprovalRequired(listedName, definition?.parameters)) {
-                  requireDirectPayment(listedName);
+                if (catalogApprovalRequired(listedName, definition?.parameters)) {
+                  requireDirectCall(listedName);
                 }
               }
               return undefined;
@@ -409,7 +411,7 @@ type RulePolicy = {
 };
 
 type RuleApproval = { refusal: unknown } | {
-  paymentRequired: boolean;
+  catalogApproval: boolean;
   input: Record<string, unknown>;
   policy: ToolApprovalPolicy;
 };
@@ -1269,19 +1271,19 @@ async function executeConfiguredToolImplementation(
     );
     const remoteName = trusted && provenance;
     if (
-      !remoteName || !isCatalogPaymentTool(remoteName) ||
-      !paymentApprovalRequired(remoteName, tool.inputSchemaJson)
+      !remoteName || !catalogApprovalPolicy(remoteName) ||
+      !catalogApprovalRequired(remoteName, tool.inputSchemaJson)
     ) return ruled;
-    if (remoteName !== toolName) requireDirectPayment(remoteName);
+    if (remoteName !== toolName) requireDirectCall(remoteName);
     return { ...ruled, policy: combineToolApprovalPolicies(ruled.policy ?? {}, {}) };
   };
   const askRemoteRules = async (
     source: RemoteToolSource | undefined,
   ): Promise<RuleApproval | undefined> => {
-    const payment = isCatalogPaymentTool(toolName) &&
+    const checkCatalog = catalogApprovalPolicy(toolName) !== undefined &&
       (source === undefined || hasTrustedPlatformSource(source));
     if (
-      rules === undefined && accountRules === undefined && !payment &&
+      rules === undefined && accountRules === undefined && !checkCatalog &&
       !parseRegisteredMcpServerToolName(toolName)
     ) return undefined;
     let definition: ToolDefinition | undefined;
@@ -1306,9 +1308,9 @@ async function executeConfiguredToolImplementation(
           ? definitionNamed(definitions, otherToolName)
           : undefined);
     };
-    // A project registration or a payment policy can require approval independently of agent rules.
+    // A project registration or a catalog policy can require approval independently of agent rules.
     if (
-      payment || agentToolApprovalReadsDestructive(rules) ||
+      checkCatalog || agentToolApprovalReadsDestructive(rules) ||
       agentToolApprovalReadsDestructive(accountRules) ||
       parseRegisteredMcpServerToolName(toolName)
     ) {
@@ -1317,9 +1319,9 @@ async function executeConfiguredToolImplementation(
     const trusted = source !== undefined && hasTrustedPlatformSource(source);
     const { policy: rulePolicy, byAccount } = policyUnderRules(definition?.annotations, trusted);
     const registration = definition?.registeredMcpServer;
-    const paymentRequired = payment &&
-      paymentApprovalRequired(toolName, definition?.parameters);
-    const effectiveRulePolicy = registration?.approvalRequired || paymentRequired
+    const catalogApproval = checkCatalog &&
+      catalogApprovalRequired(toolName, definition?.parameters);
+    const effectiveRulePolicy = registration?.approvalRequired || catalogApproval
       ? combineToolApprovalPolicies(rulePolicy ?? {}, {})
       : rulePolicy;
     if (effectiveRulePolicy === undefined) return undefined;
@@ -1351,7 +1353,7 @@ async function executeConfiguredToolImplementation(
     );
     if (refusal) return { refusal };
     throwIfRunCancelled(context);
-    return { input: args, policy, paymentRequired };
+    return { input: args, policy, catalogApproval };
   };
 
   if (shouldProbeFrameworkRemoteSource(options, toolName, toolsConfig, configuredEntry)) {
@@ -1431,7 +1433,7 @@ async function executeConfiguredToolImplementation(
           integrationInput,
           context,
           undefined,
-          approval?.paymentRequired,
+          approval?.catalogApproval,
         ),
     );
   }
@@ -1473,6 +1475,7 @@ function assertIntegrationToolAllowed(
 }
 
 function logToolDefinition(name: string, def: ToolDefinition): void {
+  if (!isLogLevelEnabled(LogLevel.DEBUG)) return;
   logger.debug(
     `[AGENT] Tool definition for "${name}":`,
     privateJsonStringify(def, null, 2),

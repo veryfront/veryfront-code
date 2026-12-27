@@ -43,11 +43,11 @@ these credentials in browser code, event payloads, or source control.
 Create `app/api/runtime/route.ts`:
 
 ```ts
+import { agent } from "veryfront/agent";
 import {
-  agent,
   ConversationRunEventEncoder,
   createExternalAgentWorkerClient,
-} from "veryfront/agent";
+} from "veryfront/agent/service";
 import { Conversation, createConversationsApiTransport } from "veryfront/conversations";
 import { getEnv } from "veryfront/platform/env";
 
@@ -272,6 +272,10 @@ The demonstration claims and executes one short run per request. A persistent
 worker must call `heartbeat` for its worker, claim only its implementation and
 worker key, and call `renewRunLease` before the active lease expires. The client
 replaces its private run credentials when renewal returns fresh authority.
+When the API reports `lease_lost` or `run_terminal`, renewal clears the stored
+claim and returns `null`, even if the response contains a run. A claim reporting
+`idle` returns `null`. Responses without `outcome` keep the existing run-or-null
+behavior for older API builds.
 Stop execution when renewal returns `null`, cancellation is reported, or
 ownership cannot be confirmed. Pass an abort signal to your agent.
 A worker that tracks event IDs past `Number.MAX_SAFE_INTEGER` calls

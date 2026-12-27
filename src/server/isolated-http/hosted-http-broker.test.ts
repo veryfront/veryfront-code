@@ -16,7 +16,7 @@ import { assertEquals, assertExists, assertRejects } from "#veryfront/testing/as
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { createHostedExecutorSession } from "#veryfront/agent/hosted/executor-session.ts";
 import { readExecutorHttpApplicationConfiguration } from "./application-configuration.ts";
-import { createHostedHttpBroker } from "veryfront/server/http-broker";
+import { createHostedHttpBroker } from "veryfront/internal/server/http-broker";
 
 describe("hosted HTTP executor broker", () => {
   it("refuses an explicitly incompatible profile before allocation", async () => {

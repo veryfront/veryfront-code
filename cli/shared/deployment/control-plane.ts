@@ -8,7 +8,7 @@ import {
   type ProjectTarget,
 } from "../deployment-provenance.ts";
 import { DEPLOYMENT_ERROR } from "veryfront/errors";
-import { computeSourceSnapshotHeaderValue, VeryfrontApiClient } from "veryfront/platform";
+import { computeSourceSnapshotHeaderValue, VeryfrontApiClient } from "veryfront/internal/platform";
 import { lookupSignedInAccountWith, type SignedInAccount } from "../signed-in-account.ts";
 
 export interface DeployProjectRecord {

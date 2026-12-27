@@ -1,4 +1,4 @@
-import { join, relative } from "veryfront/platform/path";
+import { join, relative } from "veryfront/internal/platform/path";
 import { runtime } from "#cli/runtime-adapter";
 import { getConfig } from "veryfront/config";
 import { cliLogger } from "#cli/utils";

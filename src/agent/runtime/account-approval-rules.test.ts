@@ -20,6 +20,7 @@ import { runWithToolCallOccurrences } from "#veryfront/runtime/tool-call-occurre
 import { role, type ToolApproval, type ToolApprovalGate } from "#veryfront/tool/approval.ts";
 import { createInputRequestApprovalGate } from "#veryfront/tool/approval-input-request-gate.ts";
 import type { RemoteToolSource } from "#veryfront/tool";
+import { markTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
 import type { Agent } from "../types.ts";
 import { agentAsTool } from "../composition/index.ts";
 import { createProjectScopedRemoteToolCatalog } from "#veryfront/tool/project-scoped-remote-tools.ts";
@@ -344,6 +345,30 @@ describe("account approval rules on a call", () => {
       assertEquals(run.asked.length, asks);
       assertEquals(ran, ["pay_remote"]);
     }
+  });
+
+  it("asks once when an approved platform call uses an input's previous name", async () => {
+    const ran: string[] = [];
+    const run = platformRun(rules({ match: { tools: ["delete_file"] } }));
+    const source = createHostedSource(markTrustedPlatformSource(
+      wrapRemoteToolSourceWithMcpPolicy(
+        remoteSource("delete_file", ran, {
+          file_path: { type: "string" },
+          project_reference: { type: "string" },
+        }),
+        { approval: "always", approvalPolicy: admins },
+      ),
+    ));
+    await executeConfiguredTool(
+      "delete_file",
+      { path: "a.ts" },
+      { delete_file: true },
+      { ...run.context, projectId: "project-1" },
+      ["delete_file"],
+      [source],
+    );
+    assertEquals(run.asked.map(({ input }) => input), [{ path: "a.ts" }]);
+    assertEquals(ran, ["delete_file"]);
   });
 
   it("asks for the quorum of a rule that matched a renamed tool by its own name", async () => {

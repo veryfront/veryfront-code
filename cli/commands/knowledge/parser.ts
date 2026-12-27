@@ -22,16 +22,16 @@ import {
   normalize,
   relative,
   resolve,
-} from "veryfront/platform/path";
+} from "veryfront/internal/platform/path";
 import {
   importFirstPartyExtensionModule,
   isMissingFirstPartyExtensionModule,
-} from "veryfront/extensions/first-party-import";
+} from "veryfront/internal/extensions/first-party-import";
 import type {
   DocumentExtractionOptions,
   DocumentExtractionProgress,
   DocumentExtractionProgressEvent,
-} from "veryfront/extensions/compat";
+} from "veryfront/internal/extensions/compat";
 import { inspectOkfDocument, type OkfDocumentDiagnostic } from "veryfront/knowledge";
 import { VERSION } from "#cli/utils";
 import {
@@ -42,7 +42,7 @@ import {
   readProvableLegacyLocalKnowledgeSource,
 } from "./command-helpers.ts";
 import { isTextKnowledgeCompanionPath } from "./source-policy.ts";
-import { computeHash, computeHashBytes } from "veryfront/utils";
+import { computeHash, computeHashBytes } from "veryfront/internal/utils";
 
 export interface KnowledgeParserResult {
   success: true;

@@ -4,9 +4,7 @@
  */
 
 import { brand, muted } from "#cli/ui";
-import { writeStdout } from "veryfront/platform";
-import { isDeno } from "veryfront/platform";
-import { getStdinReader, setRawMode } from "veryfront/platform";
+import { getStdinReader, isDeno, setRawMode, writeStdout } from "veryfront/internal/platform";
 
 export interface SelectOption {
   value: string;

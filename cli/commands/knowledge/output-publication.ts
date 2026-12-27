@@ -1,4 +1,4 @@
-import { dirname, join } from "veryfront/platform/path";
+import { dirname, join } from "veryfront/internal/platform/path";
 
 export function isMissingKnowledgeOutput(error: unknown): boolean {
   return error instanceof Deno.errors.NotFound ||

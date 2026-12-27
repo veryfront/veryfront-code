@@ -1,6 +1,7 @@
 /**
  * Create and run Veryfront servers.
  *
+ * @beta
  * @module server
  *
  * @example Composable service server

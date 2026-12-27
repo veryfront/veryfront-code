@@ -476,12 +476,32 @@ if (typeof root.defineConfig !== "function") {
   throw new Error("defineConfig export missing");
 }
 
-const agent = await import("veryfront/agent");
+const agent = await import("veryfront/internal/agent");
 const metadata = agent.parseRuntimeSkillMetadata(
   "---\\nname: public-api\\ndescription: Public API\\n---\\nBody",
 );
 if (metadata?.name !== "public-api") {
-  throw new Error("public runtime Skill parser default unavailable");
+  throw new Error("runtime Skill parser default unavailable");
+}
+
+// Node hosts load these files for hosted projects, so the package must ship them.
+const { REMOVED_ENTRY_POINTS, resolveEarlierFrameworkImport } = await import(
+  "./node_modules/veryfront/esm/src/platform/compat/earlier-package-exports.js"
+);
+for (const specifier of REMOVED_ENTRY_POINTS) {
+  await import(resolveEarlierFrameworkImport(specifier));
+}
+for (const [specifier, name] of [
+  ["veryfront", "sanitizeData"],
+  ["veryfront/index.client", "sanitizeData"],
+  ["veryfront/agent", "createConversationRecord"],
+  ["veryfront/integrations", "executeRemoteIntegrationTool"],
+  ["veryfront/security", "validatePathSync"],
+  ["veryfront/task", "deriveTaskId"],
+]) {
+  if (!(name in await import(resolveEarlierFrameworkImport(specifier)))) {
+    throw new Error("earlier framework name missing: " + specifier + "#" + name);
+  }
 }
 
 const { createBuiltinExtensions, createEvalCliBuiltinExtensions } = await import(

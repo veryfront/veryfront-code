@@ -1,6 +1,6 @@
 import type { ApiClient } from "#cli/shared/config";
 import { INVALID_ARGUMENT } from "veryfront/errors";
-import { createFileSystem } from "veryfront/platform";
+import { createFileSystem } from "veryfront/internal/platform";
 import {
   basename,
   extname,
@@ -9,9 +9,9 @@ import {
   normalize,
   relative,
   resolve,
-} from "veryfront/platform/path";
+} from "veryfront/internal/platform/path";
 import { inspectOkfDocument } from "veryfront/knowledge";
-import { computeHash } from "veryfront/utils";
+import { computeHash } from "veryfront/internal/utils";
 import type { RemoteFileWriteExpectation } from "../files/command.ts";
 import { classifyKnowledgeDirectoryPath, classifyKnowledgeSourcePath } from "./source-policy.ts";
 import type {

@@ -5,7 +5,7 @@
  */
 
 import type { ParsedArgs } from "#cli/shared/types";
-import { relative } from "veryfront/platform/path";
+import { relative } from "veryfront/internal/platform/path";
 import { createSuccessEnvelope, isJsonMode, outputJson } from "../../shared/json-output.ts";
 import { exitProcessAfterOutput, logSuccess, logUsageError } from "#cli/utils";
 import { scaffoldProjectFile } from "../../scaffold/engine.ts";

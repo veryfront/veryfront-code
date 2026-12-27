@@ -10,7 +10,7 @@ import { clearProjectAgentRuntimeRegistries } from "#veryfront/agent/project/age
 import { clearTranspileCache } from "#veryfront/discovery/transpiler.ts";
 import { stop as stopEsbuild } from "veryfront/extensions/bundler";
 import { VeryfrontError } from "veryfront/errors";
-import { join } from "veryfront/platform/path";
+import { join } from "veryfront/internal/platform/path";
 import { withTempDir } from "#veryfront/testing/deno-compat.ts";
 import { setJsonMode } from "../../shared/json-output.ts";
 import type { ParsedArgs } from "../../shared/types.ts";

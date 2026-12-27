@@ -282,6 +282,7 @@ function useChatState(options: UseChatOptions): ResettableUseChatResult {
         if (!response.ok) {
           let message = `API error: ${response.status}`;
           let code: string | undefined;
+          let serverGuidance: string[] | undefined;
           try {
             const body = await response.clone().json();
             if (body && typeof body === "object") {
@@ -292,6 +293,13 @@ function useChatState(options: UseChatOptions): ResettableUseChatResult {
               const errorCode = (body as { code?: unknown }).code;
               if (typeof errorCode === "string" && errorCode.trim()) {
                 code = errorCode.trim();
+              }
+              const guidance = (body as { guidance?: unknown }).guidance;
+              if (
+                Array.isArray(guidance) && guidance.length > 0 &&
+                guidance.every((line): line is string => typeof line === "string" && !!line.trim())
+              ) {
+                serverGuidance = guidance;
               }
             }
           } catch {
@@ -318,7 +326,8 @@ function useChatState(options: UseChatOptions): ResettableUseChatResult {
           // (`loadDevProjectEnv`), so a reader who follows the own-key option
           // and sends again hits the same refusal until the server restarts.
           const guidance = code === NO_MODEL_CREDENTIALS_CODE
-            ? [NO_INFERENCE_HEADING, ...inferenceSetupChatLines(), DEV_ENV_RESTART_LINE]
+            ? serverGuidance ??
+              [NO_INFERENCE_HEADING, ...inferenceSetupChatLines(), DEV_ENV_RESTART_LINE]
             : undefined;
           if (!code) throw error;
           throw Object.assign(error, guidance ? { code, guidance } : { code });

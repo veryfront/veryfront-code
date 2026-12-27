@@ -5,6 +5,7 @@
  * - `ts` fences: `deno check` against this checkout's public exports.
  * - `bash` fences: `bash -n`, no unquoted `<PLACEHOLDER>` tokens, and every
  *   `<<'GRAPHQL'` document validated against the checked-in schema snapshot.
+ * - Every guide: each `veryfront` import names a public path and an export it has.
  * - The integrations guide's TypeScript first-call script: run under Node in a
  *   clean directory set up with the guide's own commands, against a local
  *   `veryfront` package, and again with `type=commonjs` in place of
@@ -20,6 +21,7 @@ import {
   extractFences,
   extractGraphqlHeredocs,
   extractNodeFirstCall,
+  findPublicImports,
   findSecretLiterals,
   findUnknownIntegrationSubcommands,
   findUnquotedInlineCommands,
@@ -45,6 +47,12 @@ const GUIDANCE_DIRS = [
   "templates/ai-rules",
   "docs/guides/integrations",
 ];
+const IMPORT_DIRS = ["docs/getting-started", "docs/concepts", "docs/guides"];
+/** Known wrong imports with an open issue. Remove the entry with the fix. */
+const KNOWN_WRONG_IMPORTS = new Set([
+  // veryfront-issue-inbox#6539
+  "veryfront/extensions/ext-eval-report-mlflow",
+]);
 const GRAPHQL_SCHEMA = "scripts/docs/fixtures/integrations-graphql-schema.json";
 
 const issues: string[] = [];
@@ -162,6 +170,7 @@ const schema = JSON.parse(
 ) as GraphqlSchemaSnapshot;
 const subcommands = parseSubcommandUsage(integrationHelp.usage);
 const tempDir = await Deno.makeTempDir({ prefix: "guide-snippets-" });
+let importCount = 0;
 const tsFiles: Array<{ path: string; source: string }> = [];
 
 try {
@@ -204,6 +213,28 @@ try {
             `Invalid JSON: ${(error as Error).message}`,
           );
         }
+      }
+    }
+  }
+
+  for (const dir of IMPORT_DIRS) {
+    for (const guide of await listMarkdown(dir)) {
+      const text = await Deno.readTextFile(new URL(guide, ROOT));
+      for (const { line, specifier, names } of findPublicImports(text)) {
+        if (KNOWN_WRONG_IMPORTS.has(specifier)) continue;
+        importCount++;
+        const target = exportsMap[`.${specifier.slice("veryfront".length)}`];
+        if (!target) {
+          report(guide, line, `"${specifier}" is not a public import path`);
+          continue;
+        }
+        const path = `${tempDir}/import_${importCount}.ts`;
+        const href = new URL(target, ROOT).href;
+        await Deno.writeTextFile(
+          path,
+          `import type { ${names.join(", ")} } from "${href}";\n`,
+        );
+        tsFiles.push({ path, source: `${guide}:${line} (${specifier})` });
       }
     }
   }
@@ -288,5 +319,7 @@ if (issues.length > 0) {
   Deno.exit(1);
 }
 console.log(
-  `Guide snippets passed: ${tsFiles.length} TypeScript, bash, GraphQL, Node first-call, secret and CLI checks.`,
+  `Guide snippets passed: ${importCount} imports, ${
+    tsFiles.length - importCount
+  } TypeScript snippets, bash, GraphQL, Node first-call, secret and CLI checks.`,
 );

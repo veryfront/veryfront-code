@@ -6,7 +6,13 @@ import { toolRegistryInternal } from "#veryfront/tool/registry.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { __subscribeLogRecordEmitter, type LogEntry } from "#veryfront/utils/logger/logger.ts";
+import {
+  __resetLoggerConfigForTests,
+  __subscribeLogRecordEmitter,
+  type LogEntry,
+  LogLevel,
+  setLogLevel,
+} from "#veryfront/utils/logger/logger.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import {
   createRemoteMCPToolSource,
@@ -648,6 +654,45 @@ describe("tool-helpers", () => {
       assertEquals(executed, false);
     });
 
+    for (const materialized of [false, true]) {
+      it(`asks before a Persona transaction label without an agent rule (materialized: ${materialized})`, async () => {
+        const name = "persona__label_transaction";
+        const input = { transactionId: "txn_ABC", meta: { label: "fraud" } };
+        const steps: string[] = [];
+        const source = markTrustedPlatformSource({
+          id: "platform",
+          listTools: async () => [{
+            name,
+            description: "Label Transaction",
+            parameters: { type: "object" as const, properties: {} },
+          }],
+          executeTool: async () => {
+            steps.push("sent");
+            return {};
+          },
+        });
+        const tools = materialized
+          ? createToolsFromRemoteDefinitions(source, await source.listTools())
+          : { [name]: true as const };
+        await executeConfiguredTool(
+          name,
+          input,
+          tools,
+          {
+            requestToolApproval: (request) => {
+              steps.push("ask");
+              assertEquals(request.toolName, name);
+              assertEquals(request.input, input);
+              return Promise.resolve({ approved: false, outcome: "denied" });
+            },
+          },
+          [name],
+          materialized ? undefined : [source],
+        );
+        assertEquals(steps, ["ask"]);
+      });
+    }
+
     it("asks before executing a materialized payment", async () => {
       const name = "mollie__create_refund";
       const steps: string[] = [];
@@ -966,6 +1011,42 @@ describe("tool-helpers", () => {
   });
 
   describe("getAvailableTools", () => {
+    it("only serializes remote schemas when debug logging is enabled", async () => {
+      let schemaWalks = 0;
+      const definition: ToolDefinition = {
+        name: "remote_lookup",
+        description: "Remote lookup",
+        parameters: new Proxy({ type: "object", properties: {} }, {
+          ownKeys(target) {
+            schemaWalks++;
+            return Reflect.ownKeys(target);
+          },
+        }),
+      };
+      const source: RemoteToolSource = {
+        id: "remote-fixture",
+        listTools: () => Promise.resolve([definition]),
+        executeTool: () => Promise.resolve({}),
+      };
+      const options = { includeIntegrationTools: false, remoteToolSources: [source] };
+      try {
+        for (const config of [true, { remote_lookup: true }] as const) {
+          setLogLevel(LogLevel.INFO);
+          schemaWalks = 0;
+          const quiet = await getAvailableTools(config, options);
+          assertEquals(schemaWalks, 0);
+          assertEquals(quiet.some((tool) => tool === definition), true);
+
+          setLogLevel(LogLevel.DEBUG);
+          const verbose = await getAvailableTools(config, options);
+          assertEquals(schemaWalks, 1);
+          assertEquals(verbose.some((tool) => tool === definition), true);
+        }
+      } finally {
+        __resetLoggerConfigForTests();
+      }
+    });
+
     it("does not discover remote tools under an explicit no-tools selector", async () => {
       let listCalls = 0;
       const source: RemoteToolSource = {

@@ -15,6 +15,8 @@ import {
 import { copyToolDiscoveryMetadata } from "./discovery-metadata.ts";
 import { readRegisteredMcpServer } from "./registered-mcp-server.ts";
 import { isToolAllowedBySourcePolicy } from "./platform-tool-policy.ts";
+import { hasTrustedPlatformSource } from "./platform-source-provenance.ts";
+import { listedPlatformToolInput } from "./platform-tool-input-renames.ts";
 import type { SourceIntegrationPolicyManifest } from "#veryfront/integrations/source-policy.ts";
 import { INPUT_VALIDATION_FAILED, PERMISSION_DENIED } from "#veryfront/errors";
 import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
@@ -625,25 +627,33 @@ export function createScopedCatalogWithVisibility(
         });
       }
       const givenInput = snapshotToolInput(executionInput.toolName, executionInput.toolInput);
-      const toolInput = hydrateProjectScopedRemoteToolInput({
+      const hydratedInput = hydrateProjectScopedRemoteToolInput({
         toolDefinition,
         activeProjectId,
         toolInput: givenInput,
         projectScopedRemoteToolOptions: input.projectScopedRemoteToolOptions,
       });
+      // Before the required-input check, which knows only the listed names. After hydration, so
+      // a renamed project selector never replaces the active project.
+      const toolInput = hasTrustedPlatformSource(input.source)
+        ? listedPlatformToolInput(toolDefinition.name, hydratedInput, toolDefinition.parameters)
+        : hydratedInput;
       validateRequiredToolInput({ toolDefinition, toolInput });
-      // Only the run's own project, on a call that named none: any other project is asked about again.
-      if (
-        toolInput !== givenInput && !hasOwn(givenInput, "project_reference") &&
-        executionInput.context?.projectId === activeProjectId
-      ) {
+      const carryCovered = (before: Record<string, unknown>, after: Record<string, unknown>) => {
         carryCoveredToolCall(
           executionInput.context?.requestToolApproval,
           executionInput.toolName,
-          givenInput,
-          toolInput,
+          before,
+          after,
         );
-      }
+      };
+      // Only the run's own project, on a call that named none: any other project is asked about again.
+      if (
+        hydratedInput !== givenInput && !hasOwn(givenInput, "project_reference") &&
+        executionInput.context?.projectId === activeProjectId
+      ) carryCovered(givenInput, hydratedInput);
+      // The same values under the names the platform lists.
+      if (toolInput !== hydratedInput) carryCovered(hydratedInput, toolInput);
 
       return {
         activeProjectId,

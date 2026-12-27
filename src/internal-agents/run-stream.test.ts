@@ -43,7 +43,10 @@ import type {
 } from "#veryfront/sandbox";
 import { registerSkill } from "#veryfront/skill/registry.ts";
 import { type ModelRuntime, registerModelProvider } from "#veryfront/provider";
-import { ProviderOutputTruncatedError, ProviderRequestError } from "veryfront/provider/shared";
+import {
+  ProviderOutputTruncatedError,
+  ProviderRequestError,
+} from "veryfront/internal/provider/shared";
 import { buildProviderError } from "#veryfront/provider/runtime-loader/provider-http.ts";
 import {
   createToolsFromHostDefinitions,
@@ -2258,7 +2261,7 @@ describe("internal-agents/run-stream", () => {
     const prompt = flattenSystemInstructions(system);
     assertStringIncludes(prompt, "You are Custom Agent.");
     assertStringIncludes(prompt, 'project_reference: "project-1"');
-    assertStringIncludes(prompt, "branch_id: main (no branch_id needed for file operations)");
+    assertStringIncludes(prompt, "branch: main (no branch needed for file operations)");
     assertStringIncludes(prompt, "<environment_context>");
     assertStringIncludes(prompt, "Visible panels: [chat]");
     assertStringIncludes(prompt, '<runtime_info>\nmodel: "openai/gpt-5.4-nano"\n</runtime_info>');

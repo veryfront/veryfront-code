@@ -3,7 +3,7 @@ import { summarizeErrorCausesForLog } from "#veryfront/observability/telemetry-e
 import { createRuntimeProviderStreamFailure } from "#veryfront/runtime/provider-stream-error-provenance.ts";
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { it } from "#veryfront/testing/bdd.ts";
-import { ProviderRequestError, ProviderStreamProtocolError } from "veryfront/provider/shared";
+import { ProviderRequestError, ProviderStreamProtocolError } from "veryfront/internal/provider/shared";
 import { streamOpenAICompatibleParts } from "../../../extensions/ext-llm-openai/src/openai-chat-stream.ts";
 import { streamOpenAIResponsesParts } from "../../../extensions/ext-llm-openai/src/openai-responses-stream.ts";
 

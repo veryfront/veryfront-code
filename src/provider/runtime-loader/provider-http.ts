@@ -390,7 +390,7 @@ const modelRequestTransportFailureRoutes = new NativeWeakMap<object, string>();
  * arrived. The counterpart of `ProviderError.requestUrl` for failures that
  * never produced a response.
  *
- * @internal Not re-exported from `veryfront/provider/shared`.
+ * @internal Not re-exported from `veryfront/internal/provider/shared`.
  */
 export function getModelRequestTransportFailureUrl(error: unknown): string | undefined {
   if (typeof error !== "object" || error === null) return undefined;

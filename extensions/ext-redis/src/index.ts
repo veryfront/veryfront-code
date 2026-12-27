@@ -4,11 +4,11 @@
  * @module extensions/ext-redis
  */
 
-import type { ExtensionFactory } from "veryfront/extensions/types";
+import type { ExtensionFactory } from "veryfront/extensions";
 import {
   type RedisRuntimeProvider,
   RedisRuntimeProviderName,
-} from "veryfront/extensions/distributed";
+} from "veryfront/internal/extensions/distributed";
 import { createRedisRuntimeProvider } from "./redis-runtime-provider.ts";
 
 const extRedis: ExtensionFactory = () => {
@@ -64,4 +64,4 @@ export type {
   RedisEventPublisherConfig,
   RedisEventPublisherImplementation,
   RedisRuntimeProvider,
-} from "veryfront/extensions/distributed";
+} from "veryfront/internal/extensions/distributed";

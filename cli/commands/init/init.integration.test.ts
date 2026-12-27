@@ -12,7 +12,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertExists } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { VERSION } from "#cli/utils";
-import { firstPartyVersions } from "veryfront/extensions/first-party-import";
+import { firstPartyVersions } from "veryfront/internal/extensions/first-party-import";
 import { join } from "#veryfront/compat/path/index.ts";
 import { exists, makeTempDir, readTextFile, remove, stat } from "#veryfront/testing/deno-compat.ts";
 import { runCommand } from "#veryfront/compat/process.ts";

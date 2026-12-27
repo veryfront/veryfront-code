@@ -3,6 +3,7 @@
  * (Skill frontmatter decoding), and YamlParser (general YAML decoding)
  * contracts.
  *
+ * @beta
  * @module extensions/parser
  */
 

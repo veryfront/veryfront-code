@@ -17,7 +17,7 @@ import type { CacheBackend, RevisionedCacheBackend } from "./types.ts";
 import type {
   CacheReadOptions as PublicCacheReadOptions,
   ResolvedCacheAuthority as PublicResolvedCacheAuthority,
-} from "veryfront/extensions/distributed/cache-support";
+} from "veryfront/internal/extensions/distributed/cache-support";
 import * as distributedCacheSupport from "../extensions/distributed/cache-support.ts";
 
 const verifyPublicCacheSupportTypes = (

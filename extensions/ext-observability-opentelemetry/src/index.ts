@@ -24,7 +24,7 @@ import type {
   SpanData,
   TracingExporter,
 } from "veryfront/extensions/observability";
-import { VERSION } from "veryfront/utils";
+import { VERSION } from "veryfront/internal/utils";
 
 // Captured when the extension loads, before application execution.
 const ProviderSet = Set;

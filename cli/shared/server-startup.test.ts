@@ -9,9 +9,9 @@ import {
   prepareCliProxyModeEnvironment,
   startCliProductionServer,
 } from "./server-startup.ts";
-import type { RuntimeAdapter } from "veryfront/platform";
+import type { RuntimeAdapter } from "veryfront/internal/platform";
 import type { StartProductionServerOptions } from "veryfront/server";
-import type { HostedHttpComposition } from "veryfront/server/http-host";
+import type { HostedHttpComposition } from "veryfront/internal/server/http-host";
 
 describe("buildDiscoveryConfig", () => {
   it("does not scope an unlinked local project to its directory slug", () => {

@@ -27,11 +27,8 @@ import {
   UNKNOWN_ERROR,
 } from "#veryfront/errors";
 import { MAX_TIMER_DELAY_MS } from "#veryfront/utils/timer.ts";
-import {
-  type ResolveWorkerHost,
-  startWorkerEgressBroker,
-  type WorkerEgressBroker,
-} from "./worker-egress-guard.ts";
+import { startWorkerEgressBroker, type WorkerEgressBroker } from "./worker-egress-guard.ts";
+import type { ResolveWorkerHost } from "./worker-egress-types.ts";
 import type { WorkerPermissions } from "./worker-permissions.ts";
 import { type ProjectRunnerPermissions, ProjectRunnerProcess } from "./project-runner-process.ts";
 import { createWorkerReadScopeGenerationAudit } from "./worker-read-scope.ts";

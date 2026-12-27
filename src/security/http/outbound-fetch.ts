@@ -24,13 +24,15 @@ import {
   guardedEgressFetch,
   isAllowlistablePrivateAddressEgressBlock,
   isInternalEgressOverrideEnabled,
-  type ResolveWorkerHost,
   WORKER_INTERNAL_EGRESS_ALLOWED_HOSTS_ENV,
   WorkerEgressBlockedError,
-  type WorkerEgressFetch,
-  type WorkerEgressPinnedFetch,
-  type WorkerEgressRedirect,
 } from "#veryfront/security/sandbox/worker-egress-guard.ts";
+import type {
+  ResolveWorkerHost,
+  WorkerEgressFetch,
+  WorkerEgressPinnedFetch,
+  WorkerEgressRedirect,
+} from "#veryfront/security/sandbox/worker-egress-types.ts";
 
 export const HOST_INTERNAL_EGRESS_OVERRIDE_ENV = "VERYFRONT_HOST_ALLOW_INTERNAL_EGRESS";
 export const HOST_ALLOWED_INTERNAL_PROVIDER_ORIGINS_ENV =

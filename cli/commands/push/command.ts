@@ -10,7 +10,7 @@ import { saveSharedProjectAssociation } from "../../shared/project-link.ts";
 
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import type { InferSchema } from "veryfront/extensions/schema";
-import { join, relative } from "veryfront/platform/path";
+import { join, relative } from "veryfront/internal/platform/path";
 import {
   cliLogger,
   confirmPrompt,
@@ -21,7 +21,7 @@ import {
   logWarning,
   promptUser,
 } from "#cli/utils";
-import { createFileSystem, cwd } from "veryfront/platform";
+import { createFileSystem, cwd } from "veryfront/internal/platform";
 import {
   type ApiClient,
   createApiClient,
@@ -58,7 +58,7 @@ import {
   VeryfrontError,
 } from "veryfront/errors";
 import { brand, createNoopSpinner, createSpinner, formatDuration } from "#cli/ui";
-import { withSpan } from "veryfront/observability/otlp-setup";
+import { withSpan } from "veryfront/internal/observability/otlp-setup";
 import { validateSourceApprovals } from "#cli/approval-validation";
 import { type IgnoreChecker, loadIgnoreChecker } from "../../sync/ignore.ts";
 import {

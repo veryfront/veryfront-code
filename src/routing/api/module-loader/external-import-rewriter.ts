@@ -2,6 +2,7 @@ import { isCompiledBinary, serverLogger } from "#veryfront/utils";
 import { redactedErrorMessage } from "./path-redaction.ts";
 import type { FileSystem } from "#veryfront/platform/compat/fs.ts";
 import * as pathHelper from "#veryfront/compat/path";
+import { resolveEarlierFrameworkImport } from "#veryfront/platform/compat/earlier-package-exports.ts";
 import { isDeno, isNode } from "#veryfront/platform/compat/runtime.ts";
 import { rewriteNpmImports } from "#veryfront/transforms/npm-import-rewrites.ts";
 import { resolveContainedPackagePath } from "#veryfront/transforms/import-rewriter/package-resolution.ts";
@@ -20,7 +21,10 @@ import type {
   EsmDependencyLocation as RouteEsmDependencyLocation,
 } from "#veryfront/transforms/import-rewriter/route-adapter.ts";
 import { resolveExportEntry } from "./loader-helpers.ts";
-import { rethrowProjectBoundaryViolation } from "./project-source-snapshot.ts";
+import {
+  ProjectBoundaryViolationError,
+  rethrowProjectBoundaryViolation,
+} from "./project-source-snapshot.ts";
 import {
   isFrameworkSpecifier,
   resolveWorkerFrameworkModuleUrl,
@@ -254,6 +258,16 @@ export async function rewriteNodeExternalImports(
       const subpath = specifier === "veryfront" ? "." : "./" + specifier.slice("veryfront/".length);
 
       if (runningPackage) {
+        const earlier = await resolveEarlierImportForProject(
+          specifier,
+          runningPackage,
+          projectDir,
+          fs,
+        );
+        if (earlier) {
+          replacements.set(specifier, earlier);
+          continue;
+        }
         try {
           const resolved = resolveVeryfrontPackageExport(specifier, runningPackage);
           logger.debug(`Resolved ${specifier} from the running package`);
@@ -345,11 +359,42 @@ function loadRunningVeryfrontPackage(): Promise<RunningVeryfrontPackage | null> 
   return runningVeryfrontPackage;
 }
 
-async function resolveDenoVeryfrontImport(specifier: string): Promise<string> {
-  const runningPackage = await loadRunningVeryfrontPackage();
+/**
+ * The module an earlier framework import loaded, for a project without its own
+ * `veryfront` package. A project that has one gets the package exports.
+ */
+async function resolveEarlierImportForProject(
+  specifier: string,
+  runningPackage: RunningVeryfrontPackage,
+  projectDir: string,
+  fs: SourceReader,
+): Promise<string | null> {
+  const earlier = resolveEarlierFrameworkImport(
+    specifier,
+    new URL("esm/src/platform/compat/module.js", runningPackage.packageUrl).href,
+  );
+  if (!earlier) return null;
+  try {
+    const projectExports = await loadVeryfrontExportsMap(projectDir, fs);
+    return Object.keys(projectExports).length === 0 ? earlier : null;
+  } catch (error) {
+    // A package linked from outside the project is still the project's own.
+    if (error instanceof ProjectBoundaryViolationError) return null;
+    throw error;
+  }
+}
+
+async function resolveDenoVeryfrontImport(
+  specifier: string,
+  projectDir: string,
+  fs: SourceReader,
+  loadRunningPackage: () => Promise<RunningVeryfrontPackage | null>,
+): Promise<string> {
+  const runningPackage = await loadRunningPackage();
   if (!runningPackage) return import.meta.resolve(specifier);
 
-  return resolveVeryfrontPackageExport(specifier, runningPackage);
+  return await resolveEarlierImportForProject(specifier, runningPackage, projectDir, fs) ??
+    resolveVeryfrontPackageExport(specifier, runningPackage);
 }
 
 export function resolveVeryfrontPackageExport(
@@ -370,7 +415,15 @@ export function resolveVeryfrontPackageExport(
   return resolved.href;
 }
 
-export async function rewriteDenoVeryfrontImports(code: string): Promise<string> {
+export async function rewriteDenoVeryfrontImports(
+  code: string,
+  projectDir: string,
+  fs: SourceReader,
+  options: {
+    loadRunningPackage?: () => Promise<RunningVeryfrontPackage | null>;
+  } = {},
+): Promise<string> {
+  const loadRunningPackage = options.loadRunningPackage ?? loadRunningVeryfrontPackage;
   const replacements = new Map<string, string>();
 
   for (const imported of await parseImports(code)) {
@@ -382,7 +435,10 @@ export async function rewriteDenoVeryfrontImports(code: string): Promise<string>
       continue;
     }
 
-    replacements.set(specifier, await resolveDenoVeryfrontImport(specifier));
+    replacements.set(
+      specifier,
+      await resolveDenoVeryfrontImport(specifier, projectDir, fs, loadRunningPackage),
+    );
   }
 
   if (replacements.size === 0) return code;
@@ -450,7 +506,7 @@ export async function rewriteExternalImports(
     transformed = rewriteDenoNodeBuiltinImports(transformed);
 
     if (!compiled) {
-      transformed = await rewriteDenoVeryfrontImports(transformed);
+      transformed = await rewriteDenoVeryfrontImports(transformed, projectDir, fs);
     }
 
     // Rewrite user-installed npm dependencies.

@@ -4,11 +4,11 @@
  * @module cli/utils/package-manager
  */
 
-import { join } from "veryfront/platform/path";
+import { join } from "veryfront/internal/platform/path";
 import { cliLogger as logger } from "#cli/utils";
 import { env as environment } from "#cli/process-env";
 import { runCommand } from "#cli/process-command";
-import { getEnv, getOsType } from "veryfront/platform";
+import { getEnv, getOsType } from "veryfront/internal/platform";
 import { LOCKFILE_CLIENTS, type PackageClient } from "veryfront/utils/package-client";
 import { getFs } from "./fs.ts";
 

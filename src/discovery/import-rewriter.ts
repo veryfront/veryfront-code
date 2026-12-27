@@ -12,7 +12,8 @@ import {
   replaceSourceSpans,
   type SourceSpanReplacement,
 } from "#veryfront/transforms/mdx/esm-module-loader/utils/source-spans.ts";
-import { isDenoCompiled } from "#veryfront/platform/compat/runtime.ts";
+import { resolveEarlierFrameworkImport } from "#veryfront/platform/compat/earlier-package-exports.ts";
+import { isDenoCompiled, isNode } from "#veryfront/platform/compat/runtime.ts";
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
 import * as pathHelper from "#veryfront/compat/path";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
@@ -200,7 +201,10 @@ function getInstalledVeryfrontPackageUrl(moduleUrl: string): string | null {
 
 /** @internal Resolve from the same package scope that rewrites discovery modules. */
 export function resolveDiscoveryRuntimeImport(specifier: string): string {
-  return import.meta.resolve(specifier);
+  // Only the npm package lacks the import map that keeps earlier imports working.
+  const usesPackageExports = isNode || import.meta.url.endsWith(".js");
+  return (usesPackageExports ? resolveEarlierFrameworkImport(specifier) : null) ??
+    import.meta.resolve(specifier);
 }
 
 interface DiscoveryRewriteOptions {

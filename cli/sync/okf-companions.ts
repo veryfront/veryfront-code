@@ -1,4 +1,4 @@
-import { dirname, join, normalize } from "veryfront/platform/path";
+import { dirname, join, normalize } from "veryfront/internal/platform/path";
 import { inspectOkfDocument } from "veryfront/knowledge";
 import type { IgnoreChecker } from "./ignore.ts";
 

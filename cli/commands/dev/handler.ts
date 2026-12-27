@@ -3,10 +3,9 @@
  */
 
 import { defineSchema, lazySchema } from "veryfront/schemas";
-import { isAbsolute, join } from "veryfront/platform/path";
-import { cwd } from "veryfront/platform";
+import { isAbsolute, join } from "veryfront/internal/platform/path";
+import { createFileSystem, cwd } from "veryfront/internal/platform";
 import { type HostRuntime, liveHostRuntime } from "#cli/host-runtime";
-import { createFileSystem } from "veryfront/platform";
 import { setEnv } from "#cli/process-env";
 import { cliLogger, DEFAULT_DEV_SERVER_PORT, logWarning, showHeader } from "#cli/utils";
 import { refreshLoggerConfig } from "#cli/logger-config";
@@ -17,7 +16,7 @@ import type { ParsedArgs } from "#cli/shared/types";
 import { refreshEnvironmentConfig } from "#cli/environment-config";
 import { loadAdditionalEnv, supportsEnvFiles } from "veryfront/utils/env-loader";
 import { INVALID_ARGUMENT } from "veryfront/errors";
-import { isTruthyEnvValue } from "veryfront/utils";
+import { isTruthyEnvValue } from "veryfront/internal/utils";
 
 const getDevArgsSchema = defineSchema((v) =>
   v.object({
