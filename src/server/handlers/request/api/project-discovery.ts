@@ -8,6 +8,7 @@ import { runWithRegistryTransaction } from "#veryfront/registry/project-scoped-r
 import { sanitizeUrlCredentials } from "#veryfront/utils/logger/redact.ts";
 import { HOST_PROJECT_EXECUTION_OVERRIDE_ENV } from "#veryfront/security/host-execution-policy.ts";
 import { requiresIsolatedProjectRuntime } from "#veryfront/security/project-locality.ts";
+import { isAgentIsolationEnabled } from "#veryfront/security/sandbox/worker-pool.ts";
 import type { HandlerContext } from "../../types.ts";
 
 const logger = serverLogger.component("api-wrapper");
@@ -188,6 +189,21 @@ function shouldCacheCompletedDiscovery(ctx: HandlerContext): boolean {
   return environment === "production" && !!ctx.releaseId;
 }
 
+/** Modules only the server itself can evaluate. A shared server leaves them out. */
+const HOST_ONLY_DISCOVERY_DIRS = {
+  resourceDirs: [],
+  promptDirs: [],
+  workflowDirs: [],
+  taskDirs: [],
+  scheduleDirs: [],
+  webhookDirs: [],
+};
+
+async function createWorkerDiscoveryOptions(ctx: HandlerContext, key: string) {
+  const { createProjectWorkerModuleLoader } = await import("./project-worker-discovery.ts");
+  return { loadAgentModule: createProjectWorkerModuleLoader(ctx, key) };
+}
+
 /**
  * Run primitive discovery (agents, tools) for a project if not already done.
  * Must be called within a runWithContext scope so the VFS can resolve
@@ -200,7 +216,9 @@ export async function ensureProjectDiscovery(
   options: { agentEntrypoint?: { path: string } } = {},
 ): Promise<DiscoveryResult> {
   await assertCurrent?.();
-  if (requiresIsolatedProjectRuntime(ctx)) {
+  const hostExecutionAllowed = !requiresIsolatedProjectRuntime(ctx);
+  const runsAgentsInWorker = isAgentIsolationEnabled();
+  if (!hostExecutionAllowed && !runsAgentsInWorker) {
     // Log the denial with its inputs. This surfaced as an undiagnosable 500 for
     // a full day because the reason never reached the response or the logs.
     logger.warn("Denied executable discovery in a shared runtime", {
@@ -372,10 +390,7 @@ export async function ensureProjectDiscovery(
           cacheNamespace,
           config: ctx.config,
           fsAdapter: ctx.adapter.fs,
-          // Correct by construction, unlike a bare literal elsewhere: the
-          // requiresIsolatedProjectRuntime guard at the top of this function
-          // means control cannot reach here without the capability.
-          allowHostProjectCodeExecution: true,
+          allowHostProjectCodeExecution: hostExecutionAllowed,
         });
         // Runs and resumes never use evals, and eval execution discovers them
         // itself (src/eval/discovery.ts). Importing them here puts eval-only
@@ -383,7 +398,13 @@ export async function ensureProjectDiscovery(
         // every agent turn. The configured evalDirs still mark those
         // directories as server-only elsewhere.
         await assertCurrent?.();
-        const result = await discoverAll({ ...discoveryOptions, assertCurrent, evalDirs: [] });
+        const result = await discoverAll({
+          ...discoveryOptions,
+          assertCurrent,
+          evalDirs: [],
+          ...(runsAgentsInWorker ? await createWorkerDiscoveryOptions(ctx, key) : {}),
+          ...(hostExecutionAllowed ? {} : HOST_ONLY_DISCOVERY_DIRS),
+        });
         await assertCurrent?.();
         const shouldWarnOnEmptyAiDiscovery = discoveryOptions.toolDirs.length > 0 ||
           discoveryOptions.agentDirs.length > 0;

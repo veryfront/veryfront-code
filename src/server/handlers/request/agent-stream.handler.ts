@@ -1,6 +1,8 @@
 import { runWithVerifiedHostedKnowledge } from "#veryfront/knowledge/verified-hosted-knowledge-context.ts";
 import { runWithVerifiedIntegrationHelper } from "#veryfront/integrations/verified-integration-helper-context.ts";
 import { INITIALIZATION_ERROR } from "#veryfront/errors";
+import { assertWorkerAgentSupported } from "#veryfront/agent/hosted/worker-agent-stand-ins.ts";
+import { isAgentIsolationEnabled } from "#veryfront/security/sandbox/worker-pool.ts";
 import {
   type CachedSourceObservation,
   observeCachedSource,
@@ -2182,6 +2184,7 @@ export class AgentStreamHandler extends BaseHandler {
           });
           return this.respond(builder.json({ error: "Agent not found" }, 404));
         }
+        if (isAgentIsolationEnabled()) assertWorkerAgentSupported(agent);
 
         // veryfront-api is the trusted control-plane caller; it resolves
         // authorization before attaching request-scoped project-agent config.

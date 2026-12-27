@@ -33,7 +33,7 @@ import {
   listDiscoveryDirectoryEntries,
   readDiscoveryTextFile,
 } from "./file-discovery.ts";
-import { importModule } from "./transpiler.ts";
+import { importAgentModule } from "./transpiler.ts";
 import type { DiscoveryResult, FileDiscoveryContext } from "./types.ts";
 
 const AGENT_TOOLS_SUBDIR = "tools";
@@ -149,7 +149,7 @@ export async function registerAgentColocatedTools(
 
   for (const file of files) {
     try {
-      const module = await importModule(file, input.context);
+      const module = await importAgentModule(file, input.context);
       for (const [shortName, moduleTool] of collectModuleTools(module, file)) {
         const namespaced = namespaceAgentCapability(input.agentId, shortName);
         if (!isProviderSafeToolName(namespaced)) {

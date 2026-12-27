@@ -74,6 +74,14 @@ streams the AG-UI response. The `context` value must be plain data. The
 tools with a `sessionManager`, run route code during the stream, so an isolated
 route that uses them answers `501`.
 
+With `WORKER_ISOLATION_AGENTS=1`, the project worker evaluates agent and tool
+modules. The host still runs the agent loop, model calls and tool approvals,
+and sends each tool call to the worker. An agent run fails with an error that
+names the setting when the agent, one of its tools or an agent it delegates to
+uses something the worker cannot provide yet: agent hooks and middleware,
+`mcpServers`, `memory`, `sandbox`, `outputSchema`, a tool `approval` function,
+or delegated platform and integration tools.
+
 For supported fixed REST tools, create a local source with the exact canonical
 tool IDs the application grants:
 
