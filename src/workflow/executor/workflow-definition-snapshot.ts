@@ -1,6 +1,7 @@
 import { INVALID_ARGUMENT } from "#veryfront/errors";
 import type { Schema } from "#veryfront/extensions/schema/index.ts";
 import { schemaToInputJsonSchema } from "#veryfront/schemas/json-schema.ts";
+import { remoteSchemaDocuments } from "#veryfront/schemas/schema-identity.ts";
 import { isProxyWithoutHooks } from "#veryfront/platform/compat/error-introspection.ts";
 import type { ScheduleIntegrationRequirementConfig } from "#veryfront/schedule/types.ts";
 import { captureScheduleIntegrationRequirementsConfig } from "#veryfront/schedule/validation.ts";
@@ -1060,7 +1061,10 @@ function captureNodeConfig(
       // A schema the converter cannot express is still registered; the pause reports it as withheld.
       let properties: Record<string, unknown> | undefined;
       try {
-        properties = schemaToInputJsonSchema(responseSchema as Schema<unknown>)?.properties;
+        const remote = remoteSchemaDocuments(responseSchema);
+        properties = (remote
+          ? remote.inputDocument
+          : schemaToInputJsonSchema(responseSchema as Schema<unknown>))?.properties;
       } catch {
         return;
       }

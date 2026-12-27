@@ -131,6 +131,11 @@ function readNativeHeader(request: Request, name: string): string | null {
   return IntrinsicReflectApply(HeadersGet, headers, [name]) as string | null;
 }
 
+/** Read a header the trusted proxy set, through captured accessors. */
+export function readIngressHeader(request: Request, name: string): string | undefined {
+  return readNativeHeader(request, name) ?? undefined;
+}
+
 function isWebSocketUpgrade(request: Request): boolean {
   const upgrade = readNativeHeader(request, "upgrade");
   return upgrade !== null &&

@@ -426,7 +426,9 @@ The worker pool provides:
 The `WORKER_ISOLATION_ENABLED` and surface-specific
 `WORKER_ISOLATION_API`, `WORKER_ISOLATION_DATA`, and `WORKER_ISOLATION_SSR`
 flags opt trusted local projects into worker execution. They cannot disable the
-shared-runtime boundary.
+shared-runtime boundary: in a shared runtime without the host-execution
+capability, only a separate runner process may run an API route, as described
+below.
 
 `WORKER_ISOLATION_ENABLED` is a gate, not a surface. All three surface flags
 require it, and on its own it enables none of them.
@@ -450,7 +452,24 @@ prepared API source in its local worker pool. A shared multi-project/proxy
 runtime never executes tenant API source in the host process or a same-process
 Worker: API ownership returns the typed
 `project-execution-unavailable` 503 response until the request is routed to a
-genuinely external or dedicated isolated project runtime. Raw-path server-data
+genuinely external or dedicated isolated project runtime, or a runner process
+serves it.
+
+`resolveProjectExecution` (`security/project-execution.ts`) makes that decision
+for every gate on the path of an API request. It answers `host` where the
+runtime has the host-execution capability, `runner` where a runner process may
+serve the route, and `refuse` otherwise. `runner` needs all of
+`WORKER_ISOLATION_ENABLED`, `WORKER_ISOLATION_API`, `WORKER_ISOLATION_PROCESS`
+and an absolute path in `WORKER_ISOLATION_PROCESS_LAUNCHER`, a build that can
+prepare isolated routes and start processes, and a resolved project config.
+
+In `runner` mode the server evaluates no project module. It discovers only the
+skills the project declares in markdown, builds the route without evaluating
+it, and forwards the runner's answer. Pages, project middleware, and a route
+that hands its request to an agent of the project answer 503. Surfaces that no
+runner serves keep calling `requiresIsolatedProjectRuntime`.
+
+Raw-path server-data
 modules are local-only; remote data and renderer-backed module endpoints return
 503 before resolving project modules.
 
@@ -500,7 +519,8 @@ discovery or import.
 
 Executable primitive discovery, API ownership, app-router execution, and root
 project middleware use the same explicit host-execution capability, expressed
-as the single `requiresIsolatedProjectRuntime` predicate. Local development and
+as the single `requiresIsolatedProjectRuntime` predicate, which
+`resolveProjectExecution` asks first. Local development and
 dedicated single-project runtimes grant the capability at their host-owned
 entrypoints. Shared proxy runtimes reject these operations before reading or
 evaluating tenant modules.
@@ -540,9 +560,21 @@ control-plane request was authenticated for. For a shared account agent that is
 the publishing project, whose environment the API probes and dispatches to; the
 run itself belongs to the consuming project. The multi-project filesystem can
 load the agent's pinned release. Other projects keep version 1. The setting is read from the host environment once at startup
-and logged; absent and malformed values fail closed. It does not restrict which
-projects the runtime accepts requests for; the deployment's routing must send
-it only the pinned project's traffic.
+and logged; absent and malformed values fail closed. On its own it does not
+restrict which projects the runtime accepts requests for.
+
+`VERYFRONT_HOST_ASSIGNED_PROJECTS_ONLY=1` adds that restriction. The runtime
+then answers `project-execution-unavailable` (503) to a request for a project
+that is not assigned to it, before it enters that project's source. Assigned are the pinned project and every
+environment listed in `ENVIRONMENT_IDS` (comma-separated ids), which may belong
+to another project linked to the same server. Both request identities come from
+the trusted proxy. A request without a project id is refused; health checks are
+not. A changed list applies after a restart, so route a newly linked environment
+to the runtime only then. The setting is off by default and read once at startup from the host
+environment, not from a project env file. The server does not start when the
+setting has another value, when the pin is missing or malformed, or outside
+proxy mode, and the setting cannot be combined with a managed broker. `createHandler`
+has no trusted proxy, so in production mode it refuses to start with the setting on. Malformed entries in `ENVIRONMENT_IDS` are ignored, with a warning in the log.
 
 `VERYFRONT_HOST_SHARED_ACCOUNT_AGENTS=1` lets an unpinned multi-project
 runtime that holds the execution override report version 2 for every project

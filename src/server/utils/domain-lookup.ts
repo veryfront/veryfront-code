@@ -7,6 +7,8 @@
  * @module server/utils/domain-lookup
  */
 
+import { requestRecord } from "./request-record.ts";
+import { privateJsonParse } from "#veryfront/security/private-json.ts";
 import { logger as baseLogger } from "#veryfront/utils";
 import { injectContext, withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import type { CacheRepository } from "#veryfront/repositories/types.ts";
@@ -81,12 +83,12 @@ async function getCachedResult(
     const cached = await injectedCacheRepo.get(cacheKey);
     if (!cached) return undefined;
 
-    const result = JSON.parse(cached) as DomainLookupResult | null;
+    const result = privateJsonParse(cached) as DomainLookupResult | null;
     logger.debug("Repository cache hit", {
       domain,
       projectSlug: result?.project_slug,
     });
-    return result;
+    return result === null ? null : requestRecord(result);
   }
 
   const cached = domainCache.get(cacheKey);
@@ -202,19 +204,19 @@ function fetchDomainLookup(
           throw new DomainLookupApiError(response.status, response.statusText, domain);
         }
 
-        const project = (await response.json()) as ProjectResponse;
+        const project = privateJsonParse(await response.text()) as ProjectResponse;
 
         const matchingEnv = project.environments?.find((env) =>
           env.domains?.some((d) => d.toLowerCase() === normalizedDomain)
         );
 
-        const result: DomainLookupResult = {
+        const result: DomainLookupResult = requestRecord({
           project_id: project.id,
           project_slug: project.slug,
           project_name: project.name,
           environment: matchingEnv ? { id: matchingEnv.id, name: matchingEnv.name } : null,
           release_id: matchingEnv?.active_release_id ?? null,
-        };
+        });
 
         logger.debug("Domain lookup result", {
           domain,

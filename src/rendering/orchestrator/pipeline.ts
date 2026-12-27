@@ -25,6 +25,7 @@ import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/
 import { contentSourceDiagnostic } from "#veryfront/transforms/mdx/compiler/mdx-compiler.ts";
 import { rendererLogger as logger } from "#veryfront/utils";
 import { noteIsolatedRenderReadiness } from "./isolated-render-readiness.ts";
+import { preparedSourceGeneration, unsupportedImportRefusal } from "../isolated-worker-render.ts";
 import { getExtensionName } from "#veryfront/utils/path-utils.ts";
 import { awaitAbortable, throwIfAborted } from "#veryfront/utils/abort.ts";
 import { createBuildVersion } from "#veryfront/utils/version.ts";
@@ -573,12 +574,19 @@ export class RenderPipeline {
     modulePath: string,
     options: RenderOptions | undefined,
   ): Promise<PreparedWorkerModule> {
+    // The page renders in the worker with these versions, so its data does too.
+    const dependencies = isSSRIsolationEnabled()
+      ? options?.dependencyPinningDependencies
+      : undefined;
     const prepare = () =>
       prepareDataModule({
         projectDir: this.config.projectDir,
         modulePath,
         adapter: this.config.adapter,
         config: this.config.config,
+        dependencies,
+      }).catch((error: unknown) => {
+        throw unsupportedImportRefusal(error) ?? error;
       });
     if (this.config.mode === "development") return prepare();
 
@@ -587,6 +595,7 @@ export class RenderPipeline {
       options?.contentSourceId ?? this.config.contentSourceId ?? null,
       options?.releaseId ?? null,
       modulePath,
+      dependencies ? Object.entries(dependencies).sort(([a], [b]) => a < b ? -1 : 1) : null,
     ]);
     const cached = this.preparedDataModules.get(key);
     if (cached) return cached;
@@ -984,11 +993,10 @@ export class RenderPipeline {
     return {
       ...base,
       workerScope: this.config.projectId ?? this.config.projectDir,
-      sourceGeneration: JSON.stringify({
-        prepared: true,
-        releaseId: options.releaseId ?? null,
-        contentSourceId: options.contentSourceId ?? this.config.contentSourceId ?? null,
-        environment: options.environment ?? null,
+      sourceGeneration: preparedSourceGeneration({
+        releaseId: options.releaseId,
+        contentSourceId: options.contentSourceId ?? this.config.contentSourceId,
+        environment: options.environment,
       }),
     };
   }

@@ -93,6 +93,7 @@ const E2E_RSC_BROWSER_FILES = [
 // parallel against one compiled binary.
 const E2E_BINARY_FILES = [
   "tests/integration/compiled-binary-e2e.memory-recycle.test.ts",
+  "tests/integration/compiled-binary-e2e.module-load-guard.test.ts",
   "tests/integration/compiled-binary-e2e.shard-1.test.ts",
   "tests/integration/compiled-binary-e2e.shard-2.test.ts",
   "tests/integration/compiled-binary-e2e.shard-3.test.ts",

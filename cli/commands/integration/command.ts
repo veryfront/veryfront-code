@@ -1,16 +1,28 @@
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import type { InferSchema } from "veryfront/extensions/schema";
 import { CommonArgs, createArgParser } from "#cli/shared/args";
+import { createFileSystem, getStdinReader, type StdinReader } from "veryfront/internal/platform";
 import { INVALID_ARGUMENT } from "veryfront/errors";
 import {
   type IntegrationClient,
+  MAX_INTEGRATION_CALL_REQUEST_BYTES,
   MAX_REMOTE_INTEGRATION_TOOL_NAME_LENGTH,
   parseIntegrationToolIdentity,
 } from "veryfront/integrations";
 
+export const INTEGRATION_SUBCOMMANDS = [
+  "list",
+  "get",
+  "connections",
+  "tools",
+  "status",
+  "connect",
+  "call",
+] as const;
+
 const schema = defineSchema((v) =>
   v.object({
-    subcommand: v.enum(["list", "get", "connections", "tools", "status", "connect", "call"]),
+    subcommand: v.enum(INTEGRATION_SUBCOMMANDS),
     target: v.string().min(1).optional(),
     projectReference: v.string().min(1).optional(),
     projectDir: v.string().optional(),
@@ -18,6 +30,7 @@ const schema = defineSchema((v) =>
     connectionId: v.string().uuid().optional(),
     expectedConnectionGenerationId: v.string().uuid().optional(),
     argumentsJson: v.string().optional(),
+    argumentsFile: v.string().optional(),
     search: v.string().optional(),
     toolName: v.string().min(1).optional(),
     noBrowser: v.boolean().default(false),
@@ -35,6 +48,7 @@ export const parseIntegrationArgs = createArgParser(lazySchema(schema), {
   connectionId: { keys: ["connection"], type: "string" },
   expectedConnectionGenerationId: { keys: ["expected-generation"], type: "string" },
   argumentsJson: { keys: ["args"], type: "string" },
+  argumentsFile: { keys: ["args-file"], type: "string" },
   search: { keys: ["search"], type: "string" },
   toolName: { keys: ["tool"], type: "string" },
   noBrowser: { keys: ["no-browser"], type: "boolean" },
@@ -65,10 +79,16 @@ export function requireIntegrationTarget(options: IntegrationCommandOptions): st
 }
 
 /** The `connect` command for the project the client resolved, by slug, never by local path. */
-export function connectCommand(client: IntegrationClient, target: string): string {
+export function connectCommand(
+  client: IntegrationClient,
+  target: string,
+  scope: "user" | "project" = "user",
+): string {
   const slug = client.project?.slug;
   const selection = slug && /^[a-z0-9][a-z0-9-]*$/.test(slug) ? ` --project ${slug}` : "";
-  return `veryfront integration connect ${target}${selection}`;
+  return `veryfront integration connect ${target}${selection}${
+    scope === "project" ? " --scope project" : ""
+  }`;
 }
 
 /**
@@ -91,7 +111,7 @@ async function describeUnconnectedTools(
   if (connections.some((row) => row.status === "connected")) return {};
 
   const details = await client.getIntegration(target);
-  if (details.credential_requirement?.mode === "project_credentials") return {};
+  if (details.credential_requirement?.mode !== "oauth_connection") return {};
   const needle = search?.toLowerCase();
   const catalogTools = (Array.isArray(details.tools) ? details.tools : []).filter((tool) => {
     if (!tool || typeof tool !== "object" || Array.isArray(tool)) return false;
@@ -110,9 +130,76 @@ async function describeUnconnectedTools(
   };
 }
 
+async function readStdinArguments(reader: StdinReader): Promise<string> {
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let bytes = 0;
+  let text = "";
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) return text + decoder.decode();
+      if (!value) continue;
+      bytes += value.byteLength;
+      if (bytes > MAX_INTEGRATION_CALL_REQUEST_BYTES) {
+        throw new RangeError("Stdin exceeds the byte limit");
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+async function readArgumentFile(path: string, stdin: typeof getStdinReader): Promise<string> {
+  try {
+    if (path === "-") return await readStdinArguments(stdin());
+    const fs = createFileSystem();
+    if (!fs.readFileBytesWithinLimit) throw new Error("Bounded reads are unavailable");
+    const bytes = await fs.readFileBytesWithinLimit(path, MAX_INTEGRATION_CALL_REQUEST_BYTES);
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch (error) {
+    throw INVALID_ARGUMENT.create({
+      detail: error instanceof RangeError
+        ? "--args-file exceeds the integration call byte limit."
+        : "Cannot read --args-file. Supply a UTF-8 file or use - for stdin.",
+    });
+  }
+}
+
+export async function readIntegrationCallArguments(
+  options: IntegrationCommandOptions,
+  stdin = getStdinReader,
+): Promise<Record<string, unknown>> {
+  if (options.argumentsFile !== undefined && options.argumentsJson !== undefined) {
+    throw INVALID_ARGUMENT.create({ detail: "Use either --args or --args-file." });
+  }
+  const { argumentsFile } = options;
+  const flag = argumentsFile === undefined ? "--args" : "--args-file";
+  const text = argumentsFile === undefined
+    ? options.argumentsJson ?? "{}"
+    : await readArgumentFile(argumentsFile, stdin);
+  if (
+    argumentsFile === undefined &&
+    new TextEncoder().encode(text).byteLength > MAX_INTEGRATION_CALL_REQUEST_BYTES
+  ) {
+    throw INVALID_ARGUMENT.create({ detail: "--args exceeds the integration call byte limit." });
+  }
+  let args: unknown;
+  try {
+    args = JSON.parse(text);
+  } catch {
+    throw INVALID_ARGUMENT.create({ detail: `${flag} must contain a valid JSON object.` });
+  }
+  if (args === null || typeof args !== "object" || Array.isArray(args)) {
+    throw INVALID_ARGUMENT.create({ detail: `${flag} must contain a JSON object.` });
+  }
+  return args as Record<string, unknown>;
+}
+
 export async function runIntegrationOperation(
   options: IntegrationCommandOptions,
   client: IntegrationClient,
+  callArguments?: Record<string, unknown>,
 ): Promise<unknown> {
   if (options.subcommand === "list") {
     return {
@@ -161,19 +248,32 @@ export async function runIntegrationOperation(
           detail: "The selected connection is not visible in the requested scope.",
         });
       }
-      return { status, connections, ...(selected ? { selected_connection: selected } : {}) };
+      let nextStep: string | undefined;
+      if (
+        !status.connected &&
+        !connections.some((row) => row.scope === options.scope && row.status === "connected")
+      ) {
+        try {
+          const details = await client.getIntegration(target);
+          if (details.credential_requirement?.mode === "oauth_connection") {
+            nextStep = `Connect ${target} first: run ${
+              connectCommand(client, target, options.scope)
+            }, then run this command again.`;
+          }
+        } catch {
+          // Advisory only: keep a successful status result when metadata is unavailable.
+        }
+      }
+      return {
+        status,
+        connections,
+        ...(selected ? { selected_connection: selected } : {}),
+        ...(nextStep ? { next_step: nextStep } : {}),
+      };
     }
     case "call": {
-      let args: unknown;
-      try {
-        args = JSON.parse(options.argumentsJson ?? "{}");
-      } catch {
-        throw INVALID_ARGUMENT.create({ detail: "--args must contain a valid JSON object." });
-      }
-      if (args === null || typeof args !== "object" || Array.isArray(args)) {
-        throw INVALID_ARGUMENT.create({ detail: "--args must contain a JSON object." });
-      }
-      return client.runTool(target, args as Record<string, unknown>, {
+      const args = callArguments ?? await readIntegrationCallArguments(options);
+      return client.runTool(target, args, {
         connectionId: options.connectionId,
         ...(options.expectedConnectionGenerationId !== undefined
           ? { expectedConnectionGenerationId: options.expectedConnectionGenerationId }

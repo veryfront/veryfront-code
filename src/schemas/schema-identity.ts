@@ -68,11 +68,45 @@ function serializeCanonical(value: unknown): string | undefined {
   return out + "}";
 }
 
+/** The JSON Schema documents of a schema whose validation runs in another process. */
+export interface RemoteSchemaDocuments {
+  /** What the schema returns. Absent when it has no JSON Schema form. */
+  readonly document?: JsonSchema;
+  /** What the schema accepts. Absent when it has no JSON Schema form. */
+  readonly inputDocument?: JsonSchema;
+  /** Whether the schema accepts an absent value. */
+  readonly optional: boolean;
+}
+
+const remoteSchemas = new WeakMap<object, RemoteSchemaDocuments>();
+const weakMapGet = WeakMap.prototype.get;
+const weakMapSet = WeakMap.prototype.set;
+
+/** Declare a schema that is validated in another process and described by `documents` here. */
+export function declareRemoteSchema(
+  documents: RemoteSchemaDocuments,
+  validation: Pick<Schema<unknown>, "parse" | "safeParse">,
+): Schema<unknown> {
+  // Only validation and the documents are ever read; the builder methods stay in the other process.
+  const schema = objectFreeze({ ...validation }) as Schema<unknown>;
+  reflectApply(weakMapSet, remoteSchemas, [schema, objectFreeze({ ...documents })]);
+  return schema;
+}
+
+/** The documents of a schema made by {@link declareRemoteSchema}; undefined for any other value. */
+export function remoteSchemaDocuments(schema: unknown): RemoteSchemaDocuments | undefined {
+  return typeof schema === "object" && schema !== null
+    ? reflectApply(weakMapGet, remoteSchemas, [schema]) as RemoteSchemaDocuments | undefined
+    : undefined;
+}
+
 /**
  * Resolve a declared schema to its JSON Schema document, or `undefined` when
  * the value is neither a contract schema nor a JSON object.
  */
 export function resolveJsonSchemaDocument(schema: unknown): JsonSchema | undefined {
+  const remote = remoteSchemaDocuments(schema);
+  if (remote) return snapshotJsonSchemaObject(remote.document);
   if (isCallableContractSchema(schema)) return schemaToJsonSchema(schema);
   return snapshotJsonSchemaObject(schema);
 }
@@ -172,6 +206,8 @@ export function serializeCapturedRunSchemaPair(
 export function captureRunSchemaValidation<T>(
   declaration: T,
 ): (identity: RunSchemaIdentity | null) => T {
+  // A remote schema is frozen and its validation can only be called by the workflow executor.
+  if (remoteSchemaDocuments(declaration)) return () => declaration;
   if (!isCallableContractSchema(declaration)) {
     // The declaration's accepted schema representation remains the same at this
     // internal boundary: absent stays absent; raw JSON becomes its detached copy.

@@ -216,6 +216,48 @@ async function assertJsonResponse(
   assertEquals(await response.json(), expectedBody);
 }
 
+describe("async request records", () => {
+  for (
+    const installedProject of [
+      undefined,
+      {
+        projectId: "proj-remote",
+        projectSlug: "remote-project",
+        releaseId: "rel-remote",
+        environmentId: "env-remote",
+        environmentName: "release",
+      },
+    ]
+  ) {
+    const mode = installedProject ? "installed" : "standalone";
+    it(`returns prototype-free ${mode} request and identity records`, async () => {
+      const { req, url } = makeRuntimeContextInput();
+      const prepared = await prepareProjectRequest({
+        req,
+        url,
+        isProxyMode: false,
+        installedProject,
+      });
+      const project = await resolveProjectIdentity({
+        req,
+        url,
+        installedProject,
+        headers: prepared.headers,
+        requestContext: prepared.requestContext,
+        proxyTrust: prepared.proxyTrust,
+        config: undefined,
+        defaultProjectSlug: undefined,
+        defaultProjectId: undefined,
+        defaultReleaseId: undefined,
+        wsSlugOverride: undefined,
+      });
+      assertEquals(project.projectSlug, "remote-project");
+      assertEquals(Object.getPrototypeOf(prepared), null);
+      assertEquals(Object.getPrototypeOf(project), null);
+    });
+  }
+});
+
 describe("prepareProjectRequest", () => {
   it("uses the bound branch when the preview label carries IDs", async () => {
     const req = new Request("http://runtime.internal/page", {
@@ -1115,6 +1157,10 @@ describe("resolveProjectRuntimeContext", () => {
       },
     }));
 
+    const hosted = await result.handlerContext?.prepareHostedConfigContext?.();
+    assertExists(hosted);
+    assertEquals(Object.getPrototypeOf(hosted), null);
+    assertEquals(Object.getPrototypeOf(result.adapter), null);
     assertEquals(observedEnvironmentId, "environment-staging");
     assertEquals(result.handlerContext?.config?.title, "staging:staging-environment");
     assertEquals(result.handlerContext?.isProxyMode, true);
@@ -1217,6 +1263,7 @@ describe("resolveProjectRuntimeContext", () => {
 
     const result = await resolveProjectRuntimeContext(input);
 
+    assertEquals(Object.getPrototypeOf(result), null);
     assertEquals(envLoadCount, 1);
     assertEquals(result.rawEnvVars, { REMOTE_ONLY: "1", SECRET_VALUE: "present" });
     assertEquals(result.sourceIntegrationPolicy, {
@@ -1544,6 +1591,8 @@ describe("resolveProjectRuntimeContext", () => {
       },
     }));
 
+    assertEquals(Object.getPrototypeOf(remoteProduction), null);
+    assertEquals(Object.getPrototypeOf(remoteProduction.adapter), null);
     assertEquals(remoteProduction.environment.errorResponse?.status, 404);
     assertEquals(
       remoteProduction.environment.errorResponse?.headers.get("Content-Type"),

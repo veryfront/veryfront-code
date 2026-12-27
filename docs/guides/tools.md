@@ -767,6 +767,9 @@ export default agent({
 `destructive: true` matches every tool except one annotated `readOnlyHint: true` or `destructiveHint: false`; as
 in MCP, a tool without annotations counts as destructive.
 
+A platform tool is matched with or without its `veryfront__` prefix, so `create_file` also covers
+`veryfront__create_file`. When the project has its own tool with the unprefixed name, that name means the project's tool.
+
 Rules only tighten. When several rules match a call, and when the tool has its own `approval`, they combine:
 the shortest step-up and wait apply, and only approvers every one of them names may approve. An escalation adds
 only people every one of them lets decide by then, at the latest `afterSeconds`. A call matched by

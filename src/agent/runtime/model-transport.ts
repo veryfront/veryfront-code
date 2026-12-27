@@ -108,6 +108,17 @@ export function registerModelRuntimeResolverCatalog(
   modelRuntimeResolverCatalogs.set(resolver, catalog);
 }
 
+/** @internal Run `fn` with the served catalog as the resolver's credential sees it now. */
+export async function withModelRuntimeResolverCatalog<T>(
+  resolver: AgentModelRuntimeResolver,
+  fn: () => T,
+): Promise<T> {
+  const catalog = modelRuntimeResolverCatalogs.get(resolver);
+  if (!catalog) return fn();
+  await catalog.load();
+  return catalog.read(fn);
+}
+
 /** Routes a configured model for a private resolver; `undefined` keeps the caller's model. */
 export type ModelRuntimeResolverRoute = (model: string | undefined) => Promise<string | undefined>;
 

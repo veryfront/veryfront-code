@@ -41,6 +41,8 @@ export interface FileDiscoveryContext {
   allowHostProjectCodeExecution?: boolean;
   /** See {@link DiscoveryConfig.loadAgentModule}. */
   loadAgentModule?: (file: string) => Promise<unknown>;
+  /** Loads every module in place of a host import. Its errors count as for `loadAgentModule`. */
+  loadModule?: (file: string) => Promise<unknown>;
   /** Host ownership fence checked immediately before project module evaluation. */
   assertCurrent?: () => Promise<void>;
   /**

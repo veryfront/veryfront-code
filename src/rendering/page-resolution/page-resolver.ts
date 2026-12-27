@@ -11,6 +11,7 @@ import {
   withEntityResolutionAdmission,
 } from "#veryfront/types/entities/getEntityInfo.ts";
 import {
+  appRouteExists,
   detectAppRouter,
   getAppRouteEntity,
   primeRouterDetectionCache,
@@ -73,6 +74,21 @@ export class PageResolver {
     slug: string,
     options: EntityResolutionOptions = {},
   ): Promise<EntityInfo> {
+    return this.findPage(slug, options, getAppRouteEntity);
+  }
+
+  /** Resolve a slug, taking from `findAppRoute` what an App Router match yields. */
+  private findPage<T>(
+    slug: string,
+    options: EntityResolutionOptions,
+    findAppRoute: (
+      projectDir: string,
+      slug: string,
+      adapter: RuntimeAdapter,
+      appDirName: string,
+      options: EntityResolutionOptions,
+    ) => Promise<T | null>,
+  ): Promise<T | EntityInfo> {
     const resolutionOptions: EntityResolutionOptions = {
       ...options,
       scopeKey: options.scopeKey ?? this.projectId ?? this.projectDir,
@@ -85,10 +101,10 @@ export class PageResolver {
         const pagesDirName = this.config.directories?.pages ?? "pages";
         const cacheKey = this.projectId ?? this.projectDir;
 
-        let pageInfo: EntityInfo | null | undefined;
+        let pageInfo: T | EntityInfo | null | undefined;
 
         if (this.config.router === "app") {
-          pageInfo = await getAppRouteEntity(
+          pageInfo = await findAppRoute(
             this.projectDir,
             slug,
             this.adapter,
@@ -128,7 +144,7 @@ export class PageResolver {
           );
 
           if (useAppRouter) {
-            pageInfo = await getAppRouteEntity(
+            pageInfo = await findAppRoute(
               this.projectDir,
               slug,
               this.adapter,
@@ -266,7 +282,11 @@ export class PageResolver {
     options: EntityResolutionOptions = {},
   ): Promise<boolean> {
     try {
-      await this.resolvePage(slug, options);
+      await this.findPage(
+        slug,
+        options,
+        async (...lookup) => await appRouteExists(...lookup) || null,
+      );
       return true;
     } catch (error: unknown) {
       if (error instanceof VeryfrontError && error.slug === "file-not-found") {

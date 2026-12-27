@@ -1,3 +1,4 @@
+import { requestRecord } from "../utils/request-record.ts";
 import { previewBranchIds } from "#veryfront/utils/preview-branch.ts";
 /**
  * Project Resolution Module
@@ -25,7 +26,7 @@ import { decodeIdentityHeaderValue } from "#veryfront/utils/header-identity.ts";
 // Source labels remain host-owned after project modules run in this process.
 const apply = Reflect.apply;
 const StringTrim = String.prototype.trim;
-function normalizeIdentityLabel(value: string | null | undefined): string | undefined {
+export function normalizeIdentityLabel(value: string | null | undefined): string | undefined {
   return value ? apply(StringTrim, value, []) || undefined : undefined;
 }
 
@@ -57,6 +58,11 @@ function getDeps(): Required<ProjectResolutionDeps> {
     parseProjectDomain: injectedDeps?.parseProjectDomain ?? parseProjectDomain,
     getEnvironmentType: injectedDeps?.getEnvironmentType ?? getEnvironmentType,
   };
+}
+
+/** The label a trusted proxy encoded in an identity header. */
+export function parseIdentityLabelHeader(value: string | null | undefined): string | undefined {
+  return normalizeIdentityLabel(decodeIdentityHeaderValue(value ?? null));
 }
 
 interface RequestHeaders {
@@ -144,7 +150,7 @@ export function extractRequestHeaders(
       ? req.headers.get("x-environment-id") ?? undefined
       : undefined,
     environmentName: identityHeadersTrusted
-      ? normalizeIdentityLabel(decodeIdentityHeaderValue(req.headers.get("x-environment-name")))
+      ? parseIdentityLabelHeader(req.headers.get("x-environment-name"))
       : undefined,
     token: undefined, // Extracted separately from request context
     contentSourceId: req.headers.get("x-content-source-id") ?? undefined,
@@ -319,14 +325,14 @@ export async function resolveProject(
     }
   }
 
-  return {
+  return requestRecord({
     projectSlug,
     projectId,
     releaseId,
     environmentName,
     proxyEnv,
     parsedDomain,
-  };
+  });
 }
 
 // Re-export for convenience

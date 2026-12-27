@@ -10,11 +10,7 @@ import { ensureBuiltinSchemaValidator } from "#veryfront/extensions/builtin-sche
 import { CANONICAL_INVOKE_AGENT_TOOL_ID } from "#veryfront/agent/runtime/agent-delegation.ts";
 import { AGENT_DELEGATE_TOOL_PREFIX } from "#veryfront/agent/runtime/agent-delegation-names.ts";
 import { getAgentExecutionConfig } from "#veryfront/agent/runtime/execution-config.ts";
-import {
-  enableHostKnowledgeSearch,
-  type ProjectKnowledgeLookupOutput,
-} from "#veryfront/knowledge/index.ts";
-import { enableHostSandboxApi, type HostSandboxResponse } from "#veryfront/sandbox/config.ts";
+import { refuseHostModelsForAgents } from "#veryfront/agent/runtime/host-model-resolver.ts";
 import type { Agent } from "#veryfront/agent/types.ts";
 import type { ProjectWorkHandler } from "#veryfront/security/sandbox/project-work-handler.ts";
 import { callWorkerHost, holdWorkerRequest } from "#veryfront/security/sandbox/worker-host-call.ts";
@@ -24,12 +20,8 @@ import { hasTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenan
 import { toolToProviderDefinition } from "#veryfront/tool/registry.ts";
 import type { Tool, ToolExecutionContext } from "#veryfront/tool/types.ts";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
-import { AsyncLocalStorage } from "#veryfront/platform/compat/async-context.ts";
 import { callAgentHostService, MAX_ORDINARY_HOST_CALLS } from "./worker-agent-host-service.ts";
 import {
-  AGENT_KNOWLEDGE_SEARCH_SERVICE,
-  AGENT_SANDBOX_CANCEL_SERVICE,
-  AGENT_SANDBOX_REQUEST_SERVICE,
   AGENT_TOOL_DATA_EVENT_SERVICE,
   AGENT_TOOL_PLATFORM_CALL_SERVICE,
   getWorkerAgentWorkInputSchema,
@@ -37,6 +29,7 @@ import {
   type WorkerAgentToolDescription,
   type WorkerAgentWorkInput,
 } from "./worker-agent-work-protocol.ts";
+import { enableWorkerProjectApis } from "./worker-project-apis.ts";
 
 type ToolCall = Extract<WorkerAgentWorkInput, { op: "call-tool" }>;
 type ModuleItem = WorkerAgentModuleDescription["items"][number];
@@ -45,29 +38,10 @@ type ModuleItem = WorkerAgentModuleDescription["items"][number];
 // handler first, so the validator is there for them.
 ensureBuiltinSchemaValidator();
 leaveSkillSelectorsUnresolved();
-enableHostKnowledgeSearch((search) =>
-  callAgentHostService(AGENT_KNOWLEDGE_SEARCH_SERVICE, search) as Promise<
-    ProjectKnowledgeLookupOutput
-  >
+enableWorkerProjectApis();
+refuseHostModelsForAgents(
+  "A tool in a project worker cannot call an agent directly. Let the agent that uses the tool delegate to it",
 );
-enableHostSandboxApi(async (request, signal) => {
-  const id = crypto.randomUUID();
-  const inToolCall = AsyncLocalStorage.snapshot();
-  const cancel = () => {
-    inToolCall(() => callAgentHostService(AGENT_SANDBOX_CANCEL_SERVICE, { id }, { urgent: true }))
-      // A tool call that has ended already cancelled its requests.
-      .catch(() => {});
-  };
-  signal?.addEventListener("abort", cancel, { once: true });
-  try {
-    return await callAgentHostService(AGENT_SANDBOX_REQUEST_SERVICE, {
-      id,
-      request,
-    }) as HostSandboxResponse;
-  } finally {
-    signal?.removeEventListener("abort", cancel);
-  }
-});
 
 // Captured before project code runs, which shares these globals.
 const { entries: objectEntries, getPrototypeOf, hasOwn } = Object;

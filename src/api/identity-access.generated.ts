@@ -273,7 +273,7 @@ export function createIdentityAccessApi(config: ApiConfig) {
         {
           "route": "/api-keys",
           "method": "POST",
-          "parameters": [],
+          "parameters": [{ "name": "idempotency-key", "in": "header", "required": false }],
           "bodyRequired": false,
           "media": ["application/json"],
           "raw": false,
@@ -919,6 +919,23 @@ export function createIdentityAccessApi(config: ApiConfig) {
           "route": "/api-keys/{api_key_id}",
           "method": "GET",
           "parameters": [{ "name": "api_key_id", "in": "path", "required": true }],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    getApiKeySelf: (
+      ...args: ApiArgs<"getApiKeySelf">
+    ): Promise<ApiResult<"getApiKeySelf", false>> =>
+      callOperation<"getApiKeySelf", false>(
+        config,
+        {
+          "route": "/api-keys/self",
+          "method": "GET",
+          "parameters": [],
           "bodyRequired": false,
           "media": [],
           "raw": false,

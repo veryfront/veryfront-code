@@ -45,6 +45,7 @@ const REGISTER_HEADING = "### Host execution grant register";
 
 /** Calls that decide whether tenant code may run on the host. */
 const PREDICATES = new Set([
+  "resolveProjectExecution",
   "requiresIsolatedProjectRuntime",
   "isHostProjectCodeExecutionAllowed",
   "isSharedProjectRuntime",
@@ -130,7 +131,7 @@ const GUARDED_SURFACES: Record<
   },
   "src/routing/api/handler.ts": {
     surface: "API route ownership and host-realm selection",
-    guards: 11,
+    guards: 9,
   },
   "src/routing/api/module-loader/loader.ts": {
     surface: "API route module loading",
@@ -142,7 +143,8 @@ const GUARDED_SURFACES: Record<
   },
   "src/routing/api/route-executor.ts": {
     surface: "API route execution",
-    guards: 5,
+    // Includes the two isolated paths that pass on whether agents may run on the host.
+    guards: 7,
   },
   "src/schedule/discovery.ts": {
     surface: "Schedule discovery capability",
@@ -178,7 +180,15 @@ const GUARDED_SURFACES: Record<
   },
   "src/server/handlers/request/project-run-execute.handler.ts": {
     surface: "Project run execution capability",
-    guards: 5,
+    guards: 3,
+  },
+  "src/server/handlers/request/project-run/eval-execution.ts": {
+    surface: "Eval discovery of a project run",
+    guards: 2,
+  },
+  "src/server/handlers/request/project-run/project-process.ts": {
+    surface: "Task and eval runs in a project worker",
+    guards: 1,
   },
   "src/server/handlers/request/account-agent-protocol.ts": {
     surface:
@@ -276,6 +286,10 @@ const GUARDED_SURFACES: Record<
   },
   "src/workflow/discovery/workflow-discovery.ts": {
     surface: "Workflow discovery capability",
+    guards: 2,
+  },
+  "src/security/project-execution.ts": {
+    surface: "Host, runner or refuse decision",
     guards: 2,
   },
   "src/security/project-locality.ts": {

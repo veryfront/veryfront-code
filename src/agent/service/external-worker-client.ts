@@ -26,6 +26,8 @@ export interface ExternalAgentWorker {
   worker_key: string;
   display_name?: string | null;
   status?: string;
+  /** Connection state derived from registration and the latest heartbeat. Older APIs omit it. */
+  connection_status?: "online" | "offline" | "disabled";
   metadata?: unknown | null;
   last_heartbeat_at?: string | null;
   created_at?: string;
@@ -93,6 +95,7 @@ function externalAgentWorker(v: SchemaValidator): Schema<ExternalAgentWorker> {
     worker_key: v.string(),
     display_name: v.string().nullable().optional(),
     status: v.string().optional(),
+    connection_status: v.enum(["online", "offline", "disabled"]).optional(),
     metadata: v.unknown().nullable().optional(),
     last_heartbeat_at: v.string().nullable().optional(),
     created_at: v.string().optional(),
@@ -522,6 +525,14 @@ export interface ExternalAgentWorkerClient {
   renewExactRunLease(input: RenewExternalAgentWorkerRunLeaseInput): Promise<
     ExternalAgentWorkerExactRun | null
   >;
+  /**
+   * Renew the lease with exact event IDs and report the API outcome. Stop on
+   * `lease_lost` or `run_terminal`. Only `run_terminal` preserves the returned run
+   * for inspection after the claim ends. Older API responses leave `outcome` undefined.
+   */
+  renewExactRunLeaseWithOutcome(input: RenewExternalAgentWorkerRunLeaseInput): Promise<
+    WorkerLeaseResult<ExternalAgentWorkerExactRun>
+  >;
   /** @deprecated Use {@link ExternalAgentWorkerClient.renewRunLease}. */
   renewLease(input: RenewExternalAgentWorkerRunLeaseInput): Promise<
     ExternalAgentWorkerRun | null
@@ -864,6 +875,12 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
     input: RenewExternalAgentWorkerRunLeaseInput,
   ): Promise<ExternalAgentWorkerExactRun | null> {
     return this.#renewLease(EXACT_ROUTES, input);
+  }
+
+  renewExactRunLeaseWithOutcome(
+    input: RenewExternalAgentWorkerRunLeaseInput,
+  ): Promise<WorkerLeaseResult<ExternalAgentWorkerExactRun>> {
+    return this.#renewLeaseWithOutcome(EXACT_ROUTES, input);
   }
 
   async #renewLease<R extends ExternalAgentWorkerClaimedRun>(

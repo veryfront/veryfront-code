@@ -5,10 +5,12 @@ import {
   type RemoteToolSource,
   role,
   type Tool,
+  tool,
   type ToolApprovalRequest,
   type ToolDefinition,
   toolRegistry,
 } from "#veryfront/tool";
+import { defineSchema } from "#veryfront/schemas";
 import { markTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
 import { createHostedProjectRemoteToolSource } from "../hosted/project-remote-tool-source.ts";
 import { createMcpToolPolicyGate } from "../mcp-tool-policy.ts";
@@ -180,6 +182,47 @@ describe("renamed platform tools in agent tool selection", () => {
       assertEquals(asked.length, 2);
     });
   }
+
+  it("covers a platform tool by its name with or without the prefix, unless that is a project tool", async () => {
+    const calls: string[] = [];
+    const source = createLivePlatformMcpSource(platformApi([OTHER], calls));
+    const project = tool({
+      id: OTHER,
+      description: "The project's own tool",
+      inputSchema: defineSchema((v) => v.object({}))(),
+      execute: () => ({ ran: "project" }),
+    });
+    const called = `veryfront__${OTHER}`;
+    const run = async (pattern: string, own?: typeof project) => {
+      let asked = 0;
+      await executeConfiguredTool(
+        called,
+        {},
+        { [called]: true, ...(own ? { [OTHER]: own } : {}) },
+        {
+          toolCallId: "call",
+          requestToolApproval: () => {
+            asked++;
+            return Promise.resolve({ approved: false, outcome: "denied" as const });
+          },
+        },
+        undefined,
+        [source],
+        undefined,
+        {
+          toolApprovalRules: snapshotAgentToolApprovalRules(
+            [{ tools: [pattern], approvers: [role("admin")] }],
+            "agent",
+          ),
+        },
+      );
+      return asked;
+    };
+    assertEquals(await run(OTHER), 1);
+    assertEquals(await run(called), 1);
+    assertEquals(await run(OTHER, project), 0);
+    assertEquals(await run(called, project), 1);
+  });
 
   it("matches a rule that names the other name of a pair only for the platform tool", async () => {
     const calls: string[] = [];

@@ -105,6 +105,7 @@ describe("project telemetry configuration", () => {
     const result = await resolveProjectTraceConfig(scope, declarations, variables);
     assertEquals(result.status, "enabled");
     if (result.status !== "enabled") return;
+    assertEquals(Object.getPrototypeOf(result), null);
     assertEquals(result.config.endpoint, "https://traces.example/custom-intake");
     assertEquals(result.config.headers, {
       authorization: "Bearer other-token",

@@ -28,6 +28,7 @@ import {
   loadHandlerModule as loadHandlerModuleRaw,
   loadModuleFromCode,
   lookupImportMapEntry,
+  prepareComponentModule,
   prepareDataModule,
   prepareHandlerModule,
   prepareRenderModule,
@@ -1325,6 +1326,44 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
 
       assertEquals(reads(modulePath), readsAfterFirst);
       assertEquals(second.sha256, first.sha256);
+    });
+
+    it("builds a component once, apart from the same file's route build", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "reused-component.tsx");
+      await fs.writeTextFile(modulePath, `export default () => null;`);
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-component" };
+      const { adapter: counted, reads } = snapshotAdapter(snapshot);
+      const options = { projectDir, modulePath, adapter: counted, config: undefined };
+
+      const route = await prepareHandlerModule(options);
+      const first = await prepareComponentModule(options);
+      const readsAfterFirst = reads(modulePath);
+      const second = await prepareComponentModule(options);
+
+      assertEquals(reads(modulePath), readsAfterFirst);
+      assertEquals(second.sha256, first.sha256);
+      assertEquals(route.sha256 === first.sha256, false);
+    });
+
+    it("does not reuse a component built with other package versions", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "pinned-component.tsx");
+      await fs.writeTextFile(modulePath, `export default () => null;`);
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-pinned" };
+      const { adapter: counted, reads } = snapshotAdapter(snapshot);
+      const options = { projectDir, modulePath, adapter: counted, config: undefined };
+
+      let previous = 0;
+      for (const dependencies of [undefined, { a: "1.0.0" }, { a: "2.0.0" }]) {
+        await prepareComponentModule({ ...options, dependencies });
+        assertEquals(reads(modulePath) > previous, true);
+        previous = reads(modulePath);
+      }
+      await prepareComponentModule({ ...options, dependencies: { a: "2.0.0" } });
+      assertEquals(reads(modulePath), previous);
     });
 
     it("shares one build between concurrent requests for the same module", async () => {
