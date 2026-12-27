@@ -311,11 +311,21 @@ describe("ApiHandlerWrapper", () => {
       return Promise.resolve();
     };
 
-    const result = await new ApiHandlerWrapper("/tmp/project", ctx.adapter).handle(
+    const wrapper = new ApiHandlerWrapper("/tmp/project", ctx.adapter);
+    const preflight = await wrapper.handle(
       new Request("http://localhost/api/private", { method: "OPTIONS" }),
       ctx,
     );
+    // An unmatched API path has an automatic OPTIONS response. Only unmatched
+    // paths outside the API namespace continue to the next handler.
+    assertEquals(preflight.continue, false);
+    assertEquals(preflight.response?.status, 204);
+    assertEquals(freshnessReasons.includes("primitive-discovery"), false);
 
+    const result = await wrapper.handle(
+      new Request("http://localhost/private", { method: "OPTIONS" }),
+      ctx,
+    );
     assertEquals(result.continue, true);
     assertEquals(freshnessReasons.includes("primitive-discovery"), false);
   });
@@ -1214,9 +1224,7 @@ it("returns a retryable source error when API route discovery is unavailable", a
   const adapter = createFileAdapter();
   const stat = adapter.fs.stat;
   adapter.fs.stat = (path) =>
-    path.endsWith("/pages/api")
-      ? Promise.reject(new Error("lookup unavailable"))
-      : stat(path);
+    path.endsWith("/pages/api") ? Promise.reject(new Error("lookup unavailable")) : stat(path);
   const ctx = {
     projectDir: "/project",
     adapter,

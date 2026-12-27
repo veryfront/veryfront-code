@@ -464,11 +464,12 @@ describe("file-discovery", () => {
 it("strict scans propagate directory and symlink lookup failures", async () => {
   const adapter = createMockAdapter();
   adapter.fs.readDir = async function* () {
+    yield { name: "nested", isSymlink: false, isFile: false, isDirectory: true };
     throw new Error("listing unavailable");
   };
-  assertEquals(await collectFiles({ baseDir: "/project", adapter }), []);
+  assertEquals(await collectFiles({ baseDir: "/project", adapter, recursive: false }), []);
   await assertRejects(
-    () => collectFiles({ baseDir: "/project", adapter, abortOnReadError: true }),
+    () => collectFiles({ baseDir: "/project", adapter, recursive: false, abortOnReadError: true }),
     Error,
     "listing unavailable",
   );
