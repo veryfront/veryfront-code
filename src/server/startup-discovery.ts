@@ -13,6 +13,7 @@
  */
 
 import type { DiscoveryConfig, DiscoveryResult } from "#veryfront/discovery/types.ts";
+import { isAgentIsolationEnabled } from "#veryfront/security/sandbox/worker-pool.ts";
 import type { FileSystemAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { ExtendedFileSystemAdapter } from "#veryfront/platform/adapters/fs/wrapper.ts";
 import type { DiscoveryOptions } from "./production-server.ts";
@@ -41,7 +42,7 @@ function scopedAdapter(
 /** What startup discovery did, so the caller can report it accurately. */
 export type StartupDiscoveryOutcome =
   | { ran: true }
-  | { ran: false; reason: "scoped-multi-project" };
+  | { ran: false; reason: "scoped-multi-project" | "agents-in-project-worker" };
 
 export async function runStartupDiscovery(
   input: RunStartupDiscoveryInput,
@@ -63,6 +64,9 @@ export async function runStartupDiscovery(
     // flow.
     return { ran: false, reason: "scoped-multi-project" };
   }
+
+  // Each request discovers its project through the project worker instead.
+  if (isAgentIsolationEnabled()) return { ran: false, reason: "agents-in-project-worker" };
 
   await input.discoverAll({
     baseDir: config.baseDir,

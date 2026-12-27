@@ -2834,6 +2834,7 @@ let _flagsResolved = false;
 let _apiIsolation = false;
 let _dataIsolation = false;
 let _ssrIsolation = false;
+let _agentIsolation = false;
 let _posture: IsolationPosture | null = null;
 
 /** What one isolation surface was asked for versus what it resolved to. */
@@ -2858,6 +2859,7 @@ export interface IsolationPosture {
   api: IsolationSurfacePosture;
   data: IsolationSurfacePosture;
   ssr: IsolationSurfacePosture;
+  agents: IsolationSurfacePosture;
   /**
    * Whether this runtime can prepare isolated API route source at all
    * (security/sandbox/isolation-capability.ts). When false with
@@ -2884,22 +2886,25 @@ function resolveFlags(): void {
   const apiFlag = getHostEnvBoolean("WORKER_ISOLATION_API", false);
   const dataFlag = getHostEnvBoolean("WORKER_ISOLATION_DATA", false);
   const ssrFlag = getHostEnvBoolean("WORKER_ISOLATION_SSR", false);
+  const agentsFlag = getHostEnvBoolean("WORKER_ISOLATION_AGENTS", false);
   const apiRequested = master && apiFlag;
   _dataIsolation = master && dataFlag;
   _ssrIsolation = master && ssrFlag;
+  _agentIsolation = master && agentsFlag;
 
   const preparationSupported = isIsolatedApiPreparationSupported();
   const hostExecutionGranted = isHostProjectExecutionOverrideEnabled();
   _apiIsolation = apiRequested;
   _flagsResolved = true;
 
-  const effectiveSurfaces = [_apiIsolation, _dataIsolation, _ssrIsolation]
+  const effectiveSurfaces = [_apiIsolation, _dataIsolation, _ssrIsolation, _agentIsolation]
     .filter(Boolean).length;
   _posture = {
     master,
     api: { requested: apiRequested, effective: _apiIsolation },
     data: { requested: _dataIsolation, effective: _dataIsolation },
     ssr: { requested: _ssrIsolation, effective: _ssrIsolation },
+    agents: { requested: _agentIsolation, effective: _agentIsolation },
     apiPreparationSupported: preparationSupported,
     hostExecutionGranted,
     inForce: effectiveSurfaces > 0,
@@ -2914,13 +2919,19 @@ function resolveFlags(): void {
       "WORKER_ISOLATION_ENABLED is set but no isolation surface is in force; the master switch enables nothing on its own",
       {
         effectiveSurfaces,
-        requiredFlags: ["WORKER_ISOLATION_API", "WORKER_ISOLATION_DATA", "WORKER_ISOLATION_SSR"],
+        requiredFlags: [
+          "WORKER_ISOLATION_API",
+          "WORKER_ISOLATION_DATA",
+          "WORKER_ISOLATION_SSR",
+          "WORKER_ISOLATION_AGENTS",
+        ],
         workerIsolationApi: apiFlag,
         workerIsolationData: dataFlag,
         workerIsolationSsr: ssrFlag,
+        workerIsolationAgents: agentsFlag,
       },
     );
-  } else if (!master && (apiFlag || dataFlag || ssrFlag)) {
+  } else if (!master && (apiFlag || dataFlag || ssrFlag || agentsFlag)) {
     logger.warn(
       "Worker isolation surface flags are set but WORKER_ISOLATION_ENABLED is not; every surface resolves to off",
       {
@@ -2928,6 +2939,7 @@ function resolveFlags(): void {
         workerIsolationApi: apiFlag,
         workerIsolationData: dataFlag,
         workerIsolationSsr: ssrFlag,
+        workerIsolationAgents: agentsFlag,
       },
     );
   } else {
@@ -2942,6 +2954,7 @@ function resolveFlags(): void {
       workerIsolationApi: _apiIsolation,
       workerIsolationData: _dataIsolation,
       workerIsolationSsr: _ssrIsolation,
+      workerIsolationAgents: _agentIsolation,
       apiPreparationSupported: preparationSupported,
     });
   }
@@ -2986,6 +2999,7 @@ export function getIsolationPosture(): IsolationPosture {
     api: { requested: false, effective: false },
     data: { requested: false, effective: false },
     ssr: { requested: false, effective: false },
+    agents: { requested: false, effective: false },
     apiPreparationSupported: isIsolatedApiPreparationSupported(),
     hostExecutionGranted: false,
     inForce: false,
@@ -3030,6 +3044,15 @@ export function isDataIsolationEnabled(): boolean {
 export function isSSRIsolationEnabled(): boolean {
   resolveFlags();
   return _ssrIsolation;
+}
+
+/**
+ * Whether agent and tool modules are evaluated in the project worker only.
+ * Controlled by WORKER_ISOLATION_AGENTS=1 (requires WORKER_ISOLATION_ENABLED=1).
+ */
+export function isAgentIsolationEnabled(): boolean {
+  resolveFlags();
+  return _agentIsolation;
 }
 
 function getHostNonNegativeInteger(key: string): number | undefined {
@@ -3171,6 +3194,7 @@ export function __resetPoolForTests(): Promise<void> {
   _flagsResolved = false;
   _apiIsolation = false;
   _dataIsolation = false;
+  _agentIsolation = false;
   _ssrIsolation = false;
   _posture = null;
   return pool?.shutdown() ?? Promise.resolve();

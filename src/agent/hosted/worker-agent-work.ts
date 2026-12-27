@@ -7,11 +7,15 @@
 
 import { INVALID_ARGUMENT, NOT_SUPPORTED } from "#veryfront/errors";
 import { ensureBuiltinSchemaValidator } from "#veryfront/extensions/builtin-schema-validator.ts";
+import { CANONICAL_INVOKE_AGENT_TOOL_ID } from "#veryfront/agent/runtime/agent-delegation.ts";
+import { AGENT_DELEGATE_TOOL_PREFIX } from "#veryfront/agent/runtime/agent-delegation-names.ts";
 import { getAgentExecutionConfig } from "#veryfront/agent/runtime/execution-config.ts";
 import type { Agent } from "#veryfront/agent/types.ts";
 import type { ProjectWorkHandler } from "#veryfront/security/sandbox/project-work-handler.ts";
 import { callWorkerHost, holdWorkerRequest } from "#veryfront/security/sandbox/worker-host-call.ts";
+import { leaveSkillSelectorsUnresolved } from "#veryfront/skill/registry.ts";
 import { isPerCallToolApprovalPolicy } from "#veryfront/tool/approval.ts";
+import { hasTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
 import { toolToProviderDefinition } from "#veryfront/tool/registry.ts";
 import type { Tool, ToolExecutionContext } from "#veryfront/tool/types.ts";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
@@ -29,6 +33,7 @@ type ModuleItem = WorkerAgentModuleDescription["items"][number];
 // Project modules define schemas while they are evaluated. The worker loads this
 // handler first, so the validator is there for them.
 ensureBuiltinSchemaValidator();
+leaveSkillSelectorsUnresolved();
 
 // Captured before project code runs, which shares these globals.
 const { entries: objectEntries, getPrototypeOf, hasOwn } = Object;
@@ -40,6 +45,18 @@ const NativePromise = Promise;
 const MAX_JSON_DEPTH = 64;
 /** Described on their own, so they never count as settings that cannot leave the process. */
 const SEPARATE_AGENT_SETTINGS: ReadonlySet<string> = new Set(["system", "tools"]);
+
+/** Tools the framework builds into an agent, by the name it gives them. */
+const SKILL_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "veryfront__load_skill",
+  "veryfront__load_skill_reference",
+  "veryfront__execute_skill_script",
+]);
+const SERVER_TOOL_NAMES: ReadonlySet<string> = new Set([
+  ...SKILL_TOOL_NAMES,
+  "veryfront__search_knowledge",
+  CANONICAL_INVOKE_AGENT_TOOL_ID,
+]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object";
@@ -119,6 +136,13 @@ function describeTool(tool: Tool): WorkerAgentToolDescription {
   };
 }
 
+/** Whether the framework added this tool to an agent. The server adds its own. */
+function isFrameworkTool(name: string, value: unknown, delegates: string[] = []): boolean {
+  if (typeof value !== "object") return false;
+  return SERVER_TOOL_NAMES.has(name) && hasTrustedHostToolProvenance(value) ||
+    delegates.some((id) => name === `${AGENT_DELEGATE_TOOL_PREFIX}${id}`);
+}
+
 /** The agent's settings that have a JSON form, and the names of those that have none. */
 function describeSettings(settings: ReturnType<typeof getAgentExecutionConfig>) {
   const config: Record<string, JsonValue> = {};
@@ -145,7 +169,13 @@ function describeAgent(agent: Agent, exportNames: string[]): ModuleItem {
   } else if (settings.tools) {
     const selected: Record<string, JsonValue> = {};
     for (const [name, value] of objectEntries(settings.tools)) {
-      if (isTool(value)) inlineTools[name] = describeTool(value);
+      if (isFrameworkTool(name, value, settings.delegates)) {
+        // Kept as a selection where the agent asked for the tool itself.
+        if (
+          name === CANONICAL_INVOKE_AGENT_TOOL_ID ||
+          SKILL_TOOL_NAMES.has(name) && settings.skills === undefined
+        ) selected[name] = true;
+      } else if (isTool(value)) inlineTools[name] = describeTool(value);
       else if (typeof value === "boolean") selected[name] = value;
       else unsupported.push(`tools.${name}`);
     }

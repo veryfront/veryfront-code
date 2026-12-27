@@ -1,0 +1,416 @@
+/**
+ * Agents and tools under `WORKER_ISOLATION_AGENTS`.
+ *
+ * The server discovers a project's agents, runs their loop and holds their
+ * approvals. The project's code runs in a real project worker.
+ */
+import "#veryfront/schemas/_test-setup.ts";
+import {
+  assert,
+  assertEquals,
+  assertRejects,
+  assertStringIncludes,
+  assertThrows,
+} from "#veryfront/testing/assert.ts";
+import type { Tool } from "#veryfront/tool/types.ts";
+import { afterEach, beforeEach, describe, it as bddIt } from "#veryfront/testing/bdd.ts";
+import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
+import { exists } from "#veryfront/platform/compat/fs.ts";
+import { isDeno } from "#veryfront/platform/compat/runtime.ts";
+import { fromFileUrl } from "#veryfront/compat/path";
+import { deleteEnv, setEnv } from "#veryfront/compat/process.ts";
+import type { HandlerContext } from "#veryfront/types";
+import { runWithCacheKeyContext } from "#veryfront/cache/cache-key-builder.ts";
+import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
+import { normalizeSourceIntegrationPolicy } from "#veryfront/integrations/source-policy.ts";
+import { registerModelProvider } from "#veryfront/provider";
+import { assertWorkerAgentSupported } from "#veryfront/agent/hosted/worker-agent-stand-ins.ts";
+import { isAgentKnowledgeTool } from "#veryfront/agent/runtime/knowledge-tools.ts";
+import { hasTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
+import { scriptedModel } from "#veryfront/agent/runtime/model-runtime.test-helpers.ts";
+import {
+  clearProjectDiscoveryCacheForProject,
+  ensureProjectDiscovery,
+} from "#veryfront/server/handlers/request/api/project-discovery.ts";
+import { runWithTrustedProjectEnv } from "#veryfront/server/project-env/storage.ts";
+import {
+  __resetPoolForTests,
+  __setWorkerPoolForTests,
+  WorkerPool,
+  WorkerPoolLimitError,
+} from "#veryfront/security/sandbox/worker-pool.ts";
+import { ProjectWorker } from "#veryfront/security/sandbox/project-worker.ts";
+import { discoverAll, type DiscoveryResult } from "#veryfront/discovery";
+import { discoverEvals } from "#veryfront/eval/discovery.ts";
+
+function it(name: string, fn: () => void | Promise<void>): void {
+  // Project workers are Deno Workers.
+  bddIt(name, { ignore: !isDeno }, fn);
+}
+
+const PROJECT_ID = "isolated-agent-tools";
+const PROJECT_DIR = "/test/isolated-agent-tools";
+const APPROVER = "11111111-1111-4111-8111-111111111111";
+const REPOSITORY_ROOT = fromFileUrl(new URL("../../../", import.meta.url)).replace(/\/$/, "");
+
+function toolSource(id: string, execute: string, settings = ""): string {
+  return `
+    import { tool } from "veryfront/tool";
+    import { defineSchema } from "veryfront/schemas";
+    globalThis.__vfProjectCodeRan = true;
+    export default tool({
+      id: ${JSON.stringify(id)},
+      description: "Tool ${id}",
+      inputSchema: defineSchema((v) => v.object({ query: v.string() }))(),
+      ${settings}
+      execute: ${execute},
+    });
+  `;
+}
+
+const PROJECT_FILES: Record<string, string> = {
+  "agents/assistant.ts": `
+    import { agent } from "veryfront/agent";
+    import { helper } from "../lib/helper.ts";
+    globalThis.__vfProjectCodeRan = true;
+    export default agent({
+      model: "isolated-tools/scripted",
+      system: async () => "Prompt from " + helper(),
+      tools: { lookup: true, transfer: true },
+      skills: false,
+      maxSteps: 4,
+    });
+  `,
+  "agents/hooked.ts": `
+    import { agent } from "veryfront/agent";
+    export default agent({
+      id: "hooked",
+      model: "isolated-tools/scripted",
+      system: "Test agent.",
+      tools: { decides: true },
+      skills: false,
+      onToolResult: () => undefined,
+    });
+  `,
+  "agents/equipped.ts": `
+    import { agent } from "veryfront/agent";
+    export default agent({
+      id: "equipped",
+      model: "isolated-tools/scripted",
+      system: "Test agent.",
+      tools: { lookup: true },
+      knowledge: ["notes/**"],
+      delegates: ["hooked"],
+      skills: ["greeting"],
+    });
+  `,
+  "agents/writer.md":
+    "---\nname: Writer\ndescription: Writes\nmodel: isolated-tools/scripted\ntools:\n  - decides\n---\n\nWrite.\n",
+  "agents/located.ts": `
+    import { agent } from "veryfront/agent";
+    import { getEnv } from "veryfront/platform/env";
+    export default agent({
+      id: "located",
+      system: "Region " + (getEnv("REGION") ?? "unknown"),
+      skills: false,
+    });
+  `,
+  "skills/greeting/SKILL.md":
+    "---\nname: greeting\ndescription: How to greet\n---\n\nSay hello twice.\n",
+  "agents/chooser.ts": `
+    import { agent } from "veryfront/agent";
+    export default agent({
+      id: "chooser",
+      model: "isolated-tools/scripted",
+      system: "Test agent.",
+      tools: { decides: true, invoke_agent: true, load_skill: true },
+    });
+  `,
+  "lib/helper.ts": `export const helper = () => "the project";`,
+  "tools/lookup.ts": toolSource(
+    "lookup",
+    `async (input, context) => ({
+      query: input.query,
+      region: Deno.env.get ? (await import("veryfront/platform/env")).getEnv("REGION") : undefined,
+      token: (await import("veryfront/platform/env")).getEnv("VERYFRONT_API_TOKEN") ?? null,
+      context: Object.keys(context).sort(),
+      toolCallId: context.toolCallId,
+    })`,
+  ),
+  "tools/transfer.ts": toolSource(
+    "transfer",
+    `async (input) => "transferred " + input.query`,
+    `approval: { approvers: [{ kind: "user", userId: "${APPROVER}" }], summary: "Transfer {query}" },`,
+  ),
+  "tools/decides.ts": toolSource(
+    "decides",
+    `async () => "decided"`,
+    `approval: () => "not-required",`,
+  ),
+  "evals/check.ts": "globalThis.__vfProjectCodeRan = true; export default {};",
+  "tasks/nightly.ts": `globalThis.__vfProjectCodeRan = true; export default {};`,
+};
+
+function createSharedServerContext(files = PROJECT_FILES): HandlerContext {
+  const adapter = createMockAdapter();
+  for (const [path, source] of Object.entries(files)) {
+    adapter.fs.files.set(`${PROJECT_DIR}/${path}`, source);
+  }
+  return {
+    projectDir: PROJECT_DIR,
+    projectId: PROJECT_ID,
+    projectSlug: PROJECT_ID,
+    resolvedEnvironment: "preview",
+    requestContext: { slug: PROJECT_ID, branch: "main", mode: "preview", token: "" },
+    adapter,
+    securityConfig: null,
+    isLocalProject: false,
+    // Marks a server that many projects share.
+    prepareHostedConfigContext: () => Promise.reject(new Error("must not be called")),
+  } as unknown as HandlerContext;
+}
+
+function inRun<T>(fn: () => Promise<T>): Promise<T> {
+  return runWithCacheKeyContext(
+    { projectId: PROJECT_ID, mode: "preview", versionId: "main" },
+    () =>
+      runWithExactSourceIntegrationPolicy(
+        normalizeSourceIntegrationPolicy({ allow: {} }),
+        () =>
+          runWithTrustedProjectEnv(
+            { REGION: "north", VERYFRONT_API_TOKEN: "run-credential" },
+            { projectId: PROJECT_ID, projectSlug: PROJECT_ID },
+            fn,
+          ),
+      ),
+  );
+}
+
+function discover(ctx: HandlerContext): Promise<DiscoveryResult> {
+  return inRun(() => ensureProjectDiscovery(ctx));
+}
+
+/** A source run also needs the framework's source, which a compiled worker embeds. */
+async function useWorkersThatReadTheFramework(): Promise<void> {
+  const candidates = ["src", "extensions", "node_modules", "npm/node_modules"]
+    .map((dir) => `${REPOSITORY_ROOT}/${dir}`);
+  const present = await Promise.all(candidates.map((root) => exists(root)));
+  const frameworkRoots = candidates.filter((_, index) => present[index]);
+  __setWorkerPoolForTests(
+    new WorkerPool({}, {
+      createWorker: (options) => {
+        const { read } = options.permissions;
+        return new ProjectWorker({
+          ...options,
+          permissions: {
+            ...options.permissions,
+            read: [...(Array.isArray(read) ? read : []), ...frameworkRoots],
+          },
+        });
+      },
+    }),
+  );
+}
+
+describe("agent tools in the project worker", () => {
+  beforeEach(async () => {
+    setEnv("WORKER_ISOLATION_ENABLED", "1");
+    setEnv("WORKER_ISOLATION_AGENTS", "1");
+    await __resetPoolForTests();
+    await useWorkersThatReadTheFramework();
+  });
+
+  afterEach(async () => {
+    deleteEnv("WORKER_ISOLATION_ENABLED");
+    deleteEnv("WORKER_ISOLATION_AGENTS");
+    clearProjectDiscoveryCacheForProject(PROJECT_ID);
+    await __resetPoolForTests();
+    delete (globalThis as Record<string, unknown>).__vfProjectCodeRan;
+  });
+
+  it("runs an agent whose tools and prompt are the project's, without loading them here", async () => {
+    const discovery = await discover(createSharedServerContext());
+    assertEquals(discovery.errors, []);
+    assertEquals([...discovery.agents.keys()].sort(), [
+      "assistant",
+      "chooser",
+      "equipped",
+      "hooked",
+      "located",
+      "writer",
+    ]);
+    // Environments of one release share what discovery found, so none of them shapes it.
+    assertEquals(discovery.agents.get("located")!.config.system, "Region unknown");
+    assertEquals([...discovery.tools.keys()].sort(), ["decides", "lookup", "transfer"]);
+    assertEquals(discovery.tasks.size, 0);
+
+    const model = scriptedModel([
+      { toolCalls: [{ id: "call-1", name: "lookup", input: { query: "a" } }] },
+      { text: "done" },
+    ], { modelId: "isolated-tools/scripted" });
+    registerModelProvider("isolated-tools", () => model);
+    const assistant = discovery.agents.get("assistant")!;
+    const response = await inRun(() => {
+      assertWorkerAgentSupported(assistant);
+      return assistant.generate({ input: "Look it up" });
+    });
+
+    assertEquals(response.text, "done");
+    assert(model.systemPrompts()[0]?.includes("Prompt from the project"));
+    const result = response.toolCalls[0]?.result as Record<string, unknown>;
+    assertEquals([result.query, result.region, result.toolCallId], ["a", "north", "call-1"]);
+    // The run's credential stays here: neither the environment nor the context has it.
+    assertEquals(result.token, null);
+    assert(!(result.context as string[]).includes("authToken"));
+    assertEquals((globalThis as Record<string, unknown>).__vfProjectCodeRan, undefined);
+  });
+
+  it("asks for a tool's approval here before its code runs", async () => {
+    const { tools } = await discover(createSharedServerContext());
+    const transfer = tools.get("transfer")!;
+    const asked: unknown[] = [];
+    const call = (approved: boolean) =>
+      inRun(() =>
+        transfer.execute({ query: "10" }, {
+          toolCallId: "call-1",
+          requestToolApproval: ({ toolName, input, policy }) => {
+            asked.push([toolName, input, policy.approvers, policy.summary]);
+            return Promise.resolve({ approved, outcome: approved ? "approved" : "denied" });
+          },
+        })
+      );
+    assertEquals(await call(true), "transferred 10");
+    assertEquals((await call(false) as { status: string }).status, "not_approved");
+    const request = [
+      "transfer",
+      { query: "10" },
+      [{ kind: "user", userId: APPROVER }],
+      "Transfer {query}",
+    ];
+    assertEquals(asked, [request, request]);
+    // Without an approval channel nothing runs.
+    await assertRejects(() => inRun(() => transfer.execute({ query: "10" }, {})));
+  });
+
+  it("refuses an agent whose settings need the server's process", async () => {
+    const { agents, tools } = await discover(createSharedServerContext());
+    const error = await inRun(() =>
+      Promise.resolve(assertThrows(() => assertWorkerAgentSupported(agents.get("hooked")!)))
+    );
+    assertEquals(
+      (error as { detail?: string }).detail,
+      'Agent "hooked" uses settings that cannot run in a project worker: ' +
+        'onToolResult, approval function of tool "decides"',
+    );
+    // A caller that skips the check is refused all the same.
+    const model = scriptedModel([{ text: "not reached" }], { modelId: "isolated-tools/scripted" });
+    registerModelProvider("isolated-tools", () => model);
+    await assertRejects(
+      () => inRun(() => agents.get("hooked")!.generate({ input: "Hello" })),
+      Error,
+      "onToolResult",
+    );
+    await assertRejects(
+      () => inRun(() => tools.get("decides")!.execute({ query: "a" }, {})),
+      Error,
+      "approval function",
+    );
+  });
+
+  it("refuses a direct call of an agent when one of its tools or delegates cannot run", async () => {
+    const { agents } = await discover(createSharedServerContext());
+    const model = scriptedModel([{ text: "not reached" }], { modelId: "isolated-tools/scripted" });
+    registerModelProvider("isolated-tools", () => model);
+    for (
+      const [id, setting] of [
+        ["chooser", "approval function"],
+        ["writer", "approval function"],
+        ["equipped", "onToolResult"],
+      ]
+    ) {
+      await assertRejects(
+        () => inRun(() => agents.get(id!)!.generate({ input: "Hello" })),
+        Error,
+        setting,
+      );
+    }
+    assertEquals(model.systemPrompts(), []);
+  });
+
+  it("gives an agent the server's own framework tools", async () => {
+    const { agents } = await discover(createSharedServerContext());
+    const tools = agents.get("equipped")!.config.tools as Record<string, unknown>;
+    assertEquals(isAgentKnowledgeTool(tools.veryfront__search_knowledge), true);
+    const chosen = agents.get("chooser")!.config.tools as Record<string, unknown>;
+    for (
+      const tool of [
+        tools.veryfront__load_skill,
+        chosen.veryfront__load_skill,
+        chosen.veryfront__invoke_agent,
+      ]
+    ) assertEquals(hasTrustedHostToolProvenance(tool), true);
+    assertEquals([typeof tools.agent_hooked, tools.lookup], ["object", true]);
+    const skill = await inRun(() =>
+      Promise.resolve((tools.veryfront__load_skill as Tool).execute({ skillId: "greeting" }, {
+        agentId: "equipped",
+      }))
+    );
+    assertStringIncludes(JSON.stringify(skill), "Say hello twice.");
+  });
+
+  it("evaluates no other project module where the server may run project code", async () => {
+    const { agents, tasks } = await discover({
+      ...createSharedServerContext(),
+      isLocalProject: true,
+      prepareHostedConfigContext: undefined,
+    });
+    assertEquals([agents.has("assistant"), tasks.size], [true, 0]);
+    const { errors } = await discoverEvals({
+      projectDir: PROJECT_DIR,
+      adapter: createSharedServerContext().adapter,
+      allowHostProjectCodeExecution: true,
+    });
+    assertEquals(errors.length, 1);
+    assertStringIncludes(errors[0]!.error, "WORKER_ISOLATION_AGENTS");
+    await assertRejects(
+      () => discoverAll({ baseDir: PROJECT_DIR, allowHostProjectCodeExecution: true }),
+      Error,
+      "WORKER_ISOLATION_AGENTS",
+    );
+    assertEquals((globalThis as Record<string, unknown>).__vfProjectCodeRan, undefined);
+  });
+
+  it("does not remember a discovery that found the workers busy", async () => {
+    await __resetPoolForTests();
+    __setWorkerPoolForTests({
+      execute: () => Promise.reject(new WorkerPoolLimitError("pool_queue_full", "busy")),
+      shutdown: () => Promise.resolve(),
+    } as unknown as WorkerPool);
+    const ownTool = {
+      "agents/helper/AGENT.md": "---\nname: Helper\ndescription: Helps\n---\n\nHelp.\n",
+      "agents/helper/tools/lookup.ts": PROJECT_FILES["tools/lookup.ts"]!,
+    };
+    for (const files of [ownTool, PROJECT_FILES]) {
+      // The second request joins the discovery of the first.
+      const ctx = createSharedServerContext(files);
+      const both = await Promise.allSettled([discover(ctx), discover(ctx)]);
+      for (const outcome of both) {
+        assert(outcome.status === "rejected" && outcome.reason instanceof WorkerPoolLimitError);
+      }
+    }
+
+    await __resetPoolForTests();
+    await useWorkersThatReadTheFramework();
+    assertEquals((await discover(createSharedServerContext())).agents.has("assistant"), true);
+  });
+
+  it("changes nothing while the switch is off", async () => {
+    deleteEnv("WORKER_ISOLATION_AGENTS");
+    await __resetPoolForTests();
+    await assertRejects(
+      () => discover(createSharedServerContext()),
+      Error,
+      "isolated project runtime",
+    );
+  });
+});

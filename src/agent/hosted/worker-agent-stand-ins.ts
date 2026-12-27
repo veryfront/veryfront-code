@@ -1,0 +1,294 @@
+/**
+ * Server side of agents whose project code runs in the project worker.
+ *
+ * Discovery receives stand-ins instead of the project's own objects. A
+ * stand-in is an ordinary agent or tool built from the worker's description.
+ * The server runs its loop, approvals and persistence as for any other, and
+ * only a tool's `execute` and a system prompt function go to the worker.
+ *
+ * A description is project data. It is parsed, and only settings listed here
+ * take effect. An agent or tool that needs anything else is still listed, but
+ * a run of it is refused with the settings it needs.
+ *
+ * @module agent/hosted/worker-agent-stand-ins
+ */
+
+import { INVALID_ARGUMENT, NOT_SUPPORTED } from "#veryfront/errors";
+import { agent as createAgent } from "#veryfront/agent/factory.ts";
+import { getAgent } from "#veryfront/agent/composition/index.ts";
+import { resolveVisibleRegistryTool } from "#veryfront/agent/runtime/tool-helpers.ts";
+import type { Agent, AgentConfig, AgentSystem } from "#veryfront/agent/types.ts";
+import type { WorkerHostServices } from "#veryfront/security/sandbox/worker-types.ts";
+import { isToolVisibleTo } from "#veryfront/tool/executor.ts";
+import { dynamicTool, type DynamicToolConfig } from "#veryfront/tool/factory.ts";
+import { toolRegistry } from "#veryfront/tool/registry.ts";
+import type { Tool, ToolExecutionContext, ToolExecutionDataEvent } from "#veryfront/tool/types.ts";
+import { captureExecutorProjectCallContext } from "./executor-project-context.ts";
+import {
+  AGENT_TOOL_DATA_EVENT_SERVICE,
+  getWorkerAgentModuleDescriptionSchema,
+  type WorkerAgentModuleDescription,
+  type WorkerAgentToolContext,
+  type WorkerAgentToolDescription,
+  type WorkerAgentWorkInput,
+} from "./worker-agent-work-protocol.ts";
+
+/** Runs one request against the project module that discovery is loading. */
+export type RunWorkerAgentWork = (
+  work: WorkerAgentWorkInput,
+  options?: { signal?: AbortSignal; hostServices?: WorkerHostServices },
+) => Promise<unknown>;
+
+type AgentDescription = Extract<WorkerAgentModuleDescription["items"][number], { kind: "agent" }>;
+
+/** Settings a stand-in needs and does not have. Copies of an agent or tool keep it. */
+const UNSUPPORTED = Symbol("veryfront.project-worker.unsupported");
+
+/** Agent settings that act the same when the server applies them for the project. */
+const SUPPORTED_AGENT_SETTINGS: ReadonlySet<string> = new Set(
+  [
+    "id",
+    "name",
+    "avatarUrl",
+    "avatar_url",
+    "description",
+    "visibility",
+    "listed",
+    "model",
+    "allowedModels",
+    "system",
+    "tools",
+    "toolLoading",
+    "eagerTools",
+    "bootstrapTools",
+    "optionalEagerTools",
+    "optionalBootstrapTools",
+    "toolResultContext",
+    "toolApproval",
+    "knowledge",
+    "knowledgeSearchFirst",
+    "delegates",
+    "providerTools",
+    "maxSteps",
+    "temperature",
+    "parallelToolCalls",
+    "thinking",
+    "streaming",
+    "multimodal",
+    "security",
+    "skills",
+    "eagerSkills",
+    "bootstrapSkill",
+  ] satisfies (keyof AgentConfig)[],
+);
+
+function readUnsupported(value: Agent | Tool): readonly string[] {
+  return (value as { [UNSUPPORTED]?: readonly string[] })[UNSUPPORTED] ?? [];
+}
+
+function toToolContext(context: ToolExecutionContext | undefined): WorkerAgentToolContext {
+  if (!context) return {};
+  const skill = captureExecutorProjectCallContext(context);
+  // Named one by one: the context also holds the run's credentials.
+  return {
+    agentId: context.agentId,
+    runId: context.runId,
+    toolCallId: context.toolCallId,
+    projectId: context.projectId,
+    projectSlug: context.projectSlug,
+    userId: context.userId,
+    productionMode: context.productionMode,
+    releaseId: context.releaseId,
+    branch: context.branch,
+    environmentName: context.environmentName,
+    progressToken: context.progressToken,
+    ...(skill ? { skill } : {}),
+  };
+}
+
+function createDataEventService(context: ToolExecutionContext | undefined): WorkerHostServices {
+  return {
+    [AGENT_TOOL_DATA_EVENT_SERVICE]: async (payload) => {
+      const event: unknown = typeof payload === "string" ? JSON.parse(payload) : undefined;
+      if (
+        event === null || typeof event !== "object" ||
+        typeof (event as { type?: unknown }).type !== "string"
+      ) {
+        throw INVALID_ARGUMENT.create({ detail: "Invalid tool data event" });
+      }
+      await context?.publishDataEvent?.(event as ToolExecutionDataEvent);
+      return null;
+    },
+  };
+}
+
+function toolProblems(description: WorkerAgentToolDescription): string[] {
+  const problems = [...description.unsupported];
+  if (description.delegatedIntegrationTools?.length) problems.push("delegatedIntegrationTools");
+  if (description.delegatedPlatformTools?.length) problems.push("delegatedPlatformTools");
+  return problems;
+}
+
+function createToolStandIn(
+  description: WorkerAgentToolDescription,
+  source: { exportName: string; inlineName?: string },
+  run: RunWorkerAgentWork,
+): Tool {
+  const unsupported = toolProblems(description);
+  const standIn = dynamicTool({
+    ...(description.id === undefined ? {} : { id: description.id }),
+    description: description.description,
+    inputSchema: undefined,
+    inputSchemaJson: description.parameters,
+    outputSchemaJson: description.outputSchema,
+    discovery: description.discovery,
+    display: description.display,
+    mcp: description.mcp,
+    sensitiveArguments: description.sensitiveArguments,
+    approval: description.approval,
+    execute: async (input: unknown, context?: ToolExecutionContext) => {
+      if (unsupported.length > 0) {
+        throw NOT_SUPPORTED.create({ detail: `This tool ${cannotRun(unsupported)}` });
+      }
+      const output = await run({
+        op: "call-tool",
+        ...source,
+        input: input as never,
+        // `dynamicTool` asked for the approval before it called this function.
+        approved: description.approval !== undefined,
+        context: toToolContext(context),
+      }, { signal: context?.abortSignal, hostServices: createDataEventService(context) });
+      return (output as { result?: unknown }).result;
+    },
+  } as DynamicToolConfig);
+  return Object.assign(standIn, {
+    ...(description.env ? { env: description.env } : {}),
+    [UNSUPPORTED]: unsupported,
+  });
+}
+
+function createAgentStandIn(description: AgentDescription, run: RunWorkerAgentWork): Agent {
+  const exportName = description.exportNames[0]!;
+  const unsupported = [...description.unsupported];
+  const config: Partial<AgentConfig> & Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(description.config)) {
+    if (SUPPORTED_AGENT_SETTINGS.has(key)) config[key] = value;
+    // An empty list asks for nothing.
+    else if (!Array.isArray(value) || value.length > 0) unsupported.push(key);
+  }
+  if (description.systemFunction) {
+    config.system = async () => {
+      const output = await run({ op: "resolve-system", exportName });
+      return (output as { system: AgentSystem }).system;
+    };
+  }
+  if (unsupported.length > 0) {
+    // A copy of the agent builds its prompt first, so it does not go ahead without the settings.
+    config.system = () =>
+      Promise.reject(createRefusal(String(config.id ?? exportName), unsupported));
+  }
+  const inlineTools = Object.entries(description.inlineTools);
+  if (inlineTools.length > 0) {
+    config.tools = {
+      ...(config.tools as Record<string, boolean>),
+      ...Object.fromEntries(
+        inlineTools.map(([inlineName, tool]) => [
+          inlineName,
+          createToolStandIn(tool, { exportName, inlineName }, run),
+        ]),
+      ),
+    };
+  }
+  return Object.assign(createAgent(config as AgentConfig), { [UNSUPPORTED]: unsupported });
+}
+
+/**
+ * Check a discovered agent each time it is started directly. Whoever starts it
+ * gets the same refusal as a hosted run.
+ */
+export function checkAgentWhenStarted(agent: Agent): void {
+  const { generate, stream, respond } = agent;
+  const checked = <Input, Output>(start: (input: Input) => Promise<Output>) =>
+  async (
+    input: Input,
+  ): Promise<Output> => {
+    assertWorkerAgentSupported(agent);
+    return await start(input);
+  };
+  Object.assign(agent, {
+    generate: checked(generate),
+    stream: checked(stream),
+    respond: checked(respond),
+  });
+}
+
+/** Describe a project module in the worker, and return its exports as stand-ins. */
+export async function loadWorkerAgentModule(
+  run: RunWorkerAgentWork,
+): Promise<Record<string, unknown>> {
+  const parsed = getWorkerAgentModuleDescriptionSchema().safeParse(
+    await run({ op: "describe-module" }),
+  );
+  if (!parsed.success) {
+    throw INVALID_ARGUMENT.create({ detail: "The module's agents and tools cannot be described" });
+  }
+  const exports: Record<string, unknown> = Object.create(null);
+  for (const item of parsed.data.items) {
+    const standIn = item.kind === "agent"
+      ? createAgentStandIn(item, run)
+      : createToolStandIn(item.tool, { exportName: item.exportNames[0]! }, run);
+    for (const name of item.exportNames) exports[name] = standIn;
+  }
+  return exports;
+}
+
+/** A client error, so its detail reaches whoever started the run. */
+function createRefusal(agentName: string, settings: readonly string[]): Error {
+  return INVALID_ARGUMENT.create({ detail: `Agent "${agentName}" ${cannotRun(settings)}` });
+}
+
+function cannotRun(settings: readonly string[]): string {
+  return `uses settings that cannot run in a project worker: ${settings.join(", ")}`;
+}
+
+/** The tools an agent may call, resolved as its runtime does. */
+function selectedTools(agent: Agent): Map<string, Tool> {
+  const selection = agent.config.tools;
+  if (selection === true) {
+    return new Map(
+      [...toolRegistry.getAll()].filter(([, tool]) => isToolVisibleTo(tool, { agentId: agent.id })),
+    );
+  }
+  const tools = new Map<string, Tool>();
+  for (const [name, value] of Object.entries(selection || {})) {
+    const byName = value === true ? resolveVisibleRegistryTool(name, agent.id) : undefined;
+    const tool = typeof value === "object" ? value : byName;
+    if (tool) tools.set(name, tool);
+  }
+  return tools;
+}
+
+/**
+ * Refuse a run that needs settings the project worker cannot provide, before
+ * the run starts. Covers the agent, its tools and the agents it delegates to.
+ */
+export function assertWorkerAgentSupported(agent: Agent): void {
+  const seen = new Set<Agent>();
+  const pending = [agent];
+  for (let current = pending.pop(); current; current = pending.pop()) {
+    if (seen.has(current)) continue;
+    seen.add(current);
+    const problems = [...readUnsupported(current)];
+    for (const [name, tool] of selectedTools(current)) {
+      const settings = readUnsupported(tool);
+      if (settings.length > 0) problems.push(`${settings.join(", ")} of tool "${name}"`);
+    }
+    if (problems.length > 0) {
+      throw createRefusal(current.id, problems);
+    }
+    for (const id of current.config.delegates ?? []) {
+      const delegate = getAgent(id);
+      if (delegate) pending.push(delegate);
+    }
+  }
+}

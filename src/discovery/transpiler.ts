@@ -2732,6 +2732,16 @@ function classifyBundleFailure(
 /**
  * Import and transpile a module for discovery
  */
+/** Load an agent or tool module, through the runtime's own loader when it has one. */
+export async function importAgentModule(
+  file: string,
+  context: FileDiscoveryContext,
+): Promise<unknown> {
+  if (!context.loadAgentModule) return await importModule(file, context);
+  await context.assertCurrent?.();
+  return await context.loadAgentModule(file);
+}
+
 export async function importModule(
   file: string,
   context: FileDiscoveryContext,

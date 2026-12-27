@@ -8,6 +8,13 @@ import { runWithRegistryTransaction } from "#veryfront/registry/project-scoped-r
 import { sanitizeUrlCredentials } from "#veryfront/utils/logger/redact.ts";
 import { HOST_PROJECT_EXECUTION_OVERRIDE_ENV } from "#veryfront/security/host-execution-policy.ts";
 import { requiresIsolatedProjectRuntime } from "#veryfront/security/project-locality.ts";
+import { DiscoveryUnavailableError } from "#veryfront/discovery/types.ts";
+import { ProjectBuildLimitError } from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
+import {
+  evictWorkerScopeIfPresent,
+  isAgentIsolationEnabled,
+  WorkerPoolLimitError,
+} from "#veryfront/security/sandbox/worker-pool.ts";
 import type { HandlerContext } from "../../types.ts";
 
 const logger = serverLogger.component("api-wrapper");
@@ -126,12 +133,18 @@ function summarizeDiscoveryFailures(
   });
 }
 
+function isServerBusy(error: unknown): error is Error {
+  return error instanceof WorkerPoolLimitError || error instanceof ProjectBuildLimitError;
+}
+
 function throwProjectDiscoveryFailure(ctx: HandlerContext, error: unknown): never {
   logger.warn("Primitive discovery failed (will retry)", {
     projectSlug: ctx.projectSlug,
     error: error instanceof Error ? error.message : String(error),
     stack: error instanceof Error ? error.stack : undefined,
   });
+  // It says when to try again.
+  if (isServerBusy(error)) throw error;
   throw INITIALIZATION_ERROR.create({
     detail: `Runtime discovery failed: ${error instanceof Error ? error.message : String(error)}`,
     cause: error,
@@ -189,6 +202,29 @@ function shouldCacheCompletedDiscovery(ctx: HandlerContext): boolean {
 }
 
 /**
+ * Modules only the server itself can evaluate. They are left out where the
+ * server evaluates no project code: one could import an agent or a tool.
+ */
+const HOST_ONLY_DISCOVERY_DIRS = {
+  resourceDirs: [],
+  promptDirs: [],
+  workflowDirs: [],
+  taskDirs: [],
+  scheduleDirs: [],
+  webhookDirs: [],
+};
+
+/** The pool scope of the workers that run the agents one discovery found. */
+function agentWorkerScope(key: string): string {
+  return `agents:${key}`;
+}
+
+async function createWorkerDiscoveryOptions(ctx: HandlerContext, key: string) {
+  const { createProjectWorkerModuleLoader } = await import("./project-worker-discovery.ts");
+  return { loadAgentModule: createProjectWorkerModuleLoader(ctx, agentWorkerScope(key)) };
+}
+
+/**
  * Run primitive discovery (agents, tools) for a project if not already done.
  * Must be called within a runWithContext scope so the VFS can resolve
  * the correct remote project files and the agent registry uses the
@@ -200,7 +236,9 @@ export async function ensureProjectDiscovery(
   options: { agentEntrypoint?: { path: string } } = {},
 ): Promise<DiscoveryResult> {
   await assertCurrent?.();
-  if (requiresIsolatedProjectRuntime(ctx)) {
+  const hostExecutionAllowed = !requiresIsolatedProjectRuntime(ctx);
+  const runsAgentsInWorker = isAgentIsolationEnabled();
+  if (!hostExecutionAllowed && !runsAgentsInWorker) {
     // Log the denial with its inputs. This surfaced as an undiagnosable 500 for
     // a full day because the reason never reached the response or the logs.
     logger.warn("Denied executable discovery in a shared runtime", {
@@ -372,10 +410,8 @@ export async function ensureProjectDiscovery(
           cacheNamespace,
           config: ctx.config,
           fsAdapter: ctx.adapter.fs,
-          // Correct by construction, unlike a bare literal elsewhere: the
-          // requiresIsolatedProjectRuntime guard at the top of this function
-          // means control cannot reach here without the capability.
-          allowHostProjectCodeExecution: true,
+          // The requiresIsolatedProjectRuntime guard at the top of this function decides it.
+          ...(hostExecutionAllowed ? { allowHostProjectCodeExecution: true } : {}),
         });
         // Runs and resumes never use evals, and eval execution discovers them
         // itself (src/eval/discovery.ts). Importing them here puts eval-only
@@ -383,8 +419,24 @@ export async function ensureProjectDiscovery(
         // every agent turn. The configured evalDirs still mark those
         // directories as server-only elsewhere.
         await assertCurrent?.();
-        const result = await discoverAll({ ...discoveryOptions, assertCurrent, evalDirs: [] });
+        const result = await discoverAll({
+          ...discoveryOptions,
+          assertCurrent,
+          evalDirs: [],
+          ...(runsAgentsInWorker
+            ? { ...HOST_ONLY_DISCOVERY_DIRS, ...await createWorkerDiscoveryOptions(ctx, key) }
+            : {}),
+        }).catch((error) => {
+          // Every request that waits for this discovery gets the typed cause.
+          throw error instanceof DiscoveryUnavailableError ? error.cause : error;
+        });
         await assertCurrent?.();
+        if (runsAgentsInWorker) {
+          const { checkAgentWhenStarted } = await import(
+            "#veryfront/agent/hosted/worker-agent-stand-ins.ts"
+          );
+          for (const agent of result.agents.values()) checkAgentWhenStarted(agent);
+        }
         const shouldWarnOnEmptyAiDiscovery = discoveryOptions.toolDirs.length > 0 ||
           discoveryOptions.agentDirs.length > 0;
 
@@ -468,6 +520,7 @@ export function clearProjectDiscoveryCacheForProject(projectId: string): void {
 
 /** Retire the completed discovery promise owned by one invocation scope. */
 export function clearProjectDiscoveryCacheForScope(scopeId: string): void {
+  evictWorkerScopeIfPresent(agentWorkerScope(scopeId));
   for (const key of discoveredProjects.keys()) {
     if (key === scopeId || key.startsWith(`${scopeId}:agent-entrypoint:`)) {
       discoveredProjects.delete(key);

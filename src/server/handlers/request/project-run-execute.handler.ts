@@ -1,4 +1,5 @@
 import { cancelPrivateStream } from "#veryfront/security/private-stream.ts";
+import { assertProjectModulesRunHere } from "#veryfront/discovery/host-evaluation.ts";
 import {
   readRunReply,
   type RunEgressReply,
@@ -1795,6 +1796,7 @@ async function executeDiscoveredTaskRun(options: {
     captureSchemas,
     lifecycle,
   } = options;
+  if (request.kind !== "tool") assertProjectModulesRunHere("Tasks");
   const discovery = await deps.ensureProjectDiscovery(ctx);
   const resolved = request.kind === "tool"
     ? resolveToolRun(request, discovery, signal)
@@ -2722,6 +2724,7 @@ async function executeWorkflowRun(
   try {
     const startedAt = deps.now();
     const workflowId = stripTargetPrefix(request.target, "workflow:");
+    assertProjectModulesRunHere("Workflows");
     await deps.ensureProjectDiscovery(ctx);
     const workflow = await deps.findWorkflowById(workflowId, {
       projectDir: ctx.projectDir,
@@ -6275,6 +6278,7 @@ async function executeEvalRun(
   const progressLogger = options.summaryOnly
     ? createKnowledgeEventLogger(progressLogs, "Eval progress logs were truncated")
     : undefined;
+  assertProjectModulesRunHere("Evals");
   const discovery = await deps.ensureProjectDiscovery(ctx);
   const evalLookup = {
     projectDir: ctx.projectDir,
