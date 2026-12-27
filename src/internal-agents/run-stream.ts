@@ -74,7 +74,10 @@ import {
   type ApprovedCallStartOptions,
   createApprovedCallStart,
 } from "#veryfront/tool/approved-call-start.ts";
-import { isAgentIsolationEnabled } from "#veryfront/security/sandbox/worker-pool.ts";
+import {
+  getHostEnvBoolean,
+  isAgentIsolationEnabled,
+} from "#veryfront/security/sandbox/worker-pool.ts";
 import {
   type ConfirmApprovedToolStart,
   createApprovedToolStarts,
@@ -403,8 +406,8 @@ export interface RuntimeAgentStreamExecutionDeps {
   /** Canonical run UUID the host verified with that capability; approval asks are filed on it. */
   verifiedRunId?: string;
   /**
-   * Confirms the start of an approved call in the project worker; it runs only once it did.
-   * With agent isolation on, the platform that keeps the run's approvals is asked by default.
+   * Confirms the start of an approved call; it runs only once it did. With `CONFIRM_APPROVED_TOOL_STARTS`
+   * or agent isolation on, the platform that keeps the run's approvals is asked by default.
    */
   confirmApprovedToolStart?: ConfirmApprovedToolStart;
   /** Canonical run UUID the host verified with the run's terminal capability; recorded in runtime context. */
@@ -1544,6 +1547,15 @@ function createProviderReplayCheckpointRelay(): {
   };
 }
 
+/**
+ * Whether approved calls run only once the platform confirmed their start. Host-owned: a project cannot switch it.
+ * Tools in the project worker always need it.
+ */
+function confirmsApprovedStarts(): boolean {
+  if (isAgentIsolationEnabled()) return true;
+  return getHostEnvBoolean("CONFIRM_APPROVED_TOOL_STARTS");
+}
+
 /** Shorter than the limit for the whole start, so that a request without an answer is sent again. */
 const START_REQUEST_TIMEOUT_MS = 8_000;
 
@@ -1604,7 +1616,7 @@ export async function createRuntimeAgentStreamResponse(
     }
     : undefined;
   const confirmStart = deps.confirmApprovedToolStart ??
-    (approvalApi && isAgentIsolationEnabled() ? confirmStartWithPlatform(approvalApi) : undefined);
+    (approvalApi && confirmsApprovedStarts() ? confirmStartWithPlatform(approvalApi) : undefined);
   const starts = confirmStart && createApprovedToolStarts(confirmStart);
   const trackApprovals = (gate: ToolApprovalGate) => starts ? starts.gate(gate) : gate;
   const requestToolApproval = approvalApi

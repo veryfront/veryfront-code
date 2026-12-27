@@ -1,3 +1,4 @@
+import { inheritConfirmingSource } from "#veryfront/tool/approval-start-gate.ts";
 import type { HostToolTraceRunner } from "#veryfront/tool/tracing.ts";
 import { accountRulesAllowFallback } from "../runtime/account-rules-policy.ts";
 import {
@@ -661,7 +662,7 @@ function createRunCachedHostedProjectRemoteToolSource(
   });
   return withProjectNameReader(
     toolCatalog,
-    hosted,
+    inheritConfirmingSource(input.source, hosted),
     (read) => (context) =>
       trace ? trace("chat.listRemoteTools", () => read(context)) : read(context),
   );
@@ -822,7 +823,7 @@ function createHostedProjectRemoteToolSourceFromConfig(
   });
   return withProjectNameReader(
     platformSource,
-    filtered,
+    inheritConfirmingSource(platformSource, filtered),
     (read) => async (context) => (await read(context)).filter(({ name }) => isAllowedName(name)),
   );
 }

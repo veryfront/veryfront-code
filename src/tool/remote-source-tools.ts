@@ -1,3 +1,4 @@
+import { isConfirmingSource, markConfirmingExecute } from "./approval-start-gate.ts";
 import { readOwnProperty } from "#veryfront/security/own-data-property.ts";
 import { copyToolDiscoveryMetadata } from "./discovery-metadata.ts";
 import { hasTrustedPlatformSource } from "./platform-source-provenance.ts";
@@ -60,6 +61,8 @@ export function createToolsFromRemoteDefinitions(
     }
     materializedNames.add(toolName);
 
+    const execute = async (input: unknown, context?: ToolExecutionContext) =>
+      await source.executeTool(definition.name, toToolInputRecord(input), context);
     const remoteTool = markRemoteToolProvenance(
       dynamicTool({
         id: toolName,
@@ -76,8 +79,7 @@ export function createToolsFromRemoteDefinitions(
           title: definition.title,
           annotations: readOwnProperty(definition, "annotations"),
         },
-        execute: async (input, context) =>
-          await source.executeTool(definition.name, toToolInputRecord(input), context),
+        execute: isConfirmingSource(source) ? markConfirmingExecute(execute) : execute,
       }),
       definition.name,
     );
