@@ -4,6 +4,10 @@ import { afterAll, describe, it } from "#veryfront/testing/bdd.ts";
 import { dirname, join, relative } from "#veryfront/compat/path/index.ts";
 import { getLocalAdapter } from "#veryfront/platform/adapters/registry.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
+import { FileCache } from "#veryfront/platform/adapters/fs/cache/file-cache.ts";
+import { PathNormalizer } from "#veryfront/platform/adapters/fs/veryfront/path-normalizer.ts";
+import { StatOperations } from "#veryfront/platform/adapters/fs/veryfront/stat-operations.ts";
+import type { VeryfrontApiClient } from "#veryfront/platform/adapters/veryfront-api-client/index.ts";
 import { register, unregister } from "#veryfront/extensions/contracts.ts";
 import { stop as stopEsbuild } from "#veryfront/platform/compat/esbuild.ts";
 import { importParserInternals, parseLocalImports } from "./import-parser.ts";
@@ -199,8 +203,74 @@ describe("transforms/esm/import-parser", () => {
     );
     assertEquals(result.missing, []);
     assertEquals(result.imports.map((entry) => entry.absolutePath), ["app/helper.ts"]);
-    assertEquals(probes, ["app/app/helper.js"]);
+    assertEquals(probes, ["/app/app/helper.js"]);
   });
+
+  for (const root of ["/app", "/srv/project", "/"]) {
+    it(`resolves relative imports from the hosted file index under ${root}`, async () => {
+      const searches: string[] = [];
+      const files = [
+        "app/a.tsx",
+        "app/dir/index.ts",
+        "app/helper.ts",
+        "app/helper.mdx",
+        "app/globals.css",
+      ]
+        .map((path) => ({ path, size: 10, type: "component" }));
+      const client = {
+        getRequestBranch: () => "main",
+        searchFiles: (pattern: string) => {
+          searches.push(pattern);
+          return Promise.resolve([]);
+        },
+      } as unknown as VeryfrontApiClient;
+      const ops = new StatOperations(
+        client,
+        new FileCache({ enabled: true, ttl: 1000, maxSize: 100 }),
+        new PathNormalizer(root),
+        {
+          isProductionMode: () => false,
+          getReleaseId: () => null,
+          getContentContext: () => ({ sourceType: "branch", projectSlug: "test", branch: "main" }),
+          getFileList: () => Promise.resolve(files),
+          hasCachedFileList: () => Promise.resolve(true),
+        },
+      );
+      const adapter = {
+        fs: {
+          symlinkSemantics: "none",
+          stat: (path: string) => ops.stat(path),
+          resolveFile: (path: string) => ops.resolveFile(path),
+        },
+      } as unknown as RuntimeAdapter;
+      const app = root === "/" ? "/app" : `${root}/app`;
+      const result = await parseLocalImports(
+        'import "./a.tsx"; import "./a"; import "./dir"; import "./helper.js"; import "./globals.css";',
+        `${app}/page.tsx`,
+        root,
+        adapter,
+      );
+      assertEquals(result.missing, []);
+      assertEquals(searches, []);
+      const entries = [...result.imports, ...result.cssImports];
+      assertEquals(entries.map((entry) => entry.projectContained), [true, true, true, true, true]);
+      assertEquals(entries.map((entry) => entry.resolvedPath), [
+        `${app}/a.tsx`,
+        `${app}/a.tsx`,
+        `${app}/dir/index.ts`,
+        `${app}/helper.ts`,
+        `${app}/globals.css`,
+      ]);
+      const nested = await parseLocalImports(
+        'import "../a";',
+        result.imports[2]!.absolutePath,
+        root,
+        adapter,
+      );
+      assertEquals(nested.imports[0]?.resolvedPath, `${app}/a.tsx`);
+      assertEquals(searches, []);
+    });
+  }
 
   it("resolves explicit .mts and .cts imports", async () => {
     await withProject(
