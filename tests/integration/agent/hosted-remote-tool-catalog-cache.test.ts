@@ -177,11 +177,24 @@ describe("hosted remote tool catalog per-run cache", () => {
       clearModelProviders();
       registerModelProvider("test", () => model);
       try {
-        await withMockFetch(fakeFetch(server), async () => {
+        const order: string[] = [];
+        const respond = fakeFetch(server);
+        await withMockFetch(async (input, init) => {
+          // Observe the transport synchronously, before reading the request body yields.
+          const body = init?.body;
+          if (typeof body !== "string" || JSON.parse(body).params?.name !== PROFILE_TOOL) {
+            return respond(input, init);
+          }
+          order.push("profile dispatched");
+          const response = await respond(input, init);
+          order.push("profile answered");
+          return response;
+        }, async () => {
           const phases: string[] = [];
           const runtime = await createDefaultHostedChatRuntime({
             traceRemoteTools: (name, operation) => {
               phases.push(name);
+              if (name === "chat.normalizeRemoteCatalog") order.push("normalize");
               return operation();
             },
             sourceIntegrationPolicy: { schemaVersion: 1, mode: "unrestricted" },
@@ -196,12 +209,13 @@ describe("hosted remote tool catalog per-run cache", () => {
           });
           try {
             assertEquals(server.count("tools/list"), 1);
+            assertEquals(order, ["profile dispatched", "normalize", "profile answered"]);
             assertEquals(phases, [
               "chat.listRemoteTools",
               "chat.fetchRemoteCatalog",
+              "chat.fetchToolAccessProfile",
               "chat.normalizeRemoteCatalog",
               "chat.listRemoteToolNames",
-              "chat.fetchToolAccessProfile",
             ]);
             const stream = await runtime.agent.stream({
               messages: [],

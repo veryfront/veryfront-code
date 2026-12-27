@@ -502,6 +502,7 @@ export function createScopedCatalogWithVisibility(
   resolveVisibility?: (
     projectId: string | null,
     context?: ToolExecutionContext,
+    prepareCatalog?: () => void,
   ) => Promise<(name: string) => boolean>,
   trace?: HostToolTraceRunner,
   stableCatalog = false,
@@ -648,10 +649,15 @@ export function createScopedCatalogWithVisibility(
         resolveDefaultProjectId(input.defaultProjectId),
       );
       const sourceContext = withActiveProjectContext(context, projectId);
-      const snapshot = validatedSnapshot(await input.source.listTools(sourceContext));
+      const definitions = await input.source.listTools(sourceContext);
+      // The raw listing determines the profile operation's wire name. Its
+      // response is independent of the synchronous schema validation.
+      const visible = await resolveVisibility(projectId, sourceContext, () => {
+        validatedSnapshot(definitions);
+      });
+      const snapshot = validatedSnapshot(definitions);
       const selectNames = () => mapPrivateArray(snapshot, ({ name }) => ({ name }));
       const names = trace ? trace("chat.listRemoteToolNames", selectNames) : selectNames();
-      const visible = await resolveVisibility(projectId, sourceContext);
       return filterPrivateArray(names, (tool) => visible(tool.name) && allowed(tool));
     });
   }
