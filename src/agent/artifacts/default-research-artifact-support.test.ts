@@ -1,4 +1,6 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { createApprovedToolStarts } from "#veryfront/tool/approval-start-gate.ts";
+import { wrapRemoteToolSourceWithMcpPolicy } from "#veryfront/agent/mcp-tool-policy.ts";
 import type { ToolApprovalGate } from "#veryfront/tool/approval.ts";
 import { bindAccountApprovalRules } from "#veryfront/tool/account-approval-rules.ts";
 import {
@@ -302,6 +304,57 @@ describe("default research artifact support", () => {
       assertEquals(calls.length, copies);
     }
   });
+
+  for (const collision of [false, true]) {
+    it(`copies research outside dispatch without borrowing approval, collision=${collision}`, async () => {
+      const starts = createApprovedToolStarts(() => {
+        throw new Error("the copy needs no start confirmation");
+      });
+      const requestToolApproval = starts.gate(() => {
+        throw new Error("the copy needs no approval");
+      });
+      bindAccountApprovalRules(requestToolApproval, () => Promise.resolve([]));
+      const abortSignal = new AbortController().signal;
+      const context = {
+        projectId: "project-1",
+        authToken: "fixture-token",
+        abortSignal,
+        requestToolApproval,
+      };
+      const calls: string[] = [];
+      const source = wrapRemoteToolSourceWithMcpPolicy({
+        id: "files",
+        listTools: () => Promise.resolve([]),
+        executeTool: (name, args, nextContext) => {
+          calls.push(name);
+          assertEquals(nextContext, {
+            projectId: "project-1",
+            authToken: "fixture-token",
+            abortSignal,
+          });
+          assertEquals(
+            args[name === "update_file" ? "file_path" : "path"],
+            "research/ai-coding-agents/runs/run-1.report.md",
+          );
+          if (collision && name === "create_file") throw new Error("File already exists");
+          return Promise.resolve({});
+        },
+      }, { allow: ["create_file", "update_file"] });
+      await starts.run(() =>
+        createDefaultResearchRunArtifactMirrorHandler({
+          taskContext: { defaultResearchArtifacts: defaultArtifacts() },
+          remoteToolSource: source,
+        })({
+          toolName: "create_file",
+          input: { path: "research/ai-coding-agents/report.md", content: "# report" },
+          result: { path: "research/ai-coding-agents/report.md" },
+          context,
+        })
+      );
+      assertEquals(calls, collision ? ["create_file", "update_file"] : ["create_file"]);
+      assertEquals(context.requestToolApproval, requestToolApproval);
+    });
+  }
 
   it("does not mirror with an update an account rule covers", async () => {
     const requestToolApproval: ToolApprovalGate = () =>
