@@ -905,12 +905,11 @@ export function createProjectsApi(config: ApiConfig) {
         {
           "route": "/projects/{project_reference}/uploads/{upload_reference}/url",
           "method": "GET",
-          "parameters": [
-            { "name": "project_reference", "in": "path", "required": true },
-            { "name": "upload_reference", "in": "path", "required": true },
-            { "name": "ttl_seconds", "in": "query", "required": false },
-            { "name": "ttl", "in": "query", "required": false },
-          ],
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
+            "name": "upload_reference",
+            "in": "path",
+            "required": true,
+          }, { "name": "ttl_seconds", "in": "query", "required": false }],
           "bodyRequired": false,
           "media": [],
           "raw": false,
