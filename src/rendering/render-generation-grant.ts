@@ -182,6 +182,7 @@ function preparedOwner(
   }
   const startup = new AbortController();
   const exit = new AbortController();
+  const bodyExit = new AbortController();
   const artifacts = dispatch.createArtifacts();
   const createExecutor = dispatch.createExecutor.bind(dispatch);
   let published: Promise<PreparedExecutor> | undefined;
@@ -189,8 +190,9 @@ function preparedOwner(
   let stopped = false;
   let released = false;
   const onExit = () => {
-    // Neither readiness nor pending headers should block a dead executor's drain.
+    // Interrupt each phase without waiting for the dead executor's transport.
     exit.abort(new Error("Prepared executor exited before response headers"));
+    bodyExit.abort(new Error("Prepared executor exited during response body"));
     startup.abort(new Error("Prepared executor exited before readiness"));
     // After release this identity can belong to a replacement.
     return released ? Promise.resolve() : pool.retire(identity, "executor-exit");
@@ -256,6 +258,7 @@ function preparedOwner(
     }
   };
   return new RenderGeneration({
+    executorExit: bodyExit.signal,
     maxConcurrentRenders: dispatch.maxConcurrentRenders,
     drainTimeoutMs: dispatch.drainTimeoutMs,
     executor: {
