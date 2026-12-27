@@ -114,6 +114,18 @@ function makeRequest(
   };
 }
 
+function makeWorkRequest(id: string, timeoutMs = 60_000): WorkerRequest {
+  return {
+    type: "run-work",
+    id,
+    kind: "agent",
+    module: TEST_PREPARED_MODULE,
+    input: "{}",
+    timeoutMs,
+    sourceIntegrationPolicy: TEST_SOURCE_INTEGRATION_POLICY,
+  };
+}
+
 function makeDataRequest(id: string): WorkerRequest {
   return {
     type: "fetch-data",
@@ -1334,6 +1346,139 @@ testSuite("WorkerPool - bounded admission and retirement", () => {
     const replacement = pool.getOrCreateWorker("scope-a", ["/tmp"]);
     assert(replacement !== (workerA as unknown as ProjectWorker));
     assertEquals(controlled.workers.get("scope-a")?.length, 2);
+  });
+
+  it("starts new work on a successor while a worker due for replacement finishes", async () => {
+    const controlled = createControlledPool({ maxRequestsPerWorker: 1 });
+    pool = controlled.pool;
+
+    const first = pool.execute("scope-a", ["/tmp"], makeWorkRequest("a-1"));
+    const second = pool.execute("scope-a", ["/tmp"], makeWorkRequest("a-2"));
+    assertEquals(controlled.workers.size, 2);
+    const [workerA, successor] = [...controlled.workers.values()].map((entry) => entry[0]!);
+    assertEquals(workerA!.terminateCalls, 0);
+
+    // Evicting the scope reaches the successor too, once it is done.
+    pool.evictWorkerScope("scope-a");
+    successor!.complete("a-2");
+    await second;
+    assertEquals(successor!.terminateCalls, 1);
+
+    workerA!.complete("a-1");
+    await first;
+    assertEquals(workerA!.terminateCalls, 1);
+    assertEquals(pool.getStats().poolSize, 0);
+  });
+
+  it("keeps using a successor after the worker it replaced is gone", async () => {
+    const controlled = createControlledPool({
+      maxRequestsPerWorker: 2,
+      maxConcurrentRequestsPerWorker: 2,
+      maxWorkerThreadsPerProject: 1,
+    });
+    pool = controlled.pool;
+    const run = (id: string) => pool.execute("scope-a", ["/tmp"], makeWorkRequest(id));
+
+    const first = [run("a-1"), run("a-2")];
+    const third = run("a-3");
+    const [workerA, successor] = [...controlled.workers.values()].map((entry) => entry[0]!);
+    workerA!.complete("a-1");
+    workerA!.complete("a-2");
+    await Promise.all(first);
+    const fourth = run("a-4");
+    assertEquals(successor!.requests.map((request) => request.id), ["a-3", "a-4"]);
+    successor!.complete("a-3");
+    successor!.complete("a-4");
+    await Promise.all([third, fourth]);
+  });
+
+  it("starts queued work on a successor when its worker is retired meanwhile", async () => {
+    const controlled = createControlledPool({ maxQueuedRequestsPerProject: 1 });
+    pool = controlled.pool;
+    const running = pool.execute("scope-a", ["/tmp"], makeWorkRequest("a-1"));
+    const queued = pool.execute("scope-a", ["/tmp"], makeWorkRequest("a-2"));
+    assertEquals(controlled.workers.size, 1);
+
+    pool.evictWorker("scope-a");
+    for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+    const successor = [...controlled.workers.values()][1]![0]!;
+    assertEquals(successor.requests.map((request) => request.id), ["a-2"]);
+    successor.complete("a-2");
+    await queued;
+    latestWorker(controlled.workers, "scope-a").complete("a-1");
+    await running;
+  });
+
+  it("moves work to a successor when its worker is full of modules", async () => {
+    const controlled = createControlledPool({ maxConcurrentRequestsPerWorker: 2 });
+    pool = controlled.pool;
+
+    const long = pool.execute("scope-a", ["/tmp"], makeWorkRequest("a-1"));
+    const moved = pool.execute("scope-a", ["/tmp"], makeWorkRequest("a-2"));
+    const workerA = latestWorker(controlled.workers, "scope-a");
+    workerA.reachPreparedModuleCapacity("a-2");
+    for (let turn = 0; turn < 20 && controlled.workers.size < 2; turn++) await Promise.resolve();
+    const successor = [...controlled.workers.values()][1]![0]!;
+    successor.complete("a-2");
+    await moved;
+    assertEquals(workerA.terminateCalls, 0);
+
+    workerA.complete("a-1");
+    await long;
+    assertEquals(workerA.terminateCalls, 1);
+  });
+
+  it("counts work apart from the project's requests", async () => {
+    const controlled = createControlledPool({
+      maxActiveRequestsPerProject: 1,
+      maxWorkerThreadsPerProject: 1,
+    });
+    pool = controlled.pool;
+    const options = { projectKey: "project-a" };
+
+    const work = pool.execute("work-a", ["/tmp"], makeWorkRequest("w-1"), options);
+    const route = pool.execute("api-a", ["/tmp"], makeRequest("r-1"), options);
+    await assertRejects(
+      () => pool.execute("work-b", ["/tmp"], makeWorkRequest("w-2"), options),
+      VeryfrontError,
+      "in-flight request limit",
+    );
+    latestWorker(controlled.workers, "work-a").complete("w-1");
+    latestWorker(controlled.workers, "api-a").complete("r-1");
+    await Promise.all([work, route]);
+  });
+
+  it("leaves a worker to the project's requests while work runs", async () => {
+    const controlled = createControlledPool({ maxWorkersPerProject: 2 });
+    pool = controlled.pool;
+    const options = { projectKey: "project-a" };
+
+    const work = pool.execute("work-a", ["/tmp"], makeWorkRequest("w-1"), options);
+    await assertRejects(
+      () => pool.execute("work-b", ["/tmp"], makeWorkRequest("w-2"), options),
+      VeryfrontError,
+      "Project worker limit for work reached (1)",
+    );
+    const route = pool.execute("api-a", ["/tmp"], makeRequest("r-1"), options);
+    latestWorker(controlled.workers, "api-a").complete("r-1");
+    await route;
+    latestWorker(controlled.workers, "work-a").complete("w-1");
+    await work;
+    // An idle worker gives way to other work.
+    const next = pool.execute("work-b", ["/tmp"], makeWorkRequest("w-3"), options);
+    latestWorker(controlled.workers, "work-b").complete("w-3");
+    await next;
+  });
+
+  it("gives work its own deadline instead of the request budget", async () => {
+    const controlled = createControlledPool({ requestWallTimeMs: 20 });
+    pool = controlled.pool;
+    const work = pool.execute("work-a", ["/tmp"], makeWorkRequest("w-1"));
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const worker = latestWorker(controlled.workers, "work-a");
+    assertEquals(worker.terminateCalls, 0);
+    worker.complete("w-1");
+    await work;
   });
 
   it("retries one serialized prepared request after capacity rollover", async () => {

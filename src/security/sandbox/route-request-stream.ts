@@ -42,6 +42,8 @@ export interface RouteRequestHost {
   fail(reason: string): void;
   /** Replace the worker for a passed limit. Returns the error the request ends with. */
   breach(kind: RouteStreamBreach): Error;
+  /** The request is cancelled, but its project code still runs. */
+  linger(): void;
 }
 
 /** Messages that end a route request, whichever way it was answered. */
@@ -49,6 +51,7 @@ const TERMINAL_TYPES: ReadonlySet<string> = new Set([
   "result",
   "error",
   "agent-handoff",
+  "work-result",
   "prepared-module-capacity",
   "route-stream-end",
   "route-stream-error",
@@ -274,6 +277,7 @@ export class RouteRequestStream {
     }
     const answered = this.phase === "body";
     const reason = this.cancelReason ?? new Error("Request cancelled");
+    if (field(message, "running") === true) this.host.linger();
     this.settle();
     this.completion.resolve(completionOf(message));
     this.host.release();

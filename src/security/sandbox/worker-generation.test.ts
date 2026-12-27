@@ -38,7 +38,7 @@ Deno.test("worker generation identities are exact, bounded, and deterministic", 
   await assertRejects(
     () => resolveWorkerGeneration("invalid" as never),
     TypeError,
-    'must be "api", "data", or "ssr"',
+    'must be "api", "data", "ssr", or "work"',
   );
 
   const identity = snapshotWorkerGenerationIdentity("data-scope", "release-a");

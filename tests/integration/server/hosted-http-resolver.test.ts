@@ -84,7 +84,7 @@ function apiFetch(state: ApiState = {}) {
         state.project ?? Response.json({ id: PROJECT_ID, name: "A", slug: "project-a" }),
       );
     }
-    if (url === `${API}/projects/${PROJECT_ID}/environments`) {
+    if (url === `${API}/projects/${PROJECT_ID}/environments?name=staging&limit=100`) {
       return Promise.resolve(
         state.environments ?? Response.json({
           data: [{

@@ -164,6 +164,12 @@ Use `veryfront schedule activate --all` to activate every schedule in the
 pushed source. A schedule activated before keeps its current status, so a
 paused schedule stays paused until you resume it in Studio.
 
+For active schedules, the CLI tells you whether the schedule is now active
+or was already active. With `--json`, each entry in `data.schedules` includes
+`created: true` if the source list showed no stored schedule and `created: false`
+if it showed an existing one. If the API omits this information, the CLI
+reports the status and omits `created`.
+
 ## Run a pushed schedule on demand
 
 Use remote mode when the schedule needs the same hosted tools, integrations,

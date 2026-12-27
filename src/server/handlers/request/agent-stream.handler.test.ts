@@ -4618,7 +4618,11 @@ describe("server/handlers/request/agent-stream.handler", () => {
           "authorization",
         );
 
-        if (String(url).endsWith("/projects/support-agent-fork/environments")) {
+        if (
+          String(url).endsWith(
+            "/projects/support-agent-fork/environments?name=production&limit=100",
+          )
+        ) {
           assertEquals(authorization, "Bearer request-scoped-user-token");
           return Promise.resolve(
             new Response(
@@ -4751,7 +4755,7 @@ describe("server/handlers/request/agent-stream.handler", () => {
     // The environment is resolved before the source config is evaluated, so
     // both the config and the MCP tool headers see the same variables.
     assertEquals(fetchUrls, [
-      `${TEST_PUBLIC_API_ORIGIN}/projects/support-agent-fork/environments`,
+      `${TEST_PUBLIC_API_ORIGIN}/projects/support-agent-fork/environments?name=production&limit=100`,
       `${TEST_PUBLIC_API_ORIGIN}/projects/support-agent-fork/environments/10000000-1000-4000-8000-100000000097/variables?limit=100`,
       `${TEST_PUBLIC_API_ORIGIN}/mcp`,
     ]);
@@ -4774,7 +4778,10 @@ describe("server/handlers/request/agent-stream.handler", () => {
           new Headers(observeFetchRequestInit(init).headers).get("authorization"),
           "Bearer request-scoped-user-token",
         );
-        if (urlString === "https://api.veryfront.org/projects/demo-project/environments") {
+        if (
+          urlString ===
+            "https://api.veryfront.org/projects/demo-project/environments?name=staging&limit=100"
+        ) {
           return Promise.resolve(Response.json({
             data: [{
               id: targetEnvironmentId,
@@ -4872,7 +4879,7 @@ describe("server/handlers/request/agent-stream.handler", () => {
     assertEquals(result.response.status, 200);
     assertStringIncludes(capturedProjectEnv ?? "", "target=staging-value");
     assertEquals(fetchUrls, [
-      "https://api.veryfront.org/projects/demo-project/environments",
+      "https://api.veryfront.org/projects/demo-project/environments?name=staging&limit=100",
       `https://api.veryfront.org/projects/demo-project/environments/${targetEnvironmentId}/variables?limit=100`,
     ]);
   });
@@ -4983,7 +4990,10 @@ describe("server/handlers/request/agent-stream.handler", () => {
           );
         }
 
-        if (String(url) === `${canonicalApiOrigin}/projects/base-url-agent-fork/environments`) {
+        if (
+          String(url) ===
+            `${canonicalApiOrigin}/projects/base-url-agent-fork/environments?name=production&limit=100`
+        ) {
           return Promise.resolve(
             new Response(
               JSON.stringify({
@@ -5051,7 +5061,7 @@ describe("server/handlers/request/agent-stream.handler", () => {
     });
     assertStringIncludes(capturedSystem ?? "", `api=${apiBaseUrl}`);
     assertEquals(fetchUrls, [
-      `${canonicalApiOrigin}/projects/base-url-agent-fork/environments`,
+      `${canonicalApiOrigin}/projects/base-url-agent-fork/environments?name=production&limit=100`,
       `${apiBaseUrl}/projects/base-url-agent-fork/environments/10000000-1000-4000-8000-100000000096/variables?limit=100`,
       `${canonicalApiOrigin}/mcp`,
     ]);
@@ -6353,7 +6363,7 @@ describe("server/handlers/request/agent-stream.handler", () => {
     installMockFetch(
       ((input) => {
         const url = String(input);
-        if (url.endsWith("/projects/support-agent-fork/environments")) {
+        if (url.endsWith("/projects/support-agent-fork/environments?name=staging&limit=100")) {
           return Promise.resolve(Response.json({
             data: [{
               id: "10000000-1000-4000-8000-100000000098",

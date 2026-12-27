@@ -25,7 +25,7 @@ export const scheduleHelp: CommandHelp = {
     },
     {
       flag: "--json",
-      description: "Output as JSON",
+      description: 'Output as JSON. Activation includes a "created" flag when known.',
     },
     {
       flag: "--debug",

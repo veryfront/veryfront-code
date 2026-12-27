@@ -43,6 +43,17 @@
     }
   },
   {
+    "reason": "ActivatedSourceSchedule adds an optional created flag based on the stored schedule ID in the source list.",
+    "migration": "No change is required. Treat an absent created flag as unknown.",
+    "compatible": true,
+    "breaks": [
+      "./runs#ActivatedSourceSchedule changed"
+    ],
+    "digests": {
+      "./runs#ActivatedSourceSchedule changed": "3ff526b61e50"
+    }
+  },
+  {
     "reason": "A command result can say that its output was cut short, in two optional fields.",
     "migration": "None.",
     "compatible": true,

@@ -503,6 +503,8 @@ export function describeActivatedSchedule(schedule: ActivatedSourceSchedule): st
   const id = schedule.sourceTriggerId;
   switch (schedule.status) {
     case "active":
+      if (schedule.created === true) return `Schedule "${id}" is now active.`;
+      if (schedule.created === false) return `Schedule "${id}" was already active.`;
       return `Schedule "${id}" is active.`;
     case "paused":
       return `Schedule "${id}" was activated before and is paused. Resume it in Orchestration > Triggers in Studio.`;
