@@ -1,5 +1,5 @@
 import type {
-  RunEventAppend,
+  RunHostWrite,
   RunStopTransport,
 } from "#veryfront/agent/hosted/run-credential-egress-client.ts";
 import {
@@ -79,7 +79,7 @@ export async function createExecutorHttpApplicationRuntime(
 export async function createInstalledProjectApplicationRuntime(options: {
   installation: ExecutorHttpInstall | ExecutorProjectRunInstall;
   hostStop?: RunStopTransport;
-  hostAppend?: RunEventAppend;
+  hostAppend?: RunHostWrite;
   configuration: ExecutorHttpApplicationConfiguration;
   projectDir: string;
   signal: AbortSignal;

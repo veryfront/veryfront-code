@@ -95,6 +95,7 @@ match.file_patterns = [
   "tests/integration/agent/fixtures/native-body-package-probe.mjs",
   "tests/integration/agent/invocation-ingress-credentials.test.ts",
   "tests/integration/agent/private-promise-intrinsics.test.ts",
+  "tests/integration/tool/approved-call-start-intrinsics.test.ts",
 ]
 set.ignored = true
 

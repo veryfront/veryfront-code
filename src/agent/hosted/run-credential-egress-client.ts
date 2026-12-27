@@ -9,10 +9,15 @@ import type {
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { joinPrivateAbortSignals } from "#veryfront/security/private-abort.ts";
 import { PrivateUint8Array } from "#veryfront/security/private-bytes.ts";
-import { privateTextCharCodeAt } from "#veryfront/security/private-text.ts";
+import { privateJsonParse } from "#veryfront/security/private-json.ts";
+import {
+  createPrivateTextDecoder,
+  privateTextCharCodeAt,
+} from "#veryfront/security/private-text.ts";
 import {
   cancelPrivateStream,
   createPrivateReadableStream,
+  getPrivateStreamReader,
 } from "#veryfront/security/private-stream.ts";
 import {
   addAbortSignalListenerOnce,
@@ -36,6 +41,25 @@ const abortController = AbortController.prototype.abort;
 export interface RunEgressReply {
   readonly status: number;
   readonly body: ReadableStream<Uint8Array> | null;
+}
+
+export async function readRunReply({ body }: RunEgressReply): Promise<unknown> {
+  if (!body) return undefined;
+  const reader = getPrivateStreamReader(body);
+  try {
+    const decoder = createPrivateTextDecoder("utf-8", { fatal: true });
+    let text = "";
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) return privateJsonParse(text + decoder.decode());
+      text += decoder.decode(chunk.value, { stream: true });
+    }
+  } catch (error) {
+    await reader.cancel();
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
 }
 
 export interface RunStopTransport {
@@ -63,13 +87,17 @@ export function createExecutorRunStopTransport(
 
 export type RunStepKind = "task-child-start" | "workflow-node-start" | "workflow-node-finish";
 
-export type RunEventAppend = (
-  endpoint: "events" | "embedding-contexts",
+type RunWrite<Endpoint extends string> = (
+  endpoint: Endpoint,
   body: string,
   signal: AbortSignal,
   observationDigest?: string,
   stepKind?: RunStepKind,
 ) => Promise<RunEgressReply>;
+
+type EventEndpoint = "events" | "embedding-contexts";
+export type RunEventAppend = RunWrite<EventEndpoint>;
+export type RunHostWrite = RunWrite<EventEndpoint | "task-child">;
 
 /** One body registry per installed executor. The broker pulls each large append once. */
 export function createExecutorRunEventTransport(channel: Pick<ExecutorChannel, "stream">) {
@@ -88,8 +116,10 @@ export function createExecutorRunEventTransport(channel: Pick<ExecutorChannel, "
       }
     },
   };
-  const append: RunEventAppend = async (endpoint, body, signal, observationDigest, stepKind) => {
-    if (endpoint !== "events" && endpoint !== "embedding-contexts") throw unavailable();
+  const append: RunHostWrite = async (endpoint, body, signal, observationDigest, stepKind) => {
+    if (endpoint !== "events" && endpoint !== "embedding-contexts" && endpoint !== "task-child") {
+      throw unavailable();
+    }
     const routeId = `run.${endpoint}`;
     // Even six JSON bytes per UTF-16 unit fit inline for small appends.
     if (body.length <= 128 * 1024) {

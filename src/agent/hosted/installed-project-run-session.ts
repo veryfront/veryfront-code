@@ -30,14 +30,17 @@ import { computeHash } from "#veryfront/utils/hash-utils.ts";
 export async function executeInstalledProjectRun(options: {
   sessions: Pick<HostedExecutorSessionPool, "start">;
   session: Omit<HostedExecutorSessionOptions, "createOperations">;
-  installation: Omit<ExecutorProjectRunInstall, "binding" | "hostStopExpiresAt" | "hostEvents">;
+  installation: Omit<
+    ExecutorProjectRunInstall,
+    "binding" | "hostStopExpiresAt" | "hostEvents" | "hostTaskAdmission"
+  >;
   configuration: CapturedProjectConfiguration;
   credentials: ExecutorProjectRunCredentials;
   rawBody: string;
   /** Trusted host routes only. A supplied stop capability stays in the host vault. */
   credentialEgress?: Omit<
     Parameters<typeof createRunCredentialEgressOperation>[0],
-    "vault" | "signal" | "stream"
+    "vault" | "signal" | "stream" | "taskParent"
   >;
 }) {
   const rawBody = options.rawBody;
@@ -71,7 +74,7 @@ export async function executeInstalledProjectRun(options: {
   if (installation.hostStopExpiresAt !== undefined) {
     throw new TypeError("Only the broker can bind host stop authority");
   }
-  if (installation.hostEvents !== undefined) {
+  if (installation.hostEvents !== undefined || installation.hostTaskAdmission !== undefined) {
     throw new TypeError("Only the broker can bind host events");
   }
   const configuration = snapshotCapturedProjectConfiguration(
@@ -101,8 +104,16 @@ export async function executeInstalledProjectRun(options: {
       }
     }
   }
+  const hostTaskAdmission = credentialEgress && installation.kind === "task";
+  if (hostTaskAdmission) {
+    const route = credentialEgress.routes.find((candidate) => candidate.id === "run.task-child");
+    if (route?.credential !== "invocationToken" || (route.method ?? "POST") !== "POST") {
+      throw new TypeError("Incomplete host task admission route");
+    }
+  }
   const admitted = {
     ...installation,
+    ...(hostTaskAdmission ? { hostTaskAdmission: true as const } : {}),
     ...(hostStopExpiresAt === undefined ? {} : { hostStopExpiresAt }),
     ...(credentialEgress ? { hostEvents: true as const } : {}),
   };
@@ -156,6 +167,12 @@ export async function executeInstalledProjectRun(options: {
             "vf.egress",
             createRunCredentialEgressOperation({
               ...credentialEgress,
+              taskParent: hostTaskAdmission
+                ? {
+                  projectId: bound.runtimeConfiguration.projectId,
+                  canonicalRunId: bound.canonicalRunId,
+                }
+                : undefined,
               stream(...args) {
                 if (!connected) throw new Error("Run channel unavailable");
                 return connected.stream(...args);

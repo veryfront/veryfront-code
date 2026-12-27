@@ -136,6 +136,7 @@ export const getExecutorProjectRunInstallSchema = defineSchema((v) =>
     attemptId: v.string().uuid(),
     // A strict legacy executor rejects these host operations before requesting context.
     hostEvents: v.literal(true).optional(),
+    hostTaskAdmission: v.literal(true).optional(),
     // Opaque stop capabilities allow acknowledgements without a polling expiry.
     hostStopExpiresAt: v.number().int().refine(Number.isSafeInteger).nullable().optional(),
     requestSha256: v.string().regex(/^[a-f0-9]{64}$/),
@@ -147,6 +148,7 @@ export const getExecutorProjectRunInstallSchema = defineSchema((v) =>
       input.owner.scopeKind === "project" && input.source.type === "release" &&
       input.runtimeConfiguration.projectId === input.owner.projectId &&
       input.runtimeConfiguration.releaseId === input.source.releaseId &&
+      (!input.hostTaskAdmission || (input.kind === "task" && input.hostEvents === true)) &&
       input.target.startsWith(`${input.kind}:`) && input.target.length > input.kind.length + 1,
     "Invalid captured project run authority",
   )

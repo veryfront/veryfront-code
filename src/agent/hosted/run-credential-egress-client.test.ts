@@ -84,7 +84,7 @@ describe("executor run credential egress client", () => {
     await requestRunCredentialEgress(channel, "run.events", { timeoutMs: 5000 });
     assertEquals(timeouts, [undefined, 5000]);
   });
-  it("round trips through the channel with credentials held only by the host", async () => {
+  function pairedChannel(transport?: typeof fetch) {
     const binding = {
       allocationId: "allocation-test",
       invocationId: "invocation-test",
@@ -111,8 +111,13 @@ describe("executor run credential egress client", () => {
         id: "run.events",
         url: "https://api.example.test/runs/fixed/events",
         credential: "eventToken",
+      }, {
+        id: "run.task-child",
+        url: "https://api.example.test/runs",
+        credential: "invocationToken",
       }],
-      fetch: (input) => {
+      taskParent: { projectId: "project", canonicalRunId: "parent" },
+      fetch: transport ?? ((input) => {
         requests.push(input as Request);
         return Promise.resolve(
           new Response("hello 世界", {
@@ -120,7 +125,7 @@ describe("executor run credential egress client", () => {
             headers: { "content-type": "text/plain", "set-cookie": "private" },
           }),
         );
-      },
+      }),
     });
     const forward = new TransformStream<Uint8Array, Uint8Array>();
     const backward = new TransformStream<Uint8Array, Uint8Array>();
@@ -137,6 +142,59 @@ describe("executor run credential egress client", () => {
       transport: { readable: forward.readable, writable: backward.writable },
       operations: new Map([["vf.egress", operation]]),
     });
+    const close = async () => {
+      owner.abort();
+      vault.close();
+      caller.close();
+      broker.close();
+      await Promise.all([caller.settled, broker.settled]);
+    };
+    return { events, owner, requests, caller, broker, close };
+  }
+
+  for (const endpoint of ["task-child", "events"] as const) {
+    it(`admits a large child alongside a large ${endpoint} write before either responds`, async () => {
+      const bothSent = Promise.withResolvers<void>();
+      const sent: Request[] = [];
+      const { events, owner, close } = pairedChannel(async (request) => {
+        sent.push(request as Request);
+        if (sent.length === 2) bothSent.resolve();
+        await bothSent.promise;
+        return new Response(null, { status: 202 });
+      });
+      const target = { type: "task", id: "child" };
+      const first = { target, input: "a".repeat(200_000) };
+      const second = endpoint === "events"
+        ? { events: [{ type: "TEXT_MESSAGE_CONTENT", delta: "b".repeat(200_000) }] }
+        : { target, input: "b".repeat(200_000) };
+      const parent = { project_id: "project", parent_run_id: "parent" };
+      try {
+        const replies = await Promise.all([
+          events.append("task-child", JSON.stringify(first), owner.signal, "a".repeat(64)),
+          events.append(endpoint, JSON.stringify(second), owner.signal, "b".repeat(64)),
+        ]);
+        for (const reply of replies) {
+          assertEquals(reply.status, 202);
+          await new Response(reply.body).text();
+        }
+        assertEquals(sent.length, 2);
+        assertEquals(await sent[0]!.json(), { ...first, ...parent });
+        assertEquals(
+          await sent[1]!.json(),
+          endpoint === "events" ? second : { ...second, ...parent },
+        );
+        assertEquals(sent[0]!.headers.get("Idempotency-Key"), "task-child:" + "a".repeat(64));
+        const prefix = endpoint === "events" ? "project-runtime-observation" : "task-child";
+        assertEquals(sent[1]!.headers.get("Idempotency-Key"), prefix + ":" + "b".repeat(64));
+      } finally {
+        bothSent.resolve();
+        await close();
+      }
+    });
+  }
+
+  it("round trips through the channel with credentials held only by the host", async () => {
+    const { events, owner, requests, caller, broker, close } = pairedChannel();
     const wire: unknown[] = [];
     try {
       const response = await requestRunCredentialEgress(
@@ -182,6 +240,26 @@ describe("executor run credential egress client", () => {
       );
       await assertRejects(() => Array.fromAsync(broker.stream("project.run.event-body", 1)));
       assertEquals(requests.length, 5);
+      for (const input of ["small", "🌊".repeat(300000)]) {
+        const payload = { target: { type: "agent", id: "child" }, input };
+        const reply = await events.append(
+          "task-child",
+          JSON.stringify(payload),
+          owner.signal,
+          observationDigest,
+        );
+        assertEquals(await new Response(reply.body).text(), "hello 世界");
+        const sent = requests.at(-1)!;
+        assertEquals(sent.url, "https://api.example.test/runs");
+        assertEquals(sent.headers.get("authorization"), "Bearer test-invocation");
+        assertEquals(sent.headers.get("X-Veryfront-Run-Event-Token"), "test-event");
+        assertEquals(sent.headers.get("Idempotency-Key"), `task-child:${observationDigest}`);
+        assertEquals(await sent.json(), {
+          ...payload,
+          project_id: "project",
+          parent_run_id: "parent",
+        });
+      }
       for (
         const kind of ["task-child-start", "workflow-node-start", "workflow-node-finish"] as const
       ) {
@@ -201,11 +279,7 @@ describe("executor run credential egress client", () => {
         }
       }
     } finally {
-      owner.abort();
-      vault.close();
-      caller.close();
-      broker.close();
-      await Promise.all([caller.settled, broker.settled]);
+      await close();
     }
   });
   it("fails closed and releases the call on malformed response heads", async () => {

@@ -401,7 +401,8 @@ async function digestSemanticMaterial(material: string): Promise<string> {
   return apply(arrayJoin, hex, [""]) as string;
 }
 
-interface WorkerSemanticContext {
+/** What a project worker needs to know besides the code and input of one request. */
+export interface WorkerSemanticContext {
   readonly projectEnv?: ProjectEnvSnapshot;
   readonly sourceIntegrationPolicy: SourceIntegrationPolicyManifest;
   /** Skills discovered for the project, registered by the worker before a module loads. */
@@ -409,7 +410,10 @@ interface WorkerSemanticContext {
   readonly generation: string;
 }
 
-async function snapshotWorkerSemanticContext(): Promise<WorkerSemanticContext> {
+/** Snapshot the active project environment, integration policy and skills for a worker. */
+export async function snapshotWorkerSemanticContext(
+  options: { includeSkills?: boolean } = {},
+): Promise<WorkerSemanticContext> {
   const projectEnv = snapshotProjectEnvForWorker();
   const sourceIntegrationPolicy = requireActiveSourceIntegrationPolicy();
   const parts: string[] = [];
@@ -424,7 +428,7 @@ async function snapshotWorkerSemanticContext(): Promise<WorkerSemanticContext> {
   }
   appendSourcePolicyMaterial(parts, sourceIntegrationPolicy);
   // A worker keeps the modules it evaluated, so one worker serves one catalog.
-  const skills = snapshotWorkerSkillCatalog();
+  const skills = options.includeSkills === false ? undefined : snapshotWorkerSkillCatalog();
   if (skills) {
     appendFramed(parts, "skills");
     appendFramed(parts, workerSkillCatalogIdentity(skills));

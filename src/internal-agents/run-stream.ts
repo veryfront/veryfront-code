@@ -70,6 +70,15 @@ import { isReservedPlatformToolName } from "#veryfront/tool/platform-tool-policy
 import { renamedPlatformToolNameCounterpart } from "#veryfront/tool/platform-tool-renames.ts";
 import { createInputRequestApprovalGate } from "#veryfront/tool/approval-input-request-gate.ts";
 import type { ToolApprovalGate } from "#veryfront/tool/approval.ts";
+import {
+  type ApprovedCallStartOptions,
+  createApprovedCallStart,
+} from "#veryfront/tool/approved-call-start.ts";
+import { isAgentIsolationEnabled } from "#veryfront/security/sandbox/worker-pool.ts";
+import {
+  type ConfirmApprovedToolStart,
+  createApprovedToolStarts,
+} from "#veryfront/tool/approval-start-gate.ts";
 import { inheritAccountApprovalRules } from "#veryfront/tool/account-approval-rules.ts";
 import {
   type Agent,
@@ -393,6 +402,11 @@ export interface RuntimeAgentStreamExecutionDeps {
   runIdBindsToolAuthorization?: boolean;
   /** Canonical run UUID the host verified with that capability; approval asks are filed on it. */
   verifiedRunId?: string;
+  /**
+   * Confirms the start of an approved call in the project worker; it runs only once it did.
+   * With agent isolation on, the platform that keeps the run's approvals is asked by default.
+   */
+  confirmApprovedToolStart?: ConfirmApprovedToolStart;
   /** Canonical run UUID the host verified with the run's terminal capability; recorded in runtime context. */
   canonicalRunId?: string;
   createBashTool?: AgentServiceSandboxToolsOptions["createBashTool"];
@@ -1530,6 +1544,24 @@ function createProviderReplayCheckpointRelay(): {
   };
 }
 
+/** Shorter than the limit for the whole start, so that a request without an answer is sent again. */
+const START_REQUEST_TIMEOUT_MS = 8_000;
+
+/** Lets an approved call start only on the platform's yes. A platform that cannot say so refuses it. */
+function confirmStartWithPlatform(options: ApprovedCallStartOptions): ConfirmApprovedToolStart {
+  const ask = createApprovedCallStart({
+    ...options,
+    requestTimeoutMs: START_REQUEST_TIMEOUT_MS,
+  });
+  return async ({ approvalIds, attemptId, toolName }, signal) => {
+    const answer = await ask({ approvalIds, attemptId }, signal);
+    if (answer === "unsupported") {
+      logger.warn("The platform cannot confirm the start of approved tool calls", { toolName });
+    }
+    return answer === "confirmed" ? "confirmed" : "refused";
+  };
+}
+
 export async function createRuntimeAgentStreamResponse(
   input: RuntimeRunAgentInput,
   agent: Agent,
@@ -1562,24 +1594,33 @@ export async function createRuntimeAgentStreamResponse(
   let recoveryLifetime: Awaited<ReturnType<typeof startManagedRecoveryLifetime>> | undefined;
   // A tool declared with `approval` asks a checker through this run's input requests. Only a
   // run the host bound to the project can hold them; any other run keeps failing closed.
-  const requestToolApproval = deps.runIdBindsToolAuthorization === true && deps.verifiedRunId &&
+  const approvalApi = deps.runIdBindsToolAuthorization === true && deps.verifiedRunId &&
       deps.projectAgentSandbox?.projectId && deps.projectAgentSandbox.apiUrl &&
       deps.projectAgentSandbox.authToken
+    ? {
+      apiUrl: deps.projectAgentSandbox.apiUrl,
+      authToken: deps.projectAgentSandbox.authToken,
+      runId: deps.verifiedRunId,
+    }
+    : undefined;
+  const confirmStart = deps.confirmApprovedToolStart ??
+    (approvalApi && isAgentIsolationEnabled() ? confirmStartWithPlatform(approvalApi) : undefined);
+  const starts = confirmStart && createApprovedToolStarts(confirmStart);
+  const trackApprovals = (gate: ToolApprovalGate) => starts ? starts.gate(gate) : gate;
+  const requestToolApproval = approvalApi
     ? holdSessionWhileWaiting(
-      createInputRequestApprovalGate({
-        apiUrl: deps.projectAgentSandbox.apiUrl,
-        authToken: deps.projectAgentSandbox.authToken,
-        runId: deps.verifiedRunId,
-      }),
+      trackApprovals(createInputRequestApprovalGate(approvalApi)),
       () => deps.sessionManager.holdRun(input.runId),
     )
     : undefined;
   // The gate keys each decision by the call's occurrence, so a provider that reuses a call id in a
   // later turn gets a new decision instead of the earlier one.
-  const withManagedOccurrences = <T>(operation: () => T): T =>
-    managedRecovery || projectWriter || requestToolApproval
-      ? runWithToolCallOccurrences(operation)
-      : operation();
+  const withManagedOccurrences = <T>(operation: () => T): T => {
+    const attempt = () => starts ? starts.run(operation) : operation();
+    return managedRecovery || projectWriter || requestToolApproval
+      ? runWithToolCallOccurrences(attempt)
+      : attempt();
+  };
   try {
     if (managedRecovery) {
       if (!managedRecovery.writer) {
