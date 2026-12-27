@@ -130,17 +130,17 @@ export function isTransportFailure(error: unknown): boolean {
       (error.name === "TimeoutError" || error.name === "AbortError"));
 }
 
-export function wait(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) return reject(signal.reason);
-    const timer = nativeSetTimeout(() => {
-      signal?.removeEventListener("abort", abort);
-      resolve();
-    }, ms);
-    const abort = () => {
+/** Sleeps `ms`, or rejects with the signal's own reason as soon as it aborts. */
+export async function wait(ms: number, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  await new Promise<void>((resolve) => {
+    const done = () => {
       nativeClearTimeout(timer);
-      reject(signal?.reason);
+      signal?.removeEventListener("abort", done);
+      resolve();
     };
-    signal?.addEventListener("abort", abort, { once: true });
+    const timer = nativeSetTimeout(done, ms);
+    signal?.addEventListener("abort", done, { once: true });
   });
+  signal?.throwIfAborted();
 }
