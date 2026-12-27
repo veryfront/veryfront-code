@@ -115,11 +115,11 @@ async function awaitReply(
 export function createRemoteProjectFunction<F extends AnyFunction>(
   invoke: InvokeProjectFunction,
 ): F {
-  const remote = () => {
+  const remote: AnyFunction = () => {
     throw new TypeError("This project function runs in another process and cannot be called here");
   };
   reflectApply(weakMapSet, remoteFunctions, [remote, invoke]);
-  return remote as unknown as F;
+  return remote as F;
 }
 
 /** The JSON Schema documents of a schema whose validation runs somewhere else. */
