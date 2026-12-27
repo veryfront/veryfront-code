@@ -9,8 +9,16 @@ import {
   assertExecutionOwnership,
 } from "#veryfront/runtime/execution-ownership-guard.ts";
 import { findSequential } from "./sequential.ts";
-import { dispatchWithTerminalRunControl, executeTerminalRunTool } from "./terminal-run-control.ts";
+import {
+  dispatchWithTerminalRunControl,
+  executeTerminalRunTool,
+  isTerminalRunToolName,
+} from "./terminal-run-control.ts";
 import { hasTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
+import {
+  type PreparedRemoteToolCall,
+  prepareRemoteToolCall,
+} from "#veryfront/tool/prepared-remote-call.ts";
 import { isReservedPlatformToolName } from "#veryfront/tool/platform-tool-policy.ts";
 import {
   currentPlatformToolName,
@@ -113,6 +121,7 @@ import {
 import {
   accountRulesPolicy,
   HARMLESS,
+  platformToolSpellings,
   type ToolHints,
   uncoveredByWrapperApproval,
 } from "./account-rules-policy.ts";
@@ -388,6 +397,8 @@ type RuleApproval = { refusal: unknown } | {
   catalogApproval: boolean;
   input: Record<string, unknown>;
   policy: ToolApprovalPolicy;
+  /** The call that sends `input`, when its source prepared it before the ask. */
+  prepared?: PreparedRemoteToolCall;
 };
 
 /** Run `run` with the context's gate covering the call `policy` approved, then restore the gate. */
@@ -993,7 +1004,10 @@ async function executeRemoteToolFromSources(
       // Discovery and terminal admission can both suspend. The owner may have
       // settled during either await, so check at the actual effect boundary.
       dispatch?.assertAuthority?.();
-      if (!approval || !context) return source.executeTool(toolName, args, context);
+      const { prepared } = approval ?? {};
+      const execute = () =>
+        prepared ? prepared.execute(context) : source.executeTool(toolName, args, context);
+      if (!approval || !context) return execute();
       // The source may run a tool that asks under its own policy, as a project tool in a sandbox does: the
       // approval just given covers that ask when it is at least as strict, so the call asks once.
       return withCoveredApproval(
@@ -1001,7 +1015,7 @@ async function executeRemoteToolFromSources(
         toolName,
         approval.policy,
         approval.input,
-        () => source.executeTool(toolName, args, context),
+        execute,
       );
     };
     const dispatchCall = () =>
@@ -1209,15 +1223,13 @@ async function executeConfiguredToolImplementation(
   const otherToolName = rules === undefined && accountRules === undefined
     ? undefined
     : renamedPlatformToolNameCounterpart(toolName);
-  const rulePolicyFor = (annotations: ToolHints | undefined, trustedPlatformTool: boolean) => {
-    const policy = agentToolApprovalPolicy(rules, { name: toolName, annotations });
-    // A rule that names either name of a renamed platform tool pair covers the platform tool under both names;
-    // a project or external tool is matched by its own name only.
-    const otherPolicy = otherToolName === undefined || !trustedPlatformTool
-      ? undefined
-      : agentToolApprovalPolicy(rules, { name: otherToolName, annotations });
-    if (policy === undefined || otherPolicy === undefined) return policy ?? otherPolicy;
-    return combineToolApprovalPolicies(policy, otherPolicy);
+  /** Whether `name` is a tool of the project's own, which an agent can have beside the platform tool. */
+  const isOtherTool = (name: string) => {
+    const configured = typeof toolsConfig === "object" ? toolsConfig?.[name] : undefined;
+    const own = typeof configured === "object"
+      ? configured
+      : resolveVisibleRegistryTool(name, context?.agentId);
+    return own !== undefined && !hasTrustedHostToolProvenance(own);
   };
   /** The policy for a call: the agent's rules, and approval at all when the account requires it. */
   const policyUnderRules = (
@@ -1226,9 +1238,15 @@ async function executeConfiguredToolImplementation(
     ownNames: readonly (string | undefined)[] = [],
     startsChildAgent = false,
   ): RulePolicy => {
-    const policy = rulePolicyFor(annotations, trusted);
     const names = [toolName, authorizationToolName, trusted ? otherToolName : undefined];
     for (let index = 0; index < ownNames.length; index++) pushPrivateArray(names, ownNames[index]);
+    // A rule that names a platform tool covers it under every name it has, except one that is another tool of this
+    // agent. A project or external tool is matched by its own name only.
+    const policy = agentToolApprovalPolicy(rules, {
+      name: toolName,
+      otherNames: trusted ? platformToolSpellings(names, isOtherTool) : undefined,
+      annotations,
+    });
     const required = accountRulesPolicy(
       accountRules,
       names,
@@ -1330,7 +1348,12 @@ async function executeConfiguredToolImplementation(
       const unnamed = refuseUnnamedAccountApproval(toolName, policy);
       if (unnamed) return { refusal: unnamed };
     }
-    const args = snapshotToolApprovalArguments(toolName, input);
+    const called = snapshotToolApprovalArguments(toolName, input);
+    // The approver sees what is sent. A tool that ends the run settles its arguments while it ends it.
+    const prepared = source === undefined || isTerminalRunToolName(toolName)
+      ? undefined
+      : await prepareRemoteToolCall(source, toolName, called, context);
+    const args = prepared ? snapshotToolApprovalArguments(toolName, prepared.input) : called;
     const refusal = await requireToolApproval(
       toolName,
       policy,
@@ -1345,7 +1368,7 @@ async function executeConfiguredToolImplementation(
     );
     if (refusal) return { refusal };
     throwIfRunCancelled(context);
-    return { input: args, policy, catalogApproval };
+    return { input: args, policy, catalogApproval, prepared };
   };
 
   if (shouldProbeFrameworkRemoteSource(options, toolName, toolsConfig, configuredEntry)) {

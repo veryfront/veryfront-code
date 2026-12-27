@@ -65,6 +65,16 @@ itself, but an enabled isolation surface runs its project worker with the Deno
 credential. Run local integration sources outside effective isolated worker
 surfaces.
 
+A server in proxy mode that does not run project code itself needs
+`WORKER_ISOLATION_PROCESS=1` when an isolation surface is on, and does not start
+without it. The project worker then runs in a process of its own. This works on
+the Deno and compiled servers.
+
+On such a compiled server, set `VERYFRONT_MODULE_LOAD_GUARD=report` to log each
+module outside the server release that the server process imports, requires or
+starts as a worker. Set it to `block` to refuse those modules. It is off by
+default, and `block` stops startup where it cannot apply.
+
 With `WORKER_ISOLATION_API=1`, API routes run in the project worker, but the
 project's agents stay registered in the host process. A route that serves an
 agent by id, such as `createAgUiHandler("assistant")`, resolves its `context`
@@ -96,9 +106,23 @@ Calls approved in the local chat of `veryfront dev` or through your own approval
 store need no confirmation.
 
 Project environment variables are available while a tool or a `system` function
-runs, not while a module loads. The host evaluates no other project primitive
-while the setting is on: runs of tasks, workflows and evals fail with an error,
-and prompts, resources, schedules and webhooks are not found.
+runs, not while a module loads.
+
+The project worker also runs the project's tasks. A module's tasks are listed
+without the project's environment variables, so which tasks it exports cannot
+depend on them. The host starts their child
+runs, sends their knowledge and sandbox requests, and records their steps. In
+the worker, `ctx.dataDir` is not set, and a task that calls a Veryfront Cloud
+model through an agent fails with an error that names the reason. Use
+`ctx.runChild` to run an agent from a task.
+One server runs up to eight tasks of a project at a time, and fewer when they
+come from different releases or environments. A run that finds no room within ten
+seconds fails and can be retried. A task that waits for its child runs keeps its
+place.
+
+The host evaluates no other project primitive while the setting is on: runs of
+workflows and evals fail with an error, and prompts, resources, schedules and
+webhooks are not found.
 
 For supported fixed REST tools, create a local source with the exact canonical
 tool IDs the application grants:

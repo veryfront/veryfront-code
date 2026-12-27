@@ -28,6 +28,11 @@ export const integrationHelp: CommandHelp = {
         "Require the observed connection generation for call or status --tool; requires --connection and API support",
     },
     { flag: "--args <json>", description: "Native JSON object arguments for one tool call" },
+    {
+      flag: "--args-file <path>",
+      description:
+        "Read a JSON object from a UTF-8 file or - for stdin. Use only with call, without --args.",
+    },
     { flag: "--search <text>", description: "Catalog search or tool-name filter" },
     {
       flag: "--no-browser",
@@ -45,9 +50,11 @@ export const integrationHelp: CommandHelp = {
   ],
   examples: [
     "veryfront integration list --project my-app",
+    "veryfront integration get github --project my-app --json",
     "veryfront integration connect github",
     "veryfront integration connections github --json",
     "veryfront integration tools github",
+    "veryfront integration status github --project my-app --tool github__get_current_user --json",
     "veryfront integration call github__get_current_user --args '{}' --json",
     "veryfront integration connect github --no-browser --redirect-uri veryfront:callback --json",
   ],

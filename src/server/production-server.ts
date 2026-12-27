@@ -48,13 +48,17 @@ import type { FileSystemAdapter } from "#veryfront/platform/adapters/base.ts";
 import { snapshotNodeWebSocketServerProvider } from "#veryfront/extensions/websocket";
 import {
   HOST_DEDICATED_PROJECT_ENV,
+  HOST_LINKED_ENVIRONMENTS_ENV,
   HOST_PROJECT_EXECUTION_OVERRIDE_ENV,
   HOST_SHARED_ACCOUNT_AGENTS_ENV,
   isHostProjectExecutionOverrideEnabled,
   readHostDedicatedProjectId,
+  readHostProjectAssignment,
   resolveHostSharedAccountAgents,
 } from "#veryfront/security/host-execution-policy.ts";
+import { installModuleLoadGuard } from "#veryfront/security/module-load-guard.ts";
 import { isSharedProjectRuntime } from "#veryfront/security/project-locality.ts";
+import { requireProjectProcess } from "#veryfront/security/project-process-requirement.ts";
 import { getIsolationPosture } from "#veryfront/security/sandbox/worker-pool.ts";
 import { runStartupDiscovery } from "./startup-discovery.ts";
 import { prepareStarterModules } from "./starter-module-preparation.ts";
@@ -427,12 +431,25 @@ export function startProductionServerWithDependencies(
         const operatorGrant = isHostProjectExecutionOverrideEnabled();
         // Read before discovery can run project code, then fixed for the process.
         const dedicatedProjectId = readHostDedicatedProjectId();
+        const projectAssignment = readHostProjectAssignment(
+          bootstrap.config.fs?.veryfront?.proxyMode === true,
+        );
         const allowHostProjectCodeExecution = isolatedRuntimeGrant || operatorGrant;
         const sharedAccountAgentsPosture = resolveHostSharedAccountAgents(
           allowHostProjectCodeExecution,
           !isolatedRuntimeGrant,
         );
         const sharedAccountAgents = sharedAccountAgentsPosture === "enabled";
+
+        const serverRunsProjectCode = isolatedRuntimeGrant || operatorGrant;
+        // Resolving the isolation flags here also puts them in the startup log,
+        // including the warning for a master switch that enables no surface.
+        requireProjectProcess({
+          serverRunsProjectCode,
+          isolationInForce: getIsolationPosture().inForce,
+        });
+        // Config and extensions are loaded, so only release modules remain.
+        await installModuleLoadGuard(serverRunsProjectCode);
 
         // Run primitive discovery before serving (registries must be populated before first request)
         if (discoveryConfig) {
@@ -461,12 +478,6 @@ export function startProductionServerWithDependencies(
 
         logger.info("Starting production server", { projectDir, port, bindAddress });
 
-        // Resolve the isolation flags here rather than leaving them to the
-        // first request, so the posture (including the warning for a master
-        // switch that enables no surface) lands in the startup log where an
-        // operator looks for it.
-        getIsolationPosture();
-
         if (operatorGrant && !isolatedRuntimeGrant) {
           logger.warn("Shared runtime is executing tenant project code by operator grant", {
             overrideEnv: HOST_PROJECT_EXECUTION_OVERRIDE_ENV,
@@ -486,10 +497,18 @@ export function startProductionServerWithDependencies(
           });
         }
 
+        if (projectAssignment?.ignoredEnvironments) {
+          logger.warn("Ignoring malformed entries in the list of linked environments", {
+            linkedEnvironmentsEnv: HOST_LINKED_ENVIRONMENTS_ENV,
+            ignored: projectAssignment.ignoredEnvironments,
+          });
+        }
         if (dedicatedProjectId) {
           logger.info("Runtime is pinned to one tenant project", {
             dedicatedProjectId,
             dedicatedProjectEnv: HOST_DEDICATED_PROJECT_ENV,
+            refusesOtherProjects: projectAssignment !== undefined,
+            linkedEnvironments: projectAssignment?.environmentIds.length,
             proxyMode: bootstrap.config.fs?.veryfront?.proxyMode === true,
           });
         }
@@ -505,6 +524,7 @@ export function startProductionServerWithDependencies(
           localProjects,
           allowHostProjectCodeExecution,
           dedicatedProjectId,
+          projectAssignment,
           sharedAccountAgents,
           hostedHttp: options.hostedHttp,
           managedAgents: options.managedAgents,

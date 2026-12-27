@@ -540,6 +540,11 @@ export interface WorkerExecuteOptions {
    * Each service must act only on what the request's project owns.
    */
   hostServices?: WorkerHostServices;
+  /**
+   * Rejects a cancelled request only once its project code has ended or its
+   * worker stopped, for a caller that reports the code as stopped.
+   */
+  waitForStop?: boolean;
 }
 
 /** The part of {@link ProjectRunnerSpares} the pool uses. */
@@ -1321,6 +1326,7 @@ export class WorkerPool {
             request,
             signal,
             options.hostServices,
+            options.waitForStop,
           );
 
           if (response.type !== "prepared-module-capacity") return response;
@@ -2369,6 +2375,7 @@ export class WorkerPool {
     request: WorkerRequest,
     signal: AbortSignal | undefined,
     hostServices?: WorkerHostServices,
+    waitForStop = false,
   ): Promise<WorkerResponse> {
     const release = Promise.withResolvers<never>();
     release.promise.catch(ignoreSettlement);
@@ -2426,6 +2433,7 @@ export class WorkerPool {
       signal?.removeEventListener("abort", onAbort);
       const settled = released ? workerSettled?.then(() => lingers) : lingers;
       this.completeAfter(projectId, entry, bodyEnded ?? settled);
+      if (waitForStop) await settled;
     }
   }
 

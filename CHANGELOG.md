@@ -6,6 +6,20 @@ versions are listed at
 
 ## Unreleased
 
+### Breaking: Shared servers with worker isolation need the project process
+
+A server in proxy mode that does not run project code itself and has a
+`WORKER_ISOLATION_*` surface on now needs `WORKER_ISOLATION_PROCESS=1`, and does
+not start without it. Set it on the Deno or compiled server, or turn worker
+isolation off. Dedicated servers and servers without worker isolation are not
+affected.
+
+### Added: Module load guard for the compiled server
+
+`VERYFRONT_MODULE_LOAD_GUARD` reports (`report`) or refuses (`block`) modules
+that are not part of the compiled server. It is off by default and applies only
+to a server that does not run project code itself.
+
 ### Breaking: Source schedule response fixtures require cron
 
 When constructing a typed `listSourceSchedules` response, set `cron` to the same
@@ -42,6 +56,18 @@ one. Older APIs may omit that information, in which case the result omits
 Affected exports
 
 - `./runs#ActivatedSourceSchedule changed`
+
+### Added: Conditional branch source checks
+
+Branch agent startup revalidates unchanged source snapshots instead of listing
+all files at every setup boundary. Each credential still obtains its own listing,
+and source changes still trigger the existing consistency checks.
+
+`ListFilesOptions.sourceRevision` is optional. Existing callers need no changes.
+
+Affected exports
+
+- `src/platform/adapters/veryfront-api-client/operations#ListFilesOptions changed`
 
 ## 0.1.1295 - 2026-12-27
 

@@ -1,10 +1,15 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { parseIntegrationArgs, runIntegrationOperation } from "./command.ts";
+import {
+  parseIntegrationArgs,
+  readIntegrationCallArguments,
+  runIntegrationOperation,
+} from "./command.ts";
+import { handleIntegrationCommand } from "./handler.ts";
 import { parseCliArgs } from "#cli/shared/args";
 import { generateCommandSchema } from "../schema/command.ts";
-import type { IntegrationClient } from "veryfront/integrations";
+import { type IntegrationClient, MAX_INTEGRATION_CALL_REQUEST_BYTES } from "veryfront/integrations";
 
 describe("integration command primitives", () => {
   it("parses JSON as format only and requires a canonical operation", () => {
@@ -109,6 +114,102 @@ describe("integration command primitives", () => {
   });
 });
 
+describe("integration call argument sources", () => {
+  const call = ["integration", "call", "github__read"];
+  async function expectUsageError(argv: string[], message: string) {
+    let resolutions = 0;
+    await assertRejects(
+      () =>
+        handleIntegrationCommand(parseCliArgs(argv), {
+          resolveConfig: () => {
+            resolutions++;
+            throw new Error("unexpected configuration lookup");
+          },
+        }),
+      Error,
+      message,
+    );
+    assertEquals(resolutions, 0);
+  }
+
+  it("consumes a lone dash as stdin and preserves split UTF-8 characters", async () => {
+    const args = parseCliArgs([...call, "--args-file", "-", "--json"]);
+    assertEquals(args._, call);
+    assertEquals(args["args-file"], "-");
+    const bytes = new TextEncoder().encode('{"q":"é"}');
+    const chunks = [bytes.slice(0, 7), bytes.slice(7)];
+    let released = false;
+    const calls: unknown[] = [];
+    const log = console.log;
+    try {
+      console.log = () => {};
+      await handleIntegrationCommand(args, {
+        getStdinReader: () => ({
+          read: () => Promise.resolve({ done: chunks.length === 0, value: chunks.shift() }),
+          releaseLock: () => {
+            released = true;
+          },
+        }),
+        resolveConfig: () =>
+          Promise.resolve({
+            apiUrl: "https://api.example.test",
+            apiToken: "synthetic-token",
+            projectSlug: "fixture",
+          }),
+        createClient: () =>
+          Promise.resolve({
+            runTool: (_target: string, input: unknown) => {
+              calls.push(input);
+              return Promise.resolve({});
+            },
+          } as unknown as IntegrationClient),
+        registerSignals: () => () => {},
+      });
+    } finally {
+      console.log = log;
+    }
+    assertEquals(calls, [{ q: "é" }]);
+    assertEquals(released, true);
+  });
+
+  it("stops oversized stdin immediately and releases the reader", async () => {
+    const parsed = parseIntegrationArgs(parseCliArgs([...call, "--args-file=-"]));
+    if (!parsed.success) throw parsed.error;
+    let reads = 0, released = false;
+    await assertRejects(
+      () =>
+        readIntegrationCallArguments(parsed.data, () => ({
+          read: () => {
+            reads++;
+            if (reads > 1) throw new Error("unexpected extra read");
+            return Promise.resolve({
+              value: new Uint8Array(MAX_INTEGRATION_CALL_REQUEST_BYTES + 1),
+              done: false,
+            });
+          },
+          releaseLock: () => {
+            released = true;
+          },
+        })),
+      Error,
+      "byte limit",
+    );
+    assertEquals([reads, released], [1, true]);
+  });
+
+  it("rejects conflicting, misplaced and valueless flags before reading input", async () => {
+    await expectUsageError(
+      [...call, "--args", "{}", "--args-file", "-"],
+      "either --args or --args-file",
+    );
+    await expectUsageError(
+      ["integration", "list", "--args-file", "-"],
+      "--args-file is not supported",
+    );
+    await expectUsageError([...call, "--args-file", "--json"], "--args-file requires a value");
+  });
+});
+
 describe("integration public CLI contract", () => {
   it("keeps a negated browser flag separate from JSON format through the real argv parser", () => {
     const args = parseCliArgs([
@@ -128,6 +229,7 @@ describe("integration public CLI contract", () => {
     }
     const schema = generateCommandSchema("integration");
     assertEquals(schema?.options.some((option) => option.flag === "--connection <uuid>"), true);
+    assertEquals(schema?.options.some((option) => option.flag === "--args-file <path>"), true);
     assertEquals(schema?.usage.includes("connect|call"), true);
   });
 });

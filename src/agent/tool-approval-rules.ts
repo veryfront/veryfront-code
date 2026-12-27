@@ -191,6 +191,8 @@ export function toolNameMatches(pattern: string, name: string): boolean {
 /** What the rules can read about a tool. */
 export interface AgentToolApprovalTarget {
   name: string;
+  /** Other names of the same tool. A rule that lists any of them covers it. */
+  otherNames?: readonly string[];
   /** The tool's MCP annotations, when it has any. */
   annotations?: { readOnlyHint?: unknown; destructiveHint?: unknown };
 }
@@ -212,7 +214,12 @@ function ruleMatches(
   if (rule.destructive === true && !toolMayBeDestructive(target.annotations)) return false;
   if (rule.tools === undefined) return true;
   for (let toolIndex = 0; toolIndex < rule.tools.length; toolIndex++) {
-    if (toolNameMatches(rule.tools[toolIndex]!, target.name)) return true;
+    const pattern = rule.tools[toolIndex]!;
+    if (toolNameMatches(pattern, target.name)) return true;
+    if (target.otherNames === undefined) continue;
+    for (let nameIndex = 0; nameIndex < target.otherNames.length; nameIndex++) {
+      if (toolNameMatches(pattern, target.otherNames[nameIndex]!)) return true;
+    }
   }
   return false;
 }

@@ -302,6 +302,43 @@ export function resolveProjectScopedRemoteToolProjectId(
   return normalizeProjectId(context?.projectId) ?? normalizeProjectId(defaultProjectId);
 }
 
+/** The project a call with `context` goes to now. */
+function resolveActiveRemoteToolProjectId(
+  context: ToolExecutionContext | undefined,
+  defaultProjectId: ProjectScopedRemoteToolDefaultProjectId,
+): string | null {
+  return resolveProjectScopedRemoteToolProjectId(
+    context,
+    resolveDefaultProjectId(defaultProjectId),
+  );
+}
+
+/**
+ * @internal An approval can take long. A call prepared before it is sent only to the project it was
+ * prepared for, and only while `catalog` still lists the tool.
+ */
+export async function assertPreparedRemoteToolCall(
+  catalog: Pick<ProjectScopedRemoteToolCatalog, "id" | "listTools">,
+  call: { toolName: string; activeProjectId: string | null },
+  context: ToolExecutionContext | undefined,
+  defaultProjectId: ProjectScopedRemoteToolDefaultProjectId,
+): Promise<void> {
+  const definitions = await catalog.listTools(context);
+  // After the listing, which can take a while itself.
+  if (resolveActiveRemoteToolProjectId(context, defaultProjectId) !== call.activeProjectId) {
+    throw PERMISSION_DENIED.create({
+      detail:
+        `The active project changed before "${call.toolName}" was sent. The call did not run.`,
+    });
+  }
+  for (let index = 0; index < definitions.length; index++) {
+    if (definitions[index]?.name === call.toolName) return;
+  }
+  throw PERMISSION_DENIED.create({
+    detail: `Tool "${call.toolName}" is not advertised by remote source "${catalog.id}"`,
+  });
+}
+
 function resolveDefaultProjectId(
   defaultProjectId: ProjectScopedRemoteToolDefaultProjectId,
 ): string | null {
@@ -311,7 +348,8 @@ function resolveDefaultProjectId(
   return normalizeProjectId(resolvedProjectId);
 }
 
-function withActiveProjectContext(
+/** @internal The context a call to `activeProjectId` is sent with. */
+export function withActiveProjectContext(
   context: ToolExecutionContext | undefined,
   activeProjectId: string | null,
 ): ToolExecutionContext | undefined {

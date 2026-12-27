@@ -1,4 +1,6 @@
+import type { getStdinReader } from "veryfront/internal/platform";
 import type { ParsedArgs } from "#cli/shared/types";
+import { suggestCommand } from "../../shared/suggest.ts";
 import { parseArgsOrThrow } from "#cli/shared/args";
 import { resolveManagementConfigNoModule } from "#cli/shared/config";
 import { projectApiReference } from "#cli/shared/project-resolution";
@@ -21,7 +23,9 @@ import {
 } from "../../shared/json-output.ts";
 import {
   connectCommand,
+  INTEGRATION_SUBCOMMANDS,
   parseIntegrationArgs,
+  readIntegrationCallArguments,
   requireIntegrationTarget,
   runIntegrationOperation,
 } from "./command.ts";
@@ -36,6 +40,7 @@ const INTEGRATION_INTERRUPTED = defineError({
 });
 
 export interface IntegrationCommandDependencies extends IntegrationConnectDependencies {
+  getStdinReader?: typeof getStdinReader;
   resolveConfig?: typeof resolveManagementConfigNoModule;
   createClient?: typeof createIntegrationClient;
   registerSignals?: typeof registerTerminationSignals;
@@ -48,6 +53,18 @@ export async function handleIntegrationCommand(
   // A local command: trust the shell-exported Veryfront API origin, such as a
   // staging API that resolves to a private address.
   trustOperatorConfiguredVeryfrontApiOrigins();
+  const subcommand = args._[1];
+  if (!INTEGRATION_SUBCOMMANDS.some((command) => command === subcommand)) {
+    const suggestion = typeof subcommand === "string"
+      ? suggestCommand(subcommand, [...INTEGRATION_SUBCOMMANDS])[0]
+      : undefined;
+    throw INVALID_ARGUMENT.create({
+      detail: `${subcommand === undefined ? "Missing" : "Unknown"} integration subcommand. ` +
+        `Valid subcommands: ${INTEGRATION_SUBCOMMANDS.join(", ")}. ` +
+        (suggestion ? `Did you mean ${suggestion}? ` : "") +
+        "See veryfront integration --help.",
+    });
+  }
   const options = parseArgsOrThrow(parseIntegrationArgs, "integration", args);
   if (args._.length > (options.subcommand === "list" ? 2 : 3)) {
     throw INVALID_ARGUMENT.create({
@@ -95,11 +112,16 @@ export async function handleIntegrationCommand(
     throw INVALID_ARGUMENT.create({ detail: "--expected-generation requires --connection." });
   }
   allowed(options.argumentsJson !== undefined, ["call"], "--args");
+  allowed(options.argumentsFile !== undefined, ["call"], "--args-file");
   allowed(options.search !== undefined, ["list", "tools"], "--search");
   allowed(options.noBrowser || options.redirectUri !== undefined || args.timeout !== undefined, [
     "connect",
   ], "Connect options");
   allowed(args.scope !== undefined, ["connect", "status"], "--scope");
+  // Validate local input before resolving credentials or contacting the project API.
+  const callArguments = options.subcommand === "call"
+    ? await readIntegrationCallArguments(options, dependencies.getStdinReader)
+    : undefined;
   const controller = new AbortController();
   let userInterrupted = false;
   const dispose = (dependencies.registerSignals ?? registerTerminationSignals)((signal) => {
@@ -120,7 +142,7 @@ export async function handleIntegrationCommand(
     });
     const result = options.subcommand === "connect"
       ? await connectIntegration(client, options, dependencies, controller.signal)
-      : await runIntegrationOperation(options, client);
+      : await runIntegrationOperation(options, client, callArguments);
     controller.signal.throwIfAborted();
     if (
       result && typeof result === "object" && "status" in result && result.status === "tool_error"

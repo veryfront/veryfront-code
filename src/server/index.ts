@@ -49,6 +49,7 @@ import { runtime } from "#veryfront/platform/adapters/detect.ts";
 import { isWebSocketUpgradeResponse } from "#veryfront/platform/adapters/base.ts";
 import { recordHandlerRequestPeer } from "#veryfront/platform/adapters/runtime/shared/request-peer.ts";
 import { cwd } from "#veryfront/platform/compat/process.ts";
+import { readHostProjectAssignment } from "#veryfront/security/host-execution-policy.ts";
 import { bootstrapProd } from "./bootstrap.ts";
 import { createVeryfrontHandler } from "./runtime-handler/index.ts";
 import { addClient, getClient, removeClient } from "./handlers/preview/hmr-client-manager.ts";
@@ -272,6 +273,9 @@ export async function createHandler(
   const projectDir = options.projectDir ?? cwd();
 
   if (options.mode === "production") {
+    // This handler has no trusted proxy that states a request's project, so it
+    // refuses to start when the operator limits the server to some projects.
+    readHostProjectAssignment(false);
     const adapter = await runtime.get();
     const bootstrap = await bootstrapProd(projectDir, adapter);
     const internalHandler = createVeryfrontHandler(projectDir, bootstrap.adapter, { projectDir });
