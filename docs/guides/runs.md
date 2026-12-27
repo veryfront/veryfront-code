@@ -340,11 +340,15 @@ definitions. Scheduler and runtime-adapter details stay behind the platform API.
 Run `veryfront schedule list` or `veryfront schedules` to list local definitions.
 For a linked project, each line shows the stored schedule status on the main
 branch (`active`, `paused`, or `deleting`) or `[not stored on main]` when no match exists.
+When Cloud reports health, the same line shows both values, for example
+`[stored: active, health: stale]`.
 The CLI matches by source trigger ID, so a match does not confirm that you
 pushed your latest edits.
 
 With `--json`, each item includes `storedSchedule` with `id` and `status`, or
-`null` for no match. If Cloud is unavailable or your login has expired, the CLI
+`null` for no match. When available, `storedSchedule.health_status` includes
+`state` and `last_run_at`. The last run start is `null` if no start was recorded.
+If Cloud is unavailable or your login has expired, the CLI
 still lists local definitions and omits the status and `storedSchedule`.
 
 ## Verify it worked
