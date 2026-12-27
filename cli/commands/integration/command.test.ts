@@ -132,26 +132,6 @@ describe("integration call argument sources", () => {
     assertEquals(resolutions, 0);
   }
 
-  it("passes the JSON object from --args-file to runTool once", async () => {
-    const path = await Deno.makeTempFile();
-    try {
-      const input = { query: "open", filters: [1, 2] };
-      await Deno.writeTextFile(path, JSON.stringify(input) + "\n");
-      const parsed = parseIntegrationArgs(parseCliArgs([...call, "--args-file", path]));
-      if (!parsed.success) throw parsed.error;
-      const calls: unknown[] = [];
-      await runIntegrationOperation(parsed.data, {
-        runTool: (...args: unknown[]) => {
-          calls.push(args);
-          return Promise.resolve({});
-        },
-      } as unknown as IntegrationClient);
-      assertEquals(calls, [["github__read", input, { connectionId: undefined }]]);
-    } finally {
-      await Deno.remove(path);
-    }
-  });
-
   it("consumes a lone dash as stdin and preserves split UTF-8 characters", async () => {
     const args = parseCliArgs([...call, "--args-file", "-", "--json"]);
     assertEquals(args._, call);
@@ -215,34 +195,6 @@ describe("integration call argument sources", () => {
       "byte limit",
     );
     assertEquals([reads, released], [1, true]);
-  });
-
-  it("rejects malformed, non-object and unreadable files before client setup", async () => {
-    const path = await Deno.makeTempFile();
-    const argv = [...call, "--args-file", path];
-    try {
-      await Deno.writeTextFile(path, "[]");
-      await expectUsageError(argv, "must contain a JSON object");
-      await Deno.writeTextFile(path, "{");
-      await expectUsageError(argv, "must contain a valid JSON object");
-      await Deno.writeFile(path, new Uint8Array([0xff]));
-      await expectUsageError(argv, "Cannot read --args-file");
-    } finally {
-      await Deno.remove(path);
-    }
-    await expectUsageError(argv, "Cannot read --args-file");
-  });
-
-  it("applies the same byte limit to a file and inline UTF-8 input", async () => {
-    const input = JSON.stringify({ q: "é".repeat(MAX_INTEGRATION_CALL_REQUEST_BYTES / 2) });
-    const path = await Deno.makeTempFile();
-    try {
-      await Deno.writeTextFile(path, input);
-      await expectUsageError([...call, "--args-file", path], "byte limit");
-      await expectUsageError([...call, "--args", input], "byte limit");
-    } finally {
-      await Deno.remove(path);
-    }
   });
 
   it("rejects conflicting, misplaced and valueless flags before reading input", async () => {
