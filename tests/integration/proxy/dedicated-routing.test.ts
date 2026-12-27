@@ -1,0 +1,261 @@
+import { assertEquals } from "#veryfront/testing/assert.ts";
+import { describe, it } from "#veryfront/testing/bdd.ts";
+
+/** Which assignment the control plane reports for a project, by its domain. */
+const HOSTNAMES: Record<string, string | null> = {
+  // Reached through the HTTP forward proxy the test runs, because an assigned
+  // server is always addressed on its default port.
+  "running.example.test": "running.dedicated.test",
+  "resetting.example.test": "resetting.dedicated.test",
+  // Loopback bypasses the forward proxy, so this connection is refused.
+  "refused.example.test": "127.0.0.1",
+  "unavailable.example.test": null,
+};
+
+const PROJECT_ID = "project-1";
+/** Only the project claim is read; the proxy leaves verification to the API. */
+const SERVICE_TOKEN = `header.${btoa(JSON.stringify({ projectId: PROJECT_ID }))}.signature`;
+
+async function loopbackPort80Refuses(): Promise<boolean> {
+  try {
+    (await Deno.connect({ hostname: "127.0.0.1", port: 80 })).close();
+    return false;
+  } catch (error) {
+    return error instanceof Deno.errors.ConnectionRefused;
+  }
+}
+
+function freePort(): number {
+  const listener = Deno.listen({ hostname: "127.0.0.1", port: 0 });
+  const { port } = listener.addr as Deno.NetAddr;
+  listener.close();
+  return port;
+}
+
+function serveLoopback(handler: (request: Request) => Response) {
+  const server = Deno.serve({ hostname: "127.0.0.1", port: 0, onListen: () => {} }, handler);
+  return { server, port: (server.addr as Deno.NetAddr).port };
+}
+
+function answerControlPlane(request: Request): Response {
+  const url = new URL(request.url);
+  if (url.pathname === "/auth/token") {
+    return Response.json({ access_token: SERVICE_TOKEN, token_type: "Bearer", expires_in: 3600 });
+  }
+  if (url.pathname === "/internal/environment-server") {
+    const domain = url.searchParams.get("environmentId")!.replace(/^env-/, "");
+    if (!(domain in HOSTNAMES)) return Response.json({ server: null, assignment: "none" });
+    const hostname = HOSTNAMES[domain];
+    return Response.json(
+      hostname === null ? { server: null, assignment: "unavailable" } : {
+        assignment: "running",
+        server: { id: "server-1", short_id: "1", hostname, status: "running" },
+      },
+    );
+  }
+  const lookup = /^\/projects\/-\/proxy-(routing|access)\/([^/]+)$/.exec(url.pathname);
+  if (!lookup) return new Response("Not found", { status: 404 });
+  const domain = decodeURIComponent(lookup[2]!);
+  return Response.json({
+    id: PROJECT_ID,
+    slug: "project",
+    environments: [{
+      id: `env-${domain}`,
+      name: "production",
+      domains: [domain],
+      active_release_id: "release-1",
+      ...(lookup[1] === "access" ? { protected: false } : {}),
+    }],
+    ...(lookup[1] === "access" ? { users: [] } : {}),
+  });
+}
+
+/** Accept a connection as an HTTP forward proxy: answer, or drop it unanswered. */
+function startForwardProxy() {
+  const listener = Deno.listen({ hostname: "127.0.0.1", port: 0 });
+  const seen: string[] = [];
+  const done = (async () => {
+    for await (const connection of listener) {
+      const buffer = new Uint8Array(16_384);
+      const length = await connection.read(buffer);
+      const target = new TextDecoder().decode(buffer.subarray(0, length ?? 0)).split(" ")[1] ?? "";
+      seen.push(target);
+      if (!target.includes("resetting")) {
+        await connection.write(new TextEncoder().encode(
+          "HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\ndedicated",
+        ));
+      }
+      connection.close();
+    }
+  })();
+  return {
+    port: (listener.addr as Deno.NetAddr).port,
+    seen,
+    async close() {
+      listener.close();
+      await done;
+    },
+  };
+}
+
+interface RunningProxy {
+  sharedRequests: string[];
+  dedicatedRequests: string[];
+  /** The status line of a WebSocket upgrade, read until the proxy closes the socket. */
+  upgrade(domain: string): Promise<string>;
+  request(domain: string, init?: RequestInit & { path?: string }): Promise<Response>;
+}
+
+async function withProxy(mode: string, run: (proxy: RunningProxy) => Promise<void>) {
+  const sharedRequests: string[] = [];
+  const api = serveLoopback(answerControlPlane);
+  const shared = serveLoopback((request) => {
+    sharedRequests.push(new URL(request.url).pathname);
+    return new Response("shared");
+  });
+  const forward = startForwardProxy();
+  const port = freePort();
+  const child = new Deno.Command(Deno.execPath(), {
+    args: ["run", "--no-check", "-A", "--unstable-net", "src/proxy/main.ts"],
+    env: {
+      VERYFRONT_PROXY_URL: `http://127.0.0.1:${port}`,
+      VERYFRONT_PROXY_API_BASE_URL: `http://127.0.0.1:${api.port}`,
+      VERYFRONT_API_INTERNAL_URL: `http://127.0.0.1:${api.port}`,
+      VERYFRONT_PROXY_API_CLIENT_ID: "client",
+      VERYFRONT_PROXY_API_CLIENT_SECRET: "secret",
+      VERYFRONT_SERVER_URL: `http://127.0.0.1:${shared.port}`,
+      VERYFRONT_REQUIRE_DEDICATED_ROUTING: mode,
+      HTTP_PROXY: `http://127.0.0.1:${forward.port}`,
+      NO_PROXY: "127.0.0.1",
+      NODE_ENV: "test",
+      CACHE_TYPE: "memory",
+      LOG_LEVEL: "error",
+    },
+    stdout: "null",
+    stderr: "null",
+  }).spawn();
+  const request: RunningProxy["request"] = async (domain, { path = "/", ...init } = {}) => {
+    const client = Deno.createHttpClient({ allowHost: true });
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}${path}`, {
+        ...init,
+        headers: { ...init.headers as Record<string, string>, host: domain },
+        client,
+      });
+      const body = await response.text();
+      return new Response(body, { status: response.status, headers: response.headers });
+    } finally {
+      client.close();
+    }
+  };
+  const upgrade: RunningProxy["upgrade"] = async (domain) => {
+    const connection = await Deno.connect({ hostname: "127.0.0.1", port });
+    const lines = Object.entries({ host: domain, ...webSocketHeaders })
+      .map(([name, value]) => `${name}: ${value}`);
+    await connection.write(
+      new TextEncoder().encode(`GET /_ws HTTP/1.1\r\n${lines.join("\r\n")}\r\n\r\n`),
+    );
+    const reader = connection.readable.getReader();
+    let received = "";
+    try {
+      // 0x88 opens a close frame. Waiting for the end of the connection instead
+      // would last until the proxy gives up on this client's own close frame.
+      while (!received.includes("\r\n\r\n\x88")) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        received += String.fromCharCode(...value);
+      }
+    } finally {
+      await reader.cancel();
+    }
+    return received.split("\r\n")[0]!;
+  };
+  try {
+    const deadline = performance.now() + 60_000;
+    while (true) {
+      try {
+        const ready = await fetch(`http://127.0.0.1:${port}/_proxy/ready`);
+        await ready.body?.cancel();
+        if (ready.ok) break;
+      } catch {
+        // Not listening yet.
+      }
+      if (performance.now() > deadline) throw new Error("The proxy did not start");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    await run({ sharedRequests, dedicatedRequests: forward.seen, request, upgrade });
+  } finally {
+    child.kill("SIGKILL");
+    await child.status;
+    await forward.close();
+    await api.server.shutdown();
+    await shared.server.shutdown();
+  }
+}
+
+const unavailable = {
+  error: "Dedicated Runtime Unavailable",
+  code: "DEDICATED_RUNTIME_UNAVAILABLE",
+};
+/** An upgrade request the proxy refuses is answered as a plain response. */
+const webSocketHeaders = {
+  connection: "Upgrade",
+  upgrade: "websocket",
+  "sec-websocket-version": "13",
+  "sec-websocket-key": btoa("the sample nonce"),
+};
+
+describe("proxy dedicated routing", () => {
+  it("serves an assigned project from its server or refuses it", async () => {
+    await withProxy("assigned", async ({ request, upgrade, sharedRequests, dedicatedRequests }) => {
+      const running = await request("running.example.test");
+      assertEquals([running.status, await running.text()], [200, "dedicated"]);
+
+      const missing = await request("unavailable.example.test");
+      assertEquals([missing.status, await missing.json()], [503, unavailable]);
+
+      const refusedUpgrade = await request("unavailable.example.test", {
+        path: "/_ws",
+        headers: webSocketHeaders,
+      });
+      assertEquals([refusedUpgrade.status, await refusedUpgrade.json()], [503, unavailable]);
+
+      // The request may have been delivered, so this stays a gateway error.
+      const reset = await request("resetting.example.test", { method: "POST", body: "x" });
+      assertEquals(reset.status, 502);
+      await reset.body?.cancel();
+      assertEquals(dedicatedRequests, [
+        "http://running.dedicated.test/",
+        "http://resetting.dedicated.test/",
+      ]);
+
+      if (await loopbackPort80Refuses()) {
+        const refused = await request("refused.example.test");
+        assertEquals([refused.status, await refused.json()], [503, unavailable]);
+        const bridged = await upgrade("refused.example.test");
+        assertEquals(bridged, "HTTP/1.1 101 Switching Protocols");
+      }
+      assertEquals(sharedRequests, []);
+
+      const unassigned = await request("unassigned.example.test");
+      assertEquals([unassigned.status, await unassigned.text()], [200, "shared"]);
+      assertEquals(sharedRequests, ["/"]);
+    });
+  });
+
+  it("refuses an unavailable server when every request looks up its assignment", async () => {
+    await withProxy("true", async ({ request, sharedRequests }) => {
+      const missing = await request("unavailable.example.test");
+      assertEquals([missing.status, await missing.json()], [503, unavailable]);
+      assertEquals(sharedRequests, []);
+    });
+  });
+
+  it("keeps the shared server as the fallback by default", async () => {
+    await withProxy("", async ({ request, sharedRequests }) => {
+      const missing = await request("unavailable.example.test");
+      assertEquals([missing.status, await missing.text()], [200, "shared"]);
+      assertEquals(sharedRequests, ["/"]);
+    });
+  });
+});
