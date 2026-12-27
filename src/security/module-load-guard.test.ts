@@ -131,16 +131,20 @@ describe("module load guard", () => {
       assertEquals(loads, []);
     });
 
-    for (const url of [`${ROOT}src/missing.ts`, "file:///app/missing.mjs"]) {
-      it(`keeps the runtime's error for ${url}`, () => {
-        for (const mode of ["report", "block"] as const) {
-          const { load, loads } = createGuard(mode);
-          const error = assertThrows(() => load(url), TypeError);
-          assertEquals(String(error), `Module not found: ${url}`);
-          assertEquals(loads, []);
-        }
-      });
-    }
+    it("keeps the runtime's error for a missing file", () => {
+      const url = "file:///app/missing.mjs";
+      for (const mode of ["report", "block"] as const) {
+        const { load, loads } = createGuard(mode);
+        const error = assertThrows(() => load(url), TypeError);
+        assertEquals(String(error), `Module not found: ${url}`);
+        assertEquals(loads, []);
+      }
+    });
+
+    it("leaves a missing release file to the default loader in report mode", () => {
+      const { load } = createGuard("report");
+      assertEquals(load(`${ROOT}src/missing.ts`), { source: null, shortCircuit: true });
+    });
 
     it("keeps the runtime's error for an unknown built-in module", () => {
       const { load } = createGuard("report");
@@ -172,7 +176,12 @@ describe("module load guard", () => {
       it(`refuses ${url} in block mode and reports it in report mode`, () => {
         const load = { via: "import", ...expected, importer: "src/server/start.ts" };
         const block = createGuard("block");
-        assertThrows(() => block.load(url), TypeError, REFUSED);
+        assertThrows(
+          () => block.load(url),
+          TypeError,
+          // The release does not have this file.
+          expected.folder === "release" ? `Module not found: ${url}` : REFUSED,
+        );
         assertEquals(block.loads, [load] as OutsideLoad[]);
 
         const report = createGuard("report");

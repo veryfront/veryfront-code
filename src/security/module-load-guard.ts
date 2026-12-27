@@ -134,10 +134,11 @@ export function createModuleLoadGuard(options: ModuleLoadGuardOptions): ModuleLo
     };
   };
 
-  const outside = (load: OutsideLoad): void => {
+  const outside = (load: OutsideLoad, refusal?: Error): void => {
     options.report(load);
     if (mode === "block") {
-      throw new TypeError("Refused to load a module that is not part of the server release");
+      throw refusal ??
+        new TypeError("Refused to load a module that is not part of the server release");
     }
   };
 
@@ -186,16 +187,22 @@ export function createModuleLoadGuard(options: ModuleLoadGuardOptions): ModuleLo
       if (url.startsWith("node:") || isEmbedded(url)) return result;
       const importer = importers.get(url);
       importers.delete(url);
+      const place = describe(url);
       const path = filePath(url);
-      if (!required && path !== undefined && !options.fileExists(path)) {
-        // Nothing to load. Fail here, so a file created after this check is not loaded.
-        throw Object.assign(new TypeError(`Module not found: ${url}`), { name: "" });
+      const notFound = () => Object.assign(new TypeError(`Module not found: ${url}`), { name: "" });
+      // Below the release root, only embedded files can be seen, so a file that
+      // is missing and one that was added look the same there.
+      if (
+        !required && path !== undefined && place.folder !== "release" && !options.fileExists(path)
+      ) {
+        // Fail here, so a file created after this check is not loaded.
+        throw notFound();
       }
       outside({
         via: required ? "require" : "import",
-        ...describe(url),
+        ...place,
         ...(importer === undefined ? {} : { importer }),
-      });
+      }, !required && place.folder === "release" ? notFound() : undefined);
       return result;
     },
 

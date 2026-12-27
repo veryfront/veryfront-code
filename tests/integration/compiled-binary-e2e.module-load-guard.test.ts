@@ -317,7 +317,9 @@ describe("Compiled Binary Module Load Guard", COMPILED_BINARY_E2E_OPTIONS, () =>
     for (const name of OUTSIDE_PROBES) {
       assertStringIncludes(
         block.results[name] ?? "no result",
-        "Refused to load a module that is not part of the server release",
+        name === "import planted file"
+          ? "Module not found"
+          : "Refused to load a module that is not part of the server release",
         name,
       );
     }
