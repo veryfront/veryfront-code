@@ -23,7 +23,8 @@
  */
 import * as React from "react";
 import { cn } from "../../theme.ts";
-import { Avatar, Button, type ButtonProps } from "../../../ui/index.ts";
+import { Avatar } from "../../../ui/avatar.tsx";
+import { Button, type ButtonProps } from "../../../ui/button.tsx";
 
 /** Props accepted by `<ChatEmptyState.Root>`. */
 export interface ChatEmptyStateRootProps extends React.HTMLAttributes<HTMLDivElement> {
