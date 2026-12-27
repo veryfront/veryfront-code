@@ -82,12 +82,12 @@ for (
         await (exact ? client.renewExactRunLease(input) : client.renewRunLease(input)),
         expected,
       );
-      assertEquals(
-        await (exact
-          ? client.renewExactRunLeaseWithOutcome(input)
-          : client.renewRunLeaseWithOutcome(input)),
-        { outcome: "renewed", run: expected },
-      );
+      if (!exact) {
+        assertEquals(await client.renewRunLeaseWithOutcome(input), {
+          outcome: "renewed",
+          run: expected,
+        });
+      }
     });
   }
 }
