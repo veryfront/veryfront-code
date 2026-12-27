@@ -30,7 +30,10 @@ import type { JsonSchema } from "./schema/json-schema.ts";
 import { hasToolExecutionErrorMarker } from "./result.ts";
 import type { RemoteToolSource, ToolDefinition, ToolExecutionContext } from "./types.ts";
 import { readResponseTextPrefix } from "#veryfront/utils/response-body.ts";
-import { guardedOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
+import {
+  guardedOutboundFetch,
+  guardedOutboundFetchWithUploadObserver,
+} from "#veryfront/security/http/outbound-fetch.ts";
 import { getHostedToolCallAdmissionRequestFetch } from "#veryfront/agent/hosted/child-run-event-writer-token.ts";
 import { remoteMcpDispatchObserver } from "./remote-mcp-dispatch.ts";
 import { takePlatformSourceFactoryClaim } from "./platform-source-claim.ts";
@@ -1903,7 +1906,7 @@ function createRemoteMCPToolSourceWithFetch(
     context: ToolExecutionContext | undefined,
     lease: McpRequestLease,
   ): Promise<unknown> {
-    const onRequestDispatched = remoteMcpDispatchObserver(context);
+    const ready = remoteMcpDispatchObserver(context);
     const endpoint = validateRemoteMcpEndpoint(await resolveValue(config.endpoint, context));
     const headers = await resolveHeaders(config.headers, context);
     const runMeta = buildRunContextMeta(context, endpoint);
@@ -1934,8 +1937,8 @@ function createRemoteMCPToolSourceWithFetch(
         },
         // Only a platform source may carry the run's writer token and the
         // call's admission receipt. Any other source sends the plain request.
-        requestFetch: onRequestDispatched && transport === guardedOutboundFetch
-          ? (url, init) => guardedOutboundFetch(url, init, { onRequestDispatched })
+        requestFetch: ready && transport === guardedOutboundFetch
+          ? (url, init) => guardedOutboundFetchWithUploadObserver(url, init, ready)
           : transport,
         signal: context?.abortSignal,
         maxBytes: MAX_REMOTE_MCP_CALL_RESPONSE_BYTES,

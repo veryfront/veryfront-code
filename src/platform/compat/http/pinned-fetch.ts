@@ -1132,6 +1132,7 @@ export async function fetchWithPinnedAddresses(
   tls: PinnedFetchTlsOptions = {},
   onRequestDispatched?: () => void,
   assertBeforeSend?: () => void,
+  onUploadFinished?: () => void,
 ): Promise<Response> {
   if (addresses.length === 0) {
     throw new Error(`No validated addresses are available for ${url.host}`);
@@ -1377,6 +1378,9 @@ export async function fetchWithPinnedAddresses(
         // error still rejects through `rejectBeforeResponse`.
         request.on("error", () => {});
         pendingRequest = request;
+        // end() can queue the payload before Node connects. Only finish means
+        // the complete request has been handed to the operating system.
+        if (onUploadFinished) request.once("finish", () => onUploadFinished());
         // Observe commitment to a guarded native send, not eventual delivery.
         // Pre-send refusals remain unused; later aborts must not undo usage.
         void writeRequestPayload(intrinsics, request, payload, observeRequestDispatch).catch(

@@ -897,6 +897,27 @@ export async function guardedOutboundFetch(
 }
 
 /**
+ * @internal Start CPU work once the Node upload has flushed. Other transports
+ * retain their existing dispatch signal. Usage observers still see commitment
+ * to send, even if a connection subsequently fails.
+ */
+export function guardedOutboundFetchWithUploadObserver(
+  input: RequestInfo | URL,
+  init: RequestInit | undefined,
+  ready: () => void,
+): Promise<Response> {
+  const transport = getTrustedHostTransport();
+  if (!isNode || (transport.pinnedFetch && transport.pinnedFetch !== fetchWithPinnedAddresses)) {
+    return fetchWithBoundaryErrors(input, init, { onRequestDispatched: ready }, transport);
+  }
+  return fetchWithBoundaryErrors(input, init, {}, {
+    ...transport,
+    pinnedFetch: (url, addresses, request, tls, dispatched, assertBeforeSend) =>
+      fetchWithPinnedAddresses(url, addresses, request, tls, dispatched, assertBeforeSend, ready),
+  });
+}
+
+/**
  * Fetch a caller-validated HTTP loopback development endpoint.
  *
  * This is deliberately not a flag on `guardedOutboundFetch`: generic callers
