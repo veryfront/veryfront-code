@@ -111034,6 +111034,17 @@
             "description": "Restrict accessible runs to this conversation; filters intersect and never grant access.",
             "name": "conversation_id",
             "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "description": "Only runs of this account's projects. Omitted lists every account."
+            },
+            "required": false,
+            "description": "Restrict accessible runs to this account's projects; filters intersect and never grant access.",
+            "name": "account_id",
+            "in": "query"
           }
         ],
         "responses": {
