@@ -1,6 +1,6 @@
 import type { ChatMessage, ChatMessagePart } from "./protocol.ts";
 import { filterPrivateArray } from "#veryfront/security/private-array.ts";
-import { defineSchema } from "#veryfront/schemas/index.ts";
+import { defineSchema } from "#veryfront/schemas/define.ts";
 import type { InferSchema } from "#veryfront/extensions/schema/index.ts";
 import type { ChatUiMessage, ChatUiMessagePart, ProviderModelMessage } from "./types.ts";
 import { getOptionalStringField, isRecord, toRecord } from "./part-field-access.ts";
