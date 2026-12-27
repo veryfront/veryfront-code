@@ -68,6 +68,7 @@ it("asks the host to confirm the start of a call that the run's checker approved
                       await confirmApprovedToolStart({
                         toolName: "pay",
                         approved: true,
+                        gated: true,
                         toolCallId: "call-1",
                       }).then(() => "ran", () => "refused"),
                     );

@@ -75,6 +75,8 @@ interface StartingCall {
   toolName: string;
   /** Whether the tool asked for an approval of its own, which was given. */
   approved: boolean;
+  /** Whether the call had a gate, through which a rule may have had it approved too. */
+  gated: boolean;
   toolCallId?: string;
   abortSignal?: AbortSignal;
 }
@@ -91,6 +93,8 @@ interface ApprovedCall {
 }
 
 const currentStarts = createPrivateAsyncLocalStorage<StartScope>();
+/** Whether this process confirms starts. It holds where the context of a run is lost, too. */
+let confirmsStarts = false;
 
 function refuseStart(toolName: string, cause?: unknown): never {
   throw PERMISSION_DENIED.create({
@@ -100,14 +104,25 @@ function refuseStart(toolName: string, cause?: unknown): never {
   });
 }
 
+/** A call that may have been approved does not run on the guess that it was not. */
+function refuseUntracked(toolName: string): never {
+  throw PERMISSION_DENIED.create({
+    detail: `The ${toolName} call was not started, because the server cannot tell whether it was ` +
+      "approved. Its approval is no longer linked to the call.",
+  });
+}
+
 /** @internal Track the approvals of one attempt of a run. Each attempt needs its own. */
 export function createApprovedToolStarts(
   confirm: ConfirmApprovedToolStart,
   options: { timeoutMs?: number } = {},
 ): ApprovedToolStarts {
+  confirmsStarts = true;
   const attemptId = randomUUID();
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const calls = createPrivateMap<string, ApprovedCall>();
+  /** The call ids of approved calls that did not start yet, with the call each belongs to. */
+  const waiting = createPrivateMap<string, string>();
 
   const askToStart = async (
     { toolName, approvalIds }: ApprovedCall,
@@ -115,11 +130,11 @@ export function createApprovedToolStarts(
     signal: AbortSignal | undefined,
   ): Promise<void> => {
     const timeout = apply(signalTimeout, AbortSignal, [timeoutMs]) as AbortSignal;
-    const waiting = signal ? joinPrivateAbortSignals(signal, timeout) : timeout;
+    const limit = signal ? joinPrivateAbortSignals(signal, timeout) : timeout;
     let answer: unknown;
     try {
       const start = freeze({ approvalIds: freeze(approvalIds), attemptId, toolName, toolCallId });
-      answer = await untilAborted(confirm(start, waiting), waiting);
+      answer = await untilAborted(confirm(start, limit), limit);
     } catch (error) {
       if (signal && apply(signalAborted, signal, [])) throw apply(signalReason, signal, []);
       refuseStart(toolName, error);
@@ -127,18 +142,30 @@ export function createApprovedToolStarts(
     if (answer !== "confirmed") refuseStart(toolName);
   };
 
+  const stopWaiting = (toolCallId: string | undefined, key: string | undefined) => {
+    if (toolCallId !== undefined && waiting.get(toolCallId) === key) waiting.delete(toolCallId);
+  };
+
   const scope: StartScope = {
-    confirm: async ({ toolName, approved, toolCallId, abortSignal }) => {
+    confirm: async ({ toolName, approved, gated, toolCallId, abortSignal }) => {
       const key = getCurrentToolCallInvocation();
       const call = key === undefined ? undefined : calls.get(key);
-      if (call) await (call.start ??= askToStart(call, toolCallId, abortSignal));
-      // The approval was given, so it must be here to be named.
-      else if (approved) refuseStart(toolName);
+      if (call) {
+        stopWaiting(toolCallId, key);
+        return await (call.start ??= askToStart(call, toolCallId, abortSignal));
+      }
+      // Without its identity, or while an approved call with its id waits, this may be that call.
+      if (
+        approved || (gated && key === undefined) ||
+        (toolCallId !== undefined && waiting.get(toolCallId) !== undefined)
+      ) refuseUntracked(toolName);
     },
   };
   /** Forget the approvals of a call that will not start. */
-  const forget = (key: string | undefined) => {
-    if (key !== undefined && calls.get(key)?.start === undefined) calls.delete(key);
+  const forget = (key: string | undefined, toolCallId: string | undefined) => {
+    if (key === undefined || calls.get(key)?.start !== undefined) return;
+    calls.delete(key);
+    stopWaiting(toolCallId, key);
   };
 
   return {
@@ -150,7 +177,9 @@ export function createApprovedToolStarts(
         try {
           decision = await gate(request, signal);
         } finally {
-          if (decision?.approved !== true || decision.outcome !== "approved") forget(key);
+          if (decision?.approved !== true || decision.outcome !== "approved") {
+            forget(key, request.toolCallId);
+          }
         }
         if (decision.approved !== true || decision.outcome !== "approved") return decision;
         const { approvalId } = decision;
@@ -166,6 +195,7 @@ export function createApprovedToolStarts(
         if (!known || known.start) known = { toolName: request.toolName, approvalIds: [] };
         pushPrivateArray(known.approvalIds, approvalId);
         calls.set(key, known);
+        if (request.toolCallId !== undefined) waiting.set(request.toolCallId, key);
         return decision;
       }, gate),
     run: (operation) => currentStarts.run(scope, operation),
@@ -177,5 +207,7 @@ export function createApprovedToolStarts(
  * when the call used no approval or its start is confirmed, and rejects otherwise.
  */
 export async function confirmApprovedToolStart(call: StartingCall): Promise<void> {
-  await currentStarts.getStore()?.confirm(call);
+  const scope = currentStarts.getStore();
+  if (scope) await scope.confirm(call);
+  else if (confirmsStarts && (call.approved || call.gated)) refuseUntracked(call.toolName);
 }

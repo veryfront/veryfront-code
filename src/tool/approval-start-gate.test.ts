@@ -1,6 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { VeryfrontError } from "#veryfront/errors";
 import {
   introduceToolCallOccurrence,
@@ -21,7 +22,7 @@ const REQUEST: ToolApprovalRequest = {
   input: {},
   policy: {},
 };
-const CALL = { toolName: "pay", toolCallId: "call-1", approved: false };
+const CALL = { toolName: "pay", toolCallId: "call-1", approved: false, gated: true };
 const approval = (approvalId?: string): ToolApprovalDecision => ({
   approved: true,
   outcome: "approved",
@@ -123,7 +124,7 @@ describe("createApprovedToolStarts", () => {
     };
     await attempt(confirm, []);
     await attempt(confirm, [approval("a"), { approved: false, outcome: "denied" }]);
-    await confirmApprovedToolStart(CALL);
+    await confirmApprovedToolStart({ ...CALL, gated: false });
   });
 
   it("keeps the approvals of a reused call id apart by its occurrence", async () => {
@@ -175,7 +176,7 @@ describe("createApprovedToolStarts", () => {
         await assertRejects(
           () => confirmApprovedToolStart({ ...CALL, approved: true }),
           VeryfrontError,
-          "was not confirmed",
+          "cannot tell whether it was approved",
         );
       })
     );
@@ -229,5 +230,37 @@ describe("createApprovedToolStarts", () => {
     waiting.resolve();
     await first;
     assertEquals(seen, [["b"], ["a"]]);
+  });
+
+  it("does not start a call whose context was lost after its approval", async () => {
+    const asked: unknown[] = [];
+    const starts = createApprovedToolStarts((start) => {
+      asked.push(start);
+      return Promise.resolve("confirmed");
+    });
+    const outside = AsyncLocalStorage.snapshot();
+    const lose = {
+      "the whole context": (start: () => Promise<void>) => outside(start),
+      "the identity of the call": (start: () => Promise<void>) => outside(() => starts.run(start)),
+      "the identity, back to an outer call": (start: () => Promise<void>) =>
+        outside(() => inCall(() => starts.run(start), { id: "outer" })),
+    };
+    for (const [name, lost] of Object.entries(lose)) {
+      await inCall(() =>
+        starts.run(async () => {
+          await starts.gate(() => Promise.resolve(approval("a")))(REQUEST);
+          await assertRejects(
+            () => lost(() => confirmApprovedToolStart(CALL)),
+            VeryfrontError,
+            "cannot tell whether it was approved",
+            name,
+          );
+          await confirmApprovedToolStart(CALL);
+        })
+      );
+    }
+    assertEquals(asked.length, 3);
+    // Without a gate nobody could have approved the call, so it starts.
+    await outside(() => confirmApprovedToolStart({ ...CALL, gated: false }));
   });
 });

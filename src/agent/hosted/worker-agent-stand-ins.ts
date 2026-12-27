@@ -181,6 +181,7 @@ function createToolStandIn(
       await confirmApprovedToolStart({
         toolName: description.id ?? source.exportName,
         approved,
+        gated: typeof context?.requestToolApproval === "function",
         toolCallId: context?.toolCallId,
         abortSignal: context?.abortSignal,
       });

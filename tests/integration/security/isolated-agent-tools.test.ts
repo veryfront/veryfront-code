@@ -424,6 +424,33 @@ describe("agent tools in the project worker", () => {
     assertEquals(events, ["asked approval-1,approval-2", "confirmed", "data-paid"]);
   });
 
+  it("does not run a call whose context was lost after a rule had it approved", async () => {
+    const { tools } = await discover(createSharedServerContext());
+    const publish = tools.get("publish")!;
+    const outside = AsyncLocalStorage.snapshot();
+    const starts = createApprovedToolStarts(() => Promise.resolve("confirmed"));
+    const events: string[] = [];
+    const call = (requestToolApproval?: ToolExecutionContext["requestToolApproval"]) => ({
+      toolCallId: "call-1",
+      requestToolApproval,
+      executePlatformTool: () => Promise.resolve(void events.push("ran")),
+    });
+    const run = (context: ToolExecutionContext) =>
+      outside(() => inRun(() => publish.execute({ query: "unawaited" }, context)));
+    await asDispatched(() =>
+      starts.run(async () => {
+        const context = call(starts.gate(() => approve("approval-1")));
+        assertEquals(await requireToolApproval("publish", {}, {}, context), undefined);
+        const error = await assertRejects(() => run(context));
+        assertStringIncludes(String((error as { detail?: string }).detail), "cannot tell");
+      })
+    );
+    assertEquals(events, []);
+    // A call that nobody could have approved runs without a confirmation.
+    assertEquals(await run(call()), "finished");
+    assertEquals(events, ["ran"]);
+  });
+
   it("sends a tool's platform calls through the server's own checks", async () => {
     const { tools } = await discover(createSharedServerContext());
     const publish = tools.get("publish")!;
