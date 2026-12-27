@@ -19,8 +19,8 @@ import {
   waitForApproval,
   waitForEvent,
   waitForRuns,
-} from "../../dsl/index.ts";
-import type { WorkflowContext, WorkflowDefinition } from "../../types.ts";
+} from "../dsl/index.ts";
+import type { WorkflowContext, WorkflowDefinition } from "../types.ts";
 
 /** One call of a project function: its name in the definition and the arguments it received. */
 export type RecordProjectCall = (name: string, args: readonly unknown[]) => void;
