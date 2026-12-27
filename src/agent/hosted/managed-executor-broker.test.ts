@@ -28,8 +28,7 @@ import {
   assertRejects,
   assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
-import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
-import { deleteEnv, setEnv } from "#veryfront/testing/deno-compat.ts";
+import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
   type AdmitExecutorToolCall,
   bindToolCallAdmissionOwner,
@@ -3049,8 +3048,7 @@ describe("confirmed starts of approved calls in broker runs", () => {
   /** Runs the agent, which calls one project tool, and returns what the platform and the tool saw. */
   async function run(
     asks: { approval?: true; agentApproval?: true },
-    answerStart: (body: { attempt_id: string }) => Response = ({ attempt_id }) =>
-      Response.json({ attempt_id }),
+    answerStart?: (body: { attempt_id: string }) => Response,
   ): Promise<string[]> {
     const events: string[] = [];
     const f = trustedFixture(
@@ -3070,6 +3068,7 @@ describe("confirmed starts of approved calls in broker runs", () => {
       approvalRunId: canonicalTestRunId,
       apiUrl: "https://approval.example.test",
       authToken: "synthetic-private-approval-token",
+      confirmStarts: answerStart !== undefined,
       fetch: ((url, init) => {
         if (String(url).endsWith("/approval-requirements")) {
           return Promise.resolve(Response.json({ data: [] }));
@@ -3086,7 +3085,7 @@ describe("confirmed starts of approved calls in broker runs", () => {
           );
           const named = body.input_request_ids.map((id: string) => ids.indexOf(id) + 1);
           events.push(`start of ${named.join(" and ")}`);
-          return Promise.resolve(answerStart(body));
+          return Promise.resolve(answerStart!(body));
         }
         ids.push(crypto.randomUUID());
         events.push(`approval ${ids.length}`);
@@ -3101,6 +3100,7 @@ describe("confirmed starts of approved calls in broker runs", () => {
     await drainTrustedFixture(f);
     return events;
   }
+  const confirmed = ({ attempt_id }: { attempt_id: string }) => Response.json({ attempt_id });
   const alreadyStarted = () => Response.json({ code: "approval_already_started" }, { status: 409 });
   const routes = [
     ["the tool's own approval", { approval: true }],
@@ -3113,13 +3113,10 @@ describe("confirmed starts of approved calls in broker runs", () => {
     });
   }
 
-  describe("with CONFIRM_APPROVED_TOOL_STARTS", () => {
-    beforeEach(() => setEnv("CONFIRM_APPROVED_TOOL_STARTS", "1"));
-    afterEach(() => deleteEnv("CONFIRM_APPROVED_TOOL_STARTS"));
-
+  describe("with the setting on", () => {
     for (const [name, asks] of routes) {
       it(`runs a project tool only once its start is confirmed (${name})`, async () => {
-        assertEquals(await run(asks), ["approval 1", "start of 1", "ran"]);
+        assertEquals(await run(asks, confirmed), ["approval 1", "start of 1", "ran"]);
       });
       it(`does not run a project tool that another attempt started (${name})`, async () => {
         assertEquals(await run(asks, alreadyStarted), ["approval 1", "start of 1"]);
@@ -3128,7 +3125,7 @@ describe("confirmed starts of approved calls in broker runs", () => {
     // The tool asks once the call reached its executor, and may decide per call not to ask at all.
     it("confirms the approval of an agent rule before the tool asks for its own", async () => {
       const both = { approval: true, agentApproval: true } as const;
-      assertEquals(await run(both), [
+      assertEquals(await run(both, confirmed), [
         "approval 1",
         "start of 1",
         "approval 2",
@@ -3143,7 +3140,7 @@ describe("confirmed starts of approved calls in broker runs", () => {
       assertEquals(await run({ approval: true }, unsupported), ["approval 1", "start of 1"]);
     });
     it("asks for no confirmation of a call without an approval", async () => {
-      assertEquals(await run({}), ["ran"]);
+      assertEquals(await run({}, confirmed), ["ran"]);
     });
   });
 });

@@ -1,7 +1,6 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
-import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
-import { deleteEnv, setEnv } from "#veryfront/testing/deno-compat.ts";
+import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { agent } from "#veryfront/agent";
 import { scriptedModel } from "#veryfront/agent/runtime/model-runtime.test-helpers.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
@@ -150,15 +149,13 @@ describe("agent/hosted/tool-approval-capability", () => {
 
 // Last in this file: once a run confirmed starts, the process refuses approved calls that cannot.
 describe("agent/hosted/tool-approval-capability with confirmed starts", () => {
-  beforeEach(() => setEnv("CONFIRM_APPROVED_TOOL_STARTS", "1"));
-  afterEach(() => deleteEnv("CONFIRM_APPROVED_TOOL_STARTS"));
-
   function register(events: string[], answerStart?: (signal?: AbortSignal | null) => Response) {
     const carrier = { runId: "synthetic-run" };
     registerHostedToolApprovalCapability(carrier, {
       apiUrl: "https://api.example.test",
       authToken: "synthetic-host-only-approval",
       runId: "synthetic-run",
+      confirmStarts: true,
       fetch: (url, init) => {
         if (String(url).endsWith("/approval-requirements")) {
           return Promise.resolve(Response.json({ data: [] }));

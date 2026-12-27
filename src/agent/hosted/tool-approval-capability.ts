@@ -65,6 +65,8 @@ export function registerHostedToolApprovalCapability(
     authToken: string;
     signal?: AbortSignal;
     fetch?: typeof fetch;
+    /** Whether approved calls run only once the platform confirmed their start; the host's setting by default. */
+    confirmStarts?: boolean;
   },
 ): void {
   const apiUrl = requireHostPrivateApiHttps(input.apiUrl);
@@ -101,7 +103,7 @@ export function registerHostedToolApprovalCapability(
     };
     return runInCallDispatch(request.toolCallId, ask).finally(release);
   };
-  const starts = confirmsApprovedStarts()
+  const starts = (input.confirmStarts ?? confirmsApprovedStarts())
     ? createApprovedToolStarts(confirmStartWithPlatform(approvalApi))
     : undefined;
   const asking = inheritAccountApprovalRules(bound, gate);
