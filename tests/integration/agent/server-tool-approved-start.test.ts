@@ -261,6 +261,31 @@ describe("an approved tool that runs in the server", () => {
     assertEquals(ran, []);
   });
 
+  it("does not run under another call id on a copy of the approval", async () => {
+    const ran: string[] = [];
+    const starts = createApprovedToolStarts(() => Promise.resolve("confirmed"));
+    const gate = starts.gate(() =>
+      Promise.resolve({ approved: true, outcome: "approved", approvalId: "approval-1" })
+    );
+    const pay = tool({ ...base, id: "pay", approval, execute: () => ran.push("ran") }) as Tool;
+    const nested = () =>
+      pay.execute({}, {
+        toolCallId: "the-app's-own-id",
+        requestToolApproval: async (request, signal) => ({
+          ...await gate({ ...request, toolCallId: "call-1" }, signal),
+        }),
+      });
+    await assertRejects(
+      () =>
+        runWithToolCallOccurrences(() =>
+          starts.run(() => runWithToolCallOccurrenceDispatch({ id: "call-1" }, nested))
+        ),
+      Error,
+      "cannot tell whether it was approved",
+    );
+    assertEquals(ran, []);
+  });
+
   it("runs a tool the app calls itself under its own gate, inside a run", async () => {
     const ran: string[] = [];
     const starts = createApprovedToolStarts(() => Promise.resolve("refused"));

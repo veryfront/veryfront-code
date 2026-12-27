@@ -298,7 +298,7 @@ class TerminalRunControl {
       try {
         result = await execute();
       } catch (error) {
-        // Its approved start was not confirmed, so nothing was written.
+        // Its approved start was not confirmed, so this attempt wrote nothing and must not try again.
         if (isApprovedStartRefusal(error)) throw error;
         // The first write may have committed before its reply was lost. The
         // same authenticated call reconciles through the idempotent API kernel.

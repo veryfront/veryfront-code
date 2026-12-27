@@ -179,6 +179,11 @@ export function createApprovedToolStarts(
       }
       // The call runs outside its own dispatch, so an approval of it could not be found.
       if (approved || (gated && key === undefined)) refuseUntracked(toolName);
+      if (key !== undefined) return;
+      // An approval that the running dispatch was given and has not used may be meant for this call.
+      const running = getCurrentToolCallInvocation(undefined);
+      const waiting = running === undefined ? undefined : calls.get(running);
+      if (waiting && waiting.start === undefined) refuseUntracked(toolName);
     },
   };
   /** Forget the approvals of a call that will not start. */
