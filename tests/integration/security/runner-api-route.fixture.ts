@@ -47,10 +47,12 @@ Object.assign(adapter.fs, {
     _token: string,
     operation: () => Promise<unknown>,
     projectId: string,
-    options: { releaseId: string },
+    options: { productionMode?: boolean; releaseId?: string | null; branch?: string | null },
   ) =>
     runWithCacheKeyContext(
-      { projectId, mode: "production", versionId: options.releaseId },
+      options.productionMode
+        ? { projectId, mode: "production", versionId: options.releaseId ?? "release-1" }
+        : { projectId, mode: "preview", versionId: options.branch ?? "main" },
       operation,
     ),
 });

@@ -102,7 +102,6 @@ function assertRefused(result: { status?: number; body: string }): void {
 
 describe(
   "server surfaces with page isolation",
-  { sanitizeOps: false, sanitizeResources: false },
   () => {
     afterEach(async () => {
       for (const flag of ISOLATION_FLAGS) Deno.env.delete(flag);

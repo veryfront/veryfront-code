@@ -276,7 +276,7 @@ export class ApiHandlerWrapper extends BaseHandler {
 
   /**
    * The preview handler renders a Markdown file without running project code.
-   * A page at the same address stays refused where pages render.
+   * An address with no such file goes on to page rendering, which refuses it.
    */
   private isMarkdownPreview(req: Request, ctx: HandlerContext, pathname: string): boolean {
     return req.method === "GET" && ctx.requestContext?.mode === "preview" &&
