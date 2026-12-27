@@ -234,6 +234,31 @@ export async function renderToStringAdapter(
     }
   }
 
+  if (server.renderToPipeableStream) {
+    const deadline = createRenderDeadline(getSSRAdapterTimeoutMs(), options.signal);
+    try {
+      // Deferred import avoids the stream adapter's legacy-string fallback cycle.
+      const [{ renderToPipeableStreamImpl }, { pipeToReadableStream }] = await Promise.race([
+        Promise.all([import("./stream-renderer.ts"), import("./pipeable-stream.ts")]),
+        deadline.promise,
+      ]);
+      deadline.throwIfExpired();
+      const setup = renderToPipeableStreamImpl(renderElement, {
+        ...options,
+        signal: deadline.signal,
+      }, server);
+      setup.then((lateResult) => {
+        if (deadline.signal.aborted) lateResult.abort?.();
+      }, () => {});
+      const result = await Promise.race([setup, deadline.promise]);
+      const source = pipeToReadableStream(result.pipe!, result.abort);
+      const stream = result.guardStream?.(source) ?? source;
+      return await streamToString(stream, deadline, maxBufferedBytes);
+    } finally {
+      deadline.dispose();
+    }
+  }
+
   try {
     const html = (await withSpan(
       SpanNames.SSR_REACT_RENDER_TO_STRING,

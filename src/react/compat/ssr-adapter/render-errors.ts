@@ -29,13 +29,16 @@ export function createSSRRenderErrorState() {
           reader?.releaseLock();
         }
       };
+      let streamController: ReadableStreamDefaultController<Uint8Array>;
+      const onFailure = (error: unknown) => {
+        if (finished) return;
+        streamController.error(error);
+        cancel(error).catch(() => {});
+      };
       const stream = new ReadableStream<Uint8Array>({
         start(controller) {
-          failure.catch((error) => {
-            if (finished) return;
-            controller.error(error);
-            cancel(error).catch(() => {});
-          });
+          streamController = controller;
+          failure.catch(onFailure);
         },
         async pull(controller) {
           try {
@@ -55,7 +58,7 @@ export function createSSRRenderErrorState() {
           }
         },
         cancel,
-      });
+      }, { highWaterMark: 0 });
       const ready = (source as { allReady?: Promise<unknown> }).allReady;
       const allReady = ready ? Promise.race([ready.then(throwIfFailed), failure]) : undefined;
       allReady?.catch(() => {});

@@ -331,9 +331,9 @@ describe("Renderer response metadata", () => {
         };
       }).createServicesForContext = () => ({
         pipeline: {
-          renderPage: () => {
+          renderPage: async () => {
             renderCalls++;
-            return Promise.reject(failure);
+            throw failure;
           },
         },
       });

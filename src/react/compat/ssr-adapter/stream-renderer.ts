@@ -240,7 +240,7 @@ async function renderToReadableStreamImpl(
   }
 }
 
-function renderToPipeableStreamImpl(
+export function renderToPipeableStreamImpl(
   element: React.ReactNode,
   options: SSROptions,
   server: Awaited<ReturnType<typeof getReactDOMServer>>,
@@ -345,7 +345,7 @@ function renderToPipeableStreamImpl(
           rejectAllReady(error);
           if (!settled) {
             settled = true;
-            reject(error);
+            reject(error); // NOSONAR: Preserve raw redirect/notFound values for HTTP control handling.
           }
           reportError(error);
         },

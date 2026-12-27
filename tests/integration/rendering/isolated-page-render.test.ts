@@ -22,6 +22,7 @@ import { mkdir, remove, writeTextFile } from "#veryfront/compat/fs.ts";
 import { join, relative as relativePath } from "#veryfront/compat/path";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import { __resetPoolForTests, getWorkerPool } from "#veryfront/security/sandbox/worker-pool.ts";
+import { __setProjectBuildLimiterForTests } from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
 import { createRenderer } from "../../../src/rendering/index.ts";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
 import { withTestContext } from "../../_helpers/context.ts";
@@ -131,6 +132,7 @@ describe("isolated page rendering", () => {
   afterEach(async () => {
     for (const name of ISOLATION_FLAGS) Deno.env.delete(name);
     await __resetPoolForTests();
+    __setProjectBuildLimiterForTests(undefined)?.close();
     delete (globalThis as Record<string, unknown>)[HOST_MARKER];
   });
 
@@ -164,6 +166,44 @@ export default function Page() {
             ? { kind: "redirect", location: "/new", permanent: false }
             : { kind: "not-found" },
         );
+      });
+    });
+  }
+
+  for (
+    const invalid of [
+      "{ redirect: { destination: undefined, permanent: false } }",
+      '{ redirect: { destination: "/new", permanent: false }, headers: { "cache-control": "no-store" } }',
+    ]
+  ) {
+    it(`keeps the worker available after invalid render control data: ${invalid}`, async () => {
+      await withTestContext("isolated-invalid-control", async (context) => {
+        await enableSsrIsolation();
+        await writePagesProject(context.projectDir, {
+          "pages/index.tsx": `export default function Page() { return <p>healthy</p>; }`,
+          "pages/broken.tsx": `import { Suspense } from "react";
+function Failed() {
+  const result = ${invalid};
+  Object.defineProperty(result, Symbol.for("veryfront.dataControlResult"), { value: true });
+  throw result;
+}
+export default function Page() {
+  return <Suspense fallback={<p>Loading</p>}><Failed /></Suspense>;
+}`,
+        });
+        const renderer = await createRenderer({
+          projectDir: context.projectDir,
+          mode: "production",
+        });
+        await render(renderer, "");
+        const before = Object.keys(getWorkerPool().getStats().workers);
+        assert(before.length > 0);
+        await assertRejects(() => render(renderer, "broken"));
+        const after = getWorkerPool().getStats().workers;
+        assertEquals(Object.keys(after), before);
+        for (const worker of Object.values(after)) assert(worker.status !== "crashed");
+        await render(renderer, "");
+        assertEquals(Object.keys(getWorkerPool().getStats().workers), before);
       });
     });
   }

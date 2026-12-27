@@ -32,6 +32,18 @@ async function removeAppDir(projectDir: string): Promise<void> {
   }
 }
 
+async function assertUncachedControlResponse(url: string): Promise<void> {
+  const res = await fetch(url, { redirect: "manual" });
+  const isRedirect = new URL(url).pathname.startsWith("/redirect-");
+  assertEquals(res.status, isRedirect ? 302 : 404);
+  if (isRedirect) {
+    assertEquals(new URL(res.headers.get("location")!, res.url).pathname, "/new");
+  }
+  assertEquals(res.headers.get("etag"), null);
+  assertStringIncludes(res.headers.get("cache-control") ?? "", "no-store");
+  assertEquals((await res.text()).includes("Loading control"), false);
+}
+
 registerUnhandledRejectionGuard();
 
 describe(
@@ -165,20 +177,11 @@ describe(
         context.trackResource(server);
         await server.ready;
         try {
-          for (const loading of [false, true]) {
-            for (const kind of ["redirect", "notFound"]) {
-              for (let attempt = 0; attempt < 2; attempt++) {
-                const res = await fetch(`http://127.0.0.1:${port}/${kind}-${loading}`, {
-                  redirect: "manual",
-                });
-                assertEquals(res.status, kind === "redirect" ? 302 : 404);
-                if (kind === "redirect") {
-                  assertEquals(new URL(res.headers.get("location")!, res.url).pathname, "/new");
-                }
-                assertEquals(res.headers.get("etag"), null);
-                assertStringIncludes(res.headers.get("cache-control") ?? "", "no-store");
-                assertEquals((await res.text()).includes("Loading control"), false);
-              }
+          for (
+            const route of ["redirect-false", "redirect-true", "notFound-false", "notFound-true"]
+          ) {
+            for (let attempt = 0; attempt < 2; attempt++) {
+              await assertUncachedControlResponse(`http://127.0.0.1:${port}/${route}`);
             }
           }
         } finally {
