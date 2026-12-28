@@ -168,43 +168,9 @@ describe("cache/keys", () => {
 
     afterEach(() => {
       clearReleaseAssetManifestCache();
-      try {
-        Deno.env.delete("VERYFRONT_RELEASE_ASSET_MANIFEST");
-      } catch (_) { /* env may be read-only in some test configs */ }
     });
 
-    it("flag off: getReadyManifestForRender returns null even when fetcher is registered", () => {
-      try {
-        Deno.env.delete("VERYFRONT_RELEASE_ASSET_MANIFEST");
-      } catch (_) { /* ok */ }
-      registerManifestFetcherForRelease("rel_456", async () => ({
-        state: "ready",
-        manifest_version: 1,
-        manifest: makeManifest(),
-      }));
-      // With flag off, must return null
-      assertEquals(getReadyManifestForRender("rel_456"), null);
-
-      // Cache prefix is byte-identical whether manifestVersion is undefined or not passed
-      const prefixNoManifest = buildRenderCachePrefix(
-        "proj_123",
-        "production",
-        "rel_456",
-        "production",
-      );
-      const prefixWithUndefined = buildRenderCachePrefix(
-        "proj_123",
-        "production",
-        "rel_456",
-        "production",
-        undefined,
-      );
-      assertEquals(prefixNoManifest, prefixWithUndefined);
-    });
-
-    it("flag on + ready manifest: cache prefix gains :m{manifestVersion} suffix", async () => {
-      Deno.env.set("VERYFRONT_RELEASE_ASSET_MANIFEST", "1");
-
+    it("ready manifest: cache prefix gains :m{manifestVersion} suffix", async () => {
       let resolvePromise!: () => void;
       const fetchDone = new Promise<void>((r) => {
         resolvePromise = r;
@@ -238,8 +204,7 @@ describe("cache/keys", () => {
       assertMatch(prefixManifest, /:m1$/);
     });
 
-    it("flag on + no ready manifest: prefix is identical to JIT prefix", () => {
-      Deno.env.set("VERYFRONT_RELEASE_ASSET_MANIFEST", "1");
+    it("no ready manifest: prefix is identical to JIT prefix", () => {
       // No fetcher registered → getReadyManifestForRender returns null
       const manifest = getReadyManifestForRender("rel_456");
       assertEquals(manifest, null);
