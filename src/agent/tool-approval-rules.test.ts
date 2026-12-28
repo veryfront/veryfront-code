@@ -1,5 +1,10 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
+import {
+  assertEquals,
+  assertExists,
+  assertRejects,
+  assertThrows,
+} from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { tool } from "#veryfront/tool";
@@ -37,7 +42,7 @@ describe("agent tool approval rules", () => {
       const [pattern, served] of [
         ["persona__add_*", "persona__create_list_item"],
         ["persona__create_*", "persona__add_list_item"],
-      ]
+      ] as const
     ) {
       const tools = [pattern, ...Array.from({ length: 99 }, (_, i) => `synthetic_${i}`)];
       const rule = {
@@ -69,15 +74,18 @@ describe("agent tool approval rules", () => {
           ?.length,
         50,
       );
+      assertExists(rules);
+      const firstRule = rules[0];
+      assertExists(firstRule);
       assertEquals(described, [rule]);
-      assertEquals(rules?.[0].tools, tools);
-      assertEquals(agentToolApprovalPolicy(rules, { name: served }), rules?.[0].policy);
+      assertEquals(firstRule.tools, tools);
+      assertEquals(agentToolApprovalPolicy(rules, { name: served }), firstRule.policy);
       assertEquals(
         agentToolApprovalPolicy(rules, {
           name: "configured_list_write",
           otherNames: ["unrelated", served],
         }),
-        rules?.[0].policy,
+        firstRule.policy,
       );
       assertEquals(
         agentToolApprovalPolicy(rules, {
@@ -86,7 +94,7 @@ describe("agent tool approval rules", () => {
         }),
         undefined,
       );
-      assertEquals(agentToolApprovalPolicy(rules, { name: "synthetic_98" }), rules?.[0].policy);
+      assertEquals(agentToolApprovalPolicy(rules, { name: "synthetic_98" }), firstRule.policy);
       assertEquals(agentToolApprovalPolicy(rules, { name: "unrelated" }), undefined);
       assertThrows(() =>
         snapshotAgentToolApprovalRules([{ ...rule, tools: [...tools, "extra"] }], "agent", true)

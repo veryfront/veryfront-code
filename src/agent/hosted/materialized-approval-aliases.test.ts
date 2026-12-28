@@ -13,7 +13,8 @@ it("accepts private approval bindings only through hosted runtime construction",
     approvers: [role("admin")],
   };
   assertThrows(
-    () => new AgentRuntime("authored", { tools: {}, toolApproval: [rule] }),
+    () =>
+      new AgentRuntime("authored", { system: "Synthetic task", tools: {}, toolApproval: [rule] }),
     Error,
     "serverResolvedAliases is private hosted metadata",
   );
