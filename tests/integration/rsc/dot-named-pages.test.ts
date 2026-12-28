@@ -10,7 +10,7 @@ import type { HandlerContext } from "#veryfront/types";
 describe("RSC endpoints", () => {
   it("renders a dot-named page only in local development", async () => {
     await withTempDir(async (projectDir) => {
-      for (const name of [".notes", "open"]) {
+      for (const name of [".notes", ".well-known/hello", "open"]) {
         await mkdir(`${projectDir}/app/${name}`, { recursive: true });
         await writeTextFile(
           `${projectDir}/app/${name}/page.tsx`,
@@ -53,7 +53,6 @@ describe("RSC endpoints", () => {
           "render/.notes",
           "stream/.notes",
           "stream/open?page=/.notes",
-          "stream/open?page=%5C.notes",
         ]
       ) {
         assertEquals(
@@ -62,6 +61,16 @@ describe("RSC endpoints", () => {
           endpoint,
         );
       }
+      // A backslash name is not a page's own address, so no context renders it.
+      assertEquals(
+        await statuses("stream/open?page=%5C.notes"),
+        { production: hidden, preview: hidden, local: hidden },
+      );
+      // Previews serve `.well-known` pages; released sites do not.
+      assertEquals(
+        await statuses("render/.well-known/hello"),
+        { production: hidden, preview: shown, local: shown },
+      );
       assertEquals(
         await statuses("render/open"),
         { production: shown, preview: shown, local: shown },

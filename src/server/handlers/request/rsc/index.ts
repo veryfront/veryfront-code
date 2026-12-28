@@ -13,7 +13,7 @@ import type {
 } from "../../types.ts";
 import { isRSCEnabled } from "#veryfront/utils";
 import { handleRSCEndpoint } from "../../../services/rsc/endpoints/index.ts";
-import { shouldHideRoute } from "../route-visibility-policy.ts";
+import { isPageAddress, shouldHideRoute } from "../route-visibility-policy.ts";
 import { applySecurityHeadersWithNonce } from "../api/security-headers.ts";
 import { applyCORSHeaders } from "#veryfront/security";
 import { HTTP_NOT_FOUND, PRIORITY_MEDIUM } from "#veryfront/utils/constants/index.ts";
@@ -30,8 +30,9 @@ import { isHostProjectCodeExecutionAllowed } from "#veryfront/security/project-l
 /** The page an RSC transport names, or undefined for the other endpoints. */
 function requestedPage(endpoint: string, searchParams: URLSearchParams): string | undefined {
   const [, transport, page] = /^(render|page|stream)\/(.*)$/.exec(endpoint) ?? [];
-  // A stream renders its `page` parameter when it has one, where a backslash separates names too.
-  return transport === "stream" ? (searchParams.get("page") ?? page)?.replaceAll("\\", "/") : page;
+  // A stream renders its `page` parameter when it has one, as a path.
+  const streamed = transport === "stream" ? searchParams.get("page") : null;
+  return streamed?.replace(/^\//, "") ?? page;
 }
 
 export class RSCHandler extends BaseHandler {
@@ -66,8 +67,10 @@ export class RSCHandler extends BaseHandler {
           return this.respond(new Response("Not Found", { status: HTTP_NOT_FOUND }));
         }
 
-        // Mirrors the SSR handler, which does not render the same page.
-        if (shouldHideRoute(ctx, requestedPage(endpoint, searchParams) ?? "")) {
+        // Only the page's own address names it here, and the SSR handler's
+        // visibility rule applies.
+        const page = requestedPage(endpoint, searchParams) ?? "";
+        if (!isPageAddress(page) || shouldHideRoute(ctx, page)) {
           return this.respond(new Response("Not Found", { status: HTTP_NOT_FOUND }));
         }
 

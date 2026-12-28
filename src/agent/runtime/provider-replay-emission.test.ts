@@ -1790,7 +1790,7 @@ describe("provider replay checkpoint emission", () => {
     const abortController = new AbortController();
     const stream = await agent(config).stream({
       input: "Answer",
-      abortSignal: abortController.signal,
+      signal: abortController.signal,
     });
     const bodyPromise = stream.toDataStreamResponse().text();
     await waitFor(() => model.callCount > 0, {

@@ -34,7 +34,7 @@ import {
   createCtx,
 } from "#veryfront/server/handlers/request/internal-agent-run.test-helpers.ts";
 import { runWithVerifiedCacheApiCredential } from "./verified-api-credential-context.ts";
-import { buildQueryAwareCacheKey, isValidCacheKey } from "./keys.ts";
+import { isValidCacheKey } from "./keys.ts";
 import { runWithRequestContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 import {
   deleteHostSecret,
@@ -1057,6 +1057,35 @@ it("ApiCacheBackend reports deadline timing for a stalled entry body without req
   }
 });
 
+it("ApiCacheBackend surfaces a pattern delete 503 and accepts a later successful invalidation", async () => {
+  const { ApiCacheBackend } = await importBackend();
+  let requests = 0;
+  installMockFetch((_url, init) => {
+    assertEquals(init?.method, "DELETE");
+    requests++;
+    return Promise.resolve(
+      requests === 1
+        ? Response.json({ slug: "service-unavailable" }, { status: 503 })
+        : Response.json({ ok: true }),
+    );
+  });
+  try {
+    const cache = new ApiCacheBackend({
+      apiBaseUrl: "https://93.184.216.34",
+      apiToken: "test-explicit-token",
+      circuitBreakerName: "api-cache-invalidation-503-test",
+    });
+    await inProject("project-123", async () => {
+      await assertRejects(() => cache.delByPattern("dir:*"), Error, "HTTP 503");
+      assertEquals(requests, 1);
+      assertEquals(await cache.delByPattern("dir:*"), 0);
+      assertEquals(requests, 2);
+    });
+  } finally {
+    restoreMockFetch();
+  }
+});
+
 it("ApiCacheBackend del-pattern timeouts do not open the read breaker", async () => {
   const { ApiCacheBackend } = await importBackend();
   const reads: string[] = [];
@@ -1941,7 +1970,7 @@ it("ApiCacheBackend uses custom keyPrefix", async () => {
   assertEquals(cache.type, "api");
 });
 
-it("ApiCacheBackend safely maps query-aware keys without logging key-derived data", async () => {
+it("ApiCacheBackend safely maps keys with other characters without logging key-derived data", async () => {
   const { ApiCacheBackend } = await importBackend();
   const globals = globalThis as Record<string, unknown>;
   const originalAdapter = globals.__vf_multi_project_adapter;
@@ -1987,14 +2016,8 @@ it("ApiCacheBackend safely maps query-aware keys without logging key-derived dat
       keyPrefix: "prefix",
       circuitBreakerName: "api-cache-malformed-key-test",
     });
-    const rawKey = buildQueryAwareCacheKey(
-      "/reset/token/secret123",
-      new URL(
-        "https://example.test/reset/token/secret123?access_token=secret%20value",
-      ),
-      { policy: "include-all" },
-    );
-    assertEquals(rawKey.includes("*"), true);
+    const rawKey = "/reset/token/secret123:q:access_token-secret*20value";
+    assertEquals(isValidCacheKey(rawKey), false);
 
     await cache.get(rawKey);
     await cache.getBatch([rawKey]);

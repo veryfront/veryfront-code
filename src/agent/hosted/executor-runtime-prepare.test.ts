@@ -1612,7 +1612,7 @@ describe("executor runtime preparation", () => {
           remoteToolSources: new Map([["api", {
             id: "api",
             listTools: (context) => {
-              listingSignal = context?.abortSignal;
+              listingSignal = context?.signal;
               listingSignal?.addEventListener("abort", () => {
                 listing.reject(new Error("Synthetic listing cancellation"));
               }, { once: true });

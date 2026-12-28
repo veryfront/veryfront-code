@@ -1,6 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertMatch, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { INTEGRATION_SUBCOMMANDS } from "../integration/command.ts";
 import {
   extractFishFlags,
   extractLongFlags,
@@ -100,6 +101,13 @@ describe("Completions Command", () => {
   });
 
   describe("generateBashCompletions", () => {
+    it("adds integration subcommands only at the second argument", () => {
+      const branch = /integration\)(.*?) ;;/s.exec(generateBashCompletions())?.[1] ?? "";
+      assertStringIncludes(branch, "if [[ $COMP_CWORD -eq 2 ]]");
+      assertStringIncludes(branch, `subcommands="${INTEGRATION_SUBCOMMANDS.join(" ")}"`);
+      assertStringIncludes(branch, 'compgen -W "$subcommands --project');
+    });
+
     it("includes command names", () => {
       const script = generateBashCompletions();
       assertEquals(script.includes("deploy"), true);
@@ -138,6 +146,20 @@ describe("Completions Command", () => {
   });
 
   describe("generateZshCompletions", () => {
+    it("completes the first integration argument alongside its flags", () => {
+      const branch = /integration\)(.*?) ;;/s.exec(generateZshCompletions())?.[1] ?? "";
+      assertStringIncludes(branch, "if (( CURRENT == 2 ))");
+      assertStringIncludes(branch, `subcommands="${INTEGRATION_SUBCOMMANDS.join(" ")}"`);
+      assertStringIncludes(branch, `_arguments "1:subcommand:($subcommands)" '*:arg:()'`);
+      assertStringIncludes(branch, "--project[");
+    });
+
+    it("quotes apostrophes so Zsh can parse the script", () => {
+      const script = generateZshCompletions();
+      assertMatch(script, /\$'\w+:[^'\n]*\\'/);
+      assertMatch(script, /\$'--[\w-]+\[[^'\n]*\\'/);
+    });
+
     it("includes compdef", () => {
       const script = generateZshCompletions();
       assertEquals(script.includes("#compdef veryfront"), true);
@@ -167,6 +189,17 @@ describe("Completions Command", () => {
   });
 
   describe("generateFishCompletions", () => {
+    it("offers integration subcommands only immediately after integration", () => {
+      const script = generateFishCompletions();
+      assertStringIncludes(
+        script,
+        `-n '__fish_seen_subcommand_from integration; and test (count (commandline -opc)) -eq 2' -f -a '${
+          INTEGRATION_SUBCOMMANDS.join(" ")
+        }'`,
+      );
+      assertStringIncludes(script, "-n '__fish_seen_subcommand_from integration' -l 'project'");
+    });
+
     it("includes complete commands", () => {
       const script = generateFishCompletions();
       assertEquals(script.includes("complete -c veryfront"), true);

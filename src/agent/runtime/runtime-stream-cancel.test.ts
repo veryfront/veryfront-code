@@ -3,7 +3,7 @@ import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.t
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { delay, waitFor } from "#veryfront/testing/deno-compat.ts";
 import { __subscribeLogRecordEmitter, type LogEntry } from "#veryfront/utils/logger/logger.ts";
-import { tool } from "#veryfront/tool";
+import { tool, type ToolExecutionContext } from "#veryfront/tool";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import type { ModelRuntime } from "#veryfront/provider";
 import { agent } from "../index.ts";
@@ -543,6 +543,55 @@ describe("agent runtime stream cancellation (#2334)", () => {
       streamErrors.stop();
     }
   });
+
+  for (const mode of ["stream", "generate"] as const) {
+    for (const name of ["signal", "abortSignal"]) {
+      for (const cancelled of ["run", "context"] as const) {
+        it(`${mode}: the ${cancelled} signal cancels tools when the context has its own ${name}`, async () => {
+          const toolId = `waits_${mode}_${name}_${cancelled}`;
+          const controllers = { run: new AbortController(), context: new AbortController() };
+          const seen: unknown[] = [];
+          const assistant = agent({
+            model: "hosted/cancel-context-signal",
+            system: "cancel context signal test",
+            tools: {
+              [toolId]: tool({
+                id: toolId,
+                description: "Cancels one of the signals and reports what it sees",
+                inputSchema: defineSchema((v) => v.object({}))(),
+                execute: (_input, context) => {
+                  const { signal, abortSignal } = context as ToolExecutionContext & {
+                    abortSignal?: AbortSignal;
+                  };
+                  seen.push(signal?.aborted, abortSignal?.aborted);
+                  controllers[cancelled].abort();
+                  seen.push(signal?.aborted, abortSignal?.aborted);
+                  return { ok: true };
+                },
+              }),
+            },
+            resolveModelTransport: async () => ({
+              model: scriptedModel([
+                { toolCalls: [{ id: "slow-1", name: toolId, input: {} }] },
+                { text: "done" },
+              ], { modelId: "hosted/cancel-context-signal", only: mode }),
+            }),
+          });
+          const input = {
+            input: "run the tool",
+            context: { [name]: controllers.context.signal },
+            signal: controllers.run.signal,
+          };
+          const running = mode === "stream"
+            ? assistant.stream(input).then((result) => result.toDataStreamResponse().text())
+            : assistant.generate(input);
+          // Cancelling the run also ends it.
+          await running.catch(() => undefined);
+          assertEquals(seen, [false, false, true, true]);
+        });
+      }
+    }
+  }
 
   it("cancelling while a tool is executing does not raise an unhandled AbortError", async () => {
     let releaseTool: (() => void) | undefined;

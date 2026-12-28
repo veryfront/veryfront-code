@@ -7,12 +7,18 @@ import type { ApplicationIdentity } from "#veryfront/security/application-auth/t
 
 export { parseCookies };
 
+/** Names the context had before 0.1.1296. Deployed routes still read them. */
+export interface LegacyRequestContext {
+  /** `request` */
+  req: Request;
+  /** `identity` */
+  applicationIdentity: ApplicationIdentity | null;
+}
+
 /** Context object passed to API route handlers. */
 export interface APIContext {
   request: Request;
-  req: Request;
   identity?: ApplicationIdentity | null;
-  applicationIdentity?: ApplicationIdentity | null;
   params: Record<string, string | string[]>;
   query: URLSearchParams;
   cookies: Record<string, string>;
@@ -130,7 +136,7 @@ export function createContext(
   const body = createBodyReader(request);
   const text = createTextHelper();
 
-  return {
+  const context: APIContext & LegacyRequestContext = {
     request,
     req: request,
     identity,
@@ -146,6 +152,7 @@ export function createContext(
     fs,
     env,
   };
+  return context;
 }
 
 /**

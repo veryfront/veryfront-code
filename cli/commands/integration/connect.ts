@@ -1,5 +1,5 @@
 import { defineError, INVALID_ARGUMENT, retryWithBackoff } from "veryfront/errors";
-import type { IntegrationClient, IntegrationConnectionStatus } from "veryfront/integrations";
+import type { ConnectionStatus, IntegrationClient } from "veryfront/integrations";
 import { canOpenBrowser, openBrowser } from "../../auth/browser.ts";
 import { getCallbackUrl } from "../../auth/callback-server.ts";
 import {
@@ -9,6 +9,7 @@ import {
 import { createIntegrationCallbackHandler, type IntegrationCallback } from "./callback.ts";
 import {
   collectIntegrationRows,
+  connectionStatusOutput,
   type IntegrationCommandOptions,
   requireIntegrationTarget,
 } from "./command.ts";
@@ -31,10 +32,10 @@ export interface IntegrationConnectDependencies {
   startReceiver?: typeof startLoopbackCallbackServer<IntegrationCallback>;
   now?: () => number;
 }
-function identity(status: IntegrationConnectionStatus): { id?: string; generation?: string } {
+function identity(status: ConnectionStatus): { id?: string; generation?: string } {
   return {
-    id: status.connection_id ?? status.connectionId,
-    generation: status.connection_generation_id ?? status.connectionGenerationId,
+    id: status.connectionId ?? undefined,
+    generation: status.connectionGenerationId ?? undefined,
   };
 }
 export async function connectIntegration(
@@ -46,7 +47,7 @@ export async function connectIntegration(
   const integration = requireIntegrationTarget(options);
   const now = dependencies.now ?? Date.now;
   let receiver: LoopbackCallbackServer<IntegrationCallback> | undefined;
-  let before: IntegrationConnectionStatus | undefined;
+  let before: ConnectionStatus | undefined;
   let deadline = 0;
   let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
   const localDeadline = new AbortController();
@@ -60,7 +61,7 @@ export async function connectIntegration(
   try {
     const handoff = await client.connect(integration, {
       scope: options.scope,
-      abortSignal: connectSignal,
+      signal: connectSignal,
       redirectUri: async () => {
         signal?.throwIfAborted();
         if (options.noBrowser) {
@@ -83,7 +84,7 @@ export async function connectIntegration(
               "Browser access is unavailable. Use --no-browser --redirect-uri <uri> for an explicit handoff.",
           });
         }
-        before = await client.status(integration, options.scope);
+        before = await client.getConnectionStatus(integration, options.scope);
         const nonce = crypto.randomUUID();
         receiver = await (dependencies.startReceiver ?? startLoopbackCallbackServer)({
           handle: createIntegrationCallbackHandler({
@@ -162,11 +163,11 @@ export async function connectIntegration(
     try {
       return await retryWithBackoff(async () => {
         propagationSignal.throwIfAborted();
-        const status = await client.status(integration, options.scope, {
-          abortSignal: propagationSignal,
+        const status = await client.getConnectionStatus(integration, options.scope, {
+          signal: propagationSignal,
         });
         const connections = await collectIntegrationRows(
-          client.listConnections(integration, { abortSignal: propagationSignal }),
+          client.listConnections(integration, { signal: propagationSignal }),
         );
         propagationSignal.throwIfAborted();
         const current = identity(status), previous = before ? identity(before) : {};
@@ -184,7 +185,7 @@ export async function connectIntegration(
           integration,
           scope: options.scope,
           connection: observed,
-          connection_status: status,
+          connection_status: connectionStatusOutput(status),
         };
       }, {
         maxAttempts: 4,

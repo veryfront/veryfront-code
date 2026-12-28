@@ -1,5 +1,6 @@
 import { createProxyContextHeaders, type ProxyContext } from "./handler.ts";
 import { type ProxyRequestInit, withProxyStreamingBodyDuplex } from "./request-init.ts";
+import { getProxyRequestId } from "./logger.ts";
 import { isControlPlaneRunDispatchPost } from "./retry.ts";
 import { injectContext } from "./tracing.ts";
 
@@ -30,6 +31,11 @@ export function createSplitForwardRequestInit(
   pathname = new URL(request.url).pathname,
 ): ProxyRequestInit & { client?: Deno.HttpClient } {
   const headers = createProxyContextHeaders(request.headers, context);
+  // The server adopts x-request-id as its own request ID. Sending the proxy's
+  // makes a server error row share the ID of the proxy access row for the
+  // same request, so a 5xx can be attributed to the component that failed.
+  const requestId = getProxyRequestId();
+  if (requestId) headers.set("x-request-id", requestId);
   injectContext(headers);
   const init = withProxyStreamingBodyDuplex({
     method: request.method,

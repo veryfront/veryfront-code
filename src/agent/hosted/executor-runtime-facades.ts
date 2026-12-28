@@ -1,3 +1,4 @@
+import { signalFields } from "#veryfront/utils/legacy-signal.ts";
 import { readOwnProperty } from "#veryfront/security/own-data-property.ts";
 import { readToolApprovalMetadata } from "#veryfront/tool/approval.ts";
 import { readToolDiscoveryMetadata } from "#veryfront/tool/discovery-metadata.ts";
@@ -176,7 +177,7 @@ export async function createExecutorRuntimeFacades(options: {
         remoteToolSources.set(source.id, source);
         continue;
       }
-      const definitions = await source.listTools({ abortSignal: signal });
+      const definitions = await source.listTools({ ...signalFields(signal) });
       const tools = buildHostTools(source, definitions);
       hostTools.set(source.id, tools);
     }

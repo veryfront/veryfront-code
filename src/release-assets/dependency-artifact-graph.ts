@@ -1,3 +1,5 @@
+import { basename, dirname, resolve } from "node:path";
+import { build } from "#veryfront/extensions/bundler/helper.ts";
 import { ensureDefaultBundlerContracts } from "#veryfront/extensions/bundler/defaults.ts";
 import { parseImports, replaceSpecifiers } from "#veryfront/transforms/esm/lexer.ts";
 import { computeHashBytes } from "#veryfront/utils";
@@ -38,6 +40,8 @@ const CSS_REFERENCE_PATTERN =
   /@import\s+(?:url\(\s*)?["']?([^"')\s;]+)["']?\s*\)?|url\(\s*["']?([^"')\s]+)["']?\s*\)/gi;
 const SOURCE_MAP_REFERENCE_PATTERN =
   /(?:\/\/[#@]\s*sourceMappingURL=([^\s]+)|\/\*[#@]\s*sourceMappingURL=([^*\s]+)\s*\*\/)/gi;
+const TRAILING_EXTERNAL_SOURCE_MAP_PATTERN =
+  /(^|\r?\n)[\t ]*\/\/[#@][\t ]*sourceMappingURL=(?!data:)[^"'`\s]+\s*$/;
 const MODULE_RELATIVE_ASSET_PATTERN =
   /new\s+URL\(\s*["'`]([^"'`]+)["'`]\s*,\s*import\.meta\.url\s*\)/i;
 
@@ -61,6 +65,14 @@ function assertNoUnsupportedReferences(module: DependencyArtifactSourceModule): 
       "Dependency artifact contains an unsupported module-relative asset reference",
     );
   }
+}
+
+/**
+ * Drop the trailing external source map comment esm.sh adds to its modules.
+ * Only developer tools read it, and the map is not part of the artifact.
+ */
+export function stripTrailingSourceMapComment(code: string): string {
+  return code.replace(TRAILING_EXTERNAL_SOURCE_MAP_PATTERN, "$1");
 }
 
 function cssSpecifiers(code: string): string[] {
@@ -294,26 +306,210 @@ async function materializeModuleGraph(
   };
 }
 
-/** Materialize every entry in a strict graph with one shared set of content hashes. */
-export async function materializeDependencyArtifactEntries(
-  input: Pick<
+interface StrictGraphInput extends
+  Pick<
     MaterializeModuleGraphInput,
     "modules" | "entryIds" | "maxAssetBytes" | "resolveImport"
-  >,
-) {
-  return await materializeModuleGraph({
-    modules: input.modules,
-    entryIds: input.entryIds,
-    maxAssetBytes: input.maxAssetBytes,
-    resolveImport: input.resolveImport,
-    validateCompleteGraph: true,
+  > {
+  signal?: AbortSignal;
+  maxTotalBytes?: number;
+}
+
+function compareIds(a: string, b: string): number {
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
+const MODULE_REFERENCE = "vf-dependency:";
+
+// Tarjan's components depend only on edges, never on the requested root set.
+async function cyclicComponents(input: StrictGraphInput): Promise<string[][]> {
+  const edges = new Map<string, string[]>();
+  for (const [id, module] of input.modules) {
+    const children: string[] = [];
+    for (const specifier of await readDependencyArtifactModuleSpecifiers(module)) {
+      const resolution = input.resolveImport(specifier, module);
+      if (resolution.kind === "module") children.push(resolution.moduleId);
+    }
+    edges.set(id, children);
+  }
+  const indices = new Map<string, number>();
+  const low = new Map<string, number>();
+  const stack: string[] = [];
+  const active = new Set<string>();
+  const components: string[][] = [];
+  function visit(id: string) {
+    indices.set(id, indices.size);
+    low.set(id, indices.get(id)!);
+    stack.push(id);
+    active.add(id);
+    for (const child of edges.get(id) ?? []) {
+      if (!indices.has(child)) {
+        visit(child);
+        low.set(id, Math.min(low.get(id)!, low.get(child)!));
+      } else if (active.has(child)) low.set(id, Math.min(low.get(id)!, indices.get(child)!));
+    }
+    if (low.get(id) !== indices.get(id)) return;
+    const component: string[] = [];
+    let member: string;
+    do {
+      member = stack.pop()!;
+      active.delete(member);
+      component.push(member);
+    } while (member !== id);
+    if (component.length > 1 || edges.get(id)?.includes(id)) {
+      components.push(component.toSorted(compareIds));
+    }
+  }
+  for (const id of [...input.modules.keys()].sort(compareIds)) if (!indices.has(id)) visit(id);
+  return components;
+}
+
+async function bundleComponent(input: StrictGraphInput, ids: string[]) {
+  const virtualIds = new Map(ids.map((id, index) => [id, `module-${index}`]));
+  const sourceIds = new Map(ids.map((id) => [virtualIds.get(id)!, id]));
+  const externalSpecifiers = new Set<string>();
+  const outdir = resolve(".dependency-artifact-output");
+  const result = await build({
+    entryPoints: Object.fromEntries(
+      ids.map((id, index) => [`entry-${index}`, virtualIds.get(id)!]),
+    ),
+    outdir,
+    bundle: true,
+    splitting: true,
+    format: "esm",
+    platform: "browser",
+    target: "es2022",
+    minify: true,
+    legalComments: "inline",
+    write: false,
+    signal: input.signal,
+    logLevel: "silent",
+    plugins: [{
+      name: "dependency-artifact-graph",
+      setup(plugin) {
+        plugin.onResolve({ filter: /.*/ }, (args) => {
+          if (args.kind === "entry-point" && sourceIds.has(args.path)) {
+            return { path: args.path, namespace: "dependency-artifact" };
+          }
+          const parent = input.modules.get(sourceIds.get(args.importer)!);
+          if (!parent) {
+            throw new DependencyArtifactGraphError("graph_incomplete", "Missing importer");
+          }
+          const resolution = input.resolveImport(args.path, parent);
+          if (resolution.kind === "external") {
+            externalSpecifiers.add(args.path);
+            return { path: args.path, external: true };
+          }
+          if (resolution.kind !== "module" || !input.modules.has(resolution.moduleId)) {
+            throw new DependencyArtifactGraphError(
+              "graph_incomplete",
+              "Missing dependency artifact import",
+            );
+          }
+          const internal = virtualIds.get(resolution.moduleId);
+          // Imports leaving this component retain their canonical asset identity.
+          return internal
+            ? { path: internal, namespace: "dependency-artifact" }
+            : { path: MODULE_REFERENCE + encodeURIComponent(resolution.moduleId), external: true };
+        });
+        plugin.onLoad({ filter: /.*/, namespace: "dependency-artifact" }, (args) => {
+          const module = input.modules.get(sourceIds.get(args.path)!)!;
+          if (module.contentType !== "text/javascript") {
+            throw new DependencyArtifactGraphError(
+              "unsupported_asset_reference",
+              "Cyclic bundles require JavaScript",
+            );
+          }
+          return { contents: module.code, loader: "js" };
+        });
+      },
+    }],
   });
+  const componentHash = await computeHashBytes(new TextEncoder().encode(JSON.stringify(ids)));
+  const outputIds = new Map(result.outputFiles.map((output) => {
+    const index = ids.findIndex((_, i) => output.path === resolve(outdir, `entry-${i}.js`));
+    return [
+      output.path,
+      index === -1 ? `vf-bundle:${componentHash}/${basename(output.path)}` : ids[index]!,
+    ] as const;
+  }));
+  const modules = new Map<string, DependencyArtifactSourceModule>();
+  const outputPaths = new Map<string, string>();
+  for (const output of result.outputFiles) {
+    const id = outputIds.get(output.path)!;
+    modules.set(id, { id, code: output.text, contentType: "text/javascript" });
+    outputPaths.set(id, output.path);
+  }
+  return { modules, outputPaths, outputIds, externalSpecifiers };
+}
+
+async function bundleCyclicGraph(input: StrictGraphInput): Promise<MaterializedModuleGraph> {
+  input.signal?.throwIfAborted();
+  await ensureDefaultBundlerContracts();
+  const modules = new Map(input.modules);
+  const resolvers = new Map<string, StrictGraphInput["resolveImport"]>();
+  for (const ids of await cyclicComponents(input)) {
+    const bundled = await bundleComponent(input, ids);
+    for (const [id, module] of bundled.modules) {
+      modules.set(id, module);
+      resolvers.set(id, (specifier, parent) => {
+        if (bundled.externalSpecifiers.has(specifier)) return { kind: "external" };
+        if (specifier.startsWith(MODULE_REFERENCE)) {
+          return {
+            kind: "module",
+            moduleId: decodeURIComponent(specifier.slice(MODULE_REFERENCE.length)),
+          };
+        }
+        const path = resolve(dirname(bundled.outputPaths.get(parent.id)!), specifier);
+        return { kind: "module", moduleId: bundled.outputIds.get(path) ?? specifier };
+      });
+    }
+  }
+  const materialized = await materializeModuleGraph({
+    ...input,
+    modules,
+    validateCompleteGraph: true,
+    resolveImport(specifier, parent) {
+      return (resolvers.get(parent.id) ?? input.resolveImport)(specifier, parent);
+    },
+  });
+  // Synthetic chunks are keyed by their final asset URL in the vendor contract.
+  for (const asset of materialized.assets) {
+    if (!input.modules.has(asset.sourceId)) {
+      asset.sourceId = releaseAssetUrl(asset.contentHash, "js");
+    }
+  }
+  input.signal?.throwIfAborted();
+  if (
+    materialized.assets.reduce((sum, asset) => sum + asset.size, 0) >
+      (input.maxTotalBytes ?? Infinity)
+  ) {
+    throw new DependencyArtifactGraphError(
+      "graph_total_size_limit",
+      "Dependency artifact graph exceeds the total size limit",
+    );
+  }
+  return materialized;
+}
+
+/** Materialize every entry in a strict graph with one shared set of content hashes. */
+export async function materializeDependencyArtifactEntries(input: StrictGraphInput) {
+  try {
+    return await materializeModuleGraph({ ...input, validateCompleteGraph: true });
+  } catch (error) {
+    if (!(error instanceof DependencyArtifactGraphError) || error.failureCode !== "graph_cycle") {
+      throw error;
+    }
+    return await bundleCyclicGraph(input);
+  }
 }
 
 export async function materializeDependencyArtifactGraph(input: {
   modules: ReadonlyMap<string, DependencyArtifactSourceModule>;
   rootId: string;
   maxAssetBytes: number;
+  maxTotalBytes?: number;
+  signal?: AbortSignal;
   resolveImport(
     specifier: string,
     parent: DependencyArtifactSourceModule,

@@ -1,3 +1,5 @@
+import { readSignal, signalFields } from "#veryfront/utils/legacy-signal.ts";
+import { readAgentAvatarUrl } from "#veryfront/agent/runtime-agent-config.ts";
 import { readStructuredAgentOutput } from "../output-schema.ts";
 /**
  * Agent Composition and Registry
@@ -45,6 +47,7 @@ const DELEGATED_STREAM_CONTEXT_EXCLUSIONS = new Set([
   "progressToken",
   "runId",
   "runIdBindsToolAuthorization",
+  "signal",
   "toolCallId",
 ]);
 
@@ -83,13 +86,11 @@ async function runAgentAsStreamingTool(
   // recomputing it per chunk would repeat the work on the stream's hot path.
   const childIdentity: InvokeAgentStreamIdentity = {
     ...(agent.config.name ? { agentName: agent.config.name } : {}),
-    ...(agent.config.avatarUrl ?? agent.config.avatar_url
-      ? { avatarUrl: agent.config.avatarUrl ?? agent.config.avatar_url }
-      : {}),
+    ...(readAgentAvatarUrl(agent.config) ? { avatarUrl: readAgentAvatarUrl(agent.config) } : {}),
   };
   const execute = async (): Promise<AgentResponse> => {
     let finalResponse: AgentResponse | undefined;
-    const signal = control?.signal ?? context?.abortSignal;
+    const signal = control?.signal ?? readSignal(context);
     const model = getAgentExecutionConfig(agent.config).model;
     const admission: ApplicationInferenceRuntimeAdmission =
       !control?.resolveModelRuntime && mayRequireApplicationInferenceRuntime(model)
@@ -139,7 +140,7 @@ async function runAgentAsStreamingTool(
       const streamInput = {
         input,
         ...(streamContext ? { context: streamContext } : {}),
-        abortSignal: privateRuntime?.signal ?? signal,
+        ...signalFields(privateRuntime?.signal ?? signal),
         onFinish: (response: AgentResponse) => {
           finalResponse = response;
         },

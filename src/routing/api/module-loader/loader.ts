@@ -63,7 +63,7 @@ import {
   projectBuildLimitRefusalCount,
 } from "./source-analysis-pool.ts";
 import type { APIRoute, LoadHostModuleOptions, LoadModuleOptions } from "./types.ts";
-import { createError, toError } from "#veryfront/errors";
+import { API_ROUTE_ERROR, createError, toError, VeryfrontError } from "#veryfront/errors";
 import { tryResolve as tryResolveExtensionContract } from "#veryfront/extensions/contracts.ts";
 import { parseExtensionManifest } from "#veryfront/extensions/manifest-reader.ts";
 import { getEsbuildLoader } from "#veryfront/utils/path-utils.ts";
@@ -104,6 +104,11 @@ import {
   type ProjectSourceSnapshot,
   rethrowProjectBoundaryViolation,
 } from "./project-source-snapshot.ts";
+import {
+  ContentCompileError,
+  type ContentCompileInput,
+  withCompiledContent,
+} from "./compiled-content-source.ts";
 import { tryGetRegistryScopeId } from "#veryfront/cache/cache-key-builder.ts";
 import { registerLRUCache } from "#veryfront/cache/registry.ts";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
@@ -196,9 +201,14 @@ export function loadHandlerModule(options: LoadHostModuleOptions): Promise<APIRo
  * Build an API route without importing or evaluating project code in the host
  * realm. Shared runtimes pass this immutable source snapshot to the project
  * worker, which rehashes and evaluates it under tenant-scoped permissions.
+ * Only the API request handler opts into typed size diagnostics. Other project
+ * work keeps the generic build error and the module-naming loader log.
  */
-export function prepareHandlerModule(options: LoadModuleOptions): Promise<PreparedWorkerModule> {
-  return prepareWorkerModule(options, "route");
+export function prepareHandlerModule(
+  options: LoadModuleOptions,
+  diagnostics: { reportSizeError?: boolean } = {},
+): Promise<PreparedWorkerModule> {
+  return prepareWorkerModule(options, "route", {}, diagnostics.reportSizeError);
 }
 
 /**
@@ -234,6 +244,8 @@ export function prepareRenderModule(
   options: RenderModuleOptions & {
     /** The page's layouts, innermost first, bundled into the same graph. */
     layoutPaths?: readonly string[];
+    /** How the page's Markdown and MDX modules compile. */
+    content?: ReadonlyMap<string, ContentCompileInput>;
   },
 ): Promise<PreparedRenderModule> {
   for (const layoutPath of options.layoutPaths ?? []) {
@@ -242,6 +254,7 @@ export function prepareRenderModule(
   const stylesheets: CSSImportReference[] = [];
   return prepareWorkerModule(options, "render", {
     renderLayoutPaths: options.layoutPaths ?? [],
+    renderContent: options.content,
     renderStylesheets: stylesheets,
     renderDependencies: options.dependencies,
   })
@@ -272,7 +285,21 @@ export interface PreparedRenderModule {
 /** An import specifier for `target` from a module at `fromFile`. */
 function relativeImportSpecifier(fromFile: string, target: string): string {
   const specifier = pathHelper.relative(pathHelper.dirname(fromFile), target).replaceAll("\\", "/");
-  return specifier.startsWith(".") ? specifier : `./${specifier}`;
+  return /^\.\.?\//.test(specifier) ? specifier : `./${specifier}`;
+}
+
+/** A permanent size failure, distinct from a transient project build limit. */
+export class PreparedHandlerSizeError extends VeryfrontError {
+  constructor(bytes: number) {
+    const limit = MAX_WORKER_MODULE_SOURCE_BYTES;
+    super(
+      `The prepared API handler is ${bytes} bytes and exceeds the ${
+        limit / (1024 * 1024)
+      } MiB (${limit} bytes) worker limit. ` +
+        "Bundled packages and shared code count toward this limit. Remove unused imports or use smaller packages.",
+      API_ROUTE_ERROR,
+    );
+  }
 }
 
 const PREPARED_MODULE_LABELS = {
@@ -292,6 +319,7 @@ const PREPARED_MODULE_SPANS = {
 /** What only a build for a page render takes. */
 interface RenderBuildOptions {
   renderLayoutPaths?: readonly string[];
+  renderContent?: ReadonlyMap<string, ContentCompileInput>;
   renderStylesheets?: CSSImportReference[];
   renderDependencies?: Readonly<Record<string, string>>;
 }
@@ -300,6 +328,7 @@ function prepareWorkerModule(
   options: LoadModuleOptions,
   kind: keyof typeof PREPARED_MODULE_LABELS,
   render: RenderBuildOptions = {},
+  reportSizeError = false,
 ): Promise<PreparedWorkerModule> {
   return withSpan(
     PREPARED_MODULE_SPANS[kind],
@@ -337,6 +366,7 @@ function prepareWorkerModule(
         );
         const bytes = new TextEncoder().encode(source);
         if (bytes.byteLength > MAX_WORKER_MODULE_SOURCE_BYTES) {
+          if (reportSizeError) throw new PreparedHandlerSizeError(bytes.byteLength);
           throw new TypeError(
             `Prepared ${label} exceeds the ${MAX_WORKER_MODULE_SOURCE_BYTES}-byte worker limit`,
           );
@@ -346,7 +376,9 @@ function prepareWorkerModule(
           sha256: await computeHash(source),
         });
       } catch (error: unknown) {
-        if (error instanceof ProjectBuildLimitError) throw error;
+        if (error instanceof ProjectBuildLimitError || error instanceof PreparedHandlerSizeError) {
+          throw error;
+        }
         const errorMsg = redactedErrorMessage(error);
         logger.error(
           `Failed to prepare isolated ${label} ${
@@ -2470,11 +2502,13 @@ function buildTranspiledModuleSourceUncached(options: {
    * module graph instead of the page alone (worker render modules only).
    */
   renderLayoutPaths?: readonly string[];
+  /** How a worker render module's Markdown and MDX files compile. */
+  renderContent?: ReadonlyMap<string, ContentCompileInput>;
   /** Receives the stylesheets a worker render module imports. */
   renderStylesheets?: CSSImportReference[];
   /** The package map to build with instead of the project's `package.json`. */
   renderDependencies?: Readonly<Record<string, string>>;
-}, sourceSnapshot: ProjectSourceSnapshot): Promise<string> {
+}, projectSource: ProjectSourceSnapshot): Promise<string> {
   const {
     projectDir,
     adapter,
@@ -2498,6 +2532,9 @@ function buildTranspiledModuleSourceUncached(options: {
   const renderLayoutPaths = options.renderLayoutPaths?.map((layoutPath) =>
     pathHelper.resolve(layoutPath)
   );
+  const sourceSnapshot = workerRender
+    ? withCompiledContent(projectSource, projectDir, options.renderContent)
+    : projectSource;
   return withSpan(
     "api.buildTranspiledModuleSource",
     async () => {
@@ -3157,6 +3194,7 @@ async function readFileWithExtensions(
       return { filePath, contents };
     } catch (error) {
       if (error instanceof ProjectBoundaryViolationError) throw error;
+      if (error instanceof ContentCompileError) throw error;
       /* expected: trying next file extension candidate */
     }
   }

@@ -1488,6 +1488,42 @@ describe("server/handlers/request/ssr/ssr.handler", () => {
       assertEquals(statted.some((path) => path.endsWith("/pages")), false);
     });
 
+    it("preserves completed boundary HTML when the cause is execution unavailable", async () => {
+      const mockService = createMockSSRService({
+        renderPage: () =>
+          Promise.resolve({
+            status: 500,
+            html: "<html><body>segment boundary</body></html>",
+            isStreaming: false,
+            cacheStrategy: "no-cache" as const,
+            failure: {
+              kind: "app-router-error-boundary",
+              html: "<html><body>segment boundary</body></html>",
+              error: isolatedRenderUnsupported("page feature"),
+            } as const,
+            slug: "broken",
+          }),
+      });
+      const adapter = createMockAdapter();
+      const statted: string[] = [];
+      const inner = adapter.fs.stat;
+      adapter.fs.stat = (path: string) => {
+        statted.push(path);
+        return inner(path);
+      };
+      const handler = new SSRHandler(mockService);
+
+      const result = await handler.handle(
+        new Request("http://localhost/broken"),
+        makeCtx({ adapter }),
+      );
+
+      assertEquals(result.continue, false);
+      assertEquals(result.response!.status, 500);
+      assertStringIncludes(await result.response!.text(), "segment boundary");
+      assertEquals(statted.some((path) => path.endsWith("/pages")), false);
+    });
+
     it("passes slug correctly from URL to service", async () => {
       let capturedOptions: SSRRenderOptions | null = null;
       const mockService = createMockSSRService({

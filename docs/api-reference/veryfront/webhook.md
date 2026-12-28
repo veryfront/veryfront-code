@@ -51,16 +51,16 @@ export default webhook({
 
 ### Types
 
-| Name                           | Description                                                                | Source                                                                                   |
-| ------------------------------ | -------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `PreparedWebhookInvocation`    | **Beta.** Owned, cloud-compatible inputs for one local webhook target run. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/webhook/runtime.ts)   |
-| `WebhookAgentConversationMode` | Hosted conversation behavior for an agent-target webhook.                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/webhook/types.ts)     |
-| `WebhookAgentMessageMapping`   | Prompt and optional hosted conversation mapping for an agent target.       | [source](https://github.com/veryfront/veryfront-code/blob/main/src/webhook/types.ts)     |
-| `WebhookConfig`                | Author-facing webhook configuration accepted by `webhook`.                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/webhook/types.ts)     |
-| `WebhookDefinition`            | Validated source definition for one webhook trigger.                       | [source](https://github.com/veryfront/veryfront-code/blob/main/src/webhook/types.ts)     |
-| `WebhookDiscoveryOptions`      | **Beta.** Inputs for deterministic source webhook discovery.               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/webhook/discovery.ts) |
-| `WebhookDiscoveryResult`       | **Beta.** Valid webhooks and bounded per-file discovery diagnostics.       | [source](https://github.com/veryfront/veryfront-code/blob/main/src/webhook/discovery.ts) |
-| `WebhookEventFilter`           | Optional gate evaluated before a webhook target starts.                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/webhook/types.ts)     |
-| `WebhookEventFilterCondition`  | One dot-path comparison against the webhook JSON payload.                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/webhook/types.ts)     |
-| `WebhookEventFilterMode`       | Whether every filter condition or at least one condition must match.       | [source](https://github.com/veryfront/veryfront-code/blob/main/src/webhook/types.ts)     |
-| `WebhookEventFilterOperator`   | Comparisons supported by hosted and local webhook filtering.               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/webhook/types.ts)     |
+| Name                           | Description                                                                            | Source                                                                                   |
+| ------------------------------ | -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `PreparedWebhookInvocation`    | **Beta.** Owned, cloud-compatible inputs for one local webhook target run.             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/webhook/runtime.ts)   |
+| `WebhookAgentConversationMode` | Hosted conversation behavior for an agent-target webhook.                              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/webhook/types.ts)     |
+| `WebhookAgentMessageMapping`   | Prompt for an agent target. Set `conversationMode` and `conversationId` on the target. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/webhook/types.ts)     |
+| `WebhookConfig`                | Author-facing webhook configuration accepted by `webhook`.                             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/webhook/types.ts)     |
+| `WebhookDefinition`            | Validated source definition for one webhook trigger.                                   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/webhook/types.ts)     |
+| `WebhookDiscoveryOptions`      | **Beta.** Inputs for deterministic source webhook discovery.                           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/webhook/discovery.ts) |
+| `WebhookDiscoveryResult`       | **Beta.** Valid webhooks and bounded per-file discovery diagnostics.                   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/webhook/discovery.ts) |
+| `WebhookEventFilter`           | Optional gate evaluated before a webhook target starts.                                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/webhook/types.ts)     |
+| `WebhookEventFilterCondition`  | One dot-path comparison against the webhook JSON payload.                              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/webhook/types.ts)     |
+| `WebhookEventFilterMode`       | Whether every filter condition or at least one condition must match.                   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/webhook/types.ts)     |
+| `WebhookEventFilterOperator`   | Comparisons supported by hosted and local webhook filtering.                           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/webhook/types.ts)     |

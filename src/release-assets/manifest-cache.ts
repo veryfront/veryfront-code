@@ -7,10 +7,6 @@
  * replaced; non-ready / missing results are cached for a short TTL so the
  * common "no manifest" case stays cheap.
  *
- * Consumption is gated by `VERYFRONT_RELEASE_ASSET_MANIFEST=1` (default OFF).
- * When the flag is off, `getReadyManifestForRender` always returns null so the
- * HTML output is byte-identical to today.
- *
  * Most callers use the non-blocking read so fallback stays cheap. HTML shell
  * generation uses the awaited read so import maps, preload hints, CSS, and
  * hydration data are generated from one manifest snapshot.
@@ -26,10 +22,9 @@
 import { serverLogger } from "#veryfront/utils/logger/index.ts";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
 import { registerLRUCache } from "#veryfront/cache";
-import { getHostEnv } from "#veryfront/platform/compat/process.ts";
 import { isErrorAcrossRealms } from "#veryfront/platform/compat/error-introspection.ts";
 import { markRequestProfilePhase, profilePhase } from "#veryfront/observability";
-import { RELEASE_ASSET_MANIFEST_ENV_FLAG, RELEASE_ASSET_MANIFEST_LIMITS } from "./constants.ts";
+import { RELEASE_ASSET_MANIFEST_LIMITS } from "./constants.ts";
 import {
   describeReadyReleaseAssetManifestRejection,
   parseReadyReleaseAssetManifestResponse,
@@ -200,14 +195,6 @@ export function unregisterManifestFetcherForRelease(releaseId: string): void {
   retireStaleInFlightFetches();
 }
 
-/** True when production manifest consumption is enabled via env flag. */
-export function isReleaseAssetManifestEnabled(): boolean {
-  // Deployment-level flag: read HOST env explicitly. `getEnv` consults the
-  // per-request project env overlay and refuses host fallthrough during remote
-  // project renders, which left this flag permanently off in production.
-  return getHostEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG) === "1";
-}
-
 /** Build the cache key from releaseId + the latest known manifestVersion. */
 function cacheKey(releaseId: string, manifestVersion?: number): string {
   return JSON.stringify([releaseId, manifestVersion ?? null]);
@@ -254,7 +241,7 @@ function evictReadyManifests(releaseId: string, ownerToken: symbol): void {
  *
  * Non-blocking: on a cache miss (or expired entry) it schedules a background
  * fetch and returns null for the current render. Returns null immediately when
- * the flag is off or no fetcher is registered for this releaseId.
+ * no fetcher is registered for this releaseId.
  */
 export function getReadyManifestForRender(
   releaseId: string | null | undefined,
@@ -265,10 +252,6 @@ export function getReadyManifestForRender(
   }
   if (!isValidReleaseId(releaseId)) {
     markManifestDecision("invalid_release_id");
-    return null;
-  }
-  if (!isReleaseAssetManifestEnabled()) {
-    markManifestDecision("disabled");
     return null;
   }
   const activeFetcher = fetcherRegistry.get(releaseId);
@@ -306,7 +289,7 @@ export function getReadyManifestForRender(
  *
  * HTML generation uses this path so a cold process cannot emit a mixed shell
  * where preload hints see the manifest but the import map does not. It still
- * falls back to null when the flag is off, no fetcher is registered, the
+ * falls back to null when no fetcher is registered, the
  * manifest is unavailable, or the fetch fails.
  */
 async function getReadyManifestAsync(
@@ -353,25 +336,17 @@ async function getReadyManifestAsync(
   return await fetchManifest(releaseId);
 }
 
-/**
- * Await a ready manifest for rendering when release-manifest consumption is
- * enabled.
- */
+/** Await a ready manifest for rendering. */
 export async function getReadyManifestForRenderAsync(
   releaseId: string | null | undefined,
   options: ReadyManifestReadOptions = {},
 ): Promise<ReleaseAssetManifest | null> {
-  if (!isReleaseAssetManifestEnabled()) {
-    markManifestDecision("disabled");
-    return null;
-  }
   return await getReadyManifestAsync(releaseId, options);
 }
 
 /**
  * Resolve the release manifest used as the production browser-module admission
- * boundary. Unlike rendering optimizations, this security decision is never
- * controlled by the release-manifest rollout flag.
+ * boundary. A missing manifest is a refusal here, not a fallback.
  */
 export async function getReadyManifestForBrowserModuleAdmission(
   releaseId: string | null | undefined,

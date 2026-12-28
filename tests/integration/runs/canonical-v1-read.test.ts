@@ -53,8 +53,8 @@ async function fixture(
     await run(
       createRunsSdk({
         transport: createRunsApiTransport({
-          baseUrl: `http://127.0.0.1:${server.addr.port}`,
-          getToken: () => "",
+          apiUrl: `http://127.0.0.1:${server.addr.port}`,
+          authToken: "",
           authMode: "none",
           retry: { maxRetries: 2, initialDelay: 0, maxDelay: 0 },
         }),

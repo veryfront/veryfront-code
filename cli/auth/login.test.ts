@@ -89,6 +89,40 @@ describe("Login Module", { sanitizeOps: false, sanitizeResources: false }, () =>
     await remove(tempDir, { recursive: true });
   });
 
+  for (
+    const [statuses, expected] of [
+      [[200], { authenticated: true, type: "apiKey" }],
+      [[401], null],
+      [[403], null],
+      [[503], null],
+      [[404, 200], { authenticated: true, type: "apiKey" }],
+      [[404, 401], null],
+      [[404, 503], null],
+    ] as const
+  ) {
+    it(`validates API key self with statuses ${statuses.join(", ")}`, async () => {
+      const { validateCredential } = await import("./login.ts");
+      const urls: string[] = [];
+      const transport = ((input) => {
+        urls.push(String(input));
+        return Promise.resolve(new Response(null, { status: statuses[urls.length - 1] ?? 500 }));
+      }) as typeof fetch;
+      assertEquals(
+        await validateCredential("vf_test_key", testEnv, {
+          apiBaseUrl: "https://api.example.test/",
+          transport,
+        }),
+        expected,
+      );
+      assertEquals(
+        urls,
+        statuses.length === 1
+          ? ["https://api.example.test/api-keys/self"]
+          : ["https://api.example.test/api-keys/self", "https://api.example.test/projects?limit=1"],
+      );
+    });
+  }
+
   it("starts device sign-in on an operator-selected private API", async () => {
     const previous = getEnv("VERYFRONT_API_URL");
     const apiUrl = "https://api.staging.example";
@@ -214,7 +248,7 @@ describe("Login Module", { sanitizeOps: false, sanitizeResources: false }, () =>
       }
     });
 
-    it("validates API keys through an API-key-compatible project endpoint", async () => {
+    it("validates API keys through their self endpoint", async () => {
       const originalFetch = globalThis.fetch;
       const requestedUrls: string[] = [];
 
@@ -241,14 +275,14 @@ describe("Login Module", { sanitizeOps: false, sanitizeResources: false }, () =>
         assertEquals(requestedUrls.length, 1);
         const requestUrl = new URL(requestedUrls[0]!);
         assertEquals(requestUrl.origin, "https://auth.example.test");
-        assertEquals(requestUrl.pathname, "/projects");
-        assertEquals(requestUrl.searchParams.get("limit"), "1");
+        assertEquals(requestUrl.pathname, "/api-keys/self");
+        assertEquals(requestUrl.search, "");
       } finally {
         globalThis.fetch = originalFetch;
       }
     });
 
-    it("rejects API keys that cannot access the project endpoint", async () => {
+    it("rejects API keys refused by the self endpoint", async () => {
       const originalFetch = globalThis.fetch;
 
       try {

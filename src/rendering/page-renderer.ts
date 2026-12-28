@@ -192,6 +192,11 @@ export class PageRenderer {
     return { type: "mdx", extension };
   }
 
+  /** Components an MDX page or layout can use without importing them. */
+  getRegisteredComponentNames(): string[] {
+    return this.componentRegistry.getRegisteredNames();
+  }
+
   /**
    * The hydration bundle of a TSX/JSX page rendered in its project worker.
    * Transforms the page for the browser without importing it on the host.

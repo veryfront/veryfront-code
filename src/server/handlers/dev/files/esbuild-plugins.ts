@@ -28,6 +28,7 @@ import { serverLogger } from "#veryfront/utils";
 import {
   describeBrowserModuleBoundaryViolation,
   inspectBrowserModuleBoundary,
+  stripServerFunctions,
 } from "#veryfront/server/shared/browser-module-boundary.ts";
 import {
   type DependencyPinningSourceInput,
@@ -301,7 +302,9 @@ export function createRelativeFsPlugin(
             }
           }
           return {
-            contents,
+            contents: enforceBrowserBoundaries && !JSON_PATH_PATTERN.test(filePath)
+              ? await stripServerFunctions(contents, filePath)
+              : contents,
             loader: getLoaderForPath(filePath),
             ...(enforceBrowserBoundaries
               ? { resolveDir: getDirectory(filePath), watchFiles: [filePath] }

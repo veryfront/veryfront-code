@@ -1,7 +1,9 @@
 import {
+  enclosingToolCall,
   readRegisteredMcpServer,
   registeredToolCall,
 } from "#veryfront/tool/registered-mcp-server.ts";
+import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import { forEachPrivateArray } from "#veryfront/security/private-array.ts";
 import { privateTextTrim } from "#veryfront/security/private-text.ts";
 /**
@@ -242,13 +244,14 @@ function snapshotToolExecutionContext(
     const runIdBinds = includeCallMetadata
       ? readOwnDataProperty("runIdBindsToolAuthorization")
       : { present: false, value: undefined };
-    const abortSignal = readOwnDataProperty("abortSignal");
-    if (
-      abortSignal.value !== undefined &&
-      !(abortSignal.value instanceof AbortSignal)
-    ) {
-      throw new TypeError("Integration tool execution context abortSignal must be an AbortSignal");
-    }
+    // `abortSignal` is the name used before 0.1.1296; the runtime sets both.
+    const signals = (["signal", "abortSignal"] as const).map((key) => {
+      const { value } = readOwnDataProperty(key);
+      if (value !== undefined && !(value instanceof AbortSignal)) {
+        throw new TypeError(`Integration tool execution context ${key} must be an AbortSignal`);
+      }
+      return value;
+    });
 
     return Object.freeze({
       hasExplicitCredential: authToken.present,
@@ -258,7 +261,9 @@ function snapshotToolExecutionContext(
       projectSlug: projectSlug.value,
       runId: runIdBinds.value === false ? undefined : runId.value,
       agentId: agentId.value,
-      abortSignal: abortSignal.value as AbortSignal | undefined,
+      abortSignal: readSignal({ signal: signals[0], abortSignal: signals[1] } as {
+        signal?: AbortSignal;
+      }),
     });
   } catch (cause) {
     throw new TypeError("Invalid integration tool execution context", { cause });
@@ -1130,6 +1135,7 @@ async function callRemoteTool(
     const resolveRequestUrl = createVeryfrontApiRequestUrlResolver(baseUrl);
     const remoteToolName = `${integration}__${toolId}`;
     const approvedCall = registeredToolCall(remoteToolName);
+    const enclosingCall = enclosingToolCall(remoteToolName);
     const requestUrl = resolveRequestUrl(
       `/integration-tools/${encodeURIComponent(remoteToolName)}/run`,
     );
@@ -1150,6 +1156,7 @@ async function callRemoteTool(
       : await dispatchIntegrationApiRequest({
         ...request,
         ...(approvedCall ? { registeredToolCall: approvedCall } : {}),
+        ...(enclosingCall ? { enclosingToolCall: enclosingCall } : {}),
       });
     // A response proves the request was sent, whatever transport answered it.
     dispatched = true;

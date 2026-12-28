@@ -125,11 +125,6 @@ export function buildPinnedRscModuleUrl(
  *
  * So `index` is not merely unnecessary here, it would be wrong for App Router:
  * that slug resolves `app/index/page`, which is not the root route.
- *
- * TODO(convergence): routing/client/page-loader.ts builds the same endpoint but
- * maps `/` to `index`. Converge onto the empty slug used here rather than the
- * other way round — and check whether page-loader's mapping already breaks root
- * SPA navigation on App Router projects.
  */
 export function buildPageDataEndpoint(path: string, origin: string): string {
   const targetUrl = new URL(path, origin);

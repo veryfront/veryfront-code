@@ -1,7 +1,11 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { isCacheNeutralCookieName, requestHasCacheSensitiveState } from "./request-cacheability.ts";
+import {
+  isCacheNeutralCookieName,
+  requestHasCacheSensitiveState,
+  urlHasUnkeyedQueryParams,
+} from "./request-cacheability.ts";
 
 describe("cache/request-cacheability", () => {
   it("treats requests without auth state as cacheable", () => {
@@ -36,5 +40,30 @@ describe("cache/request-cacheability", () => {
     });
 
     assertEquals(requestHasCacheSensitiveState(req), true);
+  });
+});
+
+describe("unkeyed query inputs", () => {
+  it("follows query policy without changing the URL", () => {
+    const url = new URL("https://example.test/search?q=term&UTM_SOURCE=example&utm_source=second");
+    const address = url.href;
+    assertEquals(urlHasUnkeyedQueryParams(url), true);
+    assertEquals(urlHasUnkeyedQueryParams(url, { policy: "include-all" }), false);
+    assertEquals(urlHasUnkeyedQueryParams(url, { policy: "ignore-all" }), true);
+    assertEquals(urlHasUnkeyedQueryParams(url, { policy: "include-list", params: ["q"] }), true);
+    assertEquals(urlHasUnkeyedQueryParams(new URL("https://example.test/?q=term")), false);
+    assertEquals(
+      urlHasUnkeyedQueryParams(new URL("https://example.test/?q=term"), {
+        policy: "exclude-list",
+        params: ["q"],
+      }),
+      true,
+    );
+    assertEquals(
+      urlHasUnkeyedQueryParams(new URL("https://example.test/"), { policy: "ignore-all" }),
+      false,
+    );
+    assertEquals(urlHasUnkeyedQueryParams(undefined), false);
+    assertEquals(url.href, address);
   });
 });

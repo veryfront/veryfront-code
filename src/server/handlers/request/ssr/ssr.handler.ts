@@ -141,6 +141,13 @@ export class SSRHandler extends BaseHandler {
       return Promise.resolve(this.continue());
     }
 
+    // Another spelling of an address names no page. The proper address is asked
+    // for again, so everything that checks a request sees it.
+    const ownPathname = pathname.replace(/\/{2,}/g, "/");
+    if (ownPathname !== pathname) {
+      return Promise.resolve(this.redirectToAddress(req, ctx, ownPathname + url.search));
+    }
+
     // With WORKER_ISOLATION_SSR the page itself renders in the project worker
     // (see rendering/orchestrator/isolated-page-render.ts), and so do custom
     // not-found and error pages.
@@ -172,6 +179,41 @@ export class SSRHandler extends BaseHandler {
       if (unavailable) return this.respond(unavailable);
       throw error;
     });
+  }
+
+  private redirectToAddress(req: Request, ctx: HandlerContext, location: string): HandlerResult {
+    if (req.method !== "GET" && req.method !== "HEAD") return this.continue();
+    return this.respond(
+      this.createResponseBuilder(ctx)
+        .withSecurity(ctx.securityConfig ?? undefined, req)
+        .withCache("no-cache")
+        .withHeaders({ location })
+        .withStatus(308)
+        .build(),
+    );
+  }
+
+  private pageResolver(ctx: HandlerContext): PageResolver {
+    return new PageResolver({
+      projectDir: ctx.projectDir,
+      projectId: ctx.projectId,
+      config: ctx.config ?? {},
+      adapter: ctx.adapter,
+    });
+  }
+
+  /** Whether `/index` names the home page, not a page or a dynamic value of its own. */
+  private async isHomePageIndex(req: Request, ctx: HandlerContext): Promise<boolean> {
+    const resolver = this.pageResolver(ctx);
+    const options = { signal: req.signal };
+    const fileOf = async (slug: string) =>
+      await resolver.pageExists(slug, options)
+        ? (await resolver.resolvePage(slug, options)).entity.path
+        : null;
+    const home = await fileOf("");
+    if (home === null || home.includes("[")) return false;
+    const index = await fileOf("index");
+    return index === null || index === home;
   }
 
   private setupContextAndRender(
@@ -297,13 +339,7 @@ export class SSRHandler extends BaseHandler {
             () => ensurePreviewDocumentSourceSnapshot(ctx),
           );
           if (reclassified) return reclassified;
-          const resolver = new PageResolver({
-            projectDir: ctx.projectDir,
-            projectId: ctx.projectId,
-            config: ctx.config ?? {},
-            adapter: ctx.adapter,
-          });
-          if (!await resolver.pageExists(slug, { signal: req.signal })) {
+          if (!await this.pageResolver(ctx).pageExists(slug, { signal: req.signal })) {
             endRequest(requestId);
             return this.continue();
           }
@@ -336,6 +372,11 @@ export class SSRHandler extends BaseHandler {
           () => ensurePreviewDocumentSourceSnapshot(ctx),
         );
         if (reclassified) return reclassified;
+
+        if (slug === "index" && await this.isHomePageIndex(req, ctx)) {
+          endRequest(requestId);
+          return this.redirectToAddress(req, ctx, `/${url.search}`);
+        }
 
         const postRefreshMemoryStatus = this.ssrService.checkMemoryPressure();
         if (postRefreshMemoryStatus.shouldReject) {
@@ -584,9 +625,10 @@ export class SSRHandler extends BaseHandler {
     const failure = rendered.failure;
     // A page isolated rendering cannot serve yet: say which feature, never
     // fall back to a host-rendered error page.
-    const unavailable = failure && "error" in failure
-      ? projectExecutionUnavailableDetail(failure.error)
-      : undefined;
+    const unavailable =
+      failure && failure.kind !== "app-router-error-boundary" && "error" in failure
+        ? projectExecutionUnavailableDetail(failure.error)
+        : undefined;
     if (unavailable !== undefined) {
       return this.projectExecutionUnavailable(req, ctx, new URL(req.url).pathname, unavailable);
     }

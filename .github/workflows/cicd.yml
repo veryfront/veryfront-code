@@ -329,9 +329,15 @@ jobs:
         run: scripts/ci/install-qlty.sh
       - name: Check changed lines
         env:
-          UPSTREAM: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
+          UPSTREAM: ${{ github.event.merge_group.base_sha }}
         run: |
           set -euo pipefail
+          # A pull request runs on its merge commit, whose first parent is the
+          # main commit it was merged into. The event's base.sha can be older, and
+          # would blame the change for lines other pull requests merged since.
+          if [[ -z "$UPSTREAM" ]] && git rev-parse --verify --quiet "HEAD^2" >/dev/null; then
+            UPSTREAM="$(git rev-parse --verify "HEAD^1")"
+          fi
           [[ "$UPSTREAM" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::No base commit to compare against"; exit 1; }
           # Keep file and rule diagnostics in CI logs so a failing gate is actionable.
           qlty check --upstream "$UPSTREAM" --no-progress --no-upgrade-check
@@ -724,7 +730,7 @@ jobs:
           fi
           echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
       - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v7.0.0
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           use_oidc: true
           # Comma separated, the form the action documents. All files go up in
@@ -2548,7 +2554,7 @@ jobs:
 
       - name: Create release GitHub App token
         id: release-app-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.VERYFRONT_RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.VERYFRONT_RELEASE_APP_PRIVATE_KEY }}
@@ -2989,7 +2995,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           driver-opts: image=mirror.gcr.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
           buildkitd-config-inline: |
@@ -3203,7 +3209,7 @@ jobs:
           path: dist/npm-compatibility
           run-id: ${{ needs.tested-run.outputs.run_id || github.run_id }}
           github-token: ${{ github.token }}
-      - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         if: ${{ needs.npm-rc-publication.outputs.npm_state == 'published' }}
         with:
           driver-opts: image=mirror.gcr.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
@@ -3408,7 +3414,7 @@ jobs:
         if: ${{ needs.version-check.outputs.is_stable == 'true' }}
         with:
           persist-credentials: false
-      - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         if: ${{ needs.version-check.outputs.is_stable == 'true' }}
         with:
           driver-opts: image=mirror.gcr.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
@@ -3607,7 +3613,7 @@ jobs:
         if: ${{ success() && needs.publish-public-release.result == 'success' && ((needs.version-check.outputs.is_stable == 'true' && needs.release.result == 'success') || (needs.version-check.outputs.is_stable == 'false' && needs.prerelease.result == 'success' && needs.github-prerelease.result == 'success' && needs.registry-validation-rc.result == 'success')) && steps.current.outputs.dispatch == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.maintenance_release_number != '') }}
         timeout-minutes: 5
         id: release-app-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.VERYFRONT_RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.VERYFRONT_RELEASE_APP_PRIVATE_KEY }}
@@ -3830,7 +3836,7 @@ jobs:
       - name: Create release GitHub App token
         id: release-app-token
         if: ${{ steps.payload.outputs.payload != '' }}
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.VERYFRONT_RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.VERYFRONT_RELEASE_APP_PRIVATE_KEY }}
@@ -3840,12 +3846,49 @@ jobs:
 
       - name: Trigger framework pin
         if: ${{ steps.payload.outputs.payload != '' }}
-        uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # v4.0.1
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          REPOSITORY: veryfront/${{ matrix.repository }}
+          PAYLOAD: ${{ steps.payload.outputs.payload }}
         with:
-          token: ${{ steps.release-app-token.outputs.token }}
-          repository: veryfront/${{ matrix.repository }}
-          event-type: veryfront-code-released
-          client-payload: ${{ steps.payload.outputs.payload }}
+          github-token: ${{ steps.release-app-token.outputs.token }}
+          # Keep Octokit's automatic status-code retries disabled: only the
+          # transport failures below may replay this event.
+          retries: 0
+          script: |
+            const [owner, repo] = process.env.REPOSITORY.split('/');
+            const payload = JSON.parse(process.env.PAYLOAD);
+            if (typeof payload.version !== 'string' || !payload.version.trim()) {
+              throw new Error('Refusing to dispatch without a stored release version');
+            }
+            const networkCodes = new Set([
+              'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EPIPE', 'EAI_AGAIN',
+              'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT',
+              'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT',
+            ]);
+            for (let attempt = 1; attempt <= 3; attempt++) {
+              try {
+                await github.rest.repos.createDispatchEvent({
+                  owner, repo, event_type: 'veryfront-code-released',
+                  client_payload: payload, request: { signal: AbortSignal.timeout(10000) },
+                });
+                break;
+              } catch (error) {
+                // A response (including a refusal) is never retried. Octokit
+                // wraps transport errors with status 500 but no response.
+                const transport = !error.response &&
+                  (error.status == null || error.status === 500) &&
+                  (networkCodes.has(error.code) || networkCodes.has(error.cause?.code) ||
+                    networkCodes.has(error.cause?.cause?.code) ||
+                    error.name === 'TimeoutError' || error.cause?.name === 'TimeoutError' ||
+                    /^(other side closed|socket hang up)$/.test(error.message));
+                if (!transport || attempt === 3) throw error;
+                // Receivers serialize writes and reuse the version's pin PR,
+                // so a lost response after acceptance can safely be replayed.
+                core.warning(`Dispatch connection failed; retrying (${attempt}/3)`);
+                await new Promise(resolve => setTimeout(resolve, 2000));
+              }
+            }
 
   # ============================================
   # CD: Update Homebrew (stable releases only)
@@ -3933,7 +3976,7 @@ jobs:
 
       - name: Create Homebrew tap GitHub App token
         id: homebrew-app-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.HOMEBREW_TAP_APP_CLIENT_ID }}
           private-key: ${{ secrets.HOMEBREW_TAP_APP_PRIVATE_KEY }}

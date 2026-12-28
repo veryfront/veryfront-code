@@ -10,7 +10,7 @@
 import { VERSION } from "#veryfront/utils/version.ts";
 import { CacheKeyPrefix } from "../prefixes.ts";
 import type { QueryParamCacheOptions } from "../prefixes.ts";
-import { sanitizeQueryParamsForCacheKey } from "../utils.ts";
+import { boundCacheKeyPart, encodeCacheKeyPart, sanitizeQueryParamsForCacheKey } from "../utils.ts";
 import { CACHE_INVARIANT_VIOLATION } from "#veryfront/errors";
 import { encodeCacheSourceIdentity } from "../source-identity.ts";
 import { buildDependencyPinningCacheVariant } from "../dependency-pinning.ts";
@@ -158,6 +158,15 @@ export function buildProxyManagerCacheKey(
 }
 
 /**
+ * Name a page in a cache key. The home page is `index`, so a page called `index` is `/index`.
+ * Other characters than letters, digits and `./-` are encoded, so no two pages share a name.
+ */
+export function getPageCacheName(slug: string): string {
+  if (slug === "index") return "/index";
+  return boundCacheKeyPart(encodeCacheKeyPart(slug, /[^a-zA-Z0-9./-]/gu)) || "index";
+}
+
+/**
  * Build a query-aware key that preserves query semantics for multi-tenant
  * caching. The result can contain internal `*HH` byte escapes; ApiCacheBackend
  * maps completed concrete keys to the API cache schema at its boundary.
@@ -172,7 +181,7 @@ export function buildQueryAwareCacheKey(
   url?: URL,
   options?: QueryParamCacheOptions,
 ): string {
-  const normalizedSlug = slug || "index";
+  const normalizedSlug = getPageCacheName(slug);
   if (!url) return normalizedSlug;
 
   const queryPart = sanitizeQueryParamsForCacheKey(url, options);

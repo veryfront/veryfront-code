@@ -48,6 +48,25 @@ export default function Home() {
 
 Run `veryfront dev` and open [http://localhost:3000](http://localhost:3000). The page should render `Welcome`.
 
+## Route groups
+
+For App Router pages, wrap a folder name in parentheses to share a layout without adding a URL segment. API route handlers do not support route groups.
+
+```text
+app/
+  (team)/
+    layout.tsx
+    plan/page.tsx           # /plan
+    [id]/page.tsx           # /7 sets params.id to "7"
+    (reports)/notes/page.tsx # /notes
+```
+
+All three pages use the team layout. The literal page at `/plan` takes priority over `[id]`.
+The address `/(team)/plan` returns 404. Static builds write the plan page to `plan/index.html`.
+
+Give each page a distinct address. For example, `app/(sales)/plan/page.tsx` conflicts with
+`app/(team)/plan/page.tsx` because both define `/plan`. Static builds check literal page conflicts before filtering which pages to generate. Runtime conflict discovery uses bounded directory traversal. If that limit is reached, a directly resolved page remains available.
+
 ## Layouts
 
 Layouts wrap pages and persist across navigation. Create `layout.tsx` at any level:
@@ -248,7 +267,15 @@ client-side navigation. A page without `getServerData` sees an empty object.
 
 ## Client components
 
-By default, components render on the server. Add `'use client'` to make a component interactive:
+Pages and components render on the server first, then run in the browser too, so
+their code is sent to the browser. Read private values in `getServerData` or an
+API route instead. Anything a page file exports can reach the browser, so keep
+secrets in files that only the server loads.
+
+With [React Server Components](./configuration.md#experimental-features) turned
+on, App Router components stay on the server unless their file starts with
+`"use client"`. Add it to every component that uses state, effects or event
+handlers:
 
 ```tsx
 "use client";

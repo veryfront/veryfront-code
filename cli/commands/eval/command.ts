@@ -899,7 +899,8 @@ export function createAgentAdapter(agent: Agent, options: EvalOptions) {
             ? { tools: mockTools ?? {}, retainSkillLoaderTools: true }
             : {}),
           // The runner aborts this when the case passes --record-timeout.
-          ...(signal ? { abortSignal: signal } : {}),
+          // Under the name used before 0.1.1296 too, which a project's own agent can still read.
+          ...(signal ? { signal, abortSignal: signal } : {}),
         });
       const run = definition.mockTools !== undefined
         ? () => runWithEvalMockToolScope(mockTools ?? {}, generate)

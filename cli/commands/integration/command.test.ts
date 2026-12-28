@@ -59,7 +59,7 @@ describe("integration command primitives", () => {
         calls.push(args);
         return Promise.resolve(result);
       },
-      status: () => {
+      getConnectionStatus: () => {
         throw new Error("must not infer readiness from status");
       },
     } as unknown as IntegrationClient;
@@ -280,7 +280,7 @@ describe("integration status connect hints", () => {
     const status = { connected, integration: "github", scope: "user" };
     const client = {
       project: { slug: "acme-support" },
-      status: (...args: unknown[]) => {
+      getConnectionStatus: (...args: unknown[]) => {
         calls.push(["status", ...args]);
         return Promise.resolve(status);
       },

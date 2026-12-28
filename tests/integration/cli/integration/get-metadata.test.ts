@@ -83,7 +83,7 @@ describe("veryfront integration get", () => {
       return Promise.resolve(Response.json(restDetail));
     }, async () => {
       const client = await createIntegrationClient({
-        apiBaseUrl: "https://api.example.test/v1",
+        apiUrl: "https://api.example.test/v1",
         authToken: "synthetic-client-token",
         projectReference: project.slug,
       });

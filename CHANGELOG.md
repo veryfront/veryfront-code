@@ -6,6 +6,173 @@ versions are listed at
 
 ## Unreleased
 
+### Changed: Child runs and release manifests no longer need a setting
+
+Remove `VERYFRONT_ENABLE_DURABLE_INVOKE_AGENT`, `VERYFRONT_ENABLE_DURABLE_TASK`
+and `VERYFRONT_RELEASE_ASSET_MANIFEST` from your environment. They have no
+effect any more.
+
+- `invoke_agent` records a child run through the API when the parent run has a
+  conversation. Without a conversation it runs the child locally, as before. If
+  you run your own agent service and send it conversation runs, child runs are
+  now stored through the API. A child that the API refuses fails, it does not
+  run locally.
+- A server uses a release's asset manifest whenever there is one. If you had
+  `VERYFRONT_RELEASE_ASSET_MANIFEST` off, a production page can now wait up to
+  10 seconds for the manifest when your API is slow or unreachable. The server
+  then renders without it and asks again after a short time.
+- A page of a release without a manifest now loads its modules with
+  `vf_release` and `vf_runtime` in the URL. This includes a standalone
+  production server. Pages without a release keep their normal module URLs.
+- `VERYFRONT_ENABLE_DURABLE_TASK` never changed any behaviour.
+
+If you call `createDefaultHostedInvokeAgentTool` yourself, remove
+`enableDurableInvokeAgent` from its config.
+
+### Changed: Runs responses expose runtime timing and approval authority
+
+The shared Runs contract now follows the maintained API source. Runs expose
+runtime completion time, runtime instance details, redaction metadata, and the
+server's input-request approval authority. Include the public `run_id` in typed
+Run fixtures. Handle string arrays alongside scalar input response values and
+choice-field defaults for multiple selections. History can contain type-only
+redacted events and events with omitted payload fields. Existing native SDK
+methods and canonical-v1 parsers continue to work. Use `RunsContractOperations`
+for the complete API declaration.
+
+Affected exports
+
+- `./runs#VeryfrontRunsClient changed`
+- `src/runs/contract/runs-api.generated#components changed`
+- `src/runs/contract/runs-api.generated#operations changed`
+- `src/runs/target/client#RunsOperationId changed`
+- `src/runs/target/client#RunsOutput changed`
+
+### Breaking: Type exact worker claim and lease outcomes
+
+Exact worker claim and lease renewal responses now require `outcome`, matching
+the API and the numeric operations. When constructing typed response fixtures,
+set claim outcomes to `idle` or `claimed`, and lease renewal outcomes to `renewed`,
+`lease_lost` or `run_terminal`. Continue execution only after `renewed`.
+
+Affected exports
+
+- `src/api/contract/api.generated#operations changed`
+- `./api/agents#createAgentsApi changed`
+- `./api/execution#createExecutionApi changed`
+- `./api/identity-access#createIdentityAccessApi changed`
+- `./api/runtime#createRuntimeApi changed`
+
+### Breaking: Environment variable response fixtures require `secret: true`
+
+Set `secret: true` on typed variable fixtures for create, get, update, write
+and list responses. Keep `value` masked as `"********"`. Older variables can
+omit `created_at` and `updated_at`.
+
+If you mock the full client returned by `createRuntimeApi`, add
+`lookupEnvironmentVariables`. Pass up to 100 comma-separated keys in
+`query.keys` and read masked matches from `data` and absent keys from `missing`.
+
+Affected exports
+
+- `./api/runtime#createRuntimeApi changed`
+- `src/api/contract/api.generated#operations changed`
+- `./api/identity-access#createIdentityAccessApi changed` (follow the API key migration below)
+- `./api/agents#createAgentsApi changed` (follow the removed-name migration below)
+- `./api/execution#createExecutionApi changed` (follow the removed-name migration below)
+
+### Added: Schedule health and next-run fields in REST responses
+
+Schedule list, get, update and create responses expose `health_status`,
+`next_run_at`, `cron`, `runtime_target` and `concurrency`. Read the evaluated
+health separately from the configured `health.max_staleness_seconds` budget.
+Existing flat schedule, runtime target and concurrency fields remain available.
+When constructing typed schedule response fixtures, include the new fields.
+
+Affected exports
+
+- `./api/agents#createAgentsApi changed`
+- `./api/execution#createExecutionApi changed`
+- `./api/identity-access#createIdentityAccessApi changed`
+- `./api/runtime#createRuntimeApi changed`
+- `src/api/contract/api.generated#operations changed`
+
+### Breaking: One name for each setting
+
+Some settings had two names, and some modules named the same thing differently.
+The types now declare one name for each. **Deployed projects keep working**: the
+runtime still reads the earlier names. You see the change as type errors when you
+upgrade, and the table says what to write instead.
+
+| Where | Earlier name | Use |
+| --- | --- | --- |
+| Tool context, `agent.generate()`, `agent.stream()`, `generate()`, prompt and approval functions | `abortSignal` | `signal` |
+| `createIntegrationClient()` | `apiBaseUrl`, `abortSignal` | `apiUrl`, `signal` |
+| `createApiConfig()`, `createConversationsApiTransport()`, `createRunsApiTransport()` | `baseUrl`, `getToken` | `apiUrl`, `authToken` (a string or a function) |
+| `Sandbox`, `LazySandbox` | `getAuthToken` | `authToken` with a function |
+| Integration client | `status()`, `discover()`, `readiness()`, `call()` | `getConnectionStatus()`, `listIntegrations()`, `checkReadiness()`, `runTool()` |
+| Integration client | type `IntegrationConnectionStatus` | `ConnectionStatus`, with `connectionId` and `connectionGenerationId` |
+| `agent()` | `avatar_url` | `avatarUrl` |
+| `agent()` | `bootstrapSkill`, `bootstrapTools`, `optionalBootstrapTools` | `eagerSkills`, `eagerTools`, `optionalEagerTools` |
+| `agent()` | `visibility` | Remove it. Publish an agent through the account publication API. |
+| Runs client | `get()` | `getRun()`, which groups execution details under `execution` |
+| Runs client | `events({ afterEventId })` | `events({ cursor })` with `page_info.next` |
+| Runs client | `createEvalRun({ startMode })` | Remove it. It had no effect. |
+| `webhook()` | `agentMessage.conversationMode`, `agentMessage.conversationId` | The same fields on `target` |
+| API route, page data and middleware context | `req`, `applicationIdentity` | `request`, `identity` |
+| CSRF options | `ttlSec` | `ttlSeconds` |
+| OAuth callback handlers | `skipStateValidation`, `getUserId` | Remove them. State is always validated. |
+| `parseJsonBody()` | `sanitize` | Escape when you render |
+| Workflow backends | `defaultTtl`, `runTtl` | Remove them. They had no effect. |
+| Custom workflow backends | `publishEvent()`, `subscribeEvents()` | Remove them. The runtime does not call them. |
+| Tool context | `authToken` | `delegatedPlatformTools` with `context.executePlatformTool()` |
+
+When you test a tool, pass `signal` in its context. If the tool also runs on an
+earlier release, read `context?.signal ?? context?.abortSignal`.
+
+Don't use `signal` for application data in an agent's context: the run's
+cancellation signal replaces it before tools run. If you put an `AbortSignal`
+there, it cancels the tools together with the run's own.
+
+Affected exports
+
+- `./agent#AgentConfig changed`
+- `./agent#AgentGenerateInput changed`
+- `./agent#AgentStreamInput changed`
+- `./api#createApiConfig changed`
+- `./conversations#ConversationsApiTransportOptions changed`
+- `./integrations#ConnectionRequestOptions changed`
+- `./integrations#CreateConnectSessionOptions changed`
+- `./integrations#IntegrationClient changed`
+- `./integrations#IntegrationClientContext changed`
+- `./integrations#IntegrationConnectionStatus export-removed`
+- `./integrations#IntegrationConnectionWaitOptions changed`
+- `./integrations#IntegrationConnectionWaitOutcome changed`
+- `./integrations#IntegrationConnectOptions changed`
+- `./integrations#IntegrationSelectionOptions changed`
+- `./llm#GenerateInput changed`
+- `./middleware#Context changed`
+- `./oauth#OAuthCallbackHandlerOptions changed`
+- `./prompt#PromptRenderContext changed`
+- `./runs#CreateEvalRunInput changed`
+- `./runs#ListRunEventsOptions changed`
+- `./runs#VeryfrontRunsClient changed`
+- `./sandbox#LazySandboxOptions changed`
+- `./sandbox#SandboxClientOptions changed`
+- `./sandbox#SandboxOptions changed`
+- `./security#CsrfConfig changed`
+- `./security#CsrfTokenOptions changed`
+- `./security#ParseJsonOptions changed`
+- `./tool#ToolApprovalContext changed`
+- `./tool#ToolExecutionContext changed`
+- `./webhook#WebhookAgentMessageMapping changed`
+- `./workflow#BackendConfig changed`
+- `./workflow#RedisBackendConfig changed`
+- `./workflow#WorkflowBackend changed`
+- `.#APIContext changed`
+- `src/config/schemas/config.schema#getVeryfrontConfigSchema changed`
+- `src/data/schemas/data.schema#getDataContextSchema changed`
+
 ### Breaking: ChatContextProvider is a typed component
 
 `ChatContextProvider` from `veryfront/chat` is now a component that takes
@@ -17,6 +184,25 @@ other props are no longer accepted.
 Affected exports
 
 - `./chat#ChatContextProvider changed`
+
+### Breaking: Environment response types require deployment and domain fields
+
+If you construct environment responses in tests or adapters, add
+`active_deployment`, `hostname` and `domain_metadata`. For an environment
+with no active deployment, hostname or domains, use `null`, `null` and `[]`,
+respectively. Existing code that only reads responses needs no changes.
+
+Affected exports
+
+- `src/api/contract/api.generated#components changed`
+- `src/api/contract/api.generated#operations changed`
+- `./api/agents#createAgentsApi changed`
+- `./api/execution#createExecutionApi changed`
+- `./api/identity-access#createIdentityAccessApi changed`
+- `./api/runtime#createRuntimeApi changed`
+
+These declarations share the Environment type graph with contract changes already
+on main. This update adds no request or response behavior outside Environment.
 
 ### Breaking: The REST SDK drops the names the API removed
 
@@ -195,6 +381,27 @@ and `health.max_staleness_seconds`.
 
 Affected exports
 
+- `src/api/contract/api.generated#operations changed`
+
+### Added: Worker request snapshot aliases
+
+Numeric and exact worker claims and lease renewals now type the optional
+snake_case fields in `request_snapshot`. Existing code can keep using camelCase.
+When reading older leases, use `snapshot.agent_source ?? snapshot.agentSource`.
+Keys inside messages, tools and context keep their original spelling.
+Read approval rules from `snapshot.agent_config?.toolApproval`. The older
+`agentConfig` type does not declare this field.
+
+Four clients reference the shared operations type. The guidance above for
+removed REST names and API key replay still applies. No additional migration
+is needed.
+
+Affected exports
+
+- `./api/agents#createAgentsApi changed`
+- `./api/execution#createExecutionApi changed`
+- `./api/identity-access#createIdentityAccessApi changed`
+- `./api/runtime#createRuntimeApi changed`
 - `src/api/contract/api.generated#operations changed`
 
 ### Breaking: Worker claim and lease renewal timestamps
@@ -394,6 +601,20 @@ Affected exports
 - `src/api/contract/api.generated#operations changed`
 
 ### Changed
+
+#### a runner process is checked against its memory budget every 50 ms
+
+With workers in runner processes (`WORKER_ISOLATION_PROCESS`), the pool now
+compares each runner with `WORKER_MEMORY_BUDGET_BYTES` every 50 ms instead of
+every 250 ms. On Linux it reads the runner's resident memory from the system
+instead of waiting for the runner's report, which comes once a second. A runner
+that allocates quickly is stopped closer to its budget. A runner that is over
+the budget only for a moment, which could go unnoticed before, is now stopped
+too. The budget itself, its default and the error a request gets are unchanged.
+
+Where the memory cannot be read directly, the runner's reports stay the
+measure, and a runner that stops reporting is still replaced. Set
+`WORKER_RUNNER_MEMORY_SAMPLE_INTERVAL_MS` to use another interval.
 
 #### Worker claim and lease results include an outcome
 
