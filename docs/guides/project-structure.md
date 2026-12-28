@@ -192,14 +192,25 @@ Update the import to the suggested specifier before the fallback is removed.
 
 When a page completes a module address in code, such as
 `"/_vf_modules/lib/widgets/" + name + ".js"`, the matching files in that folder are
-public. This also applies when a constant of the file holds the folder, or when a call
-passes it as a fixed text, as in `getUrl("lib/widgets", name)`. A folder that is
-written in a module address makes every file in it public, whatever the folder is
+public. This also applies when a constant of the file holds the folder. A folder that
+is written in a module address makes every file in it public, whatever the folder is
 called. Do not put server code in it. The folders `server`, `middleware` and `_private`
 work only when they are written in the address itself. On published sites, `name` can
 contain a `/` only if the code of the page writes it as a whole string, such as
 `"tabs/main"`. Server components and data functions can use a whole address or a fixed
 folder.
+
+A folder that a call or a component passes works only for file names that the code
+writes out, as in `getUrl("lib/widgets", "chart")`. For any other name, write the folder
+in the address:
+
+```tsx
+// Only for names in the code, such as <Widget dir="lib/widgets" name="chart" />
+const Widget = ({ dir, name }) => <script type="module" src={`/_vf_modules/${dir}/${name}.js`} />;
+
+// For every name
+const Widget = ({ name }) => <script type="module" src={`/_vf_modules/lib/widgets/${name}.js`} />;
+```
 
 Keep files that only an address names in `components/`, `layouts/`, `lib/` or `src/`.
 Published sites include files from other folders only when a page imports them.
