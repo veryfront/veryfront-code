@@ -4,7 +4,7 @@ import { SCHEDULE_SUBCOMMANDS } from "./subcommands.ts";
 export const scheduleHelp: CommandHelp = {
   name: "schedule",
   category: "ai",
-  description: "List, run, activate, pause, or resume source-defined schedules",
+  description: "List, run, activate, pause, resume, or delete source-defined schedules",
   usage: `veryfront schedule <${SCHEDULE_SUBCOMMANDS.join("|")}> [options]`,
   subcommands: SCHEDULE_SUBCOMMANDS,
   options: [
@@ -26,6 +26,10 @@ export const scheduleHelp: CommandHelp = {
       description: "Project directory (default: current directory)",
     },
     {
+      flag: "-y, --yes",
+      description: "Confirm schedule deletion without a prompt",
+    },
+    {
       flag: "--json",
       description: 'Output as JSON. Activation includes a "created" flag when known.',
     },
@@ -35,11 +39,14 @@ export const scheduleHelp: CommandHelp = {
     },
   ],
   notes: [
-    "After pause or resume, pass the source ID of a stored main-branch schedule as a positional argument.",
+    "After pause, resume, or delete, pass the source ID of a stored main-branch schedule as a positional argument.",
+    "Deletion runs in the background. Pass --yes with --json or when no prompt is available.",
     "Listings show the stored schedule status and health on the main branch when available.",
     'Each line shows the last run start time when available, or "never" if no start was recorded.',
     "In JSON, storedSchedule contains id, status, and optional health_status with state and last_run_at.",
     "The last_run_at field is null if no run start was recorded.",
+    'Each line also shows the next fire time in UTC when available, or "none" if Cloud reports none.',
+    "In JSON, storedSchedule includes next_run_at when available; it is null for a paused, deleting or completed schedule, when the run limit is reached, or when no next fire can be calculated.",
     "The CLI returns null for storedSchedule if no match exists and omits it if the lookup is unavailable.",
   ],
   examples: [
@@ -52,5 +59,7 @@ export const scheduleHelp: CommandHelp = {
     "veryfront schedule activate --all --json",
     "veryfront schedule pause daily-triage",
     "veryfront schedule resume daily-triage --json",
+    "veryfront schedule delete daily-triage",
+    "veryfront schedule delete daily-triage --yes --json",
   ],
 };

@@ -101,10 +101,17 @@ describe("Completions Command", () => {
   });
 
   describe("generateBashCompletions", () => {
+    it("offers list and token only immediately after env alongside its flags", () => {
+      const branch = /env\)(.*?) ;;/s.exec(generateBashCompletions())?.[1] ?? "";
+      assertStringIncludes(branch, "if [[ $COMP_CWORD -eq 2 ]]");
+      assertStringIncludes(branch, 'subcommands="list token"');
+      assertStringIncludes(branch, 'compgen -W "$subcommands --env');
+    });
+
     it("offers schedule actions only at the second argument", () => {
       const branch = /schedule\)(.*?) ;;/s.exec(generateBashCompletions())?.[1] ?? "";
       assertStringIncludes(branch, "if [[ $COMP_CWORD -eq 2 ]]");
-      assertStringIncludes(branch, 'subcommands="list run activate pause resume"');
+      assertStringIncludes(branch, 'subcommands="list run activate pause resume delete"');
       assertStringIncludes(branch, 'compgen -W "$subcommands --input');
     });
 
@@ -153,10 +160,18 @@ describe("Completions Command", () => {
   });
 
   describe("generateZshCompletions", () => {
+    it("offers list and token only immediately after env alongside its flags", () => {
+      const branch = /env\)(.*?) ;;/s.exec(generateZshCompletions())?.[1] ?? "";
+      assertStringIncludes(branch, "if (( CURRENT == 2 ))");
+      assertStringIncludes(branch, 'subcommands="list token"');
+      assertStringIncludes(branch, `_arguments "1:subcommand:($subcommands)" '*:arg:()'`);
+      assertStringIncludes(branch, "--env[");
+    });
+
     it("offers schedule actions only at the second argument", () => {
       const branch = /schedule\)(.*?) ;;/s.exec(generateZshCompletions())?.[1] ?? "";
       assertStringIncludes(branch, "if (( CURRENT == 2 ))");
-      assertStringIncludes(branch, 'subcommands="list run activate pause resume"');
+      assertStringIncludes(branch, 'subcommands="list run activate pause resume delete"');
       assertStringIncludes(branch, `_arguments "1:subcommand:($subcommands)" '*:arg:()'`);
       assertStringIncludes(branch, "--input[");
     });
@@ -204,11 +219,20 @@ describe("Completions Command", () => {
   });
 
   describe("generateFishCompletions", () => {
+    it("offers list and token only immediately after env alongside its flags", () => {
+      const script = generateFishCompletions();
+      assertStringIncludes(
+        script,
+        "-n '__fish_seen_subcommand_from env; and test (count (commandline -opc)) -eq 2' -f -a 'list token'",
+      );
+      assertStringIncludes(script, "-n '__fish_seen_subcommand_from env' -l 'env'");
+    });
+
     it("offers schedule actions only at the second argument", () => {
       const script = generateFishCompletions();
       assertStringIncludes(
         script,
-        "-n '__fish_seen_subcommand_from schedule; and test (count (commandline -opc)) -eq 2' -f -a 'list run activate pause resume'",
+        "-n '__fish_seen_subcommand_from schedule; and test (count (commandline -opc)) -eq 2' -f -a 'list run activate pause resume delete'",
       );
       assertStringIncludes(script, "-n '__fish_seen_subcommand_from schedule' -l 'input'");
     });

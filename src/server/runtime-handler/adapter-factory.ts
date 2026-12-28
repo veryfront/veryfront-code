@@ -614,7 +614,9 @@ export async function resolveAdapter(
             }
             return config;
           } catch (error: unknown) {
-            const configAbsent = hasNotFoundStatus(error);
+            // For a release, the adapter proves a missing config from the file
+            // list and doesn't pass on a 404. One that arrives is a failure.
+            const configAbsent = !hosted.sourceContext.productionMode && hasNotFoundStatus(error);
             if (configSourceSnapshot !== undefined && configAbsent) {
               previewDocumentSourceSnapshot = await validatePreviewConfigSourceSnapshot(
                 effectiveAdapter,

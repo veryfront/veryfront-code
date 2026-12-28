@@ -1,6 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects, assertStrictEquals } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { getLocalIslandTag } from "../rsc/page-island.ts";
 import { type LayoutApplicationOptions, LayoutApplicator } from "./layout-applicator.ts";
 import * as React from "react";
 import { renderToString } from "react-dom/server";
@@ -608,6 +609,59 @@ describe("LayoutApplicator helpers", () => {
       true,
     );
     assertEquals(reads.some((path) => path.startsWith("/project/app/")), false);
+  });
+
+  it("marks the inner client tree below the last async server layout in local development", async () => {
+    const adapter = createAdapter();
+    adapter.fs.stat = () =>
+      Promise.reject(FILE_NOT_FOUND.create({
+        detail: "No reserved components",
+        context: { operation: "stat" },
+      }));
+    const AsyncLayout = async ({ children }: { children: React.ReactNode }) => children;
+    const paths = [
+      "/project/app/layout.tsx",
+      "/project/app/docs/layout.tsx",
+      "/project/app/docs/item/layout.tsx",
+    ];
+    Object.defineProperty(adapter, "moduleLoader", {
+      value: {
+        importModule: async (reference: RuntimeModuleReference) => {
+          if (reference.kind === "package" && reference.specifier === "react") {
+            return { default: React };
+          }
+          if (reference.kind === "source") {
+            return { default: reference.path === paths[2] ? Pass : AsyncLayout };
+          }
+          throw new Error("Unexpected module");
+        },
+      },
+    });
+    const applicator = createApplicator({
+      adapter,
+      mode: "development",
+      isLocalProject: true,
+      reactVersion: React.version,
+      config: { router: "app" },
+    });
+    const info = createPageInfo("/project/app/docs/item/page.tsx", "docs/item");
+    info.entity.content = '"use client";';
+    const tree = await applicator.applyLayouts(
+      React.createElement("button"),
+      info,
+      undefined,
+      paths.map((componentPath) => ({ kind: "tsx", componentPath })),
+    );
+    const child = (node: React.ReactElement) =>
+      (node.props as { children: React.ReactElement }).children;
+    const root = child(child(tree));
+    assertStrictEquals(root.type, AsyncLayout);
+    assertStrictEquals(child(root).type, AsyncLayout);
+    const marker = child(child(root));
+    assertEquals(marker.type, getLocalIslandTag());
+    assertEquals((marker.props as Record<string, unknown>)["data-start"], 2);
+    assertStrictEquals(child(marker).type, Pass);
+    assertEquals(child(child(marker)).type, "button");
   });
 
   it("wraps the page in the discovered loading and error boundaries", async () => {

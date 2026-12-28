@@ -694,6 +694,23 @@ describe("cli/router helpers", () => {
       }
     });
 
+    it("documents env list and token in command help", async () => {
+      stubExit();
+      stubConsole();
+      try {
+        const code = await runAndCaptureExit({ _: ["env"], help: true } as ParsedArgs);
+        assertEquals(code, 0);
+        const help = consoleOutput.join("\n");
+        assertStringIncludes(help, "veryfront env list");
+        assertStringIncludes(help, "veryfront env token --env production");
+        assertStringIncludes(help, "--project");
+        assertStringIncludes(help, "--dir");
+        assertStringIncludes(help, "--json");
+      } finally {
+        restoreAll();
+      }
+    });
+
     it("routes env to its subcommand handler", async () => {
       stubExit();
       stubConsole();
@@ -707,7 +724,7 @@ describe("cli/router helpers", () => {
         assertEquals(parsed.error.registrySlug, "invalid-argument");
         assertEquals(
           parsed.error.message,
-          "Environment subcommand is required. Usage: veryfront env token --env <name>",
+          "Environment subcommand is required. Usage: veryfront env list | veryfront env token --env <name>",
         );
       } finally {
         restoreAll();

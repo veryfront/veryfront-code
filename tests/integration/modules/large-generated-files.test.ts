@@ -6,7 +6,7 @@ import { denoAdapter } from "#veryfront/platform/adapters/runtime/deno/index.ts"
 import { stop } from "#veryfront/extensions/bundler/index.ts";
 import { serveModule } from "#veryfront/modules/server/module-server.ts";
 
-async function createProject(id: string, files: Record<string, string>) {
+async function createProject(id: string, files: Record<string, string>, dev = true) {
   const projectDir = await makeTempDirWithOptions({ prefix: `vf-${id}-` });
   await Deno.mkdir(`${projectDir}/pages`);
   await Deno.mkdir(`${projectDir}/lib`);
@@ -17,7 +17,7 @@ async function createProject(id: string, files: Record<string, string>) {
     async serve(path: string) {
       const response = await serveModule(
         new Request(`http://localhost/_vf_modules/${path}`),
-        { projectId: id, projectDir, adapter: denoAdapter, dev: true },
+        { projectId: id, projectDir, adapter: denoAdapter, dev },
       );
       return { status: response.status, body: await response.text() };
     },
@@ -75,4 +75,21 @@ describe("large generated files on the module server", () => {
       }
     });
   }
+
+  it("refuses a page with many errors, and serves the other pages", async () => {
+    const page = "export default () => null;";
+    const names = Array.from({ length: 10 }, (_, i) => `n${i}`);
+    const project = await createProject("minified", {
+      "pages/errors.tsx": `export const a = 1; ${"a = 2;".repeat(3_000)}${page}`,
+      "pages/large.tsx": `export const a = 1; ${"globalThis.a = 2;".repeat(3_000)}${page}`,
+      ...Object.fromEntries(names.map((name) => [`pages/${name}.tsx`, page])),
+    }, false);
+    try {
+      const paths = ["errors", "large", ...names].map((name) => `pages/${name}.js`);
+      const answers = await Promise.all(paths.map((path) => project.serve(path)));
+      assertEquals(answers.map(({ status }) => status), [500, 200, ...names.map(() => 200)]);
+    } finally {
+      await project.remove();
+    }
+  });
 });

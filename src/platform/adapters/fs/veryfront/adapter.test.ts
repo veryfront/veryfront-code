@@ -211,6 +211,56 @@ describe("VeryfrontFSAdapter", () => {
     }
   });
 
+  describe("published config file", () => {
+    const openRelease = async (listed: string[], releaseId = "rel_1") => {
+      const adapter = createAdapter();
+      const internals = adapter as unknown as {
+        client: {
+          initialize(): Promise<void>;
+          getProjectSlug(): string;
+          getProjectId(): string;
+          getCachedProject(): { provider: string; layout: string };
+          listPublishedFiles(): Promise<Array<{ path: string; content: string }>>;
+        };
+        readOps: { readTextFile(path: string): Promise<string> };
+      };
+      const { client } = internals;
+      client.initialize = () => Promise.resolve();
+      client.getProjectSlug = () => "test-project";
+      client.getProjectId = () => "project-123";
+      client.getCachedProject = () => ({ provider: "veryfront", layout: "default" });
+      client.listPublishedFiles = () =>
+        Promise.resolve(listed.map((path) => ({ path, content: "" })));
+      const release = { sourceType: "release", projectSlug: "test-project" } as const;
+      adapter.setContentContext({ ...release, releaseId: "rel_1" });
+      await adapter.initialize();
+      adapter.setContentContext({ ...release, releaseId });
+      let reads = 0;
+      internals.readOps.readTextFile = () => {
+        reads++;
+        return Promise.reject(Object.assign(new Error("Not Found"), { code: "ENOENT" }));
+      };
+      const error = await assertRejects(() => adapter.readTextFile("veryfront.config.ts"));
+      adapter.dispose();
+      return { reads, error: error as { code?: string; status?: number; cause?: unknown } };
+    };
+
+    it("is read twice and then refused when the release lists it", async () => {
+      const { reads, error } = await openRelease(["veryfront.config.ts"]);
+      assertEquals([reads, error.status, error.cause], [2, 502, undefined]);
+    });
+
+    it("is missing when the release doesn't list it", async () => {
+      const { reads, error } = await openRelease(["pages/index.tsx"]);
+      assertEquals([reads, error.code], [1, "ENOENT"]);
+    });
+
+    it("isn't judged by the list of another release", async () => {
+      const { reads, error } = await openRelease(["pages/index.tsx"], "rel_2");
+      assertEquals([reads, error.status], [2, 502]);
+    });
+  });
+
   describe("credential-bearing read dispatch", () => {
     it("does not expose the adapter to a project-mutated recovery hook", async () => {
       const adapter = createAdapter();
