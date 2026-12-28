@@ -5,8 +5,10 @@
 import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import type { components } from "../../../src/runs/contract/runs-api.generated.ts";
 import { RUNS_OPERATION_FIXTURES } from "../../../src/runs/contract/runs-fixtures.generated.ts";
+import { RUNS_RESPONSE_SCHEMAS } from "../../../src/runs/contract/runs-response-schemas.generated.ts";
 import {
   extractRunsFixtures,
+  extractRunsResponseSchemas,
   generateRunsFixtures,
 } from "../../../scripts/generate-runs-fixtures.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -37,6 +39,30 @@ describe("Runs target contract types", () => {
     assertEquals(completed.required.includes("final_text"), false);
     assertEquals(failed.properties.final_text, undefined);
     assertEquals(completed.additionalProperties, false);
+  });
+
+  it("generates the SDK's response validation schemas from the pinned document", async () => {
+    const document = JSON.parse(
+      await Deno.readTextFile(new URL("openapi.target.json", contractDir)),
+    );
+    assertEquals<unknown>(extractRunsResponseSchemas(document), RUNS_RESPONSE_SCHEMAS);
+    const inputRequest = document.components.schemas.InputRequest.properties;
+    assertEquals(inputRequest.can_respond.type, "boolean");
+    assertEquals(
+      inputRequest.delegated_action.$ref,
+      "#/components/schemas/InputRequestDelegatedAction",
+    );
+    const run = document.components.schemas.Run.properties;
+    assertEquals(run.runtime_completed_at.format, "date-time");
+    assertEquals(run.execution.properties.runtime_instance.required, ["id", "mode"]);
+    delete document.components.schemas.InputRequestDelegatedAction;
+    let missing = "";
+    try {
+      extractRunsResponseSchemas(document);
+    } catch (error) {
+      missing = (error as Error).message;
+    }
+    assertEquals(missing, "Missing contract schema InputRequestDelegatedAction");
   });
 
   it("keeps contract examples out of the handwritten SDK helper", async () => {
@@ -79,7 +105,12 @@ describe("Runs target contract types", () => {
       await generateRunsFixtures(directory);
       const pin = JSON.parse(await Deno.readTextFile(new URL("pin.json", directory)));
       for (
-        const file of ["runs-api.generated.ts", "openapi.target.json", "runs-fixtures.generated.ts"]
+        const file of [
+          "runs-api.generated.ts",
+          "openapi.target.json",
+          "runs-fixtures.generated.ts",
+          "runs-response-schemas.generated.ts",
+        ]
       ) {
         const bytes = await Deno.readFile(new URL(file, directory));
         const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
@@ -129,6 +160,7 @@ describe("Runs target contract types", () => {
       "runs-api.generated.ts",
       "openapi.target.json",
       "runs-fixtures.generated.ts",
+      "runs-response-schemas.generated.ts",
     ]);
     for (const [file, hash] of Object.entries(pin.files)) {
       assertEquals(await sha256(file), hash, file);

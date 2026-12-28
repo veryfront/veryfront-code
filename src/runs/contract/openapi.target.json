@@ -13605,12 +13605,14 @@
               "api_key",
               "service_account",
               "system"
-            ]
+            ],
+            "description": "Kind of authenticated principal that submitted the response."
           },
           "id": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128
+            "maxLength": 128,
+            "description": "ID of the submitting principal within its `type`."
           }
         },
         "required": [
@@ -14393,12 +14395,71 @@
               "type": {
                 "type": "string",
                 "enum": [
-                  "checkbox",
+                  "checkbox"
+                ]
+              },
+              "default": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "name",
+              "type"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "label": {
+                "type": "string",
+                "maxLength": 1000
+              },
+              "description": {
+                "type": "string",
+                "maxLength": 4000
+              },
+              "required": {
+                "type": "boolean",
+                "default": false
+              },
+              "type": {
+                "type": "string",
+                "enum": [
                   "confirm"
                 ]
               },
               "default": {
                 "type": "boolean"
+              },
+              "details": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "label": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1000
+                    },
+                    "value": {
+                      "type": "string",
+                      "maxLength": 20000
+                    }
+                  },
+                  "required": [
+                    "label",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                },
+                "maxItems": 100,
+                "description": "What the responder approves, shown as labelled values, such as an email’s To, Subject and Body."
               }
             },
             "required": [
@@ -14464,7 +14525,26 @@
                 "maxItems": 100
               },
               "default": {
-                "type": "string"
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                ],
+                "description": "An option value, or a list of option values when `multiple` is true."
+              },
+              "multiple": {
+                "type": "boolean",
+                "description": "The responder may choose any number of options; the answer is a list."
+              },
+              "allowOther": {
+                "type": "boolean",
+                "description": "The responder may type an answer that is not one of the options."
               }
             },
             "required": [
@@ -14474,7 +14554,8 @@
             ],
             "additionalProperties": false
           }
-        ]
+        ],
+        "description": "Each form field defines one input the responder can provide and the type of value it accepts."
       },
       "CreateInputRequestRequest": {
         "type": "object",
@@ -15118,6 +15199,25 @@
                 },
                 "minItems": 1,
                 "description": "Workflow nodes awaiting approval."
+              },
+              "response_schemas": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "additionalProperties": {}
+                },
+                "description": "The answer each node declared with a responseSchema asks for, keyed by node ID: the JSON Schema an approval's `data` must match, or null when the runtime did not report it (the runtime then checks the answer). A node without an entry takes no data. A denial takes none. Absent when the runtime reported none."
+              },
+              "node_input_request_ids": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "description": "Each node's open Approval input request, keyed by node ID: answer it with POST /input-requests/{input_request_id}/responses, whose fields ask the node's answer, or decide on POST /runs/{run_id}/resume. Absent until the requests open."
               }
             },
             "required": [
@@ -15358,11 +15458,13 @@
                 "type": "string",
                 "enum": [
                   "user"
-                ]
+                ],
+                "description": "Selects the user trigger variant."
               },
               "id": {
                 "type": "string",
-                "format": "uuid"
+                "format": "uuid",
+                "description": "ID of the user who started the run."
               }
             },
             "required": [
@@ -15378,12 +15480,14 @@
                 "type": "string",
                 "enum": [
                   "api_key"
-                ]
+                ],
+                "description": "Selects the api_key trigger variant."
               },
               "id": {
                 "type": "string",
                 "minLength": 1,
-                "maxLength": 128
+                "maxLength": 128,
+                "description": "ID of the API key that started the run."
               },
               "name": {
                 "type": "string",
@@ -15403,12 +15507,14 @@
                 "type": "string",
                 "enum": [
                   "service_account"
-                ]
+                ],
+                "description": "Selects the service_account trigger variant."
               },
               "id": {
                 "type": "string",
                 "minLength": 1,
-                "maxLength": 128
+                "maxLength": 128,
+                "description": "ID of the service account that started the run."
               }
             },
             "required": [
@@ -15424,12 +15530,14 @@
                 "type": "string",
                 "enum": [
                   "system"
-                ]
+                ],
+                "description": "Selects the system trigger variant."
               },
               "id": {
                 "type": "string",
                 "minLength": 1,
-                "maxLength": 128
+                "maxLength": 128,
+                "description": "Identifier of the system component that started the run."
               }
             },
             "required": [
@@ -15445,11 +15553,13 @@
                 "type": "string",
                 "enum": [
                   "schedule"
-                ]
+                ],
+                "description": "Selects the schedule trigger variant."
               },
               "id": {
                 "type": "string",
-                "format": "uuid"
+                "format": "uuid",
+                "description": "ID of the schedule that fired the run."
               }
             },
             "required": [
@@ -15465,12 +15575,14 @@
                 "type": "string",
                 "enum": [
                   "webhook"
-                ]
+                ],
+                "description": "Selects the webhook trigger variant."
               },
               "id": {
                 "type": "string",
                 "minLength": 1,
-                "maxLength": 128
+                "maxLength": 128,
+                "description": "ID of the webhook that fired the run."
               }
             },
             "required": [
@@ -15486,18 +15598,21 @@
                 "type": "string",
                 "enum": [
                   "agent"
-                ]
+                ],
+                "description": "Selects the agent trigger variant."
               },
               "id": {
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 512,
-                "pattern": "^\\S+$"
+                "pattern": "^\\S+$",
+                "description": "Definition ID of the parent agent that started the run."
               },
               "tool_call_id": {
                 "type": "string",
                 "minLength": 1,
-                "maxLength": 128
+                "maxLength": 128,
+                "description": "ID of the parent agent tool call that started the run; omitted when unavailable."
               }
             },
             "required": [
@@ -15513,13 +15628,15 @@
                 "type": "string",
                 "enum": [
                   "task"
-                ]
+                ],
+                "description": "Selects the task trigger variant."
               },
               "id": {
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 512,
-                "pattern": "^\\S+$"
+                "pattern": "^\\S+$",
+                "description": "Definition ID of the parent task that started the run."
               }
             },
             "required": [
@@ -15535,18 +15652,21 @@
                 "type": "string",
                 "enum": [
                   "workflow"
-                ]
+                ],
+                "description": "Selects the workflow trigger variant."
               },
               "id": {
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 512,
-                "pattern": "^\\S+$"
+                "pattern": "^\\S+$",
+                "description": "Definition ID of the parent workflow that started the run."
               },
               "node_id": {
                 "type": "string",
                 "minLength": 1,
-                "maxLength": 128
+                "maxLength": 128,
+                "description": "ID of the parent workflow node that started the run; omitted when unavailable."
               }
             },
             "required": [
@@ -15604,7 +15724,8 @@
             "required": [
               "read",
               "write"
-            ]
+            ],
+            "description": "Input tokens read from and written to the provider cache, counted separately from input."
           },
           "reasoning": {
             "type": [
@@ -15636,6 +15757,15 @@
       "Usage": {
         "type": "object",
         "properties": {
+          "funding": {
+            "type": "string",
+            "enum": [
+              "managed",
+              "customer",
+              "mixed"
+            ],
+            "description": "Recorded model funding; omitted when any call has unknown funding."
+          },
           "tokens": {
             "$ref": "#/components/schemas/TokenUsage"
           },
@@ -17034,6 +17164,19 @@
             ],
             "description": "Execution definition type."
           },
+          "agent_kind": {
+            "type": "string",
+            "enum": [
+              "project"
+            ],
+            "description": "Server-recorded project agent identity; absence retains legacy identity semantics."
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "Display name captured at admission when available."
+          },
           "id": {
             "type": [
               "string",
@@ -17068,6 +17211,12 @@
             },
             {
               "type": "null"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           ]
         }
@@ -17079,7 +17228,8 @@
             "type": "string",
             "enum": [
               "unavailable"
-            ]
+            ],
+            "description": "Marks a response whose submitter cannot be identified. The `reason` field explains why."
           },
           "reason": {
             "type": "string",
@@ -17159,7 +17309,8 @@
           "values",
           "actor",
           "created_at"
-        ]
+        ],
+        "description": "A submitted answer to an input request, with its recorded actor and submission time."
       },
       "InputRequest": {
         "type": "object",
@@ -17188,11 +17339,31 @@
           },
           "responder_rules": {
             "$ref": "#/components/schemas/InputRequestResponderRules",
-            "description": "Who may answer. Absent: the run’s own access rules."
+            "description": "Who may answer. Absent: a question in a chat a person started is theirs alone to answer; any other request follows the run’s own access rules."
           },
           "tool_call": {
             "$ref": "#/components/schemas/InputRequestToolCall",
             "description": "The tool call the request is about."
+          },
+          "requested_by": {
+            "$ref": "#/components/schemas/InputRequestRequester",
+            "description": "The agent that asks, as it was when the request was opened. Present on requests about a tool call."
+          },
+          "requested_for": {
+            "$ref": "#/components/schemas/InputRequestRequestedFor",
+            "description": "Whom the run asks for, as it was when the request was opened: the person who started the run, or what started it when no person did. Absent on requests opened before this was recorded."
+          },
+          "decided_by": {
+            "$ref": "#/components/schemas/InputRequestDecidedBy",
+            "description": "The person who approved, denied or answered, as their profile reads now: the person the response records, or the owner of the personal API key it records. Present only on a submitted request a person answered; absent when the response records another principal or the person is gone."
+          },
+          "approver_user_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "The shared agent's Approvers, fixed when the request opened, less whoever started the run. They decide it, while they are members of the agent's account, in addition to the account's Owners and Admins and the source project's approvers. Absent: the rules decide who answers."
           },
           "approvers": {
             "type": "array",
@@ -17200,6 +17371,10 @@
               "$ref": "#/components/schemas/InputRequestNamedApprover"
             },
             "description": "On an approval whose approvers were named in code (`responder_rules.approvers_from` is `code`): who decides it, fixed when it opened. Shown to whoever may read the request, the run's starter included, so a chat can say whom it waits for."
+          },
+          "delegated_action": {
+            "$ref": "#/components/schemas/InputRequestDelegatedAction",
+            "description": "On the approval of a delegated action: what an agent asked to do as the person, and where that approval stands. Nothing changes until the person approves."
           },
           "delivery": {
             "type": "string",
@@ -17270,7 +17445,7 @@
           "tool_call_id": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128,
+            "maxLength": 256,
             "description": "Tool invocation waiting for the response."
           },
           "conversation_id": {
@@ -17282,12 +17457,93 @@
             "type": "string",
             "description": "Additional instructions for the responder."
           },
+          "answer_refused": {
+            "$ref": "#/components/schemas/InputRequestAnswerRefused",
+            "description": "A workflow approval whose decision's answer the run refused, so the node is asked again. On the decided request it names the request that asks again (`superseded_by`); on that request it names the decided one (`replaces`, absent when the decision came through POST /runs/{run_id}/resume). Show the message with the card. Absent on every other request."
+          },
           "metadata": {
             "type": "object",
             "additionalProperties": {
               "description": "A JSON value."
             },
             "description": "Additional resource metadata."
+          },
+          "can_respond": {
+            "type": "boolean",
+            "description": "On reads: whether the caller may answer this open request, now or after signing in again. A run that ends meanwhile can still refuse the answer."
+          },
+          "sign_in_required": {
+            "type": "boolean",
+            "description": "On reads of an admin card (`delegated_action.admin`): true when you could approve this open card but your sign-in is not recent enough (see `delegated_action.recent_sign_in_seconds`), so you must sign in again before Approve is accepted. Deny needs no new sign-in."
+          },
+          "can_read_run": {
+            "type": "boolean",
+            "description": "On `GET /me/inbox` only: whether you may read the request’s run, as `GET /runs/{run_id}` would answer. False for someone who may answer the request without access to its run, such as an Approver with no role in its project."
+          },
+          "can_open_conversation": {
+            "type": "boolean",
+            "description": "On `GET /me/inbox` only: whether you may open the request’s conversation, as `GET /conversations/{conversation_id}` would answer. False when the request has no conversation or `conversation_id` is not shown to you."
+          },
+          "read": {
+            "type": "boolean",
+            "description": "On reads by a person: whether you marked this request read."
+          },
+          "archived": {
+            "type": "boolean",
+            "description": "On reads by a person: whether you archived this request."
+          },
+          "awaiting": {
+            "$ref": "#/components/schemas/InputRequestAwaiting",
+            "description": "On reads of an open request: who it waits on, by role, never by name."
+          },
+          "cancel_reason": {
+            "type": "string",
+            "enum": [
+              "agent_unshared",
+              "requester_left",
+              "runtime_lost"
+            ],
+            "description": "Why the server withdrew the request: `agent_unshared` when the person no longer has the shared agent, `requester_left` when they left the account, `runtime_lost` when the agent restarted while waiting and its run failed as `RUNTIME_LOST_WHILE_WAITING`. Absent on every other request."
+          },
+          "approvals": {
+            "type": "object",
+            "properties": {
+              "approved": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "How many different approvers have approved it so far.",
+                "format": "int64"
+              },
+              "required": {
+                "type": "integer",
+                "minimum": 2,
+                "description": "How many must approve before the call runs (`quorum`).",
+                "format": "int64"
+              },
+              "approved_by": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/InputRequestApprovedBy"
+                },
+                "maxItems": 50,
+                "description": "While it is open, only if you may decide it or are an Owner or Admin of its account: who has approved it so far, oldest first, on a single read and on lists alike. Someone who left the account since is left out. Missing for the person who started the run and for anyone else. Once an approval settles it, everyone who approved it, oldest first, the one who settled it last, for anyone who reads it."
+              }
+            },
+            "required": [
+              "approved",
+              "required"
+            ],
+            "additionalProperties": false,
+            "description": "On a request that needs more than one approval: while open, how far it has got; once approved, who approved it (`approved` equals `required`). The approval that reaches `required` settles it as approved; a single denial settles it as denied, and then `approvals` is absent. Someone who approved it cannot answer it again."
+          },
+          "environment": {
+            "type": "string",
+            "enum": [
+              "production",
+              "preview",
+              "release"
+            ],
+            "description": "Where the run that opened the request executes: `preview` for a preview branch or preview deployment, `release` for a release, `production` for any other deployed environment. Label a `preview` request as a test. It changes nothing about who decides: approvers are the same in every environment. Absent when unknown, such as for a main-branch or Studio editor run."
           }
         },
         "required": [
@@ -17303,6 +17559,7 @@
           "response",
           "created_at"
         ],
+        "description": "A request for input or a decision on a run, with its current resolution state.",
         "allOf": [
           {
             "if": {
@@ -23885,6 +24142,11 @@
             "format": "date-time",
             "description": "When the run completed, failed or was cancelled."
           },
+          "runtime_completed_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the runtime finished, or when the executor received its terminal event if unstamped. Subtract from finished_at to measure completion delay. Omitted when unknown."
+          },
           "config": {
             "type": "object",
             "additionalProperties": {
@@ -23895,6 +24157,37 @@
           "execution": {
             "type": "object",
             "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "description": "Current or final execution assignment identity; absent before assignment or when unavailable."
+              },
+              "runtime_instance": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Actual executing process identity."
+                  },
+                  "name": {
+                    "type": "string",
+                    "description": "Process name captured for this execution."
+                  },
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "service",
+                      "worker"
+                    ]
+                  }
+                },
+                "required": [
+                  "id",
+                  "mode"
+                ],
+                "description": "Actual process attribution; additive compatibility bridge while runtime retains logical selection."
+              },
               "runtime": {
                 "$ref": "#/components/schemas/RunRuntime",
                 "description": "Resolved logical runtime selection; main_branch identifies the selected main-branch deployment, not a worker process."
@@ -24147,6 +24440,13 @@
               "description": "A JSON value."
             },
             "description": "Additional resource metadata."
+          },
+          "content_redacted": {
+            "type": "boolean",
+            "enum": [
+              true
+            ],
+            "description": "Present and true when the credential may read this run as metadata and usage only: input and output are null, and title, labels, config, logs, failure details, artifacts, schemas, metadata and conversation references are omitted. Absent on a complete run."
           }
         },
         "required": [
@@ -31760,12 +32060,14 @@
         "properties": {
           "type": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "description": "Event type that identifies the payload format."
           }
         },
         "required": [
           "type"
         ],
+        "description": "Native event payload from the run stream. Only the type remains when details are redacted.",
         "additionalProperties": true
       },
       "RunStreamFrame": {
@@ -31785,7 +32087,8 @@
             "description": "Stored event type used for the SSE event name."
           },
           "payload": {
-            "$ref": "#/components/schemas/RunStreamEvent"
+            "$ref": "#/components/schemas/RunStreamEvent",
+            "description": "Native event data, which may contain only the type when details are redacted."
           },
           "is_error": {
             "type": "boolean",
@@ -31796,7 +32099,64 @@
               "string",
               "null"
             ],
-            "description": "Stored timestamp; null when the frame has no stored timestamp."
+            "format": "date-time",
+            "description": "Stored UTC timestamp, or null when no valid time is available."
+          },
+          "run_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Identifier of the run that emitted the event."
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta"
+            ],
+            "description": "fact for a state change, delta for a streaming fragment."
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Span the event belongs to: tool:<tool_call_id>, message:<message_id>, message:<message_id>:reasoning:<n>, step:<step_id>, input_request:<id> or run:<run_id>."
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "description": "Span containing span_id, or null when the event has no enclosing span."
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "description": "Assistant turn the event belongs to, as message:<message_id>, or null when it belongs to no turn."
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Type the event was stored under, which differs from its served type for a rewritten legacy row."
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "description": "Name a CUSTOM row was stored under, or null when the row was stored under a catalogued type."
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Name of an envelope or payload field whose original value could not be recovered."
+            },
+            "description": "Fields whose original values could not be recovered. They may be omitted or contain substitute values."
           }
         },
         "required": [
@@ -31806,7 +32166,8 @@
           "is_error",
           "created_at"
         ],
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "One server-sent event in the default run stream, with its payload and reconnect cursor."
       },
       "SucceedRunRequest": {
         "type": "object",
@@ -37629,7 +37990,8 @@
             ],
             "additionalProperties": false
           }
-        ]
+        ],
+        "description": "An approval rule can name a user, an account role or an approver list."
       },
       "InputRequestNamedApprover": {
         "type": "object",
@@ -37650,7 +38012,8 @@
         "required": [
           "user_id",
           "name"
-        ]
+        ],
+        "description": "This person was selected by the tool’s approval rules when the request opened."
       },
       "CreateInputRequestResponderRules": {
         "type": "object",
@@ -37705,6 +38068,13 @@
             "description": "The responder must have signed in within this many seconds.",
             "format": "int64"
           },
+          "quorum": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10,
+            "description": "How many different approvers must approve before the call runs; default 1. A single denial settles the request at once (deny wins). Needs `approvers`; fewer people who may approve than this refuses the request when it opens (403 `approval-no-eligible-approvers`).",
+            "format": "int64"
+          },
           "approvers": {
             "type": "array",
             "items": {
@@ -37712,6 +38082,10 @@
             },
             "maxItems": 20,
             "description": "Who approves, as the gated tool's code names them: a person (`user`), everyone holding an account role (`role`), or an approver list (`list`). Only these people decide the request; the account's Owners and Admins and the project's readers may read it but not decide it. A named person who is not a member of the run's account is left out and recorded in `metadata.dropped_approvers`, and everyone who started the run is left out. If nobody is left, the request is not opened (403 `approval-no-eligible-approvers`), nor if more than 50 are (422 `approval-too-many-approvers`). A `list` entry answers 422 `approval-groups-unsupported` until approver lists are available."
+          },
+          "escalation": {
+            "$ref": "#/components/schemas/InputRequestEscalation",
+            "description": "Who else is asked when nobody decided the request in time (approvals escalation). Needs `approvers`. The request stays open with its deadline unchanged; escalating only adds approvers, once."
           },
           "excluded_user_ids": {
             "type": "array",
@@ -37726,11 +38100,21 @@
               "code"
             ],
             "description": "`code` when the request's approvers were named in code: only `approvers` decide it, never the project's approvers or the account's Owners and Admins, who may still read it."
+          },
+          "require_comment": {
+            "type": "string",
+            "enum": [
+              "approve",
+              "deny",
+              "both"
+            ],
+            "description": "Set by an account approval rule: approving (`approve`), denying (`deny`) or either (`both`) needs a non-empty `comment` value, or the answer is refused with 422 `approval-comment-required`."
           }
         },
         "required": [
           "excluded_user_ids"
-        ]
+        ],
+        "description": "Rules that determine who may answer an input request, including server-resolved exclusions."
       },
       "InputRequestToolCall": {
         "type": "object",
@@ -37747,13 +38131,680 @@
               "description": "A JSON value."
             },
             "description": "Arguments of that exact call."
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "The tool's title from its definition."
+          },
+          "argument_titles": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "description": "Each argument's title from the tool's input schema, keyed by argument name."
+          },
+          "redacted_arguments": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "description": "Names of the arguments whose value this read leaves out of `arguments` and `argument_details`, because the tool marks them sensitive and the caller is not among those who read them. `result` and `summary` are left out too, since both can repeat them. Names are spelled as the tool spells them, on GraphQL too, where the keys of `arguments` are camelCase. Absent when nothing is hidden."
+          },
+          "argument_details": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/InputRequestArgumentDetail"
+            },
+            "description": "What each argument that names a Veryfront resource names, keyed by argument name. A resource the run could not read has no entry."
+          },
+          "withheld": {
+            "$ref": "#/components/schemas/InputRequestToolCallWithheld",
+            "description": "Present when parts of the call are left out of this read; only those who may decide the request read them. The run's own starter reads `arguments` and `argument_titles`; `argument_details` is left out of their read and named here."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "succeeded",
+              "failed",
+              "not_run"
+            ],
+            "description": "What the call did once the request was decided, on a request that gates a call the run makes itself once it is approved. `succeeded` or `failed`: it was approved and ran, and `result` holds what it returned. `not_run`: it was denied, withdrawn or expired, so it never ran. Absent while the request is open, while an approved call has not returned, and on any other request."
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "pattern": "^[^\\r\\n\\u2028\\u2029]+$",
+            "description": "The tool's own label for this call, from `_veryfront.summary` in its returned object. One line of at most 200 characters. Absent when omitted, invalid or the result is hidden."
+          },
+          "result": {
+            "description": "What the call returned, as the run's chat shows it: the stored tool result, parsed when it is serialized JSON, with password values of a form left out. The run keeps at most 256 KiB of a result; a larger one reads as a `TOOL_RESULT_TOO_LARGE` error. Present only with `status` `succeeded` or `failed`."
           }
         },
         "required": [
           "name",
           "arguments"
         ],
+        "additionalProperties": false,
+        "description": "The tool call the input request is about, as visible to the reader."
+      },
+      "InputRequestAnswerRefused": {
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "The runtime's validation message: which answer was wrong and the rule it broke."
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the run refused the answer."
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InputRequestAnswerRefusedError"
+            },
+            "maxItems": 20,
+            "description": "Each refused value with its path, so a form can show the message under its field. At most 20. Absent when the runtime named no field; `message` then explains the refusal."
+          },
+          "superseded_by": {
+            "type": "string",
+            "format": "uuid",
+            "description": "On the decided request: the request that asks the node again. Its decision and response stay as they were."
+          },
+          "replaces": {
+            "type": "string",
+            "format": "uuid",
+            "description": "On the request that asks again: the decided request whose answer the run refused."
+          }
+        },
+        "required": [
+          "message",
+          "at"
+        ],
+        "description": "A workflow approval whose decision's answer the run refused, so the node is asked again. On the decided request it names the request that asks again (`superseded_by`); on that request it names the decided one (`replaces`, absent when the decision came through POST /runs/{run_id}/resume). Show the message with the card. Absent on every other request."
+      },
+      "InputRequestAnswerRefusedError": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              ]
+            },
+            "description": "Where the refused value is in the answer: object keys and array indexes, `[]` for the answer as a whole."
+          },
+          "message": {
+            "type": "string",
+            "description": "The runtime's validation message for this value."
+          }
+        },
+        "required": [
+          "path",
+          "message"
+        ],
+        "description": "This error identifies where an answer failed validation and explains why."
+      },
+      "InputRequestApprovedBy": {
+        "type": "object",
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Their user ID."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Their name, or null when they have none."
+          }
+        },
+        "required": [
+          "user_id",
+          "name"
+        ],
+        "additionalProperties": false,
+        "description": "This person approved a request that requires multiple approvals."
+      },
+      "InputRequestArgumentDetail": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "agent",
+              "project",
+              "branch",
+              "release",
+              "integration"
+            ],
+            "description": "Kind of Veryfront resource the argument names."
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "description": "Resource ID."
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "description": "Resource name when the request was opened."
+          },
+          "avatar_url": {
+            "type": "string",
+            "maxLength": 2048,
+            "pattern": "^https?:\\/\\/\\S+$",
+            "description": "Resource avatar or icon, when it has one."
+          }
+        },
+        "required": [
+          "type",
+          "id",
+          "name"
+        ],
+        "additionalProperties": false,
+        "description": "This entry identifies the Veryfront resource a tool argument referred to when the request opened."
+      },
+      "InputRequestAwaiting": {
+        "type": "object",
+        "properties": {
+          "responder": {
+            "type": "string",
+            "enum": [
+              "you",
+              "approvers",
+              "someone_else",
+              "agent",
+              "system"
+            ],
+            "description": "`you`: you may answer it. `approvers`: an approval for the roles in `approver_roles`. `someone_else`: a person other than you. `agent`, `system`: no person answers it."
+          },
+          "approver_roles": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "account_admin",
+                "project_approver",
+                "agent_approver"
+              ]
+            },
+            "description": "Who may decide an approval: `account_admin` the account's Owners and Admins, `project_approver` the deciding project's Owners and Admins, `agent_approver` the shared agent's Approvers, or the approvers its tool's code named (`responder_rules.approvers_from` is `code`), who then decide alone. Whoever started the run never decides it. Empty unless `responder` is `approvers`."
+          },
+          "people": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InputRequestAwaitingPerson"
+            },
+            "maxItems": 50,
+            "description": "Only when you read one approval by its ID, and only if you may decide it or are an Owner or Admin of its account: the people recorded as able to decide it when it opened, sorted by name, at most 50. Missing for the person who started the run, for anyone else, and for approvals opened before Veryfront recorded who could decide them."
+          },
+          "people_total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Present whenever `people` is: how many people can decide it, including any beyond the first 50.",
+            "format": "int64"
+          }
+        },
+        "required": [
+          "responder",
+          "approver_roles"
+        ]
+      },
+      "InputRequestAwaitingPerson": {
+        "type": "object",
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Their user ID."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Their name, or null when they have none."
+          }
+        },
+        "required": [
+          "user_id",
+          "name"
+        ],
+        "description": "This person was eligible to decide the request when it opened."
+      },
+      "InputRequestDecidedBy": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "ID of the person."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 255,
+            "description": "Name of the person, null when they have none."
+          },
+          "avatar_url": {
+            "type": "string",
+            "maxLength": 2048,
+            "pattern": "^https?:\\/\\/\\S+$",
+            "description": "Avatar of the person, when they have one."
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
         "additionalProperties": false
+      },
+      "InputRequestDelegatedAction": {
+        "type": "object",
+        "properties": {
+          "capability": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "description": "The delegated capability the action needs, such as `agents.create`."
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000,
+            "description": "What will happen, in plain words."
+          },
+          "project": {
+            "$ref": "#/components/schemas/InputRequestDelegatedActionTarget",
+            "description": "The project the action acts on, or null for none."
+          },
+          "account": {
+            "$ref": "#/components/schemas/InputRequestDelegatedActionTarget",
+            "description": "The account the action acts on, or null for none."
+          },
+          "affected_people": {
+            "type": "array",
+            "items": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/InputRequestDelegatedActionTarget"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "change": {
+                      "type": "string",
+                      "enum": [
+                        "gains_access",
+                        "loses_access",
+                        "invited"
+                      ],
+                      "description": "How the action changes their access: `gains_access`, `loses_access`, or `invited` to the account. Absent when the action affects them in no such way."
+                    },
+                    "email": {
+                      "type": "string",
+                      "minLength": 3,
+                      "maxLength": 254,
+                      "description": "Their email, when the card names one."
+                    }
+                  }
+                }
+              ]
+            },
+            "maxItems": 20,
+            "description": "People the action affects, other than the approver: at most 20, the rest counted in `affected_people_total`. An invitee without an account has their normalized (trimmed, lowercased) email as `id`."
+          },
+          "affected_people_total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "How many people the action affects in all, at least the length of `affected_people`; the card says \"and N more\" for the rest.",
+            "format": "int64"
+          },
+          "details": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InputRequestDelegatedActionDetail"
+            },
+            "maxItems": 8,
+            "description": "What else the card shows about the action, in order: at most 8 rows."
+          },
+          "cost": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "summary": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1000,
+                "description": "What the action costs, in plain words."
+              }
+            },
+            "required": [
+              "summary"
+            ],
+            "description": "What the action costs, or null when it costs nothing."
+          },
+          "admin": {
+            "type": "boolean",
+            "description": "True on an admin card (an account admin action), absent on every other: it is decided in Veryfront Studio only, never from Slack, and approved only after a sign-in within `recent_sign_in_seconds`."
+          },
+          "recent_sign_in_seconds": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "description": "On an admin card: how recent, in seconds, the sign-in must be to approve it.",
+            "format": "int64"
+          },
+          "unattended": {
+            "type": "boolean",
+            "enum": [
+              true
+            ],
+            "description": "True on the card of a scheduled run that asked while the person was away, under the standing consent they gave it (`consent_id`); absent on every other. The card waits longer, and the run waits parked until it settles."
+          },
+          "schedule": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "description": "The schedule."
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 255,
+                "description": "The schedule's name, or null when it has none."
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ],
+            "description": "On an unattended card: the schedule whose run asked, or null when it is no longer known."
+          },
+          "consent_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "On an unattended card: the standing consent the run asked under. Revoking it stops the schedule acting for the person and withdraws the card."
+          },
+          "reveal": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Only in the REST response to the Studio call that approved, and only once: the secret the action created, such as `key` for a new API key. Show it to the person now: it is never stored or served again, a repeat of the answer omits it, and GraphQL and MCP never carry it. That response is sent with `Cache-Control: no-store`."
+          },
+          "reveal_unavailable": {
+            "type": "string",
+            "description": "Only in the REST response to the Studio call that approved: the action succeeded and created what holds a secret, such as an API key, but the secret could not be shown. Show the person this text. An outcome that is not known (no answer in time, a server error) or a failure carries neither this nor `reveal`."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "approved",
+              "denied",
+              "expired",
+              "executing",
+              "executed",
+              "failed",
+              "unknown"
+            ],
+            "description": "Where the approval stands. `pending` waits for the decision; `approved` and `executing` are on their way; `executed`, `failed` and `unknown` say how the one execution ended."
+          }
+        },
+        "required": [
+          "capability",
+          "summary",
+          "project",
+          "account",
+          "affected_people",
+          "affected_people_total",
+          "details",
+          "cost",
+          "status"
+        ],
+        "description": "The action an agent asked to perform on behalf of a person and the current approval and execution state."
+      },
+      "InputRequestDelegatedActionDetail": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100,
+            "description": "What the row is about, such as `Role`."
+          },
+          "value": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000,
+            "description": "Its value, in plain words."
+          }
+        },
+        "required": [
+          "label",
+          "value"
+        ],
+        "description": "Each row pairs a label with a value to explain the action awaiting approval."
+      },
+      "InputRequestDelegatedActionTarget": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "description": "Its ID."
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000,
+            "description": "Its name when the approval opened."
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "description": "The project the action acts on, or null for none.",
+        "x-ref-description": "The project the action acts on, or null for none."
+      },
+      "InputRequestEscalation": {
+        "type": "object",
+        "properties": {
+          "after_seconds": {
+            "type": "integer",
+            "minimum": 60,
+            "maximum": 604800,
+            "description": "How long after the request opens, in seconds, nobody having decided it, the escalation approvers are asked: 60 to 604800, and before `expires_at` when the request has one.",
+            "format": "int64"
+          },
+          "approvers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InputRequestApprover"
+            },
+            "minItems": 1,
+            "maxItems": 20,
+            "description": "Who is asked then, as `approvers` names people: they join the approvers and decide alongside them. Whoever started the run, anyone already an approver, and anyone not a member of the run's account are left out; a non-member is recorded in `metadata.dropped_escalation_approvers`."
+          }
+        },
+        "required": [
+          "after_seconds",
+          "approvers"
+        ],
+        "additionalProperties": false,
+        "description": "Who else is asked when nobody decided the request in time (approvals escalation). Needs `approvers`. The request stays open with its deadline unchanged; escalating only adds approvers, once.",
+        "x-ref-description": "Who else is asked when nobody decided the request in time (approvals escalation). Needs `approvers`. The request stays open with its deadline unchanged; escalating only adds approvers, once."
+      },
+      "InputRequestRequestedFor": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "user",
+              "api_key",
+              "service_account",
+              "schedule",
+              "webhook",
+              "system"
+            ],
+            "description": "`user`: a person started the run. Otherwise no person did, and the type says what did: an API key, a service account, a schedule, a webhook or the system."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "ID of the person. Present only when `type` is `user`."
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "description": "Name of the person when the request was opened, when they have one."
+          },
+          "avatar_url": {
+            "type": "string",
+            "maxLength": 2048,
+            "pattern": "^https?:\\/\\/\\S+$",
+            "description": "Avatar of the person, when they have one."
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "additionalProperties": false
+      },
+      "InputRequestRequester": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "agent"
+            ],
+            "description": "Kind of requester. Always `agent`."
+          },
+          "agent_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "description": "ID of the agent that asks."
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "description": "Agent name when the request was opened."
+          },
+          "avatar_url": {
+            "type": "string",
+            "maxLength": 2048,
+            "pattern": "^https?:\\/\\/\\S+$",
+            "description": "Agent avatar, when it has one."
+          },
+          "project": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "description": "Project ID."
+              },
+              "slug": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1000,
+                "description": "Project slug."
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1000,
+                "description": "Project name."
+              }
+            },
+            "required": [
+              "id",
+              "slug",
+              "name"
+            ],
+            "additionalProperties": false,
+            "description": "Project the agent belongs to."
+          }
+        },
+        "required": [
+          "type",
+          "agent_id",
+          "name"
+        ],
+        "additionalProperties": false
+      },
+      "InputRequestToolCallWithheld": {
+        "type": "object",
+        "properties": {
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "arguments",
+                "argument_titles",
+                "argument_details"
+              ]
+            },
+            "minItems": 1,
+            "description": "Parts of the tool call left out of this read."
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "requester_view"
+            ],
+            "description": "`requester_view`: this is the view of the run's own starter, who reads the call's arguments but not what the deciders read about the resources they name. Whether they may answer it is `can_respond`."
+          }
+        },
+        "required": [
+          "fields",
+          "reason"
+        ],
+        "additionalProperties": false,
+        "description": "Present when parts of the call are left out of this read; only those who may decide the request read them. The run's own starter reads `arguments` and `argument_titles`; `argument_details` is left out of their read and named here.",
+        "x-ref-description": "Present when parts of the call are left out of this read; only those who may decide the request read them. The run's own starter reads `arguments` and `argument_titles`; `argument_details` is left out of their read and named here."
       }
     }
   }

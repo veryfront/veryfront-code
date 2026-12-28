@@ -19,6 +19,8 @@
   Keep the matching blocks from the API generator. The REST SDK also carries the `CreatedRunTarget`
   enum from that revision in its own pin.
 
+- `studioParity` records veryfront-api main at `55ca1d9e57fb`, which staging served on 2026-12-28. `Run` gains `runtime_completed_at`, `content_redacted` and the execution assignment (`execution.id`, `execution.runtime_instance`). `InputRequest`, `RunStreamFrame` and every component either references match the source, which adds `can_respond`, `answer_refused`, `delegated_action` and the stream frame's span and origin fields. `Run` keeps its `run_id`-free shape and gains no message references.
+
 Each revision records its exact source commit and OpenAPI hash. The newer released base remains intact.
 
 `runs-api.generated.ts` is generated from the resulting OpenAPI document with the API's `renderRunsTargetArtifacts(document)` generator (openapi-typescript 7.13.0).
@@ -42,6 +44,10 @@ For the provider options revision, copy only the nested model call request `prov
 For the appendable event types revision, remove only the six payload references from `AppendRunEventsRequest` and the matching members of its `events` union in `runs-api.generated.ts`. Do not replace the document with the source's.
 
 For the tool result content revision, remove only the `result` property from `ToolCallResultPayload` and the `legacy_types` property from `ListRunEventTypesResponse`, with the matching members in `runs-api.generated.ts`. Do not replace the document with the source's.
+
+For the Studio parity revision, copy from the source recorded in `studioParity` the `execution`, `runtime_completed_at` and `content_redacted` properties of `Run`, plus `InputRequest`, `RunStreamFrame` and every component schema referenced by them or by the source's `Run` (without `run_id`, `input_message` and `output_message`). Render the TypeScript artifact for the document before and after with the source's `renderRunsTargetArtifacts`, and replace or add only the `components.schemas` blocks that differ.
+
+`runs-response-schemas.generated.ts` holds the response schemas that `validateRunsResponse` checks (`Run`, `ListRunsResponse`, `RunStreamFrame`, `RunWait`, `InputRequest`, `ListInputRequestsResponse`, `InputResponse` and every component they reference), without documentation keywords. The fixtures task regenerates it from `openapi.target.json`.
 
 Regenerate the SDK fixtures and verify the pin:
 

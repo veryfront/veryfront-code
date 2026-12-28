@@ -599,8 +599,12 @@ export interface components {
         };
         /** @description Immediate authenticated initiator, recorded by the server; execution credentials identify their issuing service account, not the original caller. */
         Actor: {
+            /** @description ID of the submitting principal within its `type`. */
             id: string;
-            /** @enum {string} */
+            /**
+             * @description Kind of authenticated principal that submitted the response.
+             * @enum {string}
+             */
             type: "user" | "api_key" | "service_account" | "system";
         };
         /** @description Agent admission for an agent target with `conversation_id`. The conversation's latest message must be a persisted user message. Before durable queue admission, the prepared active user message and its run/conversation/input identity wrapper must fit 2 MiB of serialized UTF-8 JSON. Larger prepared requests fail with INVALID_INPUT before quota charging or dispatch and are never truncated. See https://veryfront.com/docs/cloud/connect-agent-runtime. */
@@ -2124,17 +2128,59 @@ export interface components {
         };
         /** @description Recorded execution definition; historical IDs may be unavailable. */
         HistoricalRunTarget: {
+            /**
+             * @description Server-recorded project agent identity; absence retains legacy identity semantics.
+             * @enum {string}
+             */
+            agent_kind?: "project";
             /** @description Definition ID; null when unavailable on a historical run. */
             id: string | null;
+            /** @description Display name captured at admission when available. */
+            name?: string;
             /**
              * @description Execution definition type.
              * @enum {string}
              */
             type: "agent" | "task" | "workflow" | "eval" | "tool";
         };
+        /** @description A request for input or a decision on a run, with its current resolution state. */
         InputRequest: {
+            /** @description A workflow approval whose decision's answer the run refused, so the node is asked again. On the decided request it names the request that asks again (`superseded_by`); on that request it names the decided one (`replaces`, absent when the decision came through POST /runs/{run_id}/resume). Show the message with the card. Absent on every other request. */
+            answer_refused?: components["schemas"]["InputRequestAnswerRefused"];
+            /** @description On a request that needs more than one approval: while open, how far it has got; once approved, who approved it (`approved` equals `required`). The approval that reaches `required` settles it as approved; a single denial settles it as denied, and then `approvals` is absent. Someone who approved it cannot answer it again. */
+            approvals?: {
+                /**
+                 * Format: int64
+                 * @description How many different approvers have approved it so far.
+                 */
+                approved: number;
+                /** @description While it is open, only if you may decide it or are an Owner or Admin of its account: who has approved it so far, oldest first, on a single read and on lists alike. Someone who left the account since is left out. Missing for the person who started the run and for anyone else. Once an approval settles it, everyone who approved it, oldest first, the one who settled it last, for anyone who reads it. */
+                approved_by?: components["schemas"]["InputRequestApprovedBy"][];
+                /**
+                 * Format: int64
+                 * @description How many must approve before the call runs (`quorum`).
+                 */
+                required: number;
+            };
+            /** @description The shared agent's Approvers, fixed when the request opened, less whoever started the run. They decide it, while they are members of the agent's account, in addition to the account's Owners and Admins and the source project's approvers. Absent: the rules decide who answers. */
+            approver_user_ids?: string[];
             /** @description On an approval whose approvers were named in code (`responder_rules.approvers_from` is `code`): who decides it, fixed when it opened. Shown to whoever may read the request, the run's starter included, so a chat can say whom it waits for. */
             approvers?: components["schemas"]["InputRequestNamedApprover"][];
+            /** @description On reads by a person: whether you archived this request. */
+            archived?: boolean;
+            /** @description On reads of an open request: who it waits on, by role, never by name. */
+            awaiting?: components["schemas"]["InputRequestAwaiting"];
+            /** @description On `GET /me/inbox` only: whether you may open the request’s conversation, as `GET /conversations/{conversation_id}` would answer. False when the request has no conversation or `conversation_id` is not shown to you. */
+            can_open_conversation?: boolean;
+            /** @description On `GET /me/inbox` only: whether you may read the request’s run, as `GET /runs/{run_id}` would answer. False for someone who may answer the request without access to its run, such as an Approver with no role in its project. */
+            can_read_run?: boolean;
+            /** @description On reads: whether the caller may answer this open request, now or after signing in again. A run that ends meanwhile can still refuse the answer. */
+            can_respond?: boolean;
+            /**
+             * @description Why the server withdrew the request: `agent_unshared` when the person no longer has the shared agent, `requester_left` when they left the account, `runtime_lost` when the agent restarted while waiting and its run failed as `RUNTIME_LOST_WHILE_WAITING`. Absent on every other request.
+             * @enum {string}
+             */
+            cancel_reason?: "agent_unshared" | "requester_left" | "runtime_lost";
             /**
              * Format: uuid
              * @description Conversation inherited from the run.
@@ -2145,6 +2191,10 @@ export interface components {
              * @description When the request was created.
              */
             created_at: string;
+            /** @description The person who approved, denied or answered, as their profile reads now: the person the response records, or the owner of the personal API key it records. Present only on a submitted request a person answered; absent when the response records another principal or the person is gone. */
+            decided_by?: components["schemas"]["InputRequestDecidedBy"];
+            /** @description On the approval of a delegated action: what an agent asked to do as the person, and where that approval stands. Nothing changes until the person approves. */
+            delegated_action?: components["schemas"]["InputRequestDelegatedAction"];
             /**
              * @description `tool_result` hands the answer to the waiting tool call. `none` leaves the runtime to read the request.
              * @enum {string}
@@ -2152,6 +2202,11 @@ export interface components {
             delivery: "tool_result" | "none";
             /** @description Additional instructions for the responder. */
             description?: string;
+            /**
+             * @description Where the run that opened the request executes: `preview` for a preview branch or preview deployment, `release` for a release, `production` for any other deployed environment. Label a `preview` request as a test. It changes nothing about who decides: approvers are the same in every environment. Absent when unknown, such as for a main-branch or Studio editor run.
+             * @enum {string}
+             */
+            environment?: "production" | "preview" | "release";
             /**
              * Format: date-time
              * @description When the request expires.
@@ -2178,6 +2233,12 @@ export interface components {
              * @description Project inherited from the run.
              */
             project_id: string;
+            /** @description On reads by a person: whether you marked this request read. */
+            read?: boolean;
+            /** @description The agent that asks, as it was when the request was opened. Present on requests about a tool call. */
+            requested_by?: components["schemas"]["InputRequestRequester"];
+            /** @description Whom the run asks for, as it was when the request was opened: the person who started the run, or what started it when no person did. Absent on requests opened before this was recorded. */
+            requested_for?: components["schemas"]["InputRequestRequestedFor"];
             /**
              * @description Required responder role; the authenticated actor identifies who actually responded.
              * @enum {string}
@@ -2188,7 +2249,7 @@ export interface components {
              * @description When the request was submitted, cancelled or expired.
              */
             resolved_at?: string;
-            /** @description Who may answer. Absent: the run’s own access rules. */
+            /** @description Who may answer. Absent: a question in a chat a person started is theirs alone to answer; any other request follows the run’s own access rules. */
             responder_rules?: components["schemas"]["InputRequestResponderRules"];
             /** @description Submitted response, or null before submission or after cancellation or expiry. */
             response: components["schemas"]["InputResponse"] | null;
@@ -2197,6 +2258,8 @@ export interface components {
              * @description Run waiting for this input.
              */
             run_id: string;
+            /** @description On reads of an admin card (`delegated_action.admin`): true when you could approve this open card but your sign-in is not recent enough (see `delegated_action.recent_sign_in_seconds`), so you must sign in again before Approve is accepted. Deny needs no new sign-in. */
+            sign_in_required?: boolean;
             /**
              * @description Current resolution state.
              * @enum {string}
@@ -2208,7 +2271,47 @@ export interface components {
             tool_call?: components["schemas"]["InputRequestToolCall"];
             /** @description Tool invocation waiting for the response. */
             tool_call_id?: string;
-        } & (unknown & unknown);
+        };
+        /** @description A workflow approval whose decision's answer the run refused, so the node is asked again. On the decided request it names the request that asks again (`superseded_by`); on that request it names the decided one (`replaces`, absent when the decision came through POST /runs/{run_id}/resume). Show the message with the card. Absent on every other request. */
+        InputRequestAnswerRefused: {
+            /**
+             * Format: date-time
+             * @description When the run refused the answer.
+             */
+            at: string;
+            /** @description Each refused value with its path, so a form can show the message under its field. At most 20. Absent when the runtime named no field; `message` then explains the refusal. */
+            errors?: components["schemas"]["InputRequestAnswerRefusedError"][];
+            /** @description The runtime's validation message: which answer was wrong and the rule it broke. */
+            message: string;
+            /**
+             * Format: uuid
+             * @description On the request that asks again: the decided request whose answer the run refused.
+             */
+            replaces?: string;
+            /**
+             * Format: uuid
+             * @description On the decided request: the request that asks the node again. Its decision and response stay as they were.
+             */
+            superseded_by?: string;
+        };
+        /** @description This error identifies where an answer failed validation and explains why. */
+        InputRequestAnswerRefusedError: {
+            /** @description The runtime's validation message for this value. */
+            message: string;
+            /** @description Where the refused value is in the answer: object keys and array indexes, `[]` for the answer as a whole. */
+            path: (string | number)[];
+        };
+        /** @description This person approved a request that requires multiple approvals. */
+        InputRequestApprovedBy: {
+            /** @description Their name, or null when they have none. */
+            name: string | null;
+            /**
+             * Format: uuid
+             * @description Their user ID.
+             */
+            user_id: string;
+        };
+        /** @description An approval rule can name a user, an account role or an approver list. */
         InputRequestApprover: {
             /**
              * @description A person.
@@ -2240,6 +2343,46 @@ export interface components {
              */
             type: "list";
         };
+        /** @description This entry identifies the Veryfront resource a tool argument referred to when the request opened. */
+        InputRequestArgumentDetail: {
+            /** @description Resource avatar or icon, when it has one. */
+            avatar_url?: string;
+            /** @description Resource ID. */
+            id: string;
+            /** @description Resource name when the request was opened. */
+            name: string;
+            /**
+             * @description Kind of Veryfront resource the argument names.
+             * @enum {string}
+             */
+            type: "agent" | "project" | "branch" | "release" | "integration";
+        };
+        InputRequestAwaiting: {
+            /** @description Who may decide an approval: `account_admin` the account's Owners and Admins, `project_approver` the deciding project's Owners and Admins, `agent_approver` the shared agent's Approvers, or the approvers its tool's code named (`responder_rules.approvers_from` is `code`), who then decide alone. Whoever started the run never decides it. Empty unless `responder` is `approvers`. */
+            approver_roles: ("account_admin" | "project_approver" | "agent_approver")[];
+            /** @description Only when you read one approval by its ID, and only if you may decide it or are an Owner or Admin of its account: the people recorded as able to decide it when it opened, sorted by name, at most 50. Missing for the person who started the run, for anyone else, and for approvals opened before Veryfront recorded who could decide them. */
+            people?: components["schemas"]["InputRequestAwaitingPerson"][];
+            /**
+             * Format: int64
+             * @description Present whenever `people` is: how many people can decide it, including any beyond the first 50.
+             */
+            people_total?: number;
+            /**
+             * @description `you`: you may answer it. `approvers`: an approval for the roles in `approver_roles`. `someone_else`: a person other than you. `agent`, `system`: no person answers it.
+             * @enum {string}
+             */
+            responder: "you" | "approvers" | "someone_else" | "agent" | "system";
+        };
+        /** @description This person was eligible to decide the request when it opened. */
+        InputRequestAwaitingPerson: {
+            /** @description Their name, or null when they have none. */
+            name: string | null;
+            /**
+             * Format: uuid
+             * @description Their user ID.
+             */
+            user_id: string;
+        };
         InputRequestCreatedPayload: {
             inputRequest: {
                 id: string;
@@ -2253,6 +2396,113 @@ export interface components {
             /** @enum {string} */
             type: "INPUT_REQUEST_CREATED";
         };
+        InputRequestDecidedBy: {
+            /** @description Avatar of the person, when they have one. */
+            avatar_url?: string;
+            /**
+             * Format: uuid
+             * @description ID of the person.
+             */
+            id: string;
+            /** @description Name of the person, null when they have none. */
+            name: string | null;
+        };
+        /** @description The action an agent asked to perform on behalf of a person and the current approval and execution state. */
+        InputRequestDelegatedAction: {
+            /** @description The account the action acts on, or null for none. */
+            account: components["schemas"]["InputRequestDelegatedActionTarget"];
+            /** @description True on an admin card (an account admin action), absent on every other: it is decided in Veryfront Studio only, never from Slack, and approved only after a sign-in within `recent_sign_in_seconds`. */
+            admin?: boolean;
+            /** @description People the action affects, other than the approver: at most 20, the rest counted in `affected_people_total`. An invitee without an account has their normalized (trimmed, lowercased) email as `id`. */
+            affected_people: (components["schemas"]["InputRequestDelegatedActionTarget"] & {
+                /**
+                 * @description How the action changes their access: `gains_access`, `loses_access`, or `invited` to the account. Absent when the action affects them in no such way.
+                 * @enum {string}
+                 */
+                change?: "gains_access" | "loses_access" | "invited";
+                /** @description Their email, when the card names one. */
+                email?: string;
+            })[];
+            /**
+             * Format: int64
+             * @description How many people the action affects in all, at least the length of `affected_people`; the card says "and N more" for the rest.
+             */
+            affected_people_total: number;
+            /** @description The delegated capability the action needs, such as `agents.create`. */
+            capability: string;
+            /**
+             * Format: uuid
+             * @description On an unattended card: the standing consent the run asked under. Revoking it stops the schedule acting for the person and withdraws the card.
+             */
+            consent_id?: string;
+            /** @description What the action costs, or null when it costs nothing. */
+            cost: {
+                /** @description What the action costs, in plain words. */
+                summary: string;
+            } | null;
+            /** @description What else the card shows about the action, in order: at most 8 rows. */
+            details: components["schemas"]["InputRequestDelegatedActionDetail"][];
+            /** @description The project the action acts on, or null for none. */
+            project: components["schemas"]["InputRequestDelegatedActionTarget"];
+            /**
+             * Format: int64
+             * @description On an admin card: how recent, in seconds, the sign-in must be to approve it.
+             */
+            recent_sign_in_seconds?: number;
+            /** @description Only in the REST response to the Studio call that approved, and only once: the secret the action created, such as `key` for a new API key. Show it to the person now: it is never stored or served again, a repeat of the answer omits it, and GraphQL and MCP never carry it. That response is sent with `Cache-Control: no-store`. */
+            reveal?: {
+                [key: string]: string;
+            };
+            /** @description Only in the REST response to the Studio call that approved: the action succeeded and created what holds a secret, such as an API key, but the secret could not be shown. Show the person this text. An outcome that is not known (no answer in time, a server error) or a failure carries neither this nor `reveal`. */
+            reveal_unavailable?: string;
+            /** @description On an unattended card: the schedule whose run asked, or null when it is no longer known. */
+            schedule?: {
+                /**
+                 * Format: uuid
+                 * @description The schedule.
+                 */
+                id: string;
+                /** @description The schedule's name, or null when it has none. */
+                name: string | null;
+            } | null;
+            /**
+             * @description Where the approval stands. `pending` waits for the decision; `approved` and `executing` are on their way; `executed`, `failed` and `unknown` say how the one execution ended.
+             * @enum {string}
+             */
+            status: "pending" | "approved" | "denied" | "expired" | "executing" | "executed" | "failed" | "unknown";
+            /** @description What will happen, in plain words. */
+            summary: string;
+            /**
+             * @description True on the card of a scheduled run that asked while the person was away, under the standing consent they gave it (`consent_id`); absent on every other. The card waits longer, and the run waits parked until it settles.
+             * @enum {boolean}
+             */
+            unattended?: true;
+        };
+        /** @description Each row pairs a label with a value to explain the action awaiting approval. */
+        InputRequestDelegatedActionDetail: {
+            /** @description What the row is about, such as `Role`. */
+            label: string;
+            /** @description Its value, in plain words. */
+            value: string;
+        };
+        /** @description The project the action acts on, or null for none. */
+        InputRequestDelegatedActionTarget: {
+            /** @description Its ID. */
+            id: string;
+            /** @description Its name when the approval opened. */
+            name: string;
+        } | null;
+        /** @description Who else is asked when nobody decided the request in time (approvals escalation). Needs `approvers`. The request stays open with its deadline unchanged; escalating only adds approvers, once. */
+        InputRequestEscalation: {
+            /**
+             * Format: int64
+             * @description How long after the request opens, in seconds, nobody having decided it, the escalation approvers are asked: 60 to 604800, and before `expires_at` when the request has one.
+             */
+            after_seconds: number;
+            /** @description Who is asked then, as `approvers` names people: they join the approvers and decide alongside them. Whoever started the run, anyone already an approver, and anyone not a member of the run's account are left out; a non-member is recorded in `metadata.dropped_escalation_approvers`. */
+            approvers: components["schemas"]["InputRequestApprover"][];
+        };
+        /** @description Each form field defines one input the responder can provide and the type of value it accepts. */
         InputRequestField: {
             description?: string;
             label?: string;
@@ -2288,11 +2538,30 @@ export interface components {
             /** @default false */
             required: boolean;
             /** @enum {string} */
-            type: "checkbox" | "confirm";
+            type: "checkbox";
         } | {
-            default?: string;
+            default?: boolean;
+            description?: string;
+            /** @description What the responder approves, shown as labelled values, such as an email’s To, Subject and Body. */
+            details?: {
+                label: string;
+                value: string;
+            }[];
+            label?: string;
+            name: string;
+            /** @default false */
+            required: boolean;
+            /** @enum {string} */
+            type: "confirm";
+        } | {
+            /** @description The responder may type an answer that is not one of the options. */
+            allowOther?: boolean;
+            /** @description An option value, or a list of option values when `multiple` is true. */
+            default?: string | string[];
             description?: string;
             label?: string;
+            /** @description The responder may choose any number of options; the answer is a list. */
+            multiple?: boolean;
             name: string;
             options: {
                 description?: string;
@@ -2305,6 +2574,7 @@ export interface components {
             /** @enum {string} */
             type: "select" | "radio";
         };
+        /** @description Each form field defines one input the responder can provide and the type of value it accepts. */
         InputRequestFieldInput: {
             description?: string;
             label?: string;
@@ -2336,11 +2606,29 @@ export interface components {
             name: string;
             required?: boolean;
             /** @enum {string} */
-            type: "checkbox" | "confirm";
+            type: "checkbox";
         } | {
-            default?: string;
+            default?: boolean;
+            description?: string;
+            /** @description What the responder approves, shown as labelled values, such as an email’s To, Subject and Body. */
+            details?: {
+                label: string;
+                value: string;
+            }[];
+            label?: string;
+            name: string;
+            required?: boolean;
+            /** @enum {string} */
+            type: "confirm";
+        } | {
+            /** @description The responder may type an answer that is not one of the options. */
+            allowOther?: boolean;
+            /** @description An option value, or a list of option values when `multiple` is true. */
+            default?: string | string[];
             description?: string;
             label?: string;
+            /** @description The responder may choose any number of options; the answer is a list. */
+            multiple?: boolean;
             name: string;
             options: {
                 description?: string;
@@ -2352,6 +2640,7 @@ export interface components {
             /** @enum {string} */
             type: "select" | "radio";
         };
+        /** @description This person was selected by the tool’s approval rules when the request opened. */
         InputRequestNamedApprover: {
             /** @description Their name, or null when they have none. */
             name: string | null;
@@ -2361,6 +2650,48 @@ export interface components {
              */
             user_id: string;
         };
+        InputRequestRequestedFor: {
+            /** @description Avatar of the person, when they have one. */
+            avatar_url?: string;
+            /**
+             * Format: uuid
+             * @description ID of the person. Present only when `type` is `user`.
+             */
+            id?: string;
+            /** @description Name of the person when the request was opened, when they have one. */
+            name?: string;
+            /**
+             * @description `user`: a person started the run. Otherwise no person did, and the type says what did: an API key, a service account, a schedule, a webhook or the system.
+             * @enum {string}
+             */
+            type: "user" | "api_key" | "service_account" | "schedule" | "webhook" | "system";
+        };
+        InputRequestRequester: {
+            /** @description ID of the agent that asks. */
+            agent_id: string;
+            /** @description Agent avatar, when it has one. */
+            avatar_url?: string;
+            /** @description Agent name when the request was opened. */
+            name: string;
+            /** @description Project the agent belongs to. */
+            project?: {
+                /**
+                 * Format: uuid
+                 * @description Project ID.
+                 */
+                id: string;
+                /** @description Project name. */
+                name: string;
+                /** @description Project slug. */
+                slug: string;
+            };
+            /**
+             * @description Kind of requester. Always `agent`.
+             * @enum {string}
+             */
+            type: "agent";
+        };
+        /** @description Rules that determine who may answer an input request, including server-resolved exclusions. */
         InputRequestResponderRules: {
             /** @description Who approves, as the gated tool's code names them: a person (`user`), everyone holding an account role (`role`), or an approver list (`list`). Only these people decide the request; the account's Owners and Admins and the project's readers may read it but not decide it. A named person who is not a member of the run's account is left out and recorded in `metadata.dropped_approvers`, and everyone who started the run is left out. If nobody is left, the request is not opened (403 `approval-no-eligible-approvers`), nor if more than 50 are (422 `approval-too-many-approvers`). A `list` entry answers 422 `approval-groups-unsupported` until approver lists are available. */
             approvers?: components["schemas"]["InputRequestApprover"][];
@@ -2369,10 +2700,22 @@ export interface components {
              * @enum {string}
              */
             approvers_from?: "code";
+            /** @description Who else is asked when nobody decided the request in time (approvals escalation). Needs `approvers`. The request stays open with its deadline unchanged; escalating only adds approvers, once. */
+            escalation?: components["schemas"]["InputRequestEscalation"];
             /** @description Nobody who started the run may answer. The run starters may withdraw the request instead. */
             exclude_run_starters?: boolean;
             /** @description Users the server excluded from answering. */
             excluded_user_ids: string[];
+            /**
+             * Format: int64
+             * @description How many different approvers must approve before the call runs; default 1. A single denial settles the request at once (deny wins). Needs `approvers`; fewer people who may approve than this refuses the request when it opens (403 `approval-no-eligible-approvers`).
+             */
+            quorum?: number;
+            /**
+             * @description Set by an account approval rule: approving (`approve`), denying (`deny`) or either (`both`) needs a non-empty `comment` value, or the answer is refused with 422 `approval-comment-required`.
+             * @enum {string}
+             */
+            require_comment?: "approve" | "deny" | "both";
             /**
              * @description Project capability the responder must hold.
              * @enum {string}
@@ -2384,13 +2727,47 @@ export interface components {
              */
             step_up_seconds?: number;
         };
+        /** @description The tool call the input request is about, as visible to the reader. */
         InputRequestToolCall: {
+            /** @description What each argument that names a Veryfront resource names, keyed by argument name. A resource the run could not read has no entry. */
+            argument_details?: {
+                [key: string]: components["schemas"]["InputRequestArgumentDetail"];
+            };
+            /** @description Each argument's title from the tool's input schema, keyed by argument name. */
+            argument_titles?: {
+                [key: string]: string;
+            };
             /** @description Arguments of that exact call. */
             arguments: {
                 [key: string]: unknown;
             };
             /** @description Tool the agent wants to run. */
             name: string;
+            /** @description Names of the arguments whose value this read leaves out of `arguments` and `argument_details`, because the tool marks them sensitive and the caller is not among those who read them. `result` and `summary` are left out too, since both can repeat them. Names are spelled as the tool spells them, on GraphQL too, where the keys of `arguments` are camelCase. Absent when nothing is hidden. */
+            redacted_arguments?: string[];
+            /** @description What the call returned, as the run's chat shows it: the stored tool result, parsed when it is serialized JSON, with password values of a form left out. The run keeps at most 256 KiB of a result; a larger one reads as a `TOOL_RESULT_TOO_LARGE` error. Present only with `status` `succeeded` or `failed`. */
+            result?: unknown;
+            /**
+             * @description What the call did once the request was decided, on a request that gates a call the run makes itself once it is approved. `succeeded` or `failed`: it was approved and ran, and `result` holds what it returned. `not_run`: it was denied, withdrawn or expired, so it never ran. Absent while the request is open, while an approved call has not returned, and on any other request.
+             * @enum {string}
+             */
+            status?: "succeeded" | "failed" | "not_run";
+            /** @description The tool's own label for this call, from `_veryfront.summary` in its returned object. One line of at most 200 characters. Absent when omitted, invalid or the result is hidden. */
+            summary?: string;
+            /** @description The tool's title from its definition. */
+            title?: string;
+            /** @description Present when parts of the call are left out of this read; only those who may decide the request read them. The run's own starter reads `arguments` and `argument_titles`; `argument_details` is left out of their read and named here. */
+            withheld?: components["schemas"]["InputRequestToolCallWithheld"];
+        };
+        /** @description Present when parts of the call are left out of this read; only those who may decide the request read them. The run's own starter reads `arguments` and `argument_titles`; `argument_details` is left out of their read and named here. */
+        InputRequestToolCallWithheld: {
+            /** @description Parts of the tool call left out of this read. */
+            fields: ("arguments" | "argument_titles" | "argument_details")[];
+            /**
+             * @description `requester_view`: this is the view of the run's own starter, who reads the call's arguments but not what the deciders read about the resources they name. Whether they may answer it is `can_respond`.
+             * @enum {string}
+             */
+            reason: "requester_view";
         };
         InputRequestUpdatedPayload: {
             inputRequest: {
@@ -2405,6 +2782,7 @@ export interface components {
             /** @enum {string} */
             type: "INPUT_REQUEST_UPDATED";
         };
+        /** @description A submitted answer to an input request, with its recorded actor and submission time. */
         InputResponse: {
             /** @description Authenticated principal that submitted the response, or `unavailable` for a historical response without authoritative provenance. */
             actor: components["schemas"]["Actor"] | components["schemas"]["UnavailableActor"];
@@ -2424,7 +2802,7 @@ export interface components {
             values: components["schemas"]["InputValues"];
         };
         InputValues: {
-            [key: string]: string | number | boolean | null;
+            [key: string]: string | number | boolean | null | string[];
         };
         ListInputRequestsResponse: {
             data: components["schemas"]["InputRequest"][];
@@ -2641,6 +3019,11 @@ export interface components {
             config?: {
                 [key: string]: unknown;
             };
+            /**
+             * @description Present and true when the credential may read this run as metadata and usage only: input and output are null, and title, labels, config, logs, failure details, artifacts, schemas, metadata and conversation references are omitted. Absent on a complete run.
+             * @enum {boolean}
+             */
+            content_redacted?: true;
             /** @description Pending control requests and the current wait. */
             control?: {
                 cancellation?: components["schemas"]["RunCancellation"];
@@ -2690,6 +3073,11 @@ export interface components {
                 duration_ms?: number | null;
                 /** @description Runtime process exit code, or null when no exit code was recorded. */
                 exit_code?: number | null;
+                /**
+                 * Format: uuid
+                 * @description Current or final execution assignment identity; absent before assignment or when unavailable.
+                 */
+                id?: string;
                 /** @description Captured runtime text logs, when available. */
                 logs?: string;
                 /**
@@ -2699,6 +3087,18 @@ export interface components {
                 retry_limit?: number;
                 /** @description Resolved logical runtime selection; main_branch identifies the selected main-branch deployment, not a worker process. */
                 runtime?: components["schemas"]["RunRuntime"];
+                /** @description Actual process attribution; additive compatibility bridge while runtime retains logical selection. */
+                runtime_instance?: {
+                    /**
+                     * Format: uuid
+                     * @description Actual executing process identity.
+                     */
+                    id: string;
+                    /** @enum {string} */
+                    mode: "service" | "worker";
+                    /** @description Process name captured for this execution. */
+                    name?: string;
+                };
                 /** @description Recorded execution start mode, when available. */
                 start_mode?: string;
                 /**
@@ -2776,6 +3176,11 @@ export interface components {
              * @description Top-level ancestor run ID, present on child runs.
              */
             root_run_id?: string;
+            /**
+             * Format: date-time
+             * @description When the runtime finished, or when the executor received its terminal event if unstamped. Subtract from finished_at to measure completion delay. Omitted when unknown.
+             */
+            runtime_completed_at?: string;
             /** @description Pinned schemas for business input and output; null means no declared schema. */
             schemas?: {
                 input: {
@@ -2820,7 +3225,7 @@ export interface components {
             updated_at: string;
             /** @description Usage when available; unknown measurements are null. */
             usage?: components["schemas"]["Usage"];
-        } & (unknown & unknown & unknown & unknown & unknown & unknown & unknown);
+        };
         RunAnalytics: {
             models: {
                 /**
@@ -6954,21 +7359,47 @@ export interface components {
             /** @enum {string} */
             type: "RUN_STARTED";
         };
+        /** @description Native event payload from the run stream. Only the type remains when details are redacted. */
         RunStreamEvent: {
+            /** @description Event type that identifies the payload format. */
             type: string;
         } & {
             [key: string]: unknown;
         };
+        /** @description One server-sent event in the default run stream, with its payload and reconnect cursor. */
         RunStreamFrame: {
-            /** @description Stored timestamp; null when the frame has no stored timestamp. */
+            /**
+             * Format: date-time
+             * @description Stored UTC timestamp, or null when no valid time is available.
+             */
             created_at: string | null;
+            /**
+             * @description fact for a state change, delta for a streaming fragment.
+             * @enum {string}
+             */
+            event_class?: "fact" | "delta";
             /** @description Durable reconnect cursor; null for transient frames. */
             event_id: number | null;
             /** @description Stored event type used for the SSE event name. */
             event_type: string;
             /** @description Error classification from the stored row. */
             is_error: boolean;
+            /** @description Name a CUSTOM row was stored under, or null when the row was stored under a catalogued type. */
+            origin_custom_name?: string | null;
+            /** @description Type the event was stored under, which differs from its served type for a rewritten legacy row. */
+            origin_event_type?: string;
+            /** @description Span containing span_id, or null when the event has no enclosing span. */
+            parent_span_id?: string | null;
+            /** @description Native event data, which may contain only the type when details are redacted. */
             payload: components["schemas"]["RunStreamEvent"];
+            /** @description Identifier of the run that emitted the event. */
+            run_id?: string;
+            /** @description Span the event belongs to: tool:<tool_call_id>, message:<message_id>, message:<message_id>:reasoning:<n>, step:<step_id>, input_request:<id> or run:<run_id>. */
+            span_id?: string;
+            /** @description Assistant turn the event belongs to, as message:<message_id>, or null when it belongs to no turn. */
+            turn_id?: string | null;
+            /** @description Fields whose original values could not be recovered. They may be omitted or contain substitute values. */
+            unrecoverable_fields?: string[];
         };
         /** @description Definition executed by this run. */
         RunTarget: {
@@ -6995,46 +7426,88 @@ export interface components {
         };
         /** @description User, credential, automation or execution definition that directly started this run. */
         RunTrigger: {
-            /** Format: uuid */
+            /**
+             * Format: uuid
+             * @description ID of the user who started the run.
+             */
             id: string;
-            /** @enum {string} */
+            /**
+             * @description Selects the user trigger variant.
+             * @enum {string}
+             */
             type: "user";
         } | {
+            /** @description ID of the API key that started the run. */
             id: string;
             /** @description Display name of the API key, revoked keys included; omitted when unknown. */
             name?: string;
-            /** @enum {string} */
+            /**
+             * @description Selects the api_key trigger variant.
+             * @enum {string}
+             */
             type: "api_key";
         } | {
+            /** @description ID of the service account that started the run. */
             id: string;
-            /** @enum {string} */
+            /**
+             * @description Selects the service_account trigger variant.
+             * @enum {string}
+             */
             type: "service_account";
         } | {
+            /** @description Identifier of the system component that started the run. */
             id: string;
-            /** @enum {string} */
+            /**
+             * @description Selects the system trigger variant.
+             * @enum {string}
+             */
             type: "system";
         } | {
-            /** Format: uuid */
+            /**
+             * Format: uuid
+             * @description ID of the schedule that fired the run.
+             */
             id: string;
-            /** @enum {string} */
+            /**
+             * @description Selects the schedule trigger variant.
+             * @enum {string}
+             */
             type: "schedule";
         } | {
+            /** @description ID of the webhook that fired the run. */
             id: string;
-            /** @enum {string} */
+            /**
+             * @description Selects the webhook trigger variant.
+             * @enum {string}
+             */
             type: "webhook";
         } | {
+            /** @description Definition ID of the parent agent that started the run. */
             id: string;
+            /** @description ID of the parent agent tool call that started the run; omitted when unavailable. */
             tool_call_id?: string;
-            /** @enum {string} */
+            /**
+             * @description Selects the agent trigger variant.
+             * @enum {string}
+             */
             type: "agent";
         } | {
+            /** @description Definition ID of the parent task that started the run. */
             id: string;
-            /** @enum {string} */
+            /**
+             * @description Selects the task trigger variant.
+             * @enum {string}
+             */
             type: "task";
         } | {
+            /** @description Definition ID of the parent workflow that started the run. */
             id: string;
+            /** @description ID of the parent workflow node that started the run; omitted when unavailable. */
             node_id?: string;
-            /** @enum {string} */
+            /**
+             * @description Selects the workflow trigger variant.
+             * @enum {string}
+             */
             type: "workflow";
         };
         /** @description The current durable wait, with only the fields required to satisfy that wait. */
@@ -7078,11 +7551,21 @@ export interface components {
         } | {
             /** @description Workflow nodes awaiting approval. */
             node_ids: string[];
+            /** @description Each node's open Approval input request, keyed by node ID: answer it with POST /input-requests/{input_request_id}/responses, whose fields ask the node's answer, or decide on POST /runs/{run_id}/resume. Absent until the requests open. */
+            node_input_request_ids?: {
+                [key: string]: string;
+            };
             /**
              * @description Condition required to resume the run.
              * @enum {string}
              */
             reason: "approval";
+            /** @description The answer each node declared with a responseSchema asks for, keyed by node ID: the JSON Schema an approval's `data` must match, or null when the runtime did not report it (the runtime then checks the answer). A node without an entry takes no data. A denial takes none. Absent when the runtime reported none. */
+            response_schemas?: {
+                [key: string]: {
+                    [key: string]: unknown;
+                } | null;
+            };
             /**
              * Format: date-time
              * @description Scheduled automatic resume time.
@@ -7297,6 +7780,7 @@ export interface components {
         };
         /** @description Input excludes cache reads/writes; output includes reasoning. Total is input + output + cache.read + cache.write. Null means unknown, never zero. */
         TokenUsage: {
+            /** @description Input tokens read from and written to the provider cache, counted separately from input. */
             cache: {
                 /**
                  * Format: int64
@@ -7422,7 +7906,10 @@ export interface components {
              * @enum {string}
              */
             reason: "not_recorded" | "identity_removed";
-            /** @enum {string} */
+            /**
+             * @description Marks a response whose submitter cannot be identified. The `reason` field explains why.
+             * @enum {string}
+             */
             type: "unavailable";
         };
         /** @description Update the run title or labels. */
@@ -7452,6 +7939,11 @@ export interface components {
              */
             capture_status: "complete" | "partial" | "missing";
             cost: components["schemas"]["Cost"];
+            /**
+             * @description Recorded model funding; omitted when any call has unknown funding.
+             * @enum {string}
+             */
+            funding?: "managed" | "customer" | "mixed";
             /**
              * Format: int64
              * @description Billed provider call count.

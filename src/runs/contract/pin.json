@@ -4,9 +4,10 @@
   "archiveSha256": "1c6b884892bc1ccc93f50323ba00863f94f386c1e5a96296a41302559604e865",
   "generatedBy": "veryfront-api: pnpm contracts:runs:generate -- --out <dir> (the kit's runs-api.types.ts)",
   "files": {
-    "runs-api.generated.ts": "f321df7ca8e2712c4d9e919f238af51b066abc522a20223bfac88fe923eb0eb8",
-    "openapi.target.json": "5e4d3a31a0103fb8b7723255ea2debebcb72606fedb8ded0c4ed660627f2c69c",
-    "runs-fixtures.generated.ts": "dfd2779263b1c11e273b57e0d3c0ca46cc1d0fc9ae0df4488ddd7cbf543f9af2"
+    "runs-api.generated.ts": "a9d624036649f599398d94b9438284d13a047219e74a337b436663acd675394c",
+    "openapi.target.json": "3fd30f332057d7fd939e74d45c8b7289177cbb20cec5d6eae73de6fffd9494d4",
+    "runs-fixtures.generated.ts": "dfd2779263b1c11e273b57e0d3c0ca46cc1d0fc9ae0df4488ddd7cbf543f9af2",
+    "runs-response-schemas.generated.ts": "a617e36086ba524423b5b26706f060a1802e748b481a4144ac34456e3a4b06ad"
   },
   "fixturesGeneratedBy": "deno task contracts:runs:fixtures",
   "taskInputEvents": {
@@ -107,5 +108,13 @@
     "path": "src/api/contracts/execution/pinned/openapi.target.json",
     "sourceSha256": "3f91ab520ba3eb8de66ad261672040d0a55f57f84fcb69fdb85d9c7fd83abb13",
     "change": "Apply only the tool target enums for run creation and reads to the pinned base."
+  },
+  "studioParity": {
+    "repository": "veryfront/veryfront-api",
+    "commit": "55ca1d9e57fb44129a20badc5f861602f07f8d5e",
+    "path": "src/api/contracts/execution/pinned/openapi.target.json",
+    "sourceSha256": "53466ca191d3a187c4a109b01ffb18e38a247c1ee7223934b3073bb7f490f7fb",
+    "change": "Run gains runtime_completed_at, content_redacted and the execution assignment with its runtime instance; InputRequest, RunStreamFrame and every component they reference match the source, adding can_respond, answer_refused, delegated_action and the stream frame's span and origin fields. Run keeps its run_id-free shape.",
+    "generatedBy": "the source's component schemas applied to this maintained 0.8.9 document; changed type blocks from the source's renderRunsTargetArtifacts output for this document"
   }
 }
