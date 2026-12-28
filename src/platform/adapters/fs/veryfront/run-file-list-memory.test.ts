@@ -5,7 +5,7 @@ import type { VeryfrontFSAdapter } from "./adapter.ts";
 import { createAdapter } from "./adapter.test-helpers.ts";
 import { MultiProjectFSAdapter } from "./multi-project-adapter.ts";
 import type { ProxyFSAdapterManager } from "./proxy-manager.ts";
-import { getCurrentRequestContext, runWithRequestContext } from "./request-context.ts";
+import { hasSingleUseCredential, runWithRequestContext } from "./request-context.ts";
 import type { ResolvedContentContext } from "./types.ts";
 
 const FILES = [
@@ -170,11 +170,11 @@ describe("file listing of a project run", () => {
       fs.runWithContext(
         "test-project",
         "credential-a",
-        () => Promise.resolve(getCurrentRequestContext()?.singleUseCredential),
+        () => Promise.resolve(hasSingleUseCredential()),
         "project-123",
         { productionMode: true, releaseId: "release-1", singleUseCredential },
       );
     assertEquals(await marker(true), true);
-    assertEquals(await marker(), undefined);
+    assertEquals(await marker(), false);
   });
 });

@@ -78,7 +78,7 @@ import {
 import { createNotFoundLikeError, isNotFoundLikeError } from "./read-operations-helpers.ts";
 import { DEFAULT_VERYFRONT_API_SUCCESS_BODY_BYTES } from "../../veryfront-api-transport.ts";
 import { requireBoundedFileReadLimit } from "../../bounded-file-read.ts";
-import { getCurrentRequestContext } from "./request-context.ts";
+import { getCurrentRequestContext, hasSingleUseCredential } from "./request-context.ts";
 import { formatSourceSnapshotHeaderValue } from "./source-snapshot-header.ts";
 import {
   scopeFileListCacheKeyToRequestAuthority,
@@ -1307,9 +1307,8 @@ export class VeryfrontFSAdapter implements FSAdapter {
     cacheKey: string,
     listing: { files: Array<{ path: string; content?: string }>; contentReused: boolean },
   ): Promise<void> {
-    const context = getCurrentRequestContext();
     if (
-      context?.singleUseCredential && this.getEffectiveContentContext()?.sourceType !== "branch"
+      hasSingleUseCredential() && this.getEffectiveContentContext()?.sourceType !== "branch"
     ) {
       this.#singleUseFileListKey = cacheKey;
     }
