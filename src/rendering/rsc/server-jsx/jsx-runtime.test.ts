@@ -3,7 +3,7 @@ import { it } from "#veryfront/testing/bdd.ts";
 import * as React from "react";
 import { renderToString } from "react-dom/server";
 import { wrapWithServerRenderContext } from "#veryfront/react/server-render-context.ts";
-import { jsx, registerClientComponent } from "./jsx-runtime.ts";
+import { jsx, registerClientComponent, unwrapServerBoundaryType } from "./jsx-runtime.ts";
 import {
   materializeClientBoundaryChildren,
   parseClientBoundaryChildren,
@@ -171,4 +171,16 @@ it("registers a lazy client export", () => {
   registerClientComponent(Lazy, "/_vf_modules/lazy.js#Lazy", "regression");
   // A registered export is wrapped in a boundary; an ignored one keeps its type.
   assertEquals(jsx(Lazy as never, {}).type === Lazy, false);
+});
+
+it("unwraps boundary wrappers to the authored type outside a React render", () => {
+  function Button() {
+    return React.createElement("button", null, "Authored");
+  }
+  registerClientComponent(Button, "/_vf_modules/button.js#default", "unwrap");
+  const wrapper = jsx(Button, {}).type;
+
+  assertEquals(wrapper === Button, false);
+  assertEquals(unwrapServerBoundaryType(wrapper), Button);
+  assertEquals(unwrapServerBoundaryType("section"), "section");
 });

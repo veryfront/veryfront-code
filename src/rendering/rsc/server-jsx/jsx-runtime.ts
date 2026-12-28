@@ -25,6 +25,14 @@ type ComponentType = Exclude<ElementType, string>;
 const references = new WeakMap<object, Map<string, string>>();
 const wrappers = new WeakMap<object, React.ComponentType<Record<string, unknown>>>();
 const wrappedComponents = new WeakMap<object, ElementType>();
+// Page modules can load their own copy of this runtime, so the authored type
+// also travels on the wrapper under a shared symbol.
+const AUTHORED_TYPE = Symbol.for("veryfront.server-boundary.authored-type");
+
+function markWrapper(wrapper: object, type: ElementType): void {
+  wrappedComponents.set(wrapper, type);
+  (wrapper as Record<symbol, unknown>)[AUTHORED_TYPE] = type;
+}
 const restrictedHosts = new Set([
   "table",
   "thead",
@@ -81,6 +89,15 @@ export function registerClientStarExports(
 
 function originalType(type: ElementType): ElementType {
   return isComponent(type) ? wrappedComponents.get(type) ?? type : type;
+}
+
+/** Returns the authored type of an element built by this runtime. The wrappers
+ * read React context, so a caller that invokes components outside a React
+ * render (the RSC tree processor) must unwrap them first. */
+export function unwrapServerBoundaryType<T>(type: T): T {
+  if (typeof type !== "function") return type;
+  const authored = (type as unknown as Record<symbol, unknown>)[AUTHORED_TYPE];
+  return (authored ?? type) as T;
 }
 
 function clientReference(type: ComponentType, scope: string): string | undefined {
@@ -266,7 +283,7 @@ function boundaryType(type: ElementType): ElementType {
     }, content);
   }
   wrappers.set(type, ClientBoundary);
-  wrappedComponents.set(ClientBoundary, type);
+  markWrapper(ClientBoundary, type);
   return ClientBoundary;
 }
 
@@ -314,7 +331,7 @@ function restrictedHostType(tag: string): ElementType {
     return React.createElement(tag, props);
   }
   hostWrappers.set(tag, RestrictedHost);
-  wrappedComponents.set(RestrictedHost, tag);
+  markWrapper(RestrictedHost, tag);
   return RestrictedHost;
 }
 
@@ -349,7 +366,7 @@ function contextProviderType(type: ElementType): ElementType {
     );
   }
   providerWrappers.set(type, ServerProvider);
-  wrappedComponents.set(ServerProvider, type);
+  markWrapper(ServerProvider, type);
   return ServerProvider;
 }
 

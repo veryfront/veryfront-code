@@ -12,6 +12,7 @@ import {
 } from "./component-detector.ts";
 import { escapeHtml, renderAttributes, treeToHTML } from "./html-generator.ts";
 import { serializeProps } from "./prop-serializer.ts";
+import { unwrapServerBoundaryType } from "../server-jsx/jsx-runtime.ts";
 
 const logger = serverLogger.component("rsc");
 
@@ -83,7 +84,14 @@ export async function processElement(
   reactRuntime?: ReactServerRuntime,
 ): Promise<RSCNode> {
   const runtimeReact = reactRuntime?.react ?? React;
-  const { type } = element;
+  const type = unwrapServerBoundaryType(element.type);
+  if (type !== element.type) {
+    // Render the authored element: the wrappers need a React render context.
+    element = runtimeReact.createElement(type as React.ElementType, {
+      ...(element.props as Record<string, unknown>),
+      key: element.key ?? undefined,
+    });
+  }
   // Cast props for React 19 compatibility (props is unknown in R19 types)
   const props = element.props as Record<string, unknown>;
 
