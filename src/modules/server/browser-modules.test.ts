@@ -666,6 +666,25 @@ describe("browser modules", () => {
     );
   });
 
+  it("keeps the folder and the name of each mapped row together", async () => {
+    const files = { "a/x.ts": "", "a/y.ts": "", "b/x.ts": "", "b/y.ts": "" };
+    const listed = ["a/x.ts", "b/y.ts", "pages/index.tsx"];
+    for (
+      const list of [
+        `rows`,
+        `rows.map((row) => ({ ...row, open: true }))`,
+        `rows.map(({ dir, name }) => ({ dir, name })).filter(Boolean).map((row) => ({ ...row }))`,
+        `[...rows.map((row) => ({ ...row })), ...rows.map((row) => ({ dir: "c", name: row.name }))]`,
+      ]
+    ) {
+      const page = `const rows = [{ dir: "a", name: "x" }, { dir: "b", name: "y" }];
+        const list = ${list};
+        export default () => <p>{list.map((row) =>
+          <script type="module" src={"/_vf_modules/" + row.dir + "/" + row.name + ".js"} />)}</p>;`;
+      assertEquals(await collectPaths({ ...files, "pages/index.tsx": page }), listed, list);
+    }
+  });
+
   it("completes addresses only for calls in browser code", async () => {
     const helpers = [
       `const url = (name) => "/_vf_modules/" + name;`,

@@ -1582,6 +1582,7 @@ export class CodeValues {
     const isMap = name === "map" || name === "flatMap";
     if (!isMap && !LIST_METHODS.has(name)) return null;
     const [key, ...rest] = path;
+    if (isRowKey(key) && name === "map") return this.#readMappedRow(call, object, values[0], path);
     if (isRowKey(key) && !isMap) {
       const lists = name === "concat" ? [object, ...values] : [object];
       return merge(lists.map((list) => this.#read(list, path)));
@@ -1603,6 +1604,28 @@ export class CodeValues {
       this.#readCallOf({ node: call, owner: callback, list: object, read }, wanted);
     const returned = readItem(rest);
     return name === "map" ? returned : merge([returned, readItem(item)]);
+  }
+
+  /** List the rows that `map` returns, or read one of them. Each belongs to one row of the list. */
+  #readMappedRow(
+    call: ASTNode,
+    list: ASTNode,
+    callback: ASTNode | undefined,
+    [key, ...path]: Path,
+  ): Texts {
+    const owner = this.#findFunction(callback);
+    if (!owner) return NOT_KNOWN;
+    const start = `${ROW}${this.#ids.get(call)}:`;
+    if (!key!.startsWith(ROW)) {
+      const { texts, sources } = this.#read(list, [key!]);
+      const rows = [...texts].map((text) => text.startsWith(ROW) ? start + text : text);
+      return { texts: new Set(rows), sources };
+    }
+    if (!key!.startsWith(start)) return this.#read(list, [key!, ...path]);
+    const row = key!.slice(start.length);
+    const read = (index: number, part: Path) =>
+      index === 0 ? this.#read(list, [row, ...part]) : NOT_KNOWN;
+    return this.#readCallOf({ node: call, owner, list, row, read }, path);
   }
 
   /** Read what a function of the language returns, such as `Object.values(…)`. */
