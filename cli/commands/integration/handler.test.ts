@@ -468,7 +468,10 @@ describe("integration status output", () => {
     }
   }
 
-  const rows = ["connection-b  user  connected", `${selected.id}  project  expired`];
+  const rows = [
+    "connection-b  user  connected  generation-a",
+    `${selected.id}  project  expired  generation-a`,
+  ];
   const next =
     "Connect github first: run veryfront integration connect github --project example --scope project, then run this command again.";
   const flags = { scope: "project", connection: selected.id };
@@ -621,9 +624,9 @@ describe("integration connection inventory output", () => {
   ] as const satisfies readonly IntegrationClientConnection[];
   const [first, second, third] = connections;
   const lines = [
-    "connection-a  user  connected",
-    "connection-b  project  expired",
-    "connection-c  user  disconnected",
+    "connection-a  user  connected  generation-a",
+    "connection-b  project  expired  generation-b",
+    "connection-c  user  disconnected  generation-c",
   ] as const;
   const empty = "No connections found. Run veryfront integration connect github --project explicit";
   for (const json of [false, true]) {
