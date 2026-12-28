@@ -28,6 +28,7 @@ export const jsxs = jsx;
 export const Fragment = "fragment";`;
 
 function expectedReactVersion(version: string): string {
+  if (version === "latest") return "19.1.1";
   if (version === "^18.0.0") return "18.3.1";
   if (version.startsWith("^")) return REACT_DEFAULT_VERSION;
   return version;
@@ -41,7 +42,7 @@ describe("hosted React API imports", () => {
 
   for (const mode of ["published", "preview", "worker"]) {
     for (const direct of [false, true]) {
-      for (const version of ["19.1.1", "^19.0.0", "^18.0.0"]) {
+      for (const version of ["19.1.1", "^19.0.0", "^18.0.0", "latest"]) {
         for (const renderer of [false, true]) {
           it(`links the project's React version for ${mode} API routes (direct=${direct}, ${version}, renderer=${renderer})`, async () => {
             const expectedVersion = expectedReactVersion(version);
@@ -81,7 +82,7 @@ export function GET() { return new Response(view().props.children); }`,
             const values = new Map<string, string>();
             __setDependencyStoreForTests(
               new DependencyStore({
-                exactVersionsOnly: version !== "^18.0.0",
+                exactVersionsOnly: version !== "^18.0.0" && version !== "latest",
                 local: {
                   get: (key) => Promise.resolve(values.get(key) ?? null),
                   putIfAbsent(key, value) {
@@ -168,11 +169,13 @@ export function GET() { return new Response(view().props.children); }`,
           name: "react",
           version: "19.1.1",
           type: "module",
-          exports: { "./jsx-runtime": "./jsx-runtime.js" },
+          exports: { ".": "./index.js", "./jsx-runtime": "./jsx-runtime.js" },
         }),
-        "node_modules/react/jsx-runtime.js": REACT,
-        "app/api/tsx/route.tsx":
-          `export function GET() { return new Response((<span>installed</span>).props.children); }`,
+        "node_modules/react/jsx-runtime.js":
+          `export function jsx(type, props) { return { type, props }; }`,
+        "node_modules/react/index.js": `export const marker = "project-react";`,
+        "app/api/tsx/route.tsx": `import { marker } from "react";
+export function GET() { return new Response(marker + (<span>installed</span>).props.children); }`,
       };
       for (const [file, contents] of Object.entries(files)) {
         await Deno.mkdir(join(projectDir, file, ".."), { recursive: true });
@@ -205,7 +208,8 @@ export function GET() { return new Response(view().props.children); }`,
         };
         if (worker) {
           const prepared = await prepareHandlerModule(options);
-          assertStringIncludes(prepared.source, "installed");
+          assertStringIncludes(prepared.source, "project-react");
+          assertEquals(/from ["']react(?:\/jsx-runtime)?["']/.test(prepared.source), false);
         } else {
           const route = await loadHandlerModule({
             ...options,
@@ -218,7 +222,7 @@ export function GET() { return new Response(view().props.children); }`,
               identity: null,
               env: {},
             })).text(),
-            "installed",
+            "project-reactinstalled",
           );
         }
       } finally {

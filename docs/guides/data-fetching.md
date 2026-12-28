@@ -341,6 +341,9 @@ export function text(key: string) {
 }
 ```
 
+Nested lookups such as `texts[lang][key]` are also refused, even when the table
+is declared in the same module. Use a flat table or a `Map` for these lookups.
+
 For a table passed as a parameter or imported from another module, use a `Map`
 and its `get(key)` method. The module check cannot prove that an arbitrary value
 is a plain object. A variable property key on a function can reach its

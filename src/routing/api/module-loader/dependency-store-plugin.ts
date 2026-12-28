@@ -39,6 +39,11 @@ import type {
 import { isAllowedRemoteHost, restrictedRuntimeModuleReason } from "./http-validator.ts";
 import { getLockfileEntryForBuild, type LockfileManager } from "#veryfront/utils";
 import { wrapWithCurrentContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
+import {
+  pickPackageExportEntry,
+  resolveContainedPackagePath,
+  resolvePackageExportPath,
+} from "#veryfront/transforms/import-rewriter/package-resolution.ts";
 import { versionAdmission } from "#veryfront/platform/compat/semver.ts";
 import { REACT_DEFAULT_VERSION } from "#veryfront/utils/constants/cdn.ts";
 import { isExactVersion } from "#veryfront/transforms/dependency-store/store.ts";
@@ -264,6 +269,30 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
     return present;
   }
 
+  const readInstalledModule = wrapWithCurrentContext(async (name: string, specifier: string) => {
+    const directory = pathHelper.join(projectDir, "node_modules", name);
+    const manifest = JSON.parse(
+      await sourceSnapshot.readTextFile(
+        pathHelper.join(directory, "package.json"),
+      ),
+    );
+    const subpath = specifier.slice(name.length);
+    let entry: unknown;
+    if (manifest.exports) {
+      entry = resolvePackageExportPath(manifest.exports, subpath ? `.${subpath}` : ".");
+      if (!entry && !subpath) entry = pickPackageExportEntry(manifest.exports);
+    } else {
+      entry = subpath ? `.${subpath}` : manifest.module ?? manifest.main ?? "./index.js";
+    }
+    const resolved = typeof entry === "string"
+      ? resolveContainedPackagePath(directory, entry)
+      : null;
+    if (!resolved) throw new Error(`Cannot resolve installed ${specifier}`);
+    // Retain project-boundary loading and analysis, and include the module in
+    // worker output rather than leaving a bare runtime import.
+    return resolved;
+  });
+
   /** React and its renderer must select the same version. */
   let selectedReactVersion: Promise<string> | undefined;
   async function resolveReactVersion(): Promise<string> {
@@ -282,7 +311,7 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
         subpath: "",
         query: queryWithLinkedPackages("", "react", declaredDependencies),
       });
-      if (declarations.every((range) => versionAdmission(entry.version, range) === true)) {
+      if (declarations.every((range) => versionAdmission(entry.version, range) !== false)) {
         return entry.version;
       }
     }
@@ -416,7 +445,9 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
           if (args.namespace === HTTP_URL_NAMESPACE && !fromStore) return undefined;
           if (/^react(?:-dom)?(?:\/|$)/.test(args.path)) {
             const name = args.path.startsWith("react-dom") ? "react-dom" : "react";
-            if (await isInstalled(name)) return { path: args.path, external: true };
+            if (await isInstalled(name)) {
+              return { path: await readInstalledModule(name, args.path), namespace: "file" };
+            }
           }
           const url = ESM_SH_URL.test(args.path);
           const request = url
