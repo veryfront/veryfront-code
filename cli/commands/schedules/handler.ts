@@ -78,20 +78,24 @@ function indexSourceSchedules(
   return true;
 }
 
-async function listStoredSchedules(
+export async function listStoredSchedules(
   client: ApiClient,
   path: string,
+  sourceTriggerId?: string,
 ): Promise<Map<string, StoredSchedule> | undefined> {
   const stored = new Map<string, StoredSchedule>();
   const seen = new Set<string>();
   const signal = AbortSignal.timeout(5_000);
   let cursor: string | null = null;
   do {
-    const page = getStoredPage().parse(
-      await client.get(path, cursor ? { cursor } : undefined, { signal, retryPolicy: "none" }),
+    const params: Record<string, string> = {};
+    if (sourceTriggerId) params.source_trigger_id = sourceTriggerId;
+    if (cursor) params.cursor = cursor;
+    const page = getStoredPage().safeParse(
+      await client.get(path, params, { signal, retryPolicy: "none" }),
     );
-    if (!indexSourceSchedules(page.data, stored)) return;
-    cursor = page.page_info.next;
+    if (!page.success || !indexSourceSchedules(page.data.data, stored)) return;
+    cursor = page.data.page_info.next;
     if (cursor && seen.has(cursor)) return;
     if (cursor) seen.add(cursor);
   } while (cursor);

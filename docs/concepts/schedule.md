@@ -162,13 +162,28 @@ veryfront schedule activate daily-support-triage
 
 Use `veryfront schedule activate --all` to activate every schedule in the
 pushed source. A schedule activated before keeps its current status, so a
-paused schedule stays paused until you resume it in Studio.
+paused schedule stays paused until you resume it.
 
 For active schedules, the CLI tells you whether the schedule is now active
 or was already active. With `--json`, each entry in `data.schedules` includes
 `created: true` if the source list showed no stored schedule and `created: false`
 if it showed an existing one. If the API omits this information, the CLI
 reports the status and omits `created`.
+
+## Pause or resume a stored schedule
+
+Use the same source ID you used to activate the schedule. Pausing stops
+future timer runs. Resume the schedule to make it active again.
+
+```sh
+veryfront schedule pause daily-support-triage
+veryfront schedule resume daily-support-triage --json
+```
+
+Both commands update the stored schedule on the main branch. The CLI
+prints the resulting status. With `--json`, read `data.status` for `paused`
+or `active`. If the schedule is missing or being deleted, the command exits
+with an error.
 
 ## Run a pushed schedule on demand
 

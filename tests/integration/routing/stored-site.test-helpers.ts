@@ -31,7 +31,11 @@ export interface StoredSite {
   project?: string;
 }
 
-export type SiteRequest = (address: string, method?: string) => Promise<Response>;
+export type SiteRequest = (
+  address: string,
+  method?: string,
+  headers?: Record<string, string>,
+) => Promise<Response>;
 
 /** Serve a project stored in the API through the request handlers that open pages. */
 export async function withStoredSite(
@@ -105,8 +109,8 @@ export async function withStoredSite(
     requestContext: { mode: environment, branch } as HandlerContext["requestContext"],
   };
   try {
-    await run(async (address, method = "GET") => {
-      const req = new Request(`http://localhost${address}`, { method });
+    await run(async (address, method = "GET", headers = {}) => {
+      const req = new Request(`http://localhost${address}`, { method, headers });
       for (
         const handler of [
           new ModuleHandler(),

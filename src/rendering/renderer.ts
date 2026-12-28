@@ -48,11 +48,13 @@ import {
   type RenderCacheKeyComposition,
 } from "#veryfront/cache/keys/dependency-pinning.ts";
 import {
+  getSharedCacheRequest,
   requestHasCacheSensitiveState,
   urlHasUnkeyedQueryParams,
 } from "#veryfront/cache/request-cacheability.ts";
 import { getEnvNumber } from "#veryfront/compat/process.ts";
 import { getReleaseManifestForPage } from "#veryfront/modules/server/project-browser-modules.ts";
+import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
 import {
   createRenderContext,
   createRenderContextFromEnriched,
@@ -88,6 +90,8 @@ import { createLayoutComponentCache } from "./layouts/utils/component-loader.ts"
 import type { PageDataResponse, RenderOptions, RenderResult } from "./orchestrator/types.ts";
 import type { HandlerContext } from "#veryfront/types";
 import type { EntityResolutionOptions } from "#veryfront/types/entities/getEntityInfo.ts";
+import { isRequestFailure } from "./query-reads.ts";
+import { getCapacityError, isCapacityError } from "./capacity-error.ts";
 import { TimeoutError, withTimeoutThrow } from "./utils/stream-utils.ts";
 import {
   Singleflight,
@@ -134,6 +138,9 @@ const DEFAULT_RENDER_PREWARM_MAX_ROUTES = 12;
 const DEFAULT_RENDER_PREWARM_CONCURRENCY = 1;
 /** Bound remembered release contexts so multi-tenant processes cannot grow without limit. */
 const RENDER_PREWARM_CONTEXT_MAX_ENTRIES = 500;
+
+/** Pages whose shared render was no use lately: their requests render on their own. */
+const ownRenderPages = new LRUCache<string, true>({ maxEntries: 1_000, ttlMs: 60_000 });
 /** Total time allowed for one background prewarm resolver probe batch. */
 const RENDER_PREWARM_PROBE_BUDGET_MS = 5_000;
 /**
@@ -246,6 +253,7 @@ interface CachedRenderData {
   cookies?: RenderResult["cookies"];
   stream?: RenderResult["stream"];
   serverData?: boolean;
+  ignoresLeftOutParams?: boolean;
 }
 
 function getStreamAllReady(stream: RenderResult["stream"]): Promise<unknown> | null {
@@ -465,7 +473,11 @@ export class Renderer {
           dependencyPinningConfiguredVersions: dependencyPinningSnapshot.configuredVersions,
           dependencyPinningSource,
         };
-        const cacheKey = this.buildCacheKey(slug, effectiveCtx, effectiveOptions);
+        const sharedOptions = this.getSharedRenderOptions(slug, effectiveCtx, effectiveOptions);
+        // The entry and every render that fills it belong to the address without the
+        // params that the key leaves out.
+        const entryOptions = sharedOptions ?? effectiveOptions;
+        const cacheKey = this.buildCacheKey(slug, effectiveCtx, entryOptions);
         const cacheResult = cacheKey !== null
           ? await this.cache.checkCache(
             slug,
@@ -476,6 +488,26 @@ export class Renderer {
             effectiveOptions.cacheKey ? "alias" : "route",
           )
           : { hit: false, cacheKey: "", status: "miss" as const, lookupDurationMs: 0 };
+
+        const callerSignal = effectiveOptions.abortSignal ?? effectiveOptions.request?.signal;
+        const render = (options: RenderOptions, key: string | null, rerenderFollower = true) =>
+          this.doRenderPage(
+            slug,
+            effectiveCtx,
+            options,
+            startTime,
+            key,
+            callerSignal,
+            admission,
+            true,
+            rerenderFollower,
+          );
+        // No other request may get this result, so the response isn't cacheable either.
+        const renderOwn = async (repeatsFailure = false): Promise<RenderResult> => ({
+          ...await render({ ...effectiveOptions, repeatsFailure }, null),
+          serverData: true,
+        });
+
         if (cacheResult.hit && cacheResult.cachedResult) {
           logger.debug("Cache hit", {
             slug,
@@ -484,23 +516,32 @@ export class Renderer {
             status: cacheResult.status,
             duration: `${(performance.now() - startTime).toFixed(2)}ms`,
           });
+          if (sharedOptions !== null && !cacheResult.cachedResult.ignoresLeftOutParams) {
+            return await renderOwn();
+          }
           if (cacheResult.status === "stale") {
-            this.scheduleProductionRenderRefresh(slug, effectiveCtx, effectiveOptions, cacheKey);
+            this.scheduleProductionRenderRefresh(slug, effectiveCtx, entryOptions, cacheKey);
           } else {
-            this.scheduleProductionRenderPrewarm(slug, effectiveCtx, effectiveOptions, cacheKey);
+            this.scheduleProductionRenderPrewarm(slug, effectiveCtx, entryOptions, cacheKey);
           }
           return cacheResult.cachedResult;
         }
 
-        const result = await this.doRenderPage(
-          slug,
-          effectiveCtx,
-          effectiveOptions,
-          startTime,
-          cacheKey,
-          effectiveOptions.abortSignal ?? effectiveOptions.request?.signal,
-          admission,
-        );
+        if (sharedOptions !== null && cacheKey !== null) {
+          const ownPageKey = this.getSingleflightKey(slug, effectiveCtx);
+          if (ownRenderPages.has(ownPageKey)) return await renderOwn();
+          const result = await this.renderShared(
+            () => render(sharedOptions, cacheKey, false),
+            callerSignal,
+          );
+          if (result === "dependent" || result === "failed") {
+            ownRenderPages.set(ownPageKey, true);
+            return await renderOwn(result === "failed");
+          }
+          this.scheduleProductionRenderPrewarm(slug, effectiveCtx, sharedOptions, cacheKey);
+          return result;
+        }
+        const result = await render(effectiveOptions, cacheKey);
         this.scheduleProductionRenderPrewarm(slug, effectiveCtx, effectiveOptions, cacheKey);
         return result;
       },
@@ -510,6 +551,50 @@ export class Renderer {
         "renderer.environment": ctx.environment,
       },
     );
+  }
+
+  /**
+   * Options for the address that the cache entry of this request stands for, or null when
+   * the request is for that address itself or has no entry.
+   */
+  private getSharedRenderOptions(
+    slug: string,
+    ctx: RenderContext,
+    options: RenderOptions,
+  ): RenderOptions | null {
+    const url = options.url ?? (options.request ? new URL(options.request.url) : undefined);
+    // The key names the color scheme, but not that a param chose it.
+    if (!url || options.cacheKey || options.studioEmbed || options.colorSchemeFromParam) {
+      return null;
+    }
+    if (options.params || options.props) return null;
+    const method = options.request?.method ?? "GET";
+    if (method !== "GET" && method !== "HEAD") return null;
+    const shared = getSharedCacheRequest(
+      options.request,
+      url,
+      ctx.config?.cache?.queryParams as QueryParamCacheOptions | undefined,
+    );
+    if (!shared) return null;
+    const sharedOptions = { ...options, ...shared };
+    return this.buildCacheKey(slug, ctx, sharedOptions) === null ? null : sharedOptions;
+  }
+
+  /** Run a shared render, or say why its outcome can depend on the request. */
+  private async renderShared(
+    render: () => Promise<RenderResult>,
+    callerSignal: AbortSignal | undefined,
+  ): Promise<RenderResult | "dependent" | "failed"> {
+    try {
+      const result = await render();
+      const isOwn = !result.ignoresLeftOutParams || result.serverData ||
+        (result.cookies?.length ?? 0) > 0 ||
+        Object.keys(result.headers ?? {}).length > 0;
+      return isOwn ? "dependent" : result;
+    } catch (error) {
+      if (isCapacityError(error) || callerSignal?.aborted) throw error;
+      return "failed";
+    }
   }
 
   private async resolveReleaseAssetManifest(
@@ -903,6 +988,8 @@ export class Renderer {
     callerSignal: AbortSignal | undefined,
     admission: RenderAdmission,
     retryBackgroundOverload = true,
+    // False when the caller handles a request-specific outcome of a joined render itself.
+    rerenderFollower = true,
   ): Promise<RenderResult> {
     const effectiveKey = cacheKey ?? crypto.randomUUID();
     const flightKey = this.getSingleflightKey(effectiveKey, ctx, options?.colorScheme);
@@ -975,22 +1062,26 @@ export class Renderer {
       const controlCookies = controlOutcome?.cookies;
       const attachedHeaders = attachedMetadata.headers;
       const controlHeaders = controlOutcome?.headers;
+      const capacityError = isFollower && isRequestFailure(error) ? getCapacityError(error) : null;
+      // Another try adds load.
+      if (capacityError !== null) throw capacityError;
       if (
-        isFollower &&
-        ((attachedCookies?.length ?? 0) > 0 ||
+        isFollower && rerenderFollower &&
+        (isRequestFailure(error) ||
+          (attachedCookies?.length ?? 0) > 0 ||
           (controlCookies?.length ?? 0) > 0 ||
           Object.keys(attachedHeaders ?? {}).length > 0 ||
           (typeof controlHeaders === "object" && controlHeaders !== null &&
             Object.keys(controlHeaders).length > 0))
       ) {
-        logger.debug("Rerendering follower after response-metadata-bearing render failure", {
+        logger.debug("Rerendering follower after a request-specific render failure", {
           slug,
           projectId: ctx.projectId,
         });
         return await this.doRenderPage(
           slug,
           ctx,
-          options,
+          { ...options, repeatsFailure: true },
           startTime,
           null,
           callerSignal,
@@ -1017,13 +1108,14 @@ export class Renderer {
           callerSignal,
           admission,
           false,
+          rerenderFollower,
         );
       }
       throw error;
     }
 
     if (
-      isFollower &&
+      isFollower && rerenderFollower &&
       (cachedData.cookies?.length || Object.keys(cachedData.headers ?? {}).length > 0 ||
         cachedData.serverData)
     ) {
@@ -1067,6 +1159,7 @@ export class Renderer {
       ...(cachedData.headers ? { headers: cachedData.headers } : {}),
       ...(cachedData.cookies ? { cookies: cachedData.cookies } : {}),
       ...(cachedData.serverData ? { serverData: true } : {}),
+      ...(cachedData.ignoresLeftOutParams ? { ignoresLeftOutParams: true } : {}),
       stream: cachedData.stream ?? null,
     };
   }
@@ -1239,6 +1332,7 @@ export class Renderer {
         ...(result.headers ? { headers: result.headers } : {}),
         ...(result.cookies ? { cookies: result.cookies } : {}),
         ...(result.serverData ? { serverData: true } : {}),
+        ...(result.ignoresLeftOutParams ? { ignoresLeftOutParams: true } : {}),
         ...(cacheKey === null && result.stream ? { stream: result.stream } : {}),
       };
     } finally {

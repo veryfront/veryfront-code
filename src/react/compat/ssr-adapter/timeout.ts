@@ -1,5 +1,10 @@
 import { SSR_MAX_BUFFERED_BYTES, SSR_TIMEOUT_MS } from "#veryfront/config/defaults.ts";
 
+/** React didn't finish a page before the render deadline. */
+export class SSRTimeoutError extends Error {
+  override readonly name = "SSRTimeoutError";
+}
+
 let timeoutOverrideMs: number | undefined;
 let deadlineRuntimeOverride: SSRAdapterDeadlineRuntime | undefined;
 

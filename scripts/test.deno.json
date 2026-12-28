@@ -2,6 +2,7 @@
   "lock": "./deno.lock",
   "minimumDependencyAge": "P2D",
   "imports": {
+    "jsdom": "npm:jsdom@28.0.0",
     "#babel/parser": "npm:@babel/parser@7.29.2",
     "@babel/types": "npm:@babel/types@7.29.8",
     "#veryfront/": "../src/",

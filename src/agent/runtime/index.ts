@@ -2776,7 +2776,7 @@ function assembleRuntimeStepRequest(input: RuntimeStepRequestInput) {
   const providerPrompt = input.broadCatalog && runtimeTools &&
       ObjectHasOwn(runtimeTools, TOOL_SEARCH_TOOL_NAME) &&
       !hasRuntimeToolInventory(input.baseSystemPrompt)
-    ? withDeferredToolGroups(systemPrompt, deferred)
+    ? withDeferredToolGroups(systemPrompt, deferred, ObjectKeys(runtimeTools))
     : systemPrompt;
   return {
     tools,

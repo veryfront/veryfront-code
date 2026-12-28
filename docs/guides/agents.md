@@ -229,7 +229,13 @@ helps you find the right resource. Copy the listed prefix exactly as `query` to
 `veryfront__tool_search` to load up to ten authorized group members. A `remaining`
 count reports members still deferred; repeat the group query on the next model
 step to load the next batch. Tools without resource metadata keep their namespace
-group. Group discovery never changes tool authorization.
+group. The platform registers `gmail__upload_attachment` and
+`outlook__upload_attachment` even without a connection. If one of these helpers
+has no other authorized tool for its app, either callable or deferred, the map
+omits that group. A callable provider sibling keeps the helper discoverable. You can still
+look up the helper by name and check the connection with
+`veryfront__search_integrations` when available. Group discovery never changes
+tool authorization.
 
 With more than 20 platform resources, the map uses short queries. For example,
 `@identity-access/users (2, Project members)` lists two tools. Pass

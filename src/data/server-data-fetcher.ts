@@ -59,6 +59,8 @@ export interface ServerDataFetchOptions {
   workerScope?: string;
   /** Immutable release or source-snapshot identity for reusable workers. */
   sourceGeneration?: string;
+  /** The failure that this fetch may repeat is counted already. */
+  repeatsFailure?: boolean;
 }
 
 /**
@@ -206,7 +208,7 @@ export class ServerDataFetcher {
     const label = `getServerData for ${pathname}`;
     return this.runGuarded(
       context,
-      options?.workerScope,
+      options,
       useIsolation,
       async () =>
         useIsolation
@@ -246,7 +248,7 @@ export class ServerDataFetcher {
     // leave the data function a fresh deadline of its own.
     const deadlineAt = performance.now() + timeoutMs;
     let fetcher: DataFunctionKind = "none";
-    const result = await this.runGuarded(context, options.workerScope, true, async () => {
+    const result = await this.runGuarded(context, options, true, async () => {
       const label = `data fetch for ${pathname}`;
       throwIfAborted(context.signal);
       const module = await withTimeoutThrow(options.prepareModule(), timeoutMs, label, {
@@ -291,7 +293,7 @@ export class ServerDataFetcher {
 
   private runGuarded(
     context: DataContext,
-    projectScope: string | undefined,
+    options: ServerDataFetchOptions | undefined,
     useIsolation: boolean,
     run: () => Promise<DataResult>,
     timeoutMs: number = DATA_FETCH_TIMEOUT_MS,
@@ -301,7 +303,7 @@ export class ServerDataFetcher {
     // application request a data function sees has its routing headers
     // removed, so keying on those alone put every project behind one breaker
     // and let one project's failures fail every other project's data fast.
-    const projectId = projectScope ?? context.request?.headers?.get("x-project-id") ??
+    const projectId = options?.workerScope ?? context.request?.headers?.get("x-project-id") ??
       "default";
     const isPrefetch = context.request?.headers?.get("x-veryfront-prefetch") === "1";
     const breakerNamespace = isPrefetch ? "data-prefetch" : "data-fetch";
@@ -331,6 +333,7 @@ export class ServerDataFetcher {
             }
           }, {
             isNeutralError: () =>
+              options?.repeatsFailure === true ||
               context.signal?.aborted === true && !(context.signal.reason instanceof TimeoutError),
           });
 
