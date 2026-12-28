@@ -538,21 +538,20 @@ describe("integration get output", () => {
               } as unknown as IntegrationClient),
             registerSignals: () => () => {},
           });
-          assertEquals(
-            output,
-            json
-              ? [JSON.stringify({ success: true, command: "integration", data: details }, null, 2)]
-              : minimal
-              ? ["github", "Tools: 0. Run veryfront integration tools github to list tools."]
-              : [
-                "github - Browse repositories",
-                "Setup:",
-                "1. Create a token",
-                "2. Configure [2J access",
-                "Environment variables: GITHUB_TOKEN",
-                "Tools: 2. Run veryfront integration tools github to list tools.",
-              ],
-          );
+          const text = minimal
+            ? ["github", "Tools: 0. Run veryfront integration tools github to list tools."]
+            : [
+              "github - Browse repositories",
+              "Setup:",
+              "1. Create a token",
+              "2. Configure [2J access",
+              "Environment variables: GITHUB_TOKEN",
+              "Tools: 2. Run veryfront integration tools github to list tools.",
+            ];
+          const expected = json
+            ? [JSON.stringify({ success: true, command: "integration", data: details }, null, 2)]
+            : text;
+          assertEquals(output, expected);
           assertEquals(calls, 1);
         } finally {
           console.log = prior;

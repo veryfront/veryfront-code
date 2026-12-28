@@ -59,12 +59,10 @@ function outputConnections(connections: IntegrationClientConnection[], command: 
   }
 }
 
-function outputIntegrationDetails(details: IntegrationDetails): void {
-  const line = (value: string) => value.replace(/[\p{Cc}\s]+/gu, " ").trim();
-  const name = line(details.name);
-  const description = typeof details.description === "string" ? line(details.description) : "";
-  console.log(description ? `${name} - ${description}` : name);
-  const guide = details.setup_guide;
+function outputSetupSteps(
+  guide: IntegrationDetails["setup_guide"],
+  line: (value: string) => string,
+): void {
   if (guide && typeof guide === "object" && !Array.isArray(guide) && Array.isArray(guide.steps)) {
     if (guide.steps.length) console.log("Setup:");
     for (const [index, step] of guide.steps.entries()) {
@@ -75,6 +73,14 @@ function outputIntegrationDetails(details: IntegrationDetails): void {
       }
     }
   }
+}
+
+function outputIntegrationDetails(details: IntegrationDetails): void {
+  const line = (value: string) => value.replace(/[\p{Cc}\s]+/gu, " ").trim();
+  const name = line(details.name);
+  const description = typeof details.description === "string" ? line(details.description) : "";
+  console.log(description ? `${name} - ${description}` : name);
+  outputSetupSteps(details.setup_guide, line);
   if (Array.isArray(details.env_vars)) {
     const names = details.env_vars.flatMap((variable) =>
       variable && typeof variable === "object" && !Array.isArray(variable) &&
