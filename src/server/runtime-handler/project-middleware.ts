@@ -10,6 +10,7 @@ import { MiddlewareContext } from "#veryfront/middleware/core/context.ts";
 import { MiddlewarePipeline } from "#veryfront/middleware/core/pipeline/index.ts";
 import { getProjectEnvSnapshot } from "#veryfront/server/project-env";
 import {
+  findMiddlewareFile,
   loadMiddlewareFile,
   type MiddlewareFunction,
   ProjectMiddlewareHostExecutionDeniedError,
@@ -18,13 +19,18 @@ import {
   createErrorResponseFromDefinition,
   PROJECT_EXECUTION_UNAVAILABLE,
 } from "#veryfront/errors";
+import { isSourceSnapshotChangedError } from "#veryfront/errors/source-snapshot-change.ts";
 import type { HandlerContext } from "#veryfront/types";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
 import { serverLogger } from "#veryfront/utils";
 import { isWebSocketPath } from "#veryfront/server/runtime-handler/request-utils.ts";
 import { isHostProjectCodeExecutionAllowed } from "#veryfront/security/project-locality.ts";
+import { resolveProjectExecution } from "#veryfront/security/project-execution.ts";
 import { createApplicationRequest } from "#veryfront/security/http/application-request.ts";
 import { runWithRetainedPreviewDocumentSourceSnapshot } from "../handlers/request/source-snapshot-freshness.ts";
+
+import type { RunProjectWork } from "../handlers/request/api/project-work-runner.ts";
+import { ProjectMiddlewareUnavailableError, runMiddlewareInWorker } from "./worker-middleware.ts";
 
 const DEFAULT_MAX_ENTRIES = 100;
 const logger = serverLogger.component("project-middleware");
@@ -35,9 +41,34 @@ type MiddlewareLoader = (
   allowHostProjectCodeExecution: boolean,
 ) => Promise<MiddlewareFunction[]>;
 
+type WorkerMiddlewarePreparer = (
+  ctx: HandlerContext,
+  sourceFile: string,
+) => Promise<RunProjectWork>;
+
+/** Prepare the file for the project worker, without evaluating it here. */
+const prepareWorkerMiddleware: WorkerMiddlewarePreparer = async (ctx, sourceFile) => {
+  const [{ getProjectWorkerScope }, { isProjectWorkOverload }, { prepareProjectWork }] =
+    await Promise.all([
+      import("../handlers/request/api/project-discovery.ts"),
+      import("../handlers/request/api/project-worker-discovery.ts"),
+      import("../handlers/request/api/project-work-runner.ts"),
+    ]);
+  try {
+    return await prepareProjectWork(ctx, {
+      kind: "middleware",
+      scopeId: getProjectWorkerScope(ctx, "middleware"),
+      file: sourceFile,
+    });
+  } catch (error) {
+    throw isProjectWorkOverload(error) ? new ProjectMiddlewareUnavailableError(error) : error;
+  }
+};
+
 interface ProjectMiddlewareRuntimeOptions {
   maxEntries?: number;
   loadMiddleware?: MiddlewareLoader;
+  prepareWorkerMiddleware?: WorkerMiddlewarePreparer;
   registryName?: string;
 }
 
@@ -64,6 +95,21 @@ function resolvedEnvironment(ctx: HandlerContext): "production" | "preview" {
 
 function resolvedBranch(ctx: HandlerContext): string | null {
   return ctx.requestContext?.branch ?? ctx.parsedDomain?.branch ?? null;
+}
+
+function createUnavailableResponse(request: Request, pathname: string, detail: string): Response {
+  const unavailable = createErrorResponseFromDefinition(PROJECT_EXECUTION_UNAVAILABLE, {
+    detail,
+    instance: pathname,
+  });
+  unavailable.headers.set("cache-control", "no-store");
+  if (request.method !== "HEAD") return unavailable;
+
+  return new Response(null, {
+    status: unavailable.status,
+    statusText: unavailable.statusText,
+    headers: unavailable.headers,
+  });
 }
 
 /** Run one request phase inside the filesystem's authenticated tenant context. */
@@ -98,12 +144,19 @@ export async function runInProjectFilesystemContext<T>(
 /** Request-scoped root middleware loader for every project runtime. */
 export class ProjectMiddlewareRuntime {
   readonly #cache: LRUCache<string, Promise<readonly MiddlewareFunction[]>>;
+  /** Middleware file of a release, or undefined for none. */
+  readonly #workerFiles: LRUCache<string, { sourceFile: string | undefined }>;
   readonly #loadMiddleware: MiddlewareLoader;
+  readonly #prepareWorkerMiddleware: WorkerMiddlewarePreparer;
 
   constructor(options: ProjectMiddlewareRuntimeOptions = {}) {
     this.#cache = new LRUCache({
       maxEntries: options.maxEntries ?? DEFAULT_MAX_ENTRIES,
     });
+    this.#workerFiles = new LRUCache({
+      maxEntries: options.maxEntries ?? DEFAULT_MAX_ENTRIES,
+    });
+    this.#prepareWorkerMiddleware = options.prepareWorkerMiddleware ?? prepareWorkerMiddleware;
     this.#loadMiddleware = options.loadMiddleware ??
       ((projectDir, adapter, allowHostProjectCodeExecution) =>
         loadMiddlewareFile(projectDir, adapter, {
@@ -113,6 +166,7 @@ export class ProjectMiddlewareRuntime {
 
     if (options.registryName) {
       registerLRUCache(options.registryName, this.#cache);
+      registerLRUCache(`${options.registryName}-files`, this.#workerFiles);
     }
   }
 
@@ -124,9 +178,11 @@ export class ProjectMiddlewareRuntime {
     const expectedProject = cacheSegment(projectIdentity);
     let deleted = 0;
 
-    for (const key of [...this.#cache.keys()]) {
-      if (key.split(":", 1)[0] !== expectedProject) continue;
-      if (this.#cache.delete(key)) deleted++;
+    for (const cache of [this.#cache, this.#workerFiles]) {
+      for (const key of Array.from(cache.keys())) {
+        if (key.split(":", 1)[0] !== expectedProject) continue;
+        if (cache.delete(key)) deleted++;
+      }
     }
 
     return deleted;
@@ -134,6 +190,7 @@ export class ProjectMiddlewareRuntime {
 
   clear(): void {
     this.#cache.clear();
+    this.#workerFiles.clear();
   }
 
   async execute(input: ProjectMiddlewareRuntimeContext): Promise<Response | undefined> {
@@ -229,7 +286,37 @@ export class ProjectMiddlewareRuntime {
     const environment = resolvedEnvironment(ctx);
     const branch = resolvedBranch(ctx);
     const allowHostProjectCodeExecution = isHostProjectCodeExecutionAllowed(ctx);
+    const executeWorkerMiddleware = async (): Promise<Response | undefined> => {
+      try {
+        const sourceFile = await this.#findWorkerFile(ctx, environment, branch, isSharedProxy);
+        if (sourceFile === undefined) return await next();
+        const run = await this.#prepareWorkerMiddleware(ctx, sourceFile);
+        onMiddlewareStart?.();
+        return await runMiddlewareInWorker({
+          run,
+          sourceFile,
+          request,
+          denyHeaders: ctx.applicationIdentityHeaderNames,
+          identity: ctx.applicationIdentity ?? null,
+          next,
+        });
+      } catch (error) {
+        if (!(error instanceof ProjectMiddlewareUnavailableError)) throw error;
+        // Middleware may decide who can see a page, so no answer never means "continue".
+        logger.warn("Project middleware gave no answer", {
+          projectSlug: ctx.projectSlug,
+          projectId: ctx.projectId,
+          releaseId: ctx.releaseId,
+          error: error.cause instanceof Error ? error.cause.message : String(error.cause),
+        });
+        return createUnavailableResponse(request, pathname, "Project middleware gave no answer");
+      }
+    };
     const executeMiddleware = async (): Promise<Response | undefined> => {
+      if (
+        !allowHostProjectCodeExecution && resolveProjectExecution(ctx, "middleware") === "runner"
+      ) return await executeWorkerMiddleware();
+
       let middleware: readonly MiddlewareFunction[];
       try {
         middleware = await this.#getMiddleware(
@@ -242,22 +329,11 @@ export class ProjectMiddlewareRuntime {
       } catch (error) {
         if (!(error instanceof ProjectMiddlewareHostExecutionDeniedError)) throw error;
 
-        const unavailable = createErrorResponseFromDefinition(
-          PROJECT_EXECUTION_UNAVAILABLE,
-          {
-            detail:
-              "Shared runtimes require a dedicated isolated project runtime for project middleware",
-            instance: pathname,
-          },
+        return createUnavailableResponse(
+          request,
+          pathname,
+          "Shared runtimes require a dedicated isolated project runtime for project middleware",
         );
-        unavailable.headers.set("cache-control", "no-store");
-        if (request.method !== "HEAD") return unavailable;
-
-        return new Response(null, {
-          status: unavailable.status,
-          statusText: unavailable.statusText,
-          headers: unavailable.headers,
-        });
       }
       if (middleware.length === 0) return next();
       onMiddlewareStart?.();
@@ -282,6 +358,32 @@ export class ProjectMiddlewareRuntime {
       });
 
     return await runInFilesystemContext(executeWithPreparedSnapshot);
+  }
+
+  async #findWorkerFile(
+    ctx: HandlerContext,
+    environment: "production" | "preview",
+    branch: string | null,
+    isSharedProxy: boolean,
+  ): Promise<string | undefined> {
+    // A config that is only data cannot hold middleware functions. Never drop one silently.
+    if (ctx.config?.middleware?.custom?.length) {
+      throw new ProjectMiddlewareUnavailableError(
+        new TypeError("Middleware in the project config cannot run in the project worker"),
+      );
+    }
+    const key = this.#buildCacheKey(ctx, environment, branch, isSharedProxy, false);
+    const known = key ? this.#workerFiles.get(key) : undefined;
+    if (known) return known.sourceFile;
+    let sourceFile: string | undefined;
+    try {
+      sourceFile = await findMiddlewareFile(ctx.projectDir, ctx.adapter);
+    } catch (error) {
+      if (isSourceSnapshotChangedError(error)) throw error;
+      throw new ProjectMiddlewareUnavailableError(error);
+    }
+    if (key) this.#workerFiles.set(key, { sourceFile });
+    return sourceFile;
   }
 
   async #getMiddleware(

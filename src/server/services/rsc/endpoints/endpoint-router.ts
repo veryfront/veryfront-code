@@ -31,6 +31,10 @@ import {
 import { isDependencyPinningEnabled } from "#veryfront/transforms/esm/npm-registry-client.ts";
 import { isProjectInDependencyPinningCohort } from "#veryfront/transforms/esm/dependency-pinning-cohort.ts";
 import { RSC_DEPENDENCY_PINNING_HEADER } from "#veryfront/rendering/rsc/constants.ts";
+import {
+  isHostPageRenderingRefused,
+  SSR_ISOLATION_UNAVAILABLE_DETAIL,
+} from "#veryfront/rendering/ssr-isolation-gate.ts";
 import type { RSCDevServerHandler } from "../orchestrators/index.ts";
 import { handleActionRequest } from "./action-handler.ts";
 import { getRSCHandler } from "./handler-registry.ts";
@@ -143,12 +147,13 @@ export async function handleRSCEndpoint(
   // These transports import or evaluate project-owned server modules. Until
   // the generation-owned isolated RSC graph is connected to the worker
   // renderer, requests without an explicit host capability must not fall back
-  // to the host realm.
-  if (!allowHostProjectCodeExecution && isRscServerExecutionEndpoint(sub)) {
+  // to the host realm. Page isolation refuses them even with that capability.
+  const refusal = rscServerExecutionRefusal(sub, allowHostProjectCodeExecution === true);
+  if (refusal !== undefined) {
     const unavailable = createErrorResponseFromDefinition(
       PROJECT_EXECUTION_UNAVAILABLE,
       {
-        detail: "RSC server execution requires a dedicated isolated project runtime",
+        detail: refusal,
         instance: pathname,
       },
     );
@@ -351,6 +356,17 @@ export async function handleRSCEndpoint(
       },
     });
   }
+}
+
+/** Why this runtime must not serve the endpoint; `undefined` when it may. */
+function rscServerExecutionRefusal(sub: string, hostGranted: boolean): string | undefined {
+  if (!isRscServerExecutionEndpoint(sub)) return undefined;
+  if (!hostGranted) {
+    return "RSC server execution requires a dedicated isolated project runtime";
+  }
+  // The bare stream endpoint answers with fixed framework markup.
+  if (sub === "stream" || !isHostPageRenderingRefused()) return undefined;
+  return SSR_ISOLATION_UNAVAILABLE_DETAIL;
 }
 
 function isRscServerExecutionEndpoint(sub: string): boolean {

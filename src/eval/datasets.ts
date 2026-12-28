@@ -15,7 +15,7 @@ function resolveDatasetPath(baseDir: string, filePath: string): string {
  * otherwise fall back to this host's disk, and `..` segments would escape the project, so both
  * are rejected instead of being read from anywhere.
  */
-function assertProjectRelativeDatasetPath(filePath: string): void {
+export function assertProjectRelativeDatasetPath(filePath: string): void {
   if (isAbsolute(filePath) || /^[\\/]/.test(filePath) || /^[A-Za-z]:/.test(filePath)) {
     // Do not echo the path: an absolute path can expose host directory layout in run failures.
     throw createEvalValidationError(

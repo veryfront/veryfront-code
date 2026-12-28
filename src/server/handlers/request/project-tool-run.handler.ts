@@ -14,6 +14,15 @@ import {
   DIRECT_TOOL_RUN_PATH,
   isDirectToolDeadlineExpired,
 } from "#veryfront/server/runtime-handler/timeout-manager.ts";
+import {
+  describeWorkerToolRefusal,
+  getWorkerToolInputCheck,
+} from "#veryfront/agent/hosted/worker-agent-stand-ins.ts";
+import {
+  assertModulesDescribed,
+  checkToolInputInWorker,
+  discoverProjectAgents,
+} from "./api/project-agents.ts";
 import { ensureProjectDiscovery } from "./api/project-discovery.ts";
 import { missingToolEnvironmentVariable } from "./tool-environment.ts";
 import type { Tool } from "#veryfront/tool/types.ts";
@@ -100,11 +109,24 @@ export class ProjectToolRunHandler extends BaseHandler {
             }, 200),
           );
         if (stopped()) return failed();
-        const discovery = await this.deps.ensureProjectDiscovery(ctx);
+        const discovery = await discoverProjectAgents(
+          ctx,
+          (context) => this.deps.ensureProjectDiscovery(context),
+        );
         if (stopped()) return failed();
         const selected = discovery.tools.get(payload.toolId);
+        if (!selected) assertModulesDescribed(discovery, ["tool"]);
         if (!selected || !isToolVisibleTo(selected)) {
           return this.respond(builder.json({ error: "Tool not found" }, 404));
+        }
+        const checkInWorker = getWorkerToolInputCheck(selected);
+        if (checkInWorker) {
+          const valid = await checkToolInputInWorker(checkInWorker, payload.arguments, signal)
+            .catch((error) => {
+              if (stopped()) return false;
+              throw error;
+            });
+          if (!valid) return failed();
         }
         try {
           const sendResult = (result: Record<string, unknown>) => {
@@ -123,7 +145,11 @@ export class ProjectToolRunHandler extends BaseHandler {
               builder.withContentType("application/json; charset=utf-8", json, 200),
             );
           };
-          await validateToolArguments(selected, payload.arguments);
+          if (!checkInWorker) await validateToolArguments(selected, payload.arguments);
+          const refusal = describeWorkerToolRefusal(selected);
+          if (refusal) {
+            return sendResult({ content: [{ type: "text", text: refusal }], isError: true });
+          }
           const missing = missingToolEnvironmentVariable(selected, ctx.environmentName);
           if (missing) {
             return sendResult({

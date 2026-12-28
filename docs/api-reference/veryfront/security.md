@@ -5,6 +5,8 @@ order: 37
 status: stable
 ---
 
+**Only these names are stable:** `ApplicationIdentity`, `applyCsrfCookie`, `AuthClaimPrimitive`, `AuthClaimValue`, `AuthConfig`, `BasicAuthConfig`, `BearerAuthConfig`, `cors`, `CORSConfig`, `CORSOptions`, `corsSimple`, `createValidatedHandler`, `createValidationError`, `createValidator`, `CSPDirectives`, `CsrfConfig`, `CsrfTokenOptions`, `generateCsrfToken`, `INPUT_VALIDATION_FAILED`, `isRequestBodyTooLargeError`, `OidcAuthConfig`, `OriginValidator`, `parseFormData`, `ParseFormOptions`, `parseJsonBody`, `ParseJsonOptions`, `ParseQueryOptions`, `parseQueryParams`, `PathValidationPolicyOptions`, `readBodyWithLimit`, `RequestLimits`, `SecurityConfig`, `SerializedApplicationIdentity`, `SerializedAuthClaims`, `TrustedProxyAuthConfig`, `validateCsrf`, `ValidatedData`, `ValidatedHandlerConfig`, `ValidatedHandlerFunction`, `ValidationLevel`, `ValidationOptions`, `ValidationResult`. Every other name on this page can change or move in a minor release.
+
 ## Import
 
 ```ts

@@ -7,10 +7,10 @@
  * layout modules and renders the React tree. No page or layout module is
  * imported in the host realm on this path.
  *
- * The first slice supports TSX/JSX pages on the Pages Router with TSX layouts,
- * `veryfront/head`, `veryfront/router` and `veryfront/context`. Anything else
- * is refused with a typed 503 naming the missing feature: a page is never
- * rendered on the host instead.
+ * It supports TSX/JSX pages on the Pages Router with TSX layouts,
+ * the framework's React components, `react-dom` and npm packages that need no
+ * React of their own. Anything else is refused with a typed 503
+ * naming the missing feature: a page is never rendered on the host instead.
  *
  * @module rendering/orchestrator/isolated-page-render
  */
@@ -158,6 +158,7 @@ export function renderPageInProjectWorker(
         layoutPaths,
         adapter: input.adapter,
         config: input.config,
+        dependencies: input.options.dependencyPinningDependencies,
       }));
     // The layouts arrive outermost first; they wrap the page innermost first.
     const layouts = [...input.nestedLayouts].reverse();

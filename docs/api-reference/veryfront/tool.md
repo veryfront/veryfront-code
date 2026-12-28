@@ -5,6 +5,8 @@ order: 42
 status: stable
 ---
 
+**Only these names are stable:** `ActsForPeopleAudienceDeclaration`, `ActsForPeopleDeclaration`, `ActsForPeopleReadCapability`, `ActsForPeopleSensitiveCapability`, `ActsForPeopleWriteCapability`, `ActsForPersonCapability`, `ActsForPersonName`, `ApproverAccountRole`, `ApproverTarget`, `assertFourEyes`, `AudienceScopeReference`, `CallbackApprovalAnswer`, `CallbackApprovalGateOptions`, `CallbackApprovalTicket`, `Context7ToolSourceConfig`, `createCallbackApprovalGate`, `createContext7ToolSource`, `createInputRequestApprovalGate`, `createRemoteMCPToolSource`, `createSleepTool`, `CreateSleepToolOptions`, `DelegatedRequest`, `DelegatedRequestHeaderName`, `DelegatedRequestMethod`, `DelegatedRequestResponse`, `dynamicTool`, `DynamicToolConfig`, `executeTool`, `FourEyesParties`, `InputRequestApprovalGateOptions`, `JsonSchema`, `list`, `loadRemoteToolsFromSource`, `NamedToolApprovalPolicy`, `PersonActionError`, `PersonActionErrorCode`, `PersonActionMethod`, `PersonActionRequest`, `PersonActionResponse`, `PersonActions`, `RemoteMCPToolSourceConfig`, `RemoteToolMaterializationOptions`, `RemoteToolSource`, `requireToolApproval`, `role`, `sleepTool`, `SleepToolInput`, `SleepToolOutput`, `SleepToolWait`, `Tool`, `tool`, `ToolApproval`, `ToolApprovalContext`, `ToolApprovalDecision`, `ToolApprovalEscalation`, `ToolApprovalFunction`, `ToolApprovalGate`, `ToolApprovalPolicy`, `ToolApprovalRefusal`, `ToolApprovalRequest`, `ToolApprovalStatus`, `ToolConfig`, `ToolDefinition`, `ToolDiscoveryMetadata`, `ToolDisplay`, `ToolExecutionContext`, `ToolExecutionDataEvent`, `toolRegistry`, `ToolSet`, `user`. Every other name on this page can change or move in a minor release.
+
 ## Import
 
 ```ts

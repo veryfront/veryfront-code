@@ -1,6 +1,7 @@
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { type ApiConfig, type ApiResult, callOperation } from "./client.ts";
+import apiContract from "./contract/openapi.sdk.json" with { type: "json" };
 import { createProjectsApi } from "./projects.generated.ts";
 import type { TransportRequestInit } from "#veryfront/platform/adapters/veryfront-api-transport.ts";
 
@@ -17,6 +18,86 @@ function recorder() {
   return { calls, config };
 }
 describe("generated API request transport", () => {
+  it("reads the calling key metadata without a secret", async () => {
+    const { createIdentityAccessApi } = await import("./identity-access.generated.ts");
+    const record = {
+      id: "22222222-2222-4222-8222-222222222222",
+      project_id: null,
+      user_id: "33333333-3333-4333-8333-333333333333",
+      account_id: null,
+      name: "Read-only key",
+      key_prefix: "vf_example",
+      last_used_at: null,
+      expires_at: null,
+      created_at: "2026-01-01T00:00:00.000Z",
+      updated_at: "2026-01-01T00:00:00.000Z",
+      status: "active",
+      revoked_at: null,
+      scopes: ["read"],
+      scope: "account",
+    } satisfies ApiResult<"getApiKeySelf", false>;
+    const { config, calls } = recorder();
+    config.transport = {
+      request(path, init) {
+        calls.push({ path, init });
+        return Promise.resolve(record);
+      },
+    };
+    const result = await createIdentityAccessApi(config).getApiKeySelf();
+    assertEquals(calls[0]?.path, "/api-keys/self");
+    assertEquals(calls[0]?.init?.method, "GET");
+    assertEquals(result, record);
+    assertEquals("key" in result, false);
+  });
+
+  it("sends the creation idempotency header and accepts metadata-only replay", async () => {
+    const { createIdentityAccessApi } = await import("./identity-access.generated.ts");
+    const { config, calls } = recorder();
+    const body = { name: "Build key", scopes: ["read"] };
+    const api = createIdentityAccessApi(config);
+    await api.createApiKey({ body, headers: { "idempotency-key": "create-build-key-1" } });
+    assertEquals(calls[0]?.path, "/api-keys");
+    assertEquals(calls[0]?.init?.method, "POST");
+    assertEquals(calls[0]?.init?.body, JSON.stringify(body));
+    assertEquals(new Headers(calls[0]?.init?.headers).get("idempotency-key"), "create-build-key-1");
+    // The first response has a secret; retries return only the original metadata.
+    type Responses = import("./contract/api.generated.ts").operations["createApiKey"]["responses"];
+    const replay = {
+      id: "22222222-2222-4222-8222-222222222222",
+      project_id: null,
+      user_id: "33333333-3333-4333-8333-333333333333",
+      scope: "account",
+      name: body.name,
+      key_prefix: "vf_example",
+      created_at: "2026-01-01T00:00:00.000Z",
+      expires_at: null,
+      scopes: body.scopes,
+    } satisfies Responses[200]["content"]["application/json"];
+    config.transport = { request: () => Promise.resolve(replay) };
+    assertEquals(
+      await api.createApiKey({ body, headers: { "idempotency-key": "create-build-key-1" } }),
+      replay,
+    );
+    type Conflict = Responses[409]["content"]["application/problem+json"];
+    const conflict: Conflict = { type: "about:blank", title: "Conflict", status: 409 };
+    const problem = Object.assign(new Error("Conflict"), { problem: conflict });
+    config.transport = { request: () => Promise.reject(problem) };
+    const error = await assertRejects(
+      () => api.createApiKey({ body, headers: { "idempotency-key": "create-build-key-1" } }),
+      Error,
+      "Conflict",
+    );
+    assertEquals(error, problem);
+    const created = {
+      ...replay,
+      key: "vf_example_secret",
+    } satisfies Responses[201]["content"]["application/json"];
+    config.transport = { request: () => Promise.resolve(created) };
+    const result = await api.createApiKey({ body });
+    if (!("key" in result)) throw new Error("First issuance must return the secret");
+    assertEquals(result.key, created.key);
+  });
+
   it("reads linked, unlinked and older source schedules through the REST client", async () => {
     const { createExecutionApi } = await import("./execution.generated.ts");
     type Entry = ApiResult<"listSourceSchedules", false>["data"][number];
@@ -36,7 +117,7 @@ describe("generated API request transport", () => {
       backoff_limit: 0,
       concurrency_policy: "Forbid",
       max_runs: null,
-      health: { maxStalenessSeconds: 86400, max_staleness_seconds: 86400 },
+      health: { max_staleness_seconds: 86400 },
       definition_source: "source" as const,
       source_trigger_id: "daily",
       source_path: "schedules/daily.ts",
@@ -57,6 +138,37 @@ describe("generated API request transport", () => {
     ]);
     assertEquals(page.data[0]?.cron, base.schedule);
     assertEquals(page.data[0]?.health?.max_staleness_seconds, 86400);
+  });
+
+  it("describes no operation or name that the API has removed", () => {
+    type Operation = { parameters: { name?: string }[]; requestBody?: unknown };
+    const paths = apiContract.paths as unknown as Record<string, Record<string, Operation>>;
+    for (
+      const path of [
+        "/agent-labels",
+        "/marketplace-agents",
+        "/projects/{project_reference}/agent-cards",
+        "/projects/{project_reference}/agent-tool-references",
+        "/projects/{project_reference}/connected-agents",
+        "/projects/{project_reference}/environments/{environment_id}/servers",
+      ]
+    ) {
+      assertEquals(paths[path], undefined, path);
+    }
+    const names = (path: string, method: string) =>
+      JSON.stringify(paths[path]?.[method]?.requestBody);
+    const uploads = names("/projects/{project_reference}/uploads", "post");
+    assert(uploads.includes('"size_bytes"') && !uploads.includes('"file_path":'));
+    const create = names("/conversations", "post");
+    assert(create.includes('"project_reference"'));
+    const list = (paths["/conversations"]?.get?.parameters ?? []).map((parameter) =>
+      parameter.name
+    );
+    assert(list.includes("project_reference") && !list.includes("project_id"));
+    // Shared response types keep their current fields when a list around them is renamed.
+    const schemas = apiContract.components.schemas;
+    assertEquals(["id", "key", "value"].filter((key) => !(key in schemas.Label.properties)), []);
+    assert("input_eur_per_1m" in schemas.PublicCatalogProviderPricing.properties);
   });
 
   it("sends the exact environment name with the pagination cursor", async () => {

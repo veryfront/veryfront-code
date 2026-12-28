@@ -420,12 +420,6 @@
     "module": "identity-access"
   },
   {
-    "operationId": "createEnvironmentServer",
-    "domain": "runtime",
-    "internal": false,
-    "module": "runtime"
-  },
-  {
     "operationId": "createEnvironmentVariable",
     "domain": "runtime",
     "internal": false,
@@ -1302,6 +1296,12 @@
     "module": "billing-usage"
   },
   {
+    "operationId": "getApiKeySelf",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
     "operationId": "getApiKeyUsage",
     "domain": "billing-usage",
     "internal": false,
@@ -2118,12 +2118,6 @@
     "module": "agents"
   },
   {
-    "operationId": "listAccountAgentLabels",
-    "domain": "agents",
-    "internal": false,
-    "module": "agents"
-  },
-  {
     "operationId": "listAccountAgentPublications",
     "domain": "agents",
     "internal": false,
@@ -2244,12 +2238,6 @@
     "module": "agents"
   },
   {
-    "operationId": "listAgentCards",
-    "domain": "agents",
-    "internal": false,
-    "module": "agents"
-  },
-  {
     "operationId": "listAgentLabels",
     "domain": "agents",
     "internal": false,
@@ -2269,12 +2257,6 @@
   },
   {
     "operationId": "listAgentTemplates",
-    "domain": "agents",
-    "internal": false,
-    "module": "agents"
-  },
-  {
-    "operationId": "listAgentToolReferences",
     "domain": "agents",
     "internal": false,
     "module": "agents"
@@ -2368,12 +2350,6 @@
     "domain": "integrations",
     "internal": false,
     "module": "integrations"
-  },
-  {
-    "operationId": "listConnectedAgents",
-    "domain": "execution",
-    "internal": false,
-    "module": "execution"
   },
   {
     "operationId": "listConnections",
@@ -2566,12 +2542,6 @@
     "domain": "knowledge",
     "internal": false,
     "module": "knowledge"
-  },
-  {
-    "operationId": "listMarketplaceAgents",
-    "domain": "agents",
-    "internal": false,
-    "module": "agents"
   },
   {
     "operationId": "listMcpAuthorizationGrants",

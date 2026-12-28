@@ -1287,26 +1287,40 @@ function unshadowedCandidates(candidates: SearchableTool[]): SearchableTool[] {
   );
 }
 
+// Models sometimes copy the resource path without its leading @. Only treat
+// it as a group when the same visible catalog contains a matching member.
+function implicitPlatformGroup(
+  raw: string,
+  eligible: SearchableTool[],
+): ToolGroupQuery | undefined {
+  if (!privateTextIncludes(raw, "/")) return;
+  const path = privateTextTrim(raw);
+  const group = toolGroupQuery(`@${path}`);
+  if (!group || !somePrivateArray(eligible, group.matches)) return;
+  const literal = privateTextToLowerCase(path);
+  if (somePrivateArray(eligible, (tool) => privateTextToLowerCase(tool.name) === literal)) return;
+  return group;
+}
+
 function rankToolExposureMatches(input: {
-  group: ToolGroupQuery | undefined;
   query: string;
   available: readonly ToolDefinition[];
   authorized: readonly ToolDefinition[];
-}): RankedTools & { hint: { suggestedGroup?: string } } {
+}): RankedTools & { group: ToolGroupQuery | undefined; hint: { suggestedGroup?: string } } {
   if (!isUtf8LengthWithin(input.query, TOOL_SEARCH_QUERY_MAX_BYTES)) {
-    return { ranked: [], hint: {} };
+    return { group: undefined, ranked: [], hint: {} };
   }
   // Strip question marks only from search text. Group, canonical and literal
   // tool names below must still be classified from the original input.
   const query = privateTextTrim(
     replacePrivateRegExp(/[?？]+$/u, normalizeSearchText(input.query), ""),
   );
-  if (!query) return { ranked: [], hint: {} };
+  if (!query) return { group: undefined, ranked: [], hint: {} };
   // Prefer the visible copy. A duplicate deferred entry would win
   // the status tie-break and load weaker matches alongside the visible tool.
   const eligible = unshadowedCandidates(collectSearchCandidates(input));
-  const { group } = input;
-  if (!group) return { ...rankCandidates(input.query, query, eligible), hint: {} };
+  const group = toolGroupQuery(input.query) ?? implicitPlatformGroup(input.query, eligible);
+  if (!group) return { group, ...rankCandidates(input.query, query, eligible), hint: {} };
 
   const members = sortSearchItems(
     mapPrivateArray(filterPrivateArray(eligible, group.matches), toSearchMatch),
@@ -1319,13 +1333,13 @@ function rankToolExposureMatches(input: {
   const ranked = members.length === 0 && group.kind === "namespace"
     ? rankCandidates(input.query, query, eligible).ranked
     : members;
-  if (ranked.length) return { ranked, hint: {} };
+  if (ranked.length) return { group, ranked, hint: {} };
   const suggestedGroup = suggestToolGroup(
     privateTextToLowerCase(expandPlatformQuery(privateTextTrim(input.query))),
     group.kind,
     eligible,
   );
-  return { ranked, hint: suggestedGroup ? { suggestedGroup } : {} };
+  return { group, ranked, hint: suggestedGroup ? { suggestedGroup } : {} };
 }
 
 function rankCandidates(
@@ -1830,15 +1844,14 @@ export function searchToolExposure(input: {
    */
   step?: ToolExposurePlan;
 }): ToolSearchResult {
-  const group = toolGroupQuery(input.query);
-  const resultLimit = group === undefined ? TOOL_SEARCH_RESULT_LIMIT : TOOL_GROUP_RESULT_LIMIT;
   const reservation = openStepReservation(input.state, input.step);
   const search = rankToolExposureMatches({
-    group,
     query: input.query,
     available: input.available ?? [],
     authorized: input.authorized,
   });
+  const { group } = search;
+  const resultLimit = group === undefined ? TOOL_SEARCH_RESULT_LIMIT : TOOL_GROUP_RESULT_LIMIT;
   let ranked = reconcileEvictedMatches(search.ranked, input.state, reservation);
   // Deferred members get the bounded batch before already callable members.
   // Repeating the group query in the next model step can then reach every member.
@@ -2214,9 +2227,7 @@ export function searchToolExposureMetadata(input: {
   authorized: readonly ToolDefinition[];
   available?: readonly ToolDefinition[];
 }): ToolMetadataSearchResult {
-  const group = toolGroupQuery(input.query);
-  const { ranked, hint } = rankToolExposureMatches({
-    group,
+  const { group, ranked, hint } = rankToolExposureMatches({
     query: input.query,
     available: input.available ?? [],
     authorized: input.authorized,

@@ -21,10 +21,10 @@ and transport surfaces.
   managed connections supply provider access, while local tools use host-
   resolved credentials.
 - **Transport:** REST, GraphQL, MCP, the TypeScript client, and the Veryfront
-  CLI all call the same hosted tools. REST, the TypeScript client, and the CLI
-  also read connection inventory and start OAuth. GraphQL and MCP discover and
-  call tools, create connect sessions, read connection status, and delete
-  connections, but do not list connections.
+  CLI all list connections and call the same hosted tools. GraphQL and MCP
+  support tool discovery, connect session creation, connection status, and
+  connection deletion. REST, the TypeScript client, and the CLI can start OAuth
+  directly.
 
 The hosted API flow is `discover → connect → status → call`. No integration
 policy setup is required. Every surface can select an exact connection when a
@@ -256,10 +256,36 @@ JSON
 
 ### Call with GraphQL
 
-GraphQL has no connection inventory; take the IDs from the REST inventory or
-the CLI. The `integrationReadiness` query returns readiness, and the
-`runIntegrationTool` mutation runs the tool. `projectReference` accepts the
-slug or UUID:
+Use `projectConnections` to list Gmail connections. Pass the project slug or
+UUID as `projectReference`.
+
+```bash
+QUERY=$(cat <<'GRAPHQL'
+query GmailConnections($input: ProjectConnectionsInput!) {
+  projectConnections(input: $input) {
+    data { id connectionGenerationId scope displayName status }
+    pageInfo { endCursor }
+  }
+}
+GRAPHQL
+)
+jq -n --arg query "$QUERY" --arg project "$VERYFRONT_PROJECT" \
+  '{query: $query, variables: {input: {projectReference: $project, integration: "gmail", cursor: null}}}' |
+  curl -sS "$VERYFRONT_API_URL/graphql" -H "$AUTH" -H "Content-Type: application/json" --data @- |
+  jq '{errors, connections: .data.projectConnections}'
+```
+
+If `connections.pageInfo.endCursor` is set, replace `null` in `variables.input.cursor`
+with that quoted cursor and run the query again for the next page. Choose a
+`connected` row from `connections.data` and copy both values from that row.
+
+```bash
+CONNECTION_ID="<CONNECTION_ID>"
+CONNECTION_GENERATION_ID="<CONNECTION_GENERATION_ID>"
+```
+
+Check the selected connection with `integrationReadiness` before calling
+`runIntegrationTool`.
 
 ```bash
 QUERY=$(cat <<'GRAPHQL'
@@ -401,6 +427,10 @@ veryfront integration call gmail__list_emails --project "$VERYFRONT_PROJECT" \
   --args '{"q":"in:inbox","maxResults":1}' --json
 ```
 
+Without `--json`, a successful `integration call` prints readable fields,
+record rows, and text content. Use `--json` to retain the complete result envelope
+for scripts.
+
 To avoid shell quoting, save the JSON object in a UTF-8 file named
 `args.json`.
 
@@ -423,12 +453,24 @@ request must each fit within 4 MiB.
 `--expected-generation` requires `--connection`. `status --tool` rejects
 `--scope` because the selected connection determines its scope.
 
+Without `--tool`, `integration status` adds `next_step` when the requested scope
+has no connected connection. It names the connect command for the resolved
+project, for example `veryfront integration connect github --project "<PROJECT_SLUG>"`.
+For project scope, the command includes `--scope project`.
+Status still exits 0 and preserves `status`, `connections`, and any
+`selected_connection`. Connectors configured through project environment
+variables get no connect hint.
+
 ### Call with MCP
 
 Point MCP clients at the project endpoint `/projects/<PROJECT_SLUG>/mcp`. The
 unscoped `/mcp` endpoint serves platform tools but cannot call integration tools
 because it has no project. Integration tools are listed by their canonical
-names. Select a connection with `_meta`, not with tool arguments. The
+names. Call `veryfront__list_project_connections` with `{"integration":"gmail"}`
+to list the project’s connections. While `structuredContent.page_info.next`
+is set, repeat the call with `cursor` set to that value. Copy the `id` and
+`connection_generation_id` from the same connected row in `structuredContent.data`.
+Select a connection with `_meta`, not with tool arguments. The
 example requests protocol revision `2025-11-25`, which the API supports, and
 sends it as `MCP-Protocol-Version` on every request. When `initialize` returns
 an `Mcp-Session-Id` header, send it on later requests, and send

@@ -4,6 +4,10 @@ import type { HandlerContext, HandlerMetadata, HandlerPriority, HandlerResult } 
 import { serverLogger } from "#veryfront/utils";
 import { renderSnippet } from "#veryfront/rendering/snippet-renderer.ts";
 import {
+  isHostPageRenderingRefused,
+  SSR_ISOLATION_UNAVAILABLE_DETAIL,
+} from "#veryfront/rendering/ssr-isolation-gate.ts";
+import {
   createErrorResponse,
   FILE_NOT_FOUND,
   getErrorMessage,
@@ -51,11 +55,13 @@ export class SnippetHandler extends BaseHandler {
       return this.continue();
     }
 
-    if (requiresIsolatedProjectRuntime(ctx)) {
+    const requiresIsolatedRuntime = requiresIsolatedProjectRuntime(ctx);
+    if (requiresIsolatedRuntime || isHostPageRenderingRefused()) {
       return this.respond(
         buildProjectExecutionUnavailableResponse(this.helpers, req, ctx, {
-          detail:
-            "Shared runtimes require a dedicated isolated project runtime for snippet rendering",
+          detail: requiresIsolatedRuntime
+            ? "Shared runtimes require a dedicated isolated project runtime for snippet rendering"
+            : SSR_ISOLATION_UNAVAILABLE_DETAIL,
           instance: pathname,
         }),
       );

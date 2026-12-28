@@ -26,6 +26,8 @@ export interface ExternalAgentWorker {
   worker_key: string;
   display_name?: string | null;
   status?: string;
+  /** Connection state derived from registration and the latest heartbeat. Older APIs omit it. */
+  connection_status?: "online" | "offline" | "disabled";
   metadata?: unknown | null;
   last_heartbeat_at?: string | null;
   created_at?: string;
@@ -80,6 +82,11 @@ export interface ExternalAgentWorkerRun {
   runtime_target_branch_id?: string | null;
   latest_event_id: number;
   latest_external_event_sequence: number;
+  created_at?: string;
+  started_at?: string | null;
+  claimed_at?: string | null;
+  last_heartbeat_at?: string | null;
+  finished_at?: string | null;
   lease_owner: string | null;
   lease_expires_at: string | null;
   worker_session: ExternalAgentWorkerSession | null;
@@ -93,6 +100,7 @@ function externalAgentWorker(v: SchemaValidator): Schema<ExternalAgentWorker> {
     worker_key: v.string(),
     display_name: v.string().nullable().optional(),
     status: v.string().optional(),
+    connection_status: v.enum(["online", "offline", "disabled"]).optional(),
     metadata: v.unknown().nullable().optional(),
     last_heartbeat_at: v.string().nullable().optional(),
     created_at: v.string().optional(),
@@ -213,6 +221,11 @@ function externalAgentWorkerRun(v: SchemaValidator): Schema<ExternalAgentWorkerR
     runtime_target_branch_id: v.string().uuid().nullable().optional(),
     latest_event_id: v.number(),
     latest_external_event_sequence: v.number(),
+    created_at: v.string().optional(),
+    started_at: v.string().nullable().optional(),
+    claimed_at: v.string().nullable().optional(),
+    last_heartbeat_at: v.string().nullable().optional(),
+    finished_at: v.string().nullable().optional(),
     lease_owner: v.string().nullable(),
     lease_expires_at: v.string().nullable(),
     worker_session: externalAgentWorkerSession(v).nullable().default(null),
@@ -521,6 +534,14 @@ export interface ExternalAgentWorkerClient {
    */
   renewExactRunLease(input: RenewExternalAgentWorkerRunLeaseInput): Promise<
     ExternalAgentWorkerExactRun | null
+  >;
+  /**
+   * Renew the lease with exact event IDs and report the API outcome. Stop on
+   * `lease_lost` or `run_terminal`. Only `run_terminal` preserves the returned run
+   * for inspection after the claim ends. Older API responses leave `outcome` undefined.
+   */
+  renewExactRunLeaseWithOutcome(input: RenewExternalAgentWorkerRunLeaseInput): Promise<
+    WorkerLeaseResult<ExternalAgentWorkerExactRun>
   >;
   /** @deprecated Use {@link ExternalAgentWorkerClient.renewRunLease}. */
   renewLease(input: RenewExternalAgentWorkerRunLeaseInput): Promise<
@@ -864,6 +885,12 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
     input: RenewExternalAgentWorkerRunLeaseInput,
   ): Promise<ExternalAgentWorkerExactRun | null> {
     return this.#renewLease(EXACT_ROUTES, input);
+  }
+
+  renewExactRunLeaseWithOutcome(
+    input: RenewExternalAgentWorkerRunLeaseInput,
+  ): Promise<WorkerLeaseResult<ExternalAgentWorkerExactRun>> {
+    return this.#renewLeaseWithOutcome(EXACT_ROUTES, input);
   }
 
   async #renewLease<R extends ExternalAgentWorkerClaimedRun>(

@@ -178,6 +178,7 @@ async function createTaskDataDir(scratchFs: TaskScratchFs): Promise<string | und
   return created;
 }
 
+/** @beta */
 export interface RunnableTask {
   /** Stable task id used by CLI, triggers, and cloud runs. */
   id: string;
@@ -191,6 +192,8 @@ export interface RunnableTask {
 
 /**
  * Options for running a task
+ *
+ * @beta
  */
 export interface RunTaskOptions {
   /** @internal Identifies the project target in diagnostics when a tool uses the task runner. */
@@ -235,6 +238,8 @@ export interface RunTaskOptions {
 
 /**
  * Result of running a task
+ *
+ * @beta
  */
 export interface TaskRunResult {
   /** Whether the task completed successfully */
@@ -332,6 +337,8 @@ async function resolveTaskInput(
  *
  * @param options Task definition and execution context.
  * @param host Host environment boundary. Omit it to use the current process.
+ *
+ * @beta
  */
 export async function runTask(
   options: RunTaskOptions,

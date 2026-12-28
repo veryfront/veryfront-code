@@ -3,7 +3,7 @@ import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/
 import { getRuntimeModuleLoader } from "#veryfront/platform/adapters/module-loader.ts";
 import { RENDER_ERROR } from "#veryfront/errors";
 import { SSR_MAX_BUFFERED_BYTES, SSR_TIMEOUT_MS } from "#veryfront/config/defaults.ts";
-import { isErrorAcrossRealms } from "#veryfront/platform/compat/error-introspection.ts";
+import { pipeToReadableStream } from "../react/compat/ssr-adapter/pipeable-stream.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import {
   getReactVersionInfo,
@@ -32,79 +32,6 @@ import {
 
 function supportsStreamingReactVersion(version: string): boolean {
   return Number(version.split(".")[0]) >= 18;
-}
-
-function pipeToReadableStream(
-  pipeFn: (writable: NodeJS.WritableStream) => void,
-  abortFn?: () => void,
-): ReadableStream<Uint8Array> {
-  let passThrough: import("node:stream").PassThrough | null = null;
-  let cancelled = false;
-  let settled = false;
-  let abortCalled = false;
-
-  const abortOnce = () => {
-    if (abortCalled || !abortFn) return;
-    abortCalled = true;
-    try {
-      abortFn();
-    } catch (error) {
-      logger.warn("Error aborting pipeable SSR stream", error);
-    }
-  };
-
-  return new ReadableStream<Uint8Array>({
-    async start(controller) {
-      const { PassThrough } = await import("node:stream");
-      passThrough = new PassThrough();
-      if (cancelled) {
-        passThrough.destroy();
-        return;
-      }
-
-      passThrough.on("data", (chunk: Uint8Array) => {
-        if (cancelled || settled) return;
-        controller.enqueue(new Uint8Array(chunk));
-        if ((controller.desiredSize ?? 0) <= 0) passThrough?.pause();
-      });
-      passThrough.on("end", () => {
-        if (cancelled || settled) return;
-        settled = true;
-        controller.close();
-      });
-      passThrough.on("error", (err: Error) => {
-        if (cancelled || settled) return;
-        settled = true;
-        abortOnce();
-        controller.error(err);
-      });
-
-      try {
-        pipeFn(passThrough);
-      } catch (error) {
-        if (cancelled || settled) return;
-        settled = true;
-        abortOnce();
-        controller.error(error);
-        if (!passThrough.destroyed) {
-          passThrough.destroy(error instanceof Error ? error : undefined);
-        }
-      }
-    },
-    pull() {
-      if (!cancelled && !settled) passThrough?.resume();
-    },
-    cancel(reason) {
-      if (cancelled) return;
-      cancelled = true;
-      settled = true;
-      abortOnce();
-
-      if (passThrough && !passThrough.destroyed) {
-        passThrough.destroy(isErrorAcrossRealms(reason) ? reason : undefined);
-      }
-    },
-  });
 }
 
 function attachAllReady<T extends ReadableStream<Uint8Array>>(
@@ -348,13 +275,15 @@ export class SSRRenderer {
           throw createAbortError(signal.reason);
         }
         logger.debug("Converting pipeable stream to ReadableStream for true streaming");
-        const stream = pipeToReadableStream(renderResult.pipe, renderResult.abort);
+        const source = pipeToReadableStream(renderResult.pipe, renderResult.abort);
+        const stream = renderResult.guardStream?.(source) ?? source;
         return { html: "", stream: attachAllReady(stream, renderResult.allReady) };
       }
 
       logger.debug("Converting pipeable stream to string (Node.js renderToPipeableStream)");
       const html = await streamToString(
-        pipeToReadableStream(renderResult.pipe, renderResult.abort),
+        renderResult.guardStream?.(pipeToReadableStream(renderResult.pipe, renderResult.abort)) ??
+          pipeToReadableStream(renderResult.pipe, renderResult.abort),
         SSR_TIMEOUT_MS,
         maxBufferedBytes,
         signal,

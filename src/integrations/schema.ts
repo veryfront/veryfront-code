@@ -6,7 +6,11 @@ import { INTEGRATION_NAMES } from "./integration-names.ts";
 const integrationNames = INTEGRATION_NAMES;
 
 export const getIntegrationNameSchema = defineSchema((v) => v.enum(integrationNames));
-/** Zod schema for integration name. */
+/**
+ * Zod schema for integration name.
+ *
+ * @beta
+ */
 export const IntegrationNameSchema = lazySchema(getIntegrationNameSchema);
 
 /**
@@ -34,7 +38,11 @@ export const getEnvVarSchema = defineSchema((v) =>
     default: v.string().optional(),
   })
 );
-/** Zod schema for env var. */
+/**
+ * Zod schema for env var.
+ *
+ * @beta
+ */
 export const EnvVarSchema = lazySchema(getEnvVarSchema);
 
 export const getOAuthFieldSchema = defineSchema((v) =>
@@ -47,7 +55,11 @@ export const getOAuthFieldSchema = defineSchema((v) =>
     default: v.string().optional(),
   })
 );
-/** Zod schema for oauth field. */
+/**
+ * Zod schema for oauth field.
+ *
+ * @beta
+ */
 export const OAuthFieldSchema = lazySchema(getOAuthFieldSchema);
 
 export const getOAuthConfigSchema = defineSchema((v) =>
@@ -99,7 +111,11 @@ export const getOAuthConfigSchema = defineSchema((v) =>
     docsUrl: v.string().optional(),
   })
 );
-/** Zod schema for oauth config. */
+/**
+ * Zod schema for oauth config.
+ *
+ * @beta
+ */
 export const OAuthConfigSchema = lazySchema(getOAuthConfigSchema);
 
 export const getIntegrationEndpointParamSchema = defineSchema((v) =>
@@ -197,6 +213,7 @@ export const getIntegrationEndpointHistoricalSummarySchema = defineSchema((v) =>
     omitted: v.string(),
   })
 );
+/** @beta */
 export const IntegrationEndpointHistoricalSummarySchema = lazySchema(
   getIntegrationEndpointHistoricalSummarySchema,
 );
@@ -248,7 +265,11 @@ export const getIntegrationToolSchema = defineSchema((v) =>
     endpoint: getIntegrationEndpointSchema().optional(),
   })
 );
-/** Zod schema for integration tool. */
+/**
+ * Zod schema for integration tool.
+ *
+ * @beta
+ */
 export const IntegrationToolSchema = lazySchema(getIntegrationToolSchema);
 
 export const getIntegrationSetupGuideSchema = defineSchema((v) =>
@@ -280,7 +301,11 @@ export const getIntegrationPromptSchema = defineSchema((v) =>
     icon: v.string().optional(),
   })
 );
-/** Zod schema for integration prompt. */
+/**
+ * Zod schema for integration prompt.
+ *
+ * @beta
+ */
 export const IntegrationPromptSchema = lazySchema(getIntegrationPromptSchema);
 
 export const getIntegrationConfigSchema = defineSchema((v) =>
@@ -307,7 +332,11 @@ export const getIntegrationConfigSchema = defineSchema((v) =>
     setupGuide: getIntegrationSetupGuideSchema().optional(),
   })
 );
-/** Zod schema for integration config. */
+/**
+ * Zod schema for integration config.
+ *
+ * @beta
+ */
 export const IntegrationConfigSchema = lazySchema(getIntegrationConfigSchema);
 
 /** Public API contract for integration name. */
