@@ -77,19 +77,11 @@ describe("source check lifetime", () => {
     const module =
       new URL("../../../../extensions/ext-bundler-esbuild/src/source-check.ts", import.meta.url)
         .href;
-    const supervisor =
-      new URL("../../../../extensions/ext-bundler-esbuild/src/check-supervisor.js", import.meta.url)
-        .href;
     const command = [Deno.execPath(), "eval", "console.log('compiled')"];
     await Deno.writeTextFile(
       entry,
       `
-      import { runCheck, CHECK_SUPERVISOR_ARGUMENT } from ${JSON.stringify(module)};
-      import { runCheckSupervisor } from ${JSON.stringify(supervisor)};
-      if (Deno.args[0] === CHECK_SUPERVISOR_ARGUMENT) {
-        await runCheckSupervisor(JSON.parse(Deno.args[1]));
-        await new Promise(() => {});
-      }
+      import { runCheck } from ${JSON.stringify(module)};
       console.log(await runCheck({command: ${
         JSON.stringify(command)
       }, args: [], size: 0, output: true}));
@@ -140,6 +132,79 @@ describe("source check lifetime", () => {
       child.stdio[3]!.destroy();
       if (child.exitCode === null) child.kill("SIGKILL");
     }
+  });
+
+  it("forwards separate compiler arguments", async () => {
+    const args = Array.from({ length: 1500 }, (_, i) => `--define:v${i}="${"a".repeat(100)}"`);
+    const command = [Deno.execPath(), "eval", "console.log(Deno.args.length)"];
+    assertEquals(await runCheck({ command, args, size: 0, output: true }), "1503\n");
+  });
+
+  it("ignores project runtime configuration", async () => {
+    const dir = await Deno.makeTempDir();
+    try {
+      await Deno.writeTextFile(`${dir}/deno.json`, "invalid configuration");
+      const command = [Deno.execPath(), "eval", "--no-config", "console.log('done')"];
+      assertEquals(
+        await runCheck({ command, args: [], size: 0, cwd: dir, output: true }),
+        "done\n",
+      );
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
+  });
+
+  it("rejects failed spawns without losing admission", async () => {
+    const dir = await Deno.makeTempDir();
+    await Deno.remove(dir);
+    const command = [Deno.execPath(), "eval", "console.log('done')"];
+    for (let i = 0; i < 6; i++) {
+      let failed = false;
+      try {
+        await runCheck({ command, args: [], size: 0, cwd: dir });
+      } catch {
+        failed = true;
+      }
+      assert(failed);
+    }
+    assertEquals(await runCheck({ command, args: [], size: 0, output: true }), "done\n");
+  });
+
+  let hasBun = false;
+  try {
+    hasBun = new Deno.Command("bun", { args: ["--version"], stdout: "null", stderr: "null" })
+      .outputSync().success;
+  } catch { /* Optional runtime; Deno and Node are always exercised above. */ }
+  it({
+    name: "keeps a Bun check alive until it completes",
+    ignore: !hasBun,
+  }, async () => {
+    const module = new URL(
+      "../../../../extensions/ext-bundler-esbuild/src/source-check.ts",
+      import.meta.url,
+    ).href;
+    const dir = await Deno.makeTempDir();
+    await Deno.remove(dir);
+    const source = `import { runCheck } from ${JSON.stringify(module)};
+        for (let i = 0; i < 6; i++) {
+          try {
+            await runCheck({command: [process.execPath, "--eval", ""], args: [], size: 0, cwd: ${
+      JSON.stringify(dir)
+    }});
+            throw new Error("unexpected success");
+          } catch (error) {
+            if (error.message === "unexpected success") throw error;
+          }
+        }
+        const command = [process.execPath, "--eval", "setTimeout(() => console.log('done'), 1000)"];
+        console.log(await runCheck({command, args: [], size: 0, output: true}));`;
+    const result = await new Deno.Command("bun", {
+      args: ["--eval", source],
+      stdout: "piped",
+      stderr: "piped",
+    }).output();
+    assert(result.success, new TextDecoder().decode(result.stderr));
+    assertEquals(new TextDecoder().decode(result.stdout), "done\n\n");
   });
 
   it("keeps output and exit status through the supervisor", async () => {

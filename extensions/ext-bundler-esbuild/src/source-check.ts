@@ -202,17 +202,23 @@ export interface CheckRun {
   output?: boolean;
 }
 
-/** The compiled CLI routes this before loading its command tree. */
-export const CHECK_SUPERVISOR_ARGUMENT = "__veryfront_internal_check_supervisor";
-
 function supervisorCommand(command: readonly string[]): string[] {
-  const argument = JSON.stringify(command);
-  if (isDenoCompiled) return [process.execPath, CHECK_SUPERVISOR_ARGUMENT, argument];
+  // Compiled consumers have arbitrary entry points and cannot dispatch our protocol.
+  // Keep their existing direct execution until a standalone supervisor is packaged.
+  if (isDenoCompiled) return [...command];
   const source =
-    `import process from "node:process"; await (${runCheckSupervisor.toString()})(JSON.parse(typeof Deno !== "undefined" ? Deno.args[0] : process.argv[1]));`;
+    `import process from "node:process"; await (${runCheckSupervisor.toString()})(typeof Deno !== "undefined" ? Deno.args : process.argv.slice(1));`;
   return isDeno
-    ? [process.execPath, "eval", source, argument]
-    : [process.execPath, "--input-type=module", "--eval", source, argument];
+    ? [
+      process.execPath,
+      "eval",
+      "--no-config",
+      "--no-lock",
+      "--node-modules-dir=none",
+      source,
+      ...command,
+    ]
+    : [process.execPath, "--input-type=module", "--eval", source, ...command];
 }
 
 /** Run esbuild for one file in a process of its own. */
@@ -251,7 +257,12 @@ export async function runCheck(run: CheckRun): Promise<string> {
           stdio: ["pipe", run.output ? "pipe" : "ignore", "pipe", "pipe"],
         },
       );
+      // Some runtimes emit error without close when spawn fails.
       closed = new Promise<void>((done) => {
+        child!.once("error", (error) => {
+          done();
+          reject(error);
+        });
         child!.once("close", () => done());
       });
       const startClock = () => {
@@ -270,15 +281,14 @@ export async function runCheck(run: CheckRun): Promise<string> {
       };
       // Startup is bounded separately. The ready byte starts the compiler's clock.
       startClock();
-      (child.stdio[3] as Duplex).once("data", startClock);
+      (child.stdio[3] as Duplex | undefined)?.once("data", startClock);
       abort = () => resolve(undefined);
       signal?.addEventListener("abort", abort, { once: true });
-      child.once("error", reject);
-      child.stdin!.on("error", () => {
+      child.stdin?.on("error", () => {
         // The process ended before it read everything. Its exit code tells why.
       });
       child.stdout?.on("data", (chunk: Uint8Array) => output.push(chunk));
-      child.stderr!.on("data", (chunk: Uint8Array) => {
+      child.stderr?.on("data", (chunk: Uint8Array) => {
         if (message.length < MAX_CHECK_MESSAGE) message += Buffer.from(chunk).toString("utf8");
       });
       child.once("close", (exitCode, signalName) => {
@@ -295,7 +305,7 @@ export async function runCheck(run: CheckRun): Promise<string> {
         const position = place && { line: Number(place[1]), column: Number(place[2]) };
         reject(new SourceCheckError(text, file, position ?? undefined));
       });
-      child.stdin!.end(run.code ?? "");
+      child.stdin?.end(run.code ?? "");
     });
     if (printed === undefined) signal!.throwIfAborted();
     return printed!;
@@ -306,6 +316,7 @@ export async function runCheck(run: CheckRun): Promise<string> {
     // Closing the control pipe asks the supervisor to kill and reap the check.
     // Killing the supervisor directly would leave its compiler behind.
     (child?.stdio[3] as Duplex | undefined)?.destroy();
+    if (isDenoCompiled) child?.kill("SIGKILL");
     const release = () => {
       if (isSlow) slowChecks -= 1;
       if (hasPlace) leavePlace();

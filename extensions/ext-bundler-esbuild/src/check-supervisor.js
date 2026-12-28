@@ -6,7 +6,7 @@ export async function runCheckSupervisor(command) {
   const { default: process } = await import("node:process");
   // Node's fs streams use a blocking read for this descriptor, which can keep
   // process.exit waiting. A socket uses the event loop instead of the fs pool.
-  const control = process.versions.deno
+  const control = (process.versions.deno || process.versions.bun)
     ? createReadStream(null, { fd: 3, autoClose: true })
     : new (await import("node:net")).Socket({ fd: 3, readable: true, writable: true });
   const child = spawn(command[0], command.slice(1), {
@@ -16,7 +16,7 @@ export async function runCheckSupervisor(command) {
   const stop = () => child.kill("SIGKILL");
   child.once("spawn", () => {
     try {
-      if (process.versions.deno) writeSync(3, new Uint8Array([1]));
+      if (process.versions.deno || process.versions.bun) writeSync(3, new Uint8Array([1]));
       else control.write(new Uint8Array([1]));
     } catch {
       // The caller can disappear before the ready byte is sent.
