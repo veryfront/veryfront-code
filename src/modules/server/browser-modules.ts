@@ -99,25 +99,30 @@ const HTML_SCRIPT_END = /<\\?\/script/gi;
 /** A compiled script element, up to its properties. */
 const JSX_SCRIPT = /["'`]script["'`]\s*,\s*(?=\{)/g;
 /** Text of a script in page metadata, or of one that code creates. */
-const SCRIPT_TEXT = /\b(?:content|textContent|innerHTML)["']?\s*[:=]\s*/g;
-/** The whole text of a string that can be a path. */
-const WRITTEN_PATH = /^[\w@~#.-]*\/[\w@~#./-]*$/;
-/** Strings, comments, regular expressions and what opens or closes a template or a block in compiled code. */
-const CODE_TOKEN =
-  /"[^"\\]*(?:\\.[^"\\]*)*"|'[^'\\]*(?:\\.[^'\\]*)*'|\/\*.*?\*\/|\/\/[^\n]*|(?<=[=(,:;!&|?{}[+\n]|=>|\breturn)\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\[\n])+\/|[`{}]/gs;
-const TEMPLATE_TOKEN = /\\.|`|\$\{/gs;
-const MAX_WRITTEN_PATHS = 1_000;
-const MAX_WRITTEN_PATH_LENGTH = 200;
-/** How many pairs of an address and such a path are looked up in a project. */
-const MAX_COMBINED_ADDRESSES = 20_000;
-/** How many constants a script text is followed through. */
-const MAX_NAMED_STEPS = 5;
-/** The scripts of page metadata. */
-const SCRIPT_LIST = /\bscripts["']?\s*:\s*/g;
+const SCRIPT_TEXT =
+  /\b(?:content|textContent|innerHTML)["']?\s*[:=]\s*|(?<=[{,]\s{0,5})(?=content\s{0,5}[,}])/g;
 /** A string, up to the end of the text when its quote is not closed, so no part is read twice. */
 const STRING_LITERAL = /"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)/gs;
+/** A string or template, up to the end of the text when it is not closed, or a call. */
+const PATH_TOKEN =
+  /"([^"\\]*(?:\\.[^"\\]*)*)(?:"|$)|'([^'\\]*(?:\\.[^'\\]*)*)(?:'|$)|`([^`\\]*(?:\\.[^`\\]*)*)(?:`|$)|(?:[\w$]+|[)\]])?\s{0,5}\(|\)/gs;
+/** Calls that keep the values they get. */
+const LIST_CALL = /^(?:Map|Set|freeze|return)\s*\($/;
+const WRITTEN_PATH = /^[\w@~#./-]{1,200}$/;
+/** A name that code uses, not a property such as `path` in `item.path`. */
+const USED_NAME = /(?<![\w$.]|\.\s)[A-Za-z_$][\w$]*/g;
+/** How many constants a value is followed through. */
+const MAX_NAMED_STEPS = 5;
+/** How many different expressions of a file are followed to the paths in their values. */
+const MAX_FOLLOWED_EXPRESSIONS = 20;
+const MAX_COMPLETED_PATHS = 1_000;
+/** Where the text of a string or template can start, end or hold code. */
+const TEXT_TOKEN = /\\.|["'`{}]|\$\{/gs;
+/** The scripts of page metadata. */
+const SCRIPT_LIST = /\bscripts["']?\s*:\s*|(?<=[{,]\s{0,5})(?=scripts\s{0,5}[,}])/g;
+const EXPORT_CLAUSE = /\bexport\s*\{([^{}]*)\}/g;
+const EXPORT_DEFAULT = /\bexport\s+default\b\s*|\bexport\s+default(?=[[{"'`(])/g;
 const IDENTIFIER = /[A-Za-z_$][\w$]*/g;
-const CLAUSE_WORD = /^(?:import|export|from|as|default)$/;
 const ASSIGNMENT = /(?<![\w$.])([A-Za-z_$][\w$]*)\s*=(?![=>])\s*/g;
 /** How much is searched for imports when the end of such a text is not found. */
 const MAX_UNREAD_SCRIPT_LENGTH = 10_000;
@@ -125,6 +130,8 @@ const MAX_UNREAD_SCRIPT_LENGTH = 10_000;
 const MODULE_ROOT_TEXT = /["'`]\/_vf_modules\/?(?:["'`]|\\?\$\{)/;
 const STORED_MODULE_ROOT =
   /(?<![\w$])([A-Za-z_$][\w$]*)\s{0,20}=\s{0,20}["'`]\/_vf_modules\/?["'`]/g;
+/** A name that code adds something to. */
+const JOINED_NAME = /(?<![\w$.])([A-Za-z_$][\w$]*)(?=\s{0,20}\+)/g;
 const MAX_ROOTED_PATHS = 1_000;
 /** What starts with a stored root, as in `root + "/lib/a.js"` or `${root}/lib/a.js`. */
 const ROOTED_PATH =
@@ -201,15 +208,23 @@ interface FileImports {
   prefixes: readonly string[];
   /** Number of computed imports without any fixed start. */
   unknown: number;
-  /** Paths in strings, which code can use to complete an address. */
-  written: readonly string[];
+  /** Addresses that code completes with paths from the same file. */
+  completed: readonly string[];
+  /** Paths in the same file that a computed import can load. */
+  importPaths: readonly string[];
+  /** Imported values that a script uses as its text. */
+  textSources: readonly TextSource[];
   /** Addresses that only the data functions of a page name. */
-  data?: Addresses & Pick<FileImports, "written">;
-  /** Imports whose values are used as the text of a script. */
-  textSources: readonly string[];
-  /** What script texts anywhere in the file import. It counts when a script uses the file. */
-  texts: Addresses;
+  data?: DataAddresses;
 }
+
+interface TextSource {
+  specifier: string;
+  /** Exported names. `*` stands for all of them. */
+  names: readonly string[];
+}
+
+type DataAddresses = Pick<FileImports, "addresses" | "addressPatterns" | "completed">;
 
 type Audience = "browser" | "server";
 
@@ -220,9 +235,9 @@ const NO_IMPORTS: FileImports = Object.freeze({
   addressPatterns: [],
   prefixes: [],
   unknown: 0,
-  written: [],
+  completed: [],
+  importPaths: [],
   textSources: [],
-  texts: { addresses: [], addressPatterns: [] },
 });
 const fileImportsCache = new LRUCache<string, FileImports>({ maxEntries: MAX_CACHED_FILES });
 registerLRUCache("browser-module-imports", fileImportsCache);
@@ -319,7 +334,9 @@ async function compileForBrowser(source: string, path: string): Promise<string> 
     supported: ESBUILD_SUPPORTED_FEATURES,
     jsx: "automatic",
     jsxImportSource: "react",
-    minify: true,
+    // The names stay, so that equal names stand for the same value.
+    minifySyntax: true,
+    minifyWhitespace: true,
     treeShaking: true,
     keepNames: true,
     logLevel: "silent",
@@ -340,6 +357,8 @@ function decodeMdxImport(specifier: string): string {
 
 const MODULE_ROOT = "/_vf_modules/";
 const LAST_EXTENSION = /\.[^./]+$/;
+/** A path that `import()` reads as a project file. */
+const IMPORT_PATH = /^(?:\.{1,2}|@|\/_vf_modules)\//;
 const COMPLETE_ADDRESS = /\.(?:m?js|jsx|tsx?|mdx?|json|css)$/;
 /** Stands for a part of an address that is only known when the code runs. */
 const COMPUTED_PART = "\0";
@@ -446,6 +465,15 @@ function readJoinedEnd(code: string): string {
   return end;
 }
 
+/** Read what code adds to the address that ends at `end`. */
+function readAddressEnd(code: string, end: number): string {
+  const isWhole = end + MAX_JOINED_LENGTH >= code.length;
+  const rest = code.slice(end, end + MAX_JOINED_LENGTH).replace(/\\(["'`$])/g, "$1") +
+    (isWhole ? ";" : "");
+  const added = rest.startsWith("$") ? readTemplateEnd(rest) : readJoinedEnd(rest.slice(1));
+  return added ?? UNREAD_REST;
+}
+
 type Addresses = Pick<FileImports, "addresses" | "addressPatterns">;
 
 /** Tell addresses of files from those that code completes. `end` is the position after each. */
@@ -459,11 +487,7 @@ function sortAddresses(
     if (COMPLETE_ADDRESS.test(address)) {
       addresses.push(address);
     } else if (ADDRESS_IS_JOINED.test(code.slice(end, end + 30))) {
-      const isWhole = end + MAX_JOINED_LENGTH >= code.length;
-      const rest = code.slice(end, end + MAX_JOINED_LENGTH).replace(/\\(["'`$])/g, "$1") +
-        (isWhole ? ";" : "");
-      const added = rest.startsWith("$") ? readTemplateEnd(rest) : readJoinedEnd(rest.slice(1));
-      addressPatterns.push(address + (added ?? UNREAD_REST));
+      addressPatterns.push(address + readAddressEnd(code, end));
     } else if (address.endsWith("/")) {
       // Code completes it in a way that is not read, so it can be any file.
       addressPatterns.push(MODULE_ROOT + COMPUTED_PART);
@@ -541,86 +565,137 @@ function findValues(code: string, pattern: RegExp, accepts?: (name: string) => b
   return values;
 }
 
-function readNames(code: string): readonly string[] {
-  return code.replace(STRING_LITERAL, " ").match(IDENTIFIER) ?? [];
+/** Remove the text of strings and templates, but keep the code in templates. */
+function removeText(code: string): string {
+  const kept: string[] = [];
+  /** What is open: a quote, or a block of code. */
+  const open: string[] = [];
+  let start = 0;
+  for (const { 0: token, index } of code.matchAll(TEXT_TOKEN)) {
+    const last = open.at(-1);
+    const isText = last !== undefined && last !== "{";
+    if (isText) {
+      if (token !== last && !(token === "${" && last === "`")) continue;
+      if (token === last) open.pop();
+      else open.push("{");
+      start = index + token.length;
+    } else if (/^["'`]$/.test(token)) {
+      kept.push(code.slice(start, index));
+      open.push(token);
+    } else if (token === "}") {
+      open.pop();
+      if (open.at(-1) === "`") kept.push(code.slice(start, index));
+    } else if (/[{]$/.test(token)) {
+      open.push("{");
+    }
+  }
+  const isText = open.length > 0 && open.at(-1) !== "{";
+  return (isText ? kept : [...kept, code.slice(start)]).join(" ");
+}
+
+function readUsedNames(code: string): string[] {
+  return removeText(code).match(USED_NAME) ?? [];
+}
+
+/** Find the values that expressions use, also through other constants of the file. */
+function followNames(
+  code: string,
+  expressions: readonly string[],
+): { values: Range[]; names: ReadonlySet<string> } {
+  const names = new Set(expressions.flatMap(readUsedNames));
+  let values: Range[] = [];
+  for (let step = 0; step < MAX_NAMED_STEPS && names.size > 0; step++) {
+    const known = names.size;
+    values = findValues(code, ASSIGNMENT, (name) => names.has(name));
+    for (const [start, end] of values) {
+      for (const name of readUsedNames(code.slice(start, end))) names.add(name);
+    }
+    if (names.size === known) break;
+  }
+  return { values, names };
+}
+
+/** Read the paths in a value, without the arguments of calls, which can name anything. */
+function readPathStrings(code: string): string[] {
+  const paths: string[] = [];
+  const calls: boolean[] = [];
+  for (const match of code.matchAll(PATH_TOKEN)) {
+    const token = match[0];
+    if (token === ")") {
+      calls.pop();
+    } else if (token.endsWith("(")) {
+      calls.push(calls.at(-1) === true || (token !== "(" && !LIST_CALL.test(token)));
+    } else if (calls.at(-1) !== true) {
+      const path = match[1] ?? match[2] ?? match[3] ?? "";
+      if (WRITTEN_PATH.test(path)) paths.push(path);
+    }
+  }
+  return paths;
+}
+
+/** Find the paths that stand in the values of an expression. */
+function createPathReader(code: string): (expression: string) => readonly string[] {
+  const known = new Map<string, readonly string[]>();
+  return (expression) => {
+    const found = known.get(expression);
+    if (found || known.size >= MAX_FOLLOWED_EXPRESSIONS) return found ?? [];
+    const texts = [
+      expression,
+      ...followNames(code, [expression]).values.map(([start, end]) => code.slice(start, end)),
+    ];
+    const paths = new Set<string>();
+    for (const path of texts.flatMap(readPathStrings)) {
+      if (paths.size < MAX_COMPLETED_PATHS) paths.add(path);
+    }
+    known.set(expression, [...paths]);
+    return [...paths];
+  };
+}
+
+/** Read the value that code adds first, as in `"/_vf_modules/" + paths[name]`. */
+function readAddedValue(code: string, end: number): string | null {
+  const rest = code.slice(end, end + MAX_JOINED_LENGTH);
+  if (rest.startsWith("${")) {
+    const close = findObjectEnd(rest, 1);
+    return close === 1 ? null : rest.slice(2, close);
+  }
+  const join = /^[\w$"'`]\s{0,20}\+\s{0,20}/.exec(rest);
+  if (!join) return null;
+  const value = `${rest.slice(join[0].length)};`;
+  const valueEnd = findValueEnd(value);
+  return valueEnd === null ? null : value.slice(0, valueEnd);
+}
+
+/** Complete addresses with the paths that flow into them. */
+function completeAddresses(
+  code: string,
+  readPaths: (expression: string) => readonly string[],
+): string[] {
+  const completed = new Set<string>();
+  for (const [address, end] of findOpenAddresses(code)) {
+    const value = readAddedValue(code, end);
+    if (value === null) continue;
+    const added = readAddressEnd(code, end);
+    // A path can only stand for a single missing part.
+    const text = added.slice(1);
+    if (!added.startsWith(COMPUTED_PART) || text.includes(COMPUTED_PART)) continue;
+    if (added.includes(UNREAD_REST)) continue;
+    for (const path of readPaths(value)) {
+      if (completed.size >= MAX_COMPLETED_PATHS) return [...completed];
+      completed.add(address + path + text);
+    }
+  }
+  return [...completed];
 }
 
 /** Find the values of the names that scripts use, as in `const start = "..."`. */
-function findNamedValues(
-  code: string,
-  scripts: readonly Range[],
-): { values: Range[]; names: ReadonlySet<string> } {
+function findNamedValues(code: string, scripts: readonly Range[]): Range[] {
   const names = new Set<string>();
-  let found: Range[] = [];
-  let added = scripts;
-  // A value can name another one, as in `const text = start`.
-  for (let step = 0; step < MAX_NAMED_STEPS; step++) {
-    const known = names.size;
-    for (const [start, end] of added) {
-      const value = code.slice(start, end);
-      for (const name of readNames(value)) names.add(name);
-      // A script in HTML text starts inside a string, as in `"<script>" + text`.
-      if (value.startsWith("<")) {
-        for (const name of readNames(value.replace(/^[^"'`]*["'`]/, ""))) names.add(name);
-      }
-    }
-    if (names.size === known) break;
-    found = findValues(code, ASSIGNMENT, (name) => names.has(name));
-    added = found;
+  for (const [start, end] of scripts) {
+    const used = code.slice(start, end).replace(STRING_LITERAL, " ").match(IDENTIFIER) ?? [];
+    for (const name of used) names.add(name);
   }
-  return { values: found, names };
-}
-
-/** Read the strings of compiled code, without the text of templates that code completes. */
-function* readStrings(code: string): Generator<string> {
-  /** What is open: a block, or a template with the position of its text. */
-  const open: Array<number | null> = [];
-  let inTemplate = false;
-  let position = 0;
-  while (true) {
-    const pattern = inTemplate ? TEMPLATE_TOKEN : CODE_TOKEN;
-    pattern.lastIndex = position;
-    const match = pattern.exec(code);
-    if (!match) return;
-    const token = match[0];
-    position = match.index + token.length;
-    if (inTemplate) {
-      if (token.startsWith("\\")) continue;
-      inTemplate = false;
-      if (token === "${") {
-        open[open.length - 1] = -1;
-        continue;
-      }
-      const start = open.pop();
-      if (start !== -1) yield code.slice(start!, match.index);
-    } else if (token === "`") {
-      open.push(position);
-      inTemplate = true;
-    } else if (token === "{") {
-      open.push(null);
-    } else if (token === "}") {
-      // The end of `${name}` leads back to the text of the template.
-      if (open.at(-1) === null) open.pop();
-      else inTemplate = open.length > 0;
-    } else if (!token.startsWith("/")) {
-      yield token.slice(1, -1);
-    }
-  }
-}
-
-/**
- * Find the paths that code writes as whole strings, such as `"widgets/chart.js"`.
- * What the code imports is not one of them.
- */
-function findWrittenPaths(code: string, imported: readonly string[]): string[] {
-  const skipped = new Set(imported);
-  const paths = new Set<string>();
-  for (const text of readStrings(code)) {
-    if (text.length > MAX_WRITTEN_PATH_LENGTH || !WRITTEN_PATH.test(text)) continue;
-    if (!skipped.has(text)) paths.add(text);
-    if (paths.size >= MAX_WRITTEN_PATHS) break;
-  }
-  return [...paths];
+  return names.size === 0 ? [] : findValues(code, ASSIGNMENT, (name) => names.has(name));
 }
 
 /** The end of the value that starts at `start`. Null when a quote or bracket is not closed. */
@@ -641,7 +716,7 @@ function findExpressionEnd(code: string, start: number): number | null {
 }
 
 /** Find the text of script elements in HTML strings, compiled JSX and page metadata. */
-function findScripts(code: string): { scripts: Range[]; names: ReadonlySet<string> } {
+function findScriptParts(code: string): Range[] {
   const scripts: Range[] = [];
   // Each part of the code is searched once: an element without an end is the last one.
   let searched = 0;
@@ -663,8 +738,44 @@ function findScripts(code: string): { scripts: Range[]; names: ReadonlySet<strin
     searched = end;
   }
   if (/\bscripts\b|["'`]script["'`]/.test(code)) scripts.push(...findValues(code, SCRIPT_TEXT));
-  const { values, names } = findNamedValues(code, [...scripts, ...findValues(code, SCRIPT_LIST)]);
-  return { scripts: [...scripts, ...values], names };
+  return scripts;
+}
+
+function findScripts(code: string): Range[] {
+  const scripts = findScriptParts(code);
+  return [...scripts, ...findNamedValues(code, scripts)];
+}
+
+/** Read the code of a script. In HTML text it starts inside a string or template. */
+function readScriptCode(code: string): string {
+  if (!code.startsWith("<")) return code;
+  const text = /["'`]|\$\{/.exec(code);
+  if (!text) return "";
+  return text[0] === "${" ? `\`${code}` : code.slice(text.index + 1);
+}
+
+/** Find the constants and imports that scripts use as their text. */
+function followScripts(code: string): { values: Range[]; names: ReadonlySet<string> } {
+  const scripts = findScriptParts(code);
+  if (/\b(?:generateMetadata|metadata)\b/.test(code)) {
+    scripts.push(...findValues(code, SCRIPT_LIST));
+  }
+  return followNames(code, scripts.map(([start, end]) => readScriptCode(code.slice(start, end))));
+}
+
+/** Read which exports an import statement takes under one of the names. */
+function readImportedNames(clause: string, names: ReadonlySet<string>): string[] {
+  const list = /\{([^{}]*)\}/.exec(clause);
+  const imported = (list?.[1] ?? "").split(",").flatMap((item) => {
+    const [name, local = name] = item.trim().split(/\s+as\s+/);
+    return name && names.has(local!) ? [name] : [];
+  });
+  const rest = clause.replace(/\{[^{}]*\}/, "").replace(/^import\s*/, "");
+  const space = /\*\s*as\s+([\w$]+)/.exec(rest)?.[1];
+  if (space !== undefined && names.has(space)) imported.push("*");
+  const main = /^([A-Za-z_$][\w$]*)/.exec(rest)?.[1];
+  if (main !== undefined && main !== "from" && names.has(main)) imported.push("default");
+  return imported;
 }
 
 /** Check positions against ranges. Positions must be given in increasing order. */
@@ -682,7 +793,22 @@ function createRangeCheck(ranges: readonly Range[]): (index: number) => boolean 
 
 /** Find what the text of script elements imports, such as `import "@/lib/start.js"`. */
 function findScriptTextImports(code: string, statements: readonly Range[]): Addresses {
-  return findTextImports(code, statements, findScripts(code).scripts);
+  return findTextImports(code, statements, findScripts(code));
+}
+
+/** Find where code completes an address, with the position after its fixed start. */
+function findOpenAddresses(code: string): Array<readonly [start: string, end: number]> {
+  const found = Array.from(
+    code.matchAll(MODULE_ADDRESS),
+    ({ 0: address, index }) => [address, index + address.length] as const,
+  ).filter(([address]) => !COMPLETE_ADDRESS.test(address));
+  const roots = new Set(Array.from(code.matchAll(STORED_MODULE_ROOT), (match) => match[1]!));
+  if (roots.size === 0) return found;
+  for (const { 0: text, 1: name, index } of code.matchAll(JOINED_NAME)) {
+    // The position is that of the last character before the `+`, as for a closing quote.
+    if (roots.has(name!)) found.push([MODULE_ROOT, index + text.length - 1]);
+  }
+  return found;
 }
 
 function findTextImports(
@@ -747,8 +873,10 @@ async function parseFileImports(source: string): Promise<FileImports> {
   const named: string[] = [];
   const prefixes: string[] = [];
   const statements: Range[] = [];
-  const { scripts, names } = findScripts(code);
-  const textSources: string[] = [];
+  const readPaths = createPathReader(code);
+  const importPaths = new Set<string>();
+  const texts = followScripts(code);
+  const textSources: TextSource[] = [];
   let unknown = 0;
   const addComputed = (start: string) => {
     if (start) prefixes.push(start);
@@ -765,26 +893,80 @@ async function parseFileImports(source: string): Promise<FileImports> {
     if (entry.n !== undefined) {
       const specifier = decodeMdxImport(unmask(entry.n));
       specifiers.push(specifier);
-      const clause = entry.d === -1 ? code.slice(entry.ss, entry.s) : "";
-      const imported = clause.match(IDENTIFIER)?.filter((name) => !CLAUSE_WORD.test(name)) ?? [];
-      if (imported.some((name) => names.has(name))) textSources.push(specifier);
+      const names = entry.d === -1
+        ? readImportedNames(code.slice(entry.ss, entry.s), texts.names)
+        : [];
+      if (names.length > 0) textSources.push({ specifier, names });
       continue;
     }
-    addComputed(readComputedStart(code.slice(entry.s, entry.e), unmask));
+    const start = readComputedStart(code.slice(entry.s, entry.e), unmask);
+    addComputed(start);
+    if (!start) {
+      for (const path of readPaths(code.slice(entry.s, entry.e))) importPaths.add(path);
+    }
   }
   return {
     specifiers,
     named,
-    ...joinAddresses(findModuleAddresses(source), findTextImports(code, statements, scripts)),
+    ...joinAddresses(
+      findModuleAddresses(source),
+      findTextImports(code, statements, [
+        ...findScripts(code),
+        ...texts.values,
+      ]),
+    ),
     prefixes,
     unknown,
+    completed: completeAddresses(code, readPaths),
+    importPaths: [...importPaths],
     textSources,
-    texts: findTextImports(code, statements, [[0, code.length]]),
-    written: findWrittenPaths(source, [
-      ...specifiers,
-      ...Array.from(source.matchAll(REQUIRE_CALL), (match) => match[2]!),
-    ]),
   };
+}
+
+/** Find the addresses that the data functions of a page name, which its script elements can use. */
+async function readDataAddresses(code: string, path: string): Promise<DataAddresses | undefined> {
+  if (!SERVER_ONLY_EXPORTS.some((name) => code.includes(name))) return undefined;
+  const { addresses, addressPatterns, completed } = await parseFileImports(
+    await compileForBrowser(code, path),
+  );
+  return { addresses, addressPatterns, completed };
+}
+
+/** What the script text in the exports of a file loads. */
+interface TextImports {
+  addresses: readonly string[];
+  sources: readonly TextSource[];
+}
+
+const NO_TEXT_IMPORTS: TextImports = Object.freeze({ addresses: [], sources: [] });
+
+/** Read the script text in some exports of a file, and the imports that are a part of it. */
+async function readTextExports(
+  source: string,
+  path: string,
+  names: readonly string[],
+): Promise<TextImports> {
+  const { masked: code, imports, unmask } = await parseMaskedImports(
+    await compileForBrowser(source, path),
+  );
+  const isUsed = (name: string) => names.includes("*") || names.includes(name);
+  const used = Array.from(code.matchAll(EXPORT_CLAUSE), (match) => match[1]!.split(",")).flat()
+    .flatMap((item) => {
+      const [local, name = local] = item.trim().split(/\s+as\s+/);
+      return local && isUsed(name!) ? [local] : [];
+    });
+  const defaults = isUsed("default") ? findValues(code, EXPORT_DEFAULT) : [];
+  const expressions = defaults.map(([start, end]) => code.slice(start, end));
+  const followed = followNames(code, [...used, ...expressions]);
+  const statements = imports.map((entry): Range => [entry.ss, entry.se]);
+  const sources = imports.flatMap((entry): TextSource[] => {
+    if (entry.d !== -1 || entry.n === undefined) return [];
+    const clause = code.slice(entry.ss, entry.s);
+    const taken = /^export\s*\*/.test(clause) ? names : readImportedNames(clause, followed.names);
+    return taken.length > 0 ? [{ specifier: unmask(entry.n), names: taken }] : [];
+  });
+  const { addresses } = findTextImports(code, statements, [...defaults, ...followed.values]);
+  return { addresses, sources };
 }
 
 /**
@@ -812,15 +994,6 @@ function stripForBundle(code: string, path: string): Promise<string> {
     preserveUnownedUnusedImports: /\.[cm]?tsx?$/i.test(path),
     dropServerDestructuring: true,
   });
-}
-
-/** Find the addresses that the data functions of a page name, which its script elements can use. */
-async function readDataAddresses(code: string, path: string): Promise<FileImports["data"]> {
-  if (!SERVER_ONLY_EXPORTS.some((name) => code.includes(name))) return undefined;
-  const { addresses, addressPatterns, written } = await parseFileImports(
-    await compileForBrowser(code, path),
-  );
-  return { addresses, addressPatterns, written };
 }
 
 async function analyzeFile(
@@ -855,8 +1028,8 @@ async function analyzeFile(
   let imports = await parseFileImports(compiled);
   if (stripped === null) {
     // The bundle also holds the imports, so the browser asks only for addresses.
-    const { addresses, addressPatterns } = imports;
-    imports = { ...NO_IMPORTS, addresses, addressPatterns };
+    const { addresses, addressPatterns, completed } = imports;
+    imports = { ...NO_IMPORTS, addresses, addressPatterns, completed };
   }
   if (audience === "browser") imports = { ...imports, data: await readDataAddresses(code, path) };
   if (audience === "server") {
@@ -873,15 +1046,12 @@ async function analyzeFile(
   const startLengths = [...new Set([...starts].map((start) => start.length))];
   const isJoined = (address: string) =>
     startLengths.some((length) => starts.has(address.slice(0, length)));
-  const keepWritten = (found: Addresses): Addresses => ({
+  const keepWritten = <T extends Addresses>(found: T): T => ({
+    ...found,
     addresses: found.addresses.filter((address) => addresses.has(address) || isJoined(address)),
     addressPatterns: found.addressPatterns.filter((pattern) => starts.has(fixedStart(pattern))),
   });
-  return {
-    ...imports,
-    ...keepWritten(imports),
-    data: imports.data && { ...imports.data, ...keepWritten(imports.data) },
-  };
+  return { ...keepWritten(imports), data: imports.data && keepWritten(imports.data) };
 }
 
 async function readFileImports(
@@ -914,9 +1084,6 @@ async function readFileImports(
   fileImportsCache.set(key, imports);
   return imports;
 }
-
-/** Find the files that an address or import names with a path as its missing part. */
-type CompleteAddress = (path: string) => ResolvedAddress[];
 
 interface ResolvedAddress {
   files: string[];
@@ -1147,22 +1314,18 @@ function scriptsToHtml(scripts: readonly unknown[]): string {
     .join("\n");
 }
 
-/** Find what script texts anywhere in a JSON file import. */
-function findJsonTexts(source: string): Addresses {
-  let text: string;
+/** Find what the scripts in the records of a JSON file import. */
+function findJsonRecords(source: string): Addresses {
+  const records: unknown[] = [];
   try {
-    // Each string gets its own line, without the escapes of the file.
-    const texts: string[] = [];
     JSON.parse(source.replace(/^\uFEFF/, ""), (_key, value) => {
-      if (typeof value === "string") texts.push(value);
+      if (value !== null && typeof value === "object" && "content" in value) records.push(value);
       return value;
     });
-    text = texts.join("\n");
   } catch {
     // Such a file cannot be imported.
-    text = "";
   }
-  return findTextImports(text, [], [[0, text.length]]);
+  return findScriptTextImports(scriptsToHtml(records), []);
 }
 
 /** Find what the scripts load that a page can take from a JSON file. */
@@ -1237,19 +1400,10 @@ class BrowserModuleCollector {
   readonly #sortedPaths: readonly string[];
   readonly #addressPatterns = new Set<string>();
   readonly #computedStarts = new Set<string>();
-  /** How code completes addresses, and the paths in browser code that can be the missing part. */
-  readonly #completions = new Map<string, CompleteAddress>();
-  readonly #written = new Set<string>();
-  /** How many of both have been combined. */
-  #combined = { completions: 0, written: 0 };
-  #pairs = 0;
-  #reachedLimit = false;
-  /** The names of all folders, files and import aliases, without file extensions. */
-  readonly #names: Set<string>;
-  /** All files and `index` folders without an extension, with and without their top folder. */
-  readonly #stems: ReadonlySet<string>;
   readonly #protected = new Map<string, boolean>();
-  #queue: Array<{ path: string; audience: Audience; folder: string; isText?: boolean }> = [];
+  #queue: Array<
+    { path: string; audience: Audience; folder: string; textNames?: readonly string[] }
+  > = [];
   readonly #followed = new Set<string>();
   #complete = true;
   #provisional = false;
@@ -1259,41 +1413,26 @@ class BrowserModuleCollector {
     this.#input = input;
     this.#paths = input.sources.paths;
     this.#sortedPaths = [...this.#paths].sort(compareCodeUnits);
-    this.#names = new Set(this.#sortedPaths.flatMap((path) => {
-      return path.split("/").map((name) => name.replace(/\..*$/, ""));
-    }));
-    this.#stems = new Set(this.#sortedPaths.flatMap((path) => {
-      const stem = path.replace(LAST_EXTENSION, "");
-      const stems = [path, stem, stem.replace(/\/index$/, "")];
-      return [...stems, ...stems.map((name) => name.slice(name.indexOf("/") + 1))];
-    }));
   }
 
   async collect(): Promise<BrowserModules> {
     const denoConfig = this.#paths.has("deno.json") ? await this.#read("deno.json") : null;
     const sources = new Map(denoConfig === null ? [] : [["deno.json", denoConfig]]);
     this.#aliases = readReleaseProjectImportAliases(sources, this.#input.config ?? {});
-    for (const name of [...this.#aliases.keys()].flatMap((alias) => alias.split("/"))) {
-      this.#names.add(name.replace(/\..*$/, ""));
-    }
     const pages = this.#addRouteFiles();
     this.#addAppComponent();
     this.#addSharedLayouts();
     await forEachLimited(pages, (path) => this.#addPageLayout(path));
-    while (this.#queue.length > 0 || this.#completeAddresses()) {
+    while (this.#queue.length > 0) {
       const batch = this.#queue;
       this.#queue = [];
       await forEachLimited(
         batch,
-        ({ path, audience, folder, isText }) =>
-          isText ? this.#followText(path, audience) : this.#follow(path, audience, folder),
+        ({ path, audience, folder, textNames }) =>
+          textNames
+            ? this.#followText(path, audience, textNames)
+            : this.#follow(path, audience, folder),
       );
-    }
-    if (this.#reachedLimit) {
-      logger.warn("Too many computed module addresses to complete them all", {
-        addresses: this.#completions.size,
-        paths: this.#written.size,
-      });
     }
     return {
       paths: this.#browser,
@@ -1383,37 +1522,6 @@ class BrowserModuleCollector {
     if (audience === "browser") this.#enqueue(path, audience, folder);
   }
 
-  /** Read a file whose values a script uses as its text. */
-  #addText(path: string, audience: Audience): void {
-    const key = `text\0${audience}\0${path}`;
-    if (this.#followed.has(key)) return;
-    this.#followed.add(key);
-    this.#queue.push({ path, audience, folder: parentFolder(path), isText: true });
-  }
-
-  async #followText(path: string, audience: Audience): Promise<void> {
-    const source = await this.#read(path);
-    if (source === null || /\.mdx?$/.test(path)) return;
-    if (path.endsWith(".json")) {
-      this.#addAddresses(findJsonTexts(source));
-      return;
-    }
-    const imports = await this.#readImports(source, path, audience);
-    if (!imports) return;
-    this.#addAddresses(imports.texts);
-    // Any import can be a part of the text.
-    this.#addTextSources(imports.specifiers, path, audience);
-  }
-
-  #addTextSources(specifiers: readonly string[], address: string, audience: Audience): void {
-    for (const specifier of specifiers) {
-      for (const lookup of this.#lookups(specifier)) {
-        const { files } = resolveImport(specifier, address, this.#paths, lookup, audience);
-        for (const target of files) this.#addText(target, audience);
-      }
-    }
-  }
-
   #enqueue(path: string, audience: Audience, folder: string): void {
     const key = `${audience}\0${path}\0${folder}`;
     if (this.#followed.has(key)) return;
@@ -1463,9 +1571,76 @@ class BrowserModuleCollector {
     logger.warn(message, { path, error: error instanceof Error ? error.message : String(error) });
   }
 
+  /** Read the script text in some exports of a file. */
+  async #followText(path: string, audience: Audience, names: readonly string[]): Promise<void> {
+    if (/\.mdx?$/.test(path) || this.#isProtected(path)) return;
+    const source = await this.#read(path);
+    if (source === null) return;
+    if (path.endsWith(".json")) {
+      this.#addAddresses({ ...findJsonRecords(source), addressPatterns: [] });
+      return;
+    }
+    if (hasUseServerDirective(source)) return;
+    // The file is also followed as an import, which reports what cannot be read.
+    const { addresses, sources } = await readTextExports(source, path, names)
+      .catch(() => NO_TEXT_IMPORTS);
+    this.#addAddresses({ addresses, addressPatterns: [] });
+    this.#addTextSources(sources, path, audience);
+  }
+
+  #addTextSources(sources: readonly TextSource[], address: string, audience: Audience): void {
+    for (const { specifier, names } of sources) {
+      for (const lookup of this.#lookups(specifier)) {
+        const { files } = resolveImport(specifier, address, this.#paths, lookup, audience);
+        for (const target of files) {
+          const key = `text\0${audience}\0${target}\0${names.join()}`;
+          if (this.#followed.has(key)) continue;
+          this.#followed.add(key);
+          this.#queue.push({
+            path: target,
+            audience,
+            folder: parentFolder(target),
+            textNames: names,
+          });
+        }
+      }
+    }
+  }
+
   /** The browser loads `@/` paths as they are, also when a project alias names another file. */
   #lookups(path: string): ReadonlyMap<string, string>[] {
     return path.startsWith("@/") ? [this.#aliases, NO_ALIASES] : [this.#aliases];
+  }
+
+  /** Add the files that code names when it completes an address or a computed import. */
+  #addCompleted(imports: FileImports, address: string, audience: Audience): void {
+    for (const completed of [...imports.completed, ...imports.data?.completed ?? []]) {
+      const path = normalizeLogicalPath(completed.slice(MODULE_ROOT.length));
+      if (path === null) continue;
+      // The module server also looks in other folders, which the code does not name.
+      const stem = path.replace(LAST_EXTENSION, "");
+      const { files, folder } = resolveAddress(completed, this.#paths, "browser");
+      this.#addNamed(
+        files.filter((file) => file.replace(LAST_EXTENSION, "").replace(/\/index$/, "") === stem),
+        folder,
+      );
+    }
+    if (audience === "server") return;
+    for (const path of imports.importPaths) {
+      if (!IMPORT_PATH.test(path) && !this.#aliases.has(path)) continue;
+      for (const lookup of this.#lookups(path)) {
+        const { files, folder } = resolveImport(path, address, this.#paths, lookup, "browser");
+        this.#addNamed(files, folder);
+      }
+    }
+  }
+
+  #addNamed(files: readonly string[], folder: string): void {
+    for (const file of files) {
+      if (IMPORTABLE_FILE.test(file) && !NEVER_BROWSER_FILE.test(file)) {
+        this.#add(file, "browser", folder);
+      }
+    }
   }
 
   /** Add the files that one file imports. */
@@ -1501,7 +1676,6 @@ class BrowserModuleCollector {
         for (const target of files) this.#add(target, audience, folder);
       }
     }
-    this.#addTextSources(imports.textSources, address, audience);
     let hasComputedImport = imports.unknown > 0;
     for (const prefix of new Set(imports.prefixes)) {
       for (const lookup of this.#lookups(prefix)) {
@@ -1513,91 +1687,14 @@ class BrowserModuleCollector {
     }
     if (hasComputedImport && audience === "browser") this.#hasComputedImport = true;
     this.#addAddresses(imports);
+    this.#addCompleted(imports, address, audience);
+    this.#addTextSources(imports.textSources, address, audience);
     if (imports.data) this.#addDataAddresses(imports.data);
-    if (audience === "browser") this.#addWritten(imports.written);
-    // The paths in server code complete only the addresses of the same file.
-    else this.#completeOwnAddresses(imports);
-    if (audience === "browser" && imports.unknown > 0) {
-      this.#addCompletion(
-        `${COMPUTED_PART}${address}`,
-        (path) =>
-          this.#lookups(path).map((lookup) =>
-            resolveImport(path, address, this.#paths, lookup, "browser")
-          ),
-      );
-    }
-  }
-
-  #addCompletion(key: string, complete: CompleteAddress): void {
-    if (this.#completions.has(key)) return;
-    if (this.#completions.size < MAX_ADDRESS_PATTERNS) this.#completions.set(key, complete);
-    else this.#reachedLimit = true;
-  }
-
-  /** Keep the paths that can name a project file. */
-  #addWritten(paths: readonly string[]): void {
-    for (const path of paths) {
-      if (!this.#canNameFile(path) || this.#written.has(path)) continue;
-      if (this.#written.size < MAX_WRITTEN_PATHS) this.#written.add(path);
-      else this.#reachedLimit = true;
-    }
-  }
-
-  /** It can be a part of a path too, such as `tabs/` or `tabs/ma`. */
-  #canNameFile(path: string): boolean {
-    return path.split("/").some((part) => {
-      const name = part.replace(/\..*$/, "");
-      return name !== "" && this.#names.has(name);
-    });
-  }
-
-  /**
-   * Complete addresses with the paths that code names, as in `"/_vf_modules/" + chart`
-   * with `const chart = "widgets/chart.js"`. Returns whether more files must be read.
-   */
-  #completeAddresses(): boolean {
-    const { completions, written } = this.#combined;
-    const paths = [...this.#written];
-    for (const [index, complete] of [...this.#completions.values()].entries()) {
-      this.#combine(complete, index < completions ? paths.slice(written) : paths);
-    }
-    this.#combined = { completions: this.#completions.size, written: paths.length };
-    return this.#queue.length > 0;
-  }
-
-  #completeOwnAddresses(
-    { addressPatterns, written }: Pick<FileImports, "addressPatterns" | "written">,
-  ): void {
-    for (const pattern of new Set(addressPatterns)) {
-      const complete = this.#completePattern(pattern);
-      if (complete) this.#combine(complete, written.filter((path) => this.#canNameFile(path)));
-    }
-  }
-
-  #combine(complete: CompleteAddress, paths: readonly string[]): void {
-    for (const path of paths) {
-      if (this.#pairs >= MAX_COMBINED_ADDRESSES) {
-        this.#reachedLimit = true;
-        return;
-      }
-      const resolved = complete(path);
-      this.#pairs += resolved.length;
-      const targets = resolved.flatMap(({ files, folder }) =>
-        files.map((target) => ({ target, folder }))
-      );
-      for (const { target, folder } of targets) {
-        if (IMPORTABLE_FILE.test(target) && !NEVER_BROWSER_FILE.test(target)) {
-          this.#add(target, "browser", folder);
-        }
-      }
-    }
   }
 
   /** The page can only use the addresses themselves, so other files stay unlisted. */
-  #addDataAddresses(data: NonNullable<FileImports["data"]>): void {
-    const { addresses, addressPatterns } = data;
+  #addDataAddresses({ addresses, addressPatterns }: Addresses): void {
     this.#addAddresses({ addresses, addressPatterns: [] });
-    this.#completeOwnAddresses(data);
     for (const pattern of new Set(addressPatterns)) this.#addPatternFiles(pattern);
   }
 
@@ -1624,8 +1721,6 @@ class BrowserModuleCollector {
   }
 
   #addPatternFiles(pattern: string): void {
-    const complete = this.#completePattern(pattern);
-    if (complete) this.#addCompletion(pattern, complete);
     let split = splitAddressPattern(pattern);
     if (split === null) return;
     // Matching is slow, so a project with very many patterns gets whole folders.
@@ -1636,28 +1731,6 @@ class BrowserModuleCollector {
     for (const target of resolveAddressPattern(split, this.#sortedPaths)) {
       this.#add(target, "browser");
     }
-  }
-
-  #completePattern(pattern: string): CompleteAddress | null {
-    if (pattern.length > MAX_SPECIFIER_LENGTH) return null;
-    const start = fixedStart(pattern);
-    const end = pattern.slice(start.length + 1);
-    // A path can only stand for a single missing part.
-    if (end.includes(COMPUTED_PART) || end.includes(UNREAD_REST)) return null;
-    return (path) => {
-      const address = start + (start.endsWith("/") ? path.replace(/^\//, "") : path) + end;
-      return this.#namesNoFile(address) ? [] : [resolveAddress(address, this.#paths, "browser")];
-    };
-  }
-
-  /** Most completed addresses name nothing, which this tells much faster than a lookup. */
-  #namesNoFile(address: string): boolean {
-    const path = normalizeLogicalPath(address.slice(MODULE_ROOT.length).replace(/[?#].*$/s, ""));
-    if (path === null) return true;
-    const stem = path.replace(LAST_EXTENSION, "");
-    // The module server also looks in and outside a few top folders.
-    const inner = stem.slice(stem.indexOf("/") + 1);
-    return ![path, stem, inner].some((name) => this.#stems.has(name));
   }
 
   async #readImports(

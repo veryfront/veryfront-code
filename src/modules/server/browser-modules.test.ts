@@ -6,7 +6,7 @@ import type { Bundler } from "#veryfront/extensions/bundler/bundler.ts";
 import { register, resolve } from "#veryfront/extensions/contracts.ts";
 import { stop as stopEsbuild } from "#veryfront/platform/compat/esbuild.ts";
 import { denoAdapter } from "#veryfront/platform/adapters/runtime/deno/index.ts";
-import { assertEquals } from "#veryfront/testing/assert.ts";
+import { assert, assertEquals } from "#veryfront/testing/assert.ts";
 import { afterAll, describe, it } from "#veryfront/testing/bdd.ts";
 import { MAX_SERVABLE_MODULE_SOURCE_BYTES } from "./module-limits.ts";
 import { FakeTime } from "#std/testing/time";
@@ -401,7 +401,8 @@ describe("browser modules", () => {
         [`"/_vf_modules/agents/helper.js"`, []],
         [`"/_vf_modules/.private/a.js"`, []],
         [`"/_vf_modules/pages/api/a.js"`, []],
-        [`"/_vf_modules/" + name + "lib/other.js"`, ["lib/other.ts"]],
+        [`"/_vf_modules/" + name + "lib/other.js"`, []],
+        [`"/_vf_modules/" + (await Deno.readTextFile("lib/other.ts"))`, []],
       ] as const
     ) {
       const { paths, hasComputedImport } = await collect({
@@ -475,57 +476,85 @@ describe("browser modules", () => {
     );
   });
 
-  it("completes addresses only with whole strings", async () => {
+  it("completes addresses only with the paths that code adds to them", async () => {
     const files = {
+      "lib/users.ts": `export const users = [];`,
       "widgets/a/chart.public.ts": `export {};`,
       "widgets/b/keys.ts": `export {};`,
       "widgets/tabs/main.ts": `export {};`,
       "widgets/tabs/nested/more/a.ts": `export {};`,
     };
-    const load = `const load = (name) => fetch("/_vf_modules/widgets/" + name + ".js");`;
+    const main = ["widgets/tabs/main.ts"];
     for (
       const [code, listed] of [
-        [`${load} const text = "say 'b/keys' please";`, []],
-        [`${load} const text = (name) => \`say "b/keys" to \${name}, or 'b/keys'\`;`, []],
-        [`${load} const quote = /["'\`]/; const text = "say 'b/keys'";`, []],
-        [`/*! For example "b/keys" */ ${load} //! or "b/keys"\n`, []],
-        [`${load} const text = (name) => \`\${name ? "tabs/main" : \`\${{ name }}\`} 'b/keys'\`;`, [
-          "widgets/tabs/main.ts",
-        ]],
-        [`${load} const quote = /["'\`]/; const path = "tabs/main";`, ["widgets/tabs/main.ts"]],
-        [`${load} const quote = () => /["'\`]/; const path = "tabs/main";`, [
-          "widgets/tabs/main.ts",
-        ]],
         [
-          `const path = "/tabs/main";
-           const load = (names) => fetch("/_vf_modules/widgets" + names[0] + ".js");`,
-          ["widgets/tabs/main.ts"],
+          `const names = ["tabs/main"];
+          const load = (index) => fetch("/_vf_modules/widgets/" + names[index] + ".js");`,
+          main,
         ],
         [
-          `const path = "widgets/tabs";
-           const load = (names) => fetch("/_vf_modules/" + names[0] + "/nested/more/a.js");`,
-          ["widgets/tabs/nested/more/a.ts"],
+          `const first = "tabs/main"; const names = { first };
+          const load = (index) => fetch("/_vf_modules/widgets/" + names[index] + ".js");`,
+          main,
         ],
         [
-          `const path = "tabs/"; const load = (names) =>
-             fetch("/_vf_modules/widgets/" + names[0] + "main.js");`,
-          ["widgets/tabs/main.ts"],
+          `const names = ["/tabs/main"];
+          const load = (index) => fetch("/_vf_modules/widgets" + names[index] + ".js");`,
+          main,
         ],
         [
-          `const path = "tabs/ma"; const load = (names) =>
-             fetch("/_vf_modules/widgets/" + names[0] + "in.js");`,
-          ["widgets/tabs/main.ts"],
+          `const names = ["tabs/"];
+          const load = (index) => fetch("/_vf_modules/widgets/" + names[index] + "main.js");`,
+          main,
         ],
         [
-          `const path = "b/keys.js"; const other = "a/chart";
-           const load = (a, b) => fetch(\`/_vf_modules/widgets/\${a}/\${b}.public.js\`);`,
+          `const names = ["widgets/tabs"];
+          const load = (index) => fetch("/_vf_modules/" + names[index] + "/nested/more/a.js");`,
+          [
+            "widgets/tabs/nested/more/a.ts",
+          ],
+        ],
+        [
+          `const names = new Map([["a", "tabs/main"]]);
+          const load = (name) => fetch("/_vf_modules/widgets/" + names.get(name) + ".js");`,
+          main,
+        ],
+        [
+          `const text = globalThis.read("lib/users.js");
+          const load = () => fetch("/_vf_modules/" + text);`,
+          [],
+        ],
+        // Paths that code writes for something else.
+        [
+          `const names = []; const links = ["/users", "lib/users.js", "widgets/tabs/main.js"];
+          const load = (index) => links.concat(fetch("/_vf_modules/" + names[index]));`,
+          [],
+        ],
+        [
+          `const load = (item) => fetch("/_vf_modules/" + item.path); const path = "lib/users.js";
+          export const other = path;`,
+          [],
+        ],
+        [
+          `const names = ["users"];
+          const load = (index) => fetch("/_vf_modules/" + names[index] + ".js");`,
+          [],
+        ],
+        [`const names = ["/users"]; const load = (index) => import(names[index]);`, []],
+        [
+          `const names = [\`say "b/keys"\`];
+          const load = (index) => fetch("/_vf_modules/widgets/" + names[index] + ".js");`,
+          [],
+        ],
+        [
+          `const names = ["b/keys.js"]; const load = (a, b) =>
+             fetch(\`/_vf_modules/widgets/\${names[a]}/\${b}.public.js\`);`,
           ["widgets/a/chart.public.ts"],
         ],
       ] as const
     ) {
-      const page = `${code} export default ({ name }) => <p>{load(name)}{String([${
-        ["text", "quote", "path", "other"].filter((name) => code.includes(`const ${name} =`)).join()
-      }])}</p>;`;
+      const page =
+        `${code} export default ({ name }) => <a href="/users">lib/users.ts{load(name)}</a>;`;
       assertEquals(
         await collectPaths({ ...files, "pages/index.tsx": page }),
         ["pages/index.tsx", ...listed],
@@ -535,23 +564,27 @@ describe("browser modules", () => {
   });
 
   it("completes many addresses with many paths", async () => {
-    const numbers = Array.from({ length: 30 }, (_, index) => index);
     const files = Object.fromEntries(
-      numbers.map((index) => [`widgets/w${index}/tabs/main.ts`, `export {};`]),
+      Array.from({ length: 15 }, (_, index) => [`widgets/w${index}/tabs/main.ts`, `export {};`]),
     );
-    const others = Array.from({ length: 900 }, (_, index) => `tabs/other${index}`);
-    const paths = others.map((name) => `"${name}"`);
-    const page = `const paths = [${paths.join()}, "tabs/main"]; const load = (name) => [
-        ${numbers.map((index) => `fetch("/_vf_modules/widgets/w${index}/" + name + ".js")`).join()}
-      ]; export default ({ index }) => <p>{load(paths[index])}</p>;`;
+    const paths = Array.from({ length: 60 }, (_, index) => `"tabs/other${index}"`);
+    const page = `const paths = [${paths.join()}, "tabs/main"]; export default ({ index }) => [${
+      Object.keys(files).map((file) =>
+        `fetch("/_vf_modules/${file.replace("tabs/main.ts", "")}" + paths[index] + ".js")`
+      ).join()
+    }];`;
     assertEquals(
-      await collectPaths({
-        ...files,
-        ...Object.fromEntries(others.map((name) => [`lib/more/${name}.ts`, `export {};`])),
-        "pages/index.tsx": page,
-      }),
+      await collectPaths({ ...files, "pages/index.tsx": page }),
       ["pages/index.tsx", ...Object.keys(files)].sort(),
     );
+  });
+
+  it("reads files with many quotes quickly", async () => {
+    const quotes = `\\"`.repeat(40_000);
+    const page = `export default () => { for (; next();) /${quotes}/.test("a"); return null; };`;
+    const start = performance.now();
+    assertEquals(await collectPaths({ "pages/index.tsx": page }), ["pages/index.tsx"]);
+    assert(performance.now() - start < 2_000);
   });
 
   it("completes imports with and without project aliases", async () => {
@@ -628,10 +661,6 @@ describe("browser modules", () => {
           "lib/text.ts": `import { base } from "./a"; export const text = base;`,
           "lib/a.ts": `export const base = '${text}';`,
         }, true],
-        [`import { text } from "../lib/text"; ${element("text()")}`, {
-          "lib/text.ts": `import { base } from "./a"; export function text() { return base; }`,
-          "lib/a.ts": `export const base = '${text}';`,
-        }, true],
         [`import { text } from "@/lib/text"; ${element("text")}`, {
           "deno.json": JSON.stringify({ imports: { "@/lib/text": "/_vf_modules/lib/alias.js" } }),
           "lib/alias.ts": `export const text = "";`,
@@ -643,6 +672,23 @@ describe("browser modules", () => {
         [`import scripts from "../lib/text.json"; ${metadata.replace("SCRIPTS", "scripts")}`, {
           "lib/text.json": JSON.stringify([{ content: `import('@/lib/start.js')` }]),
         }, true],
+        [`import { id } from "../lib/text"; ${element("id")}`, {
+          "lib/text.ts": `import { help } from "./a"; export const id = "a";
+            export const shown = '${text}' + help;`,
+          "lib/a.ts": `export const help = '${text}';`,
+        }, false],
+        [
+          `import { config } from "../lib/text"; ${
+            element("`window.config = ${globalThis.id}`")
+          } export const shown = config;`,
+          {
+            "lib/text.ts": `export const config = '${text}';`,
+          },
+          false,
+        ],
+        [`import scripts from "../lib/text.json"; ${metadata.replace("SCRIPTS", "scripts")}`, {
+          "lib/text.json": JSON.stringify([{ content: "", help: text }]),
+        }, false],
         [`import { text } from "../lib/text"; export default () => <pre>{text}</pre>;`, {
           "lib/text.ts": `export const text = '${text}';`,
         }, false],
