@@ -114,11 +114,12 @@ export async function resolveOpenUrl(
       projectSlug,
     });
   } catch (error) {
-    const note = isUntrustedApiUrlCredentialError(error)
-      ? "Set VERYFRONT_API_URL to trust the API endpoint; opening the environments list."
-      : error instanceof VeryfrontError && error.slug === "authentication-required"
-      ? "No saved login or usable API key; opening the environments list."
-      : "Could not prepare the environment lookup; opening the environments list.";
+    let note = "Could not prepare the environment lookup; opening the environments list.";
+    if (isUntrustedApiUrlCredentialError(error)) {
+      note = "Set VERYFRONT_API_URL to trust the API endpoint; opening the environments list.";
+    } else if (error instanceof VeryfrontError && error.slug === "authentication-required") {
+      note = "No saved login or usable API key; opening the environments list.";
+    }
     return { url, note };
   }
 

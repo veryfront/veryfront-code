@@ -186,7 +186,7 @@ describe("open environment lookup", () => {
         return new Promise<Response>((_resolve, reject) => {
           signal!.addEventListener("abort", () => {
             aborted = true;
-            reject(signal!.reason);
+            reject(new Error("Environment lookup aborted", { cause: signal!.reason }));
           }, { once: true });
         });
       }, async () => {
