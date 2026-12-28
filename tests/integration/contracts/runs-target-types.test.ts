@@ -97,7 +97,7 @@ describe("Runs target contract types", () => {
       const references = JSON.stringify(schema).match(/#\/components\/schemas\/\w+/g) ?? [];
       eventReads.push(...references.map((reference) => reference.split("/").pop()!));
     }
-    assertEquals(eventReads.sort(), [
+    assertEquals(eventReads.toSorted(), [
       "ExactRunEvent",
       "ExactRunEventsResponse",
       "ListRunEventTypesResponse",
