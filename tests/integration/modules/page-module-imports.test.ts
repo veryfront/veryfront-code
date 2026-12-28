@@ -30,6 +30,8 @@ import {
   collectBrowserModules,
 } from "#veryfront/modules/server/browser-modules.ts";
 import { serveModule } from "#veryfront/modules/server/module-server.ts";
+import { parseImports } from "#veryfront/transforms/esm/lexer.ts";
+import { compileContent } from "#veryfront/transforms/mdx/compiler/index.ts";
 import { VERSION } from "#veryfront/utils/version.ts";
 import { FakeTime } from "#std/testing/time";
 import { getReleaseManifestForPage } from "#veryfront/modules/server/project-browser-modules.ts";
@@ -340,6 +342,30 @@ describe("modules that pages import", () => {
           `---\ntitle: A\n---\n\n- \`\`\`ts\n  const a = 1;\n  \`\`\`\n\nimport B from "@/ui/B"\n\n<B />`,
       }),
       ["pages/a.mdx", "ui/B.tsx"],
+    );
+  });
+
+  it("follows no imports in plain Markdown, which compiles to none", async () => {
+    const source =
+      `import Button from "./Button";\n\n# Title\n\n<Button />\n\n<script type="module" src="/_vf_modules/components/Button.js"></script>`;
+    const { compiledCode } = await compileContent(
+      "production",
+      "/project",
+      source,
+      undefined,
+      "/project/components/app.md",
+      "browser",
+    );
+    const imports = (await parseImports(compiledCode)).map(({ n }) => n);
+    assertEquals(imports.filter((name) => !name?.startsWith("react")), []);
+    assertEquals(/<script|jsx\("script"/.test(compiledCode), false);
+    assertEquals(
+      await collectPaths({
+        "components/app.md": source,
+        "components/Button.tsx": `export default () => null;`,
+        "pages/index.md": source,
+      }),
+      ["components/app.md", "pages/index.md"],
     );
   });
 

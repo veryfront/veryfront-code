@@ -56,6 +56,7 @@ import { listModuleSourceCandidates } from "./module-source-candidates.ts";
 
 const logger = serverLogger.component("browser-modules");
 
+/** Plain Markdown is not one: it compiles to a template without project imports. */
 const SCRIPT_FILE = /\.(?:tsx?|jsx?|mjs|mdx)$/;
 /** Server code can also be in files that no browser address is answered with. */
 const SERVER_SCRIPT_FILE = /\.(?:tsx?|jsx?|[cm][jt]s|mdx)$/;
@@ -846,24 +847,28 @@ class BrowserModuleCollector {
   #read(path: string): Promise<string | null> {
     let content = this.#contents.get(path);
     if (!content) {
-      content = this.#input.sources.read(path).then((source) => {
-        if (source.length > MAX_SERVABLE_MODULE_SOURCE_BYTES) {
-          throw new UnservableModuleSourceError("Module source can't be served");
-        }
-        return source;
-      }).catch((error) => {
-        if (error instanceof UnservableModuleSourceError) {
-          // The module server refuses this file, so nothing is reached through it.
-          this.#hasUnservableFile = true;
-          logger.warn("Skipped a file that is too large or not UTF-8", { path });
-          return null;
-        }
-        this.#reportFailure("Project file could not be read", path, error);
-        return null;
-      });
+      content = this.#readSource(path);
       this.#contents.set(path, content);
     }
     return content;
+  }
+
+  async #readSource(path: string): Promise<string | null> {
+    try {
+      const source = await this.#input.sources.read(path);
+      if (source.length <= MAX_SERVABLE_MODULE_SOURCE_BYTES) return source;
+      this.#skipUnservableFile(path);
+    } catch (error) {
+      if (error instanceof UnservableModuleSourceError) this.#skipUnservableFile(path);
+      else this.#reportFailure("Project file could not be read", path, error);
+    }
+    return null;
+  }
+
+  /** The module server refuses this file, so nothing is reached through it. */
+  #skipUnservableFile(path: string): void {
+    this.#hasUnservableFile = true;
+    logger.warn("Skipped a file that is too large or not UTF-8", { path });
   }
 
   #reportFailure(message: string, path: string, error: unknown): void {
