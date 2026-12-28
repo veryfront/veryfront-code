@@ -1,8 +1,10 @@
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import {
   buildHydrationManifestHeaders,
   buildHydrationManifestUrl,
+  hydrateAllClientBoundaries,
   importClientModule,
   parseClientRef,
   readClientBoundaryChildren,
@@ -42,6 +44,37 @@ describe("rendering/rsc/hydrate-client", () => {
       buildHydrationManifestHeaders({ dependencyPinningCacheKey: "off" }),
       {},
     );
+  });
+
+  it("hydrates server-page markers without the global component manifest", async () => {
+    const script = {
+      tagName: "SCRIPT",
+      textContent: JSON.stringify({
+        clientBoundaries: true,
+        dependencyPinningCacheKey: "on:pins-a",
+      }),
+      getAttribute: (name: string) => name === "type" ? "application/json" : null,
+    };
+    const boundary = { dataset: { clientRef: "/_vf_modules/components/Counter.js#Counter" } };
+    const doc = {
+      body: { firstElementChild: script },
+      querySelectorAll: (selector: string) =>
+        selector === "[data-client-ref]" ? [boundary] : [script],
+    } as unknown as Document;
+    let manifestRequests = 0;
+    globalThis.__VF_TEST_MODE__ = true;
+    try {
+      await withMockFetch(() => {
+        manifestRequests++;
+        return Promise.resolve(new Response("Duplicate client component ID", { status: 500 }));
+      }, () => hydrateAllClientBoundaries(doc));
+      assertEquals(globalThis.__VF_HYDRATE_CALLED, true);
+      assertEquals(manifestRequests, 0);
+    } finally {
+      delete globalThis.__VF_TEST_MODE__;
+      delete globalThis.__VF_HYDRATE_CALLED;
+      delete globalThis.__VF_MANIFEST_HASH;
+    }
   });
 
   it("accepts same-origin Veryfront module references emitted by the server renderer", () => {
@@ -236,6 +269,33 @@ describe("rendering/rsc/hydrate-client", () => {
       }),
       "/_vf_modules/components/Counter.abc123.js",
     );
+  });
+
+  it("keeps direct module imports separate across dependency snapshots without a manifest hash", async () => {
+    const reference = parseClientRef("/_vf_modules/components/Counter.js#Counter")!;
+    const previousCache = globalThis.__VF_CLIENT_MOD_CACHE;
+    globalThis.__VF_CLIENT_MOD_CACHE = new Map();
+    const importedUrls: string[] = [];
+    const importModule = (url: string) => {
+      importedUrls.push(url);
+      return Promise.resolve({ url });
+    };
+    try {
+      for (const pin of ["on:pins-a", "on:pins-b", "on:pins-a"]) {
+        await importClientModule(
+          { version: 1, modules: [], dependencyPinningCacheKey: pin },
+          reference,
+          "rsc-module",
+          { importModule },
+        );
+      }
+      assertEquals(importedUrls, [
+        "/_vf_modules/_pins/on%3Apins-a/components/Counter.js",
+        "/_vf_modules/_pins/on%3Apins-b/components/Counter.js",
+      ]);
+    } finally {
+      globalThis.__VF_CLIENT_MOD_CACHE = previousCache;
+    }
   });
 
   it("prefers release asset module URLs for remote client boundaries", () => {

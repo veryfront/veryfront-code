@@ -48,7 +48,9 @@ export async function recoverFromSnapshotBoundModuleFailure(
   reloadDocument: () => void = () => globalThis.location.reload(),
 ): Promise<boolean> {
   try {
-    const pins = new URL(moduleUrl, "http://veryfront.local").searchParams.getAll("pins");
+    const url = new URL(moduleUrl, "http://veryfront.local");
+    const pathPin = /^\/_vf_modules\/_pins\/([^/]+)\//.exec(url.pathname)?.[1];
+    const pins = pathPin ? [decodeURIComponent(pathPin)] : url.searchParams.getAll("pins");
     if (pins.length !== 1 || !pins[0]?.startsWith("on:")) return false;
 
     const response = await fetchModule(moduleUrl, { cache: "no-store" });

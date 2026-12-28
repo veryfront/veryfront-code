@@ -43,3 +43,14 @@ it("does not rewrite shadowed React bindings or calls in client modules", async 
   assertStringIncludes(client, 'React.createElement("button")');
   assertEquals(client.includes("createBoundaryElement"), false);
 });
+
+it("preserves hoistable anonymous default function declarations", async () => {
+  for (const prefix of ["function", "async function", "function*", "async function*"]) {
+    const code = await instrument(`"use client"; export default ${prefix} () {}`);
+    assertStringIncludes(code, `export default ${prefix} __vfClientExport2(`);
+    assertStringIncludes(
+      code,
+      '__vfClientExport0(__vfClientExport2, "/_vf_modules/app/client.js#default"',
+    );
+  }
+});

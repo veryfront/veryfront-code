@@ -179,6 +179,7 @@ export async function registerClientExports(
   const ast = await parser.parse({ code: source, filePath });
   if (!clientModule) return instrumentFactoryCalls(source, ast, parser);
   const exports = new Map<string, string>();
+  let namedDefaultDeclaration: ASTNode | undefined;
   let edited = source;
   let suffix = 0;
   const unique = () => {
@@ -250,15 +251,24 @@ export async function registerClientExports(
         exports.set("default", local);
         return;
       }
-      // Give anonymous default expressions a binding without evaluating them
-      // twice. A source module has only one default export.
       const binding = unique();
+      exports.set("default", binding);
+      if (DECLARATIONS.has(declaration.type)) {
+        // Keep function declarations hoisted for circular ESM imports.
+        namedDefaultDeclaration = { ...declaration, id: { type: "Identifier", name: binding } };
+        return;
+      }
+      // Give anonymous default expressions a binding without evaluating them twice.
       edited = source.slice(0, node.start) + `const ${binding} = ` +
         source.slice(declaration.start, declaration.end) + `; export default ${binding};` +
         source.slice(node.end);
-      exports.set("default", binding);
     },
   });
+  if (namedDefaultDeclaration) {
+    const { code } = await parser.generate(namedDefaultDeclaration);
+    edited = source.slice(0, namedDefaultDeclaration.start) + code +
+      source.slice(namedDefaultDeclaration.end);
+  }
   // JSX authored in a client module belongs to that component's own React
   // tree. Register its exports for server callers, but keep its JSX types intact.
   edited = `/** @jsxImportSource react */\n${edited}`;

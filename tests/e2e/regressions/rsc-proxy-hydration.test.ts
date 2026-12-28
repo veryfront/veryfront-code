@@ -145,6 +145,14 @@ export default ${asyncPage ? "async " : ""}function Page() {
   return <main><p id="server-message">{message}</p>{h(Counter, { initialCount: 3 })}<ClientFrame><Counter initialCount={7} id="nested-counter" /></ClientFrame><p id="inline-parent">Before <InlineCounter initialCount={11} id="inline-counter"/> after</p><table><tbody><Row key="one" id="row-one"/><Row key="two" id="row-two"/><tr key="static" id="static-row"><td>Static row</td></tr></tbody></table></main>;
 }`,
   );
+  // These unrelated client routes collide in the legacy basename manifest.
+  for (const route of ["a", "b"]) {
+    await mkdir(join(projectDir, "app", route), { recursive: true });
+    await writeTextFile(
+      join(projectDir, "app", route, "page.tsx"),
+      `"use client"; export default function Page() { return <p>${route}</p>; }`,
+    );
+  }
   await mkdir(join(projectDir, "components"), { recursive: true });
   await mkdir(join(projectDir, "lib"), { recursive: true });
   await writeTextFile(

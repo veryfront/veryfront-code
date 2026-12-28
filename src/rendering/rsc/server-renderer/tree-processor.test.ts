@@ -145,8 +145,8 @@ describe("rendering/rsc/server-renderer/tree-processor", () => {
       const Context = React.createContext("default");
       const provider = jsx(Context, {
         value: "provider",
-        children: React.createElement(Context.Consumer, {
-          children: (value) => React.createElement("span", null, value),
+        children: jsx(Context.Consumer, {
+          children: (value: string) => React.createElement("span", null, value),
         }),
       });
       const element = jsx(Frame, { children: [child, jsx("ul", { children: child }), provider] });

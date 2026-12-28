@@ -578,7 +578,7 @@ describe("rendering/layouts/utils/component-loader", () => {
       assertEquals(await Promise.all([load(false), load(true)]), [OrdinaryLayout, BoundaryLayout]);
       assertEquals(await load(false), OrdinaryLayout);
       assertEquals(await load(true), BoundaryLayout);
-      assertEquals(modes.sort(), [false, true]);
+      assertEquals(modes.toSorted(), [false, true]);
     });
 
     it("retries after a failed component load", async () => {

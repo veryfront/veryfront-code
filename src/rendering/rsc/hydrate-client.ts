@@ -168,18 +168,14 @@ export async function importClientModule(
     strategy,
     options.releaseAssetModules,
   );
-  const cacheIdentity = reference.moduleUrl ?? reference.rel;
-  if (!cacheIdentity) return null;
-  const cacheKey = `${cacheIdentity}#${manifest.hash ?? ""}`;
+  if (!moduleUrl) return null;
 
   try {
-    const cached = globalThis.__VF_CLIENT_MOD_CACHE?.get(cacheKey);
+    const cached = globalThis.__VF_CLIENT_MOD_CACHE?.get(moduleUrl);
     if (cached) return cached;
   } catch (e) {
     rscLogger.debug("hydrate: cache get failed", e);
   }
-
-  if (!moduleUrl) return null;
 
   try {
     const mod = await (options.importModule ?? ((url) => import(url) as Promise<ClientModule>))(
@@ -187,7 +183,7 @@ export async function importClientModule(
     );
 
     try {
-      setClientModCache(cacheKey, mod);
+      setClientModCache(moduleUrl, mod);
     } catch (e) {
       rscLogger.debug("hydrate: cache set failed", e);
     }
@@ -255,15 +251,144 @@ function isHydratableComponent(value: unknown): boolean {
     type === Symbol.for("react.lazy");
 }
 
-export async function hydrateAllClientBoundaries(doc: Document = document): Promise<void> {
-  let manifest: HydrationManifest | null = null;
+async function resolveBoundaryComponent(
+  ref: string,
+  manifest: HydrationManifest,
+  clientModuleStrategy: ClientModuleStrategy,
+  releaseAssetModules: ClientRuntimeHydrationData["releaseAssetModules"],
+): Promise<unknown> {
+  const parsed = parseClientRef(ref);
+  if (!parsed) return null;
+  const mod = await importClientModule(manifest, parsed, clientModuleStrategy, {
+    releaseAssetModules,
+  });
+  if (!mod) return null;
+  let component = mod[parsed.exportName];
+  if (!component && !ref.startsWith("/_vf_modules/")) component = mod.default;
+  return isHydratableComponent(component) ? component : null;
+}
+
+async function resolveBoundaryChild(
+  componentId: string,
+  manifest: HydrationManifest,
+  clientModuleStrategy: ClientModuleStrategy,
+  releaseAssetModules: ClientRuntimeHydrationData["releaseAssetModules"],
+): Promise<unknown> {
+  const moduleEntry = manifest.modules.find((entry) => entry.id === componentId);
+  const componentUrl = manifest.components?.[componentId];
+  const fallbackRef = componentUrl ? `${componentUrl}#default` : undefined;
+  const clientRef = componentId.startsWith("/_vf_modules/")
+    ? componentId
+    : moduleEntry?.clientRef ?? fallbackRef;
+  if (!clientRef) throw new Error(`Unknown client boundary child: ${componentId}`);
+
+  const childReference = parseClientRef(clientRef);
+  if (!childReference) throw new Error(`Invalid client boundary child: ${componentId}`);
+  const childModule = await importClientModule(
+    manifest,
+    childReference,
+    clientModuleStrategy,
+    { releaseAssetModules },
+  );
+  const Child = childModule?.[childReference.exportName] ??
+    (clientRef.startsWith("/_vf_modules/") ? undefined : childModule?.default);
+  if (!isHydratableComponent(Child)) {
+    throw new Error(`Unavailable client boundary child: ${componentId}`);
+  }
+  return Child;
+}
+
+async function hydrateBoundary(
+  el: HTMLElement,
+  manifest: HydrationManifest,
+  hydrationData: ClientRuntimeHydrationData | null,
+  doc: Document,
+  React: typeof ReactTypes,
+  createRoot: (element: HTMLElement) => ReactRoot,
+): Promise<void> {
+  const ref = el.dataset?.clientRef ?? "";
+  if (!ref || el.dataset?.hydrated === "true") return;
+  const clientModuleStrategy = resolveClientModuleStrategy(hydrationData);
+  const releaseAssetModules = hydrationData?.releaseAssetModules;
+
+  const Cmp = ref === CLIENT_BOUNDARY_FRAGMENT_REF
+    ? React.Fragment
+    : await resolveBoundaryComponent(ref, manifest, clientModuleStrategy, releaseAssetModules);
+  if (!Cmp) return;
 
   try {
-    manifest = await fetchManifest(doc);
+    const props = readClientBoundaryProps(el);
+    const childNodes = readClientBoundaryChildren(el);
+    if (el.dataset.rscChildren && childNodes.length === 0) {
+      throw new Error("Invalid client boundary children payload");
+    }
+    const children = await materializeClientBoundaryChildren(
+      childNodes,
+      {
+        Fragment: React.Fragment,
+        createElement(type, elementProps, ...elementChildren) {
+          return React.createElement(
+            type as ReactTypes.ElementType,
+            elementProps,
+            ...elementChildren as ReactTypes.ReactNode[],
+          );
+        },
+      },
+      (componentId) =>
+        resolveBoundaryChild(componentId, manifest, clientModuleStrategy, releaseAssetModules),
+    );
+    const tree = await wrapWithRouterProvider(
+      React.createElement(
+        Cmp as ReactTypes.FC<Record<string, unknown>>,
+        props,
+        ...children as ReactTypes.ReactNode[],
+      ),
+      hydrationData,
+      doc,
+    );
+    const serverNodes = [...el.childNodes];
+    const root: ReactRoot = createRoot(el);
+    // A server-rendered component can depend on context that does not exist
+    // in its independent browser root. Restore the original server HTML if
+    // React's asynchronous render fails instead of leaving an empty region.
+    const ErrorBoundaryBase: typeof ReactTypes.Component = React.Component;
+    class BoundaryGuard
+      extends ErrorBoundaryBase<{ children: ReactTypes.ReactNode }, { failed: boolean }> {
+      override state = { failed: false };
+      static getDerivedStateFromError() {
+        return { failed: true };
+      }
+      override componentDidCatch(error: unknown) {
+        rscLogger.warn(`hydrate: keeping server HTML for ${ref}`, error);
+        queueMicrotask(() => {
+          root.unmount();
+          el.replaceChildren(...serverNodes);
+          delete el.dataset.hydrated;
+        });
+      }
+      override render() {
+        return this.state.failed ? null : this.props.children;
+      }
+    }
+    root.render(React.createElement(BoundaryGuard, null, tree));
+    el.dataset.hydrated = "true";
   } catch (e) {
-    rscLogger.debug("hydrate: fetch manifest failed", e);
+    rscLogger.warn("hydrate: render failed", e);
   }
+}
 
+export async function hydrateAllClientBoundaries(doc: Document = document): Promise<void> {
+  const hydrationData = readHydrationData(doc);
+  // Server-page markers carry direct project module references, including
+  // nested components. Use the document's snapshot and release assets so
+  // unrelated collisions in the legacy component manifest cannot block them.
+  const manifest: HydrationManifest | null = hydrationData?.clientBoundaries
+    ? {
+      version: 1,
+      modules: [],
+      dependencyPinningCacheKey: hydrationData.dependencyPinningCacheKey,
+    }
+    : await fetchManifest(doc);
   if (!manifest) {
     rscLogger.debug("hydrate: no manifest");
     return;
@@ -287,10 +412,6 @@ export async function hydrateAllClientBoundaries(doc: Document = document): Prom
     return;
   }
 
-  const hydrationData = readHydrationData(doc);
-  const clientModuleStrategy = resolveClientModuleStrategy(hydrationData);
-  const releaseAssetModules = hydrationData?.releaseAssetModules;
-
   try {
     if (globalThis.__VF_TEST_MODE__) {
       globalThis.__VF_HYDRATE_CALLED = true;
@@ -311,103 +432,7 @@ export async function hydrateAllClientBoundaries(doc: Document = document): Prom
   ]);
 
   for (const el of nodes) {
-    const ref = el.dataset?.clientRef ?? "";
-    if (!ref || el.dataset?.hydrated === "true") continue;
-
-    let Cmp: unknown = React.Fragment;
-    if (ref !== CLIENT_BOUNDARY_FRAGMENT_REF) {
-      const parsed = parseClientRef(ref);
-      if (!parsed) continue;
-      const mod = await importClientModule(manifest, parsed, clientModuleStrategy, {
-        releaseAssetModules,
-      });
-      if (!mod) continue;
-      Cmp = mod[parsed.exportName];
-      if (!Cmp && !ref.startsWith("/_vf_modules/")) Cmp = mod.default;
-      if (!isHydratableComponent(Cmp)) continue;
-    }
-
-    try {
-      const props = readClientBoundaryProps(el);
-      const childNodes = readClientBoundaryChildren(el);
-      if (el.dataset.rscChildren && childNodes.length === 0) {
-        throw new Error("Invalid client boundary children payload");
-      }
-      const children = await materializeClientBoundaryChildren(
-        childNodes,
-        {
-          Fragment: React.Fragment,
-          createElement(type, elementProps, ...elementChildren) {
-            return React.createElement(
-              type as ReactTypes.ElementType,
-              elementProps,
-              ...elementChildren as ReactTypes.ReactNode[],
-            );
-          },
-        },
-        async (componentId) => {
-          const moduleEntry = manifest.modules.find((entry) => entry.id === componentId);
-          const componentUrl = manifest.components?.[componentId];
-          const fallbackRef = componentUrl ? `${componentUrl}#default` : undefined;
-          const clientRef = componentId.startsWith("/_vf_modules/")
-            ? componentId
-            : moduleEntry?.clientRef ?? fallbackRef;
-          if (!clientRef) throw new Error(`Unknown client boundary child: ${componentId}`);
-
-          const childReference = parseClientRef(clientRef);
-          if (!childReference) throw new Error(`Invalid client boundary child: ${componentId}`);
-          const childModule = await importClientModule(
-            manifest,
-            childReference,
-            clientModuleStrategy,
-            { releaseAssetModules },
-          );
-          const Child = childModule?.[childReference.exportName] ??
-            (clientRef.startsWith("/_vf_modules/") ? undefined : childModule?.default);
-          if (!isHydratableComponent(Child)) {
-            throw new Error(`Unavailable client boundary child: ${componentId}`);
-          }
-          return Child;
-        },
-      );
-      const tree = await wrapWithRouterProvider(
-        React.createElement(
-          Cmp as ReactTypes.FC<Record<string, unknown>>,
-          props,
-          ...children as ReactTypes.ReactNode[],
-        ),
-        hydrationData,
-        doc,
-      );
-      const serverNodes = [...el.childNodes];
-      const root: ReactRoot = createRoot(el);
-      // A server-rendered component can depend on context that does not exist
-      // in its independent browser root. Restore the original server HTML if
-      // React's asynchronous render fails instead of leaving an empty region.
-      const ErrorBoundaryBase: typeof ReactTypes.Component = React.Component;
-      class BoundaryGuard
-        extends ErrorBoundaryBase<{ children: ReactTypes.ReactNode }, { failed: boolean }> {
-        override state = { failed: false };
-        static getDerivedStateFromError() {
-          return { failed: true };
-        }
-        override componentDidCatch(error: unknown) {
-          rscLogger.warn(`hydrate: keeping server HTML for ${ref}`, error);
-          queueMicrotask(() => {
-            root.unmount();
-            el.replaceChildren(...serverNodes);
-            delete el.dataset.hydrated;
-          });
-        }
-        override render() {
-          return this.state.failed ? null : this.props.children;
-        }
-      }
-      root.render(React.createElement(BoundaryGuard, null, tree));
-      el.dataset.hydrated = "true";
-    } catch (e) {
-      rscLogger.warn("hydrate: render failed", e);
-    }
+    await hydrateBoundary(el, manifest, hydrationData, doc, React, createRoot);
   }
 
   try {

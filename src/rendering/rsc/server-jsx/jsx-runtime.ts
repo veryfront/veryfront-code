@@ -348,8 +348,12 @@ function containsComponent(value: unknown): boolean {
 const providerWrappers = new WeakMap<object, React.ComponentType<Record<string, unknown>>>();
 function contextProviderType(type: ElementType): ElementType {
   if (typeof type !== "object" || !type) return type;
-  const kind = (type as { $$typeof?: symbol }).$$typeof;
-  if (kind !== Symbol.for("react.context") && kind !== Symbol.for("react.provider")) return type;
+  const contextType = type as { $$typeof?: symbol; Provider?: unknown };
+  const kind = contextType.$$typeof;
+  // React 18 consumers also have the context symbol. Only React 19 exposes
+  // the context object itself as a provider.
+  const isContextProvider = kind === Symbol.for("react.context") && contextType.Provider === type;
+  if (kind !== Symbol.for("react.provider") && !isContextProvider) return type;
   const existing = providerWrappers.get(type);
   if (existing) return existing;
   function ServerProvider(props: Record<string, unknown>) {

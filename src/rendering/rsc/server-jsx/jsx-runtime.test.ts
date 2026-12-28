@@ -127,7 +127,7 @@ it("keeps a numeric child a number through the boundary payload", async () => {
   }
   registerClientComponent(Count, "/_vf_modules/count.js#Count", "regression");
   const html = renderBoundary(jsx(Count, { children: 1 }));
-  const encoded = html.match(/data-rsc-children="([^"]*)"/)?.[1] ?? "";
+  const encoded = /data-rsc-children="([^"]*)"/.exec(html)?.[1] ?? "";
   const nodes = parseClientBoundaryChildren(encoded.replaceAll("&quot;", '"'));
   const children = await materializeClientBoundaryChildren(
     nodes,
@@ -183,4 +183,14 @@ it("unwraps boundary wrappers to the authored type outside a React render", () =
   assertEquals(wrapper === Button, false);
   assertEquals(unwrapServerBoundaryType(wrapper), Button);
   assertEquals(unwrapServerBoundaryType("section"), "section");
+});
+
+it("preserves React 18 context consumers as authored render-function elements", async () => {
+  const { default: React18 } = await import(import.meta.resolve("npm:react@18.3.1"));
+  const Theme = React18.createContext("default");
+  const render = (theme: string) => React.createElement("span", null, theme);
+
+  const consumer = jsx(Theme.Consumer, { children: render });
+  assertEquals(consumer.type, Theme.Consumer);
+  assertEquals(consumer.props, { children: render });
 });
