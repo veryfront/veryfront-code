@@ -142,6 +142,12 @@ describe("module path values", () => {
          show(rows[0],names.x);show(rows[1],names.y);show({dir:"x"},names[key])`,
         `${widget}const base={dir:"x",name:"y"};
          jsx(Widget,{...base,...{dir:"a",name:"b"}});jsx(Widget,{...base,dir:"c",name:"d"})`,
+        `const load=(row)=>{const script=document.createElement("script");
+         script.name=row.id;use(row.dir+"/"+row.name)/*end*/};
+         [{dir:"a",name:"b"},{dir:"c",name:"d"}].map(row=>load(row))`,
+        `const rows=[{dir:"a",name:"b"},{dir:"c",name:"d"}];
+         const [index,setIndex]=useState(0);jsx(Tabs,{onChange:setIndex});
+         use(rows[index].dir+"/"+rows[index].name)/*end*/`,
         `const first=[{dir:"a",name:"b"}],second=[{dir:"c",name:"d"}];
          [...first,...second].map(row=>use(row.dir+"/"+row.name)/*end*/)`,
         `const first=[{dir:"a",name:"b"}],second=[{dir:"c",name:"d"}];
@@ -200,6 +206,24 @@ describe("module path values", () => {
          jsx(Widget,{dir:"a",kind:"x"});jsx(Widget,{dir:"c",kind:"y"})`,
         `const dirs=["a","c"],names=["b","d"];
          dirs.map((dir,index)=>use(dir+"/"+names[index])/*end*/)`,
+        ...[
+          `const row={dir:"a"};if(old)row.dir="c"`,
+          `const row={dir:"a"};Object.assign(row,query)`,
+          `const row={dir:"a"};const other=row;other[key]="c"`,
+          `const row={dir:"a"};const put=(to,key,value)=>{to[key]=value};put(row,"dir","c")`,
+          `const base={dir:"a"};const row={...base,get dir(){return query.dir}}`,
+          `const row={dir:"a"};[row.dir]=query.list`,
+          `let dir;if(old)dir="a";const row={dir:dir??"c"}`,
+          `let dir="a";dir+=query.dir;const row={dir}`,
+          `let dir="a";for(dir of query.list)load();const row={dir}`,
+          `const list=["a"];list.unshift("c");const row={dir:list[0]}`,
+          `const map=new Map([["dir","a"]]);map.set("dir",query.dir);const row={dir:map.get("dir")}`,
+          `const ref=useRef("a");ref.current=query.dir;const row={dir:ref.current}`,
+          `const [dir,setDir]=useState("a");jsx(Tabs,{onChange:setDir});const row={dir}`,
+        ].map((code) => `${code};use(row.dir+"/"+(old?"b":"d"))/*end*/`),
+        `const show=({dir="a",name})=>use(dir+"/"+(name??(old?null:"d")))/*end*/`,
+        `const names=[1,2].map(part=>"a/"+(part+1));use(names[key])/*end*/`,
+        `const show=(part)=>use(part+1+"/b")/*end*/;show(1);show(2)`,
         `const show=({query})=>{const dir=old?"a":query.dir,name=old?query.name:"b";
          use(dir+"/"+name)/*end*/}`,
         `const [row,setRow]=useState({dir:"a",name:query.name});

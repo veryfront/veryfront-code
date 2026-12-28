@@ -397,7 +397,7 @@ describe("browser modules", () => {
         ["`/_vf_modules/widgets/${name}.js`", ["widgets/a.ts"]],
         [
           `"/_vf_modules/widgets/" + ["tabs/main", "../lib/other"][name] + ".js"`,
-          ["widgets/a.ts", "widgets/tabs/main.ts", "lib/other.ts"],
+          ["widgets/a.ts"],
         ],
         [`"lib/other.js"`, []],
         [`"/_vf_modules/agents/helper.js"`, []],
@@ -647,6 +647,7 @@ describe("browser modules", () => {
         const paths = { a: "widgets/chart.js" }; const other = "lib/other.js";
         export default ({ name }) => <Client path={db(log)}>
           <script type="module" src={"/_vf_modules/" + paths[name]} />
+          <script type="module" src="/_vf_modules/widgets/tabs.js" />
         </Client>;`,
       "app/about/page.tsx": `import { db } from "../../lib/db"; const path = "lib/text.js";
         export default () => <p>{db(path)}</p>;`,
@@ -657,11 +658,69 @@ describe("browser modules", () => {
       "lib/secret.ts": `export {};`,
       "lib/text.ts": `export {};`,
       "widgets/chart.ts": `export {};`,
+      "widgets/tabs.ts": `export {};`,
     };
     assertEquals(
       await collectPaths(files, {}, true),
-      ["components/Client.tsx", "widgets/chart.ts"],
+      ["components/Client.tsx", "widgets/tabs.ts"],
     );
+  });
+
+  it("completes addresses only for calls in browser code", async () => {
+    const helpers = [
+      `const url = (name) => "/_vf_modules/" + name;`,
+      `const url = (name, own) => own ? "/_vf_modules/" + name : "/files/" + name;`,
+    ];
+    const call = `url("lib/other.js")`;
+    const own = `url("widgets/chart.js", true)`;
+    const files = { "lib/other.ts": `export {};`, "widgets/chart.ts": `export {};` };
+    for (const helper of helpers) {
+      const page = (code: string, text = "") =>
+        collectPaths({
+          ...files,
+          "pages/index.tsx": `${helper} ${code}
+            export default ({ src }) => <a href={${text || "src"}}><script src={${own}} /></a>;`,
+        });
+      assertEquals(
+        await page("", call),
+        ["lib/other.ts", "pages/index.tsx", "widgets/chart.ts"],
+        helper,
+      );
+      for (const name of ["getServerData", "getStaticData", "getStaticPaths"]) {
+        for (
+          const code of [
+            `export async function ${name}() { return { props: { src: ${call} } }; }`,
+            `export const ${name} = async () => { await fetch(${call}); return { props: {} }; };`,
+            `const load = () => fetch(${call});
+             export async function ${name}() { await load(); return { props: {} }; }`,
+            `let path = "lib/none.js"; async function load() { path = "lib/other.js"; url(path); }
+             export { load as ${name} };`,
+          ]
+        ) assertEquals(await page(code), ["pages/index.tsx", "widgets/chart.ts"], code);
+      }
+
+      const server = {
+        ...files,
+        "shared/url.ts": `export ${helper}`,
+        "components/Client.tsx": `"use client"; ${helper}
+          import { save } from "../app/actions";
+          export default () => <p onClick={save}><script src={${own}} /></p>;`,
+        "app/page.tsx": `import Client from "../components/Client"; ${helper}
+          async function send() { "use server"; await fetch(${call}); }
+          export default async () => { await fetch(${call});
+            return <form action={send}><a href={${call}}><Client /></a></form>; };`,
+        "app/actions.ts": `"use server"; ${helper}
+          export async function save() { await fetch(${call}); }`,
+        "app/api/items/route.ts": `import { url } from "../../../shared/url";
+          export const GET = () => fetch(${call});`,
+        "pages/api/items.ts": `${helper} export default () => fetch(${call});`,
+      };
+      assertEquals(
+        await collectPaths(server, {}, true),
+        ["components/Client.tsx", "widgets/chart.ts"],
+        helper,
+      );
+    }
   });
 
   it("follows script texts that a page imports", async () => {

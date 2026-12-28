@@ -1364,8 +1364,8 @@ class BrowserModuleCollector {
     return path.startsWith("@/") ? [this.#aliases, NO_ALIASES] : [this.#aliases];
   }
 
-  /** Add the files that code names when it completes an address or a computed import. */
-  #addCompleted(imports: FileImports, address: string, audience: Audience): void {
+  /** Add the files that browser code names when it completes an address or a computed import. */
+  #addCompleted(imports: FileImports, address: string): void {
     for (const completed of new Set([...imports.completed, ...imports.data?.completed ?? []])) {
       const path = normalizeLogicalPath(completed.slice(MODULE_ROOT.length));
       if (path === null || ++this.#completed > MAX_COMPLETED_ADDRESSES) continue;
@@ -1380,7 +1380,6 @@ class BrowserModuleCollector {
         folder,
       );
     }
-    if (audience === "server") return;
     for (const path of imports.importPaths) {
       if (!IMPORT_PATH.test(path) && !isAlias(path, this.#aliases)) continue;
       for (const lookup of this.#lookups(path)) {
@@ -1442,7 +1441,7 @@ class BrowserModuleCollector {
     }
     if (hasComputedImport && audience === "browser") this.#hasComputedImport = true;
     this.#addAddresses(imports);
-    this.#addCompleted(imports, address, audience);
+    if (audience === "browser") this.#addCompleted(imports, address);
     const textSources = [...imports.textSources, ...imports.data?.textSources ?? []];
     this.#addTextSources(textSources, address, audience);
     if (imports.data) this.#addPageAddresses(imports.data);
