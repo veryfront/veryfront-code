@@ -1,3 +1,4 @@
+import type { RuntimeAgentConfig } from "#veryfront/agent/runtime-agent-config.ts";
 import { snapshotRunSchemaPair } from "#veryfront/schemas/schema-identity.ts";
 import { resolveAgentAvatarUrlForDelivery } from "#veryfront/agent/runtime/agent-avatar-url.ts";
 import { SECURITY_VIOLATION } from "#veryfront/errors";
@@ -1102,7 +1103,7 @@ export async function getRuntimeAgentPublicMetadata(
   id: string,
   agent: Agent,
 ): Promise<RuntimeAgentPublicMetadata> {
-  const rawConfig = agent.config;
+  const rawConfig: RuntimeAgentConfig = agent.config;
   const suggestions = rawConfig.suggestions === undefined
     ? undefined
     : resolveRuntimeSuggestions(agent, id, rawConfig.suggestions);
@@ -1126,7 +1127,7 @@ export async function getRuntimeAgentPublicMetadata(
 }
 
 async function getRuntimeAgentMetadata(id: string, agent: Agent): Promise<RuntimeAgent> {
-  const config = agent.config;
+  const config: RuntimeAgentConfig = agent.config;
   const rawConfig = config as { version?: unknown };
   const publicMetadata = await getRuntimeAgentPublicMetadata(id, agent);
   // Detach each declaration before either hash awaits. A failed input conversion

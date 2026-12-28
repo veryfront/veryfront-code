@@ -1,3 +1,4 @@
+import { signalFields } from "#veryfront/utils/legacy-signal.ts";
 import { readStructuredAgentOutput } from "#veryfront/agent/output-schema.ts";
 import { agentRegistry } from "#veryfront/agent/composition/index.ts";
 import { runWithProjectAgentRuntime } from "#veryfront/agent/project/agent-runtime.ts";
@@ -340,7 +341,7 @@ async function runAgentTarget(
     const response = await agent.generate({
       input: agentInput,
       ...(agentContext === undefined ? {} : { context: agentContext }),
-      ...(options.signal === undefined ? {} : { abortSignal: options.signal }),
+      ...(options.signal === undefined ? {} : { ...signalFields(options.signal) }),
     });
     options.signal?.throwIfAborted();
     const summary = summarizeAgentResponse(response);

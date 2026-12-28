@@ -136,10 +136,10 @@ export async function handleIntegrationCommand(
       { ...env, ...(options.projectReference ? { projectSlug: options.projectReference } : {}) },
     );
     const client = await (dependencies.createClient ?? createIntegrationClient)({
-      apiBaseUrl: config.apiUrl,
+      apiUrl: config.apiUrl,
       authToken: config.apiToken,
       projectReference: options.projectReference ?? projectApiReference(config),
-      abortSignal: controller.signal,
+      signal: controller.signal,
     });
     const result = options.subcommand === "connect"
       ? await connectIntegration(client, options, dependencies, controller.signal)

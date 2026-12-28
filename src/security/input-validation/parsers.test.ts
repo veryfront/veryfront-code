@@ -5,6 +5,7 @@ import { defineSchema } from "#veryfront/schemas/index.ts";
 import type { Schema } from "#veryfront/extensions/schema/index.ts";
 import { VeryfrontError } from "./errors.ts";
 import { parseFormData, parseJsonBody, parseQueryParams } from "./parsers.ts";
+import type { ParseJsonOptions } from "./types.ts";
 
 describe("parseJsonBody", () => {
   const schema = defineSchema((v) =>
@@ -34,7 +35,7 @@ describe("parseJsonBody", () => {
     const result = await parseJsonBody(
       createJsonRequest(JSON.stringify({ value: "<b>&</b>" })),
       textSchema,
-      { sanitize: true },
+      { sanitize: true } as ParseJsonOptions,
     );
 
     assertEquals(result, { value: "&lt;b&gt;&amp;&lt;&#x2F;b&gt;" });

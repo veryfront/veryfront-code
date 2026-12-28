@@ -11,6 +11,7 @@
  *
  * @module
  */
+import { signalFields } from "#veryfront/utils/legacy-signal.ts";
 import {
   ensureError,
   type ErrorCategory,
@@ -426,7 +427,7 @@ function decodeBuilder(value: unknown): Record<string, unknown> {
 function decodeToolContext(value: unknown, signal?: AbortSignal): ToolExecutionContext {
   if (!isRecord(value)) throw malformedMessage();
   // An own `authToken` says that this call has no credential, so nothing falls back to another one.
-  return markWorkflowToolStepContext({ ...value, authToken: undefined, abortSignal: signal });
+  return markWorkflowToolStepContext({ ...value, authToken: undefined, ...signalFields(signal) });
 }
 
 function malformedMessage(): Error {

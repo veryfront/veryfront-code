@@ -9,6 +9,7 @@
  * @module agent/hosted/delegated-user-http
  */
 
+import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import { privateJsonParse } from "#veryfront/security/private-json.ts";
 import { readResponseTextPrefix } from "#veryfront/utils/response-body.ts";
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
@@ -336,7 +337,7 @@ export async function sendWrite(
   idempotencyKey?: string,
   toolCallId?: string,
 ): Promise<Response> {
-  const abortSignal = context?.abortSignal;
+  const abortSignal = readSignal(context);
   try {
     return await api.sendJson(path, {
       method,

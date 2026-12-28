@@ -52,7 +52,7 @@ function invalidMiddlewareExport(
   if (looksLikeNext) {
     detail = `Found a named "middleware" export, which is the Next.js convention. ` +
       `Veryfront expects a default export, and its middleware receives ` +
-      `(c, next), where c is a context carrying c.req, not the Request itself.`;
+      `(c, next), where c is a context carrying c.request, not the Request itself.`;
   } else if (hasDefault) {
     detail = describeDefaultExport(exported);
   } else if (named.length > 0) {

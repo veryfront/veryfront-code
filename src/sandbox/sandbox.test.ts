@@ -1,3 +1,4 @@
+import { legacyFields } from "#veryfront/testing/legacy-fields.ts";
 import { FakeTime } from "#std/testing/time";
 import "#veryfront/schemas/_test-setup.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd";
@@ -5894,11 +5895,35 @@ describe("Sandbox", () => {
       jsonResponse({ ok: true }),
     ]);
     const sandbox = new LazySandbox({
-      authToken: token,
-      getAuthToken: function (this: unknown) {
+      authToken: function (this: unknown) {
         assertEquals(this, undefined, "Credential provider must not receive private sandbox state");
         return token;
       },
+      apiUrl: "https://api.test.com",
+      sandboxId: "renewed-session",
+      sandboxEndpoint: "https://sb.test",
+      deleteOnClose: true,
+    });
+    await sandbox.ensure();
+    token = "renewed-token";
+    await sandbox.readFile("attachment.txt");
+    await sandbox.close();
+    assertEquals(headerValue(fetchCalls, 0, "Authorization"), "Bearer initial-token");
+    for (let index = 1; index < fetchCalls.length; index++) {
+      assertEquals(headerValue(fetchCalls, index, "Authorization"), "Bearer renewed-token");
+    }
+  });
+
+  it("still renews through getAuthToken, the earlier name", async () => {
+    let token = "initial-token";
+    mockFetch([
+      jsonResponse({ ok: true }),
+      textResponse("attachment text"),
+      jsonResponse({ ok: true }),
+    ]);
+    const sandbox = new LazySandbox({
+      authToken: token,
+      ...legacyFields({ getAuthToken: () => token }),
       apiUrl: "https://api.test.com",
       sandboxId: "renewed-session",
       sandboxEndpoint: "https://sb.test",

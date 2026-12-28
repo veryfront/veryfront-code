@@ -6,6 +6,82 @@ versions are listed at
 
 ## Unreleased
 
+### Breaking: One name for each setting
+
+Some settings had two names, and some modules named the same thing differently.
+The types now declare one name for each. **Deployed projects keep working**: the
+runtime still reads the earlier names. You see the change as type errors when you
+upgrade, and the table says what to write instead.
+
+| Where | Earlier name | Use |
+| --- | --- | --- |
+| Tool context, `agent.generate()`, `agent.stream()`, `generate()`, prompt and approval functions | `abortSignal` | `signal` |
+| `createIntegrationClient()` | `apiBaseUrl`, `abortSignal` | `apiUrl`, `signal` |
+| `createApiConfig()`, `createConversationsApiTransport()`, `createRunsApiTransport()` | `baseUrl`, `getToken` | `apiUrl`, `authToken` (a string or a function) |
+| `Sandbox`, `LazySandbox` | `getAuthToken` | `authToken` with a function |
+| Integration client | `status()`, `discover()`, `readiness()`, `call()` | `getConnectionStatus()`, `listIntegrations()`, `checkReadiness()`, `runTool()` |
+| Integration client | type `IntegrationConnectionStatus` | `ConnectionStatus`, with `connectionId` and `connectionGenerationId` |
+| `agent()` | `avatar_url` | `avatarUrl` |
+| `agent()` | `bootstrapSkill`, `bootstrapTools`, `optionalBootstrapTools` | `eagerSkills`, `eagerTools`, `optionalEagerTools` |
+| `agent()` | `visibility` | Remove it. Publish an agent through the account publication API. |
+| Runs client | `get()` | `getRun()`, which groups execution details under `execution` |
+| Runs client | `events({ afterEventId })` | `events({ cursor })` with `page_info.next` |
+| Runs client | `createEvalRun({ startMode })` | Remove it. It had no effect. |
+| `webhook()` | `agentMessage.conversationMode`, `agentMessage.conversationId` | The same fields on `target` |
+| API route, page data and middleware context | `req`, `applicationIdentity` | `request`, `identity` |
+| CSRF options | `ttlSec` | `ttlSeconds` |
+| OAuth callback handlers | `skipStateValidation`, `getUserId` | Remove them. State is always validated. |
+| `parseJsonBody()` | `sanitize` | Escape when you render |
+| Workflow backends | `defaultTtl`, `runTtl` | Remove them. They had no effect. |
+| Custom workflow backends | `publishEvent()`, `subscribeEvents()` | Remove them. The runtime does not call them. |
+| Tool context | `authToken` | `delegatedPlatformTools` with `context.executePlatformTool()` |
+
+When you test a tool, pass `signal` in its context. If the tool also runs on an
+earlier release, read `context?.signal ?? context?.abortSignal`.
+
+Don't use `signal` for application data in an agent's context: the run's
+cancellation signal replaces it before tools run. If you put an `AbortSignal`
+there, it cancels the tools together with the run's own.
+
+Affected exports
+
+- `./agent#AgentConfig changed`
+- `./agent#AgentGenerateInput changed`
+- `./agent#AgentStreamInput changed`
+- `./api#createApiConfig changed`
+- `./conversations#ConversationsApiTransportOptions changed`
+- `./integrations#ConnectionRequestOptions changed`
+- `./integrations#CreateConnectSessionOptions changed`
+- `./integrations#IntegrationClient changed`
+- `./integrations#IntegrationClientContext changed`
+- `./integrations#IntegrationConnectionStatus export-removed`
+- `./integrations#IntegrationConnectionWaitOptions changed`
+- `./integrations#IntegrationConnectionWaitOutcome changed`
+- `./integrations#IntegrationConnectOptions changed`
+- `./integrations#IntegrationSelectionOptions changed`
+- `./llm#GenerateInput changed`
+- `./middleware#Context changed`
+- `./oauth#OAuthCallbackHandlerOptions changed`
+- `./prompt#PromptRenderContext changed`
+- `./runs#CreateEvalRunInput changed`
+- `./runs#ListRunEventsOptions changed`
+- `./runs#VeryfrontRunsClient changed`
+- `./sandbox#LazySandboxOptions changed`
+- `./sandbox#SandboxClientOptions changed`
+- `./sandbox#SandboxOptions changed`
+- `./security#CsrfConfig changed`
+- `./security#CsrfTokenOptions changed`
+- `./security#ParseJsonOptions changed`
+- `./tool#ToolApprovalContext changed`
+- `./tool#ToolExecutionContext changed`
+- `./webhook#WebhookAgentMessageMapping changed`
+- `./workflow#BackendConfig changed`
+- `./workflow#RedisBackendConfig changed`
+- `./workflow#WorkflowBackend changed`
+- `.#APIContext changed`
+- `src/config/schemas/config.schema#getVeryfrontConfigSchema changed`
+- `src/data/schemas/data.schema#getDataContextSchema changed`
+
 ### Breaking: ChatContextProvider is a typed component
 
 `ChatContextProvider` from `veryfront/chat` is now a component that takes

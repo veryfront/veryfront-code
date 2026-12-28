@@ -121,8 +121,6 @@ export interface CreateEvalRunInput extends RunCreateBaseInput, RunRuntimeTarget
   /** Eval run input: any JSON value. */
   input?: unknown;
   config?: Record<string, unknown>;
-  /** @deprecated Retained for source compatibility; task-based eval runs ignore this option. */
-  startMode?: string;
 }
 
 /** Input for triggering one persisted schedule by its canonical UUID. */
@@ -188,13 +186,6 @@ export interface ListRunsOptions extends ProjectScopedOptions {
 export interface ListRunEventsOptions {
   /** The previous page_info.next cursor. */
   cursor?: string;
-  /**
-   * Ascending, exclusive event ID cursor; 0 means no cursor. Sent as `cursor` with
-   * `sort_order=asc`. Do not supply both.
-   *
-   * @deprecated Use {@link ListRunEventsOptions.cursor}.
-   */
-  afterEventId?: number;
   limit?: number;
 }
 
@@ -558,15 +549,6 @@ export class VeryfrontRunsClient {
     });
   }
 
-  /**
-   * Read a canonical UUID; adapts the grouped resource for existing framework callers.
-   *
-   * @deprecated Use {@link VeryfrontRunsClient.getRun}, which returns the grouped run resource.
-   */
-  async get(runId: string): Promise<Run> {
-    return compatibilityRun(await this.getRun(runId));
-  }
-
   /** Read the grouped resource by canonical UUID, retaining headers through onHeaders. */
   getRun(runId: string, options?: RunsCallOptions): Promise<RunsOutput<"getRun">> {
     return this.sdk().getRun({ path: { run_id: runId } }, options);
@@ -576,7 +558,8 @@ export class VeryfrontRunsClient {
     runId: string,
     options: ListRunEventsOptions = {},
   ): Promise<RunsOutput<"listRunEvents"> & { page_info: RunEventList["page_info"] }> {
-    const { afterEventId } = options;
+    // The name used before 0.1.1296, still sent by deployed projects: an ascending event ID.
+    const { afterEventId } = options as { afterEventId?: number };
     if (options.cursor !== undefined && afterEventId !== undefined) {
       throw INVALID_ARGUMENT.create({ detail: "Use cursor or afterEventId, not both." });
     }
@@ -739,6 +722,16 @@ export class VeryfrontRunsClient {
     return schema.parse(raw);
   }
 }
+
+// `get()` was the name of `getRun()` before 0.1.1296 and returned the flat run record. The
+// types no longer declare it; deployed projects can still call it.
+Object.defineProperty(VeryfrontRunsClient.prototype, "get", {
+  configurable: true,
+  writable: true,
+  value: async function (this: VeryfrontRunsClient, runId: string): Promise<Run> {
+    return compatibilityRun(await this.getRun(runId));
+  },
+});
 
 interface PushedScheduleSource {
   schedules: SourceSchedule[];

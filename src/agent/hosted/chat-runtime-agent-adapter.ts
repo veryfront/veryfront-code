@@ -1,3 +1,4 @@
+import { signalFields } from "#veryfront/utils/legacy-signal.ts";
 import { joinPrivateAbortSignals } from "#veryfront/security/private-abort.ts";
 import {
   getHostedToolApprovalCapability,
@@ -179,7 +180,7 @@ export async function createHostedChatRuntimeDataStream(
               ...(projectContext?.projectSlug ? { projectSlug: projectContext.projectSlug } : {}),
               ...(streamInput.runtimeObservations ? { runtimeObservations: true } : {}),
               ...(requestToolApproval ? { requestToolApproval } : {}),
-              abortSignal: streamInput.abortSignal,
+              ...signalFields(streamInput.abortSignal),
               publishDataEvent: (event: ToolExecutionDataEvent) => publishDataEvent(event),
             },
           });

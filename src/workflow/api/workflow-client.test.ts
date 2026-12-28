@@ -2502,7 +2502,8 @@ describe("WorkflowClient", () => {
         description: "Capture the workflow tool bearer",
         inputSchema: defineSchema((v) => v.object({}).passthrough())(),
         execute: (_input, context) => {
-          tokens.push(context?.authToken);
+          // Deployed tools still read this field, which the type no longer declares.
+          tokens.push(context?.authToken as string | undefined);
           return Promise.resolve({ ok: true });
         },
       };

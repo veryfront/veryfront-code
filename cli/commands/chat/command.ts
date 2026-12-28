@@ -351,7 +351,9 @@ async function sendChatMessage(
       }, timeoutMs);
     });
 
-    const generated = agent.generate({ ...request, abortSignal: controller.signal });
+    // A project's own agent can still read `abortSignal`, the name used before 0.1.1296.
+    const cancellation = { signal: controller.signal, abortSignal: controller.signal };
+    const generated = agent.generate({ ...request, ...cancellation });
     // A rejection that arrives after the deadline already won the race is
     // nobody's to report, and an unobserved one would take the process down.
     generated.catch(() => {});

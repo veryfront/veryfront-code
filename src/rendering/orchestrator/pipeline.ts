@@ -765,7 +765,8 @@ export class RenderPipeline {
       }
     }
 
-    const dataContext: DataContext = {
+    // Deployed pages still read `applicationIdentity`, the name used before 0.1.1296.
+    const dataContext: DataContext & { applicationIdentity: DataContext["identity"] } = {
       signal: options.abortSignal ?? options.request?.signal,
       params,
       query: options.staticDataOnly ? new URLSearchParams() : options.url.searchParams,

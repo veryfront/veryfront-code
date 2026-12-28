@@ -1,3 +1,5 @@
+import { signalFields } from "#veryfront/utils/legacy-signal.ts";
+import type { RuntimeAgentConfig } from "#veryfront/agent/runtime-agent-config.ts";
 import {
   renamedPlatformToolNameCounterpart,
   resolveRenamedPlatformSelector,
@@ -333,8 +335,8 @@ export type PrepareHostedChatRuntimeToolAssemblyInput<
   /** Authored tool schema loading mode, resolved before legacy selector defaults. */
   toolLoading?: RuntimeToolLoadingMode;
   /** Exact authored startup schemas, constrained by the authorized catalog. */
-  bootstrapTools?: AgentConfig["bootstrapTools"];
-  optionalBootstrapTools?: AgentConfig["optionalBootstrapTools"];
+  bootstrapTools?: RuntimeAgentConfig["bootstrapTools"];
+  optionalBootstrapTools?: RuntimeAgentConfig["optionalBootstrapTools"];
   /** Authored framework knowledge selector supplied by trusted agent config. */
   knowledge?: AgentConfig["knowledge"];
   projectScopedRemoteToolOptions?: ProjectScopedRemoteToolOptions;
@@ -1301,7 +1303,7 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
     sourceIntegrationPolicy: input.sourceIntegrationPolicy,
     projectId: activeProjectId(input.taskContext),
     projectScopedRemoteToolOptions: input.projectScopedRemoteToolOptions,
-    context: "remoteToolSources" in input ? { abortSignal: input.signal } : catalogRunContext,
+    context: "remoteToolSources" in input ? signalFields(input.signal) : catalogRunContext,
   };
   const knowledgeRemoteToolNames = await listProjectScopedRemoteToolNames(
     knowledgeRemoteToolSources,

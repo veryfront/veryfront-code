@@ -58,9 +58,7 @@ describe("MiddlewareContext", () => {
         identity,
       );
       const exported: Context = ctx;
-      const legacyAssignable: Omit<Context, "applicationIdentity"> = exported;
-      const legacyConstructed: Context = {
-        req: new Request("https://example.com/"),
+      const constructed: Context = {
         request: new Request("https://example.com/"),
         env: {},
         var: {},
@@ -73,9 +71,10 @@ describe("MiddlewareContext", () => {
         get: () => undefined,
       };
 
-      assertEquals(legacyAssignable.identity, identity);
-      assertEquals(legacyConstructed.identity, undefined);
-      assertEquals(exported.applicationIdentity, identity);
+      assertEquals(exported.identity, identity);
+      assertEquals(constructed.identity, undefined);
+      // Deployed projects still read this name, which the type no longer declares.
+      assertEquals(ctx.applicationIdentity, identity);
     });
 
     it("should initialize var as empty object", () => {

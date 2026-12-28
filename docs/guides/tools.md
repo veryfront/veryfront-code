@@ -111,15 +111,14 @@ Project tool IDs cannot use the reserved double-underscore namespace. Platform t
 
 ## Code-owned platform dependencies
 
-`ToolExecutionContext.authToken` is deprecated. For platform operations, migrate
-project tools that send it in API requests to `delegatedPlatformTools` and
-`context.executePlatformTool`, as shown below. Declare each operation the tool
-needs and pass its input through the callback. The runtime supplies the admitted
-authority without giving your tool its credential.
+`ToolExecutionContext` does not declare a credential. For platform operations, use
+`delegatedPlatformTools` and `context.executePlatformTool`, as shown below. Declare
+each operation the tool needs and pass its input through the callback. The runtime
+supplies the admitted authority without giving your tool its credential.
 
-The field remains available during migration. This deprecation does not remove
-`VERYFRONT_API_TOKEN` from project environments. Tools that use credentials for
-other purposes still need a separate migration before removal.
+Deployed tools that read the earlier `context.authToken` field still receive it, but
+it is no longer in the types. `VERYFRONT_API_TOKEN` in project environments is not
+affected.
 
 A project tool can call a platform operation from its implementation without
 exposing that operation to the model. Declare the exact canonical operations in
@@ -208,7 +207,7 @@ Use this pattern to verify the tool contract before giving the tool to an agent.
 When you test a single tool through the hosted project API, the runtime allows up to
 25 seconds for setup, tool discovery, and execution. A shorter configured request timeout
 takes precedence. If the deadline passes, the test fails and the runtime signals cancellation.
-Pass `context?.abortSignal` as the `signal` option to `fetch`. Code that ignores
+Pass `context?.signal` as the `signal` option to `fetch`. Code that ignores
 cancellation can keep running after the test fails.
 
 The JSON result can be up to 1 MiB (1,048,576 UTF-8 bytes). Both the text and structured
@@ -696,7 +695,7 @@ When a host definition gates a tool that is already gated, one request covers bo
 
 ### Decide per call
 
-Pass a function instead of a policy to decide for each call whether it needs approval, and whom to ask. It gets a copy of the call's arguments, the tool name, and, when the runtime knows them, `userId`, `agentId`, `environmentName` and the run's `abortSignal`. It may be async.
+Pass a function instead of a policy to decide for each call whether it needs approval, and whom to ask. It gets a copy of the call's arguments, the tool name, and, when the runtime knows them, `userId`, `agentId`, `environmentName` and the run's `signal`. It may be async.
 
 ```ts
 import { defineSchema } from "veryfront/schemas";

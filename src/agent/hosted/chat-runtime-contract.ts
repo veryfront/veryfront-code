@@ -1,3 +1,4 @@
+import type { RuntimeAgentConfig } from "#veryfront/agent/runtime-agent-config.ts";
 import type { HostedTaskInput } from "./task-input.ts";
 import type { ChatFinishReason } from "#veryfront/chat/protocol.ts";
 import type {
@@ -170,10 +171,10 @@ export type HostedChatRuntimeCreationOptions<TRuntimeAgentDefinition, TThinkingC
   /** Authored tool schema loading mode. Request overrides cannot set this. */
   toolLoading?: AgentConfig["toolLoading"];
   /** Authored exact startup tool schemas. Request overrides cannot set this. */
-  bootstrapTools?: AgentConfig["bootstrapTools"];
-  optionalBootstrapTools?: AgentConfig["optionalBootstrapTools"];
+  bootstrapTools?: RuntimeAgentConfig["bootstrapTools"];
+  optionalBootstrapTools?: RuntimeAgentConfig["optionalBootstrapTools"];
   /** Authored startup skill. Request overrides cannot set this. */
-  bootstrapSkill?: AgentConfig["bootstrapSkill"];
+  bootstrapSkill?: RuntimeAgentConfig["bootstrapSkill"];
   /** Authored model-visible tool result context budget. Request overrides cannot set this. */
   toolResultContext?: AgentConfig["toolResultContext"];
   /** Authored framework knowledge selection. Request overrides cannot set this. */

@@ -1,3 +1,4 @@
+import { readAgentAvatarUrl } from "#veryfront/agent/runtime-agent-config.ts";
 import { getAgentExecutionConfig } from "../runtime/execution-config.ts";
 import { resolveAgentAvatarUrlForRunEvent } from "../runtime/agent-avatar-url.ts";
 import { isResponseLike } from "../service/response-like.ts";
@@ -263,7 +264,7 @@ async function createAgUiRuntimeDirectStreamResponse(
   return await createAgUiRuntimeStreamResponse({
     agentId: agent.id,
     agentName: agent.config.name ?? agent.id,
-    agentAvatarUrl: agent.config.avatarUrl ?? agent.config.avatar_url,
+    agentAvatarUrl: readAgentAvatarUrl(agent.config),
     request,
     upstreamBody: upstream.body,
     upstreamStatus: upstream.status,
@@ -330,7 +331,7 @@ async function createAgUiRuntimeInjectedToolsStreamResponse(
   return await createAgUiRuntimeStreamResponse({
     agentId: agent.id,
     agentName: agent.config.name ?? agent.id,
-    agentAvatarUrl: agent.config.avatarUrl ?? agent.config.avatar_url,
+    agentAvatarUrl: readAgentAvatarUrl(agent.config),
     request,
     upstreamBody,
     upstreamStatus: 200,
