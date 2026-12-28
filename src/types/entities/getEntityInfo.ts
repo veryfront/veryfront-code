@@ -27,6 +27,7 @@ import {
 } from "#veryfront/platform/compat/error-introspection.ts";
 import {
   containsPathControlCharacters,
+  isPageFileOf,
   parseRouteParameterSegment,
 } from "#veryfront/utils/route-path-utils.ts";
 import {
@@ -1097,8 +1098,10 @@ function isCanonicalLayoutsPath(projectRelativePath: string): boolean {
 }
 
 function buildPageStems(normalizedSlug: string): string[] {
-  return normalizedSlug === "" || normalizedSlug === "index"
-    ? ["index"]
+  if (normalizedSlug === "" || normalizedSlug === "index") return ["index"];
+  // The address of an index file is its folder.
+  return normalizedSlug.endsWith("/index")
+    ? [`${normalizedSlug}/index`]
     : [normalizedSlug, `${normalizedSlug}/index`];
 }
 
@@ -1146,7 +1149,11 @@ async function resolveAdapterPageCandidate(
     /* expected: the candidate directory may not exist */
   }
 
-  if (discoveredPaths.size === 0) discoveredPaths.add(resolvedPath);
+  if (
+    discoveredPaths.size === 0 &&
+    (candidate.virtualRoot === ".veryfront" ||
+      isPageFileOf(resolvedPath, candidate.path, candidate.root))
+  ) discoveredPaths.add(resolvedPath);
   assertMatchingCandidateLimit(discoveredPaths.size);
 
   const results: Array<EntityInfo | null> = [];
@@ -1242,7 +1249,8 @@ async function findPageInDirectory(
     );
   } else {
     const segment = slugParts[segmentIndex] ?? "";
-    if (remainingSegmentCount === 1) {
+    // The address of an index file is its folder.
+    if (remainingSegmentCount === 1 && segment !== "index") {
       exactResults.push(
         ...await loadPageEntries(
           directoryPath,

@@ -2,6 +2,7 @@ import { createFileSystem, realPath } from "#veryfront/platform/compat/fs.ts";
 import * as pathHelper from "#veryfront/compat/path";
 import type { FileSystemAdapter } from "#veryfront/platform/adapters/base.ts";
 import { isWithinDirectory } from "#veryfront/security/path-validation.ts";
+import { getAppPageStems } from "#veryfront/utils/route-path-utils.ts";
 
 const fs = createFileSystem();
 
@@ -22,10 +23,9 @@ export async function resolveComponentPath(
     if (rootMatch) return rootMatch;
   }
 
-  const patterns = [
-    ...PAGE_EXTENSIONS.map((extension) => `${normalizedAppDir}/${cleanPath}/page.${extension}`),
-    ...PAGE_EXTENSIONS.map((extension) => `${normalizedAppDir}/${cleanPath}.${extension}`),
-  ];
+  const patterns = getAppPageStems(cleanPath).flatMap((stem) =>
+    PAGE_EXTENSIONS.map((extension) => `${normalizedAppDir}/${stem}.${extension}`)
+  );
   return findFirstExistingPath(projectDir, patterns, fsAdapter);
 }
 

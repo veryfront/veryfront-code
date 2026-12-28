@@ -15,6 +15,9 @@ import {
 } from "#veryfront/types/entities/getEntityInfo.ts";
 import {
   containsPathControlCharacters,
+  getAppPageStems,
+  isOrganizingDirectory,
+  isPageFileOf,
   parseRouteParameterSegment,
   type RouteParameterKind,
 } from "#veryfront/utils/route-path-utils.ts";
@@ -95,6 +98,7 @@ async function findAppRoutePage<T>(
     options,
     async (session) => {
       const exactMatch = await tryExactMatch(
+        projectDir,
         appRoot,
         normalizedSlug,
         normalizedAppDir,
@@ -115,6 +119,7 @@ async function findAppRoutePage<T>(
 }
 
 async function tryExactMatch<T>(
+  projectDir: string,
   appRoot: string,
   slug: string,
   virtualRoot: string,
@@ -122,11 +127,16 @@ async function tryExactMatch<T>(
   loadPage: PageFileLoader<T>,
 ): Promise<T | null> {
   const base = slug === "" ? appRoot : join(appRoot, slug);
+  const stems = getAppPageStems(slug).map((stem) => join(appRoot, stem));
 
   if (session.hasResolveFile) {
-    for (const basePath of [`${base}/page`, base]) {
+    for (const basePath of stems) {
       const resolvedPath = await session.resolveFile(basePath);
       if (resolvedPath === null) continue;
+      if (
+        !isPageFileOf(resolvedPath, basePath, projectDir) &&
+        !(basePath === base && isPageFileOf(resolvedPath, `${base}/index`, projectDir))
+      ) continue;
 
       const entity = await loadPage(
         resolvedPath,
@@ -140,7 +150,7 @@ async function tryExactMatch<T>(
     return null;
   }
 
-  const candidates = [`${base}/page`, base].flatMap((stem) =>
+  const candidates = stems.flatMap((stem) =>
     APP_PAGE_EXTENSION_PRIORITY.map((extension) => `${stem}${extension}`)
   );
   for (const candidate of candidates) {
@@ -209,7 +219,9 @@ async function findRouteDirectory(
   const entries = await readDirectoryOrNull(directory, session);
   if (!entries) return null;
 
-  const literal = entries.find((entry) => entry.isDirectory && entry.name === segment);
+  const literal = entries.find((entry) =>
+    entry.isDirectory && entry.name === segment && !isOrganizingDirectory(segment)
+  );
   if (literal) return { name: literal.name, kind: "literal" };
 
   for (const kind of ["dynamic", "catch-all", "optional-catch-all"] as const) {

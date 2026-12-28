@@ -141,6 +141,19 @@ export class SSRHandler extends BaseHandler {
       return Promise.resolve(this.continue());
     }
 
+    // Another spelling of an address names no page. The proper address is asked
+    // for again, so everything that checks a request sees it.
+    const ownPathname = pathname === "/index" ? "/" : pathname.replace(/\/{2,}/g, "/");
+    if (ownPathname !== pathname) {
+      return Promise.resolve(
+        req.method === "GET" || req.method === "HEAD"
+          ? this.respond(
+            new Response(null, { status: 308, headers: { location: ownPathname + url.search } }),
+          )
+          : this.continue(),
+      );
+    }
+
     // With WORKER_ISOLATION_SSR the page itself renders in the project worker
     // (see rendering/orchestrator/isolated-page-render.ts), and so do custom
     // not-found and error pages.
