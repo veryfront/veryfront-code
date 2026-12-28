@@ -1442,9 +1442,17 @@ describe("invoke_agent without a switch", () => {
     };
   }
 
-  it("runs locally when there is no parent conversation or run", async () => {
-    // `parentMessageId` alone is the latest user message, not a recorded parent.
-    for (const parent of [{}, { parentMessageId: ids.parentMessageId }]) {
+  it("runs locally when there is no conversation", async () => {
+    // An AG-UI client can send a parent run id, and `parentMessageId` falls back to
+    // the latest user message. Neither is a recorded parent.
+    for (
+      const parent of [
+        {},
+        { parentMessageId: ids.parentMessageId },
+        { parentRunId: ids.parentRunId },
+        { parentRunId: ids.parentRunId, parentMessageId: ids.parentMessageId },
+      ]
+    ) {
       const { started, errorCode, admissions } = await invokeWith(parent);
       assertEquals({ started, errorCode, admissions }, {
         started: true,
@@ -1458,7 +1466,6 @@ describe("invoke_agent without a switch", () => {
     for (
       const parent of [
         { conversationId: ids.conversationId },
-        { parentRunId: ids.parentRunId },
         { conversationId: ids.conversationId, parentRunId: ids.parentRunId },
         { conversationId: ids.conversationId, parentMessageId: ids.parentMessageId },
       ]

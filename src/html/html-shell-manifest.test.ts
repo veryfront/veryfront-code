@@ -332,7 +332,7 @@ describe("html shell release asset manifest consumption", () => {
     );
   });
 
-  it("falls back to the existing URL for an uncovered page when the flag is on", async () => {
+  it("falls back to the existing URL for a page the manifest does not cover", async () => {
     registerManifestFetcherForRelease(
       "rel-1",
       () => Promise.resolve({ state: "ready", manifest_version: 1, manifest: manifest() }),

@@ -1088,11 +1088,11 @@ async function executeDefaultHostedInvokeAgentToolWithCapability<
 
     durableInvokeRecorder.annotate();
 
-    // Without a conversation or a parent run there is nothing to record the child
-    // under, so it runs locally. `parentMessageId` alone says nothing: it falls back
-    // to the latest user message. A partial context fails below.
-    const lacksParentRun = !options.context.conversationId && !options.context.parentRunId;
-    if (lacksParentRun && !options.requireDurableInvokeAgent) {
+    // A child run is recorded under a conversation, so without one it runs locally.
+    // The other ids don't decide: `parentRunId` can come from an AG-UI client, and
+    // `parentMessageId` falls back to the latest user message. A conversation without
+    // them fails below.
+    if (!options.context.conversationId && !options.requireDurableInvokeAgent) {
       const resolutionFailure = await resolveChildExecution();
       if (resolutionFailure) return buildHostedDurableChildInvokeFailureResult(resolutionFailure);
       return executeHostedLocalChildInvoke({
