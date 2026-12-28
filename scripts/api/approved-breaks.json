@@ -11,12 +11,12 @@
       "src/api/contract/api.generated#operations changed"
     ],
     "digests": {
-      "./api/agents#createAgentsApi changed": "b89e4a5f5020",
-      "./api/execution#createExecutionApi changed": "40d5bf54ce9b",
-      "./api/identity-access#createIdentityAccessApi changed": "ec47ba2657f0",
-      "./api/runtime#createRuntimeApi changed": "95be9c65b2ce",
+      "./api/agents#createAgentsApi changed": "3f3b41cbd4f2",
+      "./api/execution#createExecutionApi changed": "76319a4db683",
+      "./api/identity-access#createIdentityAccessApi changed": "3c6f4c36e659",
+      "./api/runtime#createRuntimeApi changed": "641dbadcdf68",
       "src/api/contract/api.generated#components changed": "76b5c12c3888",
-      "src/api/contract/api.generated#operations changed": "1cf3604560a7"
+      "src/api/contract/api.generated#operations changed": "44fb77a35681"
     }
   },
   {
