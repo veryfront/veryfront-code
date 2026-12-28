@@ -49,10 +49,11 @@ export class MarkdownPreviewHandler extends BaseHandler {
   async handle(req: Request, ctx: HandlerContext): Promise<HandlerResult> {
     const result = await this.preview(req, ctx);
     const { pathname } = new URL(req.url);
-    // A hidden path is never a page, as on released sites.
-    return result.continue && !pathname.startsWith("/_") && isHiddenPath(pathname)
-      ? await new NotFoundHandler().handle(req, ctx)
-      : result;
+    // A hidden Markdown file is never a page, as on released sites. This handler
+    // sees every request, so leave other addresses alone.
+    const hidden = /\.md\/*$/.test(pathname) && !pathname.startsWith("/_") &&
+      isHiddenPath(pathname);
+    return result.continue && hidden ? await new NotFoundHandler().handle(req, ctx) : result;
   }
 
   private async preview(req: Request, ctx: HandlerContext): Promise<HandlerResult> {
