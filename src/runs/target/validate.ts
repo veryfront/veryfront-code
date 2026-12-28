@@ -89,6 +89,7 @@ function validDateTime(value: string): boolean {
 function checkFormat(format: unknown, value: string): boolean {
   if (format === "uuid") return UUID.test(value);
   if (format === "date-time") return validDateTime(value);
+  if (format === "uri") return /^[a-z][a-z0-9+.-]*:[^\s]*$/i.test(value) && URL.canParse(value);
   return true;
 }
 

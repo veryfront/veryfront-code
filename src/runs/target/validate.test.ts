@@ -262,6 +262,29 @@ describe("validateRunsResponse", () => {
     assertEquals(page.ok && page.value.data[0]?.fields[0]?.required, false);
   });
 
+  it("checks artifact links in run detail and lists", () => {
+    const artifact = {
+      artifact_id: "example",
+      type: "file",
+      media_type: "text/plain",
+      size_bytes: 0,
+      sha256: "a".repeat(64),
+      href: "not a uri",
+    };
+    const run = { ...stagingRun(), artifacts: [artifact] };
+    assertEquals(paths(issuesOf("Run", run)), ["/artifacts/0/href"]);
+    assertEquals(paths(issuesOf("ListRunsResponse", { data: [run], page_info: { next: null } })), [
+      "/data/0/artifacts/0/href",
+    ]);
+    assertEquals(
+      issuesOf("Run", {
+        ...run,
+        artifacts: [{ ...artifact, href: "https://example.com/artifact" }],
+      }),
+      [],
+    );
+  });
+
   it("refuses a schema the contract does not define", () => {
     assertThrows(
       () => validateRunsResponse("Unknown" as "Run", {}),

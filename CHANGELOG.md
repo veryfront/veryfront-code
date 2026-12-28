@@ -29,6 +29,18 @@ effect any more.
 If you call `createDefaultHostedInvokeAgentTool` yourself, remove
 `enableDurableInvokeAgent` from its config.
 
+### Changed: Runs responses expose runtime timing and approval authority
+
+Runs responses include runtime completion time, runtime instance details,
+redaction metadata, and the server's input-request approval authority.
+Existing client methods continue to work. Handle string arrays alongside scalar
+input response values and choice-field defaults for multiple selections.
+
+Affected exports
+
+- `./runs#VeryfrontRunsClient changed`
+- `src/runs/contract/runs-api.generated#components changed`
+
 ### Breaking: Type exact worker claim and lease outcomes
 
 Exact worker claim and lease renewal responses now require `outcome`, matching

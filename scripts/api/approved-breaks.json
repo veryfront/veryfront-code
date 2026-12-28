@@ -447,5 +447,25 @@
       "./api/runtime#createRuntimeApi changed": "e2f5afe4dba0",
       "src/api/contract/api.generated#operations changed": "536256c8afe3"
     }
+  },
+  {
+    "reason": "The Runs target contract exposes the runtime completion and input-request response fields already served by the API; the stable client type reaches these shared declarations.",
+    "migration": "Existing client methods continue to work. When reading input responses, handle string arrays as well as scalar values; when reading choice-field defaults, handle arrays for fields with multiple selections.",
+    "breaks": [
+      "./runs#VeryfrontRunsClient changed"
+    ],
+    "digests": {
+      "./runs#VeryfrontRunsClient changed": "332766739887"
+    }
+  },
+  {
+    "reason": "The maintained Runs API contract adds runtime instance, completion timing, redaction and approval authority fields, current input field variants and stream envelope fields.",
+    "migration": "Existing payloads and methods remain supported. Handle string array input values and defaults for multiple-choice fields alongside existing scalar values.",
+    "breaks": [
+      "src/runs/contract/runs-api.generated#components changed"
+    ],
+    "digests": {
+      "src/runs/contract/runs-api.generated#components changed": "e0c77d8f5a1c"
+    }
   }
 ]
