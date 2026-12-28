@@ -747,7 +747,20 @@ describe("browser modules", () => {
         ],
         [`const files = new Map([["a", "lib/a"], ["b", "lib/b"]]);`, `files.get("a")`, none],
         [table, `Object.values(files)[0]`, none],
+        [table, `(({ [query.id]: file }) => file)(files)`, none],
+        ["", `[...new Set(["lib/a", "lib/b"])][0]`, none],
         [rows, `rows.find((row) => row.id === "a").file`, none],
+        [
+          `${rows} export const byId = (list, id) => list.find((row) => row.id === id);`,
+          `byId(rows, query.id).file`,
+          none,
+        ],
+        [
+          `${rows} export const visible = (list) => list.filter((row) => row.id !== "b");`,
+          `visible(rows)[0].file`,
+          none,
+        ],
+        [`${table} export const pick = (list, key) => list[key];`, `pick(files, query.id)`, none],
         [rows, `rows.filter((row) => row.id === "a").map((row) => row.file)[0]`, none],
         [
           `${rows} const pick = () => { let file; for (const row of rows) if (row.id) file = row.file;
@@ -781,6 +794,110 @@ describe("browser modules", () => {
       }),
       ["lib/a.ts", "lib/b.ts", "pages/index.tsx"],
     );
+  });
+
+  it("follows page data to a component that gets another name", async () => {
+    const script = `<script type="module" src={"/_vf_modules/" + file + ".js"} />`;
+    for (
+      const component of [
+        `function Page({ file }) { return ${script}; } export default Page;`,
+        `const Page = ({ file }) => ${script}; export default Page;`,
+        `const Page = ({ file }) => ${script}; export { Page as default };`,
+        `import { memo } from "react"; const Page = ({ file }) => ${script}; export default memo(Page);`,
+        `import { memo } from "react"; const Page = ({ file }) => ${script};
+          const Fast = memo(Page); export default Fast;`,
+      ]
+    ) {
+      const page = `${component} export async function getServerData() {
+        return { props: { file: "lib/a" } }; }`;
+      const files = { "pages/index.tsx": page, "lib/a.ts": "export {};", "lib/b.ts": "export {};" };
+      assertEquals(await collectPaths(files), ["lib/a.ts", "pages/index.tsx"], page);
+    }
+  });
+
+  it("follows code that sets up a page with a data function", async () => {
+    const url = "const url = (name) => `/_vf_modules/${name}.js`;";
+    for (
+      const code of [
+        `const worker = new Worker(url("lib/a")); worker.onmessage = () => {};`,
+        `const page = globalThis; page.load = () => { import(url("lib/a")); };`,
+        `let chart; if (typeof document !== "undefined") {
+          chart = globalThis.start(url("lib/a")); chart.onload = () => {}; }`,
+      ]
+    ) {
+      const page = `${url} ${code}
+        export async function getServerData() { return { props: {} }; }
+        export default () => null;`;
+      const files = { "pages/index.tsx": page, "lib/a.ts": "export {};", "lib/b.ts": "export {};" };
+      assertEquals(await collectPaths(files), ["lib/a.ts", "pages/index.tsx"], page);
+    }
+  });
+
+  it("reads a folder address in a constant like one in the code", async () => {
+    const folder = ["widgets/a.ts", "widgets/b.ts"];
+    const BASE = `const BASE = "/_vf_modules/widgets";`;
+    const files = {
+      "lib/other.ts": `export {};`,
+      "server/db.ts": `export {};`,
+      "widgets/a.ts": `export {};`,
+      "widgets/b.ts": `export {};`,
+      "widgets/deep/c.ts": `export {};`,
+    };
+    const collectAll = async (code: string, src: string) => {
+      const script = (value: string) => `<script type="module" src={${value}} />`;
+      const start = `const name = globalThis.name, names = ["a"]; ${code}`;
+      const component = `${start} export default () => ${script(src)};`;
+      const data = `${start} export async function getServerData() {
+          return { props: { src: ${src} } }; }
+        export default ({ src }) => ${script("src")};`;
+      const found: string[][] = [];
+      for (
+        const [page, source] of [
+          ["pages/index.tsx", component],
+          ["pages/index.tsx", data],
+          ["app/page.tsx", component],
+        ] as const
+      ) {
+        const paths = await collectPaths({ ...files, [page]: source }, {}, page.startsWith("app"));
+        found.push(paths.filter((path) => path !== page));
+      }
+      return found;
+    };
+    for (
+      const [code, src, inline, expected] of [
+        [BASE, "`${BASE}/${name}.js`", "`/_vf_modules/widgets/${name}.js`", folder],
+        [BASE, `BASE + "/" + name + ".js"`, `"/_vf_modules/widgets/" + name + ".js"`, folder],
+        [BASE, "`${BASE}/${name}.js?v=1`", "`/_vf_modules/widgets/${name}.js?v=1`", folder],
+        [BASE, "`${BASE}/a${name}.js`", "`/_vf_modules/widgets/a${name}.js`", ["widgets/a.ts"]],
+        [BASE, "`${BASE}/a.js`", `"/_vf_modules/widgets/a.js"`, ["widgets/a.ts"]],
+        [BASE, "`${BASE}${name}.js`", "`/_vf_modules/widgets${name}.js`", []],
+        [
+          BASE,
+          "names.map((id) => `${BASE}/${id}.js`)[0]",
+          "names.map((id) => `/_vf_modules/widgets/${id}.js`)[0]",
+          folder,
+        ],
+        [
+          BASE.replace("widgets", "widgets/"),
+          `BASE + name + ".js"`,
+          `"/_vf_modules/widgets/" + name + ".js"`,
+          folder,
+        ],
+      ] as const
+    ) {
+      const found = await collectAll(code, src);
+      assertEquals(found, await collectAll("", inline), code + src);
+      assertEquals(found, [expected, expected, expected].map((paths) => [...paths]), src);
+    }
+    for (
+      const [code, src] of [
+        [`const ROOT = "/_vf_modules";`, "`${ROOT}/${name}.js`"],
+        [`const ROOT = "/_vf_modules/";`, `ROOT + name + ".js"`],
+        [`let BASE = "/_vf_modules/widgets"; BASE = name;`, `BASE + "/" + name`],
+        [`const BASE = "/_vf_modules/" + ["widgets", "lib"][name];`, `BASE + "/" + name`],
+        [`const BASE = "/_vf_modules/" + ["widgets"][name];`, `BASE + "/" + name`],
+      ] as const
+    ) assertEquals(await collectAll(code, src), [[], [], []], code);
   });
 
   it("follows script texts that a page imports", async () => {
@@ -1032,7 +1149,7 @@ describe("browser modules", () => {
           true,
         ],
         [`${base}export default ({ a }) => a(base) + base + "lib/a.js";`, ["lib/a.ts"], true],
-        [`const lib = "/_vf_modules/lib/"; export default ({ a }) => a(lib) + lib + a;`, [], true],
+        [`const lib = "/_vf_modules/lib/"; export default ({ a }) => a(lib) + lib + a;`, lib, true],
         [`${root}export default ({ a }) => a(root) + root + "/" + a;`, [], true],
         [`${root}export default ({ a }) => a(root) + root + "/pages/api/load.js";`, [], true],
         ["export default ({ path }) => `/_vf_modules${path}`;", [], true],

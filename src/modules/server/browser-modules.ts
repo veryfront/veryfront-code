@@ -697,11 +697,15 @@ async function parseFileImports(source: string): Promise<FileImports> {
     findScriptTextImports(code, statements),
   );
   const values = unknown > 0 || USES_VALUES.test(source) ? await CodeValues.parse(source) : null;
-  const { scripts, ...paths } = values?.readModulePaths() ?? NO_MODULE_PATHS;
+  const { scripts, inlined, ...paths } = values?.readModulePaths() ?? NO_MODULE_PATHS;
+  const written = joinAddresses(
+    found,
+    findModuleAddresses(inlined.map((text) => `${text};`).join("\n")),
+  );
   return {
     specifiers,
     named,
-    ...joinAddresses(found, findScriptTextImports(scripts.join("\n"), [])),
+    ...joinAddresses(written, findScriptTextImports(scripts.join("\n"), [])),
     prefixes,
     unknown,
     ...paths,

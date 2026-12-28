@@ -42,6 +42,8 @@ const MAX_CALL_DEPTH = 5;
 /** How many picked rows, such as `rows[index]`, are told apart for one value. */
 const MAX_PICKS = 5;
 
+/** The folder address that a constant holds, as in `const BASE = "/_vf_modules/lib"`. */
+const FOLDER_ADDRESS = /\/_vf_modules\/[^\s"'`$\\<>?#]+$/;
 const ADDRESS = /\/_vf_modules\/[^\s"'`$\\<>?#]+/g;
 const FUNCTION_TYPE = /^(?:Arrow)?Function(?:Expression|Declaration)?$|Method$/;
 const BLOCK_TYPE = /^(?:Block|For|ForIn|ForOf|Switch)Statement$|^CatchClause$|^Class/;
@@ -138,6 +140,8 @@ const NOT_KNOWN: Texts = Object.freeze({ texts: new Set([UNKNOWN]), sources: [] 
 export interface ModulePathValues {
   /** Whole module addresses that the code puts together. */
   completed: readonly string[];
+  /** Code such as `${BASE}/${name}.js`, with the folder address of the constant in its place. */
+  inlined: readonly string[];
   /** Paths that `import()` gets. */
   importPaths: readonly string[];
   /** Script elements with the texts that they can hold. */
@@ -148,6 +152,7 @@ export interface ModulePathValues {
 
 export const NO_MODULE_PATHS: ModulePathValues = Object.freeze({
   completed: [],
+  inlined: [],
   importPaths: [],
   scripts: [],
   textSources: [],
@@ -405,10 +410,12 @@ export class CodeValues {
   #fixedPick: FixedPick | null = null;
   #steps = 0;
   #joinedLength = 0;
+  readonly #code: string;
   /** Counts values that were left out because they use themselves. */
   #cycles = 0;
 
-  private constructor(program: ASTNode) {
+  private constructor(program: ASTNode, code: string) {
+    this.#code = code;
     this.#index(program);
   }
 
@@ -418,7 +425,7 @@ export class CodeValues {
     if (!parser || code.length > MAX_CODE_LENGTH) return null;
     try {
       const ast = await parser.parse({ code, filePath: "module.js" });
-      return new CodeValues(child(ast, "program") ?? ast);
+      return new CodeValues(child(ast, "program") ?? ast, code);
     } catch {
       return null;
     }
@@ -461,6 +468,48 @@ export class CodeValues {
     return addresses;
   }
 
+  /** Write the constants of the file that hold a folder address into the code that uses them. */
+  #inlineFolders(): string[] {
+    const found: string[] = [];
+    for (const join of this.#joins) {
+      let inlined = "";
+      let end = join.start ?? 0;
+      for (const node of this.#findFolderConstants(join)) {
+        const isInTemplate = isType(this.#parents.get(node), "TemplateLiteral");
+        const text = this.#readConstant(node)!;
+        const start = node.start! - (isInTemplate ? 2 : 0); // `${`
+        inlined += this.#code.slice(end, start) + (isInTemplate ? text : JSON.stringify(text));
+        end = node.end! + (isInTemplate ? 1 : 0);
+      }
+      // What follows tells whether a method changes the address.
+      const next = /^[\s).]{0,3}/.exec(this.#code.slice(join.end!, join.end! + 3))![0];
+      if (inlined) found.push(inlined + this.#code.slice(end, join.end!) + next);
+      if (found.length >= MAX_ADDRESSES) break;
+    }
+    return found;
+  }
+
+  #findFolderConstants(join: ASTNode): ASTNode[] {
+    const parts = this.#listPartNodes(join) ?? [];
+    return parts.flatMap((part) => {
+      if (typeof part === "string" || !part) return [];
+      if (isJoin(part)) return this.#findFolderConstants(part);
+      return FOLDER_ADDRESS.test(this.#readConstant(part) ?? "") ? [part] : [];
+    });
+  }
+
+  /** Read a constant of the file that holds one fixed text. */
+  #readConstant(node: ASTNode): string | null {
+    let root: ASTNode | undefined = node;
+    while (isMember(root)) root = child(root, "object");
+    const binding = isType(root, "Identifier") ? this.#find(root) : undefined;
+    if (!binding?.isShared) return null;
+    const { texts, sources, canBeEmpty, picks = [] } = this.#read(node, []);
+    const [text = UNKNOWN] = texts;
+    const isFixed = texts.size === 1 && sources.length + picks.length === 0 && !canBeEmpty;
+    return isFixed && !text.includes(UNKNOWN) ? text : null;
+  }
+
   readModulePaths(): ModulePathValues {
     try {
       return this.#readModulePaths();
@@ -478,6 +527,7 @@ export class CodeValues {
     const scripts = this.#readScripts();
     return {
       completed: [...completed],
+      inlined: this.#inlineFolders(),
       importPaths: [...importPaths.texts].filter((path) => !path.includes(UNKNOWN)),
       scripts: [...scripts.texts],
       textSources: scripts.sources,
@@ -669,9 +719,9 @@ export class CodeValues {
     );
     this.#changeSteps += objects.length;
     if (this.#changeSteps > MAX_STEPS) throw new Error("The file changes too many objects.");
-    return objects.flatMap((item) => children(item, "properties"))
-      .filter((item) => !isType(item, "SpreadElement") && readKey(item!, "key") === key)
-      .map((item) => child(item, "value"));
+    return objects.flatMap((item) =>
+      isType(item, "ObjectExpression") ? this.#listItems(item).named.get(key) ?? [] : []
+    ).map((item) => child(item, "value"));
   }
 
   #toDeclaration(node: ASTNode, parent: ASTNode): ASTNode | undefined {
@@ -687,6 +737,15 @@ export class CodeValues {
   #isDataCode(node: ASTNode): boolean {
     const declaration = this.#declarations.get(node);
     return declaration !== undefined && this.#dataDeclarations.has(declaration);
+  }
+
+  /** Whether code is read for a data function, also in a helper that the page shares. */
+  #isDataRead(node: ASTNode): boolean {
+    if (this.#isDataCode(node)) return true;
+    for (let context = this.#context; context; context = context.parent) {
+      if (this.#isDataCode(context.call.node)) return true;
+    }
+    return false;
   }
 
   /** Whether an identifier stands for a value, unlike the name of a property. */
@@ -718,8 +777,17 @@ export class CodeValues {
     return declaredIn;
   }
 
-  /** A statement `load = …` or `load.key = …` belongs to the declaration of `load`. */
+  /**
+   * A statement `load = …` or `load.key = …` belongs to the declaration of
+   * `load`. It has no other effect if `load` only holds values of this file.
+   */
   #joinAssignments(declaredIn: ReadonlyMap<Binding, readonly ASTNode[]>): void {
+    const shared = new Set<Binding | undefined>();
+    for (const node of this.#assignments) {
+      const target = child(node, "left");
+      if (!isType(target, "Identifier") || this.#isOwnValue(child(node, "right"))) continue;
+      shared.add(this.#find(target));
+    }
     for (const node of this.#assignments) {
       const isStatement = isType(
         this.#parents.get(node),
@@ -731,13 +799,21 @@ export class CodeValues {
       while (isMember(target)) target = child(target, "object");
       const binding = isType(target, "Identifier") ? this.#find(target) : undefined;
       const declaration = binding && declaredIn.get(binding)?.[0];
-      if (!declaration) continue;
+      if (!declaration || shared.has(binding)) continue;
+      if (!binding.sources.every(({ value }) => this.#isOwnValue(value))) continue;
       const nodes = [node];
       for (let next = nodes.pop(); next; next = nodes.pop()) {
         this.#declarations.set(next, declaration);
         nodes.push(...eachChild(next));
       }
     }
+  }
+
+  /** Whether a value is not set or made in place, unlike `globalThis` or `new Worker(…)`. */
+  #isOwnValue(value: ASTNode | undefined): boolean {
+    if (!value || isFunction(value)) return true;
+    if (isCall(value)) return this.#isNameHelper(child(value, "callee"));
+    return isType(value, "ObjectExpression", "ArrayExpression") || value.type.startsWith("Class");
   }
 
   /** Find the declarations that the browser code of a page does not use. */
@@ -1047,7 +1123,7 @@ export class CodeValues {
     const object = child(node, "object");
     const key = readKey(node, "property");
     if (key !== ANY) return this.#read(object, [key, ...path]);
-    if (this.#isDataCode(node)) return NOT_KNOWN;
+    if (this.#isDataRead(node)) return NOT_KNOWN;
     const pick = this.#findSamePick(node);
     for (let fixed = this.#fixedPick; fixed; fixed = fixed.parent) {
       if (fixed.node !== pick) continue;
@@ -1159,6 +1235,13 @@ export class CodeValues {
   }
 
   #listParts(node: ASTNode): Texts[] | null {
+    return this.#listPartNodes(node)?.map((part) =>
+      typeof part === "string" ? { texts: new Set([part]), sources: [] } : this.#readPart(part)
+    ) ?? null;
+  }
+
+  /** List the parts of a joined text. The fixed parts of a template are strings. */
+  #listPartNodes(node: ASTNode): (ASTNode | string | undefined)[] | null {
     if (node.type === "BinaryExpression") {
       if (node.operator !== "+") return null;
       // Long chains are nested on the left.
@@ -1168,13 +1251,13 @@ export class CodeValues {
         parts.push(child(left, "right"));
         left = child(left, "left");
       }
-      return [left, ...parts.reverse()].map((part) => this.#readPart(part));
+      return [left, ...parts.reverse()];
     }
     const values = children(node, "expressions");
     return children(node, "quasis").flatMap((quasi, index) => {
       const { cooked } = quasi?.value as { cooked?: string };
-      const text = { texts: new Set([cooked ?? UNKNOWN]), sources: [] };
-      return index < values.length ? [text, this.#readPart(values[index])] : [text];
+      const text = cooked ?? UNKNOWN;
+      return index < values.length ? [text, values[index]] : [text];
     });
   }
 
@@ -1247,9 +1330,8 @@ export class CodeValues {
   #readBinding(binding: Binding, path: Path): Texts {
     const values = binding.sources.map((source) => {
       if (source.omitted && !this.#isInRest(source.omitted, path[0])) return NOT_KNOWN;
-      if (source.value && source.path.some(isAnyItem) && this.#isDataCode(source.value)) {
-        return NOT_KNOWN;
-      }
+      const from = source.owner ?? source.value;
+      if (from && source.path.some(isAnyItem) && this.#isDataRead(from)) return NOT_KNOWN;
       const wanted = [...source.path, ...path];
       let value = source.owner
         ? this.#readParameter(source.owner, source.index!, wanted)
@@ -1344,11 +1426,12 @@ export class CodeValues {
   #readList(node: ASTNode, [key, ...path]: Path): Texts {
     if (isRowKey(key)) return this.#readRow(node, key, path);
     if (!isItemKey(key)) return NOT_KNOWN;
-    const items = this.#findItems(node, key).map((item) =>
-      isType(item, "SpreadElement")
-        ? this.#read(child(item, "argument"), [ITEM, ...path])
-        : this.#read(item, path)
-    );
+    // One position in a list with a spread is a choice.
+    const isChoice = !isAnyItem(key) && this.#isDataRead(node);
+    const items = this.#findItems(node, key).map((item) => {
+      if (!isType(item, "SpreadElement")) return this.#read(item, path);
+      return isChoice ? NOT_KNOWN : this.#read(child(item, "argument"), [ITEM, ...path]);
+    });
     const isInList = key === ITEM || key === VALUE || this.#listItems(node).named.has(key);
     if (this.#changedKeys.has(key)) items.push(NOT_KNOWN);
     return merge(isInList ? items : [EMPTY, ...items]);
@@ -1388,7 +1471,7 @@ export class CodeValues {
     const object = isMember(callee) ? child(callee, "object") : undefined;
     if (object) {
       const method = readKey(callee!, "property");
-      if (method !== "freeze" && this.#isDataCode(node)) return NOT_KNOWN;
+      if (method !== "freeze" && this.#isDataRead(node)) return NOT_KNOWN;
       const found = isType(object, "Identifier") && !this.#find(object)
         ? this.#readStatic(`${object.name}.${method}`, values, path)
         : this.#readMethod(node, method, object, values, path);
@@ -1629,29 +1712,41 @@ export class CodeValues {
   #findCalls(owner: ASTNode): FunctionCall[] {
     const known = this.#functionCalls.get(owner);
     if (known) return known;
-    let value = owner;
-    let parent = this.#parents.get(value);
-    while (parent && this.#isWrapper(parent) && children(parent, "arguments")[0] === value) {
-      value = parent;
-      parent = this.#parents.get(value);
-    }
-    const names = isType(owner, "FunctionDeclaration")
-      ? [child(owner, "id")]
-      : isType(parent, "VariableDeclarator", "AssignmentExpression")
-      ? [child(parent, "id") ?? child(parent, "left")]
-      : [];
-    const uses = [
-      value,
-      ...names.flatMap((name) =>
-        isType(name, "Identifier") ? this.#find(name)?.references ?? [] : []
-      ),
-    ];
-    const calls = uses.flatMap((use) => {
+    const calls = this.#findUses(owner).flatMap((use) => {
       const call = this.#findCall(owner, use);
       return call ? [call] : [];
     });
     this.#functionCalls.set(owner, calls);
     return calls;
+  }
+
+  /** Find the uses of a function, also under the other names that it gets. */
+  #findUses(owner: ASTNode): ASTNode[] {
+    const uses = new Set<ASTNode>();
+    const names = new Set<Binding>();
+    const addName = (name: ASTNode | undefined) => {
+      const binding = isType(name, "Identifier") ? this.#find(name) : undefined;
+      if (!binding || names.has(binding)) return;
+      names.add(binding);
+      binding.references.forEach(addUse);
+    };
+    const addUse = (use: ASTNode) => {
+      let value = use;
+      let parent = this.#parents.get(value);
+      while (parent && this.#isWrapper(parent) && children(parent, "arguments")[0] === value) {
+        value = parent;
+        parent = this.#parents.get(value);
+      }
+      uses.add(value);
+      if (isType(parent, "VariableDeclarator") && parent.init === value) {
+        addName(child(parent, "id"));
+      } else if (isType(parent, "AssignmentExpression") && parent.right === value) {
+        addName(child(parent, "left"));
+      }
+    };
+    if (isType(owner, "FunctionDeclaration")) addName(child(owner, "id"));
+    addUse(owner);
+    return [...uses];
   }
 
   /** Find the call that a use of a function stands for. */
