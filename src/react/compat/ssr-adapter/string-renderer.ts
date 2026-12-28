@@ -162,6 +162,16 @@ function isSuspendedRenderError(error: unknown): boolean {
   return /\bReact error #426\b|suspended while responding to synchronous input/.test(error.message);
 }
 
+/**
+ * `renderToString` reports a Suspense boundary it could not finish, whether
+ * its content waits for data or throws, as a client-rendered fallback marker
+ * (`<!--$!-->`) and no error. Production React leaves nothing else to tell
+ * the two apart, so the streaming renderer decides.
+ */
+function hasClientRenderedBoundary(html: string): boolean {
+  return html.includes("<!--$!-->");
+}
+
 async function renderReadableStreamToString(
   renderElement: React.ReactNode,
   options: SSROptions,
@@ -286,8 +296,10 @@ export async function renderToStringAdapter(
       { "ssr.method": "renderToString" },
     )) as string;
     throwIfAborted(options.signal);
-    assertBufferedOutputWithinLimit(html, maxBufferedBytes);
-    return html;
+    if (!server.renderToReadableStream || !hasClientRenderedBoundary(html)) {
+      assertBufferedOutputWithinLimit(html, maxBufferedBytes);
+      return html;
+    }
   } catch (error) {
     throwIfAborted(options.signal);
     if (server.renderToReadableStream && isSuspendedRenderError(error)) {
@@ -297,6 +309,8 @@ export async function renderToStringAdapter(
     notifyErrorObserver(options.onError, error);
     throw error;
   }
+
+  return await renderReadableStreamToString(renderElement, options, server, maxBufferedBytes);
 }
 
 export async function renderToStaticMarkupAdapter(
