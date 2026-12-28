@@ -98,8 +98,6 @@ describe("agent/agent-service-config", () => {
     assertEquals(config.VERYFRONT_AGENT_SERVICE_HEARTBEAT_INTERVAL_MS, 30000);
     assertEquals(config.VERYFRONT_AGENT_SERVICE_REGION, undefined);
     assertEquals(config.SERVICE_ACCOUNT_VERYFRONT_SERVER_ID, undefined);
-    assertEquals(config.VERYFRONT_ENABLE_DURABLE_INVOKE_AGENT, false);
-    assertEquals(config.VERYFRONT_ENABLE_DURABLE_TASK, false);
     assertEquals(config.VERYFRONT_CONTEXT_COMPACTION_ENABLED, true);
     assertEquals(config.VERYFRONT_CONTEXT_COMPACTION_TOKEN_BUDGET, 180000);
     assertEquals(config.VERYFRONT_CONTEXT_COMPACTION_RESERVE_TOKENS, 32000);
@@ -173,8 +171,6 @@ describe("agent/agent-service-config", () => {
       OAUTH_PUBLIC_KEY: "public-key",
       VERYFRONT_ALLOW_UNVERIFIED_SERVICE_JWT: "true",
       VERYFRONT_STUDIO_MCP_URL: "https://studio.example.com/mcp",
-      VERYFRONT_ENABLE_DURABLE_INVOKE_AGENT: "true",
-      VERYFRONT_ENABLE_DURABLE_TASK: "true",
       ALLOWED_ORIGINS: "https://a.example.com, https://b.example.com",
       OTEL_ENABLED: "true",
       OTEL_EXPORTER_OTLP_ENDPOINT: "https://otel.example.com",
@@ -207,8 +203,6 @@ describe("agent/agent-service-config", () => {
     assertEquals(config.OAUTH_PUBLIC_KEY, "public-key");
     assertEquals(config.VERYFRONT_ALLOW_UNVERIFIED_SERVICE_JWT, true);
     assertEquals(config.VERYFRONT_STUDIO_MCP_URL, "https://studio.example.com/mcp");
-    assertEquals(config.VERYFRONT_ENABLE_DURABLE_INVOKE_AGENT, true);
-    assertEquals(config.VERYFRONT_ENABLE_DURABLE_TASK, true);
     assertEquals(config.ALLOWED_ORIGINS, ["https://a.example.com", "https://b.example.com"]);
     assertEquals(config.OTEL_ENABLED, true);
     assertEquals(config.OTEL_EXPORTER_OTLP_ENDPOINT, "https://otel.example.com");

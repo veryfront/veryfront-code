@@ -6,6 +6,24 @@ versions are listed at
 
 ## Unreleased
 
+### Changed: Child runs and release manifests no longer need a setting
+
+Remove `VERYFRONT_ENABLE_DURABLE_INVOKE_AGENT`, `VERYFRONT_ENABLE_DURABLE_TASK`
+and `VERYFRONT_RELEASE_ASSET_MANIFEST` from your environment. They have no
+effect any more.
+
+- `invoke_agent` records a child run through the API when the parent run has a
+  conversation. Without a conversation or a parent run it runs the child
+  locally, as before. If you run your own agent service and send it
+  conversation runs, child runs are now stored through the API. A child that
+  the API refuses fails, it does not run locally.
+- A server uses a release's asset manifest whenever there is one. Without a
+  release or a manifest, pages keep their normal module URLs.
+- `VERYFRONT_ENABLE_DURABLE_TASK` never changed any behaviour.
+
+If you call `createDefaultHostedInvokeAgentTool` yourself, remove
+`enableDurableInvokeAgent` from its config.
+
 ### Breaking: Type exact worker claim and lease outcomes
 
 Exact worker claim and lease renewal responses now require `outcome`, matching
@@ -62,28 +80,28 @@ The types now declare one name for each. **Deployed projects keep working**: the
 runtime still reads the earlier names. You see the change as type errors when you
 upgrade, and the table says what to write instead.
 
-| Where | Earlier name | Use |
-| --- | --- | --- |
-| Tool context, `agent.generate()`, `agent.stream()`, `generate()`, prompt and approval functions | `abortSignal` | `signal` |
-| `createIntegrationClient()` | `apiBaseUrl`, `abortSignal` | `apiUrl`, `signal` |
-| `createApiConfig()`, `createConversationsApiTransport()`, `createRunsApiTransport()` | `baseUrl`, `getToken` | `apiUrl`, `authToken` (a string or a function) |
-| `Sandbox`, `LazySandbox` | `getAuthToken` | `authToken` with a function |
-| Integration client | `status()`, `discover()`, `readiness()`, `call()` | `getConnectionStatus()`, `listIntegrations()`, `checkReadiness()`, `runTool()` |
-| Integration client | type `IntegrationConnectionStatus` | `ConnectionStatus`, with `connectionId` and `connectionGenerationId` |
-| `agent()` | `avatar_url` | `avatarUrl` |
-| `agent()` | `bootstrapSkill`, `bootstrapTools`, `optionalBootstrapTools` | `eagerSkills`, `eagerTools`, `optionalEagerTools` |
-| `agent()` | `visibility` | Remove it. Publish an agent through the account publication API. |
-| Runs client | `get()` | `getRun()`, which groups execution details under `execution` |
-| Runs client | `events({ afterEventId })` | `events({ cursor })` with `page_info.next` |
-| Runs client | `createEvalRun({ startMode })` | Remove it. It had no effect. |
-| `webhook()` | `agentMessage.conversationMode`, `agentMessage.conversationId` | The same fields on `target` |
-| API route, page data and middleware context | `req`, `applicationIdentity` | `request`, `identity` |
-| CSRF options | `ttlSec` | `ttlSeconds` |
-| OAuth callback handlers | `skipStateValidation`, `getUserId` | Remove them. State is always validated. |
-| `parseJsonBody()` | `sanitize` | Escape when you render |
-| Workflow backends | `defaultTtl`, `runTtl` | Remove them. They had no effect. |
-| Custom workflow backends | `publishEvent()`, `subscribeEvents()` | Remove them. The runtime does not call them. |
-| Tool context | `authToken` | `delegatedPlatformTools` with `context.executePlatformTool()` |
+| Where                                                                                           | Earlier name                                                   | Use                                                                            |
+| ----------------------------------------------------------------------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| Tool context, `agent.generate()`, `agent.stream()`, `generate()`, prompt and approval functions | `abortSignal`                                                  | `signal`                                                                       |
+| `createIntegrationClient()`                                                                     | `apiBaseUrl`, `abortSignal`                                    | `apiUrl`, `signal`                                                             |
+| `createApiConfig()`, `createConversationsApiTransport()`, `createRunsApiTransport()`            | `baseUrl`, `getToken`                                          | `apiUrl`, `authToken` (a string or a function)                                 |
+| `Sandbox`, `LazySandbox`                                                                        | `getAuthToken`                                                 | `authToken` with a function                                                    |
+| Integration client                                                                              | `status()`, `discover()`, `readiness()`, `call()`              | `getConnectionStatus()`, `listIntegrations()`, `checkReadiness()`, `runTool()` |
+| Integration client                                                                              | type `IntegrationConnectionStatus`                             | `ConnectionStatus`, with `connectionId` and `connectionGenerationId`           |
+| `agent()`                                                                                       | `avatar_url`                                                   | `avatarUrl`                                                                    |
+| `agent()`                                                                                       | `bootstrapSkill`, `bootstrapTools`, `optionalBootstrapTools`   | `eagerSkills`, `eagerTools`, `optionalEagerTools`                              |
+| `agent()`                                                                                       | `visibility`                                                   | Remove it. Publish an agent through the account publication API.               |
+| Runs client                                                                                     | `get()`                                                        | `getRun()`, which groups execution details under `execution`                   |
+| Runs client                                                                                     | `events({ afterEventId })`                                     | `events({ cursor })` with `page_info.next`                                     |
+| Runs client                                                                                     | `createEvalRun({ startMode })`                                 | Remove it. It had no effect.                                                   |
+| `webhook()`                                                                                     | `agentMessage.conversationMode`, `agentMessage.conversationId` | The same fields on `target`                                                    |
+| API route, page data and middleware context                                                     | `req`, `applicationIdentity`                                   | `request`, `identity`                                                          |
+| CSRF options                                                                                    | `ttlSec`                                                       | `ttlSeconds`                                                                   |
+| OAuth callback handlers                                                                         | `skipStateValidation`, `getUserId`                             | Remove them. State is always validated.                                        |
+| `parseJsonBody()`                                                                               | `sanitize`                                                     | Escape when you render                                                         |
+| Workflow backends                                                                               | `defaultTtl`, `runTtl`                                         | Remove them. They had no effect.                                               |
+| Custom workflow backends                                                                        | `publishEvent()`, `subscribeEvents()`                          | Remove them. The runtime does not call them.                                   |
+| Tool context                                                                                    | `authToken`                                                    | `delegatedPlatformTools` with `context.executePlatformTool()`                  |
 
 When you test a tool, pass `signal` in its context. If the tool also runs on an
 earlier release, read `context?.signal ?? context?.abortSignal`.

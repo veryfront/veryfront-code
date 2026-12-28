@@ -71,8 +71,7 @@ unreferenced immutable assets or silently delegating selected entries to JIT.
 
 ### JIT fallback is not an authorization fallback
 
-When manifest consumption is disabled, unavailable, timed out, not ready, or
-invalid, readers return `null`. Callers then use the existing release-scoped JIT
+When a manifest is unavailable, timed out, not ready, or invalid, readers return `null`. Callers then use the existing release-scoped JIT
 module path. This availability fallback does not bypass authentication,
 project scoping, or release scoping.
 
@@ -84,12 +83,11 @@ the existing release-scoped JIT path.
 
 ## Feature flags
 
-All three flags are host deployment settings and default to off. Each is on
-only when set to exactly `1`.
+Both flags are host deployment settings and default to off. Each is on only
+when set to exactly `1`.
 
 | Constant                                             | Environment variable                                  | Effect                                                                             |
 | ---------------------------------------------------- | ----------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `RELEASE_ASSET_MANIFEST_ENV_FLAG`                    | `VERYFRONT_RELEASE_ASSET_MANIFEST`                    | Enables manifest reads for production HTML, hydration, and cache versioning.       |
 | `RELEASE_ASSET_DEPENDENCY_IMPORT_MAP_ENV_FLAG`       | `VERYFRONT_RELEASE_ASSET_DEPENDENCY_IMPORT_MAP`       | Enables immutable dependency consumption and requests local dependency generation. |
 | `RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING_ENV_FLAG` | `VERYFRONT_RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING` | Makes hosted release asset builds use immutable dependency mode.                   |
 
@@ -140,7 +138,6 @@ immutable build. Known unsupported cases are import cycles and dynamic imports
 of a computed path.
 
 Before turning the gate on, deploy the provider to hosted builders and set
-`VERYFRONT_RELEASE_ASSET_MANIFEST=1` and
 `VERYFRONT_RELEASE_ASSET_DEPENDENCY_IMPORT_MAP=1` on serving renderers so
 they read the immutable dependency entries.
 

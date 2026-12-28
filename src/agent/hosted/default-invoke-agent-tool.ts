@@ -144,7 +144,6 @@ export type DefaultHostedInvokeAgentConfig = {
   apiMcpUrl: string;
   studioMcpUrl?: string | null;
   mcpServers?: readonly AgentServiceMcpServerConfig[];
-  enableDurableInvokeAgent?: boolean;
 };
 
 /** Resolved project-agent settings applied to a fixed hosted child run. */
@@ -268,7 +267,7 @@ export type DefaultHostedInvokeAgentToolOptions<TContext extends DefaultHostedIn
     ) => Promise<DefaultHostedChildAgentExecutionConfig | undefined>;
     resolveProjectReference?: HostedProjectReferenceResolver;
     refreshProjectSkillIds?: DefaultHostedInvokeAgentProjectRefresh<TContext>;
-    /** Require durable child lifecycle even when legacy generic delegation is disabled. */
+    /** Require a durable child run: without a parent run to record under, fail instead of running locally. */
     requireDurableInvokeAgent?: boolean;
     defaultModel?: string;
     defaultMaxSteps?: number;
@@ -1089,7 +1088,13 @@ async function executeDefaultHostedInvokeAgentToolWithCapability<
 
     durableInvokeRecorder.annotate();
 
-    if (!config.enableDurableInvokeAgent && !options.requireDurableInvokeAgent) {
+    // Without a conversation or a parent run there is nothing to record the child
+    // under, so it runs locally. `parentMessageId` alone says nothing: it falls back
+    // to the latest user message. A partial context fails below.
+    const hasParentRunContext = Boolean(
+      options.context.conversationId || options.context.parentRunId,
+    );
+    if (!hasParentRunContext && !options.requireDurableInvokeAgent) {
       const resolutionFailure = await resolveChildExecution();
       if (resolutionFailure) return buildHostedDurableChildInvokeFailureResult(resolutionFailure);
       return executeHostedLocalChildInvoke({
@@ -1135,8 +1140,7 @@ async function executeDefaultHostedInvokeAgentToolWithCapability<
         onRequestedProjectId: (projectId, projectSlug) =>
           applyRequestedProjectId(options, projectId, projectSlug),
         publishParentRunEvents: options.context.publishParentRunEvents,
-        contextUnavailableMessage:
-          "invoke_agent requires durable conversation context when durable child runs are enabled.",
+        contextUnavailableMessage: "invoke_agent requires durable conversation context.",
         setupFailedCode: DURABLE_INVOKE_SETUP_FAILED,
         executionFailedCode: "INVOKE_AGENT_FAILED",
         prepareAdmittedExecution: async () => (await resolveChildExecution()) ?? { forkInput },
