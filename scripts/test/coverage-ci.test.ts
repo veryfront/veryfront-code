@@ -1,7 +1,8 @@
-import { fromFileUrl } from "#std/path";
+import { fromFileUrl, join } from "#std/path";
 import {
   assert,
   assertEquals,
+  assertRejects,
   assertStringIncludes,
   assertThrows,
 } from "#veryfront/testing/assert.ts";
@@ -16,6 +17,7 @@ import {
   mergeLcovReports,
   normalizeLcovArtifacts,
   normalizeLcovSourcePaths,
+  runShardBatches,
 } from "./coverage-ci.ts";
 
 /**
@@ -757,5 +759,115 @@ describe("coverage shard runtime crash", () => {
       "deno test exited with 1",
     );
     assertEquals(lastReportedTestFile("no progress lines"), undefined);
+  });
+});
+
+describe("coverage shard stall diagnostics", () => {
+  it("names a stuck file after partial results while excluding files that finished", async () => {
+    const fixture = await Deno.makeTempDir();
+    const passed = join(fixture, "a-passed.test.ts");
+    const empty = join(fixture, "b-empty.test.ts");
+    const stalled = join(fixture, "z-stalled.test.ts");
+    const ready = join(fixture, "stalled.ready");
+    await Deno.writeTextFile(passed, 'Deno.test("passes", () => {});');
+    await Deno.writeTextFile(empty, "export {};");
+    await Deno.writeTextFile(
+      stalled,
+      `
+      Deno.test("passes first", () => {});
+      Deno.test("stalls", async () => {
+        Deno.writeTextFileSync(new URL("./stalled.ready", import.meta.url), "");
+        await new Promise<void>(() => setInterval(() => {}, 1_000));
+      });
+    `,
+    );
+    let child: Deno.ChildProcess | undefined;
+    let diagnostic: string | undefined;
+    let lastDiagnostic: string | undefined;
+    let childStderr = "";
+    let progressDir: string | undefined;
+    let runs = 0;
+    try {
+      await assertRejects(
+        () =>
+          runShardBatches(
+            join(fixture, "coverage"),
+            [[passed, empty, stalled]],
+            async (args, env) => {
+              runs++;
+              progressDir = env?.VERYFRONT_COVERAGE_PROGRESS_DIR;
+              assert(progressDir, "Expected a per-batch progress directory");
+              const preload = args.find((arg) =>
+                arg === "--preload=scripts/test/coverage-progress-preload.ts"
+              );
+              assert(preload, "Expected the coverage progress preload");
+              child = new Deno.Command(Deno.execPath(), {
+                args: [
+                  "test",
+                  "--no-config",
+                  "--no-check",
+                  "--parallel",
+                  `--allow-write=${fixture},${progressDir}`,
+                  "--allow-env=VERYFRONT_COVERAGE_PROGRESS_DIR",
+                  preload,
+                  passed,
+                  empty,
+                  stalled,
+                ],
+                env,
+                stdout: "piped",
+                stderr: "piped",
+              }).spawn();
+              const deadline = setTimeout(() => child?.kill("SIGTERM"), 10_000);
+              try {
+                const result = await child.output();
+                childStderr = new TextDecoder().decode(result.stderr);
+                assertEquals(result.success, false);
+                assertStringIncludes(
+                  new TextDecoder().decode(result.stdout),
+                  "passes first",
+                );
+                throw new Error("fixture terminated");
+              } finally {
+                clearTimeout(deadline);
+                child = undefined;
+              }
+            },
+            () =>
+              Promise.reject(
+                new Error("Must not report coverage after a failed child"),
+              ),
+            {
+              intervalMs: 25,
+              warn: (message: string) => {
+                lastDiagnostic = message;
+                if (
+                  !child || diagnostic || !message.includes(stalled) ||
+                  message.includes(passed) || message.includes(empty)
+                ) return;
+                try {
+                  Deno.statSync(ready);
+                } catch (error) {
+                  if (error instanceof Deno.errors.NotFound) return;
+                  throw error;
+                }
+                diagnostic = message;
+                child.kill("SIGTERM");
+              },
+            },
+          ),
+        Error,
+        "fixture terminated",
+      );
+      assert(
+        diagnostic,
+        `Expected just the stalled file before child exit. Last diagnostic: ${lastDiagnostic}; stderr: ${childStderr}`,
+      );
+      assertEquals(runs, 1);
+      assert(progressDir);
+      await assertRejects(() => Deno.stat(progressDir!), Deno.errors.NotFound);
+    } finally {
+      await Deno.remove(fixture, { recursive: true });
+    }
   });
 });
