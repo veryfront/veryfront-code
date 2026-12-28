@@ -16,8 +16,13 @@ import {
   __registerLogRecordEmitter,
   __resetLogRecordEmitterForTests,
   type LogEntry,
+  logger as baseLogger,
   refreshLoggerConfig,
 } from "#veryfront/utils/logger/logger.ts";
+import {
+  getRequestContext,
+  runWithRequestContext,
+} from "#veryfront/utils/logger/request-context.ts";
 import { VeryfrontFSAdapter } from "./adapter.ts";
 import { ProxyFSAdapterManager } from "./proxy-manager.ts";
 import { getGetAdapterParamsSchema } from "#veryfront/platform/adapters/fs/veryfront/schemas/index.ts";
@@ -554,6 +559,27 @@ describe("ProxyFSAdapterManager", () => {
   });
 
   describe("idle cleanup", () => {
+    it("runs outside the request that created the manager", async () => {
+      const projects: (string | undefined)[] = [];
+      const manager = runWithRequestContext(
+        { logger: baseLogger, requestId: "request-alpha", projectId: "alpha" },
+        () =>
+          createManager({
+            cleanupIntervalMs: 5,
+            now: () => {
+              projects.push(getRequestContext()?.projectId);
+              return 1_000_000;
+            },
+          }),
+      );
+      try {
+        await waitFor(() => projects.length > 0, { message: "the cleanup timer must run" });
+      } finally {
+        manager.dispose();
+      }
+      assertEquals(projects[0], undefined);
+    });
+
     it("disposes idle adapters and keeps adapters inside their idle window", async () => {
       const idleDisposedSlugs: string[] = [];
       const retainedDisposedSlugs: string[] = [];

@@ -88,6 +88,10 @@
  */
 
 import { serverLogger } from "#veryfront/utils";
+import {
+  captureRequestContext,
+  runOutsideRequests,
+} from "#veryfront/utils/logger/request-context.ts";
 import { getHeapStats } from "#veryfront/utils/memory/index.ts";
 import { getHostEnv, memoryUsage, unrefTimer } from "#veryfront/platform/compat/process.ts";
 import { isNotFoundError } from "#veryfront/platform/compat/fs.ts";
@@ -473,6 +477,8 @@ interface MeasuredRunner {
   bytes: number;
 }
 
+type RunInContext = ReturnType<typeof captureRequestContext>;
+
 interface PoolEntry {
   /** The key this worker is pooled under; for work it may be a successor's. */
   workerKey: string;
@@ -481,6 +487,8 @@ interface PoolEntry {
   createdAt: number;
   readPaths: string[];
   rendererModuleUrl: string | null;
+  /** Runs work in the context of the request the worker was started for. */
+  runInContext: RunInContext;
   activeRequests: number;
   /** Active requests that were cancelled and whose project code did not stop in time. */
   overdueRequests: number;
@@ -518,6 +526,8 @@ interface PoolEntry {
 }
 
 interface QueuedAdmission {
+  /** Runs work in the context of the request that waits. */
+  runInContext: RunInContext;
   readonly sequence: number;
   readonly workerKey: string;
   readonly projectKey: string;
@@ -1260,6 +1270,7 @@ export class WorkerPool {
       createdAt: now,
       readPaths: normalizedReadPaths,
       rendererModuleUrl,
+      runInContext: captureRequestContext(),
       activeRequests: 0,
       overdueRequests: 0,
       retirementRequested: false,
@@ -1745,9 +1756,11 @@ export class WorkerPool {
 
   private startCleanup(): void {
     // Run idle eviction every 30 seconds
-    this.cleanupInterval = setInterval(() => {
-      this.evictIdleWorkers();
-    }, 30_000);
+    this.cleanupInterval = runOutsideRequests(() =>
+      setInterval(() => {
+        this.evictIdleWorkers();
+      }, 30_000)
+    );
 
     unrefTimer(this.cleanupInterval);
   }
@@ -1755,9 +1768,11 @@ export class WorkerPool {
   private startMemorySampling(): void {
     // Baseline before any admission, so growth in the first interval is charged.
     this.sampleMemory();
-    this.memoryInterval = setInterval(() => {
-      this.sampleMemory();
-    }, this.config.memorySampleIntervalMs);
+    this.memoryInterval = runOutsideRequests(() =>
+      setInterval(() => {
+        this.sampleMemory();
+      }, this.config.memorySampleIntervalMs)
+    );
 
     unrefTimer(this.memoryInterval);
   }
@@ -1765,9 +1780,11 @@ export class WorkerPool {
   /** Runs once the pool has had a runner process; there is nothing to check before. */
   private startRunnerMemorySampling(): void {
     if (this.runnerMemoryInterval !== undefined) return;
-    this.runnerMemoryInterval = setInterval(() => {
-      this.enforceRunnerMemoryBudgets();
-    }, this.config.runnerMemorySampleIntervalMs);
+    this.runnerMemoryInterval = runOutsideRequests(() =>
+      setInterval(() => {
+        this.enforceRunnerMemoryBudgets();
+      }, this.config.runnerMemorySampleIntervalMs)
+    );
 
     unrefTimer(this.runnerMemoryInterval);
   }
@@ -1982,9 +1999,11 @@ export class WorkerPool {
   }
 
   private startHealthChecks(): void {
-    this.healthCheckInterval = setInterval(() => {
-      void this.checkHealth();
-    }, this.config.healthCheckIntervalMs);
+    this.healthCheckInterval = runOutsideRequests(() =>
+      setInterval(() => {
+        void this.checkHealth();
+      }, this.config.healthCheckIntervalMs)
+    );
 
     unrefTimer(this.healthCheckInterval);
   }
@@ -2298,6 +2317,7 @@ export class WorkerPool {
 
     return new Promise<PoolEntry>((resolve, reject) => {
       const queued: QueuedAdmission = {
+        runInContext: captureRequestContext(),
         sequence: this.queueSequence++,
         workerKey,
         projectKey,
@@ -2404,12 +2424,14 @@ export class WorkerPool {
       if (queued.settled || blockedKeys.has(queued.workerKey)) continue;
       let entry: PoolEntry;
       try {
-        entry = this.admitRequest(
-          queued.workerKey,
-          queued.readPaths,
-          queued.renderer,
-          queued.projectKey,
-          queued.kind,
+        entry = queued.runInContext(() =>
+          this.admitRequest(
+            queued.workerKey,
+            queued.readPaths,
+            queued.renderer,
+            queued.projectKey,
+            queued.kind,
+          )
         );
       } catch (error) {
         if (this.canWaitOut(error, queued.workerKey)) {
@@ -2440,9 +2462,11 @@ export class WorkerPool {
   private breachWorker(projectId: string, entry: PoolEntry, error: WorkerPoolLimitError): void {
     if (entry.limitBreach) return;
     entry.limitBreach = error;
-    logger.warn("Worker terminated for exceeding a per-request limit", {
-      reason: error.reason,
-    });
+    entry.runInContext(() =>
+      logger.warn("Worker terminated for exceeding a per-request limit", {
+        reason: error.reason,
+      })
+    );
     entry.breached.reject(error);
     if (this.pool.get(projectId) === entry && !entry.retirementRequested) {
       entry.retirementRequested = true;
@@ -2556,7 +2580,7 @@ export class WorkerPool {
   private stopOverdueWorker(entry: PoolEntry): void {
     if (entry.overdueRequests === 0 || entry.activeRequests > entry.overdueRequests) return;
     if (this.isTerminal(entry)) return;
-    logger.warn("Worker terminated because cancelled work did not stop");
+    entry.runInContext(() => logger.warn("Worker terminated because cancelled work did not stop"));
     void this.terminateEntry(entry);
   }
 
@@ -2777,11 +2801,13 @@ export class WorkerPool {
     if (!entry.retirementRequested) {
       entry.retirementRequested = true;
       entry.retirementReason = reason;
-      logger.debug("Worker retirement requested", {
-        ...describeWorkerKey(projectId, entry.projectKey),
-        reason,
-        pending: this.isBusy(entry),
-      });
+      entry.runInContext(() =>
+        logger.debug("Worker retirement requested", {
+          ...describeWorkerKey(projectId, entry.projectKey),
+          reason,
+          pending: this.isBusy(entry),
+        })
+      );
       // Work that waited for this worker can start on a successor now.
       if (this.queue.length > 0) queueMicrotask(() => this.pumpQueue());
     }
@@ -2801,10 +2827,12 @@ export class WorkerPool {
     const shutdown = this.terminateEntry(entry);
     void shutdown.then(() => {
       this.settleRetirement(entry);
-      logger.debug("Worker retired", {
-        reason: entry.retirementReason ?? "unspecified",
-        poolSize: this.pool.size,
-      });
+      entry.runInContext(() =>
+        logger.debug("Worker retired", {
+          reason: entry.retirementReason ?? "unspecified",
+          poolSize: this.pool.size,
+        })
+      );
     });
     return true;
   }
@@ -2833,14 +2861,14 @@ export class WorkerPool {
 
     let workerShutdown: Promise<void>;
     try {
-      workerShutdown = Promise.resolve(entry.worker.shutdown());
+      workerShutdown = Promise.resolve(entry.runInContext(() => entry.worker.shutdown()));
     } catch (error) {
-      logger.debug("Worker termination failed", { error });
+      entry.runInContext(() => logger.debug("Worker termination failed", { error }));
       workerShutdown = Promise.resolve();
     }
 
     const normalized = workerShutdown.catch((error) => {
-      logger.debug("Worker termination failed", { error });
+      entry.runInContext(() => logger.debug("Worker termination failed", { error }));
     });
     const tracked = normalized.finally(() => this.workerShutdowns.delete(tracked));
     entry.shutdown = tracked;
@@ -2898,7 +2926,7 @@ export class WorkerPool {
       }
 
       if (!healthy) {
-        logger.warn("Worker failed health check");
+        entry.runInContext(() => logger.warn("Worker failed health check"));
         this.requestRetirement(projectId, entry, "health_check_failed");
       }
     }
@@ -2934,10 +2962,12 @@ export class WorkerPool {
         if (this.pool.get(projectId) !== entry) continue;
 
         this.requestRetirement(projectId, entry, "host_memory_pressure");
-        logger.debug("Retired worker due to host memory pressure", {
-          heapUsedPercent,
-          poolSize: this.pool.size,
-        });
+        entry.runInContext(() =>
+          logger.debug("Retired worker due to host memory pressure", {
+            heapUsedPercent,
+            poolSize: this.pool.size,
+          })
+        );
       }
     } catch (error) {
       logger.debug("Host heap statistics unavailable for worker eviction", {
