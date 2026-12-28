@@ -1208,6 +1208,121 @@ describe("browser modules", () => {
     assertEquals(await collect(data), []);
   });
 
+  it("reads a passed folder only for a name that the file does not show", async () => {
+    const files = { "lib/a.ts": "", "lib/b.ts": "", "lib/other.ts": "" };
+    const all = Object.keys(files);
+    const script = "<script src={`/_vf_modules/${dir}/${file}.js`} />";
+    const box = (props: string, code = "") =>
+      `const Box = ({ dir, ${props} }) => { ${code} return file ? ${script} : null; };`;
+    const url = (name: string) =>
+      `const url = (dir, ${name}) => \`/_vf_modules/\${dir}/\${name}.js\`;`;
+    const method = "const api = { url: (dir, name) => `/_vf_modules/${dir}/${name}.js` };";
+    for (
+      const [code, used, expected] of [
+        ...[`""`, "null", "undefined", "false", "NONE"].map((value) =>
+          [`const NONE = ""; ${box(`file = ${value}`)}`, `<Box dir="lib" />`, []] as const
+        ),
+        [box("name", `const file = name || "";`), `<Box dir="lib" />`, []],
+        [box("name", `const file = (name ?? "").trim();`), `<Box dir="lib" />`, []],
+        [box("name", "const [file] = useState(name);"), `<Box dir="lib" />`, []],
+        [box("name", "const file = useMemo(() => name, [name]);"), `<Box dir="lib" />`, []],
+        [box(`file = ""`), `<Box dir="lib" file={undefined} />`, []],
+        [box(`file = "a"`), `<Box dir="lib" />`, ["lib/a.ts"]],
+        [box("file"), `<Box dir="lib" file={other && "a"} />`, ["lib/a.ts"]],
+        [box("file"), `<Box dir="lib" file={other ? "a" : "b"} />`, ["lib/a.ts", "lib/b.ts"]],
+        [box(`file = ""`), `<Box dir="lib" file={other} />`, all],
+        [box("name", `const file = name || "";`), `<Box dir="lib" name={other} />`, all],
+        [url("name = globalThis.name"), `{url("lib", undefined)}`, all],
+        ...[
+          "slug(file)",
+          `file.split(".")[0]`,
+          `[file, "min"].join(".")`,
+          "names[file]",
+          `file.endsWith(".js") ? file.slice(0, -3) : file`,
+          `file.replace(" ", "-")`,
+        ].flatMap((name) => {
+          const code = `import { slug } from "../ui/slug"; const names = globalThis.names;
+            ${box("file").replace("${file}", `\${${name}}`)}`;
+          return [
+            [code, `<Box dir="lib" />`, []],
+            [code, `<Box dir="lib" file={other} />`, all],
+          ] as const;
+        }),
+        [box("name, title", "const file = name || title;"), `<Box dir="lib" name={other} />`, all],
+        [
+          box("name").replace("${file}", "${slug(name, sign)}").replace("name }", "name, sign }")
+            .replace("file ?", "name ?") + ` const slug = globalThis.slug;`,
+          `<Box dir="lib" name={other} />`,
+          all,
+        ],
+        [
+          `let link = (dir, name) => \`/_vf_modules/\${dir}/\${name}.js\`; link = other;`,
+          `{link("lib", other)}`,
+          [],
+        ],
+        [
+          `${url("name")} const Input = () => { const ref = useRef(null);
+            return <input ref={ref} onBlur={() => import(url("lib", ref.current.value))} />; };`,
+          "<Input />",
+          all,
+        ],
+        [
+          `${url("name")} const Input = () => { const [text, setText] = useState("");
+            return <input onChange={(event) => setText(event.target.value)}
+              onBlur={() => import(url("lib", text))} />; };`,
+          "<Input />",
+          all,
+        ],
+        [method, `{api.url("lib", other)}`, all],
+        [`${method} ({ url: api.url } = other);`, `{api.url("lib", other)}`, []],
+        [`${method} [api.url] = other;`, `{api.url("lib", other)}`, []],
+        [
+          method.replace("{ url", "{ set(value) { this.url = value; }, url"),
+          `{api.url("lib", other)}`,
+          [],
+        ],
+      ] as const
+    ) {
+      const page = `import { useMemo, useRef, useState } from "react";
+        const other = globalThis.other; ${code} export default () => <p>${used}</p>;`;
+      const paths = await collectPaths({ ...files, "pages/index.tsx": page });
+      assertEquals(paths.filter((path) => path !== "pages/index.tsx"), [...expected], code + used);
+    }
+  });
+
+  it("reads some folders only where an address names them", async () => {
+    const url = "const url = (dir, name) => `/_vf_modules/${dir}/${name}.js`;";
+    const load = (address: string) => `await fetch(${address});`;
+    const pages: Record<string, (code: string, address: string) => string> = {
+      "pages/index.tsx": (code, address) =>
+        `${code} export default () => <button onClick={async () => { ${load(address)} }} />;`,
+      "app/page.tsx": (code, address) =>
+        `${code} export default async () => { ${load(address)} return null; };`,
+    };
+    for (const [page, write] of Object.entries(pages)) {
+      for (const folder of ["server", "src/server", "middleware", "_private", "widgets"]) {
+        const collect = async (code: string, address: string) => {
+          const paths = await collectPaths(
+            {
+              [`${folder}/a.ts`]: "",
+              [page]: `import { useId } from "react"; export const id = useId;
+                const key = globalThis.key; ${write(code, address)}`,
+            },
+            {},
+            page.startsWith("app"),
+          );
+          return paths.includes(`${folder}/a.ts`);
+        };
+        const isOpen = folder === "widgets";
+        const dir = `const DIR = "${folder}"; globalThis.use(DIR);`;
+        assertEquals(await collect("", `\`/_vf_modules/${folder}/\${key}.js\``), true, folder);
+        assertEquals(await collect(dir, "`/_vf_modules/${DIR}/${key}.js`"), isOpen, folder);
+        const isPassed = isOpen && page.startsWith("pages");
+        assertEquals(await collect(url, `url("${folder}", key)`), isPassed, folder);
+      }
+    }
+  });
+
   it("follows script texts that a page imports", async () => {
     const element = (name: string) =>
       `export default () => <script type="module">{${name}}</script>;`;

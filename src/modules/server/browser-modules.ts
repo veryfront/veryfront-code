@@ -188,7 +188,7 @@ interface FileImports {
   prefixes: readonly string[];
   /** Number of computed imports without any fixed start. */
   unknown: number;
-  /** Addresses in browser code with the texts that its constants hold and its calls pass. */
+  /** Addresses with the texts of constants. In browser code also with those that calls pass. */
   passed: Addresses;
   /** Addresses that code puts together from paths in the same file. */
   completed: readonly string[];
@@ -197,10 +197,16 @@ interface FileImports {
   /** Imported values that a script uses as its text. */
   textSources: readonly TextSource[];
   /** Addresses that only the data functions of a page name. */
-  data?: Addresses;
+  data?: DataAddresses;
 }
 
+type DataAddresses = Pick<FileImports, "addresses" | "addressPatterns" | "passed">;
+type PathFilter = (path: string) => boolean;
 type Audience = "browser" | "server";
+
+/** Folders that only an address with the folder written in it can open. */
+const WRITTEN_ONLY_FOLDER = /(?:^|\/)(?:server|middleware|_private)\//;
+const isOpenFolder: PathFilter = (path) => !WRITTEN_ONLY_FOLDER.test(path);
 
 const NO_ADDRESSES: Addresses = Object.freeze({ addresses: [], addressPatterns: [] });
 const NO_IMPORTS: FileImports = Object.freeze({
@@ -702,26 +708,26 @@ async function parseFileImports(source: string, audience: Audience): Promise<Fil
     : source.includes(MODULE_ROOT);
   const program = usesValues ? await parseCode(source) : null;
   const inlined = program ? findAddresses(inlineConstants(program, source)) : NO_ADDRESSES;
-  const written = { specifiers, named, prefixes, unknown, ...joinAddresses(found, inlined) };
+  const written = { specifiers, named, prefixes, unknown, ...found, passed: inlined };
   const values = program && isBrowser ? CodeValues.from(program, source) : null;
   if (!values) return { ...NO_IMPORTS, ...written };
   const { scripts, passed, ...paths } = values.readModulePaths();
   return {
     ...written,
     ...joinAddresses(written, findScriptTextImports(scripts.join("\n"), [])),
-    passed: findAddresses(passed),
+    passed: joinAddresses(inlined, findAddresses(passed)),
     ...paths,
   };
 }
 
 /** Find the addresses that the data functions of a page name, which its script elements can use. */
-async function readDataAddresses(code: string, path: string): Promise<Addresses | undefined> {
+async function readDataAddresses(code: string, path: string): Promise<DataAddresses | undefined> {
   if (!SERVER_ONLY_EXPORTS.some((name) => code.includes(name))) return undefined;
-  const { addresses, addressPatterns } = await parseFileImports(
+  const { addresses, addressPatterns, passed } = await parseFileImports(
     await compileForBrowser(code, path),
     "server",
   );
-  return { addresses, addressPatterns };
+  return { addresses, addressPatterns, passed };
 }
 
 /**
@@ -1353,7 +1359,10 @@ class BrowserModuleCollector {
   #addScripts(texts: readonly string[]): void {
     const code = texts.map(toScript).join("\n");
     this.#addPageAddresses(
-      joinAddresses(findModuleAddresses(code), findScriptTextImports(code, [])),
+      {
+        ...joinAddresses(findModuleAddresses(code), findScriptTextImports(code, [])),
+        passed: NO_ADDRESSES,
+      },
     );
   }
 
@@ -1459,18 +1468,18 @@ class BrowserModuleCollector {
     }
     if (hasComputedImport && audience === "browser") this.#hasComputedImport = true;
     this.#addAddresses(imports);
-    if (audience === "browser") {
-      this.#addAddresses(imports.passed);
-      this.#addCompleted(imports, address);
-    }
+    this.#addAddresses(imports.passed, isOpenFolder);
+    if (audience === "browser") this.#addCompleted(imports, address);
     this.#addTextSources(imports.textSources, address, audience);
     if (imports.data) this.#addPageAddresses(imports.data);
   }
 
   /** The page can only use the addresses themselves, so other files stay unlisted. */
-  #addPageAddresses({ addresses, addressPatterns }: Addresses): void {
-    this.#addAddresses({ addresses, addressPatterns: [] });
-    for (const pattern of new Set(addressPatterns)) this.#addPatternFiles(pattern);
+  #addPageAddresses({ passed, ...written }: DataAddresses): void {
+    for (const [found, accepts] of [[written], [passed, isOpenFolder]] as const) {
+      this.#addAddresses({ ...found, addressPatterns: [] }, accepts);
+      for (const pattern of new Set(found.addressPatterns)) this.#addPatternFiles(pattern, accepts);
+    }
   }
 
   /** Add every file that a computed import can name. */
@@ -1482,29 +1491,31 @@ class BrowserModuleCollector {
   }
 
   /** Add what strings and script elements name. */
-  #addAddresses({ addresses, addressPatterns }: Addresses): void {
-    for (const pattern of new Set(addressPatterns)) this.#addAddressPattern(pattern);
+  #addAddresses({ addresses, addressPatterns }: Addresses, accepts?: PathFilter): void {
+    for (const pattern of new Set(addressPatterns)) this.#addAddressPattern(pattern, accepts);
     for (const address of new Set(addresses)) {
       const { files, folder } = resolveAddress(address, this.#paths, "browser");
-      for (const target of files) this.#add(target, "browser", folder);
+      for (const target of files) {
+        if (accepts?.(target) !== false) this.#add(target, "browser", folder);
+      }
     }
   }
 
-  #addAddressPattern(pattern: string): void {
+  #addAddressPattern(pattern: string, accepts?: PathFilter): void {
     this.#hasComputedImport = true;
-    this.#addPatternFiles(pattern);
+    this.#addPatternFiles(pattern, accepts);
   }
 
-  #addPatternFiles(pattern: string): void {
+  #addPatternFiles(pattern: string, accepts?: PathFilter): void {
     let split = splitAddressPattern(pattern);
     if (split === null) return;
     // Matching is slow, so a project with very many patterns gets whole folders.
     if (this.#addressPatterns.size >= MAX_ADDRESS_PATTERNS) split = { ...split, name: UNREAD_REST };
-    const key = split.folder + split.name;
+    const key = split.folder + split.name + (accepts ? "\0passed" : "");
     if (this.#addressPatterns.has(key)) return;
     this.#addressPatterns.add(key);
     for (const target of resolveAddressPattern(split, this.#sortedPaths)) {
-      this.#add(target, "browser");
+      if (accepts?.(target) !== false) this.#add(target, "browser");
     }
   }
 

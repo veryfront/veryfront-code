@@ -93,6 +93,23 @@ const VALUE_PARTS: Readonly<Record<string, readonly string[]>> = {
   SpreadElement: ["argument"],
 };
 const ITEM_METHODS = new Set(["find", "at", "pop", "shift"]);
+/** Methods of a text. A name that is empty or left out counts as missing after them, too. */
+const TEXT_METHODS = new Set([
+  "concat",
+  "normalize",
+  "padEnd",
+  "padStart",
+  "replace",
+  "replaceAll",
+  "slice",
+  "substring",
+  "toLowerCase",
+  "toString",
+  "toUpperCase",
+  "trim",
+  "trimEnd",
+  "trimStart",
+]);
 
 /** An imported value. The path starts with the name of the export. */
 export interface TextSource {
@@ -280,14 +297,17 @@ function isServerAction(node: ASTNode): boolean {
       .some((directive) => child(directive, "value")?.value === "use server");
 }
 
+function isUndefined(node: ASTNode): boolean {
+  return (isType(node, "UnaryExpression") && node.operator === "void") ||
+    (isType(node, "Identifier") && node.name === "undefined");
+}
+
 /** Whether a value is left out: `null`, `undefined` or `false`, which can be written as `!1`. */
 function isLeftOut(node: ASTNode): boolean {
-  if (isType(node, "UnaryExpression")) {
-    return node.operator === "void" ||
-      (node.operator === "!" && child(node, "argument")?.value === 1);
-  }
-  return isType(node, "NullLiteral") || (isType(node, "BooleanLiteral") && node.value === false) ||
-    (isType(node, "Identifier") && node.name === "undefined");
+  if (isUndefined(node) || isType(node, "NullLiteral")) return true;
+  return isType(node, "UnaryExpression")
+    ? node.operator === "!" && child(node, "argument")?.value === 1
+    : isType(node, "BooleanLiteral") && node.value === false;
 }
 
 function isJoin(node: ASTNode | undefined): boolean {
@@ -351,6 +371,24 @@ function findChoices(parts: readonly Texts[]): Texts[] {
     isInQuery = texts.every((text) => /[?#]/.test(text));
   }
   return choices;
+}
+
+function isMissing({ texts, sources, canBeEmpty }: Texts): boolean {
+  return texts.size + sources.length === 0 && canBeEmpty === true;
+}
+
+/** Whether a value is empty or left out. */
+function isBlank(value: Texts): boolean {
+  return isMissing(value) || (value.sources.length === 0 && value.texts.size === 1 &&
+    value.texts.has(""));
+}
+
+/** Whether a value can be a text that the file does not show. */
+function isOpen(value: Texts): boolean {
+  if (value.sources.length > 0 || value.texts.size >= MAX_TEXTS) return true;
+  return value.texts.size === 0
+    ? !isMissing(value)
+    : [...value.texts].some((text) => text.includes(UNKNOWN));
 }
 
 /** Whether a default can take the place of a value. */
@@ -424,6 +462,8 @@ export class CodeValues {
   readonly #changes: ASTNode[] = [];
   /** Names of properties that code changes in an object that is not known. */
   readonly #changedKeys = new Set<string>();
+  /** Each use of `this`. */
+  readonly #selves: ASTNode[] = [];
   #changeSteps = 0;
   /** Expressions whose changes are found. The value says whether their items change too. */
   readonly #changedParts = new Map<ASTNode, boolean>();
@@ -511,6 +551,8 @@ export class CodeValues {
 
   /** Write constants, and per call the fixed texts it passes, into the addresses that use them. */
   #inlinePassed(): string[] {
+    if (this.#steps > MAX_STEPS) this.#known.clear();
+    this.#steps = 0;
     const passed = new Set<string>();
     let length = 0;
     for (const join of this.#joins) {
@@ -532,7 +574,11 @@ export class CodeValues {
   #inlineTexts(join: ASTNode, calls: Callers): string {
     let inlined = "";
     let end = join.start ?? 0;
-    for (const [node, text] of this.#listFixedParts(join, calls)) {
+    const fixed = this.#listFixedParts(join, calls);
+    if (calls.length > 0 && !this.#needsFolder(join, calls, new Set(fixed.map(([node]) => node)))) {
+      return "";
+    }
+    for (const [node, text] of fixed) {
       if (text === undefined) return ""; // The code does not load anything without this part.
       const isInTemplate = isType(this.#parents.get(node), "TemplateLiteral");
       const start = node.start! - (isInTemplate ? 2 : 0); // `${`
@@ -543,6 +589,101 @@ export class CodeValues {
     const next = readNextCode(this.#code, join.end!);
     const address = joinFixedTexts(inlined + this.#code.slice(end, join.end!) + next);
     return address.includes("/_vf_modules/") ? address : "";
+  }
+
+  /** Whether some calls leave the name of the file open, so that any file of a folder can load. */
+  #needsFolder(join: ASTNode, calls: Callers, fixed: ReadonlySet<ASTNode>): boolean {
+    let context: CallContext | null = null;
+    for (const call of calls.toReversed()) {
+      context = this.#getContext(call, context);
+      if (!context) return false;
+    }
+    let isFixed = true;
+    for (const part of this.#listLeaves(join, fixed)) {
+      if (typeof part === "string") {
+        if (/[?#]/.test(part)) break;
+        continue;
+      }
+      if (part && fixed.has(part)) continue;
+      isFixed = false;
+      const outer = this.#context;
+      this.#context = context;
+      try {
+        if (this.#isOpenName(part)) return true;
+      } finally {
+        this.#context = outer;
+      }
+    }
+    return isFixed;
+  }
+
+  /**
+   * Whether an expression can be a name that the file does not show. `slug(name)` cannot
+   * when `name` is left out.
+   */
+  #isOpenName(node: ASTNode | undefined, depth = 0): boolean {
+    if (!node || depth > MAX_DEPTH) return false;
+    const value = this.#read(node, []);
+    if (this.#steps > MAX_STEPS || !isOpen(value)) return false;
+    const choices = this.#listChoices(node);
+    if (choices) return choices.some((choice) => this.#isOpenName(choice, depth + 1));
+    const inputs = this.#listInputs(node).map((input) => this.#read(input, []));
+    if (inputs.length === 0) return true;
+    return !isBlank(inputs[0]!) && (inputs.some(isOpen) || !inputs.some(isBlank));
+  }
+
+  /** List what an expression can stand for. */
+  #listChoices(node: ASTNode): (ASTNode | undefined)[] | undefined {
+    if (isType(node, "ConditionalExpression")) {
+      return [child(node, "consequent"), child(node, "alternate")];
+    }
+    if (isType(node, "LogicalExpression")) {
+      return node.operator === "&&"
+        ? [child(node, "right")]
+        : [child(node, "left"), child(node, "right")];
+    }
+    const value = isType(node, "Identifier") && !this.#find(node)?.isChanged
+      ? this.#findValue(node)
+      : undefined;
+    return value && [value];
+  }
+
+  /** List the values that an expression is made of, without the functions it calls. */
+  #listInputs(node: ASTNode): ASTNode[] {
+    if (isCall(node)) {
+      const callee = child(node, "callee");
+      const object = isMember(callee) ? child(callee, "object") : undefined;
+      const parts = [this.#isToolbox(object) ? undefined : object, ...children(node, "arguments")];
+      return parts.flatMap((part) => part ? this.#listInputs(part) : []);
+    }
+    if (isMember(node)) {
+      const key = node.computed ? child(node, "property") : undefined;
+      const keys = key ? this.#listInputs(key) : [];
+      return [
+        ...keys,
+        ...(this.#findRoot(node) ? [node] : this.#listInputs(child(node, "object")!)),
+      ];
+    }
+    if (isType(node, "Identifier", "LogicalExpression", "ConditionalExpression")) return [node];
+    if (isType(node, "ObjectProperty")) return this.#listInputs(child(node, "value")!);
+    if (isFunction(node)) return this.#listInputs(child(node, "body")!);
+    return [...eachChild(node)].flatMap((part) => this.#listInputs(part));
+  }
+
+  /** Whether this names functions, such as `Math` or an import, and no value. */
+  #isToolbox(node: ASTNode | undefined): boolean {
+    if (!isType(node, "Identifier")) return false;
+    const binding = this.#find(node);
+    return !binding || !!binding.imported || isType(this.#findValue(node), "ObjectExpression");
+  }
+
+  /** List the parts of an address, also of the joined texts in it that are not fixed. */
+  #listLeaves(join: ASTNode, fixed: ReadonlySet<ASTNode>): (string | ASTNode | undefined)[] {
+    return (this.#listPartNodes(join) ?? [undefined]).flatMap((part) => {
+      if (typeof part === "string" || !part || fixed.has(part)) return [part];
+      if (isType(part, "StringLiteral")) return [String(part.value)];
+      return isJoin(part) ? this.#listLeaves(part, fixed) : [part];
+    });
   }
 
   /** List the calls in browser code that some functions run for, each with the calls around it. */
@@ -566,11 +707,20 @@ export class CodeValues {
     let calls = this.#browserCalls.get(owner);
     if (!calls) {
       calls = [...this.#findCalls(owner), ...this.#findMethodCalls(owner)].filter((call) =>
-        isCall(call.node) && !call.list && !this.#isDataCode(call.node)
+        isCall(call.node) && !call.list && !this.#isDataCode(call.node) &&
+        this.#isSteady(call.node)
       );
       this.#browserCalls.set(owner, calls);
     }
     return calls;
+  }
+
+  /** Whether a call can only run one function, as its name never gets another value. */
+  #isSteady(call: ASTNode): boolean {
+    const isElement = ELEMENT_FACTORIES.has(this.#readCalled(call) ?? "");
+    const called = isElement ? children(call, "arguments")[0] : child(call, "callee");
+    const binding = isType(called, "Identifier") ? this.#find(called) : undefined;
+    return !binding || (!binding.isChanged && binding.sources.length <= 1);
   }
 
   /** Find calls such as `api.load(…)` for a function in `const api = { load: … }`. */
@@ -587,10 +737,22 @@ export class CodeValues {
         (unnamed.at(-1)?.start ?? 0) > item.start!;
       const value = child(item, "value");
       const isChanged = isType(value, "Identifier") && this.#find(value)?.sources.length !== 1;
-      if (isReplaced || isChanged || this.#findValue(name) !== object) return [];
+      const isOwn = this.#findValue(name) === object && this.#onlyReadsItself(object);
+      if (isReplaced || isChanged || !isOwn) return [];
       const calls = this.#listMethodCalls(this.#find(name!)!).get(key) ?? [];
-      return calls.map((node) => ({ node, owner, read: () => NOT_KNOWN }));
+      return calls.map((node) => ({
+        node,
+        owner,
+        read: (index, path) => this.#readArgument(children(node, "arguments"), index, path),
+      }));
     });
+  }
+
+  /** Whether the methods of an object use `this` only for reading, such as `this.base`. */
+  #onlyReadsItself(object: ASTNode): boolean {
+    return this.#selves.every((self) =>
+      self.start! < object.start! || self.end! > object.end! || this.#findReadKey(self) !== ANY
+    );
   }
 
   /** List the calls of each method of an object. None when other code can replace a method. */
@@ -623,7 +785,9 @@ export class CodeValues {
     const member = this.#parents.get(use);
     if (!isMember(member) || member.object !== use) return ANY;
     const user = this.#parents.get(member);
-    const isWritten = user?.left === member || user?.operator === "delete";
+    const isWritten = user?.left === member || user?.operator === "delete" ||
+      isType(user, "UpdateExpression", "ArrayPattern", "RestElement") ||
+      (isType(user, "ObjectProperty") && isType(this.#parents.get(user), "ObjectPattern"));
     return isWritten ? ANY : readKey(member, "property");
   }
 
@@ -708,7 +872,7 @@ export class CodeValues {
     const inner = this.#findInnerValue(node);
     if (inner) {
       const text = this.#readFixedText(inner, calls, depth + 1);
-      if (!text && text !== null) return text; // `name.trim()` is as empty as `name`.
+      if (!text && text !== null) return text;
       if (text && !isCall(node)) return text;
     }
     const text = this.#readWrittenText(node, calls, depth);
@@ -742,13 +906,13 @@ export class CodeValues {
     }
     if (!isCall(node)) return undefined;
     const callee = child(node, "callee");
-    if (isMember(callee)) {
-      const isLonger = /^(?:concat|pad(?:Start|End))$/.test(readKey(callee, "property"));
-      return isLonger ? undefined : child(callee, "object");
-    }
-    const isText = isType(callee, "Identifier") && !this.#find(callee) &&
+    if (isMember(callee)) return child(callee, "object");
+    return this.#isTextFunction(callee) ? children(node, "arguments")[0] : undefined;
+  }
+
+  #isTextFunction(callee: ASTNode | undefined): boolean {
+    return isType(callee, "Identifier") && !this.#find(callee) &&
       /^(?:encodeURI(?:Component)?|String)$/.test(String(callee.name));
-    return isText ? children(node, "arguments")[0] : undefined;
   }
 
   #readFixedJoin(join: ASTNode, calls: Callers, depth: number): string | null | undefined {
@@ -773,7 +937,8 @@ export class CodeValues {
     for (const key of [...source.path, ...keys]) {
       if (value && !isLeftOut(value)) value = this.#findOnlyItem(value, key);
     }
-    return value === undefined && source.defaults ? null : value;
+    const isDefault = source.defaults && (value === undefined || (value && isUndefined(value)));
+    return isDefault ? null : value;
   }
 
   /** Find what a call passes for a parameter. A component gets its props. */
@@ -841,6 +1006,7 @@ export class CodeValues {
       this.#collect(node);
       if (isServerAction(node)) this.#serverNodes.add(node);
       if (node.type === "Identifier") identifiers.push(node);
+      if (node.type === "ThisExpression") this.#selves.push(node);
       for (const next of eachChild(node)) {
         this.#parents.set(next, node);
         if (this.#serverNodes.has(node)) this.#serverNodes.add(next);
@@ -850,7 +1016,7 @@ export class CodeValues {
       }
     }
     for (const node of identifiers) this.#find(node)?.references.push(node);
-    if (DATA_EXPORTS.some((name) => this.#exports.has(name))) {
+    if (this.#serverNodes.size > 0 || DATA_EXPORTS.some((name) => this.#exports.has(name))) {
       const declaredIn = this.#findDeclaredNames();
       this.#joinAssignments(declaredIn);
       this.#dataDeclarations = this.#findDataDeclarations(identifiers, declaredIn);
@@ -1124,7 +1290,7 @@ export class CodeValues {
     };
     for (const node of identifiers) {
       const binding = this.#isUse(node) ? this.#find(node) : undefined;
-      if (!binding?.isShared) continue;
+      if (!binding?.isShared || this.#serverNodes.has(node)) continue;
       const user = this.#declarations.get(node);
       if (!user) addName(binding);
       else uses.set(user, (uses.get(user) ?? new Set()).add(binding));
@@ -1415,7 +1581,7 @@ export class CodeValues {
       case "BooleanLiteral":
         return EMPTY;
       default:
-        return NOT_KNOWN;
+        return isLeftOut(node) ? EMPTY : NOT_KNOWN;
     }
   }
 
@@ -1614,7 +1780,7 @@ export class CodeValues {
 
   #readName(node: ASTNode, path: Path): Texts {
     const binding = this.#find(node);
-    if (!binding) return NOT_KNOWN;
+    if (!binding) return isUndefined(node) ? EMPTY : NOT_KNOWN;
     if (binding.imported) {
       const { specifier, name } = binding.imported;
       const from = name === ANY ? path : [name, ...path];
@@ -1759,10 +1925,7 @@ export class CodeValues {
     const called = this.#findFunction(callee);
     const values = children(node, "arguments");
     if (called) {
-      const read = (index: number, rest: Path) => {
-        const value = values[index];
-        return value ? this.#read(value, rest) : NOT_KNOWN;
-      };
+      const read = (index: number, rest: Path) => this.#readArgument(values, index, rest);
       return this.#readCallOf({ node, owner: called, read }, path);
     }
     const object = isMember(callee) ? child(callee, "object") : undefined;
@@ -1783,6 +1946,8 @@ export class CodeValues {
     values: readonly (ASTNode | undefined)[],
     path: Path,
   ): Texts | null {
+    const text = path.length === 0 ? this.#readTextMethod(name, object) : null;
+    if (text) return text;
     if (name === "get") return merge([EMPTY, this.#read(object, [VALUE, ...path])]);
     if (ITEM_METHODS.has(name)) return merge([EMPTY, this.#read(object, [ITEM, ...path])]);
     if (LIST_METHODS.has(name)) return this.#readListMethod(name, object, values, path);
@@ -1798,6 +1963,13 @@ export class CodeValues {
       this.#readCallOf({ node: call, owner: callback, list: object, read }, wanted);
     const returned = readItem(rest);
     return name === "map" ? returned : merge([returned, readItem([ITEM, ...rest])]);
+  }
+
+  /** Read what a method makes of a text that is empty or left out. */
+  #readTextMethod(name: string, object: ASTNode): Texts | null {
+    if (!TEXT_METHODS.has(name)) return null;
+    const text = this.#read(object, []);
+    return isBlank(text) ? text : null;
   }
 
   /** Read an item that a method such as `slice` or `concat` keeps in its new list. */
@@ -1893,12 +2065,18 @@ export class CodeValues {
     const [value] = values;
     const name = this.#readCalled(node);
     if (name === "String") return this.#read(value, path);
+    if (this.#isTextFunction(child(node, "callee"))) {
+      const text = this.#read(value, path);
+      return [...text.texts].every((part) => /^[\w.-]*$/.test(part)) ? text : NOT_KNOWN;
+    }
     if (name === "useState" || name === "useReducer") {
       return path[0] === "0" ? this.#readStateHook(node, path.slice(1)) : NOT_KNOWN;
     }
     if (name === "useRef") {
       if (path[0] !== "current") return NOT_KNOWN;
       const current = this.#read(value, path.slice(1));
+      // The page can put an element there.
+      if (path.length > 1 && isMissing(current)) return NOT_KNOWN;
       if (!this.#changedKeys.has("current")) return current;
       return merge([current, isRowKey(path[1]) ? OTHER_ROW : NOT_KNOWN]);
     }
@@ -2114,6 +2292,11 @@ export class CodeValues {
     return calls;
   }
 
+  #readArgument(values: readonly (ASTNode | undefined)[], index: number, path: Path): Texts {
+    const isMoved = values.slice(0, index + 1).some((value) => isType(value, "SpreadElement"));
+    return isMoved ? NOT_KNOWN : this.#read(values[index], path);
+  }
+
   /** Find the uses of a function, also under the other names that it gets. */
   #findUses(owner: ASTNode): ASTNode[] {
     const uses = new Set<ASTNode>();
@@ -2150,7 +2333,7 @@ export class CodeValues {
     if (!isCall(node)) return null;
     const values = children(node, "arguments");
     if (node.callee === use) {
-      return { node, owner, read: (index, path) => this.#read(values[index], path) };
+      return { node, owner, read: (index, path) => this.#readArgument(values, index, path) };
     }
     if (values[0] !== use) return null;
     const readFirst = (value: ASTNode | undefined, start: Path) => (index: number, path: Path) =>
