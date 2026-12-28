@@ -109,7 +109,8 @@ it("MarkdownPreviewHandler admits the resolver result before reading", async () 
 it("MarkdownPreviewHandler does not read a hidden file the resolver returns", async () => {
   const adapter = createMockAdapter();
   adapter.fs.files.set("/project/docs/.notes.md", "# Hidden");
-  adapter.fs.files.set("/project/docs/shown.md", "# Shown");
+  adapter.fs.files.set("/project/docs/notes.md", "# Shown");
+  adapter.fs.files.set("/project/pages/docs/notes.md", "# Page");
   const request = async (resolved: string) => {
     adapter.fs.resolveFile = (path) => Promise.resolve(path === "docs/notes.md" ? resolved : null);
     const result = await new MarkdownPreviewHandler().handle(
@@ -118,8 +119,29 @@ it("MarkdownPreviewHandler does not read a hidden file the resolver returns", as
     );
     return await result.response?.text() ?? "";
   };
-  assertStringIncludes(await request("docs/shown.md"), "Shown</h1>");
+  assertStringIncludes(await request("docs/notes.md"), "Shown</h1>");
+  adapter.fs.files.set("/project/docs/notes.mdx", "# Component");
+  assertEquals((await request("docs/notes.mdx")).includes("Component"), false);
+  // A page has an address of its own.
+  assertEquals((await request("pages/docs/notes.md")).includes("Page"), false);
   assertEquals((await request("docs/.notes.md")).includes("Hidden"), false);
+});
+
+it("MarkdownPreviewHandler leaves files of the page directories to page rendering", async () => {
+  const adapter = createMockAdapter();
+  for (const file of ["content/notes.md", "docs/notes.md"]) {
+    adapter.fs.files.set(`/project/${file}`, "# Notes");
+  }
+  const request = (pathname: string, directories: Record<string, string>) =>
+    new MarkdownPreviewHandler().handle(
+      new Request(`https://tenant.example${pathname}`),
+      makeCtx({ adapter, isLocalProject: true, securityConfig: null, config: { directories } }),
+    );
+  for (const pages of ["content", "./content/"]) {
+    assertEquals((await request("/content/notes.md", { pages })).continue, true, pages);
+    assertEquals((await request("/docs/notes.md", { pages })).response?.status, 200, pages);
+  }
+  assertEquals((await request("/docs/notes.md", { pages: "." })).response?.status, 200);
 });
 
 it("MarkdownPreviewHandler does not hand a hidden file to page rendering", async () => {

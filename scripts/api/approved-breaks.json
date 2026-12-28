@@ -253,6 +253,24 @@
     }
   },
   {
+    "reason": "The runtime SDK supports masked key lookup and models secret and stored timestamps on environment variable responses. The combined declarations retain the removed-name REST SDK changes and optional worker snapshot aliases, environment-serving metadata and schedule response fields from main; factory digests include the shared operations type.",
+    "migration": "Set secret to true on typed variable fixtures, keep values masked and allow absent timestamps. Add lookupEnvironmentVariables returning data and missing to full runtime client mocks. Follow the REST SDK removed-name table and API key replay guidance in the changelog for the carried changes. Follow the schedule response fixture guidance in the changelog for the carried schedule fields.",
+    "breaks": [
+      "./api/agents#createAgentsApi changed",
+      "./api/execution#createExecutionApi changed",
+      "./api/identity-access#createIdentityAccessApi changed",
+      "./api/runtime#createRuntimeApi changed",
+      "src/api/contract/api.generated#operations changed"
+    ],
+    "digests": {
+      "./api/agents#createAgentsApi changed": "fadc395b4dfb",
+      "./api/execution#createExecutionApi changed": "3be461ffddcf",
+      "./api/identity-access#createIdentityAccessApi changed": "b1f1865dfa76",
+      "./api/runtime#createRuntimeApi changed": "593ddf66ba07",
+      "src/api/contract/api.generated#operations changed": "f799f59b0bea"
+    }
+  },
+  {
     "reason": "The REST SDK no longer describes operations and second names that the Veryfront API has removed.",
     "migration": "Use the current name listed for each operation in the changelog. The API refuses the old request names and no longer returns the old response names.",
     "breaks": [
@@ -423,11 +441,11 @@
       "src/api/contract/api.generated#operations changed"
     ],
     "digests": {
-      "./api/agents#createAgentsApi changed": "07e5732caf0a",
-      "./api/execution#createExecutionApi changed": "a08873d6fa7a",
-      "./api/identity-access#createIdentityAccessApi changed": "a3a3db2a77f7",
-      "./api/runtime#createRuntimeApi changed": "433f410de6c1",
-      "src/api/contract/api.generated#operations changed": "39464db429eb"
+      "./api/agents#createAgentsApi changed": "261fd8205f77",
+      "./api/execution#createExecutionApi changed": "cb2451402497",
+      "./api/identity-access#createIdentityAccessApi changed": "5a6569207d07",
+      "./api/runtime#createRuntimeApi changed": "e2f5afe4dba0",
+      "src/api/contract/api.generated#operations changed": "536256c8afe3"
     }
   }
 ]

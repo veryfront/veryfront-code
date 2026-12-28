@@ -7297,6 +7297,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/projects/{project_reference}/environments/{environment_id}/variable-keys": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Look up environment variables
+     * @description Check up to 100 keys in one environment and return masked variables and missing keys in request order. Requires project.env_vars.read.
+     */
+    get: operations["lookupEnvironmentVariables"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/projects/{project_reference}/environments/{environment_id}/variables/{key}": {
     parameters: {
       query?: never;
@@ -78152,6 +78172,23 @@ export interface operations {
               /** @enum {string} */
               value: "********";
               has_value: boolean;
+              /**
+               * @description All environment variables are secret.
+               * @enum {boolean}
+               */
+              secret: true;
+              /**
+               * Format: date-time
+               * @description When the variable was created, if recorded.
+               * @example 2026-01-01T00:00:00.123Z
+               */
+              created_at?: string;
+              /**
+               * Format: date-time
+               * @description When the variable last changed, if recorded.
+               * @example 2026-01-01T00:00:00.123Z
+               */
+              updated_at?: string;
             }[];
             page_info: components["schemas"]["PageInfo"];
           };
@@ -78254,6 +78291,23 @@ export interface operations {
             /** @enum {string} */
             value: "********";
             has_value: boolean;
+            /**
+             * @description All environment variables are secret.
+             * @enum {boolean}
+             */
+            secret: true;
+            /**
+             * Format: date-time
+             * @description When the variable was created, if recorded.
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            created_at?: string;
+            /**
+             * Format: date-time
+             * @description When the variable last changed, if recorded.
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            updated_at?: string;
           };
         };
       };
@@ -78322,6 +78376,119 @@ export interface operations {
       };
     };
   };
+  lookupEnvironmentVariables: {
+    parameters: {
+      query: {
+        /** @description Comma-separated keys, up to 100 of at most 255 characters each. The decoded value must fit in 4096 bytes when re-encoded with encodeURIComponent, including %2C for each comma. Surrounding spaces, blank entries and duplicates are ignored. */
+        keys: string;
+      };
+      header?: never;
+      path: {
+        project_reference: string;
+        /** @description Environment ID containing the variable. */
+        environment_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Masked environment variables and missing keys */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            /** @description Matching variables in request order, with values masked. */
+            data: {
+              /** Format: uuid */
+              id: string;
+              key: string;
+              /**
+               * @description Always masked. Secret values are never returned.
+               * @enum {string}
+               */
+              value: "********";
+              has_value: boolean;
+              /**
+               * @description All environment variables are secret.
+               * @enum {boolean}
+               */
+              secret: true;
+              /**
+               * Format: date-time
+               * @description When the variable was created, if recorded.
+               * @example 2026-01-01T00:00:00.123Z
+               */
+              created_at?: string;
+              /**
+               * Format: date-time
+               * @description When the variable last changed, if recorded.
+               * @example 2026-01-01T00:00:00.123Z
+               */
+              updated_at?: string;
+            }[];
+            /** @description Requested keys absent from the environment, in request order. */
+            missing: string[];
+          };
+        };
+      };
+      /** @description Bad request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description The request was not processed because authentication is temporarily unavailable. Retry shortly. */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
   getEnvironmentVariable: {
     parameters: {
       query?: never;
@@ -78350,6 +78517,23 @@ export interface operations {
             /** @enum {string} */
             value: "********";
             has_value: boolean;
+            /**
+             * @description All environment variables are secret.
+             * @enum {boolean}
+             */
+            secret: true;
+            /**
+             * Format: date-time
+             * @description When the variable was created, if recorded.
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            created_at?: string;
+            /**
+             * Format: date-time
+             * @description When the variable last changed, if recorded.
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            updated_at?: string;
           };
         };
       };
@@ -78449,6 +78633,23 @@ export interface operations {
             /** @enum {string} */
             value: "********";
             has_value: boolean;
+            /**
+             * @description All environment variables are secret.
+             * @enum {boolean}
+             */
+            secret: true;
+            /**
+             * Format: date-time
+             * @description When the variable was created, if recorded.
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            created_at?: string;
+            /**
+             * Format: date-time
+             * @description When the variable last changed, if recorded.
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            updated_at?: string;
           };
         };
       };
@@ -78639,6 +78840,23 @@ export interface operations {
             /** @enum {string} */
             value: "********";
             has_value: boolean;
+            /**
+             * @description All environment variables are secret.
+             * @enum {boolean}
+             */
+            secret: true;
+            /**
+             * Format: date-time
+             * @description When the variable was created, if recorded.
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            created_at?: string;
+            /**
+             * Format: date-time
+             * @description When the variable last changed, if recorded.
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            updated_at?: string;
           };
         };
       };

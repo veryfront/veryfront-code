@@ -21,6 +21,24 @@ Affected exports
 - `./api/identity-access#createIdentityAccessApi changed`
 - `./api/runtime#createRuntimeApi changed`
 
+### Breaking: Environment variable response fixtures require `secret: true`
+
+Set `secret: true` on typed variable fixtures for create, get, update, write
+and list responses. Keep `value` masked as `"********"`. Older variables can
+omit `created_at` and `updated_at`.
+
+If you mock the full client returned by `createRuntimeApi`, add
+`lookupEnvironmentVariables`. Pass up to 100 comma-separated keys in
+`query.keys` and read masked matches from `data` and absent keys from `missing`.
+
+Affected exports
+
+- `./api/runtime#createRuntimeApi changed`
+- `src/api/contract/api.generated#operations changed`
+- `./api/identity-access#createIdentityAccessApi changed` (follow the API key migration below)
+- `./api/agents#createAgentsApi changed` (follow the removed-name migration below)
+- `./api/execution#createExecutionApi changed` (follow the removed-name migration below)
+
 ### Added: Schedule health and next-run fields in REST responses
 
 Schedule list, get, update and create responses expose `health_status`,

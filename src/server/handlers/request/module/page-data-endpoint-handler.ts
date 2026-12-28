@@ -1,4 +1,5 @@
 import type { HandlerContext, HandlerResult } from "../../types.ts";
+import { isPageAddress } from "../route-visibility-policy.ts";
 import { computeEtag, hasMatchingEtag } from "../../utils/etag.ts";
 import { ResponseBuilder } from "#veryfront/security/index.ts";
 import { getRendererForProject, type RendererAdapter } from "../../../shared/renderer-factory.ts";
@@ -164,6 +165,17 @@ export function handlePageDataEndpoint(
         const slug = pathname
           .replace("/_veryfront/page-data/", "")
           .replace(/\.json$/, "") || "";
+
+        // Only the page's own address names it here.
+        if (!isPageAddress(slug)) {
+          return respondPageData(
+            ResponseBuilder.json({ error: "Page not found", status: 404 }, req, {
+              securityConfig: ctx.securityConfig,
+              corsConfig: ctx.securityConfig?.cors,
+              status: 404,
+            }),
+          );
+        }
 
         const requested = readSnapshotHeader(req.headers);
         const dependencySource = createHandlerDependencyPinningSource(ctx);
