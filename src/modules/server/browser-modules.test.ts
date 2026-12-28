@@ -1077,6 +1077,23 @@ describe("browser modules", () => {
       const paths = await collectPaths({ ...files, "pages/index.tsx": page });
       assertEquals(paths, ["pages/index.tsx", ...folder], page);
     }
+    // A folder that a function only returns is passed to it, and no constant.
+    for (
+      const [code, dir] of [
+        [`const pick = (dir) => dir; const DIR = pick("widgets");`, "DIR"],
+        ['const pick = (dir) => `${dir}`; const DIR = pick("widgets");', "DIR"],
+        [`const pick = (dir) => ({ dir }); const C = pick("widgets");`, "C.dir"],
+        [`const pick = (dir = "widgets") => dir; const DIR = pick();`, "DIR"],
+        [`const pick = (key) => ({ a: "widgets" })[key]; const DIR = pick("a");`, "DIR"],
+      ] as const
+    ) {
+      for (const [file, expected] of [["${name}", []], ["a", ["widgets/a.ts"]]] as const) {
+        const page = `import { useId } from "react"; export const id = useId; ${code}
+          export default ({ name }) => <script src={\`/_vf_modules/\${${dir}}/${file}.js\`} />;`;
+        const paths = await collectPaths({ ...files, "pages/index.tsx": page });
+        assertEquals(paths, ["pages/index.tsx", ...expected], page);
+      }
+    }
     for (const hook of ["state = useMemo(() => (VALUE), [name])", "[state] = useState(VALUE)"]) {
       for (const [folderName, expected] of [[`"widgets"`, folder], ["props.dir", []]] as const) {
         const page = `import { useMemo, useState } from "react";

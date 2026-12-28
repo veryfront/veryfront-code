@@ -2395,10 +2395,10 @@ export class CodeValues {
   }
 
   #readParameter(owner: ASTNode, index: number, path: Path): Texts {
+    if (this.#skipsCalls) return NOT_KNOWN;
     let context = this.#context;
     while (context && context.call.owner !== owner) context = context.parent;
     const found = context;
-    if (!found && this.#skipsCalls) return NOT_KNOWN;
     return found
       ? this.#readIn(found.parent, () => found.call.read(index, path))
       : this.#readIn(null, () => this.#readAllPassed(owner, index, path));
