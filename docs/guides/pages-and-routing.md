@@ -274,8 +274,9 @@ secrets in files that only the server loads.
 
 With [React Server Components](./configuration.md#experimental-features) turned
 on, App Router components stay on the server unless their file starts with
-`"use client"`. Add it to every component that uses state, effects or event
-handlers:
+`"use client"` or a client component imports them. Everything a client component
+imports is sent to the browser too. Add `"use client"` to components that use
+state, effects or event handlers:
 
 ```tsx
 "use client";
