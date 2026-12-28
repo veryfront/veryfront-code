@@ -1,7 +1,18 @@
 import "../../_helpers/context.ts";
 import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { type SiteRequest, withStoredSite } from "./stored-site.test-helpers.ts";
+import { computeHash } from "#veryfront/utils/hash-utils.ts";
+import {
+  type SiteRequest,
+  type StoredSite,
+  withStoredSite as withSite,
+} from "./stored-site.test-helpers.ts";
+
+/** Compiled pages stay on disk under their release, so other files need another release. */
+async function withStoredSite(site: StoredSite, run: (request: SiteRequest) => Promise<void>) {
+  const source = `v${(await computeHash(JSON.stringify(site.files))).slice(0, 12)}`;
+  await withSite({ ...site, source }, run);
+}
 
 const LAYOUT = {
   "app/layout.tsx":
@@ -23,12 +34,6 @@ export default function Reader({ children }) {
   const from = String(${hook}().query.utm_source ?? "nobody");
   return <div><a href={"/buy?code=" + from}>From {from}</a>{children ?? ${wrap}}</div>;
 }`;
-const visitorData = (outcome: string) =>
-  `export async function getServerData({ request }) {
-  const to = "/for-" + request.headers.get("x-visitor");
-  await new Promise((resolve) => setTimeout(resolve, 200));
-  ${outcome}
-}`;
 /** What a site may use to tell its visitors apart. */
 const VISITORS: Array<[string, (visitor: string) => Record<string, string>]> = [
   ["custom header", (visitor) => ({ "x-visitor": visitor })],
@@ -41,20 +46,24 @@ const VISITOR_PAGE = `export async function getServerData({ request }) {
   return { props: { top: top + "px" } };
 }
 export default ({ top }) => <p className={"pt-[" + top + "]"}>Hello</p>;`;
-/** Outcomes of server data that end the render. */
-const FAILURES: Array<[string, string]> = [
-  [
-    "redirect",
-    `${visitorData("return { redirect: { destination: to } };")}
-export default () => <p>Page</p>;`,
-  ],
-  ["error", `${visitorData("throw new Error(to);")}\nexport default () => <p>Page</p>;`],
-  ["thrown text", `${visitorData("throw to;")}\nexport default () => <p>Page</p>;`],
-  [
-    "error of the page",
-    `${visitorData("return { props: { to } };")}
-export default function Page({ to }) { throw new Error(to); }`,
-  ],
+/** A page that ends in `outcome` for the visitor "one" only. */
+const failsForOne = (outcome: string, pageOutcome = "") =>
+  `export async function getServerData({ request }) {
+  const visitor = request.headers.get("x-visitor");
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  if (visitor === "one") { ${outcome} }
+  return { props: { to: "for-" + visitor } };
+}
+export default function Page({ to }) {
+  if (to === "for-one") { ${pageOutcome} }
+  return <p>Page {to}</p>;
+}`;
+const FAILURES: Array<[string, number, string]> = [
+  ["redirect", 302, failsForOne('return { redirect: { destination: "/for-one" } };')],
+  ["not found", 404, failsForOne("return { notFound: true };")],
+  ["error", 500, failsForOne('throw new Error("for-one");')],
+  ["thrown text", 500, failsForOne('throw "for-one";')],
+  ["error of the page", 500, failsForOne("", 'throw new Error("for-one");')],
 ];
 const PLAIN = "export default function Page() { return <p>Plain {Math.random()}</p>; }";
 const CLIENT = '"use client";\n';
@@ -222,33 +231,38 @@ export default function Page() {
       });
     }
 
-    for (const [name, page] of FAILURES) {
-      it(`gives each visitor their own outcome: ${name}, ${environment}`, async () => {
-        const files = {
-          ...LAYOUT,
-          "app/error.tsx": `"use client";
-export default function Failed({ error }) { return <p>Failed {error.message}</p>; }`,
-          "app/list/page.tsx": page,
-        };
-        const site = { name: "outcome", router: "app", environment, files } as const;
+    for (
+      const [name, status, page, query] of FAILURES.flatMap((failure) => [
+        [...failure, "?utm_source=a"] as const,
+        [...failure, ""] as const,
+      ])
+    ) {
+      it(`gives each visitor their own outcome: ${name}${query}, ${environment}`, async () => {
+        const files = { ...LAYOUT, "app/list/page.tsx": page };
+        const site = {
+          name: `outcome-${name.replaceAll(" ", "-")}`,
+          router: "app",
+          environment,
+          files,
+        } as const;
         await withStoredSite(site, async (request) => {
           for (const address of ["/list", "/_veryfront/page-data/list.json"]) {
-            // The visits start together, first with a left-out param and then without.
-            await Promise.all(["one", "two", "three"].map(async (visitor, index) => {
-              const response = await request(
-                address + (index === 0 ? "?utm_source=a" : ""),
-                "GET",
-                {
+            // The visits start together, and the first one fails.
+            const [first, ...others] = await Promise.all(
+              ["one", "two", "three"].map((visitor, index) =>
+                request(address + (index === 0 ? query : ""), "GET", {
                   "x-visitor": visitor,
-                },
-              );
-              const seen = (response.headers.get("location") ?? "") + await response.text();
-              for (const other of ["one", "two", "three"]) {
-                if (other === visitor) continue;
-                assertEquals(seen.includes(`for-${other}`), false, `${address}: ${visitor}`);
-              }
-              if (address === "/list") assertStringIncludes(seen, `for-${visitor}`);
-            }));
+                })
+              ),
+            );
+            await first?.body?.cancel();
+            if (address === "/list") assertEquals(first?.status, status);
+            for (const [index, response] of others.entries()) {
+              const seen = await response.text();
+              assertEquals(response.status, 200, address);
+              assertStringIncludes(seen, `for-${["two", "three"][index]}`);
+              assertEquals(seen.includes("for-one"), false, address);
+            }
           }
         });
       });
