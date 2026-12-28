@@ -210,6 +210,32 @@ function isLoneMailHelper(
   );
 }
 
+function countResourceToolGroup(
+  tool: DeferredToolSummary,
+  prefix: string,
+  platform: Map<string, string[]>,
+  resources: ToolGroupSummary[],
+): ToolGroupSummary {
+  const names = platform.get(prefix) ?? [];
+  names[names.length] = tool.name;
+  platform.set(prefix, names);
+  const subgroup = readToolDiscoveryMetadata(tool)?.subgroup;
+  // Only include short, plain catalog labels on the same line as the query.
+  const label = subgroup && testPrivateRegExp(/^[A-Za-z0-9][A-Za-z0-9 -]{0,39}$/, subgroup)
+    ? subgroup
+    : undefined;
+  const group = countToolGroup(resources, prefix, label);
+  // A resource may also have narrower listings such as list_eval_runs.
+  // Offer only the exact resource listing present in this deferred catalog.
+  if (privateTextStartsWith(tool.name, "veryfront__list_")) {
+    const key = privateTextSlice(prefix, 0, -2);
+    const resource = privateTextSlice(key, privateTextLastIndexOf(key, "__") + 2);
+    const id = replacePrivateRegExp(/-/g, resource, "_");
+    if (tool.name === `veryfront__list_${id}`) group.listName = tool.name;
+  }
+  return group;
+}
+
 function createToolGroupMap(
   deferredTools: readonly DeferredToolSummary[],
   visibleToolNames: readonly string[],
@@ -236,24 +262,7 @@ function createToolGroupMap(
     }
     const prefix = toolGroupPrefix(tool);
     if (prefix && isPlatformResourceGroup(prefix)) {
-      const names = platform.get(prefix) ?? [];
-      names[names.length] = tool.name;
-      platform.set(prefix, names);
-      const subgroup = readToolDiscoveryMetadata(tool)?.subgroup;
-      // Only include short, plain catalog labels on the same line as the query.
-      const label = subgroup && testPrivateRegExp(/^[A-Za-z0-9][A-Za-z0-9 -]{0,39}$/, subgroup)
-        ? subgroup
-        : undefined;
-      const group = countToolGroup(resources, prefix, label);
-      // A resource may also have narrower listings such as list_eval_runs.
-      // Offer only the exact resource listing present in this deferred catalog.
-      if (privateTextStartsWith(tool.name, "veryfront__list_")) {
-        const key = privateTextSlice(prefix, 0, -2);
-        const resource = privateTextSlice(key, privateTextLastIndexOf(key, "__") + 2);
-        const id = replacePrivateRegExp(/-/g, resource, "_");
-        if (tool.name === `veryfront__list_${id}`) group.listName = tool.name;
-      }
-      toolGroups[index] = group;
+      toolGroups[index] = countResourceToolGroup(tool, prefix, platform, resources);
     }
   }
   const compact = resources.length > MAX_DEFERRED_TOOL_SUMMARIES;
