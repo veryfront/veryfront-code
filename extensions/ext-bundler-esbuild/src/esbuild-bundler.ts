@@ -65,6 +65,8 @@ function refreshServiceRestartBudget(): void {
     performance.now() - lastUnexpectedServiceLoss >= SERVICE_RESTART_COOLDOWN_MS
   ) {
     remainingServiceRestarts = MAX_SERVICE_RESTARTS;
+    // A later quiet interval can replenish a restart spent by delayed recovery.
+    lastUnexpectedServiceLoss = performance.now();
   }
 }
 
@@ -545,7 +547,8 @@ function recordUnexpectedManagedServiceLoss(
   if (service.expectedClose || service.lossRecorded) return;
   service.lossRecorded = true;
   refreshServiceRestartBudget();
-  lastUnexpectedServiceLoss = performance.now();
+  // Only losses charged to the burst budget start its quiet interval.
+  if (!service.answerRefused) lastUnexpectedServiceLoss = performance.now();
   esbuildServiceLost = true;
   esbuildServiceLostToAnswer = service.answerRefused === true;
   esbuildServiceLostDetail = esbuildServiceLostToAnswer
