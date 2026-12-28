@@ -166,6 +166,10 @@ describe("browser modules", () => {
           "deno.json": `{"importMap":"./maps/a.json"}`,
           "maps/a.json": `{"imports":{"s":"../lib/secret.ts"}}`,
         }],
+        ["an alias that also matches another file", `import v from "~/secret";`, {
+          "tsconfig.json": `{"compilerOptions":{"baseUrl":"./lib","paths":{"~/*":["./*"]}}}`,
+          "components/secret.tsx": `export default () => null;`,
+        }],
         ["an overriding scope", `import v from "#s";`, {
           "deno.json":
             `{"imports":{"#s":"@/lib/find.ts"},"scopes":{"./tools/":{"#s":"./lib/secret.ts"}}}`,

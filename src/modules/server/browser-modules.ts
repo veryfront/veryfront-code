@@ -494,6 +494,8 @@ class BrowserModuleCollector {
     files: new Set<string>(),
     /** Text of every file that can declare aliases. */
     config: "",
+    /** Files by the end of their path. */
+    matches: new Map<string, readonly string[]>(),
   };
   /** Files that must not be added as loose files. Null while entries are followed. */
   #notLoose: ReadonlySet<string> | null = null;
@@ -627,6 +629,9 @@ class BrowserModuleCollector {
     const missing: string[] = [];
     for (const specifier of imports.specifiers) {
       const hasAlias = this.#resolveServerAliases(specifier, targets);
+      if (!/^\.{0,2}\//.test(specifier) && !this.#isPackage(specifier)) {
+        for (const file of this.#findByName(specifier)) targets.add(file);
+      }
       if (unresolved.has(specifier) && !hasAlias && !this.#isPackage(specifier)) {
         missing.push(specifier);
       }
@@ -634,8 +639,13 @@ class BrowserModuleCollector {
     const shared = serverOnly ? 0 : this.#computed.get(path) ?? 0;
     const known = serverOnly ? undefined : this.#unresolved.get(path);
     const metaPaths = serverOnly ? imports.metaPaths : 0;
-    if (computed + metaPaths > shared || missing.some((specifier) => !known?.has(specifier))) {
+    const unknown = missing.find((specifier) => !known?.has(specifier));
+    if (computed + metaPaths > shared || unknown !== undefined) {
       files.computed = true;
+      logger.warn("Computed imports can only load listed files because of a server file", {
+        path,
+        specifier: unknown ?? null,
+      });
     }
     return targets;
   }
@@ -693,6 +703,24 @@ class BrowserModuleCollector {
       }
     }
     return found;
+  }
+
+  /**
+   * Every file that ends like an aliased specifier. An alias may stand for a
+   * different folder than the one a lookup finds first.
+   */
+  #findByName(specifier: string): readonly string[] {
+    const name = specifier.slice(specifier.indexOf("/") + 1).replace(SERVER_SCRIPT_FILE, "");
+    if (!specifier.includes("/") || name === "") return [];
+    let files = this.#serverNames.matches.get(name);
+    if (!files) {
+      files = [...this.#paths].filter((path) => {
+        const stem = `/${path.replace(SERVER_SCRIPT_FILE, "")}`;
+        return stem.endsWith(`/${name}`) || stem.endsWith(`/${name}/index`);
+      });
+      this.#serverNames.matches.set(name, files);
+    }
+    return files;
   }
 
   /** True when a specifier is known not to name a project file. */
