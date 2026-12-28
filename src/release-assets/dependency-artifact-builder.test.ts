@@ -283,20 +283,32 @@ describe("release-assets/dependency-artifact-builder", () => {
     assertEquals(deniedCalls, [rootUrl]);
   });
 
-  it("fails cyclic closures without uploading a partial graph", async () => {
+  it("bundles cyclic closures into deterministic executable immutable assets", async () => {
     const rootUrl = dependencyArtifactUpstreamUrl(standardIdentity);
     const childUrl = "https://esm.sh/fixture-package@1.2.3/es2022/child.mjs";
-    const { client, events } = recordingClient();
-    const result = await runDependencyArtifactBuild(buildTaskInput(), client, {
-      fetch: fixtureFetch({
-        [rootUrl]: response('export * from "/fixture-package@1.2.3/es2022/child.mjs";'),
-        [childUrl]: response(`export * from ${JSON.stringify(rootUrl)};`),
-      }),
-    });
-
-    assertEquals(result.success, false);
-    assertEquals(failureCodeOf(result), "graph_cycle");
-    assertEquals(events.map((event) => event.kind), ["result"]);
+    const build = () =>
+      buildDependencyArtifactGraph(standardIdentity, {
+        fetch: fixtureFetch({
+          [rootUrl]: response(
+            'export { read } from "/fixture-package@1.2.3/es2022/child.mjs"; export let value = 42; export function increment() { value++; }',
+          ),
+          [childUrl]: response(
+            `import { value } from ${
+              JSON.stringify(rootUrl)
+            }; export function read() { return value; }`,
+          ),
+        }),
+      });
+    const first = await build();
+    const second = await build();
+    assertEquals(first.rootContentHash, second.rootContentHash);
+    assertEquals(first.assets.length, 1);
+    const code = new TextDecoder().decode(first.assets[0]!.bytes);
+    assertEquals(code.includes("esm.sh"), false);
+    const module = await import(`data:text/javascript;base64,${btoa(code)}`);
+    assertEquals(module.read(), 42);
+    module.increment();
+    assertEquals(module.read(), 43);
   });
 
   it("fails unsupported dynamic and auxiliary asset references", async () => {

@@ -1,3 +1,5 @@
+import { dirname, resolve } from "node:path";
+import { build } from "#veryfront/extensions/bundler/helper.ts";
 import { ensureDefaultBundlerContracts } from "#veryfront/extensions/bundler/defaults.ts";
 import { parseImports, replaceSpecifiers } from "#veryfront/transforms/esm/lexer.ts";
 import { computeHashBytes } from "#veryfront/utils";
@@ -294,26 +296,159 @@ async function materializeModuleGraph(
   };
 }
 
-/** Materialize every entry in a strict graph with one shared set of content hashes. */
-export async function materializeDependencyArtifactEntries(
-  input: Pick<
+interface StrictGraphInput extends
+  Pick<
     MaterializeModuleGraphInput,
     "modules" | "entryIds" | "maxAssetBytes" | "resolveImport"
-  >,
-) {
-  return await materializeModuleGraph({
-    modules: input.modules,
-    entryIds: input.entryIds,
-    maxAssetBytes: input.maxAssetBytes,
-    resolveImport: input.resolveImport,
-    validateCompleteGraph: true,
+  > {
+  signal?: AbortSignal;
+  maxTotalBytes?: number;
+}
+
+// A bundler folds static cycles into shared chunks, whose imports can then be
+// content-addressed. Only the already fetched and validated graph is visible to
+// the plugin: resolution never falls through to network or filesystem loading.
+async function bundleCyclicGraph(input: StrictGraphInput): Promise<MaterializedModuleGraph> {
+  input.signal?.throwIfAborted();
+  await ensureDefaultBundlerContracts();
+  const ids = [...input.modules.keys()].sort();
+  const virtualIds = new Map(ids.map((id, index) => [id, `module-${index}`]));
+  const sourceIds = new Map(ids.map((id) => [virtualIds.get(id)!, id]));
+  const externalSpecifiers = new Set<string>();
+  for (const module of input.modules.values()) {
+    if (module.contentType !== "text/javascript") {
+      throw new DependencyArtifactGraphError(
+        "unsupported_asset_reference",
+        "Cyclic dependency bundles require JavaScript modules",
+      );
+    }
+    for (const specifier of await readDependencyArtifactModuleSpecifiers(module)) {
+      const resolution = input.resolveImport(specifier, module);
+      if (resolution.kind === "invalid") {
+        throw new DependencyArtifactGraphError(
+          resolution.failureCode,
+          "Dependency artifact graph contains an unresolved import",
+        );
+      }
+      if (resolution.kind === "external") externalSpecifiers.add(specifier);
+      else if (!input.modules.has(resolution.moduleId)) {
+        throw new DependencyArtifactGraphError(
+          "graph_incomplete",
+          "Dependency artifact graph references a missing module",
+        );
+      }
+    }
+  }
+  const entries = [...new Set(input.entryIds)].sort();
+  const outdir = resolve(".dependency-artifact-output");
+  const result = await build({
+    entryPoints: Object.fromEntries(
+      entries.map((id, index) => [`entry-${index}`, virtualIds.get(id)!]),
+    ),
+    outdir,
+    bundle: true,
+    splitting: true,
+    format: "esm",
+    platform: "browser",
+    target: "es2022",
+    minify: true,
+    legalComments: "inline",
+    write: false,
+    signal: input.signal,
+    logLevel: "silent",
+    plugins: [{
+      name: "dependency-artifact-graph",
+      setup(plugin) {
+        plugin.onResolve({ filter: /.*/ }, (args) => {
+          if (args.kind === "entry-point" && sourceIds.has(args.path)) {
+            return { path: args.path, namespace: "dependency-artifact" };
+          }
+          const parent = input.modules.get(sourceIds.get(args.importer)!);
+          if (!parent) {
+            throw new DependencyArtifactGraphError(
+              "graph_incomplete",
+              "Missing dependency artifact importer",
+            );
+          }
+          const resolution = input.resolveImport(args.path, parent);
+          if (resolution.kind === "external") return { path: args.path, external: true };
+          if (resolution.kind !== "module" || !virtualIds.has(resolution.moduleId)) {
+            throw new DependencyArtifactGraphError(
+              "graph_incomplete",
+              "Missing dependency artifact import",
+            );
+          }
+          return { path: virtualIds.get(resolution.moduleId)!, namespace: "dependency-artifact" };
+        });
+        plugin.onLoad({ filter: /.*/, namespace: "dependency-artifact" }, (args) => ({
+          contents: input.modules.get(sourceIds.get(args.path)!)!.code,
+          loader: "js",
+        }));
+      },
+    }],
   });
+  const modules = new Map<string, DependencyArtifactSourceModule>();
+  let totalBytes = 0;
+  for (const output of result.outputFiles) {
+    totalBytes += output.contents.byteLength;
+    if (totalBytes > (input.maxTotalBytes ?? Infinity)) {
+      throw new DependencyArtifactGraphError(
+        "graph_total_size_limit",
+        "Dependency artifact graph exceeds the total size limit",
+      );
+    }
+    modules.set(output.path, {
+      id: output.path,
+      code: output.text,
+      contentType: "text/javascript",
+    });
+  }
+  const entryPaths = entries.map((_, index) => resolve(outdir, `entry-${index}.js`));
+  const materialized = await materializeModuleGraph({
+    ...input,
+    modules,
+    entryIds: entryPaths,
+    validateCompleteGraph: true,
+    resolveImport(specifier, parent) {
+      if (externalSpecifiers.has(specifier)) return { kind: "external" };
+      return { kind: "module", moduleId: resolve(dirname(parent.id), specifier) };
+    },
+  });
+  for (const asset of materialized.assets) {
+    const index = entryPaths.indexOf(asset.sourceId);
+    asset.sourceId = index !== -1 ? entries[index]! : releaseAssetUrl(asset.contentHash, "js");
+  }
+  input.signal?.throwIfAborted();
+  if (
+    materialized.assets.reduce((sum, asset) => sum + asset.size, 0) >
+      (input.maxTotalBytes ?? Infinity)
+  ) {
+    throw new DependencyArtifactGraphError(
+      "graph_total_size_limit",
+      "Dependency artifact graph exceeds the total size limit",
+    );
+  }
+  return materialized;
+}
+
+/** Materialize every entry in a strict graph with one shared set of content hashes. */
+export async function materializeDependencyArtifactEntries(input: StrictGraphInput) {
+  try {
+    return await materializeModuleGraph({ ...input, validateCompleteGraph: true });
+  } catch (error) {
+    if (!(error instanceof DependencyArtifactGraphError) || error.failureCode !== "graph_cycle") {
+      throw error;
+    }
+    return await bundleCyclicGraph(input);
+  }
 }
 
 export async function materializeDependencyArtifactGraph(input: {
   modules: ReadonlyMap<string, DependencyArtifactSourceModule>;
   rootId: string;
   maxAssetBytes: number;
+  maxTotalBytes?: number;
+  signal?: AbortSignal;
   resolveImport(
     specifier: string,
     parent: DependencyArtifactSourceModule,

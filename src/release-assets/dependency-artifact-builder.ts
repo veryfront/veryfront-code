@@ -726,20 +726,28 @@ export async function buildDependencyArtifactGraph(
   const externals = profileExternals(identity);
   const resolveImport = (specifier: string, parent: DependencyArtifactSourceModule) =>
     resolveUpstreamImport(specifier, parent.resolutionBaseId ?? parent.id, externals);
-  const modules = await fetchSourceModules(
-    [rootId],
-    resolveImport,
-    deps.fetch ?? fetch,
-    limits,
-    deps.signal,
-  );
-  deps.signal?.throwIfAborted();
-  return await materializeDependencyArtifactGraph({
-    modules,
-    rootId,
-    maxAssetBytes: limits.maxAssetBytes,
-    resolveImport,
-  });
+  const deadline = createUpstreamDeadline(limits.timeoutMs, deps.signal);
+  try {
+    const modules = await fetchSourceModules(
+      [rootId],
+      resolveImport,
+      deps.fetch ?? fetch,
+      limits,
+      deadline.signal,
+    );
+    return await deadline.race(() =>
+      materializeDependencyArtifactGraph({
+        modules,
+        rootId,
+        maxAssetBytes: limits.maxAssetBytes,
+        maxTotalBytes: limits.maxTotalBytes,
+        signal: deadline.signal,
+        resolveImport,
+      })
+    );
+  } finally {
+    deadline.dispose();
+  }
 }
 
 /** Vendor the HTTP roots of a transformed project module under the strict upstream policy. */
@@ -766,13 +774,29 @@ export function createHostedHttpImportVendor(
         parent.resolutionBaseId ?? parent.id,
         [],
       );
-    const modules = await fetchSourceModules(entryIds, resolveImport, fetchModule, DEFAULT_LIMITS);
-    const { assets } = await materializeDependencyArtifactEntries({
-      modules,
-      entryIds,
-      maxAssetBytes: DEFAULT_LIMITS.maxAssetBytes,
-      resolveImport,
-    });
+    const deadline = createUpstreamDeadline(DEFAULT_LIMITS.timeoutMs);
+    let assets: DependencyArtifactAsset[];
+    try {
+      const modules = await fetchSourceModules(
+        entryIds,
+        resolveImport,
+        fetchModule,
+        DEFAULT_LIMITS,
+        deadline.signal,
+      );
+      ({ assets } = await deadline.race(() =>
+        materializeDependencyArtifactEntries({
+          modules,
+          entryIds,
+          maxAssetBytes: DEFAULT_LIMITS.maxAssetBytes,
+          maxTotalBytes: DEFAULT_LIMITS.maxTotalBytes,
+          signal: deadline.signal,
+          resolveImport,
+        })
+      ));
+    } finally {
+      deadline.dispose();
+    }
     const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
     const dependencies = assets.map(({ sourceId, bytes, contentType }) => {
       if (contentType !== "text/javascript") {

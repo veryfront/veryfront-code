@@ -134,6 +134,31 @@ to the release's React URLs. Each call shares the builder's byte, module,
 depth and time limits across its roots. A denied request, incomplete graph,
 unsupported reference or limit violation stops publication.
 
+### Cycles and unsupported dependency graphs
+
+Static JavaScript import cycles are bundled with the registered bundler into
+shared ESM chunks before content addressing. The bundler reads only the fetched,
+validated graph, with no network or filesystem resolution. Multiple roots share
+one bundle operation, preserving shared module state. Root URLs retain their
+manifest keys; generated chunks use their immutable asset URLs. Sorted input
+identities make output independent of discovery order. Acyclic graphs retain
+their existing output.
+
+The original host, module, depth and input byte limits still apply. The deadline
+also covers bundling, with cancellation passed to the bundler. Emitted assets
+and their aggregate size must satisfy the byte limits. If bundling still emits
+a cyclic chunk graph, publication fails with `graph_cycle`.
+
+| Unsupported graph                                          | Reason                                                                                      | Examples from the package survey                                           |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| Computed dynamic imports                                   | `non_literal_dynamic_import`: the closure cannot be enumerated without running library code | `react-router-dom`, `mapbox-gl`, `pdfjs-dist`, `react-pdf`, `react-player` |
+| More than 1,024 fetched modules                            | `graph_module_limit`: the bounded module budget is unchanged                                | `antd`, `react-syntax-highlighter`                                         |
+| Worker, module-relative file or auxiliary asset references | `unsupported_asset_reference`: those assets are outside the JavaScript/CSS module contract  | `@react-pdf/renderer`, `monaco-editor`                                     |
+| Cycles involving CSS                                       | `unsupported_asset_reference`: cycle bundling accepts JavaScript only                       | CSS import cycles                                                          |
+
+These are graph restrictions, not a package denylist. Package versions and
+entry points can change which restriction applies.
+
 Before turning the gate on, deploy the provider to hosted builders and set
 `VERYFRONT_RELEASE_ASSET_MANIFEST=1` and
 `VERYFRONT_RELEASE_ASSET_DEPENDENCY_IMPORT_MAP=1` on serving renderers so
