@@ -34,6 +34,14 @@ uses the same request path and response hook, then yields bounded frames rather
 than buffering the entire event stream. The host's transport owns tracing,
 metrics, retry decisions, redirect protection and outbound origin authorization.
 
+`validateRunsResponse(name, body)` checks a response body against the pinned contract
+component, for example `"Run"`, `"InputRequest"` or `"RunStreamFrame"`. It returns
+`{ ok: true, value }` typed as that component, or `{ ok: false, issues }` with a JSON
+Pointer per violation. The SDK does not call it for you, so existing calls behave as before.
+Input request and list validation supplies the contract's default `required: false` on omitted form field flags.
+Use `ListRunEventsResponse` for native history and `TargetRunEventsResponse` for the target history page envelope. Use the existing event parsers to validate the payloads of alternate event representations.
+An input request's `can_respond` is the server's answer to whether the caller may respond.
+
 `sdk.readRunArtifact({ path: { run_id, artifact_id } })` downloads a file a run
 produced, using an `artifact_id` from `run.artifacts`, and resolves with a `Blob`. Its
 size is bounded by `maxResponseBytes` like a JSON body.

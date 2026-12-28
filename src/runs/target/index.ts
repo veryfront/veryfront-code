@@ -49,6 +49,13 @@ export type {
   VeryfrontApiTransport,
 } from "#veryfront/platform/adapters/veryfront-api-transport.ts";
 export { RUNS_OPERATIONS, type RunsOperationRoute } from "./operations.ts";
+export {
+  type RunsResponseIssue,
+  type RunsResponseOf,
+  type RunsResponseSchemaName,
+  type RunsResponseValidation,
+  validateRunsResponse,
+} from "./validate.ts";
 import type { components, operations, paths } from "../contract/runs-api.generated.ts";
 
 /** Schemas of the pinned Runs contract, for example `RunsContractComponents["schemas"]["Run"]`. */
