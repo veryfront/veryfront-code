@@ -281,6 +281,121 @@ describe("integration subcommand usage", () => {
   }
 });
 
+describe("integration status output", () => {
+  const selected = {
+    id: "11111111-1111-4111-8111-111111111111",
+    integration: "github",
+    connection_generation_id: "generation-a",
+    scope: "project",
+    status: "expired",
+  };
+  const user = { ...selected, id: "connection-b", scope: "user", status: "connected" };
+  const readiness = { ready: false, reasons: ["missing_scope"] };
+
+  async function render(
+    flags: { scope?: string; connection?: string; tool?: string; json?: boolean } = {},
+    connections = [user, selected],
+    mode = "oauth_connection",
+  ) {
+    const output: string[] = [];
+    const prior = console.log;
+    console.log = (value) => output.push(String(value));
+    setJsonMode(flags.json ?? false);
+    try {
+      await handleIntegrationCommand({ _: ["integration", "status", "github"], ...flags }, {
+        resolveConfig: () =>
+          Promise.resolve({
+            apiUrl: "https://api.example.test",
+            apiToken: "synthetic-token",
+            projectSlug: "example",
+          }),
+        createClient: () =>
+          Promise.resolve({
+            project: { slug: "example" },
+            getConnectionStatus: (integration: string, scope: string) =>
+              Promise.resolve({
+                integration,
+                scope,
+                connected: scope === "user",
+                connectionId: scope === "user" ? user.id : null,
+                connectionGenerationId: scope === "user" ? user.connection_generation_id : null,
+              }),
+            listConnections: async function* () {
+              yield* connections;
+            },
+            getIntegration: () => Promise.resolve({ credential_requirement: { mode } }),
+            checkReadiness: () => Promise.resolve(readiness),
+          } as unknown as IntegrationClient),
+        registerSignals: () => () => {},
+      });
+      return output;
+    } finally {
+      console.log = prior;
+      setJsonMode(false);
+    }
+  }
+
+  const rows = ["connection-b  user  connected", `${selected.id}  project  expired`];
+  const next =
+    "Connect github first: run veryfront integration connect github --project example --scope project, then run this command again.";
+  const flags = { scope: "project", connection: selected.id };
+
+  it("shows the default scope and each visible connection", async () => {
+    assertEquals(await render(), ["github (user): connected", ...rows]);
+  });
+
+  it("shows the selection and next step even when another scope is connected", async () => {
+    assertEquals(await render(flags), [
+      "github (project): not connected",
+      ...rows,
+      `Selected connection: ${selected.id}`,
+      next,
+    ]);
+  });
+
+  it("prints only the supplied hint for an empty inventory", async () => {
+    const summary = "github (project): not connected";
+    assertEquals(await render({ scope: "project" }, []), [summary, next]);
+    assertEquals(await render({ scope: "project" }, [], "none"), [summary]);
+  });
+
+  it("preserves both connection ID spellings in the default JSON envelope", async () => {
+    const data = {
+      status: {
+        integration: "github",
+        scope: "user",
+        connected: true,
+        connectionId: user.id,
+        connectionGenerationId: user.connection_generation_id,
+        connection_id: user.id,
+        connection_generation_id: user.connection_generation_id,
+      },
+      connections: [user, selected],
+    };
+    assertEquals(await render({ json: true }), [
+      JSON.stringify({ success: true, command: "integration", data }, null, 2),
+    ]);
+  });
+
+  it("preserves selection and next step in the project JSON envelope", async () => {
+    const data = {
+      status: { integration: "github", scope: "project", connected: false },
+      connections: [user, selected],
+      selected_connection: selected,
+      next_step: next,
+    };
+    assertEquals(await render({ ...flags, json: true }), [
+      JSON.stringify({ success: true, command: "integration", data }, null, 2),
+    ]);
+  });
+
+  it("keeps tool readiness as indented JSON in text mode", async () => {
+    assertEquals(await render({ tool: "github__get_current_user" }), [
+      JSON.stringify({ selected_readiness: readiness }, null, 2),
+    ]);
+  });
+});
+
 describe("integration connection inventory output", () => {
   const connections: IntegrationClientConnection[] = [
     {
