@@ -28,6 +28,7 @@ import { computeSourceHash } from "#veryfront/studio/hash-utils.ts";
 import { extractRelativePath } from "#veryfront/utils/route-path-utils.ts";
 import {
   CLIENT_PAGE_ISLAND_ID,
+  clientErrorBoundaryProps,
   getLocalIslandTag,
   hasUseClientDirective,
   isAppRouterPath,
@@ -503,6 +504,10 @@ export class HTMLGenerator {
       pagePath,
       projectDir: this.config.projectDir,
       isClientPage,
+      headings: htmlOptions.headings,
+      frontmatter: { ...context.pageInfo.entity.frontmatter, ...context.pageBundle.frontmatter },
+      props: context.options?.props,
+      clientBoundaries: context.options?.clientBoundaries,
       params: context.options?.params,
       environment: context.options?.environment,
       isLocalProject: this.config.isLocalProject === true,
@@ -760,7 +765,18 @@ export class HTMLGenerator {
         component: unknown,
         props: unknown,
       ) => unknown;
-      const element = createElement(loaded.component, { error, reset: () => {} });
+      const fallback = createElement(loaded.component, { error, reset: () => {} });
+      const marker = context.options?.clientBoundaries
+        ? await clientErrorBoundaryProps(
+          loaded.path,
+          this.config.projectDir,
+          this.config.adapter.fs,
+          context.options.abortSignal,
+        )
+        : undefined;
+      const element = marker
+        ? createElement("veryfront-client-boundary", { ...marker, children: fallback })
+        : fallback;
       throwIfAborted(context.options?.abortSignal);
       return { element, path: loaded.path };
     } catch (_) {
@@ -980,6 +996,7 @@ export class HTMLGenerator {
       // in the same app-router error boundary that rendered error.tsx on the server.
       errorPath: context.options?.errorPath,
       isolatedClientPage: context.options?.clientPageIsland ? true : undefined,
+      clientBoundaries: context.options?.clientBoundaries,
       layoutProps: hydrationLayoutProps,
       pagePath,
       pageType,

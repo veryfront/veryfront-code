@@ -503,6 +503,34 @@ describe("HTMLGenerator helpers", () => {
       assertStringIncludes(fragment, "outer data");
     });
 
+    it("seeds full-document client boundaries with page context and no server layout props", async () => {
+      const props = { greeting: "hello </script><b>" };
+      const frontmatter = { title: "Introduction" };
+      const headings = [{ id: "intro", text: "Introduction", level: 1 }];
+      const html = await createHTMLGenerator().generateFullHTML(createHTMLContext({
+        pageBundle: { compiledCode: "", frontmatter, headings },
+        nestedLayouts: [{ kind: "tsx", path: "/project/app/layout.tsx" }],
+        options: {
+          clientBoundaries: true,
+          params: { id: "7" },
+          props,
+          layoutProps: { "app/layout.tsx": { audience: "server" } },
+        },
+      }));
+
+      const payload = /<script id="veryfront-hydration-data"[^>]*>([\s\S]*?)<\/script>/.exec(html);
+      assertExists(payload?.[1]);
+      const data = JSON.parse(payload[1]);
+      assertEquals(data.props, props);
+      assertEquals(data.frontmatter, frontmatter);
+      assertEquals(data.headings, headings);
+      assertEquals(data.params, { id: "7" });
+      assertEquals(data.clientBoundaries, true);
+      assertEquals(data.layoutProps, undefined);
+      assertEquals(data.isolatedClientPage, undefined);
+      assertStringIncludes(html, 'src="/_veryfront/rsc/client.js"');
+    });
+
     it("starts a page island in a full document with the hydration runtime", async () => {
       for (const mode of ["production", "development"] as const) {
         const html = await createHTMLGenerator({

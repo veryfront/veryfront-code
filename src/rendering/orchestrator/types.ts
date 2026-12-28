@@ -102,6 +102,10 @@ export interface RenderOptions {
   renderSessionId?: string;
   /** Project-relative layout props serialized for browser reconstruction. */
   layoutProps?: Record<string, Record<string, unknown>>;
+  /** App Router server page whose client components own independent roots. */
+  clientBoundaries?: boolean;
+  /** Server-side scope of module references for this document. */
+  clientBoundaryScope?: string;
   /** Internal server/client ownership plan for App Router page hydration. */
   clientPageIsland?: {
     clientLayoutPaths: string[];

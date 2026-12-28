@@ -69,9 +69,11 @@ export const integrationHelp: CommandHelp = {
     "veryfront integration disconnect github --connection 11111111-1111-4111-8111-111111111111",
     "veryfront integration tools github",
     "veryfront integration tools github --kind write",
+    "veryfront integration tools github --search issue",
     "veryfront integration status github",
     "veryfront integration status github --project my-app --tool github__get_current_user --json",
     "veryfront integration call github__get_current_user --args '{}' --json",
+    "veryfront integration call github__get_current_user --args-file args.json --json",
     "veryfront integration connect github --no-browser --redirect-uri veryfront:callback --json",
   ],
   notes: [
