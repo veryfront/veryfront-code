@@ -130,6 +130,8 @@ const getToolDescriptionSchema = defineSchema((v) => {
       v.object({ name: getNameSchema(), required: v.boolean(), secret: v.boolean() }).strict(),
     ).max(1024).optional(),
     delegatedPlatformTools: names().optional(),
+    /** Declaration metadata only; person access is not sent to project code. */
+    actsForPerson: names().optional(),
     /** The approval policy the tool declares. */
     approval: record().optional(),
     /** Settings of the tool that only work in the project's process. */
