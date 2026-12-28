@@ -1,5 +1,6 @@
 import { getBaseLogger } from "#veryfront/utils";
 import { REDACTED } from "#veryfront/utils/logger/redact.ts";
+import { sanitizeBoundedDiagnosticText } from "#veryfront/errors/diagnostic-policy.ts";
 import { PermitSemaphore } from "#veryfront/utils/permit-semaphore.ts";
 import {
   createErrorResponseFromDefinition,
@@ -83,7 +84,19 @@ function refuseHostedHttpRequest(
   // Use only selected diagnostic fields. A malformed request could repeat its
   // source credential in a path or identity field, so scrub that value too.
   const sourceToken = typeof selection.sourceToken === "string" ? selection.sourceToken : "";
-  const safe = (value: string) => sourceToken ? value.replaceAll(sourceToken, REDACTED) : value;
+  const safe = (value: string) => {
+    if (sourceToken && value.includes("%")) {
+      // Check encoded copies without putting decoded text into the log.
+      try {
+        if (decodeURIComponent(value).includes(sourceToken)) return REDACTED;
+      } catch {
+        return REDACTED;
+      }
+    }
+    return sanitizeBoundedDiagnosticText(
+      sourceToken ? value.replaceAll(sourceToken, REDACTED) : value,
+    );
+  };
   logger.warn("Hosted HTTP ingress refused request", {
     reason,
     method: safe(request.method),
@@ -180,23 +193,22 @@ export function createHostedHttpIngress(options: HostedHttpIngressOptions) {
       request.signal.throwIfAborted();
       return refuseHostedHttpRequest(request, selection, "preparing-saturated");
     }
-    let failureReason: IngressRefusalReason = "invalid-identity";
+    let identity: InstalledProjectHttpBinding | undefined;
+    let input: HostedHttpInput | undefined;
     try {
       request.signal.throwIfAborted();
-      const identity = snapshotInstalledProjectHttpBinding({
+      identity = snapshotInstalledProjectHttpBinding({
         projectId: selection.projectId,
         projectSlug: selection.projectSlug,
         releaseId: selection.releaseId,
         environmentId: selection.environmentId,
         environmentName: selection.environmentName,
       });
-      failureReason = "resolve-failed";
-      const input = await resolve(
+      input = await resolve(
         Object.freeze({ ...identity, sourceToken: selection.sourceToken }),
         request.signal,
       );
       request.signal.throwIfAborted();
-      failureReason = "identity-mismatch";
       for (
         const key of [
           "projectId",
@@ -207,17 +219,15 @@ export function createHostedHttpIngress(options: HostedHttpIngressOptions) {
         ] as const
       ) {
         if (input.configuration?.[key] !== identity[key]) {
-          return refuseHostedHttpRequest(request, selection, failureReason);
+          return refuseHostedHttpRequest(request, selection, "identity-mismatch");
         }
       }
-      failureReason = "installation-mismatch";
       if (
-        input.installation.owner.scopeKind !== "project" ||
+        input.installation?.owner?.scopeKind !== "project" ||
         input.installation.owner.projectId !== identity.projectId ||
-        input.installation.source.releaseId !== identity.releaseId ||
+        input.installation.source?.releaseId !== identity.releaseId ||
         input.installation.environmentId !== identity.environmentId
-      ) return refuseHostedHttpRequest(request, selection, failureReason);
-      failureReason = "dispatch-failed";
+      ) return refuseHostedHttpRequest(request, selection, "installation-mismatch");
       const url = new URL(request.url);
       const publicOrigin = new URL(origin);
       url.protocol = publicOrigin.protocol;
@@ -238,7 +248,9 @@ export function createHostedHttpIngress(options: HostedHttpIngressOptions) {
       return await fetch(applicationRequest, input);
     } catch {
       request.signal.throwIfAborted();
-      return refuseHostedHttpRequest(request, selection, failureReason);
+      if (!identity) return refuseHostedHttpRequest(request, selection, "invalid-identity");
+      if (!input) return refuseHostedHttpRequest(request, selection, "resolve-failed");
+      return refuseHostedHttpRequest(request, selection, "dispatch-failed");
     } finally {
       // Cancellation notification does not release work still owned by resolve.
       preparations.release();

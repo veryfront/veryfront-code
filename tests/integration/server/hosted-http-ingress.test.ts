@@ -507,6 +507,7 @@ it("records one safe host warning for every hosted ingress refusal", async () =>
     req: Request,
     authority: Selection,
     detail?: string,
+    expectedPathname = new URL(req.url).pathname,
   ) {
     logs.length = 0;
     const expected = createHostedHttpUnavailableResponse(req, detail);
@@ -522,7 +523,7 @@ it("records one safe host warning for every hosted ingress refusal", async () =>
     assertEquals(entry.context, {
       reason,
       method: req.method,
-      pathname: new URL(req.url).pathname,
+      pathname: expectedPathname,
       ...(authority.environmentId ? { environment_id: authority.environmentId } : {}),
     }, reason);
     assertEquals(
@@ -648,6 +649,28 @@ it("records one safe host warning for every hosted ingress refusal", async () =>
     assertEquals(logs[0]!.release_id, "[REDACTED]");
     assertEquals(logs[0]!.context?.environment_id, "[REDACTED]");
     assertEquals(JSON.stringify(logs).includes(sourceToken), false);
+
+    const untrusted = { ...selection, proxyTrusted: false };
+    for (const path of [`/api/%73${sourceToken.slice(1)}`, "/api/%zz"]) {
+      await assertRefusal(
+        ingress,
+        "untrusted-proxy",
+        request(path),
+        untrusted,
+        undefined,
+        "[REDACTED]",
+      );
+    }
+    const longPath = `/api/${"a".repeat(4096)}`;
+    const marker = "...[truncated]";
+    await assertRefusal(
+      ingress,
+      "untrusted-proxy",
+      request(longPath),
+      untrusted,
+      undefined,
+      longPath.slice(0, 2048 - marker.length) + marker,
+    );
 
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<typeof resolved>();
