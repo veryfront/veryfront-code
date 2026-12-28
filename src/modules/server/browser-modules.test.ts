@@ -311,6 +311,7 @@ describe("browser modules", () => {
 
   it("follows inline scripts in page metadata", async () => {
     const script = `{ type: "module", content: 'const a = [1]; import "@/lib/start.js";' }`;
+    const text = `'import "@/lib/start.js"'`;
     for (
       const [code, listed] of [
         [`export default () => ({ html: "", frontmatter: { scripts: [${script}] } });`, true],
@@ -318,6 +319,17 @@ describe("browser modules", () => {
         [`const scripts = [${script}]; export const metadata = { scripts };`, true],
         [`export const metadata = { scripts: x ? [${script}] : [] };`, true],
         [`const scripts = []; scripts.push(${script}); export const metadata = { scripts };`, true],
+        ...[
+          `content: x ? ${text} : ""`,
+          `content: ["const a = 1", ${text}].join(";")`,
+          "content: String.raw`import '@/lib/start.js'`",
+          `content: x + ${text}`,
+          `content: wrap(${text})`,
+        ].map((content) =>
+          [`export const metadata = { scripts: [{ type: "module", ${content} }] };`, true] as const
+        ),
+        [`const s = {}; s.content = ${text}; export const metadata = { scripts: [s] };`, true],
+        [`export const scripts = [{ content: "" }, "import '@/lib/start.js'"];`, false],
         [`export const example = ${script};`, false],
         [`export const scripts = ["import '@/lib/start.js'"];`, false],
       ] as const

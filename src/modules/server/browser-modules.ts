@@ -97,7 +97,9 @@ const HTML_SCRIPT_END = /<\\?\/script/gi;
 /** A compiled script element, up to its properties. */
 const JSX_SCRIPT = /["'`]script["'`]\s*,\s*(?=\{)/g;
 /** The text of an inline script in page metadata, such as `scripts: [{ content: "..." }]`. */
-const METADATA_SCRIPT_TEXT = /\bcontent["']?\s*:\s*(["'`])/g;
+const METADATA_SCRIPT_TEXT = /\bcontent["']?\s*[:=]\s*/g;
+/** How much is searched for imports when the end of such a text is not found. */
+const MAX_UNREAD_SCRIPT_LENGTH = 10_000;
 /** The MDX compiler refuses these files, so the browser cannot load them either. */
 const MDX_LIMIT_ERROR = /\bMDX (?:source|document) exceeds \d+ (?:characters|nodes)\b/;
 /** The fixed start of `import(`../widgets/${name}.js`)` or `import("../widgets/" + name)`. */
@@ -433,15 +435,16 @@ function findObjectEnd(code: string, start: number): number {
 function findMetadataScripts(code: string): Range[] {
   if (!/\bscripts\b/.test(code)) return [];
   const texts: Range[] = [];
-  const unclosed = new Set<string>();
   let searched = 0;
-  for (const { 0: match, 1: quote, index } of code.matchAll(METADATA_SCRIPT_TEXT)) {
-    if (index < searched || unclosed.has(quote!)) continue;
+  let isReadable = true;
+  for (const { 0: match, index } of code.matchAll(METADATA_SCRIPT_TEXT)) {
+    if (index < searched) continue;
     const start = index + match.length;
-    const end = findStringEnd(code, start, quote!);
+    // One value without an end is enough to know that later ones cannot be read whole either.
+    let end = isReadable ? findExpressionEnd(code, start) : null;
     if (end === null) {
-      unclosed.add(quote!);
-      continue;
+      isReadable = false;
+      end = Math.min(code.length, start + MAX_UNREAD_SCRIPT_LENGTH);
     }
     texts.push([start, end]);
     searched = end;
@@ -449,12 +452,19 @@ function findMetadataScripts(code: string): Range[] {
   return texts;
 }
 
-/** The end of the text that starts at `start`. Null when the quote is missing. */
-function findStringEnd(code: string, start: number, quote: string): number | null {
-  for (let end = code.indexOf(quote, start); end !== -1; end = code.indexOf(quote, end + 1)) {
-    let slashes = 0;
-    while (end - slashes > start && code[end - slashes - 1] === "\\") slashes++;
-    if (slashes % 2 === 0) return end;
+/** The end of the value that starts at `start`. Null when a quote or bracket is not closed. */
+function findExpressionEnd(code: string, start: number): number | null {
+  let depth = 0;
+  let quote = "";
+  // Escaped characters match as a pair, so an escaped quote is skipped.
+  for (const { 0: token, index } of code.slice(start).matchAll(/\\.|["'`()[\]{},;]/gs)) {
+    if (quote) {
+      if (token === quote) quote = "";
+    } else if (/["'`]/.test(token)) quote = token;
+    else if (/[([{]/.test(token)) depth++;
+    else if (/[)\]}]/.test(token)) {
+      if (depth-- === 0) return start + index;
+    } else if (depth === 0 && /[,;]/.test(token)) return start + index;
   }
   return null;
 }
