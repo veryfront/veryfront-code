@@ -28,15 +28,14 @@ import type { RuntimeAdapter } from "#veryfront/platform";
 import type { VeryfrontConfig } from "#veryfront/config";
 import { collectFiles } from "#veryfront/utils/file-discovery.ts";
 import { importDiscoveryModule } from "#veryfront/discovery/module-import.ts";
+import { DiscoveryUnavailableError } from "#veryfront/discovery/types.ts";
 import type { WorkflowDefinition } from "../types.ts";
-import { captureWorkflowDefinition } from "../executor/workflow-definition-snapshot.ts";
-import { isProxyWithoutHooks } from "#veryfront/platform/compat/error-introspection.ts";
+import { extractWorkflowDefinition } from "./workflow-exports.ts";
 import { snapshotThrowableDiagnostic } from "#veryfront/errors/safe-diagnostics.ts";
 import { INVALID_ARGUMENT } from "#veryfront/errors";
 import { normalizeProjectRelativeDiscoveryPath } from "#veryfront/utils/discovery-path-policy.ts";
 
 const logger = baseLogger.component("workflow-discovery");
-const arrayIsArray = Array.isArray;
 const arrayJoin = Array.prototype.join;
 const arrayPush = Array.prototype.push;
 const arraySlice = Array.prototype.slice;
@@ -45,7 +44,6 @@ const MapConstructor = Map;
 const mapHas = Map.prototype.has;
 const mapSet = Map.prototype.set;
 const objectEntries = Object.entries;
-const objectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const reflectApply = Reflect.apply;
 
 function append<T>(values: T[], value: T): void {
@@ -82,6 +80,15 @@ export interface DiscoveredWorkflow {
   definition: WorkflowDefinition;
 }
 
+/** Where a workflow was found. */
+export type FoundWorkflow = Omit<DiscoveredWorkflow, "definition">;
+
+/** One export of a workflow file. `read` returns null when the export is no workflow. */
+export interface WorkflowFileExport<T extends { id: string }> {
+  exportName: string;
+  read(): T | null;
+}
+
 /**
  * Options for workflow discovery
  */
@@ -108,65 +115,26 @@ export interface WorkflowDiscoveryOptions {
 /**
  * Result of workflow discovery
  */
-export interface WorkflowDiscoveryResult {
+export interface WorkflowDiscoveryResult<T extends FoundWorkflow = DiscoveredWorkflow> {
   /** All discovered workflows */
-  workflows: DiscoveredWorkflow[];
+  workflows: T[];
 
   /** Errors encountered during discovery */
   errors: Array<{ filePath: string; error: string }>;
 }
 
-function isWorkflowDefinitionCandidate(value: unknown): value is WorkflowDefinition {
-  if (
-    typeof value !== "object" || value === null || arrayIsArray(value) ||
-    isProxyWithoutHooks(value)
-  ) {
-    return false;
-  }
-  try {
-    return objectGetOwnPropertyDescriptor(value, "id") !== undefined &&
-      objectGetOwnPropertyDescriptor(value, "steps") !== undefined;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Extract workflow definition from a module export
- */
-function extractWorkflowDefinition(value: unknown): WorkflowDefinition | null {
-  if (
-    typeof value !== "object" || value === null || arrayIsArray(value) ||
-    isProxyWithoutHooks(value)
-  ) {
-    return null;
-  }
-
-  let candidate: unknown = value;
-  const definitionDescriptor = objectGetOwnPropertyDescriptor(value, "definition");
-  if (definitionDescriptor !== undefined) {
-    if (!("value" in definitionDescriptor)) {
-      throw new TypeError("Workflow wrapper definition must be a data property");
-    }
-    candidate = definitionDescriptor.value;
-  }
-
-  if (!isWorkflowDefinitionCandidate(candidate)) return null;
-  return captureWorkflowDefinition(candidate, { allowEmptySteps: true });
-}
-
-function finalizeWorkflowDiscoveryResult(
-  workflows: DiscoveredWorkflow[],
+function finalizeWorkflowDiscoveryResult<T extends FoundWorkflow>(
+  workflows: T[],
   errors: WorkflowDiscoveryResult["errors"],
-): WorkflowDiscoveryResult {
+): WorkflowDiscoveryResult<T> {
   const sorted = sortValues(
-    reflectApply(arraySlice, workflows, []) as DiscoveredWorkflow[],
+    reflectApply(arraySlice, workflows, []) as T[],
     (left, right) =>
       compareText(left.id, right.id) ||
       compareText(left.filePath, right.filePath) ||
       compareText(left.exportName, right.exportName),
   );
-  const unique: DiscoveredWorkflow[] = [];
+  const unique: T[] = [];
 
   for (let index = 0; index < sorted.length;) {
     let end = index + 1;
@@ -208,92 +176,127 @@ function finalizeWorkflowDiscoveryResult(
 export async function discoverWorkflows(
   options: WorkflowDiscoveryOptions,
 ): Promise<WorkflowDiscoveryResult> {
+  const { projectDir, adapter, allowHostProjectCodeExecution } = options;
+  return await discoverWorkflowsWith(options, async (path) => {
+    const module = await importDiscoveryModule(path, {
+      adapter,
+      projectDir,
+      allowHostProjectCodeExecution,
+    });
+    const found: WorkflowFileExport<{ id: string; definition: WorkflowDefinition }>[] = [];
+    const exports = objectEntries(module);
+    for (let index = 0; index < exports.length; index++) {
+      const [exportName, value] = exports[index]!;
+      append(found, {
+        exportName,
+        read() {
+          const definition = extractWorkflowDefinition(value);
+          return definition ? { id: definition.id, definition } : null;
+        },
+      });
+    }
+    return found;
+  });
+}
+
+/** Read the exports of one file in the order of their names. */
+function readFileExports<T extends { id: string }>(
+  exports: WorkflowFileExport<T>[],
+  filePath: string,
+  { workflows, errors }: WorkflowDiscoveryResult<T & FoundWorkflow>,
+  debug: boolean,
+): void {
+  sortValues(exports, (left, right) => compareText(left.exportName, right.exportName));
+  for (let index = 0; index < exports.length; index++) {
+    const { exportName, read } = exports[index]!;
+    try {
+      const workflow = read();
+      if (!workflow) continue;
+      append(workflows, { ...workflow, filePath, exportName });
+
+      if (debug) {
+        logger.info(
+          `[WorkflowDiscovery] Found workflow "${workflow.id}" in ${filePath} (export: ${exportName})`,
+        );
+      }
+    } catch (error) {
+      append(errors, { filePath, error: toErrorMessage(error) });
+    }
+  }
+}
+
+/** The workflows directory as the project's filesystem names it. */
+function resolveWorkflowsDir(
+  projectDir: string,
+  config: WorkflowDiscoveryOptions["config"],
+  configuredDir: string,
+): string {
+  const workflowsDir = normalizeProjectRelativeDiscoveryPath(configuredDir);
+  const fsType = config?.fs?.type ?? "local";
+  const useRelativePaths = fsType === "github" || fsType === "veryfront-api";
+  return useRelativePaths ? workflowsDir : join(projectDir, workflowsDir);
+}
+
+/** The files that may declare workflows, in the order of their paths. */
+async function findWorkflowFiles(
+  baseDir: string,
+  adapter: WorkflowDiscoveryOptions["adapter"],
+  debug: boolean,
+) {
+  if (!await adapter.fs.exists(baseDir)) {
+    if (debug) logger.info(`No workflows directory found at ${baseDir}`);
+    return [];
+  }
+  const files = await collectFiles({
+    baseDir,
+    extensions: [".ts", ".tsx", ".js", ".jsx"],
+    recursive: true,
+    ignorePatterns: ["node_modules", ".git", "__tests__", "*.test.*", "*.spec.*"],
+    adapter,
+  });
+  sortValues(files, (left, right) => compareText(left.path, right.path));
+  if (debug) logger.info(`Found ${files.length} potential workflow files`);
+  return files;
+}
+
+/**
+ * Discover the workflows of a project from files that `readFile` reads. It may evaluate them in
+ * another process. A `DiscoveryUnavailableError` ends the discovery, because it says nothing about
+ * the file. Any other error is listed for its file.
+ */
+export async function discoverWorkflowsWith<T extends { id: string }>(
+  options: Omit<WorkflowDiscoveryOptions, "allowHostProjectCodeExecution">,
+  readFile: (path: string) => Promise<WorkflowFileExport<T>[]>,
+): Promise<WorkflowDiscoveryResult<T & FoundWorkflow>> {
   const {
     projectDir,
     adapter,
     config,
     workflowsDir: configuredWorkflowsDir = "workflows",
     debug = false,
-    allowHostProjectCodeExecution,
   } = options;
 
-  const workflows: DiscoveredWorkflow[] = [];
+  const workflows: (T & FoundWorkflow)[] = [];
   const errors: Array<{ filePath: string; error: string }> = [];
-
-  const acceptModuleExports = (module: Record<string, unknown>, file: { path: string }) => {
-    // Extract workflows from module exports
-    const exports = objectEntries(module);
-    sortValues(exports, (left, right) => compareText(left[0], right[0]));
-    for (let exportIndex = 0; exportIndex < exports.length; exportIndex++) {
-      const [exportName, value] = exports[exportIndex]!;
-      try {
-        const definition = extractWorkflowDefinition(value);
-        if (!definition) continue;
-        append(workflows, {
-          id: definition.id,
-          filePath: file.path,
-          exportName,
-          definition,
-        });
-
-        if (debug) {
-          logger.info(
-            `[WorkflowDiscovery] Found workflow "${definition.id}" in ${file.path} (export: ${exportName})`,
-          );
-        }
-      } catch (error) {
-        append(errors, { filePath: file.path, error: toErrorMessage(error) });
-      }
-    }
-  };
 
   let baseDir = configuredWorkflowsDir;
 
   try {
-    const workflowsDir = normalizeProjectRelativeDiscoveryPath(configuredWorkflowsDir);
-    const fsType = config?.fs?.type ?? "local";
-    const useRelativePaths = fsType === "github" || fsType === "veryfront-api";
-    baseDir = useRelativePaths ? workflowsDir : join(projectDir, workflowsDir);
+    baseDir = resolveWorkflowsDir(projectDir, config, configuredWorkflowsDir);
 
     if (debug) {
       logger.info(`Scanning ${baseDir} for workflows`);
     }
 
-    // Check if workflows directory exists
-    const dirExists = await adapter.fs.exists(baseDir);
-    if (!dirExists) {
-      if (debug) {
-        logger.info(`No workflows directory found at ${baseDir}`);
-      }
-      return finalizeWorkflowDiscoveryResult(workflows, errors);
-    }
-
-    // Discover workflow files
-    const files = await collectFiles({
-      baseDir,
-      extensions: [".ts", ".tsx", ".js", ".jsx"],
-      recursive: true,
-      ignorePatterns: ["node_modules", ".git", "__tests__", "*.test.*", "*.spec.*"],
-      adapter,
-    });
-    sortValues(files, (left, right) => compareText(left.path, right.path));
-
-    if (debug) {
-      logger.info(`Found ${files.length} potential workflow files`);
-    }
+    const files = await findWorkflowFiles(baseDir, adapter, debug);
 
     // Load and extract workflows from each file
     for (let fileIndex = 0; fileIndex < files.length; fileIndex++) {
       const file = files[fileIndex]!;
       try {
-        const module = await importDiscoveryModule(file.path, {
-          adapter,
-          projectDir,
-          allowHostProjectCodeExecution,
-        });
-
-        acceptModuleExports(module, file);
+        readFileExports(await readFile(file.path), file.path, { workflows, errors }, debug);
       } catch (error) {
+        if (error instanceof DiscoveryUnavailableError) throw error;
         const errorMsg = toErrorMessage(error);
         append(errors, { filePath: file.path, error: errorMsg });
 
@@ -303,6 +306,7 @@ export async function discoverWorkflows(
       }
     }
   } catch (error) {
+    if (error instanceof DiscoveryUnavailableError) throw error;
     const errorMsg = toErrorMessage(error);
     logger.error(`Discovery failed: ${errorMsg}`);
     append(errors, { filePath: baseDir, error: errorMsg });

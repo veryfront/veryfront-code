@@ -218,8 +218,7 @@ export function createConnectedLocalPlatformTools(
                 const sandbox =
                   await (dependencies.createSandboxTools ?? createAgentServiceSandboxTools)({
                     apiUrl,
-                    authToken: token,
-                    getAuthToken: credential,
+                    authToken: credential,
                     getProjectId: () => childScope.projectId,
                     createBashTool: createBashSandboxShellToolsProvider,
                   });

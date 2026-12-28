@@ -184,11 +184,37 @@ export function useConversationChat(
   }, [chat.messages, boundId, committedResetEpoch, sessionKey]);
 
   const renderedSessionEpoch = committedResetEpoch;
-  const canUseSession = () =>
-    !isConversationPending &&
-    currentSessionKeyRef.current === sessionKey &&
-    currentSessionEpochRef.current === renderedSessionEpoch &&
-    pendingSessionRef.current === null;
+  // Memoized on the values the guard captures, so each wrapper below stays
+  // bound to the session of the render that produced it while keeping one
+  // identity per session: memoized rows don't re-render on every token.
+  const canUseSession = React.useCallback(
+    () =>
+      !isConversationPending &&
+      currentSessionKeyRef.current === sessionKey &&
+      currentSessionEpochRef.current === renderedSessionEpoch &&
+      pendingSessionRef.current === null,
+    [isConversationPending, sessionKey, renderedSessionEpoch],
+  );
+  const { editMessage, getBranches, switchBranch, reload } = chat;
+  const guardedEditMessage = React.useCallback(
+    (messageId: string, newText: string) =>
+      canUseSession() ? editMessage(messageId, newText) : Promise.resolve(),
+    [canUseSession, editMessage],
+  );
+  const guardedGetBranches = React.useCallback(
+    (messageId: string) => canUseSession() ? getBranches(messageId) : { current: 1, total: 1 },
+    [canUseSession, getBranches],
+  );
+  const guardedSwitchBranch = React.useCallback(
+    (messageId: string, branchIndex: number) => {
+      if (canUseSession()) switchBranch(messageId, branchIndex);
+    },
+    [canUseSession, switchBranch],
+  );
+  const guardedReload = React.useCallback(
+    () => canUseSession() ? reload() : Promise.resolve(),
+    [canUseSession, reload],
+  );
   const sessionReady = canUseSession();
   const guardedSetInput = (value: string) => {
     if (canUseSession()) chat.setInput(value);
@@ -226,14 +252,10 @@ export function useConversationChat(
     setInput: guardedSetInput,
     setModel: guardedSetModel,
     sendMessage: (message) => canUseSession() ? chat.sendMessage(message) : Promise.resolve(),
-    editMessage: (messageId, newText) =>
-      canUseSession() ? chat.editMessage(messageId, newText) : Promise.resolve(),
-    getBranches: (messageId) =>
-      canUseSession() ? chat.getBranches(messageId) : { current: 1, total: 1 },
-    switchBranch: (messageId, branchIndex) => {
-      if (canUseSession()) chat.switchBranch(messageId, branchIndex);
-    },
-    reload: () => canUseSession() ? chat.reload() : Promise.resolve(),
+    editMessage: guardedEditMessage,
+    getBranches: guardedGetBranches,
+    switchBranch: guardedSwitchBranch,
+    reload: guardedReload,
     stop: () => {
       if (canUseSession()) chat.stop();
     },

@@ -515,6 +515,24 @@ describe("channels/control-plane", () => {
       );
     });
 
+    it("leaves a root-relative avatar out of the control-plane listing but keeps it public", async () => {
+      // The ai-agent starter ships `avatarUrl: "/avatar.svg"`, a file on the
+      // project's own host. The listing schema requires an absolute URL.
+      const agent = createAgent({ id: "assistant", avatarUrl: "/avatar.svg" });
+      const response = await listRuntimeAgents(createHandlerContext(), {
+        ensureProjectDiscovery: async () => createEmptyDiscoveryResult(),
+        getAgent: (id) => id === "assistant" ? agent : undefined,
+        getAllAgentIds: () => ["assistant"],
+      });
+
+      assertEquals(response.agents.length, 1);
+      assertEquals("avatar_url" in response.agents[0]!, false);
+      assertEquals(
+        (await getRuntimeAgentPublicMetadata("assistant", agent)).avatar_url,
+        "/avatar.svg",
+      );
+    });
+
     it("lists a contract outputSchema as the JSON Schema document the runtime validates against", async () => {
       const outputSchema = defineSchema((v) =>
         v.object({ category: v.enum(["billing", "technical"]), confidence: v.number() })

@@ -3,6 +3,7 @@ import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { realPath } from "#veryfront/platform/compat/fs.ts";
 import { isWithinDirectory } from "#veryfront/security/path-validation.ts";
 import { captureBoundedTextReader } from "#veryfront/platform/adapters/bounded-text-reader.ts";
+import { isNotFoundError } from "#veryfront/platform/compat/not-found-error.ts";
 import { utf8ByteLength } from "#veryfront/utils/utf8-byte-length.ts";
 
 interface ProjectBoundaryRoots {
@@ -25,6 +26,33 @@ export interface ProjectSourceSnapshot {
   read(path: string): Promise<ProjectSourceFile>;
   readTextFile(path: string): Promise<string>;
   readTextFileWithinLimit(path: string, maximumBytes: number, label: string): Promise<string>;
+  /** Whether a read failed for another reason than that no such file exists. */
+  hasFailedRead(): boolean;
+}
+
+/** Whether the path names a directory, which an import can do by mistake. */
+function isDirectoryError(error: unknown): boolean {
+  let current = error;
+  for (let depth = 0; depth < 8 && current instanceof Error; depth++) {
+    if (current.name === "IsADirectory" || (current as { code?: unknown }).code === "EISDIR") {
+      return true;
+    }
+    current = current.cause;
+  }
+  return false;
+}
+
+const unreadableSourceErrors = new WeakSet<object>();
+
+/** Mark a build error that a failed source read caused, and return it. */
+export function markUnreadableSource<T>(error: T): T {
+  if (typeof error === "object" && error !== null) unreadableSourceErrors.add(error);
+  return error;
+}
+
+/** Whether a build failed because source could not be read, so another try may succeed. */
+export function isUnreadableSourceError(error: unknown): boolean {
+  return typeof error === "object" && error !== null && unreadableSourceErrors.has(error);
 }
 
 export class ProjectBoundaryViolationError extends TypeError {
@@ -119,13 +147,32 @@ export async function createProjectSourceSnapshot(
 ): Promise<ProjectSourceSnapshot> {
   const roots = await resolveProjectRoots(projectDir);
   const snapshots = new Map<string, Promise<string>>();
+  let failedRead = false;
+
+  /**
+   * Notes a failed read. A build may go on without a file, for example with the
+   * next candidate path.
+   */
+  async function recordFailure<T>(
+    read: () => Promise<T>,
+    isContentError: (error: unknown) => boolean = () => false,
+  ): Promise<T> {
+    try {
+      return await read();
+    } catch (error) {
+      if (!isNotFoundError(error) && !isDirectoryError(error) && !isContentError(error)) {
+        failedRead = true;
+      }
+      throw error;
+    }
+  }
 
   async function read(path: string): Promise<ProjectSourceFile> {
     const logicalPath = pathHelper.resolve(path);
     const readPath = await resolveAuthorizedReadPath(logicalPath, roots);
     let contents = snapshots.get(readPath);
     if (!contents) {
-      contents = adapter.fs.readFile(readPath);
+      contents = recordFailure(() => adapter.fs.readFile(readPath));
       snapshots.set(readPath, contents);
     }
 
@@ -138,6 +185,7 @@ export async function createProjectSourceSnapshot(
 
   return Object.freeze({
     read,
+    hasFailedRead: () => failedRead,
     async readTextFile(path: string): Promise<string> {
       return (await read(path)).contents;
     },
@@ -161,11 +209,12 @@ export async function createProjectSourceSnapshot(
         adapter.fs,
         "Project source snapshot",
       );
-      const contents = boundedReader.readUtf8(
-        readPath,
-        maximumBytes,
-        label,
-      ).then((result) => result.content);
+      const contents = recordFailure(
+        async () => (await boundedReader.readUtf8(readPath, maximumBytes, label)).content,
+        // The reader names the label when it does not accept the contents. A
+        // network failure can be a TypeError too.
+        (error) => error instanceof TypeError && error.message.startsWith(label),
+      );
       snapshots.set(readPath, contents);
       try {
         return await contents;

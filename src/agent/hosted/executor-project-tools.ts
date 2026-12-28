@@ -1,3 +1,4 @@
+import { readSignal, signalFields } from "#veryfront/utils/legacy-signal.ts";
 import { describeToolApproval } from "#veryfront/tool/approval.ts";
 import type { BoundedJsonValue } from "#veryfront/schemas/json-value.ts";
 import { projectToolChannelAdmission } from "./project-tool-channel-admission.ts";
@@ -322,7 +323,7 @@ export function createExecutorProjectToolOperations(
         if (projectIntrinsicsUnavailable) {
           throw new TypeError("Project tool runtime is unavailable");
         }
-        context?.abortSignal?.throwIfAborted();
+        readSignal(context)?.throwIfAborted();
         // Establish policy using native membership before restoring project
         // hooks for the authored callback itself.
         const invokeProject = () => {
@@ -388,7 +389,7 @@ export function createExecutorProjectToolOperations(
           ...(context.progressToken === undefined ? {} : { progressToken: context.progressToken }),
           ...(approval ? { requestToolApproval: approval.gate } : {}),
           ...(person ? { asPerson: person.client } : {}),
-          abortSignal: context.abortSignal,
+          ...signalFields(readSignal(context)),
           publishDataEvent: context.publishDataEvent,
         });
       } finally {
@@ -508,14 +509,17 @@ export async function createExecutorProjectToolSource(
       ...(toolCallId === undefined ? {} : { toolCallId }),
       ...(progressToken === undefined ? {} : { progressToken }),
     });
-    const abortSignal = callField(context, "abortSignal");
-    abortSignal?.throwIfAborted();
+    const callerSignal = readSignal({
+      signal: callField(context, "signal"),
+      abortSignal: callField(context, "abortSignal"),
+    } as { signal?: AbortSignal });
+    callerSignal?.throwIfAborted();
     const publish = callField(context, "publishDataEvent");
     return {
       ...captureExecutorProjectCallContext(context),
       toolCallId: correlation.toolCallId,
       progressToken: correlation.progressToken,
-      abortSignal,
+      ...signalFields(callerSignal),
       ...(publish === undefined ? {} : {
         publishDataEvent: async (event) => {
           check();
@@ -610,11 +614,10 @@ export async function createExecutorProjectToolSource(
       const toolDeclared = declared.get(name);
       const act = personActions && toolDeclared ? personActions : undefined;
       const sentChanges = createPrivateSet<string>();
+      const callerSignal = readSignal(call);
       const callSignal = joinPrivateAbortSignals(
         signal,
-        call.abortSignal
-          ? joinPrivateAbortSignals(call.abortSignal, channel.signal)
-          : channel.signal,
+        callerSignal ? joinPrivateAbortSignals(callerSignal, channel.signal) : channel.signal,
       );
       const release = await admission.acquire(callSignal);
       try {
@@ -623,7 +626,7 @@ export async function createExecutorProjectToolSource(
         const publisher = call.publishDataEvent;
         const remoteContext: ToolExecutionContext = {
           ...call,
-          abortSignal: callSignal,
+          ...signalFields(callSignal),
           ...(gate ? { requestToolApproval: gate } : {}),
           publishDataEvent: async (event) => {
             check();

@@ -186,7 +186,7 @@ export function getHostedProjectToolApprovalCapability(
       starts.run(async () => {
         const decision = await gate(request, signal);
         if (decision.approved) {
-          const abortSignal = lifetime && signal
+          const startSignal = lifetime && signal
             ? joinPrivateAbortSignals(lifetime, signal)
             : lifetime ?? signal;
           await confirmApprovedToolStart({
@@ -195,7 +195,7 @@ export function getHostedProjectToolApprovalCapability(
             gated: true,
             context: {
               ...(request.toolCallId === undefined ? {} : { toolCallId: request.toolCallId }),
-              ...(abortSignal === undefined ? {} : { abortSignal }),
+              ...(startSignal === undefined ? {} : { signal: startSignal }),
             },
           });
         }

@@ -1,3 +1,4 @@
+import type { RuntimeAgentConfig } from "#veryfront/agent/runtime-agent-config.ts";
 import { snapshotRunSchemaPair } from "#veryfront/schemas/schema-identity.ts";
 import { resolveAgentAvatarUrlForDelivery } from "#veryfront/agent/runtime/agent-avatar-url.ts";
 import { SECURITY_VIOLATION } from "#veryfront/errors";
@@ -1102,7 +1103,7 @@ export async function getRuntimeAgentPublicMetadata(
   id: string,
   agent: Agent,
 ): Promise<RuntimeAgentPublicMetadata> {
-  const rawConfig = agent.config;
+  const rawConfig: RuntimeAgentConfig = agent.config;
   const suggestions = rawConfig.suggestions === undefined
     ? undefined
     : resolveRuntimeSuggestions(agent, id, rawConfig.suggestions);
@@ -1125,8 +1126,23 @@ export async function getRuntimeAgentPublicMetadata(
   };
 }
 
+/**
+ * The control-plane listing carries only an absolute avatar URL. A
+ * root-relative one such as the starter's `/avatar.svg` is a file on the
+ * project's own host: the browser-facing metadata routes keep it, while this
+ * listing, whose schema needs a full URL, leaves it out.
+ */
+function withAbsoluteAvatarUrl(
+  metadata: RuntimeAgentPublicMetadata,
+): RuntimeAgentPublicMetadata {
+  const avatarUrl = metadata.avatar_url;
+  if (typeof avatarUrl !== "string" || URL.canParse(avatarUrl)) return metadata;
+  const { avatar_url: _relative, ...rest } = metadata;
+  return rest;
+}
+
 async function getRuntimeAgentMetadata(id: string, agent: Agent): Promise<RuntimeAgent> {
-  const config = agent.config;
+  const config: RuntimeAgentConfig = agent.config;
   const rawConfig = config as { version?: unknown };
   const publicMetadata = await getRuntimeAgentPublicMetadata(id, agent);
   // Detach each declaration before either hash awaits. A failed input conversion
@@ -1140,7 +1156,7 @@ async function getRuntimeAgentMetadata(id: string, agent: Agent): Promise<Runtim
     : undefined;
   const outputSchema = outputPair.state === "captured" ? outputPair.output?.schema : undefined;
   return RuntimeAgentSchema.parse({
-    ...publicMetadata,
+    ...withAbsoluteAvatarUrl(publicMetadata),
     ...(config.visibility === undefined ? {} : { visibility: config.visibility }),
     ...(config.listed === undefined ? {} : { listed: config.listed }),
     model: config.model ?? null,

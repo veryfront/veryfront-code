@@ -591,8 +591,8 @@ import { createRunsApiTransport, createRunsSdk } from "veryfront/runs/target";
 const executionRenewalToken = process.env.EXECUTION_RENEWAL_TOKEN!;
 const executorSdk = createRunsSdk({
   transport: createRunsApiTransport({
-    baseUrl: "<RUNS_API_ORIGIN>",
-    getToken: () => executionRenewalToken,
+    apiUrl: "<RUNS_API_ORIGIN>",
+    authToken: () => executionRenewalToken,
     retry: { maxRetries: 0, initialDelay: 0, maxDelay: 0 },
   }),
 });

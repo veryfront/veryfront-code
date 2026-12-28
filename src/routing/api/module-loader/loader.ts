@@ -33,6 +33,7 @@ import { getDependencyStore } from "#veryfront/transforms/dependency-store/index
 import { createIsolatedPageEntrySource } from "./isolated-page-entry.ts";
 import {
   assertRegistryPackages,
+  assertRenderedExports,
   BUNDLED_FRAMEWORK_SPECIFIERS,
   createPinnedDataPackagesPlugin,
   createWorkerRenderPlugin,
@@ -97,10 +98,17 @@ import {
 } from "#veryfront/security/sandbox/isolation-capability.ts";
 import {
   createProjectSourceSnapshot,
+  isUnreadableSourceError,
+  markUnreadableSource,
   ProjectBoundaryViolationError,
   type ProjectSourceSnapshot,
   rethrowProjectBoundaryViolation,
 } from "./project-source-snapshot.ts";
+import {
+  ContentCompileError,
+  type ContentCompileInput,
+  withCompiledContent,
+} from "./compiled-content-source.ts";
 import { tryGetRegistryScopeId } from "#veryfront/cache/cache-key-builder.ts";
 import { registerLRUCache } from "#veryfront/cache/registry.ts";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
@@ -231,6 +239,8 @@ export function prepareRenderModule(
   options: RenderModuleOptions & {
     /** The page's layouts, innermost first, bundled into the same graph. */
     layoutPaths?: readonly string[];
+    /** How the page's Markdown and MDX modules compile. */
+    content?: ReadonlyMap<string, ContentCompileInput>;
   },
 ): Promise<PreparedRenderModule> {
   for (const layoutPath of options.layoutPaths ?? []) {
@@ -239,6 +249,7 @@ export function prepareRenderModule(
   const stylesheets: CSSImportReference[] = [];
   return prepareWorkerModule(options, "render", {
     renderLayoutPaths: options.layoutPaths ?? [],
+    renderContent: options.content,
     renderStylesheets: stylesheets,
     renderDependencies: options.dependencies,
   })
@@ -269,7 +280,7 @@ export interface PreparedRenderModule {
 /** An import specifier for `target` from a module at `fromFile`. */
 function relativeImportSpecifier(fromFile: string, target: string): string {
   const specifier = pathHelper.relative(pathHelper.dirname(fromFile), target).replaceAll("\\", "/");
-  return specifier.startsWith(".") ? specifier : `./${specifier}`;
+  return /^\.\.?\//.test(specifier) ? specifier : `./${specifier}`;
 }
 
 const PREPARED_MODULE_LABELS = {
@@ -289,6 +300,7 @@ const PREPARED_MODULE_SPANS = {
 /** What only a build for a page render takes. */
 interface RenderBuildOptions {
   renderLayoutPaths?: readonly string[];
+  renderContent?: ReadonlyMap<string, ContentCompileInput>;
   renderStylesheets?: CSSImportReference[];
   renderDependencies?: Readonly<Record<string, string>>;
 }
@@ -351,7 +363,11 @@ function prepareWorkerModule(
           }: ${errorMsg}`,
           { reason: errorMsg },
         );
-        throw wrapApiBuildError(`Failed to prepare isolated ${label}: ${errorMsg}`, error);
+        const failure = wrapApiBuildError(
+          `Failed to prepare isolated ${label}: ${errorMsg}`,
+          error,
+        );
+        throw isUnreadableSourceError(error) ? markUnreadableSource(failure) : failure;
       }
     },
     { "api.modulePath": options.modulePath, "api.projectDir": options.projectDir },
@@ -2463,11 +2479,13 @@ function buildTranspiledModuleSourceUncached(options: {
    * module graph instead of the page alone (worker render modules only).
    */
   renderLayoutPaths?: readonly string[];
+  /** How a worker render module's Markdown and MDX files compile. */
+  renderContent?: ReadonlyMap<string, ContentCompileInput>;
   /** Receives the stylesheets a worker render module imports. */
   renderStylesheets?: CSSImportReference[];
   /** The package map to build with instead of the project's `package.json`. */
   renderDependencies?: Readonly<Record<string, string>>;
-}): Promise<string> {
+}, projectSource: ProjectSourceSnapshot): Promise<string> {
   const {
     projectDir,
     adapter,
@@ -2491,10 +2509,12 @@ function buildTranspiledModuleSourceUncached(options: {
   const renderLayoutPaths = options.renderLayoutPaths?.map((layoutPath) =>
     pathHelper.resolve(layoutPath)
   );
+  const sourceSnapshot = workerRender
+    ? withCompiledContent(projectSource, projectDir, options.renderContent)
+    : projectSource;
   return withSpan(
     "api.buildTranspiledModuleSource",
     async () => {
-      const sourceSnapshot = await createProjectSourceSnapshot(projectDir, adapter);
       const { filePath: resolvedPath, contents: moduleSource } = await readFileWithExtensions(
         sourceSnapshot,
         modulePath,
@@ -2821,6 +2841,7 @@ function buildTranspiledModuleSourceUncached(options: {
       logger.debug(`built handler ${projectModuleLabel(resolvedPath, projectDir)}`);
       const js = result.outputFiles?.[0]?.text ?? "export {}";
       logger.debug(`transpiled size ${js.length} bytes`);
+      if (workerRender) assertRenderedExports(js);
       // A compiled binary loads the installed files of a package instead.
       if (workerRender && !compiledBinary) await assertRegistryPackages(js, userDeps);
 
@@ -2997,8 +3018,9 @@ async function reuseTranspiledModuleSource(
         // A build refused for lack of capacity says nothing about the source.
         // The bundler reports a refusal inside the build as an ordinary build
         // error, so any refusal while this build ran rules the failure out.
+        // Neither does a build that could not read the source.
         if (
-          !(error instanceof ProjectBuildLimitError) &&
+          !(error instanceof ProjectBuildLimitError) && !isUnreadableSourceError(error) &&
           projectBuildLimitRefusalCount() === refusalsBefore && await stillCurrent()
         ) {
           transpiledModuleSourceFailures.set(key, { error });
@@ -3101,8 +3123,24 @@ function buildTranspiledModuleSource(
   return reuseTranspiledModuleSource(
     options.adapter,
     scope,
-    () => buildTranspiledModuleSourceUncached(options),
+    async () =>
+      await buildFromSnapshot(
+        await createProjectSourceSnapshot(options.projectDir, options.adapter),
+        (sourceSnapshot) => buildTranspiledModuleSourceUncached(options, sourceSnapshot),
+      ),
   );
+}
+
+/** Tells a build that could not read the project's source from one its source fails. */
+async function buildFromSnapshot(
+  sourceSnapshot: ProjectSourceSnapshot,
+  build: (sourceSnapshot: ProjectSourceSnapshot) => Promise<string>,
+): Promise<string> {
+  try {
+    return await build(sourceSnapshot);
+  } catch (error) {
+    throw sourceSnapshot.hasFailedRead() ? markUnreadableSource(error) : error;
+  }
 }
 
 async function readFileWithExtensions(
@@ -3133,6 +3171,7 @@ async function readFileWithExtensions(
       return { filePath, contents };
     } catch (error) {
       if (error instanceof ProjectBoundaryViolationError) throw error;
+      if (error instanceof ContentCompileError) throw error;
       /* expected: trying next file extension candidate */
     }
   }

@@ -6,6 +6,7 @@
  * evaluates it. The scenario is the first argument.
  */
 import "../../_helpers/contract-init.ts";
+import "#veryfront/transforms/mdx/compiler/__tests__/content-processor-setup.ts";
 import { assert, assertEquals, assertNotEquals } from "#veryfront/testing/assert.ts";
 import { runWithCacheKeyContext } from "#veryfront/cache/cache-key-builder.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
@@ -46,10 +47,12 @@ Object.assign(adapter.fs, {
     _token: string,
     operation: () => Promise<unknown>,
     projectId: string,
-    options: { releaseId: string },
+    options: { productionMode?: boolean; releaseId?: string | null; branch?: string | null },
   ) =>
     runWithCacheKeyContext(
-      { projectId, mode: "production", versionId: options.releaseId },
+      options.productionMode
+        ? { projectId, mode: "production", versionId: options.releaseId ?? "release-1" }
+        : { projectId, mode: "preview", versionId: options.branch ?? "main" },
       operation,
     ),
 });
@@ -63,6 +66,8 @@ const files: Record<string, string> = {
       return new Response(null, { status: 204, headers: { "x-authored": String(Deno.pid) } });
     }`,
   "app/about/page.tsx": mark("page") + "export default function About() { return null; }",
+  "app/notes.md/page.tsx": mark("dotted page") + "export default function Notes() { return null; }",
+  "README.md": "# Read me\n",
   "agents/writer.ts": mark("agent") + "throw new Error('evaluated');",
   "tools/send.ts": mark("tool") + "throw new Error('evaluated');",
   "skills/triage/SKILL.md": "---\nname: triage\ndescription: Sort requests\n---\nText.\n",
@@ -130,6 +135,7 @@ function request(path: string, init: RequestInit = {}): Promise<Response> {
       "x-environment-name": "production",
       "x-environment": "production",
       "x-release-id": release,
+      ...init.headers,
     },
   });
 }
@@ -191,6 +197,15 @@ try {
       assertEquals(missing.status, 404);
 
       await assertUnavailable("/about", {}, "runs only a project's API routes");
+
+      // A Markdown file is previewed without running code; a page is refused.
+      const preview = { headers: { "x-environment": "preview", "x-environment-name": "preview" } };
+      const readme = await request("/README.md", preview);
+      const readmeBody = await readme.text();
+      assertEquals(readme.status, 200, readmeBody);
+      assert(readmeBody.includes("Read me</h1>"), readmeBody);
+      await assertUnavailable("/notes.md", preview);
+      await assertUnavailable("/README.md", {}, "runs only a project's API routes");
       assertHostLoadedNothing();
       break;
     }

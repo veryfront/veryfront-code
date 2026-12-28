@@ -1,3 +1,4 @@
+import { legacyFields } from "#veryfront/testing/legacy-fields.ts";
 import "../_helpers/contract-init.ts";
 import React from "react";
 import { renderToString } from "react-dom/server";
@@ -5,6 +6,7 @@ import {
   assert,
   assertEquals,
   assertExists,
+  assertObjectMatch,
   assertRejects,
   assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
@@ -595,7 +597,7 @@ describe("Guide: concepts/schedule.md", () => {
     });
   });
 
-  it("accepts the documented dual declaration that spans a platform upgrade", () => {
+  it("accepts a definition that still declares the pair on agentMessage", () => {
     const definition = schedule({
       id: "triage-new-cases",
       schedule: "*/10 * * * *",
@@ -687,7 +689,7 @@ describe("Guide: concepts/webhook.md", () => {
     );
   });
 
-  it("accepts the documented dual declaration that spans a platform upgrade", () => {
+  it("accepts a definition that still declares the pair on agentMessage", () => {
     const definition = webhook({
       id: "support-escalation",
       target: {
@@ -697,7 +699,7 @@ describe("Guide: concepts/webhook.md", () => {
       },
       agentMessage: {
         promptTemplate: "Triage {{payload.summary}} for account {{payload.account.id}}.",
-        conversationMode: "create_new",
+        ...legacyFields({ conversationMode: "create_new" }),
       },
     });
 
@@ -706,7 +708,7 @@ describe("Guide: concepts/webhook.md", () => {
       id: "support-agent",
       conversationMode: "create_new",
     });
-    assertEquals(definition.agentMessage?.conversationMode, "create_new");
+    assertObjectMatch({ ...definition.agentMessage }, { conversationMode: "create_new" });
   });
 });
 

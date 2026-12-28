@@ -1,3 +1,4 @@
+import { findSSRControlOutcome } from "#veryfront/rendering/ssr-outcome.ts";
 import "#veryfront/schemas/_test-setup.ts";
 /**
  * Page rendering in the project worker (`WORKER_ISOLATION_SSR`).
@@ -21,6 +22,7 @@ import { mkdir, remove, writeTextFile } from "#veryfront/compat/fs.ts";
 import { join, relative as relativePath } from "#veryfront/compat/path";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import { __resetPoolForTests, getWorkerPool } from "#veryfront/security/sandbox/worker-pool.ts";
+import { __setProjectBuildLimiterForTests } from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
 import { createRenderer } from "../../../src/rendering/index.ts";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
 import { withTestContext } from "../../_helpers/context.ts";
@@ -130,8 +132,81 @@ describe("isolated page rendering", () => {
   afterEach(async () => {
     for (const name of ISOLATION_FLAGS) Deno.env.delete(name);
     await __resetPoolForTests();
+    __setProjectBuildLimiterForTests(undefined)?.close();
     delete (globalThis as Record<string, unknown>)[HOST_MARKER];
   });
+
+  for (const kind of ["redirect", "notFound"]) {
+    it(`preserves ${kind} thrown under Suspense across the worker boundary`, async () => {
+      await withTestContext(`isolated-render-control-${kind}`, async (context) => {
+        await enableSsrIsolation();
+        await writePagesProject(context.projectDir, {
+          "pages/index.tsx": `import { Suspense } from "react";
+function Failed() {
+  const result = ${
+            kind === "redirect"
+              ? '{ redirect: { destination: "/new", permanent: false } }'
+              : "{ notFound: true }"
+          };
+  Object.defineProperty(result, Symbol.for("veryfront.dataControlResult"), { value: true });
+  throw result;
+}
+export default function Page() {
+  return <Suspense fallback={<p>Loading</p>}><Failed /></Suspense>;
+}`,
+        });
+        const renderer = await createRenderer({
+          projectDir: context.projectDir,
+          mode: "production",
+        });
+        const failure = await render(renderer, "").then(() => undefined, (error: unknown) => error);
+        assertEquals(
+          findSSRControlOutcome(failure),
+          kind === "redirect"
+            ? { kind: "redirect", location: "/new", permanent: false }
+            : { kind: "not-found" },
+        );
+      });
+    });
+  }
+
+  for (
+    const invalid of [
+      "{ redirect: { destination: undefined, permanent: false } }",
+      '{ redirect: { destination: "/new", permanent: false }, headers: { "cache-control": "no-store" } }',
+    ]
+  ) {
+    it(`keeps the worker available after invalid render control data: ${invalid}`, async () => {
+      await withTestContext("isolated-invalid-control", async (context) => {
+        await enableSsrIsolation();
+        await writePagesProject(context.projectDir, {
+          "pages/index.tsx": `export default function Page() { return <p>healthy</p>; }`,
+          "pages/broken.tsx": `import { Suspense } from "react";
+function Failed() {
+  const result = ${invalid};
+  Object.defineProperty(result, Symbol.for("veryfront.dataControlResult"), { value: true });
+  throw result;
+}
+export default function Page() {
+  return <Suspense fallback={<p>Loading</p>}><Failed /></Suspense>;
+}`,
+        });
+        const renderer = await createRenderer({
+          projectDir: context.projectDir,
+          mode: "production",
+        });
+        await render(renderer, "");
+        const before = Object.keys(getWorkerPool().getStats().workers);
+        assert(before.length > 0);
+        await assertRejects(() => render(renderer, "broken"));
+        const after = getWorkerPool().getStats().workers;
+        assertEquals(Object.keys(after), before);
+        for (const worker of Object.values(after)) assert(worker.status !== "crashed");
+        await render(renderer, "");
+        assertEquals(Object.keys(getWorkerPool().getStats().workers), before);
+      });
+    });
+  }
 
   it("renders a page with its layout, head, router and data in the project worker", async () => {
     await withTestContext("isolated-render", async (context) => {
@@ -274,7 +349,10 @@ export default function Page() {
             projectDir: context.projectDir,
             adapter: denoAdapter,
             config: undefined,
-            pageRenderer: { prepareIsolatedComponentBundle: () => Promise.resolve({}) },
+            pageRenderer: {
+              getRegisteredComponentNames: () => [],
+              prepareIsolatedComponentBundle: () => Promise.resolve({}),
+            },
             ssrOrchestrator: {
               assembleIsolatedDocument: (
                 html: string,
@@ -460,15 +538,17 @@ export default function Plain() {
   });
 
   it("fails closed naming the feature for a page the worker cannot render yet", async () => {
-    await withTestContext("isolated-render-mdx", async (context) => {
+    await withTestContext("isolated-render-script", async (context) => {
       await enableSsrIsolation();
-      await writePagesProject(context.projectDir, { "pages/index.mdx": "# Hello\n" });
+      await writePagesProject(context.projectDir, {
+        "pages/index.ts": 'export default "Hello";\n',
+      });
 
       const renderer = await createRenderer({ projectDir: context.projectDir, mode: "production" });
       const error = await assertRejects(() => render(renderer, ""));
 
       assertStringIncludes(String((error as Error).message), "WORKER_ISOLATION_SSR");
-      assertStringIncludes(String((error as Error).message), "MDX");
+      assertStringIncludes(String((error as Error).message), "script pages");
     });
   });
 
@@ -549,6 +629,7 @@ export default function Page() {
       adapter: denoAdapter,
       config: undefined,
       pageRenderer: {
+        getRegisteredComponentNames: () => [],
         prepareIsolatedComponentBundle: () => {
           laterWork++;
           throw new Error("the hydration bundle must not start past the deadline");
@@ -620,7 +701,10 @@ export default function Page() {
               projectDir: context.projectDir,
               adapter: denoAdapter,
               config: undefined,
-              pageRenderer: { prepareIsolatedComponentBundle: () => Promise.resolve({}) },
+              pageRenderer: {
+                getRegisteredComponentNames: () => [],
+                prepareIsolatedComponentBundle: () => Promise.resolve({}),
+              },
               ssrOrchestrator: {
                 assembleIsolatedDocument: (html: string) => Promise.resolve({ html }),
               },

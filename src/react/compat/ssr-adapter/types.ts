@@ -31,6 +31,8 @@ export interface SSROptions {
 }
 
 export interface SSRResult {
+  /** Keep React boundary errors attached when adapting a pipeable stream. */
+  guardStream?: (stream: ReadableStream<Uint8Array>) => ReadableStream<Uint8Array>;
   html?: string;
   stream?: ReadableStream<Uint8Array>;
   pipe?: (writable: NodeJS.WritableStream) => void;

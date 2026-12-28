@@ -1,3 +1,5 @@
+import { readSignal } from "#veryfront/utils/legacy-signal.ts";
+import type { RuntimeAgentConfig } from "#veryfront/agent/runtime-agent-config.ts";
 import { readToolDiscoveryMetadata } from "#veryfront/tool/discovery-metadata.ts";
 import { resolveRenamedPlatformToolName } from "#veryfront/tool/platform-tool-renames.ts";
 import { CONFIG_INVALID } from "#veryfront/errors";
@@ -122,7 +124,7 @@ export interface PrepareAgentRuntimeStepInput {
   activeSkillId?: string | undefined;
   activeSkillToolAvailability: SkillToolAvailability | undefined;
   allowedRemoteToolNames: string[] | undefined;
-  config: AgentConfig;
+  config: RuntimeAgentConfig;
   effectiveModel?: string;
   /** The authenticated gateway model's resolved wire surface, when available. */
   wireSurface?: VeryfrontCloudSurfaceId;
@@ -340,8 +342,10 @@ export async function prepareAgentRuntimeStep(
   if (hasTrustedBranch) {
     toolContext.branch = trustedBranch;
   }
-  if (input.toolContextBase?.abortSignal !== undefined) {
-    toolContext.abortSignal = input.toolContextBase.abortSignal;
+  const runSignal = readSignal(input.toolContextBase);
+  if (runSignal !== undefined) {
+    toolContext.signal = runSignal;
+    toolContext.abortSignal = runSignal;
   }
   if (trustedAllowedSkillIds !== undefined) {
     toolContext.allowedSkillIds = [...trustedAllowedSkillIds];

@@ -126,7 +126,7 @@ describe("request-scoped tool replacement for generate()", () => {
 
     await assistant.generate({
       input: "Which tools are available?",
-      abortSignal: controller.signal,
+      signal: controller.signal,
       tools: {
         lookup: makeLookupTool("replacement"),
       },

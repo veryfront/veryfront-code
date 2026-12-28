@@ -10,11 +10,15 @@ import { importFirstPartyExtensionModule } from "#veryfront/extensions/first-par
 import { createHostedAgentServiceRouteSet } from "#veryfront/agent/service/routes.ts";
 import { createDetachedRunTracker } from "#veryfront/agent/service/detached-run-tracker.ts";
 import type { AgUiResumeValue } from "#veryfront/agent/ag-ui/tool-shared.ts";
+import {
+  boundJwtHeader,
+  RUN_CONTROL_BINDING,
+} from "#veryfront/agent/service/token-binding.test-helpers.ts";
 
 it("rejects a real ordinary JWT when the shared prototype supplies a victim run ID", async () => {
   const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
-  const header = encode({ alg: "RS256", typ: "JWT" });
+  const header = encode(boundJwtHeader(RUN_CONTROL_BINDING));
   const runId = "synthetic-victim-run";
   // Every claim of the projectless cancellation-only bearer except the run, so
   // the inherited run ID is the only thing that could make it authority.
@@ -22,6 +26,7 @@ it("rejects a real ordinary JWT when the shared prototype supplies a victim run 
     userId: "synthetic-user",
     tokenUse: "projectless_run_cancellation",
     scope: [],
+    aud: RUN_CONTROL_BINDING.audience,
     exp: Math.floor(Date.now() / 1000) + 60,
   };
   const tokenFor = (claims: object) => {
@@ -78,9 +83,10 @@ it("rejects inherited thenables before JWT verification or cancellation authenti
     userId: "synthetic-user",
     tokenUse: "projectless_run_cancellation",
     scope: [],
+    aud: RUN_CONTROL_BINDING.audience,
     exp: Math.floor(Date.now() / 1000) + 120,
   };
-  const body = `${encode({ alg: "RS256", typ: "JWT" })}.${encode(claims)}`;
+  const body = `${encode(boundJwtHeader(RUN_CONTROL_BINDING))}.${encode(claims)}`;
   const token = `${body}.${
     sign("RSA-SHA256", Buffer.from(body), privateKey).toString("base64url")
   }`;

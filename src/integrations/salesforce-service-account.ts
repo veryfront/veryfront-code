@@ -7,6 +7,7 @@
  * Veryfront APIs.
  */
 
+import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import { getEnv } from "#veryfront/platform/compat/process.ts";
 import {
   snapshotBoundedJsonValue,
@@ -450,7 +451,7 @@ async function requestSalesforceToken(
   context: ToolExecutionContext | undefined,
   createOriginBoundFetch: OriginBoundFetchFactory,
 ): Promise<SalesforceToken> {
-  const requestScope = createRequestSignalScope(context?.abortSignal);
+  const requestScope = createRequestSignalScope(readSignal(context));
   try {
     const body = new URLSearchParams({
       grant_type: "client_credentials",
@@ -1072,7 +1073,7 @@ async function executeSalesforceEndpoint(
   context: ToolExecutionContext | undefined,
   createOriginBoundFetch: OriginBoundFetchFactory,
 ): Promise<SalesforceEndpointResult> {
-  const requestScope = createRequestSignalScope(context?.abortSignal);
+  const requestScope = createRequestSignalScope(readSignal(context));
   try {
     const request = buildSalesforceRequest(endpoint, args, token, requestScope.signal);
     const response = await createOriginBoundFetch(token.instanceOrigin)(request);
@@ -1171,7 +1172,7 @@ export function createSalesforceServiceAccountToolSourceWithTransport(
       rawArgs: Record<string, unknown>,
       context?: ToolExecutionContext,
     ): Promise<unknown> {
-      context?.abortSignal?.throwIfAborted();
+      readSignal(context)?.throwIfAborted();
       const tool = toolByName.get(toolName);
       if (!tool?.endpoint) {
         throw new TypeError(`Salesforce tool "${toolName}" is not allowed by this source`);
@@ -1186,7 +1187,7 @@ export function createSalesforceServiceAccountToolSourceWithTransport(
       try {
         token = await getToken(credentialResolution.credentials, context);
       } catch (cause) {
-        context?.abortSignal?.throwIfAborted();
+        readSignal(context)?.throwIfAborted();
         return tokenFailureResult(cause);
       }
 
@@ -1200,7 +1201,7 @@ export function createSalesforceServiceAccountToolSourceWithTransport(
           options.createOriginBoundFetch,
         );
       } catch {
-        context?.abortSignal?.throwIfAborted();
+        readSignal(context)?.throwIfAborted();
         return apiFailureResult();
       }
 
@@ -1209,7 +1210,7 @@ export function createSalesforceServiceAccountToolSourceWithTransport(
         try {
           token = await getToken(credentialResolution.credentials, context);
         } catch (cause) {
-          context?.abortSignal?.throwIfAborted();
+          readSignal(context)?.throwIfAborted();
           return tokenFailureResult(cause);
         }
         try {
@@ -1221,7 +1222,7 @@ export function createSalesforceServiceAccountToolSourceWithTransport(
             options.createOriginBoundFetch,
           );
         } catch {
-          context?.abortSignal?.throwIfAborted();
+          readSignal(context)?.throwIfAborted();
           return apiFailureResult();
         }
       }

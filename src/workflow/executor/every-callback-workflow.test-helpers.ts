@@ -72,8 +72,8 @@ function recordingTool(
 function recordingAgent(record: RecordProjectCall, name: string): Agent {
   const agent: Pick<Agent, "id" | "generate"> = {
     id: name,
-    generate: ({ input, context, abortSignal }: AgentGenerateInput): Promise<AgentResponse> => {
-      record(name, [input, context, { abortable: abortSignal instanceof AbortSignal }]);
+    generate: ({ input, context, signal }: AgentGenerateInput): Promise<AgentResponse> => {
+      record(name, [input, context, { abortable: signal instanceof AbortSignal }]);
       return Promise.resolve({
         text: `answered ${String(input)}`,
         messages: [],

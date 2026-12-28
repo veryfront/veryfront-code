@@ -1,3 +1,4 @@
+import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import { isActiveSkillContextId } from "#veryfront/skill/active-skill-context-id.ts";
 import { readToolResultOwnDataProperty } from "#veryfront/tool/result.ts";
 import { forEachPrivateArray } from "#veryfront/security/private-array.ts";
@@ -116,7 +117,7 @@ Example form_input call: {"title":"Plan your support agent","fields":[{"type":"r
       }
       pendingControlPlaneForm = true;
       return waitForControlPlaneReplay(
-        execOptions?.abortSignal,
+        readSignal(execOptions),
         "Durable form suspension requires execution cancellation",
       );
     },

@@ -2,7 +2,11 @@
  * Markdown Preview Handler
  *
  * Serves standalone markdown files (*.md) with GitHub-style preview rendering.
- * Only active in preview/local dev mode. Files in pages/ or app/ are excluded.
+ * Only active in preview/local dev mode. Files in pages/ or app/ are excluded,
+ * and hidden files are not previewed.
+ *
+ * The document is compiled to sanitized HTML and never imported, so a preview
+ * needs no project code execution. Only a custom 404 page does.
  *
  * @module server/handlers/preview/markdown-preview-handler
  */
@@ -15,14 +19,12 @@ import { contentSourceDiagnostic } from "#veryfront/transforms/mdx/compiler/mdx-
 import { compileMarkdownRuntime } from "#veryfront/transforms/md/compiler/md-compiler.ts";
 import { extract } from "#std/front-matter/yaml.ts";
 import { tryNotFoundFallback } from "../request/ssr/not-found-fallback.ts";
+import { NotFoundHandler } from "../response/not-found.ts";
 import { generateMarkdownHtml } from "./markdown-html-generator.ts";
 import { validateLexicalPath, validatePath, ValidationPresets } from "#veryfront/security";
 import { requiresIsolatedProjectRuntime } from "#veryfront/security/project-locality.ts";
-import {
-  createErrorResponseFromDefinition,
-  PROJECT_EXECUTION_UNAVAILABLE,
-} from "#veryfront/errors";
 import { createSourceSnapshotChangedError } from "#veryfront/errors/source-snapshot-change.ts";
+import { isHiddenPath } from "../request/route-visibility-policy.ts";
 import { markdownPreviewOwnsDocumentPathname } from "../request/ssr/document-ownership.ts";
 import {
   ensurePreviewDocumentSourceSnapshot,
@@ -45,29 +47,22 @@ export class MarkdownPreviewHandler extends BaseHandler {
   };
 
   async handle(req: Request, ctx: HandlerContext): Promise<HandlerResult> {
+    const result = await this.preview(req, ctx);
+    const { pathname } = new URL(req.url);
+    // A hidden Markdown file is never a page, as on released sites. This handler
+    // sees every request, so leave other addresses alone.
+    const hidden = /\.md\/*$/.test(pathname) && !pathname.startsWith("/_") &&
+      isHiddenPath(pathname);
+    return result.continue && hidden ? await new NotFoundHandler().handle(req, ctx) : result;
+  }
+
+  private async preview(req: Request, ctx: HandlerContext): Promise<HandlerResult> {
     const url = new URL(req.url);
     const pathname = url.pathname;
 
     if (!markdownPreviewOwnsDocumentPathname(pathname)) {
       logger.debug("Skipping - not a standalone Markdown document", { pathname });
       return this.continue();
-    }
-
-    if (requiresIsolatedProjectRuntime(ctx)) {
-      const problem = createErrorResponseFromDefinition(
-        PROJECT_EXECUTION_UNAVAILABLE,
-        {
-          detail:
-            "Shared runtimes require a dedicated isolated project runtime for markdown rendering",
-          instance: pathname,
-        },
-      );
-      const response = this.createResponseBuilder(ctx)
-        .withSecurity(ctx.securityConfig ?? undefined, req)
-        .withCache("no-store")
-        .withHeaders(problem.headers)
-        .build(problem.body, problem.status);
-      return Promise.resolve(this.respond(response));
     }
 
     const filePath = pathname.replace(/^\//, "");
@@ -158,11 +153,15 @@ export class MarkdownPreviewHandler extends BaseHandler {
         return this.continue();
       }
 
-      let content: string;
+      const hidden = isHiddenPath(filePath) || isHiddenPath(admittedPath);
+
+      let content: string | undefined;
       try {
-        content = await fs.readFile(pathResult.canonicalPath);
+        if (!hidden) content = await fs.readFile(pathResult.canonicalPath);
       } catch (_) {
         /* expected: markdown file may not exist */
+      }
+      if (content === undefined) {
         logger.debug("File not found", { filePath, resolvedPath });
 
         // A dotted pathname can still be a declared dynamic page (for
@@ -174,8 +173,14 @@ export class MarkdownPreviewHandler extends BaseHandler {
           config: ctx.config ?? {},
           adapter: ctx.adapter,
         });
-        if (await pageResolver.pageExists(filePath, { signal: req.signal })) {
+        if (!hidden && await pageResolver.pageExists(filePath, { signal: req.signal })) {
           return this.continue();
+        }
+
+        // A custom 404 page is project code, so serve the framework's own page
+        // when this runtime may not run it.
+        if (requiresIsolatedProjectRuntime(ctx)) {
+          return await new NotFoundHandler().handle(req, ctx);
         }
 
         const builder = this.createResponseBuilder(ctx);

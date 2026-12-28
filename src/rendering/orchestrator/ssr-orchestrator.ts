@@ -15,7 +15,7 @@ import {
   endRenderSession,
   hasRenderSession,
 } from "#veryfront/transforms/mdx/esm-module-loader/module-fetcher/index.ts";
-import { isSSRControlOutcome } from "../ssr-outcome.ts";
+import { errorBoundaryRendered, isSSRControlOutcome } from "../ssr-outcome.ts";
 
 const logger = rendererLogger.component("ssr-orchestrator");
 
@@ -203,13 +203,7 @@ export class SSROrchestrator {
       // The page threw and its app-router error.tsx rendered as the response
       // body. Signal a 500 and bypass caching (an errored page must not cache)
       // by throwing the already-built document; the SSR error handler returns it.
-      const signal = new Error("app-router-error-boundary-rendered") as Error & {
-        errorBoundaryHtml?: string;
-        errorBoundarySsrHash?: string;
-      };
-      signal.errorBoundaryHtml = fullHtml;
-      signal.errorBoundarySsrHash = ssrHash;
-      throw signal;
+      throw errorBoundaryRendered(fullHtml, ssrHash);
     }
 
     return {

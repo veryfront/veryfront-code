@@ -285,6 +285,7 @@ export async function runNativeTrustedScenario(
         "publishDataEvent",
         "runId",
         "runIdBindsToolAuthorization",
+        "signal",
         "toolCallId",
       ],
       observations: [],

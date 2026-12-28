@@ -1,3 +1,4 @@
+import { readSignal, signalFields } from "#veryfront/utils/legacy-signal.ts";
 import { runWithVerifiedHostedKnowledge } from "#veryfront/knowledge/verified-hosted-knowledge-context.ts";
 import { runWithVerifiedIntegrationHelper } from "#veryfront/integrations/verified-integration-helper-context.ts";
 import { INITIALIZATION_ERROR } from "#veryfront/errors";
@@ -926,15 +927,15 @@ export async function withVeryfrontPlatformRemoteTools(input: {
     input.captureProgrammaticPlatformSource?.(markTrustedPlatformSource({
       id: source.id,
       listTools: async (context) => {
-        context?.abortSignal?.throwIfAborted();
+        readSignal(context)?.throwIfAborted();
         const tools = await source.listTools({
           projectId,
           runId,
           authToken,
           agentId,
-          abortSignal: context?.abortSignal,
+          ...signalFields(readSignal(context)),
         });
-        context?.abortSignal?.throwIfAborted();
+        readSignal(context)?.throwIfAborted();
         return tools;
       },
       executeTool: async (name, args, context) => {

@@ -4,12 +4,17 @@ import type { HandlerContext, HandlerMetadata, HandlerPriority, HandlerResult } 
 import { serverLogger } from "#veryfront/utils";
 import { renderSnippet } from "#veryfront/rendering/snippet-renderer.ts";
 import {
+  isHostPageRenderingRefused,
+  SSR_ISOLATION_UNAVAILABLE_DETAIL,
+} from "#veryfront/rendering/ssr-isolation-gate.ts";
+import {
   createErrorResponse,
   FILE_NOT_FOUND,
   getErrorMessage,
   SECURITY_VIOLATION,
   VeryfrontError,
 } from "#veryfront/errors";
+import { isHiddenPath } from "./route-visibility-policy.ts";
 import { validatePath, ValidationPresets } from "#veryfront/security";
 import {
   isHostProjectCodeExecutionAllowed,
@@ -51,11 +56,16 @@ export class SnippetHandler extends BaseHandler {
       return this.continue();
     }
 
-    if (requiresIsolatedProjectRuntime(ctx)) {
+    const filePath = this.resolveFilePath(pathname);
+    if (isHiddenPath(filePath)) return this.respondNotFound(ctx, filePath);
+
+    const requiresIsolatedRuntime = requiresIsolatedProjectRuntime(ctx);
+    if (requiresIsolatedRuntime || isHostPageRenderingRefused()) {
       return this.respond(
         buildProjectExecutionUnavailableResponse(this.helpers, req, ctx, {
-          detail:
-            "Shared runtimes require a dedicated isolated project runtime for snippet rendering",
+          detail: requiresIsolatedRuntime
+            ? "Shared runtimes require a dedicated isolated project runtime for snippet rendering"
+            : SSR_ISOLATION_UNAVAILABLE_DETAIL,
           instance: pathname,
         }),
       );
@@ -65,8 +75,6 @@ export class SnippetHandler extends BaseHandler {
       pathname,
       projectSlug: ctx.projectSlug,
     });
-
-    const filePath = this.resolveFilePath(pathname);
 
     logger.debug("Resolved file path", { filePath });
 

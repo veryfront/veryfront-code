@@ -278,7 +278,8 @@ it("renews root and exact-child sandbox credentials without crossing run identit
     const tools = createConnectedLocalPlatformTools("https://api.veryfront.com", transport, {
       async createSandboxTools(input) {
         const id = created++;
-        const credential = input.getAuthToken ?? (() => input.authToken!);
+        const { authToken: current } = input;
+        const credential = typeof current === "function" ? current : () => current!;
         credentials.push(credential);
         const sandbox = await createAgentServiceSandboxTools(input);
         return {

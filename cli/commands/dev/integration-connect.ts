@@ -19,10 +19,10 @@ export function createLocalIntegrationConnect(
     const { apiToken, apiBaseUrl, projectSlug } = getAuth();
     if (options.isProxyMode || !apiToken || !projectSlug) return false;
     const client = await createIntegrationClient({
-      apiBaseUrl: connectedDevApiBaseUrl(apiBaseUrl),
+      apiUrl: connectedDevApiBaseUrl(apiBaseUrl),
       authToken: apiToken,
       projectReference: projectSlug,
-      abortSignal: signal,
+      signal,
     });
     const result = await connectIntegration(
       client,

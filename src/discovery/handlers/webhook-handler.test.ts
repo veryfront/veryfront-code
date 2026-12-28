@@ -1,3 +1,4 @@
+import { legacyFields } from "#veryfront/testing/legacy-fields.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertStrictEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -21,7 +22,7 @@ describe("discovery/webhook-handler", () => {
       },
       agentMessage: {
         promptTemplate: "Triage {{payload.project.id}}.",
-        conversationMode: "none",
+        ...legacyFields({ conversationMode: "none" }),
       },
     });
 
@@ -38,23 +39,26 @@ describe("discovery/webhook-handler", () => {
     definition.agentMessage!.promptTemplate = "Mutated.";
 
     assertStrictEquals(registered === definition, false);
-    assertEquals(registered, {
-      id: "ticket-created",
-      target: { kind: "agent", id: "support-agent" },
-      eventFilter: {
-        mode: "all",
-        conditions: [
-          {
-            path: "project",
-            operator: "equals",
-            value: { id: "project-1" },
-          },
-        ],
-      },
-      agentMessage: {
-        promptTemplate: "Triage {{payload.project.id}}.",
-        conversationMode: "none",
-      },
-    });
+    assertEquals(
+      registered,
+      {
+        id: "ticket-created",
+        target: { kind: "agent", id: "support-agent" },
+        eventFilter: {
+          mode: "all",
+          conditions: [
+            {
+              path: "project",
+              operator: "equals",
+              value: { id: "project-1" },
+            },
+          ],
+        },
+        agentMessage: {
+          promptTemplate: "Triage {{payload.project.id}}.",
+          conversationMode: "none",
+        },
+      } as typeof definition,
+    );
   });
 });
