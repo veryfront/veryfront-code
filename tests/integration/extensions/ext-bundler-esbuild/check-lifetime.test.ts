@@ -78,9 +78,12 @@ describe("source check lifetime", () => {
       for (let i = 0; i < 6; i++) {
         const file = `${dir}/${i}`;
         const fixture = `import process from "node:process";
-          await Deno.writeTextFile(${JSON.stringify(file)}, String(Deno.pid));
+          await Deno.writeTextFile(${
+          JSON.stringify(file)
+        }, JSON.stringify([Deno.pid, process.ppid]));
           process.kill(process.ppid, "SIGKILL");
           setInterval(() => {}, 1000);`;
+        let supervisorPid = 0;
         const controller = new AbortController();
         const pending = runCheck({
           command: [Deno.execPath(), "eval", fixture],
@@ -92,7 +95,7 @@ describe("source check lifetime", () => {
         assert(
           await until(async () => {
             try {
-              pids[i] = Number(await Deno.readTextFile(file));
+              [pids[i], supervisorPid] = JSON.parse(await Deno.readTextFile(file));
               return !!pids[i];
             } catch {
               return false;
@@ -100,6 +103,7 @@ describe("source check lifetime", () => {
           }),
           "fixture did not start or admission was not released",
         );
+        assert(await until(() => !alive(supervisorPid)), "supervisor did not exit");
         controller.abort();
         await pending;
         assert(await until(() => !alive(pids[i]!)), "check survived its supervisor");
