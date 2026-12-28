@@ -1,6 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import "#veryfront/transforms/mdx/compiler/__tests__/content-processor-setup.ts";
 import { assert, assertEquals } from "#veryfront/testing/assert.ts";
+import { makeTempDirWithOptions } from "#veryfront/testing/deno-compat.ts";
 import { ensureDefaultParserContracts } from "#veryfront/extensions/parser/defaults.ts";
 import { denoAdapter } from "#veryfront/platform/adapters/runtime/deno/index.ts";
 import { stop } from "#veryfront/extensions/bundler/index.ts";
@@ -10,7 +11,7 @@ Deno.test({
   name: "module processing preserves large MDX code samples",
   fn: async () => {
     await ensureDefaultParserContracts();
-    const projectDir = await Deno.makeTempDir({ prefix: "vf-mdx-processing-" });
+    const projectDir = await makeTempDirWithOptions({ prefix: "vf-mdx-processing-" });
     await Deno.mkdir(`${projectDir}/components`);
     try {
       for (
