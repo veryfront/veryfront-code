@@ -92,12 +92,18 @@ export type EnclosingToolCall = RegisteredToolCall & { tool_name: string };
  */
 export function enclosingToolCall(name: string): EnclosingToolCall | undefined {
   const dispatch = getCurrentToolCallOccurrenceIdentity();
-  const approval = dispatch && approvals.get(dispatch);
-  return approval && !isSamePlatformToolName(approval.name, name)
-    ? {
-      tool_name: approval.name,
-      tool_call_id: approval.toolCallId,
-      occurrence_id: approval.occurrenceId,
-    }
+  if (dispatch) {
+    const approval = approvals.get(dispatch);
+    return approval && !isSamePlatformToolName(approval.name, name)
+      ? {
+        tool_name: approval.name,
+        tool_call_id: approval.toolCallId,
+        occurrence_id: approval.occurrenceId,
+      }
+      : undefined;
+  }
+  const broker = brokerCall.getStore();
+  return broker && !isSamePlatformToolName(broker.name, name)
+    ? { tool_name: broker.name, ...broker.call }
     : undefined;
 }
