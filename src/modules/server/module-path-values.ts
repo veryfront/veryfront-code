@@ -42,8 +42,8 @@ const MAX_CALL_DEPTH = 5;
 /** How many picked rows, such as `rows[index]`, are told apart for one value. */
 const MAX_PICKS = 5;
 
-/** The folder address that a constant holds, as in `const BASE = "/_vf_modules/lib"`. */
-const FOLDER_ADDRESS = /\/_vf_modules\/[^\s"'`$\\<>?#]+$/;
+/** A constant that can be part of an address, as in `const FOLDER = "widgets"`. */
+const ADDRESS_PART = /^[^\s"'`$\\<>]{1,1000}$/;
 const ADDRESS = /\/_vf_modules\/[^\s"'`$\\<>?#]+/g;
 const FUNCTION_TYPE = /^(?:Arrow)?Function(?:Expression|Declaration)?$|Method$/;
 const BLOCK_TYPE = /^(?:Block|For|ForIn|ForOf|Switch)Statement$|^CatchClause$|^Class/;
@@ -140,7 +140,7 @@ const NOT_KNOWN: Texts = Object.freeze({ texts: new Set([UNKNOWN]), sources: [] 
 export interface ModulePathValues {
   /** Whole module addresses that the code puts together. */
   completed: readonly string[];
-  /** Code such as `${BASE}/${name}.js`, with the folder address of the constant in its place. */
+  /** Addresses such as `${BASE}/${name}.js`, with the texts of the constants in their place. */
   inlined: readonly string[];
   /** Paths that `import()` gets. */
   importPaths: readonly string[];
@@ -259,6 +259,14 @@ function isType<Type extends string>(
   ...types: Type[]
 ): node is ASTNode & { type: Type } {
   return types.some((type) => type === node?.type);
+}
+
+/** Join `"a" + "b"` as the compiler does. */
+function joinFixedTexts(code: string): string {
+  return code.replace(
+    /(["'])[^"'\\\n]*\1(?:\s*\+\s*(["'])[^"'\\\n]*\2)+/g,
+    (texts) => `"${texts.replace(/(["'])\s*\+\s*["']/g, "").slice(1, -1)}"`,
+  );
 }
 
 function isJoin(node: ASTNode | undefined): boolean {
@@ -469,33 +477,35 @@ export class CodeValues {
     return addresses;
   }
 
-  /** Write the constants of the file that hold a folder address into the code that uses them. */
-  #inlineFolders(): string[] {
+  /** Write the constants of the file into the addresses that use them. */
+  #inlineConstants(): string[] {
     const found: string[] = [];
     for (const join of this.#joins) {
       let inlined = "";
       let end = join.start ?? 0;
-      for (const node of this.#findFolderConstants(join)) {
+      for (const node of this.#findConstants(join)) {
         const isInTemplate = isType(this.#parents.get(node), "TemplateLiteral");
         const text = this.#readConstant(node)!;
         const start = node.start! - (isInTemplate ? 2 : 0); // `${`
-        inlined += this.#code.slice(end, start) + (isInTemplate ? text : JSON.stringify(text));
+        inlined += this.#code.slice(end, start) + (isInTemplate ? text : `"${text}"`);
         end = node.end! + (isInTemplate ? 1 : 0);
       }
+      if (!inlined) continue;
       // What follows tells whether a method changes the address.
       const next = /^[\s).]{0,3}/.exec(this.#code.slice(join.end!, join.end! + 3))![0];
-      if (inlined) found.push(inlined + this.#code.slice(end, join.end!) + next);
+      const address = joinFixedTexts(inlined + this.#code.slice(end, join.end!) + next);
+      if (address.includes("/_vf_modules/")) found.push(address);
       if (found.length >= MAX_ADDRESSES) break;
     }
     return found;
   }
 
-  #findFolderConstants(join: ASTNode): ASTNode[] {
+  #findConstants(join: ASTNode): ASTNode[] {
     const parts = this.#listPartNodes(join) ?? [];
     return parts.flatMap((part) => {
       if (typeof part === "string" || !part) return [];
-      if (isJoin(part)) return this.#findFolderConstants(part);
-      return FOLDER_ADDRESS.test(this.#readConstant(part) ?? "") ? [part] : [];
+      if (isJoin(part)) return this.#findConstants(part);
+      return this.#readConstant(part) === null ? [] : [part];
     });
   }
 
@@ -509,7 +519,7 @@ export class CodeValues {
     const { texts, sources, canBeEmpty, picks = [] } = this.#read(node, []);
     const [text = UNKNOWN] = texts;
     const isFixed = texts.size === 1 && sources.length + picks.length === 0 && !canBeEmpty;
-    return isFixed && !text.includes(UNKNOWN) ? text : null;
+    return isFixed && !text.includes(UNKNOWN) && ADDRESS_PART.test(text) ? text : null;
   }
 
   readModulePaths(): ModulePathValues {
@@ -529,7 +539,7 @@ export class CodeValues {
     const scripts = this.#readScripts();
     return {
       completed: [...completed],
-      inlined: this.#inlineFolders(),
+      inlined: this.#inlineConstants(),
       importPaths: [...importPaths.texts].filter((path) => !path.includes(UNKNOWN)),
       scripts: [...scripts.texts],
       textSources: scripts.sources,

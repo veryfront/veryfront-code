@@ -854,7 +854,9 @@ describe("browser modules", () => {
     };
     const collectAll = async (code: string, src: string) => {
       const script = (value: string) => `<script type="module" src={${value}} />`;
-      const start = `const name = globalThis.name, names = ["a"]; ${code}`;
+      // With an import in the file, the compiler leaves the constants as they are.
+      const start = `import { useId } from "react"; export const id = useId;
+        const name = globalThis.name, names = ["a"]; ${code}`;
       const component = `${start} export default () => ${script(src)};`;
       const local = `export default ({ name }) => { ${code} const names = ["a"];
         return ${script(src)}; };`;
@@ -890,6 +892,24 @@ describe("browser modules", () => {
           folder,
         ],
         [
+          `const FOLDER = "widgets";`,
+          "`/_vf_modules/${FOLDER}/${name}.js`",
+          "`/_vf_modules/widgets/${name}.js`",
+          folder,
+        ],
+        [
+          `const FOLDER = "widgets", END = ".js";`,
+          `"/_vf_modules/" + FOLDER + "/" + name + END`,
+          `"/_vf_modules/widgets/" + name + ".js"`,
+          folder,
+        ],
+        [
+          `const ROOT = "/_vf_modules";`,
+          "`${ROOT}/widgets/${name}.js`",
+          "`/_vf_modules/widgets/${name}.js`",
+          folder,
+        ],
+        [
           BASE.replace("widgets", "widgets/"),
           `BASE + name + ".js"`,
           `"/_vf_modules/widgets/" + name + ".js"`,
@@ -905,6 +925,7 @@ describe("browser modules", () => {
       const [code, src] of [
         [`const ROOT = "/_vf_modules";`, "`${ROOT}/${name}.js`"],
         [`const ROOT = "/_vf_modules/";`, `ROOT + name + ".js"`],
+        [`let FOLDER = "widgets"; FOLDER = name;`, "`/_vf_modules/${FOLDER}/${name}.js`"],
         [`let BASE = "/_vf_modules/widgets"; BASE = name;`, `BASE + "/" + name`],
         [`const BASE = "/_vf_modules/" + ["widgets", "lib"][name];`, `BASE + "/" + name`],
         [`const BASE = "/_vf_modules/" + ["widgets"][name];`, `BASE + "/" + name`],
