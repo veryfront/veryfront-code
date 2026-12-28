@@ -682,3 +682,68 @@ describe("integration discovery output", () => {
   registerDiscoveryTests(false);
   registerDiscoveryTests(true);
 });
+
+describe("integration get output", () => {
+  for (const json of [false, true]) {
+    for (const minimal of [false, true]) {
+      it(`summarizes catalog details (json=${json}, minimal=${minimal})`, async () => {
+        const details = minimal ? { name: "github", auth: {}, credential_requirement: {} } : {
+          name: "github",
+          description: " Browse\nrepositories\x07 ",
+          auth: {},
+          credential_requirement: {},
+          setup_guide: {
+            steps: [
+              { title: "Create\ta token", description: "Do not print full instructions" },
+              { title: "Configure\x1b[2J access", code: "Do not print code" },
+            ],
+          },
+          env_vars: [{ name: "GITHUB_TOKEN\n", required: true }],
+          tools: [{ name: "github__get_current_user" }, { name: "github__list_repos" }],
+        };
+        const output: string[] = [];
+        const prior = console.log;
+        let calls = 0;
+        console.log = (value) => output.push(String(value));
+        setJsonMode(json);
+        try {
+          await handleIntegrationCommand({ _: ["integration", "get", "github"] }, {
+            resolveConfig: () =>
+              Promise.resolve({
+                apiUrl: "https://api.example.test",
+                apiToken: "synthetic-token",
+                projectSlug: "example",
+              }),
+            createClient: () =>
+              Promise.resolve({
+                getIntegration: (target: string) => {
+                  assertEquals(target, "github");
+                  calls++;
+                  return Promise.resolve(details);
+                },
+              } as unknown as IntegrationClient),
+            registerSignals: () => () => {},
+          });
+          const text = minimal
+            ? ["github", "Tools: 0. Run veryfront integration tools github to list tools."]
+            : [
+              "github - Browse repositories",
+              "Setup:",
+              "1. Create a token",
+              "2. Configure [2J access",
+              "Environment variables: GITHUB_TOKEN",
+              "Tools: 2. Run veryfront integration tools github to list tools.",
+            ];
+          const expected = json
+            ? [JSON.stringify({ success: true, command: "integration", data: details }, null, 2)]
+            : text;
+          assertEquals(output, expected);
+          assertEquals(calls, 1);
+        } finally {
+          console.log = prior;
+          setJsonMode(false);
+        }
+      });
+    }
+  }
+});

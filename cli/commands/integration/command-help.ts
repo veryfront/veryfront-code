@@ -1,9 +1,12 @@
 import type { CommandHelp } from "../../help/types.ts";
+import { INTEGRATION_SUBCOMMANDS } from "./subcommands.ts";
+
 export const integrationHelp: CommandHelp = {
   name: "integration",
   category: "deploy",
   description: "Discover, connect, inspect, and call project integration tools",
-  usage: "veryfront integration <list|get|connections|tools|status|connect|call> [name] [options]",
+  usage: `veryfront integration <${INTEGRATION_SUBCOMMANDS.join("|")}> [name] [options]`,
+  subcommands: INTEGRATION_SUBCOMMANDS,
   options: [
     {
       flag: "-p, --project <ref>",
@@ -60,6 +63,7 @@ export const integrationHelp: CommandHelp = {
     "veryfront integration connect github --no-browser --redirect-uri veryfront:callback --json",
   ],
   notes: [
+    "Get prints a summary with setup step titles, environment variable names and tool count. Use --json for full catalog details.",
     "List and tools print one line per result. Use --json for the complete structured response.",
     "Requires an existing platform login or trusted API credential; this command does not launch a second platform login.",
     "Calls run once. No automatic tool replay or execution after connect.",
