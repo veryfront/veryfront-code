@@ -118,6 +118,7 @@
   },
   "agentWorkerExecutionFencesAndRateLimits": {
     "repository": "veryfront/veryfront-api",
+    "pullRequest": 10776,
     "commit": "0a43799eeb5a3d7c0461a76c059819f7c77508ed",
     "path": "src/api/contracts/generated/openapi.sdk.json",
     "sourceSha256": "eab9d31474fd842c88edd6dfa74c3fe5eb1c408d7316122fe8f5cc80c4d9f80d",
