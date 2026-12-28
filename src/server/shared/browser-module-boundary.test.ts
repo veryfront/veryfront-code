@@ -250,6 +250,8 @@ export default function Page() { return new Shop().open(); }`;
       const load of [
         "export function getServerData() { return 1; }\nexport const first = getServerData();",
         "function load() { return 1; }\nexport { load as getServerData, load };",
+        "export function load() { return 1; }\nexport { load as getServerData };",
+        "export const load = () => 1;\nexport { load as getServerData };",
         "export let getServerData = () => 1;\ngetServerData = wrap(getServerData);",
         "export const getServerData = wrap(() => 1);",
         "export function getServerData() { return 1; }\nexport const run = (code: string) => eval(code);",
@@ -282,6 +284,45 @@ export default function Page() { return new Shop().open(); }`,
     );
     assertEquals(code.match(/\bError\b/g)?.length, 1);
     assertEquals(code.includes("load()"), false);
+  });
+
+  it("leaves out a source map with the code of a data function", async () => {
+    const source = `class Shop { open(@log name: string = "x") { return name; } }
+export default function Page() { return new Shop().open(); }`;
+    const map = "\n//# sourceMappingURL=data:application/json;base64,e30=\n";
+    const code = await stripServerFunctions(
+      `${source}\nexport function getServerData() { return 1; }${map}`,
+      "/project/app/page.tsx",
+    );
+    assertEquals(code.includes("sourceMappingURL"), false);
+    assertEquals(await stripServerFunctions(source + map, "/project/app/page.tsx"), source + map);
+  });
+
+  it("logs which data functions stay in a module", async () => {
+    const logged: unknown[] = [];
+    const unsubscribe = __subscribeLogRecordEmitter((record) =>
+      logged.push(record.context?.functions)
+    );
+    const shop = `class Shop { open(@log name: string = "x") { return name; } }`;
+    const paths = "export function getStaticPaths() { return 1; }";
+    try {
+      await stripServerFunctions(
+        `${shop}\nexport const getServerData = withAuth(() => 1);\n${paths}`,
+        "app/kept.tsx",
+      );
+      await stripServerFunctions(
+        `${shop}\nexport { load as getServerData } from "./load.ts";\n${paths}`,
+        "app/other.tsx",
+      );
+      await stripServerFunctions(`${shop}\n${paths}`, "app/none.tsx");
+    } finally {
+      unsubscribe();
+    }
+    assertEquals(logged, [
+      ["getServerData"],
+      ["export { … as getServerData } from …"],
+      undefined,
+    ]);
   });
 
   it("logs why a module cannot be taken apart, without its text", async () => {

@@ -2967,90 +2967,106 @@ interface HookText {
 /** Reads no name, because a module can have its own `Error`, even as a type. */
 const EMPTIED_HOOK = `{ throw "server-only"; }`;
 
-/** The exported hooks of a statement that are plain functions, which are emptied in the tree. */
-function takePlainHooks(statement: Node, locals: Set<string>, source: string): HookText[] {
+/** The functions that a declaration gives a name, with the start of an empty one. */
+function namedFunctionsOf(declaration: Node): Array<{ id: unknown; fn: unknown; head: string }> {
+  if (declaration.type === "FunctionDeclaration") {
+    const head = `function ${nodeName(declaration.id)}()`;
+    return [{ id: declaration.id, fn: declaration, head }];
+  }
+  return declaratorsOf(declaration).map((declarator) => {
+    const fn = functionInitializer(declarator);
+    // A type can follow a function expression, but not an arrow function.
+    const head = fn?.type === "FunctionExpression" ? "function ()" : "() =>";
+    return { id: declarator.id, fn, head };
+  });
+}
+
+/** The hooks of a module that are plain functions, which are emptied in the tree. */
+function takePlainHooks(body: Node[], locals: Set<string>, source: string): HookText[] {
   const taken: HookText[] = [];
-  const take = (fn: Node, name: string, text: string): void => {
-    const range = rangeOf(fn);
-    if (!range || source.slice(range.start, range.end).includes("@jsx")) return;
+  for (const { id, fn, head } of body.flatMap(declarationsIn).flatMap(namedFunctionsOf)) {
+    const name = nodeName(id);
+    const range = isNode(fn) ? rangeOf(fn) : null;
+    if (!name || !locals.has(name) || !isNode(fn) || !range) continue;
+    if (source.slice(range.start, range.end).includes("@jsx")) continue;
+    const text = `${head} ${EMPTIED_HOOK}`;
     taken.push({ name, ...range, text, reads: referencedIdentifiers([fn]) });
     fn.params = [];
     fn.body = { type: "BlockStatement", body: [], directives: [] };
-  };
-  for (const declaration of declarationsIn(statement)) {
-    if (declaration.type === "FunctionDeclaration") {
-      const name = nodeName(declaration.id);
-      if (name && locals.has(name)) {
-        take(declaration, name, `function ${name}() ${EMPTIED_HOOK}`);
-      }
-    }
-    for (const declarator of declaratorsOf(declaration)) {
-      const name = nodeName(declarator.id);
-      const fn = functionInitializer(declarator);
-      if (name && fn && locals.has(name)) {
-        // A type can follow a function expression, but not an arrow function.
-        const head = fn.type === "FunctionExpression" ? "function ()" : "() =>";
-        take(fn, name, `${head} ${EMPTIED_HOOK}`);
-      }
-    }
   }
   return taken;
 }
 
+/** The identifiers that declare a name or export it as a hook, which is no use of it. */
+function hookNamePlaces(body: Node[]): WeakSet<Node> {
+  const isHook = (name: string | null) => SERVER_ONLY_EXPORTS.includes(name ?? "");
+  const exported = body.filter(({ source }) => !isNode(source))
+    .flatMap(({ specifiers }) => nodesOf(specifiers))
+    .filter((specifier) => isHook(exportName(specifier.exported)))
+    .map(({ local }) => local);
+  const declared = body.flatMap((statement) =>
+    declarationsIn(statement)
+      .flatMap((declaration) => [declaration, ...declaratorsOf(declaration)])
+      .map(({ id }) => id)
+      // Other modules can use what is exported under a name of its own.
+      .filter((id) => statement.type !== "ExportNamedDeclaration" || isHook(nodeName(id)))
+  );
+  return new WeakSet([...exported, ...declared].filter(isNode));
+}
+
+/** The hooks that nothing in `read` reaches. A hook that stays keeps the hooks it calls. */
+function unreadHooks(hooks: HookText[], read: Set<string>): HookText[] {
+  // Code that is built from text can read any hook.
+  if (read.has("eval")) return [];
+  const stays = hooks.filter(({ name }) => read.has(name));
+  if (stays.length === 0) return hooks;
+  return unreadHooks(
+    hooks.filter(({ name }) => !read.has(name)),
+    new Set([...read, ...stays.flatMap(({ reads }) => [...reads])]),
+  );
+}
+
 /**
  * Empty the hooks of a module in its text and leave everything else as it is
- * written. A hook that other code of the module or its JSX reads stays.
+ * written. A hook that other code of the module or its JSX reads stays, and
+ * `kept` names it.
  */
-async function emptyHooksInText(code: string, filePath: string): Promise<string> {
+async function emptyHooksInText(
+  code: string,
+  filePath: string,
+): Promise<{ code: string; kept: string[] }> {
   const parser = tryResolve<CodeParser>("CodeParser");
   let ast: ASTNode;
   try {
-    if (!parser) return code;
+    if (!parser) return { code, kept: [] };
     ast = await parser.parse({ code, filePath });
   } catch {
     /* expected: a file with a syntax error stays as it is, and the caller logs it */
-    return code;
+    return { code, kept: [] };
   }
 
   const body = bodyOf(ast);
-  const { locals } = exportedHookBindings(body);
-  const hooks = body.flatMap((statement) => takePlainHooks(statement, locals, code));
-  const ownExports = new WeakSet<Node>();
-  for (const { source, specifiers } of body) {
-    if (isNode(source)) continue;
-    for (const { local, exported } of nodesOf(specifiers)) {
-      if (isNode(local) && SERVER_ONLY_EXPORTS.includes(exportName(exported) ?? "")) {
-        ownExports.add(local);
-      }
-    }
-  }
-  for (const id of body.flatMap(declarationsIn).flatMap(hookIdentifiers)) ownExports.add(id);
-  const read = new Set([...referencedIdentifiers(body, ownExports), ...jsxPragmaBindings(ast)]);
+  const { locals, unhandled } = exportedHookBindings(body);
+  const hooks = takePlainHooks(body, locals, code);
+  const read = new Set([
+    ...referencedIdentifiers(body, hookNamePlaces(body)),
+    ...jsxPragmaBindings(ast),
+  ]);
   // Compilers differ in which of several JSX comments counts, so each one does here.
   for (const [, name] of code.matchAll(/@jsx(?:Frag)?(?=\s+([^\s*]+))/g)) {
     const root = pragmaRootBinding(name);
     if (root) read.add(root);
   }
 
-  // A hook that stays keeps the hooks that it calls.
-  let unread = hooks;
-  for (;;) {
-    const stays = unread.filter(({ name }) => read.has(name));
-    if (stays.length === 0) break;
-    unread = unread.filter((hook) => !stays.includes(hook));
-    for (const name of stays.flatMap(({ reads }) => [...reads])) read.add(name);
-  }
-
-  // Code that is built from text can read any hook.
-  if (read.has("eval")) return code;
-  return unread
-    .sort((a, b) => b.start - a.start)
+  const unread = unreadHooks(hooks, read);
+  const emptied = new Set(unread.map(({ name }) => name));
+  const kept = [...[...locals].filter((name) => !emptied.has(name)), ...unhandled];
+  if (unread.length === 0) return { code, kept };
+  const text = unread
+    .toSorted((a, b) => b.start - a.start)
     .reduce((text, hook) => text.slice(0, hook.start) + hook.text + text.slice(hook.end), code);
-}
-
-/** The names that a declaration of functions or variables gives. */
-function hookIdentifiers(declaration: Node): Node[] {
-  return [declaration, ...declaratorsOf(declaration)].map(({ id }) => id).filter(isNode);
+  // A source map can hold the code that was left out.
+  return { code: dropSourceMapSuffix(text), kept };
 }
 
 /**
@@ -3073,14 +3089,23 @@ export async function stripServerOnlyExportsWhereSupported(
       ? error.logReason
       : "it takes a value apart in a way that runs code";
     const emptied = await emptyHooksInText(code, filePath);
-    logger.warn(
-      emptied === code
-        ? "The server data functions of a module could not be left out of its browser code."
-        : "The code of a module's server data functions stays on the server, but imports and " +
-          "setup that only they use could not be left out of its browser code.",
-      { file: logName(filePath), reason },
-    );
-    return emptied;
+    const context = { file: logName(filePath), reason };
+    if (emptied.kept.length > 0) {
+      logger.warn(
+        "Server data functions of a module could not be left out of its browser code. Write each " +
+          "one as `export async function` and use it nowhere else in the file.",
+        { ...context, functions: emptied.kept },
+      );
+    } else {
+      logger.warn(
+        emptied.code === code
+          ? "The server data functions of a module could not be left out of its browser code."
+          : "The code of a module's server data functions stays on the server, but imports and " +
+            "setup that only they use could not be left out of its browser code.",
+        context,
+      );
+    }
+    return emptied.code;
   }
 }
 
