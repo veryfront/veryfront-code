@@ -6,6 +6,17 @@ versions are listed at
 
 ## Unreleased
 
+### Added: Filter integration connections by status
+
+Use `veryfront integration connections github --status expired,disconnected` to
+list connections in those states. The client also accepts an optional `status`
+string on `listConnections`. Existing calls need no changes.
+
+Affected exports
+
+- `./integrations#IntegrationClient changed`: `listConnections` accepts an optional
+  status filter. Existing parameters and return types are unchanged.
+
 ### Added: One address for each page in root middleware
 
 Set `middleware.normalizeUrl` to `true` in `veryfront.config.ts` to give root

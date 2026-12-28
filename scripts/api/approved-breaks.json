@@ -487,5 +487,16 @@
     "digests": {
       "./errors#ERROR_REGISTRY changed": "3b0417c6357e"
     }
+  },
+  {
+    "reason": "Connection inventory accepts an optional server-side status filter; existing calls keep their parameters and return type.",
+    "migration": "None. The status field is optional and omitted requests are unchanged.",
+    "compatible": true,
+    "breaks": [
+      "./integrations#IntegrationClient changed"
+    ],
+    "digests": {
+      "./integrations#IntegrationClient changed": "98919695a76c"
+    }
   }
 ]
