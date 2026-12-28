@@ -142,6 +142,8 @@ export interface ModulePathValues {
   completed: readonly string[];
   /** Addresses such as `${BASE}/${name}.js`, with the texts of the constants in their place. */
   inlined: readonly string[];
+  /** Addresses in functions, with the fixed texts that a call in browser code passes. */
+  passed: readonly string[];
   /** Paths that `import()` gets. */
   importPaths: readonly string[];
   /** Script elements with the texts that they can hold. */
@@ -153,6 +155,7 @@ export interface ModulePathValues {
 export const NO_MODULE_PATHS: ModulePathValues = Object.freeze({
   completed: [],
   inlined: [],
+  passed: [],
   importPaths: [],
   scripts: [],
   textSources: [],
@@ -477,43 +480,118 @@ export class CodeValues {
     return addresses;
   }
 
-  /** Write the constants of the file into the addresses that use them. */
-  #inlineConstants(): string[] {
-    const found: string[] = [];
+  /** Write constants, and per call the fixed texts it passes, into the addresses that use them. */
+  #inlineConstants(): { inlined: string[]; passed: string[] } {
+    const inlined = new Set<string>();
+    const passed = new Set<string>();
+    let calls = 0;
+    let length = 0;
     for (const join of this.#joins) {
-      let inlined = "";
-      let end = join.start ?? 0;
-      for (const node of this.#findConstants(join)) {
-        const isInTemplate = isType(this.#parents.get(node), "TemplateLiteral");
-        const text = this.#readConstant(node)!;
-        const start = node.start! - (isInTemplate ? 2 : 0); // `${`
-        inlined += this.#code.slice(end, start) + (isInTemplate ? text : `"${text}"`);
-        end = node.end! + (isInTemplate ? 1 : 0);
+      const parts = this.#listVariables(join);
+      inlined.add(this.#inlineTexts(join, parts, (part) => this.#readConstant(part)));
+      if (inlined.size > MAX_ADDRESSES) break;
+      if (calls > MAX_ADDRESSES || length > MAX_JOINED_LENGTH) continue;
+      for (const call of this.#findBrowserCalls(parts)) {
+        length += join.end! - join.start!;
+        if (++calls > MAX_ADDRESSES || length > MAX_JOINED_LENGTH) break;
+        if (parts.every((part) => this.#readArgument(part, call) === null)) continue;
+        const read = (part: ASTNode) => this.#readArgument(part, call) ?? this.#readConstant(part);
+        passed.add(this.#inlineTexts(join, parts, read));
       }
-      if (!inlined) continue;
-      // What follows tells whether a method changes the address.
-      const next = /^[\s).]{0,3}/.exec(this.#code.slice(join.end!, join.end! + 3))![0];
-      const address = joinFixedTexts(inlined + this.#code.slice(end, join.end!) + next);
-      if (address.includes("/_vf_modules/")) found.push(address);
-      if (found.length >= MAX_ADDRESSES) break;
     }
-    return found;
+    inlined.delete("");
+    passed.delete("");
+    return { inlined: [...inlined], passed: [...passed] };
   }
 
-  #findConstants(join: ASTNode): ASTNode[] {
+  /** Write fixed texts into an address. Empty when there are none, or it is no address. */
+  #inlineTexts(
+    join: ASTNode,
+    parts: readonly ASTNode[],
+    read: (part: ASTNode) => string | null,
+  ): string {
+    let inlined = "";
+    let end = join.start ?? 0;
+    for (const node of parts) {
+      const text = read(node);
+      if (text === null) continue;
+      const isInTemplate = isType(this.#parents.get(node), "TemplateLiteral");
+      const start = node.start! - (isInTemplate ? 2 : 0); // `${`
+      inlined += this.#code.slice(end, start) + (isInTemplate ? text : `"${text}"`);
+      end = node.end! + (isInTemplate ? 1 : 0);
+    }
+    if (!inlined) return "";
+    // What follows tells whether a method changes the address.
+    const next = /^[\s).]{0,3}/.exec(this.#code.slice(join.end!, join.end! + 3))![0];
+    const address = joinFixedTexts(inlined + this.#code.slice(end, join.end!) + next);
+    return address.includes("/_vf_modules/") ? address : "";
+  }
+
+  /** Find the calls in browser code that pass the parameters among some names. */
+  #findBrowserCalls(names: readonly ASTNode[]): FunctionCall[] {
+    const owners = new Set(names.flatMap((name) => this.#findParameter(name)?.owner ?? []));
+    return [...owners].flatMap((owner) => this.#findCalls(owner)).filter((call) =>
+      isCall(call.node) && !call.list && !this.#isDataCode(call.node)
+    );
+  }
+
+  /** List the parts of a joined text that are names or their properties. */
+  #listVariables(join: ASTNode): ASTNode[] {
     const parts = this.#listPartNodes(join) ?? [];
     return parts.flatMap((part) => {
       if (typeof part === "string" || !part) return [];
-      if (isJoin(part)) return this.#findConstants(part);
-      return this.#readConstant(part) === null ? [] : [part];
+      if (isJoin(part)) return this.#listVariables(part);
+      return this.#findRoot(part) ? [part] : [];
     });
+  }
+
+  /** Find the binding of `a` in `a` or `a.b.c`. */
+  #findRoot(node: ASTNode): Binding | undefined {
+    let root: ASTNode | undefined = node;
+    while (isMember(root)) root = child(root, "object");
+    return isType(root, "Identifier") ? this.#find(root) : undefined;
+  }
+
+  /** Find the parameter that a name stands for, if it never gets another value. */
+  #findParameter(node: ASTNode): ValueSource | undefined {
+    const [source, other] = this.#findRoot(node)?.sources ?? [];
+    return source?.owner && !source.omitted && !other ? source : undefined;
+  }
+
+  /** Read the fixed text that a call passes for a parameter, such as `dir` or `props.dir`. */
+  #readArgument(node: ASTNode, call: FunctionCall): string | null {
+    const source = this.#findParameter(node);
+    if (source?.owner !== call.owner) return null;
+    const keys: string[] = [];
+    for (let part: ASTNode | undefined = node; isMember(part); part = child(part, "object")) {
+      keys.unshift(readKey(part, "property"));
+    }
+    let value = this.#findArgument(call, source.index!);
+    for (const key of [...source.path, ...keys]) value = this.#findOnlyItem(value, key);
+    if (!isType(value, "StringLiteral")) return value ? this.#readConstant(value) : null;
+    const text = String(value.value);
+    return ADDRESS_PART.test(text) ? text : null;
+  }
+
+  /** Find what a call passes for a parameter. A component gets its props. */
+  #findArgument(call: FunctionCall, index: number): ASTNode | undefined {
+    const values = children(call.node, "arguments");
+    if (values.some((value) => isType(value, "SpreadElement"))) return undefined;
+    if (!ELEMENT_FACTORIES.has(this.#readCalled(call.node) ?? "")) return values[index];
+    return index === 0 ? values[1] : undefined;
+  }
+
+  /** Find the value of a key in an object that nothing else can set. */
+  #findOnlyItem(node: ASTNode | undefined, key: string): ASTNode | undefined {
+    if (!isType(node, "ObjectExpression") || this.#changedKeys.has(key)) return undefined;
+    const { named, unnamed } = this.#listItems(node);
+    const items = named.get(key) ?? [];
+    return items.length === 1 && unnamed.length === 0 ? child(items[0], "value") : undefined;
   }
 
   /** Read a constant of the file that holds one fixed text. */
   #readConstant(node: ASTNode): string | null {
-    let root: ASTNode | undefined = node;
-    while (isMember(root)) root = child(root, "object");
-    const binding = isType(root, "Identifier") ? this.#find(root) : undefined;
+    const binding = this.#findRoot(node);
     // The value of a parameter differs per call.
     if (binding?.sources.length !== 1 || binding.sources[0]!.owner) return null;
     const { texts, sources, canBeEmpty, picks = [] } = this.#read(node, []);
@@ -539,7 +617,7 @@ export class CodeValues {
     const scripts = this.#readScripts();
     return {
       completed: [...completed],
-      inlined: this.#inlineConstants(),
+      ...this.#inlineConstants(),
       importPaths: [...importPaths.texts].filter((path) => !path.includes(UNKNOWN)),
       scripts: [...scripts.texts],
       textSources: scripts.sources,

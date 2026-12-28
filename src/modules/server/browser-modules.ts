@@ -193,6 +193,8 @@ interface FileImports {
   prefixes: readonly string[];
   /** Number of computed imports without any fixed start. */
   unknown: number;
+  /** Addresses in functions that get a fixed text, such as `url("widgets", name)`. */
+  passed: Addresses;
   /** Addresses that code puts together from paths in the same file. */
   completed: readonly string[];
   /** Paths in the same file that a computed import can load. */
@@ -217,6 +219,7 @@ const NO_IMPORTS: FileImports = Object.freeze({
   addressPatterns: [],
   prefixes: [],
   unknown: 0,
+  passed: { addresses: [], addressPatterns: [] },
   completed: [],
   importPaths: [],
   textSources: [],
@@ -697,17 +700,17 @@ async function parseFileImports(source: string): Promise<FileImports> {
     findScriptTextImports(code, statements),
   );
   const values = unknown > 0 || USES_VALUES.test(source) ? await CodeValues.parse(source) : null;
-  const { scripts, inlined, ...paths } = values?.readModulePaths() ?? NO_MODULE_PATHS;
-  const written = joinAddresses(
-    found,
-    findModuleAddresses(inlined.map((text) => `${text};`).join("\n")),
-  );
+  const { scripts, inlined, passed, ...paths } = values?.readModulePaths() ?? NO_MODULE_PATHS;
+  const findAddresses = (texts: readonly string[]) =>
+    findModuleAddresses(texts.map((text) => `${text};`).join("\n"));
+  const written = joinAddresses(found, findAddresses(inlined));
   return {
     specifiers,
     named,
     ...joinAddresses(written, findScriptTextImports(scripts.join("\n"), [])),
     prefixes,
     unknown,
+    passed: findAddresses(passed),
     ...paths,
   };
 }
@@ -1456,7 +1459,10 @@ class BrowserModuleCollector {
     }
     if (hasComputedImport && audience === "browser") this.#hasComputedImport = true;
     this.#addAddresses(imports);
-    if (audience === "browser") this.#addCompleted(imports, address);
+    if (audience === "browser") {
+      this.#addAddresses(imports.passed);
+      this.#addCompleted(imports, address);
+    }
     const textSources = [...imports.textSources, ...imports.data?.textSources ?? []];
     this.#addTextSources(textSources, address, audience);
     if (imports.data) this.#addPageAddresses(imports.data);

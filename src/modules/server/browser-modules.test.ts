@@ -933,6 +933,74 @@ describe("browser modules", () => {
     ) assertEquals(await collectAll(code, src), [[], [], [], []], code);
   });
 
+  it("reads a folder that a call passes like one in the address", async () => {
+    const files = {
+      ".private/key.ts": `export {};`,
+      "lib/a.ts": `export {};`,
+      "lib/only.ts": `export {};`,
+      "server/db.ts": `export {};`,
+      "widgets/a.ts": `export {};`,
+      "widgets/b.ts": `export {};`,
+    };
+    const url = "const url = (dir, name) => `/_vf_modules/${dir}/${name}.js`;";
+    const join =
+      `function url({ dir, name }) { return "/_vf_modules/" + dir + "/" + name + ".js"; }`;
+    const box =
+      "const Box = (props) => <script src={`/_vf_modules/${props.dir}/${props.name}.js`} />;";
+    const lib = ["lib/a.ts", "lib/only.ts"];
+    const widgets = ["widgets/a.ts", "widgets/b.ts"];
+    const none: string[] = [];
+    const collect = async (code: string, page = "pages/index.tsx") => {
+      const source = `import { useId } from "react"; export const id = useId;
+        const name = globalThis.name, other = globalThis.other; ${code}`;
+      const paths = await collectPaths({ ...files, [page]: source }, {}, page.startsWith("app"));
+      return paths.filter((path) => path !== page);
+    };
+    const script = (value: string) => `<script type="module" src={${value}} />`;
+    const inline = (dir: string) => script("`/_vf_modules/" + dir + "/${name}.js`");
+    for (
+      const [code, used, written, expected] of [
+        [url, script(`url("widgets", name)`), inline("widgets"), widgets],
+        [url, script(`url("widgets", "a")`), script(`"/_vf_modules/widgets/a.js"`), [
+          "widgets/a.ts",
+        ]],
+        [`const DIR = "widgets"; ${url}`, script(`url(DIR, name)`), inline("widgets"), widgets],
+        [join, script(`url({ dir: "widgets", name })`), inline("widgets"), widgets],
+        [box, `<Box dir="widgets" name={name} />`, inline("widgets"), widgets],
+        [url, script(`url(".private", name)`), inline(".private"), none],
+        [url, script(`url(other, name)`), inline("${other}"), none],
+        [url, script(`url(other, "server/db")`), "null", none],
+        [url, script(`url(other ? "lib" : other, name)`), "null", none],
+        [
+          url,
+          `<>${script(`url("widgets", name)`)}${script(`url("lib", "a")`)}</>`,
+          `<>${inline("widgets")}${script(`"/_vf_modules/lib/a.js"`)}</>`,
+          ["lib/a.ts", ...widgets],
+        ],
+        [
+          url,
+          `<>${script(`url("widgets", name)`)}${script(`url("lib", name)`)}</>`,
+          `<>${inline("widgets")}${inline("lib")}</>`,
+          [...lib, ...widgets],
+        ],
+        [
+          `${url} export async function getServerData({ query }) {
+            return { props: { size: url("server", query.id).length } }; }`,
+          script(`url("widgets", name)`),
+          inline("widgets"),
+          widgets,
+        ],
+      ] as const
+    ) {
+      const page = (body: string) => `${code} export default () => ${body};`;
+      assertEquals(await collect(page(used)), [...expected], code + used);
+      assertEquals(await collect(page(written)), [...expected], written);
+    }
+    // Browsers never run these calls.
+    const server = `${url} export default () => <p>{url("widgets", name).length}</p>;`;
+    assertEquals(await collect(server, "app/page.tsx"), []);
+  });
+
   it("follows script texts that a page imports", async () => {
     const element = (name: string) =>
       `export default () => <script type="module">{${name}}</script>;`;

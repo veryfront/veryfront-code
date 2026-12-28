@@ -192,8 +192,9 @@ Update the import to the suggested specifier before the fallback is removed.
 
 When a page completes a module address in code, such as
 `"/_vf_modules/widgets/" + name + ".js"`, the matching files in that folder are
-public. This also applies when a constant of the file holds the folder address. Do not
-put server code in such a folder. On published sites, `name` can contain a `/`
+public. This also applies when a constant of the file holds the folder, or when a call
+passes it as a fixed text, as in `getUrl("widgets", name)`. Do not put server code in
+such a folder. On published sites, `name` can contain a `/`
 only if the code of the page writes it as a whole string, such as `"tabs/main"`.
 Server components and data functions can use a whole address or a fixed folder. To
 choose from a list of paths without a fixed folder, return the list or the key and
