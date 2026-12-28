@@ -204,6 +204,9 @@ interface FunctionCall {
   read(index: number, path: Path): Texts;
 }
 
+/** A test, and whether it has to be true for some code to run. */
+type Guard = readonly [test: ASTNode, isTrue: boolean];
+
 /** The call that a function is read for, so that the values of other calls stay out. */
 interface CallContext {
   id: number;
@@ -317,6 +320,11 @@ function isLeftOut(node: ASTNode): boolean {
   return isType(node, "UnaryExpression")
     ? node.operator === "!" && child(node, "argument")?.value === 1
     : isType(node, "BooleanLiteral") && node.value === false;
+}
+
+/** Choose the name that says most about what a value can be. */
+function chooseName(names: readonly Name[]): Name {
+  return (["passed", "open", "fixed"] as const).find((name) => names.includes(name)) ?? "blank";
 }
 
 function isEmptyList(node: ASTNode): boolean {
@@ -505,6 +513,11 @@ export class CodeValues {
   readonly #joinOwners = new Map<ASTNode, readonly ASTNode[]>();
   readonly #passedOwners = new Map<ASTNode, readonly ASTNode[]>();
   readonly #judged = new Map<ASTNode, Map<number, Name>>();
+  readonly #guards = new Map<ASTNode, readonly Guard[]>();
+  /** The statements of each block that can end it early. */
+  readonly #endings = new Map<ASTNode, ASTNode[]>();
+  /** The state that each function updates. */
+  readonly #updates = new Map<ASTNode, ASTNode>();
   #judging = 0;
   #callers = 0;
   #fixedTexts = 0;
@@ -593,8 +606,12 @@ export class CodeValues {
       if (passed.size > MAX_ADDRESSES) break;
       for (const calls of this.#listCallers(parts.flatMap((part) => this.#listOwners(part)))) {
         length += join.end! - join.start!;
-        if (length > MAX_JOINED_LENGTH) break;
-        for (const text of this.#inlineNames(join, calls)) passed.add(text);
+        for (const text of this.#inlineNames(join, calls)) {
+          length += text.length;
+          if (length > MAX_JOINED_LENGTH || passed.size > MAX_ADDRESSES) break;
+          passed.add(text);
+        }
+        if (length > MAX_JOINED_LENGTH || passed.size > MAX_ADDRESSES) break;
       }
     }
     passed.delete("");
@@ -602,9 +619,9 @@ export class CodeValues {
   }
 
   /** Write what a call passes into an address, once for each name that it can choose. */
-  #inlineNames(join: ASTNode, calls: Callers): string[] {
+  *#inlineNames(join: ASTNode, calls: Callers): Generator<string> {
     const context = this.#getInnerContext(calls);
-    if (!context) return [];
+    if (!context || this.#isSkipped(join, context)) return;
     const fixed = this.#listFixedParts(join, calls);
     const nodes = new Set(fixed.map(([node]) => node));
     const names = this.#listNames(join, nodes);
@@ -615,28 +632,116 @@ export class CodeValues {
       if (names.length === 0 || found.includes("passed") || found.includes("open")) {
         const hasBlank = found.includes("blank") || fixed.some(([, text]) => text === "");
         const isLeftOut = hasBlank && this.#judgeInputs(join) === "blank";
-        return isLeftOut ? [] : [this.#inlineTexts(join, fixed)];
+        if (!isLeftOut) yield this.#inlineTexts(join, fixed);
+        return;
       }
-      const texts = names.map((name) =>
-        name
-          ? [...this.#read(name, []).texts].filter((text) =>
-            !text.includes(UNKNOWN) && ADDRESS_PART.test(text)
-          )
-          : []
-      );
-      // Two choices can belong together, so that some pairs of them never load.
-      if (texts.filter((choice) => choice.length !== 1).length > 1) return [];
-      const count = Math.max(...texts.map((choice) => choice.length));
-      return Array.from({ length: count }, (_, index) => {
-        const chosen = names.map((name, at): [ASTNode, string | undefined] => [
-          name!,
-          texts[at]!.length === 1 ? texts[at]![0] : texts[at]![index],
-        ]);
-        return this.#inlineTexts(join, [...fixed, ...chosen]);
-      });
+      yield* this.#inlineChoices(join, fixed, names);
     } finally {
       this.#context = outer;
     }
+  }
+
+  /** Write an address for each of the fixed names that a call can choose. */
+  *#inlineChoices(
+    join: ASTNode,
+    fixed: readonly [ASTNode, string | undefined][],
+    names: readonly (ASTNode | undefined)[],
+  ): Generator<string> {
+    const texts = names.map((name) =>
+      name
+        ? [...this.#read(name, []).texts].filter((text) =>
+          !text.includes(UNKNOWN) && ADDRESS_PART.test(text)
+        )
+        : []
+    );
+    // Two choices can belong together, so that some pairs of them never load.
+    if (texts.filter((choice) => choice.length !== 1).length > 1) return;
+    const count = Math.max(...texts.map((choice) => choice.length));
+    // A name that some calls leave out does not belong to every folder.
+    const canBeLeftOut = names.some((name, at) =>
+      texts[at]!.length === 1 && name && this.#read(name, []).canBeEmpty
+    );
+    if (count > 1 && canBeLeftOut) return;
+    for (let index = 0; index < count; index++) {
+      const chosen = names.map((name, at): [ASTNode, string | undefined] => [
+        name!,
+        texts[at]!.length === 1 ? texts[at]![0] : texts[at]![index],
+      ]);
+      yield this.#inlineTexts(join, [...fixed, ...chosen]);
+    }
+  }
+
+  /** Whether calls do not get to some code, such as `load(file)` in `file && load(file)`. */
+  #isSkipped(node: ASTNode, context: CallContext | null): boolean {
+    const isSkipped = this.#readIn(
+      context,
+      () =>
+        this.#listGuards(node).some(([test, isTrue]) =>
+          ++this.#steps > MAX_STEPS || (isTrue ? this.#isNever(test) : this.#isAlways(test))
+        ),
+    );
+    return isSkipped || (context !== null && this.#isSkipped(context.call.node, context.parent));
+  }
+
+  /** List the tests around some code, and whether each has to be true for it to run. */
+  #listGuards(node: ASTNode): readonly Guard[] {
+    const known = this.#guards.get(node);
+    if (known) return known;
+    const guards: Guard[] = [];
+    let part = node;
+    for (let user = this.#parents.get(part); user; user = this.#parents.get(part)) {
+      if (isType(user, "LogicalExpression") && user.operator === "&&" && user.right === part) {
+        guards.push([child(user, "left")!, true]);
+      } else if (isType(user, "ConditionalExpression", "IfStatement") && user.test !== part) {
+        guards.push([child(user, "test")!, user.consequent === part]);
+      } else if (isType(user, "BlockStatement")) {
+        guards.push(...this.#listEndings(user, part));
+      }
+      part = user;
+    }
+    this.#guards.set(node, guards);
+    return guards;
+  }
+
+  /** List the tests in a block that end it before some code. */
+  #listEndings(block: ASTNode, end: ASTNode): Guard[] {
+    let endings = this.#endings.get(block);
+    if (!endings) {
+      endings = children(block, "body").filter((item) => {
+        const then = isType(item, "IfStatement") ? child(item, "consequent") : undefined;
+        const last = isType(then, "BlockStatement") ? children(then, "body").at(-1) : then;
+        return isType(last, "ReturnStatement", "ThrowStatement");
+      }) as ASTNode[];
+      this.#endings.set(block, endings);
+    }
+    return endings.filter((item) => item.start! < end.start!)
+      .map((item) => [child(item, "test")!, false]);
+  }
+
+  /** Whether a test only lets a name through that this call leaves out. */
+  #isNever(test: ASTNode | undefined): boolean {
+    if (!test) return false;
+    if (isType(test, "UnaryExpression") && test.operator === "!") {
+      return this.#isAlways(child(test, "argument"));
+    }
+    if (isType(test, "LogicalExpression")) {
+      const parts = [child(test, "left"), child(test, "right")].map((part) => this.#isNever(part));
+      return test.operator === "&&" ? parts.includes(true) : !parts.includes(false);
+    }
+    // Other code can still fill a list or a ref.
+    const isParameter = isType(test, "Identifier", "MemberExpression") &&
+      this.#findRoot(test)?.sources.some(({ owner }) => owner);
+    return isParameter === true && isBlank(this.#read(test, []));
+  }
+
+  #isAlways(test: ASTNode | undefined): boolean {
+    if (!test) return false;
+    if (isType(test, "UnaryExpression") && test.operator === "!") {
+      return this.#isNever(child(test, "argument"));
+    }
+    if (!isType(test, "LogicalExpression")) return false;
+    const parts = [child(test, "left"), child(test, "right")].map((part) => this.#isAlways(part));
+    return test.operator === "||" ? parts.includes(true) : !parts.includes(false);
   }
 
   #getInnerContext(calls: Callers): CallContext | null {
@@ -709,9 +814,7 @@ export class CodeValues {
   }
 
   #judgeAll(nodes: readonly (ASTNode | undefined)[]): Name {
-    const found = new Set(nodes.map((node) => this.#judge(node)));
-    const name = (["passed", "open", "fixed"] as const).find((name) => found.has(name));
-    return name ?? "blank";
+    return chooseName(nodes.map((node) => this.#judge(node)));
   }
 
   /** Find `useState(…)` for `name` in `const [name, setName] = useState(…)`. */
@@ -725,7 +828,15 @@ export class CodeValues {
   /** Judge the first value of a state and those that it is set to. */
   #judgeState(hook: ASTNode): Name {
     const { own, updates, isKnown } = this.#listStates(hook);
-    return isKnown ? this.#judgeOnce(hook, () => this.#judgeAll([...own, ...updates])) : "passed";
+    if (!isKnown) return "passed";
+    return this.#judgeOnce(hook, () => {
+      const [start, ...others] = own;
+      const first = this.#judge(start);
+      // An update such as `page + 1` uses the state itself.
+      this.#judged.get(hook)!.set(this.#context?.id ?? 0, first);
+      for (const update of updates) this.#updates.set(this.#findFunction(update) ?? update, hook);
+      return chooseName([first, this.#judgeAll([...others, ...updates])]);
+    });
   }
 
   /**
@@ -742,14 +853,14 @@ export class CodeValues {
       if (++this.#steps > MAX_STEPS) return "blank";
       seen.add(next);
       const binding = this.#findInput(next);
-      const input = this.#judgeInput(next, binding);
+      const input = this.#judgeInput(next, binding, seen);
       if (input === "passed") return input;
       if (input === "blank") name = input;
       if (input) continue;
       nodes.push(...eachChild(next));
       if (!binding || seen.has(binding)) continue;
       seen.add(binding);
-      nodes.push(...this.#listOrigins(binding));
+      nodes.push(...this.#listOrigins(binding, seen));
     }
     return name;
   }
@@ -757,22 +868,37 @@ export class CodeValues {
   /** Find the binding of a name that belongs to a function. */
   #findInput(node: ASTNode): Binding | undefined {
     const binding = isType(node, "Identifier") && this.#isUse(node) ? this.#find(node) : undefined;
-    return binding?.isShared ? undefined : binding;
+    return binding?.isShared && !binding.isChanged && !binding.hasChangedItems
+      ? undefined
+      : binding;
   }
 
   /** Judge a choice, a state or a parameter. Undefined for a value that has its own inputs. */
-  #judgeInput(node: ASTNode, binding: Binding | undefined): Name | undefined {
+  #judgeInput(
+    node: ASTNode,
+    binding: Binding | undefined,
+    seen: ReadonlySet<ASTNode | Binding>,
+  ): Name | undefined {
     if (isType(node, "ConditionalExpression", "LogicalExpression")) {
       return this.#judgeAll(this.#listChoices(node)!);
     }
     if (!binding) return undefined;
     const hook = this.#findStateHook(binding);
-    if (hook) return this.#judgeState(hook);
+    // The parts of a state depend on all that it is set to.
+    if (hook) {
+      return this.#findMember(node) === node || !this.#listStates(hook).isKnown
+        ? this.#judgeState(hook)
+        : undefined;
+    }
     const source = binding.sources.find(({ owner }) => owner);
-    return source && this.#judgeParameter(node, source);
+    return source && this.#judgeParameter(node, source, seen);
   }
 
-  #judgeParameter(node: ASTNode, source: ValueSource): Name | undefined {
+  #judgeParameter(
+    node: ASTNode,
+    source: ValueSource,
+    seen: ReadonlySet<ASTNode | Binding>,
+  ): Name | undefined {
     const member = this.#findMember(node);
     const values = [node, member].map((part) => this.#read(part, []));
     if (values.some(isBlank)) return "blank";
@@ -780,8 +906,13 @@ export class CodeValues {
     let context = this.#context;
     while (context && context.call.owner !== source.owner) context = context.parent;
     if (context) return this.#judgePassed(member, source, context);
-    // The items of a list depend on the list.
-    return this.#findCalls(source.owner!).some((call) => call.list) ? undefined : "passed";
+    if (context) return this.#judgePassed(member, source, context);
+    const hook = this.#updates.get(source.owner!);
+    // An update gets the state before it, and an action can be anything.
+    if (hook) return source.index === 0 ? this.#judgeState(hook) : "passed";
+    // What a function gets inside a value depends on the call that is part of the value.
+    if (seen.has(source.owner!)) return undefined;
+    return this.#listCallParts(source.owner!) ? undefined : "passed";
   }
 
   /** Judge what a call passes for a parameter. */
@@ -806,12 +937,36 @@ export class CodeValues {
     return isCall(user) && user.callee === member ? node : this.#findMember(member);
   }
 
+  /**
+   * List what the parameters of a function depend on: what its calls pass, or `file` in
+   * `load(file).then((data) => …)`. Undefined when nothing shows it, as for an event.
+   */
+  #listCallParts(owner: ASTNode): ASTNode[] | undefined {
+    const calls = this.#findCalls(owner).map(({ node }) => node);
+    const around = this.#parents.get(owner);
+    const [first, name] = children(around, "arguments");
+    // The compiler writes `setName(load, "load")`.
+    const isNamed = first === owner && isType(name, "StringLiteral");
+    const isPassed = isCall(around) && around.callee !== owner && !isNamed &&
+      !ELEMENT_FACTORIES.has(this.#readCalled(around) ?? "");
+    if (isPassed) calls.push(around);
+    if (calls.length === 0) return undefined;
+    return calls.flatMap((call) => [child(call, "callee"), ...children(call, "arguments")])
+      .filter((part) => part !== undefined && part !== owner) as ASTNode[];
+  }
+
   /** List the values that a name gets, also later, and the lists whose items it stands for. */
-  #listOrigins(binding: Binding): ASTNode[] {
+  #listOrigins(binding: Binding, seen: ReadonlySet<ASTNode | Binding>): ASTNode[] {
     const values = binding.sources.flatMap(({ value, owner }) => {
       const list = owner && this.#findCalls(owner).find((call) => call.list)?.list;
-      return [value, list].filter((item) => item !== undefined);
+      const calls = owner && !seen.has(owner) ? this.#listCallParts(owner) ?? [] : [];
+      return [value, list, ...calls].filter((item) => item !== undefined);
     });
+    const hook = this.#findStateHook(binding);
+    if (hook) {
+      const { own, updates } = this.#listStates(hook);
+      values.push(...[...own, ...updates].filter((item) => item !== undefined));
+    }
     return [...values, ...binding.references.flatMap((use) => this.#listChanges(use))];
   }
 
@@ -2165,15 +2320,21 @@ export class CodeValues {
     if (value.texts.size === 0 || isOpen(value)) return isMissing(value) ? value : null;
     const isFixed = values.every((item) => isType(item, "StringLiteral", "NumericLiteral"));
     const all = [...value.texts, ...values.map((item) => String(item?.value))];
+    const isPadded = name.startsWith("pad");
     const isLong = value.texts.size > MAX_METHOD_TEXTS ||
       all.some((text) => text.length > MAX_METHOD_TEXT) ||
-      (name.startsWith("pad") && Number(values[0]?.value) > MAX_METHOD_TEXT);
+      (isPadded && Number(values[0]?.value) > MAX_METHOD_TEXT);
     if (!isFixed || isLong) {
-      const canAdd = name === "concat" || name.startsWith("pad");
+      const canAdd = isPadded || name === "concat";
       return isBlank(value) && !canAdd ? value : null;
     }
-    const texts = [...value.texts].map((text) => callTextMethod(text, name, values));
-    return texts.includes(null) ? null : { ...value, texts: new Set(texts as string[]) };
+    const texts = new Set<string>();
+    for (const text of value.texts) {
+      const result = callTextMethod(text, name, values);
+      if (result === null || result.length > MAX_METHOD_TEXT) return null;
+      texts.add(result);
+    }
+    return { ...value, texts };
   }
 
   /** Read an item that a method such as `slice` or `concat` keeps in its new list. */
@@ -2417,7 +2578,7 @@ export class CodeValues {
     return source?.path.length === 0 && !other ? source.value : undefined;
   }
 
-  #readIn(context: CallContext | null, read: () => Texts): Texts {
+  #readIn<T>(context: CallContext | null, read: () => T): T {
     const outer = this.#context;
     this.#context = context;
     try {

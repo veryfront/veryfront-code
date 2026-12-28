@@ -1331,8 +1331,50 @@ describe("browser modules", () => {
         [box("first", state, "slug(name)", input), "", all],
         [box("first", state, "name", "<Picker onPick={setName} />"), "", all],
         [box("first", state, "slug(name)"), "", []],
+        // A state that counts up from a start value.
+        [box("first", state, "name", "<b onClick={() => setName(name + 1)} />"), "first={1}", all],
+        [box("first", state, "name", "<b onClick={() => setName(name + 1)} />"), "", []],
+        [
+          box("first", state, "name", "<b onClick={() => setName((n) => n + 1)} />"),
+          "first={1}",
+          all,
+        ],
+        [box("first", state, "name", "<b onClick={() => setName((n) => n + 1)} />"), "", []],
         [box("name", "", "name || other"), "", all],
         [box("label", "const file = other.useName();", "file", "<b>{label}</b>"), "", all],
+        // A function in the component, and a function that a call gets.
+        ...[
+          ["const clean = (text) => other.slug(text);", "clean(name)"],
+          ["const file = other.useNames((names) => names[name]);", "file"],
+          ["", "other.slug(name).replace(/-(.)/g, (_, letter) => letter.toUpperCase())"],
+          [
+            "const [file, setFile] = useState({ id: null }); useEffect(() => { setFile({ id: other.slug(name) }); }, [name]);",
+            "file.id",
+          ],
+        ].flatMap(([code, value]) =>
+          [
+            [box("name", code!, value!), "", []],
+            [box("name", code!, value!), "name={other}", all],
+          ] as const
+        ),
+        // The code does not get to the address without the name.
+        [
+          box("name, lang", "if (!name) return null;", "other.slug(name, lang)"),
+          "lang={other}",
+          [],
+        ],
+        [
+          box("name, lang", "", "other.slug(name, lang)").replace("<script", "{name && <script")
+            .replace("/></p>", "/>}</p>"),
+          "lang={other}",
+          [],
+        ],
+        [box("name, hidden", "if (hidden) return null;", "name"), "name={other}", all],
+        [
+          box("name", "const ref = useRef(null); if (!ref.current) return null;", "name"),
+          "name={other}",
+          all,
+        ],
         [
           box("items", "", "other", "{items.map((item) => <Box dir={dir} name={item} />)}"),
           "items={other}",
@@ -1340,11 +1382,20 @@ describe("browser modules", () => {
         ],
       ] as const
     ) {
-      const page = `import { useState } from "react"; import { Picker, slug } from "../ui/slug";
+      const page =
+        `import { useEffect, useRef, useState } from "react"; import { Picker, slug } from "../ui/slug";
         const other = globalThis.other; ${code} export default () => <Box dir="lib" ${passed} />;`;
       const paths = await collectPaths({ "lib/a.ts": "", "lib/b.ts": "", "pages/index.tsx": page });
       assertEquals(paths.filter((path) => path !== "pages/index.tsx"), [...expected], page);
     }
+  });
+
+  it("keeps a passed name with the folder of the same call", async () => {
+    const page = `const url = (dir, name) => \`/_vf_modules/\${dir}/\${name}.js\`;
+      const Box = ({ dir, name }) => <p>{dir}{name && <script src={url(dir, name)} />}</p>;
+      export default () => <><Box dir="lib" /><Box dir="ui" name="a" /></>;`;
+    const files = { "lib/a.ts": "", "lib/b.ts": "", "ui/a.ts": "", "pages/index.tsx": page };
+    assertEquals(await collectPaths(files), ["pages/index.tsx", "ui/a.ts"]);
   });
 
   it("reads each name that a call chooses", async () => {

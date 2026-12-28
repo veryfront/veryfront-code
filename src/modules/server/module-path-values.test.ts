@@ -344,6 +344,15 @@ describe("module path values", () => {
     assertEquals(readJsonTexts("{", ["id"]), []);
   });
 
+  it("ends a long list of passed addresses", async () => {
+    const names = Array.from({ length: 200 }, (_, index) => `"n${index}"`);
+    const calls = Array.from({ length: 100 }, (_, index) => `go("lib/d${index}",names[id]);`);
+    const values = await parse(`const names=[${names}],id=globalThis.id;
+      const go=(dir,name)=>load(\`/_vf_modules/\${dir}/\${name}.js\`);${calls.join("")}`);
+    const { passed } = values.readModulePaths();
+    assert(passed.length > 9_000 && passed.length <= 10_001, `${passed.length}`);
+  });
+
   it("reads large files quickly", async () => {
     const nested = "a.map(n=>".repeat(200) + "use(n)/*end*/" + ")".repeat(200);
     const chain = Array.from({ length: 4_000 }, (_, index) => `x${index}=x${index + 1}`).join();
