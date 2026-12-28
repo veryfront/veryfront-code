@@ -52,6 +52,29 @@ export interface IntegrationCommandDependencies extends IntegrationConnectDepend
   exit?: (code: number) => void;
 }
 
+async function toolListingMarkers(
+  client: Awaited<ReturnType<typeof createIntegrationClient>>,
+  target: string,
+): Promise<Map<string, string>> {
+  const markers = new Map<string, string>();
+  let catalog: IntegrationDetails;
+  try {
+    catalog = await client.getIntegration(target);
+  } catch (error) {
+    // Registered MCP servers are discoverable without a catalog entry.
+    if (error instanceof IntegrationApiError && error.httpStatus === 404) return markers;
+    throw error;
+  }
+  for (const tool of Array.isArray(catalog.tools) ? catalog.tools : []) {
+    if (!tool || typeof tool !== "object" || Array.isArray(tool)) continue;
+    if (typeof tool.id !== "string") continue;
+    const name = tool.id.startsWith(`${target}__`) ? tool.id : `${target}__${tool.id}`;
+    if (tool.requires_write === true) markers.set(name, " [write]");
+    else if (tool.requires_write === false) markers.set(name, "");
+  }
+  return markers;
+}
+
 function outputConnections(connections: IntegrationClientConnection[], command?: string): void {
   if (connections.length === 0 && command) {
     console.log(`No connections found. Run ${command} to connect.`);
@@ -278,10 +301,15 @@ export async function handleIntegrationCommand(
       if (rows.length === 0) {
         console.log(options.subcommand === "list" ? "No integrations found." : "No tools found.");
       }
+      const markers = options.subcommand === "tools" && rows.length > 0
+        ? await toolListingMarkers(client, requireIntegrationTarget(options))
+        : new Map<string, string>();
       for (const row of rows) {
         const name = line(row.name);
         const description = line(row.description);
-        console.log(description ? `${name} - ${description}` : name);
+        const marker = options.subcommand === "tools" ? markers.get(row.name) ?? " [unknown]" : "";
+        const text = description ? `${name} - ${description}` : name;
+        console.log(text + marker);
       }
       if (listing.connected === false && listing.catalog_tools?.length) {
         console.log(

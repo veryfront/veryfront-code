@@ -149,6 +149,11 @@ veryfront integration list --search gmail --project "$VERYFRONT_PROJECT" --json
 veryfront integration tools gmail --project "$VERYFRONT_PROJECT" --json
 ```
 
+Without `--json`, `integration tools` prints one line per tool and appends
+`[write]` to tools classified as changing data. Read tools remain unmarked. Tools without catalog classification, including registered
+MCP server tools, show `[unknown]`. JSON output preserves discovery rows; use
+`integration get <integration> --json` to inspect catalog write flags.
+
 Before you connect Gmail, the second command returns `tools: []` under `data`
 because the project lists only tools from connected integrations. Look for
 `connected: false`, read the tool definitions in `catalog_tools`, and follow
