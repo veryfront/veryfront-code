@@ -138,8 +138,10 @@ unsupported reference or limit violation stops publication.
 
 Static JavaScript import cycles are bundled with the registered bundler into
 shared ESM chunks before content addressing. The bundler reads only the fetched,
-validated graph, with no network or filesystem resolution. Multiple roots share
-one bundle operation, preserving shared module state. Root URLs retain their
+validated graph, with no network or filesystem resolution. Each strongly connected
+component is bundled with every member as an entry. Imports leaving a component
+retain their canonical assets, so shared state and module identities are stable
+across separate vendor calls and different root sets. Root URLs retain their
 manifest keys; generated chunks use their immutable asset URLs. Sorted input
 identities make output independent of discovery order. Acyclic graphs retain
 their existing output.

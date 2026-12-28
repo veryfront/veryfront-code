@@ -302,10 +302,15 @@ describe("release-assets/dependency-artifact-builder", () => {
     const first = await build();
     const second = await build();
     assertEquals(first.rootContentHash, second.rootContentHash);
-    assertEquals(first.assets.length, 1);
-    const code = new TextDecoder().decode(first.assets[0]!.bytes);
-    assertEquals(code.includes("esm.sh"), false);
-    const module = await import(`data:text/javascript;base64,${btoa(code)}`);
+    assertEquals(first.assets.length, 2);
+    const urls = new Map<string, string>();
+    for (const asset of first.assets) {
+      let code = new TextDecoder().decode(asset.bytes);
+      assertEquals(code.includes("esm.sh"), false);
+      for (const [hash, url] of urls) code = code.replaceAll(`/_vf/assets/${hash}.js`, url);
+      urls.set(asset.contentHash, `data:text/javascript;base64,${btoa(code)}`);
+    }
+    const module = await import(urls.get(first.rootContentHash)!);
     assertEquals(module.read(), 42);
     module.increment();
     assertEquals(module.read(), 43);

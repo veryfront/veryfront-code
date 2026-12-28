@@ -59,6 +59,32 @@ describe("cyclic dependency artifact graph", () => {
     assertEquals(a.read(), 1);
   });
 
+  it("keeps identities and outgoing state independent of the calling roots", async () => {
+    const input = fixture();
+    input.modules.set("https://esm.sh/shared", {
+      id: "https://esm.sh/shared",
+      code: "export const state = {};",
+      contentType: "text/javascript",
+    });
+    input.modules.get("https://esm.sh/a")!.code += ' export { state } from "./shared";';
+    input.modules.set("https://esm.sh/other", {
+      id: "https://esm.sh/other",
+      code: 'export * from "./a";',
+      contentType: "text/javascript",
+    });
+    const alone = await materializeDependencyArtifactEntries({
+      ...input,
+      entryIds: ["https://esm.sh/a"],
+    });
+    const together = await materializeDependencyArtifactEntries({
+      ...input,
+      entryIds: ["https://esm.sh/a", "https://esm.sh/other", "https://esm.sh/shared"],
+    });
+    const byId = new Map(together.assets.map((asset) => [asset.sourceId, asset.contentHash]));
+    for (const asset of alone.assets) assertEquals(asset.contentHash, byId.get(asset.sourceId));
+    assertEquals(alone.assets.some((asset) => asset.sourceId === "https://esm.sh/shared"), true);
+  });
+
   it("enforces the emitted asset and aggregate byte limits", async () => {
     await assertRejects(
       () => materializeDependencyArtifactEntries({ ...fixture(), maxAssetBytes: 1 }),
