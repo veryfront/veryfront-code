@@ -95,10 +95,7 @@ export async function listEnvironments(
   const environments: WireEnvironment[] = [];
   for await (const environment of readEnvironments(client, projectReference, options.name)) {
     // Older APIs can ignore the name filter.
-    if (options.name !== undefined) {
-      if (environment.name === options.name) return [environment];
-      continue;
-    }
+    if (options.name !== undefined && environment.name !== options.name) continue;
     environments.push(environment);
   }
   return environments;

@@ -245,6 +245,42 @@ describe("veryfront env list", () => {
     }
   });
 
+  it("retains every exact-name match across pages in both modes", async () => {
+    const matches = environments.map((environment) => ({ ...environment, name: "preview" }));
+    const { calls, listDependencies } = mockList([
+      matches[0]!,
+      { ...environments[0]!, id: "other", name: "Preview" },
+      matches[1]!,
+    ]);
+    const args = ["env", "list", "--name", "preview"];
+    setJsonMode(false);
+    const human = await captureConsole(() =>
+      handleEnvCommand(parseCliArgs(args), listDependencies)
+    );
+    assertEquals(human, {
+      stdout: ["preview  app.example.test  release release-1", "preview  no active deployment"],
+      stderr: [],
+    });
+    assertEquals(calls.at(-1), {
+      path: "/projects/linked-id/environments",
+      params: { limit: "100", name: "preview", cursor: "env-1" },
+    });
+    setJsonMode(true);
+    try {
+      const json = await captureConsole(() =>
+        handleEnvCommand(parseCliArgs([...args, "--json"]), listDependencies)
+      );
+      assertEquals(json.stderr, []);
+      assertEquals(JSON.parse(json.stdout.join("\n")), {
+        success: true,
+        command: "env",
+        data: { environments: matches },
+      });
+    } finally {
+      setJsonMode(false);
+    }
+  });
+
   it("matches case exactly across pages when the API ignores the name filter", async () => {
     const preview = { ...environments[1]!, name: "preview" };
     const { calls, listDependencies } = mockList([
