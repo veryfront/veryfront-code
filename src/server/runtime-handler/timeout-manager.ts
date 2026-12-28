@@ -9,7 +9,13 @@
 import { createPrivateAsyncLocalStorage } from "#veryfront/security/private-async-context.ts";
 import { getBaseLogger } from "#veryfront/utils";
 import { isHostedConfigRequestCancellation } from "#veryfront/config/request-cancellation.ts";
-import { errorToResponse, isVeryfrontError } from "#veryfront/errors";
+import {
+  createProblemResponse,
+  errorToResponse,
+  isVeryfrontError,
+  SOURCE_SNAPSHOT_FRESHNESS_UNAVAILABLE,
+} from "#veryfront/errors";
+import { isSourceSnapshotChangedError } from "#veryfront/errors/source-snapshot-change.ts";
 import { getRequestTimeout, HTTP_GATEWAY_TIMEOUT, TIMEOUT_SENTINEL } from "./request-utils.ts";
 import { ErrorPages } from "../utils/error-html.ts";
 import { completeOnResponseBodyConsumption } from "#veryfront/platform/compat/http/response-lifecycle.ts";
@@ -182,6 +188,22 @@ export async function withRequestTimeout(
     }
 
     const error = e instanceof Error ? e : new Error(String(e));
+    if (isSourceSnapshotChangedError(error)) {
+      // A consistency refusal is expected during real source edits. Preserve
+      // the slug for callers and the original error for renderer diagnostics,
+      // but give the client recovery advice specific to this failure.
+      const response = createProblemResponse({
+        slug: SOURCE_SNAPSHOT_FRESHNESS_UNAVAILABLE.slug,
+        category: SOURCE_SNAPSHOT_FRESHNESS_UNAVAILABLE.category,
+        status: SOURCE_SNAPSHOT_FRESHNESS_UNAVAILABLE.status,
+        title: "Source changed during request",
+        suggestion: "Wait for source updates to finish, then retry if safe.",
+        instance: pathname,
+      });
+      if (method === "GET" || method === "HEAD") response.headers.set("Retry-After", "1");
+      return { response, error, settled };
+    }
+
     logger.error("Unhandled error in request handler", {
       path: pathname,
       method,

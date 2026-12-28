@@ -1203,6 +1203,7 @@ export function createVeryfrontHandler(
         let requestMetricsIncremented = false;
         let projectMiddlewareStarted = false;
         let isFrameworkOwnedPreflightForRetry = false;
+        let retries = 0;
         const markProjectMiddlewareStarted = () => {
           projectMiddlewareStarted = true;
         };
@@ -1419,7 +1420,6 @@ export function createVeryfrontHandler(
         };
 
         const executeHandler = async (request: Request): Promise<Response> => {
-          let retries = 0;
           while (true) {
             try {
               return await executeHandlerAttempt(request);
@@ -1495,6 +1495,24 @@ export function createVeryfrontHandler(
         );
 
         if (error) {
+          if (isSourceSnapshotChangedError(error)) {
+            // Report the replay disposition alongside the HTTP outcome. A
+            // middleware invocation may have side effects even on a GET.
+            const reason = projectMiddlewareStarted
+              ? "project-middleware-started"
+              : retries >= SOURCE_SNAPSHOT_FRESHNESS_RETRY_LIMIT
+              ? "retry-limit-reached"
+              : "method-not-replayable";
+            logger.warn("Request rejected because source snapshot changed", {
+              pathname: url.pathname,
+              method: req.method,
+              retries,
+              reason,
+              projectMiddlewareStarted,
+              requestId: lifecycle.requestId,
+              ...getRequestTraceContext(spanInfo.span),
+            });
+          }
           captureApplicationError(error, {
             boundary: "renderer.request",
             method: req.method,
