@@ -10,10 +10,23 @@ import { WorkerPoolLimitError } from "#veryfront/security/sandbox/worker-pool.ts
 import { SSRTimeoutError } from "#veryfront/react/compat/ssr-adapter/timeout.ts";
 import { StreamTimeoutError, TimeoutError } from "./utils/stream-utils.ts";
 
+/** The failure that a render wrapped to carry response metadata or an error page. */
+function wrappedCause(error: Error): unknown {
+  const unwrapped = unwrapDataResponseMetadataError(error);
+  if (unwrapped !== error) return unwrapped;
+  return (error as { errorBoundaryCause?: unknown }).errorBoundaryCause ?? error.cause;
+}
+
 /** Whether a render or data load failed on capacity or a deadline, so a second try adds load. */
 export function isCapacityError(error: unknown): boolean {
-  const cause = error instanceof Error ? unwrapDataResponseMetadataError(error) : error;
-  return cause instanceof TimeoutError || cause instanceof SSRTimeoutError ||
-    cause instanceof StreamTimeoutError || cause instanceof WorkerPoolLimitError ||
-    (cause instanceof VeryfrontError && cause.slug === "service-overloaded");
+  let cause = error;
+  for (let depth = 0; depth < 5 && cause instanceof Error; depth++) {
+    if (
+      cause instanceof TimeoutError || cause instanceof SSRTimeoutError ||
+      cause instanceof StreamTimeoutError || cause instanceof WorkerPoolLimitError ||
+      (cause instanceof VeryfrontError && cause.slug === "service-overloaded")
+    ) return true;
+    cause = wrappedCause(cause);
+  }
+  return false;
 }

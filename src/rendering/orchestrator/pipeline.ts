@@ -119,6 +119,7 @@ import {
 import { joinPrivateAbortSignals } from "#veryfront/security/private-abort.ts";
 import { assembleRenderResult } from "./render-result-assembly.ts";
 import { QueryReads } from "../query-reads.ts";
+import { isCapacityError } from "../capacity-error.ts";
 import type { QueryParamCacheOptions } from "#veryfront/cache/keys/prefixes.ts";
 import { isContentModulePath } from "#veryfront/routing/api/module-loader/isolated-page-entry.ts";
 import {
@@ -224,6 +225,8 @@ interface PageCssResult {
   css: string | undefined;
   cssAction: PageDataResponse["cssAction"] | undefined;
   cssError: string | undefined;
+  /** False when the styles, or their absence, may depend on what the page read. */
+  ignoresLeftOutParams: boolean;
 }
 
 interface FetchedDataResult {
@@ -1865,7 +1868,7 @@ export class RenderPipeline {
       },
     );
 
-    const { css, cssAction, cssError } = await profilePhase(
+    const { css, cssAction, cssError, ignoresLeftOutParams } = await profilePhase(
       "page_data.resolve_css",
       () => this.resolvePageDataCss(slug, options, projectUpdatedAt, dataResolution),
     );
@@ -1911,7 +1914,9 @@ export class RenderPipeline {
       cssAction,
       cssError,
       ...(dataResolution.serverData ? { serverData: true } : {}),
-      ...(queryReads.ignoresLeftOutParams ? { ignoresLeftOutParams: true } : {}),
+      ...(queryReads.ignoresLeftOutParams && ignoresLeftOutParams
+        ? { ignoresLeftOutParams: true }
+        : {}),
     };
   }
 
@@ -2004,11 +2009,14 @@ export class RenderPipeline {
     dataResolution: DataResolutionResult,
   ): Promise<PageCssResult> {
     if (this.hasReadyReleaseCss(options)) {
-      return { css: undefined, cssAction: "clear", cssError: undefined };
+      return {
+        css: undefined,
+        cssAction: "clear",
+        cssError: undefined,
+        ignoresLeftOutParams: true,
+      };
     }
 
-    // The styles come from the rendered page. Cached ones don't say what it read.
-    options?.queryReads?.expectPage();
     const cssCacheKey = getPageCssCacheKey(
       options?.projectId,
       options?.environment,
@@ -2025,7 +2033,13 @@ export class RenderPipeline {
     const cachedCss = canShareCss ? getCachedPageCss(cssCacheKey) : undefined;
     if (cachedCss) {
       resolvePageDataLog.debug("CSS cache hit", { slug, cssLength: cachedCss.length });
-      return { css: cachedCss, cssAction: undefined, cssError: undefined };
+      // The cached styles don't say what the page read.
+      return {
+        css: cachedCss,
+        cssAction: undefined,
+        cssError: undefined,
+        ignoresLeftOutParams: false,
+      };
     }
 
     let cssSignal: AbortSignal | undefined;
@@ -2048,10 +2062,14 @@ export class RenderPipeline {
     } catch (error) {
       // A cancelled request must fail, not resolve with a CSS error.
       throwIfAborted(options?.abortSignal);
-      // The page didn't finish, so it may have read more.
-      options?.queryReads?.markDependent();
       if (cssSignal?.aborted && error === cssSignal.reason) {
-        return { css: undefined, cssAction: undefined, cssError: undefined };
+        // No styles came from the page, and a second try would only add load.
+        return {
+          css: undefined,
+          cssAction: undefined,
+          cssError: undefined,
+          ignoresLeftOutParams: true,
+        };
       }
       // The page cannot be rendered here, or not now: its data without styles
       // would be cached as a good answer.
@@ -2075,6 +2093,7 @@ export class RenderPipeline {
         css: undefined,
         cssAction: undefined,
         cssError: `CSS generation failed: ${errorMessage}`,
+        ignoresLeftOutParams: isCapacityError(error),
       };
     }
   }
@@ -2087,8 +2106,10 @@ export class RenderPipeline {
     cssCacheKey: string | null,
     signal: AbortSignal,
   ): Promise<PageCssResult> {
+    const queryReads = this.createQueryReads();
     const cssRenderOptions: InternalRenderOptions = {
       ...options,
+      queryReads,
       abortSignal: signal,
       delivery: "string",
       skipCacheCheck: true,
@@ -2102,7 +2123,12 @@ export class RenderPipeline {
     );
 
     if (!renderResult?.html) {
-      return { css: undefined, cssAction: undefined, cssError: undefined };
+      return {
+        css: undefined,
+        cssAction: undefined,
+        cssError: undefined,
+        ignoresLeftOutParams: false,
+      };
     }
 
     let cssAction: PageDataResponse["cssAction"] | undefined;
@@ -2140,7 +2166,12 @@ export class RenderPipeline {
 
     throwIfAborted(signal);
     if (css && cssCacheKey !== null) cachePageCss(cssCacheKey, css);
-    return { css, cssAction, cssError: undefined };
+    return {
+      css,
+      cssAction,
+      cssError: undefined,
+      ignoresLeftOutParams: queryReads.ignoresLeftOutParams,
+    };
   }
 
   private hasReadyReleaseCss(options: RenderOptions | undefined): boolean {

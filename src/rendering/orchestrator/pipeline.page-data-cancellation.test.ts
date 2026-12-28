@@ -92,6 +92,10 @@ describe("RenderPipeline page data cancellation", () => {
       else await time.tickAsync(CSS_SSR_TIMEOUT_MS);
       // The waiter must settle while the producer is still blocked.
       assertStrictEquals(await outcome, cause === "abort" ? reason : "no css");
+      if (cause === "deadline") {
+        // The styles are missing for every address, so no request tries them again.
+        assertEquals((await result).ignoresLeftOutParams, true);
+      }
       pending.resolve(".shared{}");
       assertEquals(await pending.promise, ".shared{}");
     });
