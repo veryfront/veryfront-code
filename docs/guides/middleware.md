@@ -269,7 +269,7 @@ An address can also have doubled slashes, or characters that are encoded without
 
 ```ts
 // veryfront.config.ts
-import { defineConfig } from "veryfront/config";
+import { defineConfig } from "veryfront";
 
 export default defineConfig({
   middleware: { normalizeUrl: true },
