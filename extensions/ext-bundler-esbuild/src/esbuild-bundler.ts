@@ -21,13 +21,17 @@ import type {
   TransformOptions,
   TransformResult,
 } from "veryfront/extensions/bundler";
+import { logger } from "veryfront/internal/utils/logger";
 import { rebuildContextWithSignal } from "./context-build-lifecycle.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { ChildProcess } from "node:child_process";
 import { createRequire } from "node:module";
 
 import { ensureEsbuildBinary } from "./binary.ts";
+import { type AnswerLimits, guardAnswers } from "./answer-guard.ts";
+import { ShortLines } from "./short-lines.ts";
 import { toEsbuildPlugin } from "./plugin-adapter.ts";
+import { checkSource, needsSourceCheck, withoutWarnings } from "./source-check.ts";
 
 // deno-lint-ignore no-explicit-any
 type EsbuildModule = any;
@@ -42,15 +46,37 @@ const ObjectPrototypeHasOwnProperty = Object.prototype.hasOwnProperty;
 const ReflectApply = Reflect.apply;
 const ReflectGetOwnPropertyDescriptor = Reflect.getOwnPropertyDescriptor;
 /**
- * Unexpected service-child deaths tolerated before the adapter gives up.
+ * Unexpected service-child deaths tolerated in one burst.
  *
  * The child can be killed by something outside the process (OOM-kill, a
  * container runtime signal). That is recoverable: esbuild respawns the
  * service once its module state is reset, so it must not poison the process
  * the way foreign ownership does. The budget keeps a crash-looping binary
- * from respawning forever.
+ * from respawning forever. A quiet interval replenishes this budget.
  */
 export const MAX_SERVICE_RESTARTS = 3;
+/** A quiet interval restores the burst budget without restarting the adapter. */
+const SERVICE_RESTART_COOLDOWN_MS = 5 * 60_000;
+let lastUnexpectedServiceLoss: number | null = null;
+
+function refreshServiceRestartBudget(): void {
+  if (
+    lastUnexpectedServiceLoss !== null &&
+    performance.now() - lastUnexpectedServiceLoss >= SERVICE_RESTART_COOLDOWN_MS
+  ) {
+    remainingServiceRestarts = MAX_SERVICE_RESTARTS;
+    // A later quiet interval can replenish a restart spent by delayed recovery.
+    lastUnexpectedServiceLoss = performance.now();
+  }
+}
+
+function restartBudgetError(): Error {
+  return new Error(
+    "[ext-bundler-esbuild] esbuild service exited unexpectedly too often; retry after the restart cooldown",
+  );
+}
+/** How often work may run when the service was replaced. */
+const MAX_ATTEMPTS = 4;
 const childProcess = createRequire(import.meta.url)("node:child_process") as {
   spawn: typeof import("node:child_process").spawn;
 };
@@ -60,6 +86,8 @@ interface EsbuildService {
   closed: Promise<void>;
   expectedClose: boolean;
   lossRecorded?: boolean;
+  /** The adapter ended this child because of an answer it could not read. */
+  answerRefused?: boolean;
 }
 
 interface OperationScope {
@@ -70,6 +98,7 @@ interface MappedBundleOptions {
   options: Record<string, unknown>;
   activatePluginDisposals: () => void;
   disposePluginGeneration: () => Promise<void>;
+  shortLines: ShortLines;
 }
 
 let esbuildModule: EsbuildModule | null = null;
@@ -80,6 +109,10 @@ let pluginDisposalError: Error | null = null;
 let esbuildStopPromise: Promise<void> | null = null;
 let esbuildServiceLost = false;
 let esbuildServiceLostDetail = "";
+let esbuildServiceLostToAnswer = false;
+let refusedAnswers = 0;
+let answerLimits: AnswerLimits | undefined;
+let esbuildCommand: readonly string[] | null = null;
 let remainingServiceRestarts = MAX_SERVICE_RESTARTS;
 let esbuildServiceRecovery: Promise<void> | null = null;
 let esbuildServiceGeneration = 0;
@@ -403,22 +436,19 @@ function recoverLostService(): Promise<void> {
       uninstallServiceLossSpawnGuard();
       throw error;
     }
-    uninstallServiceLossSpawnGuard();
-    if (remainingServiceRestarts <= 0) {
-      throw recordOwnershipError(
-        new Error(
-          `esbuild service exited unexpectedly ${
-            MAX_SERVICE_RESTARTS + 1
-          } times (last: ${esbuildServiceLostDetail})`,
-        ),
-      );
+    refreshServiceRestartBudget();
+    if (!esbuildServiceLostToAnswer && remainingServiceRestarts <= 0) {
+      throw restartBudgetError();
     }
-    remainingServiceRestarts -= 1;
+    uninstallServiceLossSpawnGuard();
+    // The budget is for a binary that keeps crashing, not for an answer that nobody can read.
+    if (!esbuildServiceLostToAnswer) remainingServiceRestarts -= 1;
     const detail = esbuildServiceLostDetail;
     const m = esbuildModule;
     esbuildModule = null;
     esbuildService = null;
     esbuildServiceLost = false;
+    esbuildServiceLostToAnswer = false;
     try {
       await m?.stop();
     } catch {
@@ -488,7 +518,13 @@ function trackServiceChild(child: ChildProcess): EsbuildService {
   const closed = new Promise<void>((resolve) => {
     resolveClosed = resolve;
   });
-  const service = { child, closed, expectedClose: false };
+  const service: EsbuildService = { child, closed, expectedClose: false };
+  guardAnswers(child, () => {
+    service.answerRefused = true;
+    refusedAnswers += 1;
+    recordUnexpectedManagedServiceLoss(service, null, "SIGKILL");
+    child.kill("SIGKILL");
+  }, answerLimits);
   const recordUnexpectedLoss = (exitCode: unknown, signalCode: unknown): void =>
     recordUnexpectedManagedServiceLoss(service, exitCode, signalCode);
   child.once("exit", recordUnexpectedLoss);
@@ -510,8 +546,14 @@ function recordUnexpectedManagedServiceLoss(
   // permanent ownership error.
   if (service.expectedClose || service.lossRecorded) return;
   service.lossRecorded = true;
+  refreshServiceRestartBudget();
+  // Only losses charged to the burst budget start its quiet interval.
+  if (!service.answerRefused) lastUnexpectedServiceLoss = performance.now();
   esbuildServiceLost = true;
-  esbuildServiceLostDetail = `exit code ${exitCode}, signal ${signalCode}`;
+  esbuildServiceLostToAnswer = service.answerRefused === true;
+  esbuildServiceLostDetail = esbuildServiceLostToAnswer
+    ? "an answer could not be read"
+    : `exit code ${exitCode}, signal ${signalCode}`;
   installServiceLossSpawnGuard();
 }
 
@@ -562,14 +604,26 @@ export function __resetOwnershipErrorForTests(): void {
   esbuildOwnershipError = null;
 }
 
+/** Test-only: limits for the answers of the next esbuild service. */
+export function __setAnswerLimitsForTests(limits?: AnswerLimits): void {
+  answerLimits = limits;
+}
+
+/** Test-only: how often the esbuild service was replaced. */
+export function __getServiceGenerationForTests(): number {
+  return esbuildServiceGeneration;
+}
+
 /** Crash-recovery state is module-wide; tests must reset it between cases. */
 export function __resetServiceRecoveryForTests(): void {
   esbuildOwnershipError = null;
   esbuildServiceLost = false;
+  esbuildServiceLostToAnswer = false;
   esbuildServiceLostDetail = "";
   esbuildServiceForeignReplacement = null;
   esbuildServiceGeneration = 0;
   remainingServiceRestarts = MAX_SERVICE_RESTARTS;
+  lastUnexpectedServiceLoss = null;
   uninstallServiceLossSpawnGuard();
 }
 
@@ -608,6 +662,11 @@ function invokeEsbuild<T extends Promise<unknown>>(operation: () => T): T {
     const child = Reflect.apply(originalSpawn, childProcess, spawnArgs) as ChildProcess;
     if (isEsbuildServiceSpawn(spawnArgs)) {
       const service = trackServiceChild(child);
+      const [executable, args] = spawnArgs as [string, string[]];
+      esbuildCommand = [
+        executable,
+        ...args.filter((arg) => arg !== "--ping" && !arg.startsWith("--service=")),
+      ];
       capturedService = service;
       esbuildService = service;
       if (childProcess.spawn === trackedSpawn) childProcess.spawn = originalSpawn;
@@ -701,7 +760,18 @@ function toOutput(f: any): BundleOutput {
   };
 }
 
-function mapOptions(options: BundleOptions, scope: OperationScope): MappedBundleOptions {
+/** The command that starts esbuild, as esbuild itself resolved it. */
+async function getEsbuildCommand(esbuild: EsbuildModule): Promise<readonly string[]> {
+  if (!esbuildCommand) await invokeEsbuild(() => esbuild.transform("", {}));
+  if (!esbuildCommand) throw new Error("[ext-bundler-esbuild] esbuild did not start");
+  return esbuildCommand;
+}
+
+function mapOptions(
+  options: BundleOptions,
+  scope: OperationScope,
+  esbuild: EsbuildModule,
+): MappedBundleOptions {
   // These fields belong to the framework contract, not esbuild's BuildOptions.
   const {
     plugins,
@@ -711,17 +781,71 @@ function mapOptions(options: BundleOptions, scope: OperationScope): MappedBundle
   } = options;
   const mapped: Record<string, unknown> = { ...rest };
   const pluginDisposals = createPluginDisposalBarrier(scope);
-  if (plugins && plugins.length > 0) {
-    const runInOperationScope = <T>(callback: () => T): T => operationScopes.run(scope, callback);
-    mapped.plugins = plugins.map((plugin) =>
-      toEsbuildPlugin(plugin, runInOperationScope, pluginDisposals.wrap)
-    );
-  }
+  const shortLines = new ShortLines(options, () => getEsbuildCommand(esbuild));
+  const runInOperationScope = <T>(callback: () => T): T => operationScopes.run(scope, callback);
+  mapped.plugins = [
+    ...(plugins ?? []).map((plugin) =>
+      toEsbuildPlugin(
+        plugin,
+        runInOperationScope,
+        pluginDisposals.wrap,
+        (result, args) => shortLines.ofPlugin(result, args),
+        (path) => shortLines.onResolved(path),
+      )
+    ),
+    shortLines.plugin(),
+  ];
   return {
+    shortLines,
     options: mapped,
     activatePluginDisposals: pluginDisposals.activate,
     disposePluginGeneration: pluginDisposals.dispose,
   };
+}
+
+/** esbuild calls no plugin for the source that is part of the options. */
+async function shortenStdin({ options, shortLines }: MappedBundleOptions): Promise<void> {
+  if (options.stdin) options.stdin = await shortLines.ofOptions();
+}
+
+/** Log a failure with a very large file. The text is fixed, and names no file or source. */
+function logLargeFileFailure(error: unknown): void {
+  const errors = (error as { errors?: { text?: unknown }[] } | null)?.errors;
+  if (!Array.isArray(errors)) return;
+  const isExport = errors.some((item) => String(item?.text).startsWith("No matching export"));
+  logger.warn("[ext-bundler-esbuild] Build with a very large file failed", {
+    reason: isExport ? "missing-export" : "other",
+  });
+}
+
+/** Transform a source, and check a very large one first. */
+async function transformSource(esbuild: EsbuildModule, options: TransformOptions) {
+  const { code, ...rest } = options;
+  if (needsSourceCheck(code)) {
+    await checkSource(await getEsbuildCommand(esbuild), code, rest).catch((error: unknown) => {
+      logLargeFileFailure(error);
+      throw error;
+    });
+    rest.logOverride = withoutWarnings(rest.logOverride);
+  }
+  return await invokeEsbuild(() => esbuild.transform(code, rest));
+}
+
+/** Repeat work after the service was replaced. */
+async function retryAfterRefusedAnswer<T>(work: () => Promise<T>): Promise<T> {
+  for (let attempt = 1;; attempt++) {
+    const refused = refusedAnswers;
+    try {
+      return await work();
+    } catch (error) {
+      const wasStopped = error instanceof Error &&
+        /The service (was stopped|is no longer running)/.test(error.message);
+      const isNested = (operationScopes.getStore()?.activeCount ?? 0) > 0;
+      if (!wasStopped || isNested || refused === refusedAnswers || attempt >= MAX_ATTEMPTS) {
+        throw error;
+      }
+    }
+  }
 }
 
 async function finalizePluginDisposals(mapped: MappedBundleOptions): Promise<void> {
@@ -744,66 +868,75 @@ async function finalizePluginDisposals(mapped: MappedBundleOptions): Promise<voi
  */
 export class EsbuildBundler implements Bundler {
   async bundle(options: BundleOptions): Promise<BundleResult> {
-    return runBundlerOperation(async (scope) => {
-      const esbuild = await getEsbuild();
-      const mapped = mapOptions(options, scope);
-      const signal = options.signal;
-      try {
-        signal?.throwIfAborted();
-
-        let result: {
-          outputFiles?: unknown[];
-          warnings?: unknown[];
-          errors?: unknown[];
-          metafile?: unknown;
-        };
+    return retryAfterRefusedAnswer(() =>
+      runBundlerOperation(async (scope) => {
+        const esbuild = await getEsbuild();
+        const mapped = mapOptions(options, scope, esbuild);
+        const signal = options.signal;
         try {
-          if (signal) {
-            const buildContext = await invokeEsbuild(() => esbuild.context(mapped.options));
-            result = await rebuildContextWithSignal(buildContext, signal);
-          } else {
-            result = await invokeEsbuild(() => esbuild.build(mapped.options));
-          }
-        } catch (error) {
           signal?.throwIfAborted();
+          await shortenStdin(mapped);
+
+          let result: {
+            outputFiles?: unknown[];
+            warnings?: unknown[];
+            errors?: unknown[];
+            metafile?: unknown;
+          };
+          try {
+            if (signal) {
+              const buildContext = await invokeEsbuild(() => esbuild.context(mapped.options));
+              result = await rebuildContextWithSignal(buildContext, signal);
+            } else {
+              result = await invokeEsbuild(() => esbuild.build(mapped.options));
+            }
+          } catch (error) {
+            signal?.throwIfAborted();
+            throw error;
+          }
+          signal?.throwIfAborted();
+          return {
+            outputFiles: (result.outputFiles ?? []).map(toOutput),
+            warnings: toMessages(result.warnings),
+            errors: toMessages(result.errors),
+            metafile: result.metafile as Metafile | undefined,
+          };
+        } catch (error) {
+          if (mapped.shortLines.hasLargeFiles) logLargeFileFailure(error);
           throw error;
+        } finally {
+          await finalizePluginDisposals(mapped);
         }
-        signal?.throwIfAborted();
-        return {
-          outputFiles: (result.outputFiles ?? []).map(toOutput),
-          warnings: toMessages(result.warnings),
-          errors: toMessages(result.errors),
-          metafile: result.metafile as Metafile | undefined,
-        };
-      } finally {
-        await finalizePluginDisposals(mapped);
-      }
-    });
+      })
+    );
   }
 
   async transform(options: TransformOptions): Promise<TransformResult> {
-    return runBundlerOperation(async () => {
-      const esbuild = await getEsbuild();
-      const { code, ...rest } = options;
-      const result = await invokeEsbuild(() => esbuild.transform(code, rest)).catch(
-        (error: unknown) => {
+    return retryAfterRefusedAnswer(() =>
+      runBundlerOperation(async () => {
+        const esbuild = await getEsbuild();
+        const result = await transformSource(esbuild, options).catch((error: unknown) => {
           markEsbuildSourceDiagnostic(error);
           throw error;
-        },
-      );
-      return {
-        code: result.code,
-        map: result.map,
-        warnings: toMessages(result.warnings).map((m) => m.text),
-      };
-    });
+        });
+        return {
+          code: result.code,
+          map: result.map,
+          warnings: toMessages(result.warnings).map((m) => m.text),
+        };
+      })
+    );
   }
 
   async context(options: BundleOptions): Promise<BuildContext> {
     return runBundlerOperation(async (contextScope) => {
       const esbuild = await getEsbuild();
-      let mapped = mapOptions(options, contextScope);
-      let ctx = await invokeEsbuild(() => esbuild.context(mapped.options)).catch(
+      let mapped = mapOptions(options, contextScope, esbuild);
+      const start = async (current: EsbuildModule, next: MappedBundleOptions) => {
+        await shortenStdin(next);
+        return await invokeEsbuild(() => current.context(next.options));
+      };
+      let ctx = await start(esbuild, mapped).catch(
         async (error: unknown) => {
           await finalizePluginDisposals(mapped);
           throw error;
@@ -816,12 +949,12 @@ export class EsbuildBundler implements Bundler {
         contextRefresh ??= (async () => {
           if (contextGeneration === esbuildServiceGeneration) return;
           await mapped.disposePluginGeneration();
-          const nextMapped = mapOptions(options, contextScope);
+          const nextMapped = mapOptions(options, contextScope, esbuild);
           const currentEsbuild = await getEsbuild();
-          ctx = await invokeEsbuild(() => currentEsbuild.context(nextMapped.options)).catch(
+          ctx = await start(currentEsbuild, nextMapped).catch(
             async (error: unknown) => {
               await finalizePluginDisposals(nextMapped);
-              mapped = mapOptions(options, contextScope);
+              mapped = mapOptions(options, contextScope, esbuild);
               throw error;
             },
           );
@@ -833,17 +966,21 @@ export class EsbuildBundler implements Bundler {
         await contextRefresh;
         return ctx;
       };
+      const rebuild = async () => {
+        const context = await currentContext();
+        const result = await context.rebuild().catch((error: unknown) => {
+          if (mapped.shortLines.hasLargeFiles) logLargeFileFailure(error);
+          throw error;
+        });
+        return {
+          outputFiles: (result.outputFiles ?? []).map(toOutput),
+          warnings: toMessages(result.warnings),
+          errors: toMessages(result.errors),
+          metafile: result.metafile as Metafile | undefined,
+        };
+      };
       return {
-        rebuild: () =>
-          runBundlerOperation(async () => {
-            const result = await (await currentContext()).rebuild();
-            return {
-              outputFiles: (result.outputFiles ?? []).map(toOutput),
-              warnings: toMessages(result.warnings),
-              errors: toMessages(result.errors),
-              metafile: result.metafile as Metafile | undefined,
-            };
-          }, contextScope),
+        rebuild: () => retryAfterRefusedAnswer(() => runBundlerOperation(rebuild, contextScope)),
         cancel: () =>
           runBundlerOperation(async () => {
             await (await currentContext()).cancel();
@@ -890,20 +1027,15 @@ export class EsbuildBundler implements Bundler {
         uninstallServiceLossSpawnGuard();
         throw error;
       }
-      if (esbuildServiceLost && remainingServiceRestarts <= 0) {
-        const error = recordOwnershipError(
-          new Error(
-            `esbuild service exited unexpectedly ${
-              MAX_SERVICE_RESTARTS + 1
-            } times (last: ${esbuildServiceLostDetail})`,
-          ),
-        );
-        uninstallServiceLossSpawnGuard();
-        throw error;
+      refreshServiceRestartBudget();
+      if (
+        esbuildServiceLost && !esbuildServiceLostToAnswer && remainingServiceRestarts <= 0
+      ) {
+        throw restartBudgetError();
       }
       let chargedLostService = false;
       if (esbuildServiceLost) {
-        remainingServiceRestarts -= 1;
+        if (!esbuildServiceLostToAnswer) remainingServiceRestarts -= 1;
         chargedLostService = true;
         uninstallServiceLossSpawnGuard();
       }
@@ -916,7 +1048,7 @@ export class EsbuildBundler implements Bundler {
       ) {
         // A dead managed child within the restart budget is a crash, which a
         // stop resets anyway; only an exhausted budget still means giving up.
-        recordOwnershipError();
+        throw restartBudgetError();
       }
       const ownershipError = esbuildOwnershipError;
       const disposalError = pluginDisposalError;
@@ -968,6 +1100,7 @@ export class EsbuildBundler implements Bundler {
       // A clean stop resets esbuild's module state, so a pending crash needs
       // no recovery pass anymore.
       esbuildServiceLost = false;
+      esbuildServiceLostToAnswer = false;
 
       if (disposalError) {
         if (pluginDisposalError === disposalError) pluginDisposalError = null;

@@ -573,6 +573,7 @@ export function createConnectedLocalRuntime(options: ConnectedLocalRuntimeOption
             const { outcome, run: lease } = await client.renewRunLeaseWithOutcome({
               workerId: registered.id,
               runId: claim.run_id,
+              executionId: claim.execution_id,
               leaseDurationSeconds: 60,
             });
             if (outcome === "run_terminal") {

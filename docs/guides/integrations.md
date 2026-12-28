@@ -123,6 +123,10 @@ override is needed, and other outbound requests keep their existing restrictions
 
 ### Discover the tool
 
+Use `veryfront integration get gmail --project "$VERYFRONT_PROJECT"` to read
+its description, setup step titles, environment variable names and tool count.
+Add `--json` for full catalog details, including setup instructions and tool metadata.
+
 Tool discovery works before any connection exists. The response lists each
 tool's `name`, `description`, and `inputSchema`. Its `x-veryfront-project-id`
 header carries the project UUID that Veryfront resolved from the slug; the
@@ -145,7 +149,28 @@ veryfront integration list --search gmail --project "$VERYFRONT_PROJECT" --json
 veryfront integration tools gmail --project "$VERYFRONT_PROJECT" --json
 ```
 
-Before you connect Gmail, the second command returns `tools: []` under `data`
+Without `--json`, `integration tools` prints one line per tool and appends
+`[write]` to tools classified as changing data. Read tools remain unmarked. Tools
+without catalog classification, including registered MCP server tools, show
+`[unknown]`. Use `--kind read` or `--kind write` to list only tools with that catalog
+classification:
+
+```bash
+veryfront integration tools github --kind write
+veryfront integration tools github --kind read --json
+```
+
+Both filters exclude tools without a classification, including registered MCP
+server tools without a catalog entry. Readable output reports how many unclassified
+tools were excluded. JSON output filters only `data.tools` and adds no exclusion
+count. An empty filtered array does not prove that unclassified tools are read-only.
+List tools without `--kind` to see all discovery rows, or use
+`integration get <integration> --json` to inspect catalog write flags.
+
+For an unconnected integration, `--kind` leaves `catalog_tools`, `connected`, and
+`next_step` unchanged. The filter applies only to discovered `tools`.
+
+Before you connect Gmail, `integration tools gmail --json` returns `tools: []` under `data`
 because the project lists only tools from connected integrations. Look for
 `connected: false`, read the tool definitions in `catalog_tools`, and follow
 `next_step` to connect Gmail and run the command again.
@@ -427,14 +452,37 @@ veryfront integration call gmail__list_emails --project "$VERYFRONT_PROJECT" \
   --args '{"q":"in:inbox","maxResults":1}' --json
 ```
 
-Without `--json`, `veryfront integration connections` prints one line per connection
-with its ID, scope (`user` or `project`), and status (`connected`, `expired`, or
-`disconnected`). An empty list points you to `veryfront integration connect`.
-Use `--json` for the complete connection rows, including connection generation IDs.
+Without `--json`, `veryfront integration connect` prints the integration, scope,
+and connection outcome, followed by a next command. Setup requirements are reported
+without claiming a connection. Text output excludes consent URLs and credential
+details. An OAuth `--no-browser --redirect-uri` handoff requires `--json` before a
+connect session is created. Use `--json` to receive the one-time URL. JSON output
+retains the complete envelope.
+
+`veryfront integration connections` lists all visible connections by default.
+Use `--scope user` or `--scope project` to list only that scope in either output format.
+
+Without `--json`, the command prints one line per connection
+with its ID, scope (`user` or `project`), status (`connected`, `expired`, or
+`disconnected`), and connection generation ID. An empty list points you to
+`veryfront integration connect`. Use `--json` for the complete connection rows.
+
+To remove one connection, use the ID and scope from `integration connections`.
+
+```bash
+veryfront integration disconnect gmail --project "$VERYFRONT_PROJECT" \
+  --connection "$CONNECTION_ID" --scope user
+```
+
+Disconnect prints the integration, connection ID, scope, and deletion outcome.
+If the provider does not confirm revocation, the CLI warns you on the same line.
+Check access in your provider account. Use `--json` for the result envelope,
+which reports the provider confirmation in `providerRevoked`.
 
 Without `--json`, a successful `integration call` prints readable fields,
-record rows, and text content. Use `--json` to retain the complete result envelope
-for scripts.
+record rows, and text content. A failed call prints the error message, available
+condition details, tool error content, and a recovery command when one is available. Use `--json` to
+retain the complete result envelope for scripts.
 
 To avoid shell quoting, save the JSON object in a UTF-8 file named
 `args.json`.
@@ -458,13 +506,24 @@ request must each fit within 4 MiB.
 `--expected-generation` requires `--connection`. `status --tool` rejects
 `--scope` because the selected connection determines its scope.
 
-Without `--tool`, `integration status` adds `next_step` when the requested scope
-has no connected connection. It names the connect command for the resolved
+Run `veryfront integration status github` to see whether GitHub is connected
+for your user. Use `--scope project` to check the project instead. Without
+`--tool`, the CLI prints the status for that scope, one line per visible
+connection, and the selected ID if you pass `--connection`.
+
+When the requested scope has no active OAuth connection, the CLI prints the
+next step on its own line. It names the connect command for the resolved
 project, for example `veryfront integration connect github --project "<PROJECT_SLUG>"`.
 For project scope, the command includes `--scope project`.
-Status still exits 0 and preserves `status`, `connections`, and any
-`selected_connection`. Connectors configured through project environment
-variables get no connect hint.
+Connectors configured through project environment variables get no connect hint.
+Status still exits 0 when disconnected. Use `--json` for `status`, `connections`,
+and any `selected_connection` and `next_step` fields.
+
+Run `veryfront integration status github --tool github__get_current_user`
+to check local eligibility. The CLI shows the tool's selection state and any
+connection ID, scope and recorded account name. Each blocker and pending check
+appears on its own line. This check uses stored metadata and does not contact
+GitHub. Use `--json` for the full `selected_readiness` result.
 
 ### Call with MCP
 
@@ -810,10 +869,10 @@ For credential types, scopes, and recovery that apply to every provider, see
 Browse the built-in connector catalog to find supported integrations. Whether you can use one
 depends on its package release and runtime configuration.
 
-| State                   | Meaning                                                                                 | Decided by                                        |
-| ----------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------- |
-| Package-declared        | The package ships the connector template and lists its name.                            | The `veryfront` package version                   |
-| Environment-enabled     | The running process publishes the connector in its catalog, CLI, and MCP catalog tools. | Environment variables of that process             |
+| State               | Meaning                                                                                 | Decided by                            |
+| ------------------- | --------------------------------------------------------------------------------------- | ------------------------------------- |
+| Package-declared    | The package ships the connector template and lists its name.                            | The `veryfront` package version       |
+| Environment-enabled | The running process publishes the connector in its catalog, CLI, and MCP catalog tools. | Environment variables of that process |
 
 ### Package-declared
 

@@ -267,7 +267,36 @@ client-side navigation. A page without `getServerData` sees an empty object.
 
 ## Client components
 
-By default, components render on the server. Add `'use client'` to make a component interactive:
+Pages and components render on the server first, then run in the browser too, so
+their code is sent to the browser. Read private values in `getServerData` or an
+API route instead. Anything a page file exports can reach the browser, so keep
+secrets in files that only the server loads.
+
+Code at the top level of a page file runs in the browser too, also when only a
+data function uses its result. To keep setup on the server, call it inside the
+data function:
+
+```tsx
+import { getEnv } from "veryfront";
+
+export async function getServerData() {
+  const region = getEnv("STORE_REGION");
+  return { props: { region } };
+}
+```
+
+When you run `veryfront dev` with an App Router layout that returns `<html>`,
+the browser loads synchronous layouts with the client page so they can share
+React context. Use an async layout for server-only imports. The server renders
+that layout and its ancestors. Put any context provider the page needs in a
+client layout below the async layout. File edits reload authored documents to
+refresh server-rendered layouts and data.
+
+With [React Server Components](./configuration.md#experimental-features) turned
+on, App Router components stay on the server unless their file starts with
+`"use client"` or a client component imports them. Everything a client component
+imports is sent to the browser too. Add `"use client"` to components that use
+state, effects or event handlers:
 
 ```tsx
 "use client";
@@ -340,6 +369,16 @@ depends on the query is never shown stale. If a page's query is purely
 client-side state (tabs, filters), opt into the soft fast path, updating the
 URL and re-rendering without a refetch, with the router's `shouldRevalidate`
 option.
+
+## Static file addresses
+
+Static files use public addresses in local development, hosted Previews and released
+sites. Names beginning with a dot are reserved, including encoded spellings.
+The public `.well-known` directory and generated `/.veryfront/optimized-images/`
+addresses remain available. Nested names in those addresses follow the same rule.
+
+Authored API routes can use dot-prefixed names. They are handled by API routing,
+independently of static file lookup.
 
 ## Verify it worked
 

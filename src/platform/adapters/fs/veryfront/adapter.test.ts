@@ -12,7 +12,6 @@ import {
   assertRejects,
 } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
-import { getHostEnv, setEnv } from "#veryfront/platform/compat/process.ts";
 import { VeryfrontFSAdapter } from "./adapter.ts";
 import {
   buildDirCacheKeyPrefix,
@@ -37,7 +36,6 @@ import {
   getReadyManifestForRender,
   getReadyManifestForRenderAsync,
 } from "#veryfront/release-assets/manifest-cache.ts";
-import { RELEASE_ASSET_MANIFEST_ENV_FLAG } from "#veryfront/release-assets/constants.ts";
 import { getCurrentRequestContext, runWithRequestContext } from "./request-context.ts";
 import { FSAdapterWrapper } from "../wrapper.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
@@ -209,6 +207,56 @@ describe("VeryfrontFSAdapter", () => {
         assertEquals(typeof (createAdapter() as any)[method], "function");
       });
     }
+  });
+
+  describe("published config file", () => {
+    const openRelease = async (listed: string[], releaseId = "rel_1") => {
+      const adapter = createAdapter();
+      const internals = adapter as unknown as {
+        client: {
+          initialize(): Promise<void>;
+          getProjectSlug(): string;
+          getProjectId(): string;
+          getCachedProject(): { provider: string; layout: string };
+          listPublishedFiles(): Promise<Array<{ path: string; content: string }>>;
+        };
+        readOps: { readTextFile(path: string): Promise<string> };
+      };
+      const { client } = internals;
+      client.initialize = () => Promise.resolve();
+      client.getProjectSlug = () => "test-project";
+      client.getProjectId = () => "project-123";
+      client.getCachedProject = () => ({ provider: "veryfront", layout: "default" });
+      client.listPublishedFiles = () =>
+        Promise.resolve(listed.map((path) => ({ path, content: "" })));
+      const release = { sourceType: "release", projectSlug: "test-project" } as const;
+      adapter.setContentContext({ ...release, releaseId: "rel_1" });
+      await adapter.initialize();
+      adapter.setContentContext({ ...release, releaseId });
+      let reads = 0;
+      internals.readOps.readTextFile = () => {
+        reads++;
+        return Promise.reject(Object.assign(new Error("Not Found"), { code: "ENOENT" }));
+      };
+      const error = await assertRejects(() => adapter.readTextFile("veryfront.config.ts"));
+      adapter.dispose();
+      return { reads, error: error as { code?: string; status?: number; cause?: unknown } };
+    };
+
+    it("is read twice and then refused when the release lists it", async () => {
+      const { reads, error } = await openRelease(["veryfront.config.ts"]);
+      assertEquals([reads, error.status, error.cause], [2, 502, undefined]);
+    });
+
+    it("is missing when the release doesn't list it", async () => {
+      const { reads, error } = await openRelease(["pages/index.tsx"]);
+      assertEquals([reads, error.code], [1, "ENOENT"]);
+    });
+
+    it("isn't judged by the list of another release", async () => {
+      const { reads, error } = await openRelease(["pages/index.tsx"], "rel_2");
+      assertEquals([reads, error.status], [2, 502]);
+    });
   });
 
   describe("credential-bearing read dispatch", () => {
@@ -565,10 +613,7 @@ describe("VeryfrontFSAdapter", () => {
   });
 
   describe("content context", () => {
-    const originalManifestFlag = getHostEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG);
-
     afterEach(() => {
-      setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, originalManifestFlag ?? "");
       clearReleaseAssetManifestCache();
     });
 
@@ -652,7 +697,6 @@ describe("VeryfrontFSAdapter", () => {
     });
 
     it("should register a release asset manifest fetcher for environment contexts with release ids", async () => {
-      setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
       const releaseId = "release-env-123";
       const contentHash = "a".repeat(64);
       const adapter = createAdapter();
@@ -707,7 +751,6 @@ describe("VeryfrontFSAdapter", () => {
     });
 
     it("should stop awaiting a manifest request when the release context loses ownership", async () => {
-      setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
       const releaseId = "release-env-abort";
       const adapter = createAdapter();
       let requestStarted!: () => void;
@@ -749,7 +792,6 @@ describe("VeryfrontFSAdapter", () => {
     });
 
     it("should register a release asset manifest fetcher when initialize resolves the release id", async () => {
-      setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
       const releaseId = "release-env-initialize";
       const contentHash = "c".repeat(64);
       const files = [{
@@ -843,7 +885,6 @@ describe("VeryfrontFSAdapter", () => {
     });
 
     it("should clear cached release asset manifests on poke without unregistering the fetcher", async () => {
-      setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
       const releaseId = "release-env-poke";
       let contentHash = "a".repeat(64);
       const adapter = createAdapter();

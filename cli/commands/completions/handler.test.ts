@@ -1,6 +1,8 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertMatch, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { integrationHelp } from "../integration/command-help.ts";
+import { INTEGRATION_SUBCOMMANDS } from "../integration/command.ts";
 import {
   extractFishFlags,
   extractLongFlags,
@@ -11,6 +13,48 @@ import {
 } from "./command.ts";
 
 describe("Completions Command", () => {
+  describe("integration scope values", () => {
+    it("offers only the declared values after --scope in bash", () => {
+      const script = generateBashCompletions();
+      assertStringIncludes(script, 'if [[ "${COMP_WORDS[COMP_CWORD-1]}" == --scope ]]; then');
+      assertStringIncludes(script, 'COMPREPLY=( $(compgen -W "user project" -- "${cur}") )');
+      assertEquals(script.split("== --scope ]]; then").length, 2);
+    });
+
+    it("declares a scope value action in zsh", () => {
+      assertMatch(generateZshCompletions(), /--scope\[[^\]\n]*\]:scope:\(user project\)/);
+    });
+
+    it("requires a scope argument and disables file candidates in fish", () => {
+      const line =
+        generateFishCompletions().split("\n").find((line) =>
+          line.includes("__fish_seen_subcommand_from integration") && line.includes("-l 'scope'")
+        ) ?? "";
+      assertStringIncludes(line, " -r -f -a 'user project'");
+    });
+
+    it("reads candidates from the help declaration in every shell", () => {
+      const option = integrationHelp.options!.find((option) => option.flag.startsWith("--scope "))!;
+      const original = option.flag;
+      try {
+        option.flag = "--scope <workspace|account>";
+        for (
+          const generate of [
+            generateBashCompletions,
+            generateZshCompletions,
+            generateFishCompletions,
+          ]
+        ) {
+          const script = generate();
+          assertStringIncludes(script, "workspace account");
+          assertEquals(script.includes("user project"), false);
+        }
+      } finally {
+        option.flag = original;
+      }
+    });
+  });
+
   describe("shellEscape", () => {
     it("escapes backslashes", () => {
       assertEquals(shellEscape("a\\b"), "a\\\\b");
@@ -100,6 +144,27 @@ describe("Completions Command", () => {
   });
 
   describe("generateBashCompletions", () => {
+    it("offers list, token and vars only immediately after env alongside its flags", () => {
+      const branch = /env\)(.*?) ;;/s.exec(generateBashCompletions())?.[1] ?? "";
+      assertStringIncludes(branch, "if [[ $COMP_CWORD -eq 2 ]]");
+      assertStringIncludes(branch, 'subcommands="list token vars"');
+      assertStringIncludes(branch, 'compgen -W "$subcommands --env');
+    });
+
+    it("offers schedule actions only at the second argument", () => {
+      const branch = /schedule\)(.*?) ;;/s.exec(generateBashCompletions())?.[1] ?? "";
+      assertStringIncludes(branch, "if [[ $COMP_CWORD -eq 2 ]]");
+      assertStringIncludes(branch, 'subcommands="list run runs activate pause resume delete"');
+      assertStringIncludes(branch, 'compgen -W "$subcommands --input');
+    });
+
+    it("adds integration subcommands only at the second argument", () => {
+      const branch = /integration\)(.*?) ;;/s.exec(generateBashCompletions())?.[1] ?? "";
+      assertStringIncludes(branch, "if [[ $COMP_CWORD -eq 2 ]]");
+      assertStringIncludes(branch, `subcommands="${INTEGRATION_SUBCOMMANDS.join(" ")}"`);
+      assertStringIncludes(branch, 'compgen -W "$subcommands --project');
+    });
+
     it("includes command names", () => {
       const script = generateBashCompletions();
       assertEquals(script.includes("deploy"), true);
@@ -138,6 +203,36 @@ describe("Completions Command", () => {
   });
 
   describe("generateZshCompletions", () => {
+    it("offers list, token and vars only immediately after env alongside its flags", () => {
+      const branch = /env\)(.*?) ;;/s.exec(generateZshCompletions())?.[1] ?? "";
+      assertStringIncludes(branch, "if (( CURRENT == 2 ))");
+      assertStringIncludes(branch, 'subcommands="list token vars"');
+      assertStringIncludes(branch, `_arguments "1:subcommand:($subcommands)" '*:arg:()'`);
+      assertStringIncludes(branch, "--env[");
+    });
+
+    it("offers schedule actions only at the second argument", () => {
+      const branch = /schedule\)(.*?) ;;/s.exec(generateZshCompletions())?.[1] ?? "";
+      assertStringIncludes(branch, "if (( CURRENT == 2 ))");
+      assertStringIncludes(branch, 'subcommands="list run runs activate pause resume delete"');
+      assertStringIncludes(branch, `_arguments "1:subcommand:($subcommands)" '*:arg:()'`);
+      assertStringIncludes(branch, "--input[");
+    });
+
+    it("completes the first integration argument alongside its flags", () => {
+      const branch = /integration\)(.*?) ;;/s.exec(generateZshCompletions())?.[1] ?? "";
+      assertStringIncludes(branch, "if (( CURRENT == 2 ))");
+      assertStringIncludes(branch, `subcommands="${INTEGRATION_SUBCOMMANDS.join(" ")}"`);
+      assertStringIncludes(branch, `_arguments "1:subcommand:($subcommands)" '*:arg:()'`);
+      assertStringIncludes(branch, "--project[");
+    });
+
+    it("quotes apostrophes so Zsh can parse the script", () => {
+      const script = generateZshCompletions();
+      assertMatch(script, /\$'\w+:[^'\n]*\\'/);
+      assertMatch(script, /\$'--[\w-]+\[[^'\n]*\\'/);
+    });
+
     it("includes compdef", () => {
       const script = generateZshCompletions();
       assertEquals(script.includes("#compdef veryfront"), true);
@@ -167,6 +262,35 @@ describe("Completions Command", () => {
   });
 
   describe("generateFishCompletions", () => {
+    it("offers list, token and vars only immediately after env alongside its flags", () => {
+      const script = generateFishCompletions();
+      assertStringIncludes(
+        script,
+        "-n '__fish_seen_subcommand_from env; and test (count (commandline -opc)) -eq 2' -f -a 'list token vars'",
+      );
+      assertStringIncludes(script, "-n '__fish_seen_subcommand_from env' -l 'env'");
+    });
+
+    it("offers schedule actions only at the second argument", () => {
+      const script = generateFishCompletions();
+      assertStringIncludes(
+        script,
+        "-n '__fish_seen_subcommand_from schedule; and test (count (commandline -opc)) -eq 2' -f -a 'list run runs activate pause resume delete'",
+      );
+      assertStringIncludes(script, "-n '__fish_seen_subcommand_from schedule' -l 'input'");
+    });
+
+    it("offers integration subcommands only immediately after integration", () => {
+      const script = generateFishCompletions();
+      assertStringIncludes(
+        script,
+        `-n '__fish_seen_subcommand_from integration; and test (count (commandline -opc)) -eq 2' -f -a '${
+          INTEGRATION_SUBCOMMANDS.join(" ")
+        }'`,
+      );
+      assertStringIncludes(script, "-n '__fish_seen_subcommand_from integration' -l 'project'");
+    });
+
     it("includes complete commands", () => {
       const script = generateFishCompletions();
       assertEquals(script.includes("complete -c veryfront"), true);

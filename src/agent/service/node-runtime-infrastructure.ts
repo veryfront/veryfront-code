@@ -61,13 +61,31 @@ export function createNodeAgentServiceRuntimeInfrastructure(
     env: options.env,
     defaultServiceName: options.serviceName,
   });
-  // A host can install its tracer after service construction. Read the same
-  // API for span creation, attribute enrichment and log correlation.
-  const tracingAPI = () =>
-    telemetryConfig.tracesEnabled && options.nodeTracingAPI &&
+  function attachNodeTracingAPI(): void {
+    const nodeAPI = options.nodeTracingAPI;
+    if (
+      telemetryConfig.tracesEnabled && nodeAPI &&
       !api.isGlobalTracerProviderInstalled()
-      ? options.nodeTracingAPI
-      : api;
+    ) {
+      api.installGlobalTelemetryAPI({
+        ...api.getGlobalTelemetryAPISnapshot(),
+        tracerProvider: { getTracer: (name, version) => nodeAPI.trace.getTracer(name, version) },
+        contextAccessor: nodeAPI.context,
+        activeSpanAccessor: {
+          getActiveSpan: () => nodeAPI.trace.getSpan(nodeAPI.context.active()),
+          getSpan: (ctx) => nodeAPI.trace.getSpan(ctx),
+          setSpan: (ctx, span) => nodeAPI.trace.setSpan(ctx, span),
+        },
+      });
+    }
+  }
+  // Embedded hosts initialize their own Node SDK and never call our initializer.
+  // When service tracing selects that fallback, framework spans must share it.
+  // Read ownership on each use so a later host provider remains authoritative.
+  const tracingAPI = () => {
+    attachNodeTracingAPI();
+    return api;
+  };
   const serviceTracer = createOpenTelemetryServiceTracer({
     serviceName: telemetryConfig.serviceName,
     get context() {
@@ -98,13 +116,18 @@ export function createNodeAgentServiceRuntimeInfrastructure(
           reset: () => {},
         };
       }),
-    initializeOpenTelemetry: () =>
-      initializeNodeAgentServiceOpenTelemetry({
+    initializeOpenTelemetry: async () => {
+      const initialized = await initializeNodeAgentServiceOpenTelemetry({
         ...telemetryConfig,
         logger: options.telemetryLogger,
         processTarget: options.processTarget,
         registerLogRecordEmitter: __registerLogRecordEmitter,
-      }),
+      });
+      // Recheck ownership after SDK initialization so a concurrently installed
+      // host provider remains authoritative.
+      if (initialized) attachNodeTracingAPI();
+      return initialized;
+    },
   };
 }
 

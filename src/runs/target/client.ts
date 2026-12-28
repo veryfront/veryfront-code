@@ -27,7 +27,7 @@ import { copyResponseBodyChunk, InvalidResponseBodyError } from "#veryfront/util
 import { RUNS_OPERATIONS } from "./operations.ts";
 
 /** Contract operation ID. */
-export type RunsOperationId = keyof operations;
+export type RunsOperationId = keyof typeof RUNS_OPERATIONS;
 
 /**
  * RFC 9457 Runs error body. Optional `cause` identifies
@@ -96,10 +96,16 @@ type BodySlot<K extends RunsOperationId> = [RequestBody<K>] extends [never] ? un
   : undefined extends Operation<K>["requestBody"] ? { body?: JsonContent<RequestBody<K>> }
   : { body: JsonContent<RequestBody<K>> };
 
+// The native event methods retain their original row and stream representation.
+// Other representations have separate decoders and pagination contracts.
+type NativeQuery<K extends RunsOperationId> = K extends "listRunEvents" | "streamRunEvents"
+  ? Omit<Section<Parameters<K>, "query">, "event_representation">
+  : Section<Parameters<K>, "query">;
+
 /** Request of one operation: path, query and header parameters plus the JSON body. */
 export type RunsInput<K extends RunsOperationId> =
   & Slot<"path", Section<Parameters<K>, "path">>
-  & Slot<"query", Section<Parameters<K>, "query">>
+  & Slot<"query", NativeQuery<K>>
   & Slot<"headers", Section<Parameters<K>, "header">>
   & BodySlot<K>;
 
@@ -127,7 +133,8 @@ type LegacyDeleteResponse<K extends RunsOperationId> = (typeof RUNS_OPERATIONS)[
  * Distributes over a union of operations, so each member keeps its own success body.
  */
 export type RunsOutput<K extends RunsOperationId> = K extends RunsOperationId
-  ? SuccessBody<SuccessResponse<K>> | LegacyDeleteResponse<K>
+  ? K extends "listRunEvents" ? components["schemas"]["ListRunEventsResponse"]
+  : SuccessBody<SuccessResponse<K>> | LegacyDeleteResponse<K>
   : never;
 
 /** What an SDK method returns: the parsed body, or the frames of an event stream. */

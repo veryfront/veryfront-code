@@ -97,6 +97,7 @@ export class SSROrchestrator {
     let renderResult: Awaited<ReturnType<SSRRenderer["renderToHTML"]>>;
     let collectedHead: Awaited<ReturnType<typeof runWithHeadCollector>>["head"];
     let errorBoundaryPath: string | undefined;
+    let errorBoundaryCause: unknown;
 
     try {
       const rendered = await runWithHeadCollector(
@@ -108,7 +109,10 @@ export class SSROrchestrator {
                 mode: this.config.mode,
                 wantsStream,
                 nonce: options?.nonce,
-                renderContext,
+                renderContext: {
+                  ...renderContext,
+                  clientBoundaryScope: options?.clientBoundaryScope,
+                },
                 reactPeers: options?.reactPeers,
                 debugMode: this.config.debugMode,
                 signal: abortSignal,
@@ -144,6 +148,7 @@ export class SSROrchestrator {
       renderResult = fallback.result;
       collectedHead = fallback.head;
       errorBoundaryPath = fallback.errorPath;
+      errorBoundaryCause = renderError;
     }
 
     const { html, stream } = renderResult;
@@ -203,7 +208,7 @@ export class SSROrchestrator {
       // The page threw and its app-router error.tsx rendered as the response
       // body. Signal a 500 and bypass caching (an errored page must not cache)
       // by throwing the already-built document; the SSR error handler returns it.
-      throw errorBoundaryRendered(fullHtml, ssrHash);
+      throw errorBoundaryRendered(fullHtml, ssrHash, errorBoundaryCause);
     }
 
     return {

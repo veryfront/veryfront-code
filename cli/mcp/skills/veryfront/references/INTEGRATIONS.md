@@ -38,12 +38,34 @@ veryfront integration call "<TOOL>" --project "<PROJECT_SLUG>" \
   --args '<ARGS_JSON>' --json
 ```
 
+Use inline `--args` for small arguments. For large or nested arguments, save the
+JSON object in a UTF-8 file named `args.json` to avoid shell quoting:
+
+```bash
+veryfront integration call "<TOOL>" --project "<PROJECT_SLUG>" \
+  --connection "<CONNECTION_ID>" --expected-generation "<CONNECTION_GENERATION_ID>" \
+  --args-file args.json --json
+```
+
+To read the JSON object from standard input, use `--args-file -`:
+
+```bash
+cat args.json | veryfront integration call "<TOOL>" --project "<PROJECT_SLUG>" \
+  --connection "<CONNECTION_ID>" --expected-generation "<CONNECTION_GENERATION_ID>" \
+  --args-file - --json
+```
+
+`--args` and `--args-file` are mutually exclusive. Use only one per call.
+
 1. Discover the tool and its input schema with `integration tools`.
 2. Read `integration connections`. Use a row with `status: "connected"`. If
    several rows qualify, ask the person which account to use.
 3. Check readiness with `integration status --tool`. Continue only when
    `selection.state` is `selected` and `local_eligibility.state` is `eligible`.
 4. Call once with `--connection` and `--expected-generation` from that row.
+   Pass small arguments with `--args '<ARGS_JSON>'`, or use `--args-file args.json`
+   for a file and `--args-file -` for standard input. Never combine `--args` and
+   `--args-file`.
 
 When no connection exists, ask the person to run
 `veryfront integration connect "<NAME>" --project "<PROJECT_SLUG>"` (add
@@ -77,6 +99,25 @@ Other surfaces call the same tools:
   `_meta.expected_connection_generation_id`. The unscoped `/mcp`
   endpoint cannot call integration tools.
 - TypeScript: `createIntegrationClient` from `veryfront/integrations`.
+
+## Disconnect a connection
+
+Run disconnect only when the person asks to remove a connection. Read the
+connection ID and scope (`user` or `project`) from the intended row in
+`integration connections --json`, then pass both explicitly:
+
+```bash
+veryfront integration connections "<NAME>" --project "<PROJECT_SLUG>" --json
+veryfront integration disconnect "<NAME>" --project "<PROJECT_SLUG>" \
+  --connection "<CONNECTION_ID>" --scope "<SCOPE>"
+```
+
+Disconnect requires an explicit `--connection` and removes that connection in the
+selected scope. The result line prints the integration, connection ID, scope,
+and deletion outcome. `Provider revocation unconfirmed. Check access in your
+provider account.` means the provider has not confirmed revocation. Check access
+in your provider account before treating it as revoked. Use `--json` for the
+result envelope, including `providerRevoked`.
 
 ## Recovery
 

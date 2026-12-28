@@ -778,6 +778,37 @@ it(
   },
 );
 
+it("server/build-app-route-renderer prerenders RSC client boundaries", async () => {
+  const { projectDir, pageFile } = await makeServerOnlyProject();
+  try {
+    await Deno.writeTextFile(
+      join(projectDir, "app", "Counter.tsx"),
+      `"use client";
+export default function Counter({ initial }) { return <button>{initial}</button>; }`,
+    );
+    await Deno.writeTextFile(
+      pageFile,
+      `import Counter from "./Counter.tsx";
+export default function Page() { return <Counter initial={3} />; }`,
+    );
+    const html = await renderAppRouteToHTML({
+      adapter: denoAdapter,
+      projectDir,
+      routePath: "/",
+      pageFile,
+      contentSourceId: "test-content-source",
+      config: { experimental: { rsc: true } },
+    });
+    assertStringIncludes(html, 'data-client-ref="/_vf_modules/app/Counter.js#default"');
+    assertStringIncludes(html, 'data-rsc-props="{&quot;initial&quot;:3}"');
+    assertStringIncludes(html, "<button>3</button>");
+    assertEquals(extractHydrationData(html).clientBoundaries, true);
+    assertStringIncludes(html, 'src="/_veryfront/rsc/client.js"');
+  } finally {
+    await cleanupProject(projectDir);
+  }
+});
+
 Deno.test({
   name: "server/build-app-route-renderer discovers and unwraps JavaScript document layouts",
   async fn() {

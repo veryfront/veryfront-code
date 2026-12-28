@@ -1,13 +1,17 @@
 /**
  * The vendored Runs target contract types retain their
- * pinned base and maintained event revision, with every artifact hash verified.
+ * maintained API source, with every artifact hash verified.
  */
 import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import type { components } from "../../../src/runs/contract/runs-api.generated.ts";
+import { RUNS_OPERATIONS } from "../../../src/runs/target/operations.ts";
 import { RUNS_OPERATION_FIXTURES } from "../../../src/runs/contract/runs-fixtures.generated.ts";
+import { RUNS_RESPONSE_SCHEMAS } from "../../../src/runs/contract/runs-response-schemas.generated.ts";
 import {
   extractRunsFixtures,
+  extractRunsResponseSchemas,
   generateRunsFixtures,
+  RUNS_RESPONSE_SCHEMA_ROOTS,
 } from "../../../scripts/generate-runs-fixtures.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 
@@ -39,6 +43,76 @@ describe("Runs target contract types", () => {
     assertEquals(completed.additionalProperties, false);
   });
 
+  it("generates the SDK's response validation schemas from the pinned document", async () => {
+    const document = JSON.parse(
+      await Deno.readTextFile(new URL("openapi.target.json", contractDir)),
+    );
+    assertEquals<unknown>(extractRunsResponseSchemas(document), RUNS_RESPONSE_SCHEMAS);
+    const inputRequest = document.components.schemas.InputRequest.properties;
+    assertEquals(inputRequest.can_respond.type, "boolean");
+    assertEquals(
+      inputRequest.delegated_action.$ref,
+      "#/components/schemas/InputRequestDelegatedAction",
+    );
+    const run = document.components.schemas.Run.properties;
+    assertEquals(run.runtime_completed_at.format, "date-time");
+    assertEquals(run.execution.properties.runtime_instance.required, ["id", "mode"]);
+    delete document.components.schemas.InputRequestDelegatedAction;
+    let missing = "";
+    try {
+      extractRunsResponseSchemas(document);
+    } catch (error) {
+      missing = (error as Error).message;
+    }
+    assertEquals(missing, "Missing contract schema InputRequestDelegatedAction");
+  });
+
+  it("covers native and canonical event representations in the maintained contract", async () => {
+    const document = JSON.parse(
+      await Deno.readTextFile(new URL("openapi.target.json", contractDir)),
+    );
+    for (const route of ["/runs/{run_id}/events", "/runs/{run_id}/stream"]) {
+      const parameters = document.paths[route].get.parameters;
+      assertEquals(
+        parameters.some((parameter: { name: string }) => parameter.name === "event_representation"),
+        true,
+      );
+    }
+    assertEquals(Object.hasOwn(RUNS_RESPONSE_SCHEMAS, "ListRunEventsResponse"), true);
+    assertEquals(Object.hasOwn(RUNS_RESPONSE_SCHEMAS, "TargetRunEventsResponse"), true);
+  });
+
+  it("validates the response component of every event read in the maintained contract", async () => {
+    const document = JSON.parse(
+      await Deno.readTextFile(new URL("openapi.target.json", contractDir)),
+    );
+    const eventReads: string[] = [];
+    for (const [route, item] of Object.entries<Record<string, unknown>>(document.paths)) {
+      if (!/\/(?:events|snapshot|event-types)(?:\/|$)/.test(route)) continue;
+      const operation = item.get as
+        | { responses: Record<string, { content?: Record<string, { schema: unknown }> }> }
+        | undefined;
+      const schema = operation?.responses["200"]?.content?.["application/json"]?.schema;
+      if (schema === undefined) continue;
+      const references = JSON.stringify(schema).match(/#\/components\/schemas\/\w+/g) ?? [];
+      eventReads.push(...references.map((reference) => reference.split("/").pop()!));
+    }
+    assertEquals(eventReads.toSorted(), [
+      "ExactRunEvent",
+      "ExactRunEventsResponse",
+      "ListRunEventTypesResponse",
+      "ListRunEventsResponse",
+      "RunEvent",
+      "RunEventSnapshot",
+      "RunEventSummary",
+      "TargetRunEvent",
+      "TargetRunEventsResponse",
+    ]);
+    for (const name of eventReads) {
+      assertEquals(RUNS_RESPONSE_SCHEMA_ROOTS.includes(name as never), true, name);
+    }
+  });
+
   it("keeps contract examples out of the handwritten SDK helper", async () => {
     const helper = await Deno.readTextFile(
       new URL("../../../src/runs/target/client.test-helpers.ts", import.meta.url),
@@ -49,10 +123,13 @@ describe("Runs target contract types", () => {
     const document = JSON.parse(
       await Deno.readTextFile(new URL("openapi.target.json", contractDir)),
     );
-    assertEquals<unknown>(extractRunsFixtures(document), RUNS_OPERATION_FIXTURES);
+    assertEquals<unknown>(
+      extractRunsFixtures(document, new Set(Object.keys(RUNS_OPERATIONS))),
+      RUNS_OPERATION_FIXTURES,
+    );
     document.paths["/runs/{run_id}"].get.responses["200"].content["application/json"]
       .examples.example.value.title = "Updated contract example";
-    const regenerated = extractRunsFixtures(document);
+    const regenerated = extractRunsFixtures(document, new Set(Object.keys(RUNS_OPERATIONS)));
     assertEquals(
       (regenerated.getRun!.response.body as { title: string }).title,
       "Updated contract example",
@@ -79,7 +156,12 @@ describe("Runs target contract types", () => {
       await generateRunsFixtures(directory);
       const pin = JSON.parse(await Deno.readTextFile(new URL("pin.json", directory)));
       for (
-        const file of ["runs-api.generated.ts", "openapi.target.json", "runs-fixtures.generated.ts"]
+        const file of [
+          "runs-api.generated.ts",
+          "openapi.target.json",
+          "runs-fixtures.generated.ts",
+          "runs-response-schemas.generated.ts",
+        ]
       ) {
         const bytes = await Deno.readFile(new URL(file, directory));
         const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
@@ -119,16 +201,24 @@ describe("Runs target contract types", () => {
     assertEquals(offenders, []);
   });
 
-  it("are the pinned 0.8.9 base plus maintained task-input artifacts, byte for byte", async () => {
+  it("matches the maintained API source and generated artifact hashes, byte for byte", async () => {
     const pin = JSON.parse(await Deno.readTextFile(new URL("pin.json", contractDir))) as {
       contract: string;
+      source: { commit: string; sourceSha256: string; typesSha256: string };
       files: Record<string, string>;
     };
-    assertEquals(pin.contract, "0.8.9");
+    const document = JSON.parse(
+      await Deno.readTextFile(new URL("openapi.target.json", contractDir)),
+    );
+    assertEquals(pin.contract, document.info.version);
+    assertEquals(/^[0-9a-f]{40}$/.test(pin.source.commit), true);
+    assertEquals(pin.source.sourceSha256, await sha256("openapi.target.json"));
+    assertEquals(pin.source.typesSha256, await sha256("runs-api.generated.ts"));
     assertEquals(Object.keys(pin.files), [
       "runs-api.generated.ts",
       "openapi.target.json",
       "runs-fixtures.generated.ts",
+      "runs-response-schemas.generated.ts",
     ]);
     for (const [file, hash] of Object.entries(pin.files)) {
       assertEquals(await sha256(file), hash, file);

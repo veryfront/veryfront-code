@@ -336,8 +336,10 @@ For example, a preview for `send message` ranks `send_message_draft` ahead of
 still loads the second. A shorter description also cannot hide a deferred tool
 that matches the same words in the same fields.
 
-Ties favor deferred tools, then ASCII tool-name order. A phrase query returns up to five
-matches. A group query returns up to ten and reports how many remain.
+Ties favor deferred tools, then ASCII tool-name order. A `search` preview
+returns up to ten matches. If more tools match, `remaining` counts the
+additional distinct names. A loading `query` returns up to five phrase
+matches or ten group members. Group queries report how many members remain.
 The `search`, `query` and `names` modes return the tool name, description,
 loading status and, when available, a `signature` such as
 `(id: string, limit?: integer)`.
@@ -619,7 +621,11 @@ or server-initiated sampling and elicitation.
 
 ## Require approval
 
-A tool with `approval` never runs until someone other than the person who started the run approves that exact call. The model gets a refusal instead when the call is denied, expires or is withdrawn.
+The agent runtime waits for approval before it runs a gated tool call. In a deployed project, someone other than the person who started the run must approve that exact call. If the request is denied, expires or is withdrawn, the runtime returns a refusal to the model.
+
+Veryfront Cloud records the decision in the API. Where API enforcement is enabled, the API independently checks whether a platform or integration call has the approval it needs. For a direct tool call, the approval must match the run, call and arguments the API receives. The API refuses the call if the required approval is missing, pending or denied. This check applies only to operations that go through the API.
+
+If you [host the agent yourself](./approvals-self-hosted.md), your runtime enforces the decision. For an operation that needs an independent check, enforce approval in the service that performs it.
 
 The default `<Chat>` view shows a waiting approval card with the filled summary, the call's arguments and its expiry. The card updates when the request is approved, denied, cancelled or expired. The checker decides through the existing approval channel; the calling chat displays the status.
 

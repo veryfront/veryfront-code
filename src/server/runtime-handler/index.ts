@@ -72,7 +72,7 @@ import {
 import { applyCORSHeaders } from "#veryfront/security/http/cors/headers.ts";
 import { isCspReportRequest } from "#veryfront/security/http/csp-report-endpoint.ts";
 import { isPreflightRequest } from "#veryfront/security/http/cors/preflight.ts";
-import { getEffectiveRequestOrigin } from "../utils/request-host.ts";
+import { getEffectiveRequestOrigin, requestAtOrigin } from "../utils/request-host.ts";
 
 // Re-export is at the bottom of the file
 import type { HandlerContext as _HandlerContext } from "../handlers/types.ts";
@@ -938,6 +938,7 @@ export function createVeryfrontHandler(
         if (requiresApplicationAuth) {
           const preparedMonitoringRequest = await prepareProjectRequest({
             installedProject,
+            defaultEnvironment: opts.defaultEnvironment,
             req,
             url,
             isProxyMode,
@@ -1039,6 +1040,7 @@ export function createVeryfrontHandler(
 
     const preparedRequest = await prepareProjectRequest({
       installedProject,
+      defaultEnvironment: opts.defaultEnvironment,
       req,
       url,
       isProxyMode,
@@ -1203,6 +1205,7 @@ export function createVeryfrontHandler(
         let requestMetricsIncremented = false;
         let projectMiddlewareStarted = false;
         let isFrameworkOwnedPreflightForRetry = false;
+        let retries = 0;
         const markProjectMiddlewareStarted = () => {
           projectMiddlewareStarted = true;
         };
@@ -1419,7 +1422,6 @@ export function createVeryfrontHandler(
         };
 
         const executeHandler = async (request: Request): Promise<Response> => {
-          let retries = 0;
           while (true) {
             try {
               return await executeHandlerAttempt(request);
@@ -1465,19 +1467,30 @@ export function createVeryfrontHandler(
             // Deno.serve. Cloning it to attach the timeout signal lets the
             // handshake return 101, but the upgraded connection immediately
             // closes with an unexpected EOF.
-            const timeoutRequest = isHMRWebSocketUpgrade(req, url.pathname)
-              ? req
-              : inheritIngressCredentials(
+            const keepNativeRequest = isHMRWebSocketUpgrade(req, url.pathname);
+            // The isolated ingress builds its own public request after admission.
+            // Signed dispatch and direct requests keep their transport address.
+            const origin = !keepNativeRequest && !hostedHttp &&
+                preparedRequest.proxyTrust.forwardedHeadersTrusted &&
+                req.headers.has("x-forwarded-host") && isHostedHttpApplicationRequest(req)
+              ? getEffectiveRequestOrigin(req, url, true)
+              : undefined;
+            if (origin === null) {
+              return Promise.resolve(new Response("Invalid request origin", { status: 400 }));
+            }
+            let timeoutRequest = req;
+            if (!keepNativeRequest) {
+              // The timeout manager detaches its parent listener when headers
+              // arrive. Hosted executor streams still own the inbound abort.
+              const requestSignal = hostedHttp ? AbortSignal.any([req.signal, signal]) : signal;
+              const request = origin
+                ? requestAtOrigin(req, origin, requestSignal)
+                : new Request(req, { signal: requestSignal });
+              timeoutRequest = inheritIngressCredentials(
                 req,
-                inheritRequestPeerProvenance(
-                  req,
-                  new Request(req, {
-                    // The timeout manager detaches its parent listener when headers
-                    // arrive. Hosted executor streams still own the inbound abort.
-                    signal: hostedHttp ? AbortSignal.any([req.signal, signal]) : signal,
-                  }),
-                ),
+                inheritRequestPeerProvenance(req, request),
               );
+            }
             return runWithRequestProfiling(
               {
                 category: profileCategory,
@@ -1495,6 +1508,25 @@ export function createVeryfrontHandler(
         );
 
         if (error) {
+          if (isSourceSnapshotChangedError(error)) {
+            // Report the replay disposition alongside the HTTP outcome. A
+            // middleware invocation may have side effects even on a GET.
+            let reason = "method-not-replayable";
+            if (projectMiddlewareStarted) {
+              reason = "project-middleware-started";
+            } else if (retries >= SOURCE_SNAPSHOT_FRESHNESS_RETRY_LIMIT) {
+              reason = "retry-limit-reached";
+            }
+            logger.warn("Request rejected because source snapshot changed", {
+              pathname: url.pathname,
+              method: req.method,
+              retries,
+              reason,
+              projectMiddlewareStarted,
+              requestId: lifecycle.requestId,
+              ...getRequestTraceContext(spanInfo.span),
+            });
+          }
           captureApplicationError(error, {
             boundary: "renderer.request",
             method: req.method,

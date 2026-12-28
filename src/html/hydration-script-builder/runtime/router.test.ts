@@ -69,6 +69,7 @@ interface RouterHarness {
 interface HarnessOptions {
   pathname?: string;
   search?: string;
+  hydrationData?: PageDataPayload;
   hydrationParams?: Record<string, string | string[]>;
   hydrationDependencyPinningCacheKey?: string;
   fetchImpl?: (url: string, options: RuntimeFetchInit) => Promise<RuntimeResponse>;
@@ -162,6 +163,7 @@ function makeElement(tagName = "div"): TestRuntimeElement {
 
 function createRouterHarness(options: HarnessOptions = {}): RouterHarness {
   const hydrationJson = JSON.stringify({
+    ...options.hydrationData,
     params: options.hydrationParams ?? {},
     ...(options.hydrationDependencyPinningCacheKey
       ? { dependencyPinningCacheKey: options.hydrationDependencyPinningCacheKey }
@@ -994,6 +996,34 @@ describe("hydration-script-builder/runtime/router", () => {
       assertEquals(harness.window.location.href, "https://veryfront.test/still-safe");
       assertEquals(harness.reloads(), 0);
     });
+  });
+
+  it("keeps document navigation for local islands without a framework shell", async () => {
+    const harness = createRouterHarness({
+      hydrationData: { clientModuleStrategy: "fs", isolatedClientPage: true },
+    });
+    harness.window.__veryfrontHydrationComplete?.();
+    harness.router.prefetch("/next");
+    await harness.runtime.navigateSPA("/next", "replace");
+    assertEquals(harness.fetchCalls, []);
+    assertEquals(harness.replacedHrefs(), ["https://veryfront.test/next"]);
+  });
+
+  it("uses the current document URL for relative local island navigation", async () => {
+    const harness = createRouterHarness({
+      pathname: "/docs/item",
+      search: "?page=1",
+      hydrationData: { clientModuleStrategy: "fs", isolatedClientPage: true },
+    });
+    await harness.runtime.navigateSPA("?page=2", "replace");
+    await harness.runtime.navigateSPA("next", "replace");
+    await harness.runtime.navigateSPA("#details");
+    assertEquals(harness.replacedHrefs(), [
+      "https://veryfront.test/docs/item?page=2",
+      "https://veryfront.test/docs/next",
+    ]);
+    assertEquals(harness.window.location.href, "https://veryfront.test/docs/item?page=1#details");
+    assertEquals(harness.fetchCalls, []);
   });
 
   describe("server-layout routes", () => {

@@ -6,7 +6,8 @@ import {
   isSignedChannelDispatch,
   isSignedControlPlaneDispatch,
 } from "#veryfront/channels/control-plane.ts";
-import { MiddlewareContext } from "#veryfront/middleware/core/context.ts";
+import { validateVeryfrontConfig } from "#veryfront/config/schemas/index.ts";
+import { MiddlewareContext, ORIGINAL_URL_KEY } from "#veryfront/middleware/core/context.ts";
 import { MiddlewarePipeline } from "#veryfront/middleware/core/pipeline/index.ts";
 import { getProjectEnvSnapshot } from "#veryfront/server/project-env";
 import {
@@ -30,10 +31,22 @@ import { createApplicationRequest } from "#veryfront/security/http/application-r
 import { runWithRetainedPreviewDocumentSourceSnapshot } from "../handlers/request/source-snapshot-freshness.ts";
 
 import type { RunProjectWork } from "../handlers/request/api/project-work-runner.ts";
+import { addsSlash, getPageAddress } from "./middleware-address.ts";
 import { ProjectMiddlewareUnavailableError, runMiddlewareInWorker } from "./worker-middleware.ts";
 
 const DEFAULT_MAX_ENTRIES = 100;
+const MAX_WARNING_PROJECTS = 1_000;
+const MAX_WARNINGS_PER_PROJECT = 50;
+const MAX_WARNING_PATH_LENGTH = 200;
 const logger = serverLogger.component("project-middleware");
+
+/** Config passed in code was not validated yet, and an invalid value must not mean "off". */
+function isUrlNormalizationEnabled(config: HandlerContext["config"]): boolean {
+  const value: unknown = config?.middleware?.normalizeUrl;
+  if (value === undefined || typeof value === "boolean") return value === true;
+  return validateVeryfrontConfig({ middleware: { normalizeUrl: value } }).middleware
+    ?.normalizeUrl === true;
+}
 
 type MiddlewareLoader = (
   projectDir: string,
@@ -146,6 +159,10 @@ export class ProjectMiddlewareRuntime {
   readonly #cache: LRUCache<string, Promise<readonly MiddlewareFunction[]>>;
   /** Middleware file of a release, or undefined for none. */
   readonly #workerFiles: LRUCache<string, { sourceFile: string | undefined }>;
+  /** Paths of each project that were already logged by `#warnAboutRedirect`. */
+  readonly #redirectWarnings = new LRUCache<string, Set<string>>({
+    maxEntries: MAX_WARNING_PROJECTS,
+  });
   readonly #loadMiddleware: MiddlewareLoader;
   readonly #prepareWorkerMiddleware: WorkerMiddlewarePreparer;
 
@@ -286,20 +303,38 @@ export class ProjectMiddlewareRuntime {
     const environment = resolvedEnvironment(ctx);
     const branch = resolvedBranch(ctx);
     const allowHostProjectCodeExecution = isHostProjectCodeExecutionAllowed(ctx);
+    // Middleware runs for the requested address, or for the page's own if the project says so.
+    const url = isUrlNormalizationEnabled(ctx.config) ? getPageAddress(request.url) : undefined;
+    let pageLocation: string | null | undefined;
+    const continueToPage = async () => {
+      const response = await next();
+      pageLocation = response?.headers.get("location");
+      return response;
+    };
+    const checkAnswer = (answer: Response | undefined): Response | undefined => {
+      const isFromPage = Boolean(pageLocation) && answer?.headers.get("location") === pageLocation;
+      if (url !== undefined && !isFromPage && addsSlash(answer, request.url)) {
+        this.#warnAboutRedirect(ctx, new URL(url).pathname);
+      }
+      return answer;
+    };
     const executeWorkerMiddleware = async (): Promise<Response | undefined> => {
       try {
         const sourceFile = await this.#findWorkerFile(ctx, environment, branch, isSharedProxy);
         if (sourceFile === undefined) return await next();
         const run = await this.#prepareWorkerMiddleware(ctx, sourceFile);
         onMiddlewareStart?.();
-        return await runMiddlewareInWorker({
-          run,
-          sourceFile,
-          request,
-          denyHeaders: ctx.applicationIdentityHeaderNames,
-          identity: ctx.applicationIdentity ?? null,
-          next,
-        });
+        return checkAnswer(
+          await runMiddlewareInWorker({
+            run,
+            sourceFile,
+            request,
+            url,
+            denyHeaders: ctx.applicationIdentityHeaderNames,
+            identity: ctx.applicationIdentity ?? null,
+            next: url === undefined ? next : continueToPage,
+          }),
+        );
       } catch (error) {
         if (!(error instanceof ProjectMiddlewareUnavailableError)) throw error;
         // Middleware may decide who can see a page, so no answer never means "continue".
@@ -345,12 +380,16 @@ export class ProjectMiddlewareRuntime {
       const middlewareContext = new MiddlewareContext(
         createApplicationRequest(request, {
           denyHeaders: ctx.applicationIdentityHeaderNames,
+          url: url === request.url ? undefined : url,
         }),
         getProjectEnvSnapshot() ?? {},
         undefined,
         ctx.applicationIdentity ?? null,
       );
-      return await composed(middlewareContext, next);
+      if (url !== undefined) middlewareContext.set(ORIGINAL_URL_KEY, request.url);
+      return checkAnswer(
+        await composed(middlewareContext, url === undefined ? next : continueToPage),
+      );
     };
     const executeWithPreparedSnapshot = () =>
       runWithRetainedPreviewDocumentSourceSnapshot(ctx, executeMiddleware, {
@@ -358,6 +397,24 @@ export class ProjectMiddlewareRuntime {
       });
 
     return await runInFilesystemContext(executeWithPreparedSnapshot);
+  }
+
+  /** Once for each project and path. The query can hold personal data, so it stays out. */
+  #warnAboutRedirect(ctx: HandlerContext, fullPath: string): void {
+    const path = fullPath.slice(0, MAX_WARNING_PATH_LENGTH);
+    const project = ctx.projectId ?? ctx.projectSlug ?? ctx.projectDir;
+    const paths = this.#redirectWarnings.get(project) ?? new Set();
+    if (paths.has(path) || paths.size >= MAX_WARNINGS_PER_PROJECT) return;
+    this.#redirectWarnings.set(project, paths.add(path));
+    logger.warn(
+      "Middleware adds a slash that middleware.normalizeUrl leaves out, so the redirect repeats",
+      {
+        projectSlug: ctx.projectSlug,
+        projectId: ctx.projectId,
+        releaseId: ctx.releaseId,
+        path,
+      },
+    );
   }
 
   async #findWorkerFile(

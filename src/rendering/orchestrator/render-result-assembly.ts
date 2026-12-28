@@ -36,6 +36,8 @@ export interface AssembleRenderResultOptions {
   cookies?: ResponseCookie[];
   /** Page or layout data came from `getServerData`: never persist the render. */
   serverData?: boolean;
+  /** The page did not read a query param that the cache key leaves out. */
+  ignoresLeftOutParams?: boolean;
 }
 
 export function assembleRenderResult(options: AssembleRenderResultOptions): RenderResult {
@@ -58,6 +60,7 @@ export function assembleRenderResult(options: AssembleRenderResultOptions): Rend
     ...(options.cookies ? { cookies: options.cookies } : {}),
     ...(pageModule ? { pageModule } : {}),
     ...(options.serverData ? { serverData: true } : {}),
+    ...(options.ignoresLeftOutParams ? { ignoresLeftOutParams: true } : {}),
   };
 
   if (

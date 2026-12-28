@@ -2,6 +2,7 @@ import { logger as baseLogger } from "#veryfront/utils";
 import { resolve as resolveContract } from "#veryfront/extensions/contracts.ts";
 import type { ImportSpecifier, ModuleLexer } from "#veryfront/extensions/bundler/module-lexer.ts";
 import {
+  primordialArrayJoin,
   primordialArrayMap,
   primordialArrayPush,
 } from "#veryfront/platform/compat/primordials/array.ts";
@@ -15,7 +16,7 @@ const IntrinsicReflectApply = Reflect.apply;
 const IntrinsicString = String;
 const MathMax = Math.max;
 const NumberParseInt = Number.parseInt;
-const MapPrototypeForEach = Map.prototype.forEach;
+const MapPrototypeGet = Map.prototype.get;
 const MapPrototypeSet = Map.prototype.set;
 const MapSizeGetter = Object.getOwnPropertyDescriptor(Map.prototype, "size")!.get!;
 const RegExpPrototypeExec = RegExp.prototype.exec;
@@ -53,17 +54,6 @@ function stringIndexOf(value: string, search: string, start = 0): number {
 
 function stringSlice(value: string, start: number, end?: number): string {
   return IntrinsicReflectApply(StringPrototypeSlice, value, [start, end]) as string;
-}
-
-function replaceAllLiteral(value: string, search: string, replacement: string): string {
-  let result = "";
-  let cursor = 0;
-  for (;;) {
-    const index = stringIndexOf(value, search, cursor);
-    if (index < 0) return result + stringSlice(value, cursor);
-    result += stringSlice(value, cursor, index) + replacement;
-    cursor = index + search.length;
-  }
 }
 
 function splitLines(value: string): string[] {
@@ -110,15 +100,32 @@ function maskHttpUrls(code: string): UrlMaskResult {
 }
 
 function unmaskHttpUrls(code: string, urlMap: Map<string, string>): string {
-  let result = code;
+  const pattern = /__VF_HTTP_MASK_e3c2_\d+__/g;
+  const chunks: string[] = [];
+  let cursor = 0;
+  for (;;) {
+    const match = IntrinsicReflectApply(RegExpPrototypeExec, pattern, [code]) as
+      | RegExpExecArray
+      | null;
+    if (!match) break;
+    const url = IntrinsicReflectApply(MapPrototypeGet, urlMap, [match[0]]) as string | undefined;
+    if (url === undefined) continue;
+    primordialArrayPush(chunks, stringSlice(code, cursor, match.index));
+    primordialArrayPush(chunks, url);
+    cursor = match.index + match[0].length;
+  }
+  if (cursor === 0) return code;
+  primordialArrayPush(chunks, stringSlice(code, cursor));
+  return primordialArrayJoin(chunks, "");
+}
 
-  IntrinsicReflectApply(MapPrototypeForEach, urlMap, [
-    (url: string, placeholder: string) => {
-      result = replaceAllLiteral(result, placeholder, url);
-    },
-  ]);
-
-  return result;
+/** Join edits collected from right to left without copying the complete source per edit. */
+function joinReverseChunks(chunks: string[]): string {
+  const ordered: string[] = [];
+  for (let index = chunks.length - 1; index >= 0; index--) {
+    primordialArrayPush(ordered, chunks[index]!);
+  }
+  return primordialArrayJoin(ordered, "");
 }
 
 function getLexer(): ModuleLexer {
@@ -232,7 +239,8 @@ export async function replaceSpecifiers(
   const { masked, urlMap } = maskHttpUrls(code);
   const imports = getLexer().parse(masked);
 
-  let result = masked;
+  const chunks: string[] = [];
+  let cursor = masked.length;
 
   for (let i = imports.length - 1; i >= 0; i--) {
     const imp = imports[i];
@@ -244,25 +252,15 @@ export async function replaceSpecifiers(
 
     if (!replacement || replacement === originalSpecifier) continue;
 
-    if (!isDynamic) {
-      result = stringSlice(result, 0, imp.s) + replacement + stringSlice(result, imp.e);
-      continue;
-    }
-
-    // For dynamic imports with string literals, es-module-lexer's s/e include the quotes.
-    // We need to preserve the quote style when replacing.
-    const quote = result[imp.s];
-    if (quote === '"' || quote === "'" || quote === "`") {
-      result = stringSlice(result, 0, imp.s) + quote + replacement + quote +
-        stringSlice(result, imp.e);
-      continue;
-    }
-
-    // Dynamic import with expression, not string literal - shouldn't happen if n is defined
-    result = stringSlice(result, 0, imp.s) + replacement + stringSlice(result, imp.e);
+    const quote = isDynamic ? masked[imp.s] : undefined;
+    const quoted = quote === '"' || quote === "'" || quote === "`";
+    primordialArrayPush(chunks, stringSlice(masked, imp.e, cursor));
+    primordialArrayPush(chunks, quoted ? quote + replacement + quote : replacement);
+    cursor = imp.s;
   }
 
-  return unmaskHttpUrls(result, urlMap);
+  primordialArrayPush(chunks, stringSlice(masked, 0, cursor));
+  return unmaskHttpUrls(joinReverseChunks(chunks), urlMap);
 }
 
 /**
@@ -278,7 +276,7 @@ export async function rewriteImports(
   const { masked, urlMap } = maskHttpUrls(code);
   const imports = getLexer().parse(masked);
 
-  let result = masked;
+  const edits: Array<{ start: number; end: number; replacement: string }> = [];
 
   for (let i = imports.length - 1; i >= 0; i--) {
     const imp = imports[i];
@@ -290,8 +288,19 @@ export async function rewriteImports(
     const replacement = rewriter(unmaskedImp, statement);
     if (replacement === null) continue;
 
-    result = stringSlice(result, 0, imp.ss) + replacement + stringSlice(result, imp.se);
+    primordialArrayPush(edits, { start: imp.ss, end: imp.se, replacement });
   }
 
-  return unmaskHttpUrls(result, urlMap);
+  const chunks: string[] = [];
+  let cursor = 0;
+  for (let index = edits.length - 1; index >= 0; index--) {
+    const edit = edits[index]!;
+    // Replacing an outer statement also replaces imports nested in its options.
+    if (edit.start < cursor) continue;
+    primordialArrayPush(chunks, stringSlice(masked, cursor, edit.start));
+    primordialArrayPush(chunks, edit.replacement);
+    cursor = edit.end;
+  }
+  primordialArrayPush(chunks, stringSlice(masked, cursor));
+  return unmaskHttpUrls(primordialArrayJoin(chunks, ""), urlMap);
 }

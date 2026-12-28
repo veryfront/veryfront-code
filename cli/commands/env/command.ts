@@ -2,6 +2,8 @@ import { defineSchema, lazySchema } from "veryfront/schemas";
 import type { InferSchema } from "veryfront/extensions/schema";
 import { CommonArgs, createArgParser } from "#cli/shared/args";
 import {
+  type ApiClient,
+  createApiClient,
   resolveConfigWithAuth,
   type ResolvedConfig,
   resolveLinkedProjectConfigWithAuth,
@@ -11,6 +13,8 @@ import {
   createHttpDeployControlPlane,
   type DeployControlPlane,
   type EnvironmentAccessToken,
+  readEnvironments,
+  type WireEnvironment,
 } from "../../shared/deployment/control-plane.ts";
 
 const getEnvironmentTokenArgsSchema = defineSchema((v) =>
@@ -33,6 +37,38 @@ export const parseEnvironmentTokenArgs = createArgParser(EnvironmentTokenArgsSch
   projectDir: CommonArgs.projectDir,
 }, { rejectUnknown: true });
 
+const getEnvironmentListArgsSchema = defineSchema((v) =>
+  v.object({
+    name: v.string().min(1).optional(),
+    projectReference: v.string().min(1).optional(),
+    projectDir: v.string().optional(),
+  })
+);
+
+export type EnvironmentListOptions = InferSchema<ReturnType<typeof getEnvironmentListArgsSchema>>;
+
+export const parseEnvironmentListArgs = createArgParser(lazySchema(getEnvironmentListArgsSchema), {
+  name: { keys: ["name"], type: "string" },
+  projectReference: CommonArgs.projectSlug,
+  projectDir: CommonArgs.projectDir,
+}, { rejectUnknown: true });
+
+export const parseEnvironmentVariablesArgs = parseEnvironmentTokenArgs;
+
+/** A variable as the list serves it: masked, never carrying a value. */
+export interface WireEnvironmentVariable {
+  key: string;
+  has_value: boolean;
+  secret?: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+interface ListEnvironmentVariablesResponse {
+  data: WireEnvironmentVariable[];
+  page_info?: { next?: string | null };
+}
+
 type EnvironmentTokenControlPlane = Pick<
   DeployControlPlane,
   "getProject" | "createEnvironmentAccessToken"
@@ -43,22 +79,90 @@ export interface EnvironmentTokenDependencies {
   createControlPlane?: (config: ResolvedConfig) => EnvironmentTokenControlPlane;
 }
 
-export async function mintEnvironmentAccessToken(
-  options: EnvironmentTokenOptions,
-  dependencies: EnvironmentTokenDependencies = {},
-): Promise<EnvironmentAccessToken> {
+export interface EnvironmentListDependencies {
+  resolveConfig?: (projectDir?: string) => Promise<ResolvedConfig>;
+  createListClient?: (config: ResolvedConfig) => Pick<ApiClient, "get">;
+}
+
+async function resolveEnvironmentTarget(
+  options: EnvironmentListOptions,
+  dependencies: Pick<EnvironmentTokenDependencies, "resolveConfig">,
+) {
   // --project names the target itself. Without it the project must be linked
   // or configured: a slug guessed from the folder or package name stops here.
   const resolveConfig = dependencies.resolveConfig ??
     (options.projectReference
       ? resolveConfigWithAuth
       : (projectDir?: string) => resolveLinkedProjectConfigWithAuth(projectDir));
-  const createControlPlane = dependencies.createControlPlane ?? createHttpDeployControlPlane;
   const config = await resolveConfig(options.projectDir);
   const projectReference = options.projectReference ?? projectApiReference(config);
   const targetConfig = options.projectReference
     ? { ...config, projectId: undefined, projectSlug: projectReference }
     : config;
+  return { targetConfig, projectReference };
+}
+
+export async function listEnvironments(
+  options: EnvironmentListOptions,
+  dependencies: EnvironmentListDependencies = {},
+): Promise<WireEnvironment[]> {
+  const { targetConfig, projectReference } = await resolveEnvironmentTarget(options, dependencies);
+  const client = (dependencies.createListClient ?? createApiClient)(targetConfig);
+  const environments: WireEnvironment[] = [];
+  for await (const environment of readEnvironments(client, projectReference, options.name)) {
+    // Older APIs can ignore the name filter.
+    if (options.name !== undefined && environment.name !== options.name) continue;
+    environments.push(environment);
+  }
+  return environments;
+}
+
+export async function listEnvironmentVariables(
+  options: EnvironmentTokenOptions,
+  dependencies: EnvironmentListDependencies = {},
+): Promise<WireEnvironmentVariable[]> {
+  const { targetConfig, projectReference } = await resolveEnvironmentTarget(options, dependencies);
+  const client = (dependencies.createListClient ?? createApiClient)(targetConfig);
+
+  // Older APIs can ignore the name filter, so the exact name is checked here.
+  const matches: WireEnvironment[] = [];
+  for await (
+    const environment of readEnvironments(client, projectReference, options.environment)
+  ) {
+    if (environment.name === options.environment) matches.push(environment);
+  }
+  const quotedName = JSON.stringify(options.environment);
+  const [environment] = matches;
+  if (!environment) {
+    throw new Error(`Environment ${quotedName} not found in project ${projectReference}.`);
+  }
+  if (matches.length > 1) {
+    throw new Error(
+      `Found ${matches.length} environments named ${quotedName}. Choose a unique environment name.`,
+    );
+  }
+
+  const variables: WireEnvironmentVariable[] = [];
+  let cursor: string | null | undefined;
+  do {
+    const params: Record<string, string> = { limit: "100" };
+    if (cursor) params.cursor = cursor;
+    const response = await client.get<ListEnvironmentVariablesResponse>(
+      `/projects/${projectReference}/environments/${environment.id}/variables`,
+      params,
+    );
+    variables.push(...response.data);
+    cursor = response.page_info?.next;
+  } while (cursor);
+  return variables;
+}
+
+export async function mintEnvironmentAccessToken(
+  options: EnvironmentTokenOptions,
+  dependencies: EnvironmentTokenDependencies = {},
+): Promise<EnvironmentAccessToken> {
+  const createControlPlane = dependencies.createControlPlane ?? createHttpDeployControlPlane;
+  const { targetConfig, projectReference } = await resolveEnvironmentTarget(options, dependencies);
   const controlPlane = createControlPlane(targetConfig);
   const project = await controlPlane.getProject(projectReference);
 

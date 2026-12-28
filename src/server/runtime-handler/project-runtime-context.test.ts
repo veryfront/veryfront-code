@@ -8,6 +8,8 @@ import {
 } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
+import type { ProjectContextOptions } from "#veryfront/platform/adapters/fs/veryfront/types.ts";
+import { runWithRequestContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 import type { ProjectEnvironmentScope } from "#veryfront/server/project-env/cache.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import {
@@ -331,6 +333,63 @@ describe("prepareProjectRequest", () => {
         assertEquals(prepared.requestContext.mode, environment);
         assertEquals(prepared.loggerFacts.environment, environment);
       }
+    }
+  });
+
+  it("keeps direct project metadata available for local development", async () => {
+    const { req, url } = makeRuntimeContextInput();
+    req.headers.set("x-environment", "production");
+    Deno.env.set("VERYFRONT_TRUST_FORWARDED_HEADERS", "1");
+    const prepared = await prepareProjectRequest({ req, url, isProxyMode: false });
+    assertEquals(prepared.headers.projectId, "proj-remote");
+    assertEquals(prepared.headers.environmentId, "env-remote");
+    assertEquals(prepared.headers.defaultBranchName, "trunk");
+    assertEquals(prepared.headers.environment, undefined);
+  });
+
+  it("keeps standalone production settings independent of forwarding", async () => {
+    const req = new Request("http://runtime.internal/page", {
+      headers: {
+        "x-forwarded-host": "demo--topic.preview.localhost",
+        "x-project-slug": "other",
+        "x-release-id": "rel-other",
+        "x-content-source-id": "source-other",
+        "x-project-path": "/other",
+        "x-environment": "preview",
+        "x-project-id": "project-id",
+        "x-branch-id": "branch-id",
+        "x-branch-name": "topic",
+        "x-default-branch-name": "main",
+        "x-environment-id": "env-id",
+        "x-environment-name": "Preview",
+      },
+    });
+    for (const forwarding of ["0", "1"]) {
+      Deno.env.set("VERYFRONT_TRUST_FORWARDED_HEADERS", forwarding);
+      const prepared = await prepareProjectRequest({
+        req,
+        url: new URL(req.url),
+        isProxyMode: false,
+        defaultEnvironment: "production",
+      });
+      assertEquals(prepared.requestContext.mode, "production");
+      assertEquals(prepared.requestContext.branch, null);
+      assertEquals(prepared.headers.releaseId, undefined);
+      assertEquals(prepared.headers.contentSourceId, undefined);
+      assertEquals(prepared.headers.projectPath, undefined);
+      assertEquals(prepared.headers.projectSlug === "other", false);
+      assertEquals(prepared.requestContext.slug, prepared.headers.projectSlug ?? "");
+      assertEquals(prepared.headers.environment, undefined);
+      assertEquals(prepared.headers.projectId, undefined);
+      assertEquals(prepared.headers.branchId, undefined);
+      assertEquals(prepared.headers.branchName, undefined);
+      assertEquals(prepared.headers.defaultBranchName, undefined);
+      assertEquals(prepared.headers.environmentId, undefined);
+      assertEquals(prepared.headers.environmentName, undefined);
+      assertEquals(
+        prepared.loggerFacts.domain,
+        forwarding === "1" ? "demo--topic.preview.localhost" : "runtime.internal",
+      );
     }
   });
 
@@ -1874,6 +1933,85 @@ describe("resolveProjectRuntimeContext", () => {
       assertEquals(result.rawEnvVars, expectedLoads ? { PROJECT_SECRET: "retained" } : {});
     });
   }
+
+  it("marks the credential as single use only while executing a project run", async () => {
+    const { createControlPlaneSignature } = await import(
+      "../handlers/request/internal-agent-run.test-helpers.ts"
+    );
+    const runPath = "/api/control-plane/runs/run_1/execute";
+    const body = JSON.stringify({
+      runId: "run_1",
+      projectId: "proj-proxy",
+      kind: "task",
+      target: "task:knowledge-ingest",
+    });
+    const signed = await createControlPlaneSignature(body, {
+      audience: "proxy-project",
+      projectId: "proj-proxy",
+      requestId: "run_1",
+      requestMethod: "POST",
+      requestPath: runPath,
+    });
+    const contextMarkers = async (path: string, init: RequestInit) => {
+      const markers: unknown[] = [];
+      const adapter = createExtendedMockAdapter();
+      const originalGet = adapter.env.get.bind(adapter.env);
+      adapter.env.get = (name: string) =>
+        name === "CHANNEL_DISPATCH_SIGNING_PUBLIC_KEY" ? signed.publicKeyPem : originalGet(name);
+      Object.assign(adapter.fs, {
+        runWithContext: (
+          projectSlug: string,
+          token: string,
+          fn: () => Promise<unknown>,
+          projectId?: string,
+          options?: ProjectContextOptions,
+        ) => {
+          markers.push(options?.singleUseCredential);
+          return runWithRequestContext({ projectSlug, token, projectId, ...options }, fn);
+        },
+      });
+      const req = new Request(`http://localhost${path}`, {
+        ...init,
+        headers: {
+          ...init.headers,
+          "x-project-slug": "proxy-project",
+          "x-project-id": "proj-proxy",
+          "x-token": "proxy-token",
+          "x-environment-id": "env-production",
+        },
+      });
+      const url = new URL(req.url);
+      await resolveProjectRuntimeContext(makeRuntimeContextInput({
+        req,
+        url,
+        adapter,
+        headers: extractRequestHeaders(req, url, true, true),
+        requestContext: createRequestContext(req, { proxyTrusted: true }),
+        isProxyMode: true,
+        projectIdentity: {
+          projectSlug: "proxy-project",
+          projectId: "proj-proxy",
+          releaseId: `rel-single-use-${path}`,
+          environmentName: "Production",
+          proxyEnv: "production",
+          parsedDomain: defaultParsedDomain,
+        },
+        envVarCache: { get: () => Promise.resolve({}) },
+      }));
+      return markers;
+    };
+
+    // The config load and the CSP derivation; either can be the first to list files.
+    assertEquals(
+      await contextMarkers(runPath, {
+        method: "POST",
+        body,
+        headers: { "x-veryfront-control-plane-jws": signed.jws },
+      }),
+      [true, true],
+    );
+    assertEquals(await contextMarkers("/", {}), [undefined, undefined]);
+  });
 
   it("keeps exact-source control-plane config undefined at the runtime-context boundary", async () => {
     __resetLoggerConfigForTests();

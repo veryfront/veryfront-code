@@ -299,6 +299,7 @@ export class MultiProjectFSAdapter implements FSAdapter {
       releaseId: productionMode ? releaseId : null,
       branch: productionMode ? null : branch,
       environmentName,
+      singleUseCredential: options?.singleUseCredential,
     }, async () => {
       logger.debug("Inside asyncLocalStorage.run callback", {
         projectSlug,

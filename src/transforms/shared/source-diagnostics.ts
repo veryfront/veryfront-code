@@ -41,6 +41,11 @@ export function isEsbuildSourceDiagnostic(error: unknown): boolean {
   return readOwnDataProperty(error, ESBUILD_SOURCE_DIAGNOSTIC) === true;
 }
 
+/** True when the bundler refused a file, also when its check did not finish in time. */
+export function isSourceCheckError(error: unknown): boolean {
+  return readOwnDataProperty(error, "name") === "SourceCheckError";
+}
+
 /** True for a parser error that carries a position in the source. */
 export function isParserSourceDiagnostic(error: unknown): boolean {
   const loc = readOwnDataProperty(error, "loc");

@@ -11,7 +11,9 @@ import type {
 } from "#veryfront/extensions/parser/index.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { inspectBrowserModuleBoundary } from "./browser-module-boundary.ts";
+import { __subscribeLogRecordEmitter } from "#veryfront/utils/logger/logger.ts";
+import { inspectBrowserModuleBoundary, stripServerFunctions } from "./browser-module-boundary.ts";
+import { getBrowserPageCode } from "./page-module-source.ts";
 
 const babelParser = tryResolve<CodeParser>("CodeParser");
 if (!babelParser) throw new Error("CodeParser test setup failed");
@@ -188,5 +190,243 @@ describe("server/shared/browser-module-boundary", () => {
     for (const { path, source } of sources) {
       assertEquals(await inspectBrowserModuleBoundary(source, path), null);
     }
+  });
+
+  it("leaves out only the code of the data functions when a module cannot be taken apart", async () => {
+    const stub = `() { throw "server-only"; }`;
+    const named = (load: string) =>
+      `var dp = Object.defineProperty;
+var dp = Object.defineProperty;
+var __name = (target, value) => dp(target, "name", { value, configurable: true });
+const load = () => 1;
+__name(load, "load");
+${load}
+export default function Page() { return null; }`;
+    const shop = (load: string) =>
+      `import { read } from "./read.ts";
+class Shop { open(@log name: string = "x") { return name; } }
+${load}
+export default function Page() { return new Shop().open(); }`;
+
+    const source = named("export function getServerData() { return load(); }");
+    const expected = named(`export function getServerData${stub}`);
+    assertEquals(await stripServerFunctions(source, "/project/app/page.tsx"), expected);
+    assertEquals(await getBrowserPageCode({ slug: "text", code: source, type: "mdx" }), expected);
+
+    for (
+      const [load, emptied] of [
+        [
+          "export async function getServerData({ id = read() }: Ctx): Promise<Data> { return read(id); }",
+          `export function getServerData${stub}`,
+        ],
+        [
+          "export const getServerData: Loader = async () => read(), limit = 5;",
+          `export const getServerData: Loader = () => { throw "server-only"; }, limit = 5;`,
+        ],
+        [
+          "export const getServerData = (async function () { return read(); }) satisfies Loader;",
+          `export const getServerData = (function () { throw "server-only"; }) satisfies Loader;`,
+        ],
+        [
+          "export const getServerData = async function () { return read(); } satisfies Loader;",
+          `export const getServerData = function () { throw "server-only"; } satisfies Loader;`,
+        ],
+        [
+          "function load() { return read(); }\nexport { load as getServerData };",
+          `function load${stub}\nexport { load as getServerData };`,
+        ],
+        [
+          "export function getServerData() { return read(); }\nexport function getStaticPaths() { return getServerData(); }",
+          `export function getServerData${stub}\nexport function getStaticPaths${stub}`,
+        ],
+      ] as const
+    ) {
+      assertEquals(await stripServerFunctions(shop(load), "/project/app/page.tsx"), shop(emptied));
+    }
+  });
+
+  it("keeps a data function that the page can use when a module cannot be taken apart", async () => {
+    for (
+      const load of [
+        "export function getServerData() { return 1; }\nexport const first = getServerData();",
+        "function load() { return 1; }\nexport { load as getServerData, load };",
+        "export function load() { return 1; }\nexport { load as getServerData };",
+        "export const load = () => 1;\nexport { load as getServerData };",
+        "export let getServerData = () => 1;\ngetServerData = wrap(getServerData);",
+        "export const getServerData = wrap(() => 1);",
+        "export function getServerData() { return 1; }\nexport const run = (code: string) => eval(code);",
+        "export function getServerData() { return /** @jsx h */ 1; }",
+        `export { getServerData } from "./data.ts";`,
+        "export const getStaticPaths = () => 1;\nexport function getStaticData(value = getStaticPaths()) { return value; }\nexport function getServerData() { return getStaticData(); }\nexport const first = getServerData();",
+        "export function getStaticData() { return 1; }\nexport function getServerData(code: string) { return eval(code); }\nexport const first = getServerData('getStaticData()');",
+        "/** @jsxRuntime classic @jsx h @jsx getServerData */\nexport function getServerData() { return 1; }\nexport const text = <p />;",
+        "/** @jsxRuntime classic @jsxFrag @jsx getServerData */\nexport function getServerData() { return 1; }\nexport const text = <p />;",
+        "/** @jsxRuntime automatic @jsxRuntime classic @jsxFrag getServerData.text */\nexport function getServerData() { return 1; }\nexport const text = <></>;",
+        "/** @jsxRuntime classic */\n/** @jsx getServerData */\nexport function getServerData() { return 1; }\nexport const text = <p />;",
+      ]
+    ) {
+      const source = `class Shop { open(@log name: string = "x") { return name; } }
+${load}
+export default function Page() { return new Shop().open(); }`;
+      assertEquals(await stripServerFunctions(source, "/project/app/page.tsx"), source);
+    }
+  });
+
+  it("adds no use of a name that the module imports", async () => {
+    const code = await stripServerFunctions(
+      `import Error from "./errors.ts";
+class Shop { open(@log name: string = "x") { return name; } }
+export function getServerData(): Error { return load(); }
+export const getStaticData = (): Error => load();
+export const getStaticPaths = function (): Error { return load(); };
+export default function Page() { return new Shop().open(); }`,
+      "/project/app/page.tsx",
+    );
+    assertEquals(code.match(/\bError\b/g)?.length, 1);
+    assertEquals(code.includes("load()"), false);
+  });
+
+  it("leaves out a source map with the code of a data function", async () => {
+    const source = `class Shop { open(@log name: string = "x") { return name; } }
+export default function Page() { return new Shop().open(); }`;
+    const hook = "export function getServerData() { return 1; }";
+    const line = "//# sourceMappingURL=data:application/json;base64,e30=";
+    for (
+      const map of [`\n${line}`, `\n${line}\n\n`, `\n${line}\nlog();`, `\n/*${line.slice(2)} */`]
+    ) {
+      const code = await stripServerFunctions(`${source}\n${hook}${map}`, "/project/app/page.tsx");
+      assertEquals(code.includes("sourceMappingURL"), false, map);
+      assertEquals(await stripServerFunctions(source + map, "/project/app/page.tsx"), source + map);
+    }
+    const code = await stripServerFunctions(
+      `${source}\n${hook}\nexport const a = 1/*${line.slice(2)}\n*/export const b = 2;`,
+      "/project/app/page.tsx",
+    );
+    assertEquals(code.endsWith("export const a = 1\nexport const b = 2;"), true);
+    // Text that only looks like such a comment stays.
+    for (const text of [`/*\n${line}*/`, `export const text = <p>\n${line}</p>;`]) {
+      const code = await stripServerFunctions(
+        `${source}\n${hook}\n${text}`,
+        "/project/app/page.tsx",
+      );
+      assertEquals(code.includes("return 1"), false);
+      assertEquals(code.endsWith(text), true, text);
+    }
+  });
+
+  it("logs which data functions stay in a module", async () => {
+    const logged: unknown[] = [];
+    const unsubscribe = __subscribeLogRecordEmitter((record) =>
+      logged.push(record.context?.functions)
+    );
+    const shop = `class Shop { open(@log name: string = "x") { return name; } }`;
+    const paths = "export function getStaticPaths() { return 1; }";
+    try {
+      await stripServerFunctions(
+        `${shop}\nexport const getServerData = withAuth(() => 1);\n${paths}`,
+        "app/kept.tsx",
+      );
+      await stripServerFunctions(
+        `${shop}\nexport { load as getServerData } from "./load.ts";\n${paths}`,
+        "app/other.tsx",
+      );
+      await stripServerFunctions(`${shop}\n${paths}`, "app/none.tsx");
+    } finally {
+      unsubscribe();
+    }
+    assertEquals(logged, [
+      ["getServerData"],
+      ["export { … as getServerData } from …"],
+      undefined,
+    ]);
+  });
+
+  it("logs why a module cannot be taken apart, without its text", async () => {
+    const reasons: unknown[] = [];
+    const unsubscribe = __subscribeLogRecordEmitter((record) =>
+      reasons.push([record.context?.file, record.context?.reason])
+    );
+    const hook = "export function getServerData() { return 1; }";
+    try {
+      await stripServerFunctions(
+        `class Shop { open(@log name: string = "x") { return name; } }\n${hook}`,
+        "app/shop.tsx",
+      );
+      await stripServerFunctions(`${hook}\nconst text = "secret" "value";`, "app/broken.tsx");
+    } finally {
+      unsubscribe();
+    }
+    assertEquals(reasons, [
+      ["app/shop.tsx", "a parameter with a type and a default value has a decorator"],
+      ["app/broken.tsx", "the file has a syntax error on line 2"],
+    ]);
+  });
+
+  it("names the setup that only a data function uses and that stays", async () => {
+    const logs: unknown[] = [];
+    const unsubscribe = __subscribeLogRecordEmitter((record) =>
+      logs.push([record.level, record.context?.file, record.context?.names])
+    );
+    try {
+      await stripServerFunctions(
+        `import { connect, make } from "./setup.ts";
+const client = connect("text");
+const limit = 5;
+const shown = make();
+export async function getServerData() { return client.read(limit, shown); }
+export default function Page() { return shown; }`,
+        "app/page.tsx",
+      );
+      await stripServerFunctions(
+        "const limit = 5;\nexport function getServerData() { return limit; }",
+        "app/plain.tsx",
+      );
+      await stripServerFunctions(
+        `/** @jsxRuntime classic @jsx h */
+import { make } from "./setup.ts";
+const h = make();
+export function getServerData() { return h; }
+export default function Page() { return <p />; }`,
+        "app/factory.tsx",
+      );
+      await stripServerFunctions(
+        `import { make } from "./setup.ts";
+const h = make();
+export function getServerData() { return h; }
+export const run = (code: string) => eval(code);`,
+        "app/text.tsx",
+      );
+    } finally {
+      unsubscribe();
+    }
+    assertEquals(logs, [["info", "app/page.tsx", ["client"]]]);
+  });
+
+  it("names a module in the log without the folders of the server", async () => {
+    const code = `class Shop { open(@log name: string = "x") { return name; } }
+export function getServerData() { return 1; }`;
+    const files: unknown[] = [];
+    const unsubscribe = __subscribeLogRecordEmitter((record) => files.push(record.context?.file));
+    try {
+      await stripServerFunctions(code, "/app/helpers.ts");
+      await stripServerFunctions(code, "C:\\app\\helpers.ts");
+      await stripServerFunctions(code, "/page.tsx");
+      await stripServerFunctions(code, "\\\\host\\share\\page.tsx");
+      await stripServerFunctions(code, "/srv/data/shop/app/cart/page.tsx");
+      await stripServerFunctions(code, "app/helpers.ts");
+      await getBrowserPageCode({ slug: "users/ada", code, type: "mdx" });
+    } finally {
+      unsubscribe();
+    }
+
+    assertEquals(files, [
+      "helpers.ts",
+      "helpers.ts",
+      "page.tsx",
+      "page.tsx",
+      "app/cart/page.tsx",
+      "app/helpers.ts",
+      "page.mdx",
+    ]);
   });
 });

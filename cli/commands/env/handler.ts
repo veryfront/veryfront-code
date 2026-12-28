@@ -3,27 +3,78 @@ import { parseArgsOrThrow } from "#cli/shared/args";
 import { INVALID_ARGUMENT } from "veryfront/errors";
 import { createSuccessEnvelope, isJsonMode, outputJson } from "../../shared/json-output.ts";
 import {
+  type EnvironmentListDependencies,
   type EnvironmentTokenDependencies,
+  listEnvironments,
+  listEnvironmentVariables,
   mintEnvironmentAccessToken,
+  parseEnvironmentListArgs,
   parseEnvironmentTokenArgs,
+  parseEnvironmentVariablesArgs,
 } from "./command.ts";
+import { ENV_SUBCOMMANDS } from "./subcommands.ts";
 
 export async function handleEnvCommand(
   args: ParsedArgs,
-  dependencies: EnvironmentTokenDependencies = {},
+  dependencies: EnvironmentTokenDependencies & EnvironmentListDependencies = {},
 ): Promise<void> {
   const subcommand = args._[1];
   if (typeof subcommand !== "string" || subcommand.length === 0) {
     throw INVALID_ARGUMENT.create({
-      detail: "Environment subcommand is required. Usage: veryfront env token --env <name>",
+      detail:
+        "Environment subcommand is required. Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name>",
     });
   }
-  if (subcommand !== "token") {
+  if (!ENV_SUBCOMMANDS.some((command) => command === subcommand)) {
     throw INVALID_ARGUMENT.create({
       detail: `Unknown env subcommand: ${
         String(subcommand)
-      }. Usage: veryfront env token --env <name>`,
+      }. Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name>`,
     });
+  }
+
+  if (subcommand === "list") {
+    const options = parseArgsOrThrow(parseEnvironmentListArgs, "env list", args);
+    const environments = await listEnvironments(options, dependencies);
+    if (isJsonMode()) {
+      await outputJson(createSuccessEnvelope("env", { environments }));
+      return;
+    }
+    if (environments.length === 0) {
+      console.log("No environments.");
+      return;
+    }
+    for (const environment of environments) {
+      const release = environment.active_deployment
+        ? `release ${environment.active_deployment.release_id}`
+        : "no active deployment";
+      console.log(
+        [environment.name, environment.id, environment.hostname, release].filter(Boolean).join(
+          "  ",
+        ),
+      );
+    }
+    return;
+  }
+
+  if (subcommand === "vars") {
+    const options = parseArgsOrThrow(parseEnvironmentVariablesArgs, "env vars", args);
+    const variables = await listEnvironmentVariables(options, dependencies);
+    if (isJsonMode()) {
+      await outputJson(createSuccessEnvelope("env", { variables }));
+      return;
+    }
+    if (variables.length === 0) {
+      console.log("No variables.");
+      return;
+    }
+    for (const variable of variables) {
+      console.log(
+        [variable.key, variable.has_value ? "" : "no value", variable.updated_at]
+          .filter(Boolean).join("  "),
+      );
+    }
+    return;
   }
 
   const options = parseArgsOrThrow(parseEnvironmentTokenArgs, "env token", args);

@@ -67,6 +67,8 @@ export interface ExternalAgentWorkerSession {
 /** Public API contract for external agent worker run. */
 export interface ExternalAgentWorkerRun {
   run_id: string;
+  /** Execution fence returned by the claim. Older APIs omit it. */
+  execution_id?: string;
   conversation_id: string;
   message_id: string;
   project_id: string | null;
@@ -206,6 +208,7 @@ export const ExternalAgentWorkerSessionSchema = lazySchema(
 function externalAgentWorkerRun(v: SchemaValidator): Schema<ExternalAgentWorkerRun> {
   return v.object({
     run_id: v.string(),
+    execution_id: v.string().optional(),
     conversation_id: v.string().uuid(),
     message_id: v.string().uuid(),
     project_id: v.string().uuid().nullable(),
@@ -438,12 +441,16 @@ export interface ClaimExternalAgentWorkerRunInput {
 /** Input payload for renew external agent worker run lease. */
 export type RenewExternalAgentWorkerRunLeaseInput = ClaimExternalAgentWorkerRunInput & {
   runId: string;
+  /** Bind writes to this claim when retaining a run across a later reclaim. */
+  executionId?: string;
 };
 
 /** Input payload for update external agent worker run session. */
 export interface UpdateExternalAgentWorkerRunSessionInput {
   workerId: string;
   runId: string;
+  /** Bind writes to this claim when retaining a run across a later reclaim. */
+  executionId?: string;
   sessionKey: string;
   status?: "active" | "completed" | "failed" | "cancelled";
   metadata?: Record<string, unknown>;
@@ -551,6 +558,10 @@ export interface ExternalAgentWorkerClient {
    * Update the worker session for a claimed run. Calls the Veryfront API operation
    * `updateAgentWorkerRunSession`
    * (`PUT /agent-workers/workers/{worker_id}/runs/{run_id}/session`).
+   * Throws {@link ExternalAgentWorkerRunLeaseLostError} (code `RUN_LEASE_LOST`)
+   * when the API reports a lost lease with HTTP 400. Stop updating the session
+   * on that outcome, as with `renewRunLeaseWithOutcome`'s `lease_lost` outcome.
+   * Older API errors without this code retain the `NETWORK_ERROR` behavior.
    */
   updateRunSession(input: UpdateExternalAgentWorkerRunSessionInput): Promise<
     ExternalAgentWorkerSession
@@ -570,6 +581,16 @@ export interface ExternalAgentWorkerClient {
   completeRun(input: CompleteExternalAgentWorkerRunInput): Promise<void>;
 }
 
+/** A session update was refused because the worker no longer holds the run lease. */
+export class ExternalAgentWorkerRunLeaseLostError extends Error {
+  readonly code = "RUN_LEASE_LOST" as const;
+
+  constructor() {
+    super("The worker no longer holds the run lease.");
+    this.name = "ExternalAgentWorkerRunLeaseLostError";
+  }
+}
+
 class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
   readonly #apiUrl: string;
   readonly #authToken: string;
@@ -579,6 +600,8 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
     string,
     { workerId: string; run: ExternalAgentWorkerClaimedRun }
   >();
+  // Retain fences after losing credentials: a late write must never become a legacy write.
+  readonly #executionIds = new NativeMap<string, string>();
   readonly #workerTokensByWorkerId = new NativeMap<string, string>();
   readonly #ownershipProbe?: AgentWorkerRuntimeOwnershipProbe;
 
@@ -595,7 +618,7 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
     path: string,
     schema: Schema<T>,
     init: RequestInit = {},
-    options: { workerId?: string } = {},
+    options: { workerId?: string; sessionUpdate?: boolean } = {},
   ): Promise<T> {
     const token = options.workerId
       ? (apply(mapGet, this.#workerTokensByWorkerId, [options.workerId]) as string | undefined) ??
@@ -612,6 +635,20 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
 
     if (!apply(responseOk, response, [])) {
       const body = await (apply(responseText, response, []) as Promise<string>).catch(() => "");
+      if (options.sessionUpdate && apply(responseStatus, response, []) === 400) {
+        let problem: unknown;
+        try {
+          problem = JSON.parse(body);
+        } catch {
+          // Older API responses can contain plain text instead of problem details.
+        }
+        if (
+          problem !== null && typeof problem === "object" &&
+          "code" in problem && problem.code === "RUN_LEASE_LOST"
+        ) {
+          throw new ExternalAgentWorkerRunLeaseLostError();
+        }
+      }
       throw NETWORK_ERROR.create({
         detail: body || `Veryfront API returned HTTP ${apply(responseStatus, response, [])}`,
       });
@@ -758,6 +795,7 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
       workerId: string;
       runId: string;
       leaseDurationSeconds: number;
+      executionId?: string;
     },
   ): Promise<R | null> {
     const response = await this.#request(
@@ -767,10 +805,16 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
       routes.leaseSchema,
       {
         method: "POST",
-        body: JSON.stringify({ lease_duration_seconds: input.leaseDurationSeconds }),
+        body: JSON.stringify({
+          lease_duration_seconds: input.leaseDurationSeconds,
+          execution_id: input.executionId,
+        }),
       },
       { workerId: input.workerId },
     );
+    if (response.run) {
+      response.run = this.#withExecutionId(response.run, input.executionId);
+    }
     if (
       response.outcome !== "lease_lost" && response.outcome !== "run_terminal" &&
       response.run && response.credentials
@@ -822,6 +866,9 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
       { workerId: input.workerId },
     );
     if (response.outcome === "idle") return null;
+    if (response.run?.execution_id !== undefined) {
+      apply(mapSet, this.#executionIds, [response.run.run_id, response.run.execution_id]);
+    }
     if (response.run && response.credentials) {
       const responseCredentials = response.credentials;
       const probeRun = this.#probeRun(response.run, responseCredentials);
@@ -844,6 +891,7 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
           workerId: input.workerId,
           runId,
           leaseDurationSeconds: input.leaseDurationSeconds,
+          executionId: response.run.execution_id,
         }).catch(() => null);
         if (recovered) return recovered;
         apply(mapDelete, this.#runCredentials, [runId]);
@@ -905,6 +953,14 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
     routes: WorkerRouteFamily<R>,
     input: RenewExternalAgentWorkerRunLeaseInput,
   ): Promise<WorkerLeaseResult<R>> {
+    const knownExecutionId = this.#executionIdFor(input.runId);
+    if (
+      input.executionId !== undefined && knownExecutionId !== undefined &&
+      input.executionId !== knownExecutionId
+    ) {
+      return { outcome: "lease_lost", run: null };
+    }
+    const executionId = input.executionId ?? knownExecutionId;
     const previousCredentials = apply(mapGet, this.#runCredentials, [input.runId]) as
       | RunCredentials
       | undefined;
@@ -915,12 +971,22 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
       routes.leaseSchema,
       {
         method: "POST",
-        body: JSON.stringify({ lease_duration_seconds: input.leaseDurationSeconds }),
+        body: JSON.stringify({
+          lease_duration_seconds: input.leaseDurationSeconds,
+          execution_id: executionId,
+        }),
       },
       { workerId: input.workerId },
     );
+    // A newer claim may have arrived while this renewal was in flight.
+    if (this.#executionIdFor(input.runId) !== knownExecutionId) {
+      return { outcome: "lease_lost", run: null };
+    }
     const { outcome } = response;
     const stopped = outcome === "lease_lost" || outcome === "run_terminal";
+    if (!stopped && response.run) {
+      response.run = this.#withExecutionId(response.run, executionId);
+    }
     if (!stopped && response.run && response.credentials) {
       const responseCredentials = response.credentials;
       const probeRun = this.#probeRun(response.run, responseCredentials);
@@ -946,6 +1012,7 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
           workerId: input.workerId,
           runId,
           leaseDurationSeconds: input.leaseDurationSeconds,
+          executionId: response.run.execution_id,
         }).catch(() => null);
         if (recovered) return { outcome, run: recovered };
         apply(mapDelete, this.#runCredentials, [runId]);
@@ -987,6 +1054,13 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
   async updateRunSession(
     input: UpdateExternalAgentWorkerRunSessionInput,
   ): Promise<ExternalAgentWorkerSession> {
+    const knownExecutionId = this.#executionIdFor(input.runId);
+    if (
+      input.executionId !== undefined && knownExecutionId !== undefined &&
+      input.executionId !== knownExecutionId
+    ) {
+      throw new ExternalAgentWorkerRunLeaseLostError();
+    }
     const response = await this.#request(
       `/agent-workers/workers/${encodeURIComponent(input.workerId)}/runs/${
         encodeURIComponent(input.runId)
@@ -999,14 +1073,26 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
       {
         method: "PUT",
         body: JSON.stringify({
+          execution_id: input.executionId ?? knownExecutionId,
           session_key: input.sessionKey,
           status: input.status,
           metadata: input.metadata,
         }),
       },
-      { workerId: input.workerId },
+      { workerId: input.workerId, sessionUpdate: true },
     );
     return response.session;
+  }
+
+  #executionIdFor(runId: string): string | undefined {
+    return apply(mapGet, this.#executionIds, [runId]) as string | undefined;
+  }
+
+  #withExecutionId<R extends ExternalAgentWorkerClaimedRun>(run: R, fallback?: string): R {
+    const executionId = run.execution_id ?? fallback;
+    if (executionId === undefined) return run;
+    apply(mapSet, this.#executionIds, [run.run_id, executionId]);
+    return { ...run, execution_id: executionId };
   }
 
   #credentialsFor(runId: string): RunCredentials {

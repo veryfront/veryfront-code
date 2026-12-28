@@ -242,10 +242,10 @@ describe(
      * attributes, so if SSR omits them the browser bundle cannot put them back.
      *
      * Hosted preview compiles as production. Both requests below use one
-     * production server and vary only the trusted Host-derived environment.
+     * production compilation with explicitly configured runtime environments.
      * Preview runs first so the production assertions also detect cache leaks.
      */
-    it("renders page, layout, and not-found node positions by request environment", async () => {
+    it("renders page, layout, and not-found node positions by configured environment", async () => {
       await withTestContext("production-server-node-positions", async (context: TestContext) => {
         await removeAppDir(context.projectDir);
 
@@ -275,25 +275,25 @@ describe(
           `export default function NotFound(){ return <p id="deep-not-found">Missing B</p>; }`,
         );
 
-        const port = await context.allocatePort();
-        const server = await startProductionServer({
-          projectDir: context.projectDir,
-          port,
-          bindAddress: "127.0.0.1",
-          defaultProjectSlug: context.projectId,
-          defaultProjectId: context.projectId,
-          defaultEnvironment: "production",
-        });
-        context.trackResource(server);
-        await server.ready;
+        for (
+          const scenario of [
+            { name: "preview", expectNodePositions: true },
+            { name: "production", expectNodePositions: false },
+          ] as const
+        ) {
+          const port = await context.allocatePort();
+          const server = await startProductionServer({
+            projectDir: context.projectDir,
+            port,
+            bindAddress: "127.0.0.1",
+            defaultProjectSlug: context.projectId,
+            defaultProjectId: context.projectId,
+            defaultEnvironment: scenario.name,
+          });
+          context.trackResource(server);
+          await server.ready;
 
-        try {
-          for (
-            const scenario of [
-              { name: "preview", expectNodePositions: true },
-              { name: "production", expectNodePositions: false },
-            ] as const
-          ) {
+          try {
             const host = `${context.projectId}.${scenario.name}.localhost`;
             const pageResponse = await fetchViaLoopbackWithHost({ port, host, path: "/" });
             assertEquals(pageResponse.status, 200);
@@ -330,9 +330,9 @@ describe(
               scenario.expectNodePositions,
             );
             assertEquals(notFoundHtml.includes("Root Missing"), false);
+          } finally {
+            await server.stop();
           }
-        } finally {
-          await server.stop();
         }
       });
     });

@@ -1,4 +1,9 @@
 import {
+  IMPORT_SPECIFIER_LIMIT,
+  MDX_DOCUMENT_LIMIT,
+  MDX_SOURCE_LIMIT,
+} from "#veryfront/errors/error-registry/module.ts";
+import {
   captureLocalReactPeers,
   type LocalReactPeerSnapshot,
 } from "#veryfront/platform/compat/react-paths.ts";
@@ -15,6 +20,7 @@ import { serverLogger, VERSION } from "#veryfront/utils";
 import { HTTP_NOT_FOUND, HTTP_OK, HTTP_SERVER_ERROR } from "#veryfront/utils";
 import { getContentTypeForPath } from "#veryfront/server/handlers/utils/content-types.ts";
 import { createSecureFs } from "#veryfront/security";
+import { isExplicitlyLocalProject } from "#veryfront/security/project-locality.ts";
 import { DEPENDENCY_SNAPSHOT_STORE_UNAVAILABLE, getErrorMessage } from "#veryfront/errors";
 import { snapshotVeryfrontError } from "#veryfront/errors/types.ts";
 import { getApiBaseUrlEnv } from "#veryfront/config/env.ts";
@@ -571,6 +577,9 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
         if (!hash) {
           return moduleNotFound(method, "Missing snippet hash");
         }
+        const snippetProjectId = projectUUID ??
+          (isExplicitlyLocalProject(options) ? projectDir : undefined);
+        if (!snippetProjectId) return moduleNotFound(method, "Snippet not found");
         const dependencyState = await resolveDependencyState();
         if (!dependencyState) return unknownDependencySnapshot(method);
         const {
@@ -584,7 +593,7 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
         const { getCompiledSnippetAsync } = await import(
           "#veryfront/rendering/snippet-renderer.ts"
         );
-        const snippetCode = await getCompiledSnippetAsync(hash);
+        const snippetCode = await getCompiledSnippetAsync(hash, snippetProjectId);
 
         if (!snippetCode) {
           logger.warn("Snippet not found in cache", { hash });
@@ -680,7 +689,7 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
         } catch (error) {
           const errorMsg = getErrorMessage(error);
           logger.error("Snippet transform error", { hash, error: errorMsg });
-          const clientError = getClientModuleError(dev, errorMsg);
+          const clientError = getClientModuleError(dev, error, errorMsg);
           return createModuleResponse(
             method,
             `// Transform Error\nthrow new Error(${JSON.stringify(clientError)});`,
@@ -753,9 +762,11 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
             }
           }
           const crossProjectModuleServerUrl = `/_vf_modules/_cross/${projectRef}/@`;
-          const browserCrossProjectModuleServerUrl = dependencyPinningCacheKey.startsWith("on:")
-            ? pathPin.found ? undefined : `/_vf_modules/_cross/${projectRef}/@`
-            : `http://${url.host}`;
+          let moduleServerUrl: string | undefined = crossProjectModuleServerUrl;
+          if (!isSSR) {
+            if (!dependencyPinningCacheKey.startsWith("on:")) moduleServerUrl = url.origin;
+            else if (pathPin.found) moduleServerUrl = undefined;
+          }
 
           const code = await transformModuleToServable({
             source,
@@ -766,9 +777,7 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
               projectId: effectiveProjectId,
               dev,
               ssr: isSSR,
-              moduleServerUrl: isSSR
-                ? crossProjectModuleServerUrl
-                : browserCrossProjectModuleServerUrl,
+              moduleServerUrl,
               moduleServerOrigin: url.origin,
               reactVersion,
               reactPeers,
@@ -810,7 +819,7 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
         } catch (error) {
           const errorMsg = getErrorMessage(error);
           logger.error("Cross-project error", { projectRef, error: errorMsg });
-          const clientError = getClientModuleError(dev, errorMsg);
+          const clientError = getClientModuleError(dev, error, errorMsg);
           return createModuleResponse(
             method,
             `// Transform Error\nthrow new Error(${JSON.stringify(clientError)});`,
@@ -1336,7 +1345,7 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
           : HTTP_SERVER_ERROR;
         const errorBody = createModuleErrorBody(
           modulePath,
-          getClientModuleError(dev, errorMsg),
+          getClientModuleError(dev, error, errorMsg),
         );
 
         return createModuleResponse(method, errorBody, status, headers);
@@ -1797,8 +1806,22 @@ export function getDevModuleContentType(modulePath: string): string {
 
 const PRODUCTION_MODULE_ERROR = "Module transformation failed";
 
-function getClientModuleError(dev: boolean, errorMessage: string): string {
-  return dev ? errorMessage : PRODUCTION_MODULE_ERROR;
+function getClientModuleError(dev: boolean, error: unknown, errorMessage: string): string {
+  const slug = snapshotVeryfrontError(error)?.slug;
+  // Only fixed framework diagnostics are public. Error detail, title, context
+  // and message can contain project or adapter data and stay redacted.
+  switch (slug) {
+    case MDX_SOURCE_LIMIT.slug:
+    case MDX_DOCUMENT_LIMIT.slug: {
+      const limit = slug === MDX_SOURCE_LIMIT.slug ? MDX_SOURCE_LIMIT : MDX_DOCUMENT_LIMIT;
+      if (dev && errorMessage !== limit.title) return errorMessage;
+      return `${limit.title}. ${limit.suggestion}.`;
+    }
+    case IMPORT_SPECIFIER_LIMIT.slug:
+      return dev ? errorMessage : IMPORT_SPECIFIER_LIMIT.title;
+    default:
+      return dev ? errorMessage : PRODUCTION_MODULE_ERROR;
+  }
 }
 
 /**

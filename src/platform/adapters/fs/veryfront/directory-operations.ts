@@ -178,7 +178,10 @@ export class DirectoryOperations extends VeryfrontOperationsBase {
     const currentScopeKey = scopeFileOperationToRequestAuthority(
       buildDirCacheKeyPrefix(this.contextProvider?.getContentContext()),
     );
+    // Synchronous FileCache.get only reads the local fallback. Distributed
+    // listings would be write-only, so use the scoped tree directly there.
     if (
+      !this.cache.isDistributed() &&
       generation === this.treeGeneration && currentScopeKey === scopeKey &&
       !isScopeInvalidated() && !listingInvalidated
     ) {

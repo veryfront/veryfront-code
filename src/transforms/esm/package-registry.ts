@@ -200,6 +200,8 @@ export interface DependencyPinningSource {
   readonly projectId?: string | null;
   /** Dependency-affecting overrides captured into the immutable snapshot. */
   readonly config?: VeryfrontConfig | null;
+  /** SSR compilation mode selected after resolving the page and its layouts. */
+  readonly serverClientBoundaries?: boolean;
   /** Content source provenance used to prevent non-main API write-back. */
   readonly contentSourceId?: string | null;
   /** Immutable release provenance used to prevent main-project write-back. */
@@ -334,6 +336,28 @@ export function withDependencyPinningSourceFileSystem(
     projectDir: resolveReboundProjectDirectory(original, source, projectDir),
     fs,
   });
+  return inheritDependencySourceMetadata(original, result);
+}
+
+/** Select an SSR compiler variant without changing the dependency snapshot identity. */
+export function withDependencyPinningSourceBoundaryMode(
+  source: DependencyPinningSourceInput,
+  projectDir: string,
+  enabled: boolean,
+): DependencyPinningSource {
+  const original = typeof source === "object" && source !== null ? source : undefined;
+  const result = snapshotFreeze({
+    ...original,
+    projectDir: resolveReboundProjectDirectory(original, source, projectDir),
+    serverClientBoundaries: enabled,
+  });
+  return inheritDependencySourceMetadata(original, result);
+}
+
+function inheritDependencySourceMetadata(
+  original: DependencyPinningSource | undefined,
+  result: DependencyPinningSource,
+): DependencyPinningSource {
   const store = original && snapshotApply(snapshotWeakGet, sourceSnapshotStores, [original]);
   if (store) snapshotApply(snapshotWeakSet, sourceSnapshotStores, [result, store]);
   const historyReader = original &&

@@ -229,7 +229,13 @@ helps you find the right resource. Copy the listed prefix exactly as `query` to
 `veryfront__tool_search` to load up to ten authorized group members. A `remaining`
 count reports members still deferred; repeat the group query on the next model
 step to load the next batch. Tools without resource metadata keep their namespace
-group. Group discovery never changes tool authorization.
+group. The platform registers `gmail__upload_attachment` and
+`outlook__upload_attachment` even without a connection. If one of these helpers
+has no other authorized tool for its app, either callable or deferred, the map
+omits that group. A callable provider sibling keeps the helper discoverable. You can still
+look up the helper by name and check the connection with
+`veryfront__search_integrations` when available. Group discovery never changes
+tool authorization.
 
 With more than 20 platform resources, the map uses short queries. For example,
 `@identity-access/users (2, Project members)` lists two tools. Pass
@@ -419,9 +425,11 @@ the next model step.
 
 Search ranks an exact tool name first, then an exact action after a namespace.
 For example, `get run` ranks `veryfront__get_run` ahead of
-`veryfront__get_run_event`. A phrase query returns
-up to five matches. A group query returns up to ten. The `search`, `query`
-and `names` modes include a compact signature when the runtime can summarize
+`veryfront__get_run_event`. Use `search` to preview up to ten matches without
+loading tools. If more names match, `remaining` counts the additional distinct
+names. Narrow the phrase or browse `inventory` to find other tools.
+Use `query` to load up to five phrase matches or ten group members.
+The `search`, `query` and `names` modes include a compact signature when the runtime can summarize
 the inputs. For example, `(user_id: string, project_reference?: string)`
 means you must supply `user_id` and can omit `project_reference`. Use the loaded
 tool definition on the next step for the full input constraints.

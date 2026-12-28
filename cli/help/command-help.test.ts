@@ -69,6 +69,44 @@ describe("command-help", () => {
       }
     });
 
+    it("renders a parseable integration call example with arguments from a file", () => {
+      const output = captureConsoleLog(() => showCommandHelp("integration"));
+      const example =
+        "veryfront integration call github__get_current_user --args-file args.json --json";
+      assertStringIncludes(output, example);
+      const args = parseCliArgs(example.split(" ").slice(1));
+      const parsed = parseIntegrationArgs(args);
+      assert(parsed.success);
+      assertEquals(parsed.data.subcommand, "call");
+      assertEquals(parsed.data.target, "github__get_current_user");
+      assertEquals(parsed.data.argumentsFile, "args.json");
+      assertEquals(parsed.data.argumentsJson, undefined);
+      assertEquals(args.json, true);
+    });
+
+    it("renders a parseable integration tools example with a search filter", () => {
+      const output = captureConsoleLog(() => showCommandHelp("integration"));
+      const example = "veryfront integration tools github --search issue";
+      assertStringIncludes(output, example);
+      const parsed = parseIntegrationArgs(parseCliArgs(example.split(" ").slice(1)));
+      assert(parsed.success);
+      assertEquals(parsed.data.subcommand, "tools");
+      assertEquals(parsed.data.target, "github");
+      assertEquals(parsed.data.search, "issue");
+    });
+
+    it("renders a parseable disconnect example and lists disconnect in usage", () => {
+      const output = captureConsoleLog(() => showCommandHelp("integration"));
+      const connection = "11111111-1111-4111-8111-111111111111";
+      const example = `veryfront integration disconnect github --connection ${connection}`;
+      assertStringIncludes(output, "|disconnect");
+      assertStringIncludes(output, example);
+      const parsed = parseIntegrationArgs(parseCliArgs(example.split(" ").slice(1)));
+      assert(parsed.success);
+      assertEquals(parsed.data.subcommand, "disconnect");
+      assertEquals(parsed.data.connectionId, connection);
+    });
+
     it("renders knowledge help", () => {
       const output = captureConsoleLog(() => showCommandHelp("knowledge"));
       assertStringIncludes(output, "veryfront knowledge ingest <source...> [options]");

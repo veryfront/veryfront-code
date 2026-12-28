@@ -18,7 +18,10 @@ import { createBundleManifest, storeBundleManifest } from "../../../esm/bundle-m
 import { validateCachedBundlesByManifestOrCode } from "../../../esm/cached-bundle-validation.ts";
 import { getHttpBundleCacheDir, getMdxEsmCacheDir } from "#veryfront/utils/cache-dir.ts";
 import { FRAMEWORK_ROOT, LOG_PREFIX_MDX_LOADER } from "../constants.ts";
-import { getDistributedTransformBackend } from "#veryfront/transforms/esm/transform-cache.ts";
+import {
+  getDistributedTransformBackend,
+  readRawTransformCache,
+} from "#veryfront/transforms/esm/transform-cache.ts";
 import { TRANSFORM_DISTRIBUTED_TTL_SEC } from "#veryfront/utils/constants/cache.ts";
 import { hasUnresolvedImports } from "./nested-imports.ts";
 import {
@@ -126,9 +129,26 @@ export async function readDistributedCache(
   if (!distributedCache) return null;
 
   try {
-    const cached = await distributedCache.get(
-      await resolveMdxDistributedTransformCacheKey(transformCacheKey),
-    );
+    const bundleManifestKey = `${transformCacheKey}:bm`;
+    const manifestReadFailure = (error: unknown) => {
+      log.warn(`${LOG_PREFIX_MDX_LOADER} Distributed cache get failed for bundle manifest key`, {
+        cacheKey: bundleManifestKey,
+        error,
+      });
+      return null;
+    };
+    // Resolve both identities before enqueuing either read: hashing a long
+    // key must not let the first read's batch flush before its companion.
+    const [codeKey, manifestKey] = await Promise.all([
+      resolveMdxDistributedTransformCacheKey(transformCacheKey),
+      resolveMdxDistributedTransformCacheKey(bundleManifestKey).catch(manifestReadFailure),
+    ]);
+    const [cached, manifestId] = await Promise.all([
+      readRawTransformCache(distributedCache, codeKey),
+      manifestKey === null
+        ? null
+        : readRawTransformCache(distributedCache, manifestKey).catch(manifestReadFailure),
+    ]);
     if (!cached) return { code: null, distributedCache };
 
     // Detokenize all cache paths for local environment
@@ -137,17 +157,6 @@ export async function readDistributedCache(
       projectSlug,
       normalizedPath,
       cacheKey: transformCacheKey,
-    });
-
-    const bundleManifestKey = `${transformCacheKey}:bm`;
-    const manifestId = await distributedCache.get(
-      await resolveMdxDistributedTransformCacheKey(bundleManifestKey),
-    ).catch((error) => {
-      log.warn(`${LOG_PREFIX_MDX_LOADER} Distributed cache get failed for bundle manifest key`, {
-        cacheKey: bundleManifestKey,
-        error,
-      });
-      return null;
     });
 
     if (moduleCode) {

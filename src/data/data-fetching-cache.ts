@@ -56,7 +56,7 @@ export class CacheManager {
     const params = JSON.stringify(context.params);
     const moduleKey = modulePath?.trim() || "page";
     const pathAndQuery = `${context.url.pathname}${context.url.search}`;
-    const resourceKey = `${moduleKey}::${pathAndQuery}::${params}`;
+    const resourceKey = `${context.url.origin}::${moduleKey}::${pathAndQuery}::${params}`;
     return getProjectScopedKey("veryfront:data", resourceKey);
   }
 }

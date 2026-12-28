@@ -429,6 +429,59 @@ describe("BareStrategy", () => {
       assertEquals(afterAdapter.includes("lodash@2.0.0"), false);
     });
 
+    it("applies an exact package.json pin to a bare SSR import", async () => {
+      const observed: string[] = [];
+      const context = makeCtx({
+        target: "ssr",
+        dependencyPinningCacheKey: "on:snapshot-ssr-pin",
+        onDependencyResolutionObserved: ({ packageName }) => observed.push(packageName),
+        dependencyPinningDependencies: {
+          "react-resizable-panels": "2.1.7",
+          "@tanstack/react-query": "5.62.0",
+          "date-fns": "3.6.0",
+          lodash: "^4.17.0",
+        },
+      });
+      const afterPipeline = await rewriteImports(
+        `import { Panel } from "react-resizable-panels";
+import { de } from "date-fns/locale";
+const query = import("@tanstack/react-query");
+import lodash from "lodash";`,
+        context,
+      );
+
+      assertEquals(
+        afterPipeline,
+        `import { Panel } from "https://esm.sh/react-resizable-panels@2.1.7?external=react&target=node";
+import { de } from "https://esm.sh/date-fns@3.6.0/locale?external=react&target=node";
+const query = import("https://esm.sh/@tanstack/react-query@5.62.0?external=react&target=node");
+import lodash from "lodash";`,
+      );
+      // Only the range still needs the resolver, and it is reported once.
+      assertEquals(observed, ["lodash"]);
+    });
+
+    it("keeps import map, npm, server-only and flag-off SSR imports out of the package.json pin", () => {
+      const dependencies = { "mapped-lib": "1.0.0", zod: "1.2.3", redis: "5.11.0" };
+      const pinned = makeCtx({
+        target: "ssr",
+        dependencyPinningCacheKey: "on:snapshot-ssr-pin",
+        dependencyPinningDependencies: dependencies,
+        importMap: { imports: { "mapped-lib": "https://esm.sh/mapped-lib@9.0.0" } },
+      });
+      for (const specifier of ["mapped-lib", "npm:zod", "redis"]) {
+        assertEquals(bareStrategy.rewrite(makeInfo(specifier), pinned), { specifier: null });
+      }
+      for (const dependencyPinningCacheKey of ["off", "on:unknown"]) {
+        const context = makeCtx({
+          target: "ssr",
+          dependencyPinningCacheKey,
+          dependencyPinningDependencies: dependencies,
+        });
+        assertEquals(bareStrategy.rewrite(makeInfo("zod"), context), { specifier: null });
+      }
+    });
+
     it("keeps native npm and server-only SSR imports external while pinning", () => {
       const context = makeCtx({
         target: "ssr",

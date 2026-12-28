@@ -130,6 +130,35 @@ export default function Post({ params }) {
     });
   });
 
+  it("emits client boundaries for server pages in both rendering realms", async () => {
+    await inProject({
+      "veryfront.config.js": `export default { experimental: { rsc: true } };`,
+      "app/layout.tsx": ROOT_LAYOUT,
+      "components/counter.tsx": `"use client";
+import { useState } from "react";
+export function Counter({ initial }) {
+  const [count] = useState(initial);
+  return <button>{count}</button>;
+}
+`,
+      "app/sync/page.tsx": `import { Counter } from "../../components/counter.tsx";
+export default function Page() { return <Counter initial={3} />; }
+`,
+      "app/async/page.tsx": `import { Counter } from "../../components/counter.tsx";
+export default async function Page() { return <Counter initial={await Promise.resolve(3)} />; }
+`,
+    }, async (projectDir) => {
+      for (const slug of ["sync", "async"]) {
+        const host = mainOf(await render(projectDir, slug, false));
+        const worker = mainOf(await render(projectDir, slug, true));
+        assertStringIncludes(host, 'data-client-ref="/_vf_modules/components/counter.js#Counter"');
+        assertStringIncludes(host, 'data-rsc-props="{&quot;initial&quot;:3}"');
+        assertStringIncludes(host, "<button>3</button>");
+        assertEquals(worker, host);
+      }
+    });
+  });
+
   it("evaluates the page, its layouts and its loading component only in the worker", async () => {
     await inProject({
       "app/layout.tsx": `${REALM}export default function RootLayout({ children }) {
@@ -216,6 +245,33 @@ export default function Page() {
       assertEquals(mainOf(isolated.html), mainOf(host.html));
       assertStringIncludes(mainOf(host.html), "TypeError<!-- -->: <!-- -->no data");
       assertEquals(isolated.html, host.html);
+      assertEquals(host.error.name, "TypeError");
+      assertEquals(host.error.message, "no data");
+      assertEquals(isolated.error.name, "TypeError");
+      assertEquals(isolated.error.message, "no data");
+      assertStringIncludes(isolated.error.stack ?? "", "vf-api:");
+      assertEquals(isolated.error.stack?.includes("isolated-worker-render.ts"), false);
+    });
+  });
+
+  it("marks only the client error fallback after a server page throws", async () => {
+    await inProject({
+      "veryfront.config.js": `export default { experimental: { rsc: true } };`,
+      "app/layout.tsx": ROOT_LAYOUT,
+      "app/error.tsx": `"use client";
+export default function Fallback() { return <button>Retry</button>; }`,
+      "app/page.tsx": `export default function Page() { throw new Error("internal detail"); }`,
+    }, async (projectDir) => {
+      for (const isolated of [false, true]) {
+        const outcome = resolveSSRFailure(await thrownBy(projectDir, "", isolated), {
+          isLocalProject: false,
+        });
+        if (outcome.kind !== "app-router-error-boundary") throw new Error(outcome.kind);
+        const html = mainOf(outcome.html);
+        assertStringIncludes(html, 'data-client-ref="/_vf_modules/app/error.js#default"');
+        assertStringIncludes(html, "<button>Retry</button>");
+        assertEquals(html.includes("internal detail"), false);
+      }
     });
   });
 

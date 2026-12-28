@@ -2092,7 +2092,7 @@ function executeFrameworkToolSearch(input: {
       : "Signatures summarize inputs. Call available tools directly. To load a deferred tool for the next step, pass its exact name as query.";
     if (result.remaining !== undefined && result.remaining > 0) {
       nextStep +=
-        " More group members remain. Use inventory: 'all' and its nextCursor to browse the remaining authorized names, or query this group to load successive batches.";
+        " More matches remain. Try a narrower search or browse inventory: 'all' with nextCursor. For groups, use query to load successive batches.";
     }
     return {
       result: {
@@ -2776,7 +2776,7 @@ function assembleRuntimeStepRequest(input: RuntimeStepRequestInput) {
   const providerPrompt = input.broadCatalog && runtimeTools &&
       ObjectHasOwn(runtimeTools, TOOL_SEARCH_TOOL_NAME) &&
       !hasRuntimeToolInventory(input.baseSystemPrompt)
-    ? withDeferredToolGroups(systemPrompt, deferred)
+    ? withDeferredToolGroups(systemPrompt, deferred, ObjectKeys(runtimeTools))
     : systemPrompt;
   return {
     tools,

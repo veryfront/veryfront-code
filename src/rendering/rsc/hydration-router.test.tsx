@@ -60,6 +60,20 @@ describe("rendering/rsc/wrapWithRouterProvider", () => {
     assertStringIncludes(html, "data:from-server");
   });
 
+  it("seeds both MDX heading fields for a hydrated server-page boundary", async () => {
+    const doc = docWithImportMap({ "veryfront/router": "https://example.com/router.js" });
+    function Contents() {
+      const { headings, mdxHeadings } = usePageContext();
+      return <i>{headings[0]?.text}:{mdxHeadings[0]?.id}</i>;
+    }
+    const wrapped = await wrapWithRouterProvider(
+      <Contents />,
+      { headings: [{ level: 2, id: "intro", text: "Introduction" }] },
+      doc,
+    );
+    assertEquals(renderToStaticMarkup(wrapped), "<i>Introduction:intro</i>");
+  });
+
   it("preserves all catch-all route segments (joins array params)", async () => {
     const doc = docWithImportMap({ "veryfront/router": "https://example.com/router.js" });
 

@@ -17,7 +17,7 @@ import {
   type InstalledProjectHttpBinding,
   snapshotInstalledProjectHttpBinding,
 } from "../runtime-handler/installed-project.ts";
-import { getEffectiveRequestOrigin } from "../utils/request-host.ts";
+import { getEffectiveRequestOrigin, requestAtOrigin } from "../utils/request-host.ts";
 import type { createHostedHttpBroker, HostedHttpInput } from "./hosted-http-broker.ts";
 import type { ExecutorHttpApplicationConfiguration } from "./application-configuration.ts";
 
@@ -228,22 +228,9 @@ export function createHostedHttpIngress(options: HostedHttpIngressOptions) {
         input.installation.source?.releaseId !== identity.releaseId ||
         input.installation.environmentId !== identity.environmentId
       ) return refuseHostedHttpRequest(request, selection, "installation-mismatch");
-      const url = new URL(request.url);
-      const publicOrigin = new URL(origin);
-      url.protocol = publicOrigin.protocol;
-      url.host = publicOrigin.host;
-      url.port = publicOrigin.port;
-      const headers = new Headers(request.headers);
-      headers.set("host", url.host);
       const applicationRequest = inheritRequestPeerProvenance(
         request,
-        new Request(url, {
-          method: request.method,
-          headers,
-          body: request.body,
-          signal: request.signal,
-          ...(request.body ? { duplex: "half" as const } : {}),
-        }),
+        requestAtOrigin(request, origin),
       );
       return await fetch(applicationRequest, input);
     } catch {

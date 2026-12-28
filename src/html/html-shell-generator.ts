@@ -5,10 +5,7 @@ import { profilePhase, SpanNames } from "#veryfront/observability";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { serverLogger } from "#veryfront/utils";
 import { isMarkdownPreview as checkMarkdownPreview } from "#veryfront/transforms/md/utils.ts";
-import {
-  getReadyManifestForRenderAsync,
-  isReleaseAssetManifestEnabled,
-} from "#veryfront/release-assets/manifest-cache.ts";
+import { getReadyManifestForRenderAsync } from "#veryfront/release-assets/manifest-cache.ts";
 import {
   RELEASE_MODULE_RUNTIME_VERSION_PARAM,
   RELEASE_MODULE_VERSION_PARAM,
@@ -121,10 +118,7 @@ function generateModulePreloadHints(
   const addedUrls = new Set<string>();
   const projectDir = options.projectDir ?? "";
   const studioEmbed = options.studioEmbed;
-  const fallbackReleaseId = !studioEmbed && !releaseManifest && options.releaseId &&
-      isReleaseAssetManifestEnabled()
-    ? options.releaseId
-    : undefined;
+  const fallbackReleaseId = !studioEmbed && !releaseManifest ? options.releaseId : undefined;
   const relativePagePath = options.pagePath
     ? getRelativePagePath(options.pagePath, projectDir)
     : "";
@@ -135,7 +129,8 @@ function generateModulePreloadHints(
     isLocalProject: options.isLocalProject,
     environment: options.environment,
   });
-  const serverOwnsAppRouterPage = clientModuleStrategy === "rsc-module" &&
+  const serverOwnsAppRouterPage =
+    (clientModuleStrategy === "rsc-module" || options.clientBoundaries) &&
     options.isolatedClientPage !== true &&
     (relativePagePath === appRouterRoot || relativePagePath.startsWith(`${appRouterRoot}/`));
 
@@ -323,15 +318,21 @@ async function generateHTMLShellPartsImpl(
     });
   }
 
-  const modeScripts = useDevScripts
-    ? getDevScripts(meta.slug || "", options.config, params, props, nonce, {
-      skipDevHMR,
-      skipErrorLogger,
-      // Preview renders user-facing output, so it must not be marked as a
-      // development render even though it serves the dev scripts for HMR.
-      skipDevFlag: isPreviewMode,
-    })
-    : getProdScriptsForPath(prodHydrationModulePath ?? getProdHydrationModulePath(), nonce);
+  const modeScripts =
+    (useDevScripts
+      ? getDevScripts(meta.slug ?? "", options.config, params, props, nonce, {
+        skipDevHMR,
+        skipErrorLogger,
+        // Preview renders user-facing output, so it must not be marked as a
+        // development render even though it serves the dev scripts for HMR.
+        skipDevFlag: isPreviewMode,
+      })
+      : getProdScriptsForPath(prodHydrationModulePath ?? getProdHydrationModulePath(), nonce)) +
+    (options.clientBoundaries
+      ? `<script type="module" src="/_veryfront/rsc/client.js?hydrate=1"${
+        buildNonceAttribute(nonce)
+      }></script>`
+      : "");
 
   const modeStyles = useDevScripts ? getErrorOverlayStyles(nonce) : "";
 

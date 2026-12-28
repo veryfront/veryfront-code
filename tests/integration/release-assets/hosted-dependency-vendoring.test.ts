@@ -220,6 +220,24 @@ describe("hosted release asset build (integration)", () => {
     }
   }
 
+  /** The published manifest and uploads match a build with the gate off. */
+  async function assertPublishedLikeGateOff(rec: Recorded): Promise<void> {
+    const off = newRecord();
+    const result = await runHostedReleaseAssetBuild(
+      hostedInput(makeClient(DEPENDENCY_FILES, off), dependencyTransform),
+      await tmp(),
+      { enabled: false, record: () => {} },
+    );
+    assertEquals(result.success, true, result.error);
+    const manifest = parseReleaseAssetManifest(rec.manifest);
+    const offManifest = parseReleaseAssetManifest(off.manifest);
+    assertExists(manifest);
+    assertExists(offManifest);
+    assertEquals(manifest.dependencyMode, "source");
+    assertEquals({ ...manifest, createdAt: "" }, { ...offManifest, createdAt: "" });
+    assertEquals(rec.uploads, off.uploads);
+  }
+
   function javascript(code: string) {
     return new Response(code, { headers: { "content-type": "text/javascript" } });
   }
@@ -272,7 +290,6 @@ describe("hosted release asset build (integration)", () => {
       ["denied redirect", () => Response.redirect("https://denied.example/mod.js")],
       ["denied child", () => javascript('import "https://denied.example/mod.js";')],
       ["missing child", () => javascript('import "./missing.js";')],
-      ["cycle", () => javascript(`import "${DEPENDENCY_URL}";`)],
       ["unknown dynamic import", () => javascript("export const load = (id) => import(id);")],
       ["oversized response", () =>
         new Response("export default 1;", {
@@ -283,7 +300,7 @@ describe("hosted release asset build (integration)", () => {
         })],
     ] as const
   ) {
-    it(`gate on: ${failure} prevents publication`, async () => {
+    it(`gate on: ${failure} falls back to a complete source build`, async () => {
       const rec = newRecord();
       const requests: string[] = [];
       const result = await buildWithHostedVendor(rec, (url) => {
@@ -294,12 +311,51 @@ describe("hosted release asset build (integration)", () => {
       });
       assert(requests.includes(DEPENDENCY_URL));
       assert(requests.every((url) => new URL(url).origin === "https://esm.sh"));
-      assertEquals(result.success, false);
-      assertEquals(rec.manifest, null);
-      assertEquals(rec.uploads, []);
-      assertEquals(rec.states.map(({ state }) => state), ["failed"]);
+      assertEquals(result.success, true, result.error);
+      assertEquals(rec.states, []);
+      await assertPublishedLikeGateOff(rec);
     });
   }
+
+  it("gate on: a cycle publishes deterministic immutable assets without fallback", async () => {
+    const builds: Recorded[] = [];
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const rec = newRecord();
+      const metrics: MetricInput[] = [];
+      const result = await buildWithHostedVendor(
+        rec,
+        (url) =>
+          url === DEPENDENCY_URL
+            ? javascript(`import "${DEPENDENCY_URL}"; export default 1;`)
+            : javascript("export default 1;"),
+        (metric) => metrics.push(metric),
+      );
+      assertEquals(result.success, true, result.error);
+      const manifest = parseReleaseAssetManifest(rec.manifest);
+      assertExists(manifest);
+      assertEquals(manifest.dependencyMode, "immutable");
+      const dependency = manifest.dependencies[DEPENDENCY_URL];
+      assertExists(dependency);
+      const upload = rec.uploads.find((entry) => entry.hash === dependency.contentHash);
+      assertExists(upload);
+      assert(!upload.text.includes("https://"));
+      const module = await import(`data:text/javascript,${encodeURIComponent(upload.text)}`);
+      assertEquals(module.default, 1);
+      const page = rec.uploads.find((entry) =>
+        entry.hash === manifest.modules["pages/index.tsx"]?.contentHash
+      );
+      assertExists(page);
+      assertStringIncludes(page.text, `/_vf/assets/${dependency.contentHash}.js`);
+      assert(!page.text.includes(DEPENDENCY_URL));
+      assertEquals(metrics.length, 1);
+      assertEquals(metrics[0]!.dependencyMode, "immutable");
+      assertEquals(metrics[0]!.outcome, "success");
+      assertEquals(metrics[0]!.failureCode, undefined);
+      assertEquals(rec.states, []);
+      builds.push(rec);
+    }
+    assertEquals(builds[0]!.uploads, builds[1]!.uploads);
+  });
 
   it("gate on without a vendor: fails typed and leaves no build output", async () => {
     const rec = newRecord();
@@ -324,7 +380,7 @@ describe("hosted release asset build (integration)", () => {
     assertEquals([...Deno.readDirSync(tempDir)], []);
   });
 
-  it("gate on: a failing vendor fails the build and publishes no dependency graph", async () => {
+  it("gate on: a failing vendor publishes a source build and no dependency graph", async () => {
     const rec = newRecord();
     const metrics: MetricInput[] = [];
 
@@ -338,11 +394,13 @@ describe("hosted release asset build (integration)", () => {
       },
     );
 
-    assertEquals(result.success, false);
-    assertEquals(rec.manifest, null);
-    assertEquals(rec.uploads, []);
-    assertEquals(rec.states.map(({ state }) => state), ["failed"]);
-    assertEquals(metrics.length, 1);
+    assertEquals(result.success, true, result.error);
+    assertEquals(rec.states, []);
+    await assertPublishedLikeGateOff(rec);
+    assertEquals(metrics.map((m) => [m.dependencyMode, m.outcome]), [
+      ["immutable", "failure"],
+      ["source", "success"],
+    ]);
     assertEquals(metrics[0]!.dependencyMode, "immutable");
     assertEquals(metrics[0]!.outcome, "failure");
     assertEquals(metrics[0]!.failureCode, "release-asset-build-failed");

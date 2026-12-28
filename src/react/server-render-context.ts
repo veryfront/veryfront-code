@@ -7,6 +7,9 @@ import * as React from "react";
  */
 export interface ServerRenderContextValue {
   readonly nonce?: string;
+  readonly clientBoundaryScope?: string;
+  /** Why a server-owned subtree cannot reproduce an independent browser root. */
+  readonly clientBoundaryBlockedReason?: string;
   readonly registerHeadPayload: (payload: string) => string;
 }
 

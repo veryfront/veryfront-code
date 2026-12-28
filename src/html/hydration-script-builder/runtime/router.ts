@@ -13,6 +13,7 @@ import type {
   RuntimeFetchInit,
   RuntimeResponse,
 } from "./env.ts";
+import { isLocalDocumentIsland } from "./hydration-data.ts";
 import type { RuntimeLogging } from "./shared.ts";
 import {
   getDocumentNonce,
@@ -95,6 +96,9 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
   const { emitRouteTiming, buildPageDataTimingDetail } = routeTiming;
   const { loadComponent } = componentLoader;
   const documentPinKey = deps.documentDependencyPinningCacheKey;
+  // Local page data targets the framework shell. An authored document has
+  // no such root, so keep its native links and history across page changes.
+  const documentNavigation = isLocalDocumentIsland(deps.initialHydrationData);
 
   // ============================================
   // Hydration state tracking
@@ -133,7 +137,10 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
    * broken SPA state, without the runtime executing a URL it could not vet.
    */
   function navigateDocument(target: string, options: { replace?: boolean } = {}): void {
-    const safeUrl = resolveDocumentNavigationUrl(target, window.location.origin);
+    const safeUrl = resolveDocumentNavigationUrl(
+      target,
+      documentNavigation ? window.location.href : window.location.origin,
+    );
     if (safeUrl) {
       if (options.replace && window.location.replace) {
         window.location.replace(safeUrl);
@@ -523,6 +530,10 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
     historyMode: HistoryMode = "push",
     restoreScroll = false,
   ): Promise<void> {
+    if (documentNavigation) {
+      navigateDocument(href, { replace: historyMode !== "push" });
+      return;
+    }
     currentAbortController?.abort();
 
     if (isNavigating) return;
@@ -1004,7 +1015,7 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
   }
 
   function prefetchPage(href: string): void {
-    if (isNavigating) return;
+    if (documentNavigation || isNavigating) return;
     if (
       prefetchedPaths.has(href) || inFlightPrefetches.has(href) || queuedPrefetchPaths.has(href)
     ) return;
@@ -1137,6 +1148,7 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
   // Event handlers
   // ============================================
   window.addEventListener("popstate", async (e: RuntimeEvent) => {
+    if (documentNavigation) return;
     const path = window.location.pathname;
     log("Popstate:", path);
 
@@ -1168,6 +1180,7 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
   });
 
   document.addEventListener("click", (e: RuntimeEvent) => {
+    if (documentNavigation) return;
     const link = e.target?.closest("a[href]");
     if (!link) return;
 

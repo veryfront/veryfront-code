@@ -1,3 +1,8 @@
+import {
+  serverClientBoundaryCacheScope,
+  serverClientBoundaryScope,
+  usesServerClientBoundaries,
+} from "#veryfront/rendering/rsc/server-jsx/config.ts";
 import type { LocalReactPeerSnapshot } from "#veryfront/platform/compat/react-paths.ts";
 import { resolveInstalledReactRange } from "#veryfront/platform/compat/react-paths.ts";
 import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/dependency-snapshot.ts";
@@ -224,14 +229,15 @@ export async function transformModuleCodeWithCache(
   const contentHash = hashCodeHex(input.fileContent);
   const scopedPath = `${input.effectiveProjectId}:${input.filePath}`;
   const captured = input.reactPeers ? undefined : captureSSRReactRuntimeIdentity();
+  const capturedScope = captured ? await captured.scope : undefined;
+  const capturedRuntimeScope = capturedScope === undefined
+    ? input.runtimeScope ?? await getSSRReactRuntimeCacheScope(input.reactPeers!)
+    : [input.runtimeScope, capturedScope].filter((value) => value !== undefined).join("\0");
   const reactPeers = input.reactPeers ?? captured!.peers;
   const reactVersion = input.reactVersion ?? reactPeers.versions.react ??
     resolveInstalledReactRange() ?? REACT_DEFAULT_VERSION;
-  const runtimeScope = captured
-    ? (input.runtimeScope === undefined
-      ? await captured.scope
-      : `${input.runtimeScope}\0${await captured.scope}`)
-    : input.runtimeScope ?? await getSSRReactRuntimeCacheScope(reactPeers);
+  const clientBoundaries = usesServerClientBoundaries(input.dependencyPinningSource);
+  const runtimeScope = serverClientBoundaryCacheScope(capturedRuntimeScope, clientBoundaries);
   const cacheVariant = buildDependencyPinningCacheVariant(
     input.dependencyPinningCacheKey,
     input.moduleServerOrigin,
@@ -242,6 +248,10 @@ export async function transformModuleCodeWithCache(
     input.mode,
     reactVersion,
     runtimeScope,
+    // Compiled code embeds the boundary scope its client registrations belong to.
+    ...(clientBoundaries
+      ? [serverClientBoundaryScope(input.dependencyPinningSource, input.effectiveProjectId)]
+      : []),
   ];
   const serverExternalPackagesIdentity = buildServerExternalPackagesIdentity(
     input.serverExternalPackages,

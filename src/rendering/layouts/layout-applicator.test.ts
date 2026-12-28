@@ -1,12 +1,14 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects, assertStrictEquals } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { getLocalIslandTag } from "../rsc/page-island.ts";
 import { type LayoutApplicationOptions, LayoutApplicator } from "./layout-applicator.ts";
 import * as React from "react";
 import { renderToString } from "react-dom/server";
 import { PageContextProvider, RouterProvider } from "#veryfront/react/runtime/core.ts";
 import type { RuntimeModuleReference } from "#veryfront/platform/adapters/base.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
+import type { LocalReactPeerSnapshot } from "#veryfront/platform/compat/react-paths.ts";
 import type { EntityInfo, LayoutItem, MdxBundle } from "#veryfront/types";
 import type { VeryfrontConfig } from "#veryfront/config";
 import { mdxRenderer } from "#veryfront/transforms/mdx/index.ts";
@@ -610,6 +612,59 @@ describe("LayoutApplicator helpers", () => {
     assertEquals(reads.some((path) => path.startsWith("/project/app/")), false);
   });
 
+  it("marks the inner client tree below the last async server layout in local development", async () => {
+    const adapter = createAdapter();
+    adapter.fs.stat = () =>
+      Promise.reject(FILE_NOT_FOUND.create({
+        detail: "No reserved components",
+        context: { operation: "stat" },
+      }));
+    const AsyncLayout = async ({ children }: { children: React.ReactNode }) => children;
+    const paths = [
+      "/project/app/layout.tsx",
+      "/project/app/docs/layout.tsx",
+      "/project/app/docs/item/layout.tsx",
+    ];
+    Object.defineProperty(adapter, "moduleLoader", {
+      value: {
+        importModule: async (reference: RuntimeModuleReference) => {
+          if (reference.kind === "package" && reference.specifier === "react") {
+            return { default: React };
+          }
+          if (reference.kind === "source") {
+            return { default: reference.path === paths[2] ? Pass : AsyncLayout };
+          }
+          throw new Error("Unexpected module");
+        },
+      },
+    });
+    const applicator = createApplicator({
+      adapter,
+      mode: "development",
+      isLocalProject: true,
+      reactVersion: React.version,
+      config: { router: "app" },
+    });
+    const info = createPageInfo("/project/app/docs/item/page.tsx", "docs/item");
+    info.entity.content = '"use client";';
+    const tree = await applicator.applyLayouts(
+      React.createElement("button"),
+      info,
+      undefined,
+      paths.map((componentPath) => ({ kind: "tsx", componentPath })),
+    );
+    const child = (node: React.ReactElement) =>
+      (node.props as { children: React.ReactElement }).children;
+    const root = child(child(tree));
+    assertStrictEquals(root.type, AsyncLayout);
+    assertStrictEquals(child(root).type, AsyncLayout);
+    const marker = child(child(root));
+    assertEquals(marker.type, getLocalIslandTag());
+    assertEquals((marker.props as Record<string, unknown>)["data-start"], 2);
+    assertStrictEquals(child(marker).type, Pass);
+    assertEquals(child(child(marker)).type, "button");
+  });
+
   it("wraps the page in the discovered loading and error boundaries", async () => {
     const Loading = () => React.createElement("p", null, "Loading");
     const ErrorPage = () => React.createElement("p", null, "Error");
@@ -714,5 +769,179 @@ describe("LayoutApplicator helpers", () => {
     assertEquals(error.slug, "component-error");
     assertEquals(error.message, "Reserved component could not be loaded");
     assertStrictEquals(error.cause, failure);
+  });
+
+  describe("reserved component caching", () => {
+    type WrapReserved = {
+      wrapWithReservedComponents(
+        element: React.ReactElement,
+        path: string,
+      ): Promise<React.ReactElement>;
+    };
+    type FallbackProps = { children: React.ReactElement<{ fallback: React.ReactElement }> };
+
+    const reservedFiles = {
+      "/project/app/loading.tsx": "export default function Loading() {}",
+      "/project/app/error.tsx": "export default function ErrorPage() {}",
+    };
+
+    /**
+     * Renders reserved components through fresh applicators that share one
+     * layout cache, as consecutive requests of one runtime do, and records
+     * every file read and component load.
+     */
+    function createReservedRenderer(
+      options: Partial<LayoutApplicationOptions>,
+      files: Record<string, string>,
+      loadComponent: (path: string) => Promise<React.ComponentType<Record<string, unknown>>> = (
+        path,
+      ) =>
+        Promise.resolve(
+          (() => React.createElement("p", null, path)) as React.ComponentType<
+            Record<string, unknown>
+          >,
+        ),
+    ) {
+      __setServerModuleLoaderForTests(() => Promise.resolve({ default: React }));
+      const reads: string[] = [];
+      const loads: string[] = [];
+      const fileAdapter = createAdapter(files);
+      const adapter = {
+        ...fileAdapter,
+        fs: {
+          ...fileAdapter.fs,
+          readFile: (path: string) => {
+            reads.push(path);
+            return fileAdapter.fs.readFile(path);
+          },
+        },
+      } as unknown as RuntimeAdapter;
+      const layoutCache = createLayoutComponentCache();
+      const render = () =>
+        (new LayoutApplicator(
+          {
+            projectDir: "/project",
+            projectId: "project",
+            projectSlug: "project",
+            contentSourceId: "release-1",
+            adapter,
+            config: { react: { version: "19.1.1" } } as VeryfrontConfig,
+            layoutCache,
+            mergedComponents: {},
+            mode: "production",
+            environment: "production",
+            reactVersion: "19.1.1",
+            ...options,
+          },
+          {
+            loadComponentFromSource: (_source, path) => {
+              loads.push(path);
+              return loadComponent(path);
+            },
+          },
+        ) as unknown as WrapReserved).wrapWithReservedComponents(
+          React.createElement("main"),
+          "/project/app/blog/page.tsx",
+        );
+      return { render, reads, loads };
+    }
+
+    it("reuses found reserved components for an immutable release", async () => {
+      const { render, reads, loads } = createReservedRenderer({}, reservedFiles);
+
+      const first = await render();
+      const [firstReads, firstLoads] = [reads.length, loads.length];
+      const second = await render();
+
+      assertEquals(firstLoads, 2);
+      assertEquals(reads.length, firstReads, "the second request must not read reserved files");
+      assertEquals(loads.length, firstLoads, "the second request must not load components");
+      assertStrictEquals(
+        (second.props as FallbackProps).children.props.fallback.type,
+        (first.props as FallbackProps).children.props.fallback.type,
+      );
+    });
+
+    it("remembers that a release has no reserved components", async () => {
+      const { render, reads } = createReservedRenderer({}, {});
+
+      await render();
+      const firstReads = reads.length;
+      const second = await render();
+
+      assertEquals(firstReads > 0, true);
+      assertEquals(reads.length, firstReads);
+      assertEquals(second.type, "main");
+    });
+
+    it("loads reserved components again after a same-version React peer relocation", async () => {
+      const peers = (root: string): LocalReactPeerSnapshot => ({
+        roots: { react: `${root}/react` },
+        paths: { react: `${root}/react/index.js` },
+        versions: { react: "19.1.1" },
+      });
+      const options: Partial<LayoutApplicationOptions> = { reactPeers: peers("/old") };
+      const { render, loads } = createReservedRenderer(options, reservedFiles);
+
+      await render();
+      const firstLoads = loads.length;
+      await render();
+      assertEquals(loads.length, firstLoads, "the same peers must reuse the cached components");
+
+      options.reactPeers = peers("/new");
+      await render();
+      assertEquals(
+        loads.length,
+        firstLoads * 2,
+        "relocated peers must not reuse components bound to the old React",
+      );
+    });
+
+    for (
+      const [name, options] of [
+        ["preview content", { contentSourceId: "preview-main", environment: "preview" }],
+        ["development mode", { mode: "development" }],
+        ["a local project", { isLocalProject: true }],
+      ] as const
+    ) {
+      it(`reads reserved components on every request for ${name}`, async () => {
+        const { render, reads, loads } = createReservedRenderer(
+          options as Partial<LayoutApplicationOptions>,
+          reservedFiles,
+        );
+
+        await render();
+        const [firstReads, firstLoads] = [reads.length, loads.length];
+        await render();
+
+        assertEquals(reads.length, firstReads * 2);
+        assertEquals(loads.length, firstLoads * 2);
+      });
+    }
+
+    it("retries a reserved component that failed to load", async () => {
+      let fail = true;
+      const Loading = () => null;
+      const { render, loads } = createReservedRenderer(
+        {},
+        { "/project/app/loading.tsx": "export default function Loading() {}" },
+        () => {
+          if (fail) {
+            fail = false;
+            return Promise.reject(new Error("transient compile failure"));
+          }
+          return Promise.resolve(Loading as React.ComponentType<Record<string, unknown>>);
+        },
+      );
+
+      await assertRejects(() => render());
+      const result = await render();
+
+      assertEquals(loads.length, 2, "a failed load must not be cached");
+      assertStrictEquals(
+        (result.props as { fallback: React.ReactElement }).fallback.type,
+        Loading,
+      );
+    });
   });
 });

@@ -5,7 +5,6 @@ import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { deleteEnv, setEnv } from "#veryfront/platform/compat/process.ts";
 import {
   RELEASE_ASSET_DEPENDENCY_IMPORT_MAP_ENV_FLAG,
-  RELEASE_ASSET_MANIFEST_ENV_FLAG,
   RELEASE_ASSET_MANIFEST_LIMITS,
   RELEASE_ASSET_MANIFEST_SCHEMA_VERSION,
 } from "./constants.ts";
@@ -47,13 +46,11 @@ function manifest(
 
 describe("rewriteReleaseDependencyImportsForModule", () => {
   afterEach(() => {
-    deleteEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG);
     deleteEnv(RELEASE_ASSET_DEPENDENCY_IMPORT_MAP_ENV_FLAG);
     clearReleaseAssetManifestCache();
   });
 
   it("rewrites local HTTP bundle imports through their embedded source URL", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     setEnv(RELEASE_ASSET_DEPENDENCY_IMPORT_MAP_ENV_FLAG, "1");
     const sourceUrl = "https://esm.sh/react@19.2.4?deps=csstype%403.2.3&target=es2022";
     registerManifestFetcherForRelease("release-id", () =>
@@ -84,7 +81,6 @@ describe("rewriteReleaseDependencyImportsForModule", () => {
   });
 
   it("rewrites esm.sh-wrapped local HTTP bundle imports", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     setEnv(RELEASE_ASSET_DEPENDENCY_IMPORT_MAP_ENV_FLAG, "1");
     const sourceUrl = "https://esm.sh/react@19.2.4?deps=csstype%403.2.3&target=es2022";
     registerManifestFetcherForRelease("release-id", () =>
@@ -115,7 +111,6 @@ describe("rewriteReleaseDependencyImportsForModule", () => {
   });
 
   it("does not read matching bundle-shaped paths outside the owned cache root", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     setEnv(RELEASE_ASSET_DEPENDENCY_IMPORT_MAP_ENV_FLAG, "1");
     const sourceUrl = "https://esm.sh/react@19.2.4";
     registerManifestFetcherForRelease("release-id", () =>
@@ -147,7 +142,6 @@ describe("rewriteReleaseDependencyImportsForModule", () => {
   });
 
   it("rewrites direct HTTP imports using normalized manifest dependency keys", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     setEnv(RELEASE_ASSET_DEPENDENCY_IMPORT_MAP_ENV_FLAG, "1");
     registerManifestFetcherForRelease("release-id", () =>
       Promise.resolve({
@@ -175,7 +169,6 @@ describe("rewriteReleaseDependencyImportsForModule", () => {
   });
 
   it("preserves distinct HTTP fragment identities in immutable asset URLs", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     setEnv(RELEASE_ASSET_DEPENDENCY_IMPORT_MAP_ENV_FLAG, "1");
     const fragmentA = "https://cdn.example.com/pkg.js?z=2&a=1#a";
     const fragmentB = "https://cdn.example.com/pkg.js?z=2&a=1#b";
@@ -214,7 +207,6 @@ describe("rewriteReleaseDependencyImportsForModule", () => {
   });
 
   it("does not fall back from a fragment variant to a fragmentless dependency", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     setEnv(RELEASE_ASSET_DEPENDENCY_IMPORT_MAP_ENV_FLAG, "1");
     const fragmentless = "https://cdn.example.com/pkg.js";
     const code = `import value from "${fragmentless}#a";`;
@@ -241,7 +233,6 @@ describe("rewriteReleaseDependencyImportsForModule", () => {
   });
 
   it("does not use source-mode dependency entries as immutable assets", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     setEnv(RELEASE_ASSET_DEPENDENCY_IMPORT_MAP_ENV_FLAG, "1");
     const sourceUrl = "https://esm.sh/react@19.2.4?target=es2022";
     registerManifestFetcherForRelease("release-id", () =>
@@ -273,7 +264,6 @@ describe("rewriteReleaseDependencyImportsForModule", () => {
   });
 
   it("restores the verified HTTP source URL when the manifest is unavailable", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     setEnv(RELEASE_ASSET_DEPENDENCY_IMPORT_MAP_ENV_FLAG, "1");
     const sourceUrl = "https://esm.sh/react@19.2.4?deps=csstype%403.2.3&target=es2022";
     registerManifestFetcherForRelease("release-id", () =>
@@ -298,7 +288,6 @@ describe("rewriteReleaseDependencyImportsForModule", () => {
   });
 
   it("preserves the owned bundle import for unsafe embedded source markers", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     setEnv(RELEASE_ASSET_DEPENDENCY_IMPORT_MAP_ENV_FLAG, "1");
     registerManifestFetcherForRelease("release-id", () =>
       Promise.resolve({
@@ -333,7 +322,6 @@ describe("rewriteReleaseDependencyImportsForModule", () => {
     // Everything the rewrite needs is in place except the flag: a ready
     // manifest that maps the bundle's embedded source URL to an asset, so the
     // kill switch is the only thing keeping the import untouched.
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     const sourceUrl = "https://esm.sh/react@19.2.4?deps=csstype%403.2.3&target=es2022";
     registerManifestFetcherForRelease("release-id", () =>
       Promise.resolve({

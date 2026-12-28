@@ -1151,6 +1151,8 @@ const GUIDE_CONTRACTS: Record<string, GuideContract> = {
       "tool",
       "inputSchema",
       "toolRegistry",
+      "The agent runtime waits for approval",
+      "the API independently checks",
       'approvers: [role("admin")], summary: "Transfer {amount} EUR"',
       'tools: ["transfer_*", "payments__*"], approvers: [role("admin")]',
       'destructive: true, approvers: [role("admin"), role("owner")]',
@@ -1178,6 +1180,7 @@ const GUIDE_CONTRACTS: Record<string, GuideContract> = {
   "guides/approvals-self-hosted.md": {
     references: [],
     snippets: [
+      "The agent runtime enforces approval in your process",
       "createWorkflowApprovalGate",
       "requestToolApproval",
       "resolveApprovers",

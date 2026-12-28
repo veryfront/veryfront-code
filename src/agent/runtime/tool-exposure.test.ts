@@ -3150,3 +3150,23 @@ it("preserves literal names and ordinary text searches for slash paths", () => {
     assertEquals(preview.remaining, undefined);
   }
 });
+
+it("phrase previews count distinct omitted names across the visible and deferred catalogs", () => {
+  const readers = Array.from(
+    { length: 12 },
+    (_, i) => definition(`reader_${i}`, "Inspect mailbox quota"),
+  );
+  const query = "mailbox quota";
+  const result = searchToolExposureMetadata({
+    query,
+    available: [readers[0]!],
+    authorized: [...readers, readers[11]!, definition("other", "Export documents")],
+  });
+  assertEquals(result.resultCount, 10);
+  assertEquals(new Set(result.matches.map((match) => match.name)).size, 10);
+  assertEquals(result.remaining, 2);
+  assertEquals(result.loadedCount, 0);
+  const exactFit = searchToolExposureMetadata({ query, authorized: readers.slice(0, 10) });
+  assertEquals(exactFit.resultCount, 10);
+  assertEquals(exactFit.remaining, undefined);
+});
