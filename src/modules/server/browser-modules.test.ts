@@ -120,6 +120,83 @@ describe("browser modules", () => {
       assertEquals(await collectPaths({ ...project, "tools/find.ts": tool }), ["pages/index.tsx"]);
     });
 
+    for (
+      const [name, load, files] of [
+        ["deno.json", `import v from "#s";`, {
+          "deno.json": `{"imports":{"#s":"./lib/secret.ts"}}`,
+        }],
+        ["a scope", `import v from "s";`, {
+          "deno.json": `{"imports":{},"scopes":{"./tools/":{"s":"./lib/secret.ts"}}}`,
+        }],
+        ["deno.jsonc", `import v from "s/secret.ts";`, {
+          "deno.jsonc": `{\n// Names\n"imports":{"s/":"./lib/",},}`,
+        }],
+        ["tsconfig.json", `import v from "~lib/secret";`, {
+          "tsconfig.json": `{"compilerOptions":{"paths":{"~lib/*":["lib/*"]}}}`,
+        }],
+        ["package.json", `import v from "#s";`, {
+          "package.json": `{"imports":{"#s":{"default":"./lib/secret.ts"}}}`,
+        }],
+        ["an import map", `import v from "s";`, {
+          "deno.json": `{"importMap":"./maps/a.json"}`,
+          "maps/a.json": `{"imports":{"s":"../lib/secret.ts"}}`,
+        }],
+        ["import equals", `import v = require("../lib/secret");`, {}],
+        ["require", `const v = require("../lib/secret");`, {}],
+        ["import.meta.resolve", `const v = import.meta.resolve("../lib/secret.ts");`, {}],
+        ["a CommonJS module", `import v from "../lib/load.cjs";`, {
+          "lib/load.cjs": `module.exports = require("./secret");`,
+        }],
+      ] as const
+    ) {
+      it(`leaves out files that server code imports through ${name}`, async () => {
+        const paths = await collectPaths({
+          ...project,
+          ...files,
+          "tools/find.ts": `${load} export default v;`,
+          "lib/secret.ts": `export default 1;`,
+        });
+        assertEquals(paths.includes("lib/secret.ts"), false);
+        // Conditional package imports are not followed, so nothing loose is listed.
+        assertEquals(paths.includes("widgets/Chart.tsx"), name !== "package.json");
+      });
+    }
+
+    for (
+      const load of [
+        `import v from "#unknown";`,
+        `import v from "../lib/%73ecret.ts";`,
+        `import v from "lib2/secret";`,
+        "const v = (n) => import(`file://${Deno.cwd()}/lib/${n}.ts`);",
+        `import { createRequire } from "node:module"; const v = createRequire(import.meta.url)("../lib/secret");`,
+        `const v = (r) => new Worker(new URL(pick(r), import.meta.url));`,
+        `import { lazy as v } from "../lib/lazy";`,
+      ]
+    ) {
+      it(`lists no loose files when a tool has ${load}`, async () => {
+        const modules = await collect({
+          ...project,
+          "pages/lazy.tsx":
+            `import { lazy } from "../lib/lazy"; export default ({ p }) => <i onClick={() => lazy(p)} />;`,
+          "lib/lazy.ts": `export const lazy = (path) => import(path);`,
+          "lib2/other.ts": `export default 1;`,
+          "lib/secret.ts": `export default 1;`,
+          "tools/find.ts": `${load} export default v;`,
+        });
+        assertEquals([...modules.loose], []);
+      });
+    }
+
+    it("accepts packages in server code", async () => {
+      const { loose } = await collect({
+        ...project,
+        "deno.json": `{"imports":{"#pg":"npm:pg@8"}}`,
+        "tools/find.ts":
+          `import { z } from "zod"; import { tool } from "veryfront/tool"; import fs from "node:fs"; import pg from "#pg"; import a from "@scope/a/b"; import h from "https://a.b/c.js"; export default [z, tool, fs, pg, a, h];`,
+      });
+      assertEquals(loose.has("widgets/Chart.tsx"), true);
+    });
+
     it("keeps loose files while a server file does not compile", async () => {
       const broken = {
         ...project,
@@ -137,6 +214,12 @@ describe("browser modules", () => {
       const previous = await collect(project);
       const modules = await collectBrowserModules({ ...input, previous });
       assertEquals([modules.complete, [...modules.paths].sort()], [true, listed]);
+
+      broken["tools/find.ts"] = `import Chart from "../widgets/Chart"; export default (`;
+      assertEquals(
+        (await collectBrowserModules({ ...input, previous })).paths.has("widgets/Chart.tsx"),
+        false,
+      );
     });
   });
 

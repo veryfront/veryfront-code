@@ -194,39 +194,41 @@ describe("modules that pages import", () => {
     }
   });
 
-  it("names no files of a release whose builder kept data functions", async () => {
-    const releaseId = `${release.releaseId}-old-builder`;
-    const entry = release.manifest.modules["lib/format.ts"]!;
-    const [route, assets] = Object.entries(release.manifest.routes)[0]!;
-    const manifest = {
-      ...release.manifest,
-      releaseId,
-      builderVersion: "0.1.1099",
-      modules: { ...release.manifest.modules, "lib/db.ts": entry },
-      routes: { [route]: { ...assets, modules: [...assets.modules, "lib/db.ts"] } },
-    };
-    registerManifestFetcherForRelease(
-      releaseId,
-      () => Promise.resolve({ state: "ready", manifest_version: 1, manifest }),
-    );
-    assertEquals(
-      (await requestModule({ ...release, releaseId }, "lib/db.ts", "production")).status,
-      404,
-    );
-    const previous = getHostEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG);
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
-    try {
-      const forPage = await getReleaseManifestForPage(releaseId, {
-        adapter: denoAdapter,
-        projectDir: release.dir,
-        projectId: release.projectId,
-        config: release.project.config,
-      });
-      assertEquals(forPage!.modules, {});
-    } finally {
-      setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, previous ?? "");
-    }
-  });
+  for (const builderVersion of ["0.1.1099", "0.1.1252", "0.1.1253-rc.1"]) {
+    it(`names no files of a release built by ${builderVersion}`, async () => {
+      const releaseId = `${release.releaseId}-${builderVersion}`;
+      const entry = release.manifest.modules["lib/format.ts"]!;
+      const [route, assets] = Object.entries(release.manifest.routes)[0]!;
+      const manifest = {
+        ...release.manifest,
+        releaseId,
+        builderVersion,
+        modules: { ...release.manifest.modules, "lib/db.ts": entry },
+        routes: { [route]: { ...assets, modules: [...assets.modules, "lib/db.ts"] } },
+      };
+      registerManifestFetcherForRelease(
+        releaseId,
+        () => Promise.resolve({ state: "ready", manifest_version: 1, manifest }),
+      );
+      assertEquals(
+        (await requestModule({ ...release, releaseId }, "lib/db.ts", "production")).status,
+        404,
+      );
+      const previous = getHostEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG);
+      setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
+      try {
+        const forPage = await getReleaseManifestForPage(releaseId, {
+          adapter: denoAdapter,
+          projectDir: release.dir,
+          projectId: release.projectId,
+          config: release.project.config,
+        });
+        assertEquals(forPage!.modules, {});
+      } finally {
+        setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, previous ?? "");
+      }
+    });
+  }
 
   it("follows JSON and computed imports", async () => {
     assertEquals(

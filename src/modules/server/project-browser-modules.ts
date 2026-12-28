@@ -29,9 +29,9 @@ const SKIPPED_DIRECTORIES = new Set(["node_modules", "dist"]);
 
 /**
  * First framework version whose release builds remove every server data
- * function, and the values only it used, from the files they upload.
+ * function, and never name a server component's files as files of a page.
  */
-const FIRST_TRUSTED_BUILDER_PATCH = 1250;
+const FIRST_TRUSTED_BUILDER_PATCH = 1254;
 
 export interface BrowserModuleScope {
   adapter: RuntimeAdapter;
