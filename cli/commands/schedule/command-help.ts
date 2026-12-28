@@ -35,7 +35,7 @@ export const scheduleHelp: CommandHelp = {
     },
   ],
   notes: [
-    "Use pause <id> or resume <id> with the source ID of a stored schedule on the main branch.",
+    "After pause or resume, pass the source ID of a stored main-branch schedule as a positional argument.",
     "Listings show the stored schedule status and health on the main branch when available.",
     'Each line shows the last run start time when available, or "never" if no start was recorded.',
     "In JSON, storedSchedule contains id, status, and optional health_status with state and last_run_at.",

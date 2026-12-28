@@ -469,7 +469,9 @@ describe("schedule command", () => {
           const body = await request.text();
           requests.push(`${request.method} ${request.url}${body ? " " + body : ""}`);
           if (!responses.length) throw new Error("Unexpected request");
-          return jsonResponse(responses.shift());
+          const response = responses.shift();
+          if (response instanceof Error) throw response;
+          return response instanceof Response ? response : jsonResponse(response);
         }) as typeof fetch,
       );
       await handleScheduleCommand({
@@ -525,6 +527,31 @@ describe("schedule command", () => {
     );
   });
 
+  it("reports unreadable schedule data before attempting a status change", async () => {
+    for (
+      const response of [
+        { data: [{}], page_info: { next: null } },
+        { data: [{ ...stored, id: "invalid" }], page_info: { next: null } },
+        new Response("{"),
+        new DOMException("Lookup timed out", "TimeoutError"),
+      ]
+    ) {
+      await assertRejects(
+        () => statusCommand("pause", [response]),
+        VeryfrontError,
+        'Could not read the stored schedules for "weekday-digest".',
+      );
+    }
+  });
+
+  it("preserves the API refusal when reading a stored schedule", async () => {
+    await assertRejects(
+      () => statusCommand("resume", [jsonResponse({ detail: "Access denied" }, 403)]),
+      Error,
+      "Access denied",
+    );
+  });
+
   it("refuses an unknown schedule without creating one", async () => {
     await assertRejects(
       () => statusCommand("pause", [{ data: [], page_info: { next: null } }]),
@@ -550,6 +577,9 @@ describe("schedule command", () => {
         const args of [
           { _: ["schedule", action] },
           { _: ["schedule", action, "weekday-digest"], all: true },
+          { _: ["schedule", action, "weekday-digest"], remote: true },
+          { _: ["schedule", action, "weekday-digest"], input: "input.json" },
+          { _: ["schedule", action], id: "weekday-digest" },
           { _: ["schedule", action, "weekday-digest", "another"] },
           { _: ["schedule", action, "weekday-digest"], id: "another" },
         ]

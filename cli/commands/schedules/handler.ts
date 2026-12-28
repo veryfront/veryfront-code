@@ -91,11 +91,11 @@ export async function listStoredSchedules(
     const params: Record<string, string> = {};
     if (sourceTriggerId) params.source_trigger_id = sourceTriggerId;
     if (cursor) params.cursor = cursor;
-    const page = getStoredPage().parse(
+    const page = getStoredPage().safeParse(
       await client.get(path, params, { signal, retryPolicy: "none" }),
     );
-    if (!indexSourceSchedules(page.data, stored)) return;
-    cursor = page.page_info.next;
+    if (!page.success || !indexSourceSchedules(page.data.data, stored)) return;
+    cursor = page.data.page_info.next;
     if (cursor && seen.has(cursor)) return;
     if (cursor) seen.add(cursor);
   } while (cursor);

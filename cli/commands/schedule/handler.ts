@@ -506,10 +506,15 @@ async function changeScheduleStatus(
   const config = await resolveConfigWithAuthNoModule(projectDir);
   const client = createApiClient(config, createVeryfrontApiOriginBoundOutboundFetch(config.apiUrl));
   const path = `/projects/${encodeURIComponent(config.projectSlug)}/schedules`;
-  const schedules = await listStoredSchedules(client, path, id);
-  if (!schedules) {
-    throw API_CLIENT_ERROR.create({ detail: `Could not read the stored schedules for "${id}".` });
-  }
+  const unreadable = () =>
+    API_CLIENT_ERROR.create({ detail: `Could not read the stored schedules for "${id}".` });
+  const schedules = await listStoredSchedules(client, path, id).catch((error: unknown) => {
+    if (error instanceof SyntaxError || (error instanceof Error && error.name === "TimeoutError")) {
+      throw unreadable();
+    }
+    throw error;
+  });
+  if (!schedules) throw unreadable();
   const stored = schedules.get(id);
   if (!stored) {
     throw RESOURCE_NOT_FOUND.create({
@@ -523,7 +528,9 @@ async function changeScheduleStatus(
     });
   }
 
-  const scheduleId = getScheduleId().parse(stored.id);
+  const parsedId = getScheduleId().safeParse(stored.id);
+  if (!parsedId.success) throw unreadable();
+  const scheduleId = parsedId.data;
   const status = action === "pause" ? "paused" : "active";
   const updated = await client.patch<{ id: string; status: string }>(
     `${path}/${scheduleId}`,
@@ -569,12 +576,10 @@ export async function handleScheduleCommand(args: ParsedArgs): Promise<void> {
   }
 
   // A named option must never redirect a status change to a different schedule.
-  if (
-    !opts.id ||
-    (opts.action !== "run" &&
-      (opts.all || args._.length !== 3 || args._[1] !== opts.action ||
-        String(args._[2]) !== opts.id))
-  ) {
+  const positionalTarget = args._.length === 3 && args._[1] === opts.action &&
+    String(args._[2]) === opts.id;
+  const incompatibleOptions = opts.all || opts.remote || opts.input !== undefined;
+  if (!opts.id || (opts.action !== "run" && (!positionalTarget || incompatibleOptions))) {
     throw INVALID_ARGUMENT.create({ detail: `Usage: veryfront schedule ${opts.action} <id>` });
   }
 
