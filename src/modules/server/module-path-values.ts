@@ -183,6 +183,8 @@ interface FunctionCall {
   list?: ASTNode;
   /** The only item that is read. */
   row?: string;
+  /** The hook of the state that the function updates. */
+  state?: ASTNode;
   read(index: number, path: Path): Texts;
 }
 
@@ -192,6 +194,14 @@ interface CallContext {
   depth: number;
   call: FunctionCall;
   parent: CallContext | null;
+}
+
+/** The values that a state gets. */
+interface States {
+  own: readonly (ASTNode | undefined)[];
+  updates: readonly ASTNode[];
+  /** Whether the file shows all of them. */
+  isKnown: boolean;
 }
 
 /** The parts of an object or a list. */
@@ -270,6 +280,13 @@ function joinFixedTexts(code: string): string {
     /(["'])[^"'\\\n]*\1(?:\s*\+\s*(["'])[^"'\\\n]*\2)+/g,
     (texts) => `"${texts.replace(/(["'])\s*\+\s*["']/g, "").slice(1, -1)}"`,
   );
+}
+
+/** Whether a statement returns in all cases, as the last one of a function. */
+function isReturn(node: ASTNode | undefined): boolean {
+  if (!isType(node, "SwitchStatement")) return isType(node, "ReturnStatement");
+  const last = children(node, "cases").at(-1);
+  return !!last && !child(last, "test") && isReturn(children(last, "consequent").at(-1));
 }
 
 function isJoin(node: ASTNode | undefined): boolean {
@@ -412,7 +429,9 @@ export class CodeValues {
   readonly #contexts = new Map<string, CallContext>();
   readonly #functionCalls = new Map<ASTNode, FunctionCall[]>();
   readonly #browserCalls = new Map<ASTNode, readonly FunctionCall[]>();
+  readonly #states = new Map<ASTNode, States>();
   readonly #methodCalls = new Map<Binding, Map<string, ASTNode[]>>();
+  readonly #joinOwners = new Map<ASTNode, readonly ASTNode[]>();
   readonly #passedOwners = new Map<ASTNode, readonly ASTNode[]>();
   #callers = 0;
   #fixedTexts = 0;
@@ -599,19 +618,25 @@ export class CodeValues {
   }
 
   /** List the functions whose parameters a text contains, also through constants. */
-  #listOwners(node: ASTNode, depth = 0): ASTNode[] {
+  #listOwners(node: ASTNode): readonly ASTNode[] {
     const join = this.#findJoin(node);
     if (!join) {
       const owner = this.#findParameter(node)?.owner;
       return owner ? [owner] : [];
     }
-    if (depth >= MAX_CALL_DEPTH) return [];
-    return this.#listVariables(join).flatMap((part) => this.#listOwners(part, depth + 1));
+    let owners = this.#joinOwners.get(join);
+    if (!owners) {
+      this.#joinOwners.set(join, []); // A constant can name itself.
+      owners = [...new Set(this.#listVariables(join).flatMap((part) => this.#listOwners(part)))];
+      this.#joinOwners.set(join, owners);
+    }
+    return owners;
   }
 
   /** The joined text that some code or its constant holds. */
   #findJoin(node: ASTNode): ASTNode | undefined {
-    const value = this.#findValue(node) ?? node;
+    const isChanged = isType(node, "Identifier") && this.#find(node)?.isChanged;
+    const value = isChanged ? node : this.#findValue(node) ?? node;
     return isJoin(value) ? value : undefined;
   }
 
@@ -644,7 +669,8 @@ export class CodeValues {
 
   /** Find the parameter that a name stands for, if it never gets another value. */
   #findParameter(node: ASTNode): ValueSource | undefined {
-    const [source, other] = this.#findRoot(node)?.sources ?? [];
+    const root = this.#findRoot(node);
+    const [source, other] = root?.isChanged ? [] : root?.sources ?? [];
     return source?.owner && !source.omitted && !other ? source : undefined;
   }
 
@@ -1788,12 +1814,8 @@ export class CodeValues {
     const [value] = values;
     const name = this.#readCalled(node);
     if (name === "String") return this.#read(value, path);
-    if (name === "useState") {
-      if (path[0] !== "0") return NOT_KNOWN;
-      const states = [value, ...this.#findSetStates(node)];
-      const values = states.map((state) => this.#readState(state, path.slice(1)));
-      if (!this.#isSetHere(node)) values.push(isRowKey(path[1]) ? OTHER_ROW : NOT_KNOWN);
-      return merge(values);
+    if (name === "useState" || name === "useReducer") {
+      return path[0] === "0" ? this.#readStateHook(node, path.slice(1)) : NOT_KNOWN;
     }
     if (name === "useRef") {
       if (path[0] !== "current") return NOT_KNOWN;
@@ -1803,6 +1825,62 @@ export class CodeValues {
     }
     const callback = name === "useMemo" ? this.#findFunction(value) : undefined;
     return callback ? this.#readReturned(callback, path) : NOT_KNOWN;
+  }
+
+  /** Read a state: its own values, and what updates make of them. */
+  #readStateHook(node: ASTNode, path: Path): Texts {
+    const own = this.#readOwnStates(node, path);
+    for (let context = this.#context; context; context = context.parent) {
+      if (context.call.state === node) return own; // An update gets the state before it.
+    }
+    const read = (index: number, part: Path) =>
+      index === 0 ? this.#readOwnStates(node, part) : NOT_KNOWN;
+    const updates = this.#listStates(node).updates.map((update) => {
+      const owner = this.#findFunction(update) ?? update;
+      const context = this.#getContext({ node: update, owner, state: node, read }, this.#context);
+      return context ? this.#readIn(context, () => this.#readState(update, path)) : NOT_KNOWN;
+    });
+    return merge([own, ...updates]);
+  }
+
+  #readOwnStates(node: ASTNode, path: Path): Texts {
+    return this.#readOnce(node, `state ${path.join("\0")}`, () => {
+      const { own, isKnown } = this.#listStates(node);
+      const values = own.map((state) => this.#readState(state, path));
+      if (!isKnown) values.push(isRowKey(path[0]) ? OTHER_ROW : NOT_KNOWN);
+      return merge(values);
+    });
+  }
+
+  /** List the values of a state. An update makes the next value from the last one. */
+  #listStates(node: ASTNode): States {
+    let states = this.#states.get(node);
+    if (!states) {
+      const [value, start, init] = children(node, "arguments");
+      if (this.#readCalled(node) === "useReducer") {
+        states = { own: [start], updates: value ? [value] : [], isKnown: !init };
+      } else {
+        const sets = this.#findSetStates(node);
+        const updates = sets.filter((set) => this.#isUpdate(node, set)) as ASTNode[];
+        const changed = new Set<ASTNode | undefined>(updates);
+        const own = [value, ...sets.filter((set) => !changed.has(set))];
+        states = { own, updates, isKnown: this.#isSetHere(node) };
+      }
+      this.#states.set(node, states);
+    }
+    return states;
+  }
+
+  /** Whether a new value of a state, such as `list.map(…)`, comes from the state itself. */
+  #isUpdate(node: ASTNode, set: ASTNode | undefined): boolean {
+    const update = this.#findFunction(set);
+    if (children(update, "params").length > 0) return true;
+    const code = update ?? this.#findValue(set) ?? set;
+    const name = children(child(this.#parents.get(node), "id"), "elements")[0];
+    const uses = isType(name, "Identifier") ? this.#find(name)?.references ?? [] : [];
+    this.#steps += uses.length;
+    return code !== undefined && this.#steps <= MAX_STEPS &&
+      uses.some((use) => use.start! >= code.start! && use.end! <= code.end!);
   }
 
   /** Find what is passed to `set` in `const [value, set] = useState(…)`. */
@@ -1911,7 +1989,7 @@ export class CodeValues {
     const body = child(node, "body");
     if (!isType(body, "BlockStatement")) return this.#read(body, path);
     const values = (this.#returns.get(node) ?? []).map((value) => this.#read(value, path));
-    const isDone = isType(children(body, "body").at(-1), "ReturnStatement");
+    const isDone = isReturn(children(body, "body").at(-1));
     return merge(isDone ? values : [EMPTY, ...values]);
   }
 

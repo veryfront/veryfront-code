@@ -685,6 +685,29 @@ describe("browser modules", () => {
     }
   });
 
+  it("reads a state that is updated from its last value", async () => {
+    const files = { "a/x.ts": "", "a/y.ts": "", "b/x.ts": "", "b/y.ts": "" };
+    const toggle = `list.map((row) => row.name === name ? { ...row, open: !row.open } : row)`;
+    for (
+      const [hook, update] of [
+        [`useState(rows)`, `(list) => ${toggle}`],
+        [`useState(rows)`, toggle],
+        [`useState(rows)`, `(list) => list.filter((row) => row.name !== name)`],
+        [`useReducer((list, name) => ${toggle}, rows)`, `name`],
+      ] as const
+    ) {
+      const page = `import { useReducer, useState } from "react";
+        const rows = [{ dir: "a", name: "x" }, { dir: "b", name: "y" }];
+        export default ({ name }) => {
+          const [list, setList] = ${hook};
+          return <p onClick={() => setList(${update})}>{list.map((row) =>
+            <script type="module" src={"/_vf_modules/" + row.dir + "/" + row.name + ".js"} />)}</p>;
+        };`;
+      const paths = await collectPaths({ ...files, "pages/index.tsx": page });
+      assertEquals(paths, ["a/x.ts", "b/y.ts", "pages/index.tsx"], hook + update);
+    }
+  });
+
   it("completes addresses only for calls in browser code", async () => {
     const helpers = [
       `const url = (name) => "/_vf_modules/" + name;`,
@@ -999,6 +1022,13 @@ describe("browser modules", () => {
         ],
         [url, script(`url(".private", name)`), inline(".private"), none],
         [url, script(`url(other, name)`), inline("${other}"), none],
+        [
+          `const url = (name) => { let base = "/_vf_modules/" + "lib"; base += other;
+            return base + "/" + name + ".js"; };`,
+          script(`url(name)`),
+          "null",
+          none,
+        ],
         [url, script(`url(other, "server/db")`), "null", none],
         [url, script(`url(other ? "lib" : other, name)`), "null", none],
         [
