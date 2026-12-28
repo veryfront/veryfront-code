@@ -195,12 +195,13 @@ async function renderReadableStreamToString(
     // A renderer that ignores AbortSignal may resolve after our deadline.
     // Cancel that late stream instead of leaving its work detached.
     setupPromise.then(
-      (lateStream) => {
+      async (lateStream) => {
         if (!deadline.signal.aborted) return;
-        // Also covers a non-conforming stream that throws during cancellation.
-        new Promise((resolve) => resolve(lateStream.cancel(deadline.signal.reason))).catch(() => {
-          /* expected: a late stream may already be closed */
-        });
+        try {
+          await lateStream.cancel(deadline.signal.reason);
+        } catch {
+          /* expected: a late stream may already be closed, or fail to cancel */
+        }
       },
       () => {
         /* the awaited race below owns setup failures */
