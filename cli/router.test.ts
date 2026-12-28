@@ -702,6 +702,8 @@ describe("cli/router helpers", () => {
         assertEquals(code, 0);
         const help = consoleOutput.join("\n");
         assertStringIncludes(help, "veryfront env list");
+        assertStringIncludes(help, "--name <name>");
+        assertStringIncludes(help, "veryfront env list --name preview");
         assertStringIncludes(help, "veryfront env token --env production");
         assertStringIncludes(help, "--project");
         assertStringIncludes(help, "--dir");

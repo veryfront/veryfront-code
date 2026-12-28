@@ -9,6 +9,10 @@ export const envHelp: CommandHelp = {
   subcommands: ENV_SUBCOMMANDS,
   options: [
     {
+      flag: "--name <name>",
+      description: "Filter the list by exact environment name",
+    },
+    {
       flag: "-e, --env, --environment <name>",
       description: "Environment the token can access (required for token)",
     },
@@ -27,6 +31,7 @@ export const envHelp: CommandHelp = {
   ],
   examples: [
     "veryfront env list",
+    "veryfront env list --name preview",
     "veryfront env list --project my-app --json",
     "veryfront env token --env production",
     "veryfront env token --env staging --project my-app",

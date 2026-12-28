@@ -213,6 +213,51 @@ describe("veryfront env list", () => {
     }
   });
 
+  it("requests the exact name and prints the matching record in both modes", async () => {
+    const preview = { ...environments[0]!, name: "preview" };
+    const { calls, listDependencies } = mockList([preview]);
+    const args = ["env", "list", "--name", "preview"];
+    const request = {
+      path: "/projects/linked-id/environments",
+      params: { limit: "100", name: "preview" },
+    };
+    setJsonMode(false);
+    const human = await captureConsole(() =>
+      handleEnvCommand(parseCliArgs(args), listDependencies)
+    );
+    assertEquals(calls.at(-1), request);
+    assertEquals(human, { stdout: ["preview  app.example.test  release release-1"], stderr: [] });
+
+    setJsonMode(true);
+    try {
+      const json = await captureConsole(() =>
+        handleEnvCommand(parseCliArgs([...args, "--json"]), listDependencies)
+      );
+      assertEquals(calls.at(-1), request);
+      assertEquals(json.stderr, []);
+      assertEquals(JSON.parse(json.stdout.join("\n")), {
+        success: true,
+        command: "env",
+        data: { environments: [preview] },
+      });
+    } finally {
+      setJsonMode(false);
+    }
+  });
+
+  it("succeeds with an empty list for an unknown name", async () => {
+    const { calls, listDependencies } = mockList([]);
+    setJsonMode(false);
+    const output = await captureConsole(() =>
+      handleEnvCommand(parseCliArgs(["env", "list", "--name", "missing"]), listDependencies)
+    );
+    assertEquals(calls.at(-1), {
+      path: "/projects/linked-id/environments",
+      params: { limit: "100", name: "missing" },
+    });
+    assertEquals(output, { stdout: ["No environments."], stderr: [] });
+  });
+
   it("prints a clear empty result in both modes", async () => {
     const { listDependencies } = mockList([]);
     setJsonMode(false);
