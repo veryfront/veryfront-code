@@ -65,8 +65,11 @@
  * allocates faster than one sampling interval can still exhaust the process.
  * Hard limits require a separate process or container with an enforced limit.
  * A worker that runs in a runner process is measured directly instead: the
- * runner reports its resident memory, and the same budget bounds how far that
- * figure has grown since the runner connected. A runtime decides how it
+ * host reads its resident memory every `runnerMemorySampleIntervalMs`, or uses
+ * the runner's own report from the last second where it cannot, and the same
+ * budget bounds how far that figure has grown since the runner connected. This
+ * too is a guard with a delay: a runner can pass its budget by what it takes on
+ * between two samples, and a host that is busy samples late. A runtime decides how it
  * accounts resident memory, so the absolute figure is not comparable across
  * runtimes, while the growth over the runner's own start is.
  * `runnerMemoryTotalBudgetBytes` adds a total over all runners: past it, idle
@@ -166,6 +169,7 @@ const WORKER_POOL_CONFIG_KEYS = new Set([
   "requestWallTimeMs",
   "workerMemoryBudgetBytes",
   "memorySampleIntervalMs",
+  "runnerMemorySampleIntervalMs",
   "runnerMemoryTotalBudgetBytes",
   "runnerCpuBudgetMs",
   "runnerCpuWindowMs",
@@ -252,6 +256,13 @@ export interface WorkerPoolLimitConfig extends RouteStreamLimits {
   /** Interval between process memory samples (default: 250). */
   memorySampleIntervalMs: number;
   /**
+   * Interval between checks of each runner process against
+   * `workerMemoryBudgetBytes` (default: 50). Shorter than
+   * `memorySampleIntervalMs`, because a runner can take on more than a
+   * gigabyte in a second.
+   */
+  runnerMemorySampleIntervalMs: number;
+  /**
    * Memory all runner processes together may hold before the pool retires
    * idle runners, least recently used first; 0 sets no total (default: 0).
    * This total is about the memory the host has handed out, so a runner
@@ -303,6 +314,7 @@ export const DEFAULT_WORKER_POOL_LIMITS: Readonly<
   queueTimeoutMs: 10_000,
   workerMemoryBudgetBytes: 512 * MIB,
   memorySampleIntervalMs: 250,
+  runnerMemorySampleIntervalMs: 50,
   runnerMemoryTotalBudgetBytes: 0,
   runnerCpuBudgetMs: 0,
   runnerCpuWindowMs: 10_000,
@@ -452,6 +464,13 @@ function workKindOf(request: WorkerRequest): WorkerWorkKind {
   if (request.type === "fetch-data") return "data";
   if (request.type === "run-work") return request.kind;
   return "api";
+}
+
+/** A runner process within its own budget, with what it counts for in the total. */
+interface MeasuredRunner {
+  projectId: string;
+  entry: PoolEntry;
+  bytes: number;
 }
 
 interface PoolEntry {
@@ -955,6 +974,7 @@ export class WorkerPool {
   private cleanupInterval: ReturnType<typeof setInterval> | undefined;
   private healthCheckInterval: ReturnType<typeof setInterval> | undefined;
   private memoryInterval: ReturnType<typeof setInterval> | undefined;
+  private runnerMemoryInterval: ReturnType<typeof setInterval> | undefined;
 
   constructor(
     config: Partial<WorkerPoolConfig & WorkerPoolLimitConfig> = {},
@@ -1048,6 +1068,14 @@ export class WorkerPool {
         valueOrDefault(
           input.memorySampleIntervalMs,
           DEFAULT_WORKER_POOL_LIMITS.memorySampleIntervalMs,
+        ),
+        MAX_TIMER_DELAY_MS,
+      ),
+      runnerMemorySampleIntervalMs: requirePositivePoolInteger(
+        "runnerMemorySampleIntervalMs",
+        valueOrDefault(
+          input.runnerMemorySampleIntervalMs,
+          DEFAULT_WORKER_POOL_LIMITS.runnerMemorySampleIntervalMs,
         ),
         MAX_TIMER_DELAY_MS,
       ),
@@ -1203,6 +1231,7 @@ export class WorkerPool {
         ? [...normalizedReadPaths, ...getSourceRunnerReadPaths()]
         : normalizedReadPaths,
     );
+    if (runner === "process") this.startRunnerMemorySampling();
     if (runner === "process" && this.config.runnerSpareCount > 0) {
       this.runnerSpares ??= this.createRunnerSpares(this.config.runnerSpareCount);
     }
@@ -1681,6 +1710,8 @@ export class WorkerPool {
     this.cleanupInterval = undefined;
     this.healthCheckInterval = undefined;
     this.memoryInterval = undefined;
+    if (this.runnerMemoryInterval) clearInterval(this.runnerMemoryInterval);
+    this.runnerMemoryInterval = undefined;
 
     for (const queued of this.queue.splice(0)) {
       this.settleQueued(queued);
@@ -1731,6 +1762,16 @@ export class WorkerPool {
     unrefTimer(this.memoryInterval);
   }
 
+  /** Runs once the pool has had a runner process; there is nothing to check before. */
+  private startRunnerMemorySampling(): void {
+    if (this.runnerMemoryInterval !== undefined) return;
+    this.runnerMemoryInterval = setInterval(() => {
+      this.enforceRunnerMemoryBudgets();
+    }, this.config.runnerMemorySampleIntervalMs);
+
+    unrefTimer(this.runnerMemoryInterval);
+  }
+
   /**
    * Attribute process memory growth since the last sample to the workers that
    * were busy in that interval, in proportion to busy time, and terminate a
@@ -1742,6 +1783,10 @@ export class WorkerPool {
    * nothing, so a quiet project is never charged for another's allocation.
    */
   private sampleMemory(): void {
+    // Runners have measures of their own, so their limits do not depend on the
+    // host's figures being available.
+    this.enforceRunnerMemoryTotal(this.enforceRunnerMemoryBudgets());
+    this.enforceRunnerCpuBudgets();
     let sample: WorkerPoolMemorySample;
     try {
       sample = this.readMemoryUsage();
@@ -1749,8 +1794,6 @@ export class WorkerPool {
       logger.debug("Process memory statistics unavailable for worker guard", { error });
       return;
     }
-    this.enforceRunnerMemoryBudgets();
-    this.enforceRunnerCpuBudgets();
     const now = Date.now();
     const previous = this.lastMemorySample;
     const intervalStart = this.lastMemorySampleAt;
@@ -1811,8 +1854,8 @@ export class WorkerPool {
    * of it from before the runner connected is the part a sandboxed runtime
    * inflates, so that part counts up to `RUNNER_START_MEMORY_LIMIT_BYTES`.
    */
-  private enforceRunnerMemoryBudgets(): void {
-    const measured: Array<{ projectId: string; entry: PoolEntry; bytes: number }> = [];
+  private enforceRunnerMemoryBudgets(): MeasuredRunner[] {
+    const measured: MeasuredRunner[] = [];
     // Map iteration tolerates the deletions a breach makes.
     for (const [projectId, entry] of this.pool) {
       let bytes: number | undefined;
@@ -1845,7 +1888,7 @@ export class WorkerPool {
         ),
       );
     }
-    this.enforceRunnerMemoryTotal(measured);
+    return measured;
   }
 
   /**
@@ -1902,9 +1945,7 @@ export class WorkerPool {
    * retired, least recently used first, until the rest fit. A busy runner is
    * never stopped for the total: its own budget is the limit on it.
    */
-  private enforceRunnerMemoryTotal(
-    measured: Array<{ projectId: string; entry: PoolEntry; bytes: number }>,
-  ): void {
+  private enforceRunnerMemoryTotal(measured: MeasuredRunner[]): void {
     const budget = this.config.runnerMemoryTotalBudgetBytes;
     if (budget === 0) return;
     let total = 0;
@@ -3221,6 +3262,7 @@ function getHostPoolLimits(maxPoolSize: number): Partial<WorkerPoolLimitConfig> 
     ["requestWallTimeMs", "WORKER_REQUEST_WALL_TIME_MS", MAX_TIMER_DELAY_MS],
     ["workerMemoryBudgetBytes", "WORKER_MEMORY_BUDGET_BYTES"],
     ["memorySampleIntervalMs", "WORKER_MEMORY_SAMPLE_INTERVAL_MS", MAX_TIMER_DELAY_MS],
+    ["runnerMemorySampleIntervalMs", "WORKER_RUNNER_MEMORY_SAMPLE_INTERVAL_MS", MAX_TIMER_DELAY_MS],
     ["runnerCpuWindowMs", "WORKER_RUNNER_CPU_WINDOW_MS", MAX_TIMER_DELAY_MS],
     ["streamIdleTimeoutMs", "WORKER_STREAM_IDLE_TIMEOUT_MS", MAX_TIMER_DELAY_MS],
     ["streamTotalTimeoutMs", "WORKER_STREAM_TOTAL_TIMEOUT_MS", MAX_TIMER_DELAY_MS],

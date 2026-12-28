@@ -50,6 +50,11 @@ export interface ProjectRunnerProcessOptions {
   startTimeoutMs?: number;
   /** How long a connected runner may go without reporting its memory. */
   memoryReportTimeoutMs?: number;
+  /**
+   * Override for tests: reads a process's resident memory in bytes. Throws,
+   * or returns undefined, when it cannot.
+   */
+  readProcessMemory?: (pid: number) => number | undefined;
 }
 
 /**
@@ -166,6 +171,18 @@ function runnerEnvironment(): Record<string, string> {
   return env;
 }
 
+/**
+ * Resident memory of a process as the kernel counts it, in bytes. Only Linux
+ * offers it as a file; elsewhere the runner's own reports are all there is.
+ * `status` gives it in kB, so the page size does not matter. A process that
+ * has exited but was not collected yet has no such line.
+ */
+function readProcessResidentMemory(pid: number): number | undefined {
+  if (Deno.build.os !== "linux") return undefined;
+  const line = /^VmRSS:\s+(\d+) kB$/m.exec(Deno.readTextFileSync(`/proc/${pid}/status`));
+  return line === null ? undefined : Number(line[1]) * 1024;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -209,6 +226,9 @@ export class ProjectRunnerProcess {
   private cpuMicros: number | undefined = undefined;
   private memoryReportDueAt: number | null = null;
   private readonly memoryReportTimeoutMs: number;
+  private readonly readProcessMemory: (pid: number) => number | undefined;
+  /** Whether the host has read, or failed to read, this runner's memory itself. */
+  private directMemoryRead: "untried" | "worked" | "failed" = "untried";
   private readonly exit = Promise.withResolvers<void>();
   private spawned = false;
   private cleanup: Promise<void> = Promise.resolve();
@@ -228,6 +248,7 @@ export class ProjectRunnerProcess {
     this.startTimeoutMs = options.startTimeoutMs ?? PROJECT_RUNNER_START_TIMEOUT_MS;
     this.memoryReportTimeoutMs = options.memoryReportTimeoutMs ??
       PROJECT_RUNNER_MEMORY_REPORT_TIMEOUT_MS;
+    this.readProcessMemory = options.readProcessMemory ?? readProcessResidentMemory;
   }
 
   /**
@@ -306,22 +327,57 @@ export class ProjectRunnerProcess {
   }
 
   /**
-   * Resident memory of the runner process in bytes, as the runner last
-   * reported it. Returns undefined while there is no connected runner. Throws
-   * when a connected runner has stopped reporting.
+   * The runner's resident memory as the host reads it now, or undefined when
+   * it cannot. The runner's reports then stay the measure, so a failed read
+   * makes the figure older, never absent.
+   */
+  private readDirectMemoryBytes(): number | undefined {
+    const pid = this.child?.pid;
+    if (pid === undefined) return undefined;
+    let bytes: number | undefined;
+    let cause: unknown;
+    try {
+      bytes = this.readProcessMemory(pid);
+    } catch (error) {
+      cause = error;
+    }
+    if (bytes !== undefined && Number.isSafeInteger(bytes) && bytes > 0) {
+      this.directMemoryRead = "worked";
+      return bytes;
+    }
+    // One read can fail because the runner is just ending. A runner whose
+    // memory was never readable points at the host, so that is worth a warning.
+    if (this.directMemoryRead === "untried") {
+      this.directMemoryRead = "failed";
+      if (cause !== undefined) {
+        logger.warn("Runner memory cannot be read directly; using the runner's reports", {
+          error: cause,
+        });
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * Resident memory of the runner process in bytes: read by the host where the
+   * system offers it, otherwise as the runner last reported it. Returns
+   * undefined while there is no connected runner or before its first report.
+   * Throws when a connected runner has stopped reporting, whether or not the
+   * host can read the figure itself.
    */
   readMemoryBytes(): number | undefined {
     if (this.ended || this.memoryReportDueAt === null) return undefined;
     if (Date.now() > this.memoryReportDueAt) {
       throw new Error("Project runner stopped reporting its memory");
     }
-    return this.memoryBytes;
+    if (this.memoryBytes === undefined) return undefined;
+    return this.readDirectMemoryBytes() ?? this.memoryBytes;
   }
 
   /**
    * Resident memory the runner process has taken on since it connected, in
-   * bytes: its last report minus the first one, which it sends before it
-   * creates the worker. Returns undefined while there is no connected runner,
+   * bytes: the current figure minus the one it started from. The start is the
+   * runner's first report, which it sends before it creates the worker. Returns undefined while there is no connected runner,
    * and throws when a connected runner has stopped reporting, as
    * {@link readMemoryBytes} does.
    *
@@ -342,7 +398,7 @@ export class ProjectRunnerProcess {
   readMemoryGrowthBytes(): number | undefined {
     const bytes = this.readMemoryBytes();
     if (bytes === undefined) return undefined;
-    // A report that is smaller than the baseline is memory given back, not
+    // A figure that is smaller than the baseline is memory given back, not
     // growth; the budget is about what a runner has taken on beyond its start.
     return Math.max(0, bytes - (this.baselineMemoryBytes ?? bytes));
   }
@@ -375,7 +431,9 @@ export class ProjectRunnerProcess {
     this.memoryBytes = bytes;
     // The first report is the runner's own start-up cost, which the runtime
     // decides; every later one is measured against it.
-    this.baselineMemoryBytes ??= bytes;
+    // A busy host can handle the report late, when the runner already holds
+    // more, so its own reading only ever lowers the baseline.
+    this.baselineMemoryBytes ??= Math.min(bytes, this.readDirectMemoryBytes() ?? bytes);
     this.cpuMicros = cpuMicros;
     this.memoryReportDueAt = Date.now() + this.memoryReportTimeoutMs;
   }
