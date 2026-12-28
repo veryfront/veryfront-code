@@ -1793,5 +1793,43 @@ describe("logger", () => {
 
       assertEquals(received, ["custom debug", "custom info"]);
     });
+
+    it("contains a request logger whose prototype cannot be read on a disabled-level call", async () => {
+      const received: string[] = [];
+      const record = (message: string) => received.push(message);
+      const target: Logger = {
+        debug: record,
+        info: record,
+        warn: record,
+        error: record,
+        time: (_label, fn) => fn(),
+        child: () => target,
+        component: () => target,
+      };
+      const unclassifiable = new Proxy(target, {
+        getPrototypeOf() {
+          throw new Error("prototype trap");
+        },
+      });
+      const { proxy: revoked, revoke } = Proxy.revocable(target, {});
+      revoke();
+
+      await withLogLevel("ERROR", async () => {
+        await runWithRequestContextAsync({ logger: unclassifiable, requestId: "req-trap" }, () => {
+          serverLogger.debug("trap debug");
+          serverLogger.component("ssr").info("trap info");
+          return Promise.resolve();
+        });
+        await runWithRequestContextAsync({ logger: revoked, requestId: "req-revoked" }, () => {
+          serverLogger.debug("revoked debug");
+          serverLogger.component("ssr").info("revoked info");
+          return Promise.resolve();
+        });
+      });
+
+      // The trapped logger is still invoked; the revoked one falls back
+      // without throwing out of the log call.
+      assertEquals(received, ["trap debug", "trap info"]);
+    });
   });
 });

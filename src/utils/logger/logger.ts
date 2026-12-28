@@ -938,13 +938,20 @@ const METHOD_LOG_LEVEL: Readonly<Record<ContextAwareLogMethod, LogLevel>> = {
  * True when the call can be dropped before any logger is constructed: the
  * level is disabled and every logger that would receive it is a ConsoleLogger,
  * whose dispatch returns at the same level check before emitting anything.
- * Custom request loggers are still invoked so their behavior is unchanged.
+ * Custom request loggers are still invoked so their behavior is unchanged,
+ * and so are request loggers the brand check cannot classify.
  */
 function isDisabledForConsoleLoggers(base: Logger, method: ContextAwareLogMethod): boolean {
   if (!(base instanceof ConsoleLogger)) return false;
   if (isLogLevelEnabled(METHOD_LOG_LEVEL[method])) return false;
-  const requestLogger = withRequestLogger(base);
-  return requestLogger === base || requestLogger instanceof ConsoleLogger;
+  try {
+    const requestLogger = withRequestLogger(base);
+    return requestLogger === base || requestLogger instanceof ConsoleLogger;
+  } catch {
+    // A request logger that cannot be classified (a revoked proxy, a throwing
+    // prototype trap) keeps the guarded dispatch path.
+    return false;
+  }
 }
 
 function invokeContextAwareLog(
