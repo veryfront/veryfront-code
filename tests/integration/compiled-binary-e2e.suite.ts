@@ -2774,6 +2774,95 @@ export default function ClientPage({ greeting }: { greeting?: string }) {
     );
   });
 
+  it("shows Head entries and metadata inside an html layout", async () => {
+    const projectDir = await createTestProject("app-worker-html-head", "", {
+      "app/layout.tsx": `import { Head } from "veryfront/head";
+const sample = "'</head><body class=sample></body>'";
+export default function RootLayout({ children }: { children: React.ReactNode }) {
+  return (
+    <html lang="de">
+      <head>
+        <title>Authored</title>
+        <Head><meta name="from-layout" content="yes" /></Head>
+        <script type="text/plain" dangerouslySetInnerHTML={{ __html: sample }} />
+      </head>
+      <body className="own"><main id="layout-main">{children}</main></body>
+    </html>
+  );
+}
+`,
+      "app/page.tsx": `"use client";
+import { useEffect, useState } from "react";
+import { Head } from "veryfront/head";
+export default function ClientPage() {
+  const [count, setCount] = useState(0);
+  const [hydrated, setHydrated] = useState(false);
+  useEffect(() => setHydrated(true), []);
+  return (
+    <section>
+      <Head><title>{"Clicks " + count}</title></Head>
+      <button
+        id="counter"
+        data-hydrated={hydrated ? "yes" : "no"}
+        onClick={() => setCount((value) => value + 1)}
+      >
+        Count: {count}
+      </button>
+    </section>
+  );
+}
+`,
+      "app/plain/page.tsx": `export default function Page() { return <p id="plain">plain</p>; }\n`,
+      "app/about/page.mdx": `---
+title: About us
+description: Who we are
+---
+
+# About
+`,
+    });
+    await Deno.remove(join(projectDir, "pages"), { recursive: true });
+    await configureBrowserEsmProject(projectDir, { router: "app" });
+
+    await withServer(
+      projectDir,
+      async (server) => {
+        await withBrowserPageAgainstServer(server, async ({ page, diagnostics }) => {
+          const assertHead = async (title: string) => {
+            await page.waitForFunction((expected: string) => document.title === expected, title);
+            assertEquals(await page.locator("title").count(), 1);
+            assertEquals(await page.locator('head > meta[name="from-layout"]').count(), 1);
+            assertEquals(await page.getAttribute("body", "class"), "own");
+            assertEquals(
+              await page.locator("head > script").first().textContent(),
+              "'</head><body class=sample></body>'",
+            );
+          };
+          await assertCounterHydration(page, {
+            expectedCounterCount: 1,
+            assertBeforeClick: () => assertHead("Clicks 0"),
+            assertAfterClick: () => assertHead("Clicks 1"),
+          });
+          await page.goto(new URL("/plain", page.url()).href);
+          await assertHead("Authored");
+          await page.goto(new URL("/about", page.url()).href);
+          await assertHead("About us");
+          assertEquals(
+            await page.getAttribute('head > meta[name="description"]', "content"),
+            "Who we are",
+          );
+          assertNoBrowserHydrationErrors(diagnostics);
+        });
+      },
+      "production",
+      {
+        WORKER_ISOLATION_ENABLED: "1",
+        WORKER_ISOLATION_DATA: "1",
+        WORKER_ISOLATION_SSR: "1",
+      },
+    );
+  });
+
   it("renders async server components", async () => {
     const page = (body: string) =>
       `import { Head } from "veryfront/head";

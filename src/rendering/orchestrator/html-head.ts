@@ -19,9 +19,18 @@ import {
   type ManagedHeadDescriptor,
   normalizeManagedHeadString,
   scriptIdentityKeysFromRecord,
+  serializeManagedHeadPayload,
 } from "#veryfront/html/managed-head-protocol.ts";
+import { readDocumentStructure } from "#veryfront/html/document-structure.ts";
+import { DEFAULT_DOCUMENT_TITLE } from "#veryfront/html/metadata-extraction.ts";
+import {
+  buildStructuredManagedHeadDescriptors,
+  generateSelectedHeadTags,
+} from "#veryfront/html/tag-generators.ts";
+import type { HTMLMetadata } from "#veryfront/transforms/mdx/types.ts";
 import {
   buildAttributes,
+  escapeHTML,
   escapeInlineScriptContent,
   escapeInlineStyleContent,
 } from "#veryfront/html/html-escape.ts";
@@ -418,6 +427,120 @@ export function buildCollectedHeadDescriptors(
   }
 
   return descriptors;
+}
+
+/** Describe the whole head of a page for navigation in the browser. */
+export function buildManagedHeadPayload(
+  metadata: HTMLMetadata,
+  title: string,
+  head: CollectedHead | undefined,
+): string {
+  return serializeManagedHeadPayload([
+    ...buildStructuredManagedHeadDescriptors(metadata, title),
+    ...buildCollectedHeadDescriptors(head),
+  ]);
+}
+
+const HEAD_MARKER_PATTERN = /<div\b[^>]*\sdata-veryfront-head="1"[^>]*><\/div>/y;
+
+/**
+ * A `<Head>` leaves an empty marker where it was rendered. Within the head of a
+ * document a browser would end the head there, so move it into the body.
+ */
+export function moveHeadMarkersIntoBody(html: string): string {
+  let markers = "";
+  let rest = html;
+  for (;;) {
+    const { bodyStart } = readDocumentStructure(rest);
+    if (bodyStart === undefined) return html;
+    HEAD_MARKER_PATTERN.lastIndex = bodyStart;
+    const marker = HEAD_MARKER_PATTERN.exec(rest)?.[0];
+    if (!marker) return rest.slice(0, bodyStart) + markers + rest.slice(bodyStart);
+    markers += marker;
+    rest = rest.slice(0, bodyStart) + rest.slice(bodyStart + marker.length);
+  }
+}
+
+/** Leave out the metadata that the document already shows through a placeholder. */
+function withoutPlacedMetadata(metadata: HTMLMetadata, template: string): HTMLMetadata {
+  const places = (name: string) => new RegExp(`{{\\s*${name}\\s*}}`, "i").test(template);
+  return {
+    ...metadata,
+    ...(places("meta") &&
+      { description: "", viewport: undefined, themeColor: undefined, meta: [] }),
+    ...(places("links") && { links: [], icons: [] }),
+    ...(places("styles") && { styles: [] }),
+    ...(places("scripts") && { scripts: [] }),
+  };
+}
+
+function headElementSingletonKey(
+  tagName: string,
+  attributes: HeadRecord,
+): string | undefined {
+  if (tagName === "title") return "title";
+  if (tagName === "meta") return headMetaSingletonKeyFromRecord(attributes);
+  if (tagName === "link") return headLinkSingletonKeyFromRecord(attributes);
+  return undefined;
+}
+
+/**
+ * Add the page's metadata and `<Head>` entries to a head that the author wrote.
+ * They have the same precedence as in the framework's own document: `<Head>`,
+ * then metadata, then the author's tags. A default only fills a gap.
+ */
+export function applyHeadToDocument(
+  html: string,
+  options: {
+    /** The document before its placeholders were replaced. */
+    readonly template: string;
+    readonly metadata: HTMLMetadata;
+    readonly head: CollectedHead | undefined;
+    readonly nonce?: string;
+  },
+): string {
+  const { headEnd, headElements } = readDocumentStructure(html);
+  if (headEnd === undefined) return html;
+
+  const { head, nonce } = options;
+  const metadata = withoutPlacedMetadata(options.metadata, options.template);
+  const title = metadata.title ?? DEFAULT_DOCUMENT_TITLE;
+  const authored = headElements.map(({ tagName, attributes, start, end }) => ({
+    key: headElementSingletonKey(tagName, attributes),
+    start,
+    end,
+  }));
+  const authoredKeys = new Set(authored.map(({ key }) => key));
+  const headKeys = new Set(
+    buildCollectedHeadDescriptors(head).map((descriptor) => descriptor.singletonKey),
+  );
+  const replacedKeys = new Set(headKeys);
+  const isDefault = (key: string) =>
+    (key === "title" && title === DEFAULT_DOCUMENT_TITLE) ||
+    (key === "meta:viewport" && typeof metadata.viewport !== "string");
+
+  const metadataTags = generateSelectedHeadTags(metadata, title, ({ singletonKey }) => {
+    if (singletonKey === undefined) return true;
+    if (headKeys.has(singletonKey)) return false;
+    if (isDefault(singletonKey) && authoredKeys.has(singletonKey)) return false;
+    replacedKeys.add(singletonKey);
+    return true;
+  });
+  const { scripts, other } = buildHeadElements(head, nonce);
+  const headTitle = head?.title === undefined
+    ? ""
+    : `<title ${HEAD_PROVENANCE_ATTRIBUTE}="true">${escapeHTML(head.title)}</title>`;
+
+  let result = "";
+  let index = 0;
+  for (const { key, start, end } of authored) {
+    if (key === undefined || !replacedKeys.has(key)) continue;
+    result += html.slice(index, start);
+    index = end;
+  }
+  const tags = [headTitle, metadataTags, scripts, other].filter(Boolean);
+  return result + html.slice(index, headEnd) +
+    tags.map((tag) => `${tag}\n`).join("") + html.slice(headEnd);
 }
 
 export function mergeFrontmatter(context: FrontmatterContextLike): MDXFrontmatter {

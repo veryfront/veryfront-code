@@ -100,7 +100,8 @@ function readAttributeValue(
   return { value: tag.slice(valueStart, index), end: index };
 }
 
-function findAttribute(tag: string, attributeName: string): ParsedAttribute | undefined {
+/** Read an attribute of an opening tag, without decoding its value. */
+export function findAttribute(tag: string, attributeName: string): ParsedAttribute | undefined {
   const closeIndex = tag.lastIndexOf(">");
   if (closeIndex <= 0) return undefined;
 

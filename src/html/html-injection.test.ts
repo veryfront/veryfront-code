@@ -1,5 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertExists } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertExists, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { injectHTMLContent } from "./html-injection.ts";
 import type { HTMLMetadata } from "#veryfront/transforms/mdx/types.ts";
@@ -234,6 +234,31 @@ describe("html/html-injection", () => {
         });
         assertEquals(extractHydrationData(prepared), { params });
       }
+    });
+
+    it("leaves scripts that contain document tags as they are", () => {
+      const script = "<script>const sample = '</head><body class=x></body>';</script>";
+      const result = injectHTMLContent(
+        `<html><head>${script}</head><body>${script}<p>Page</p></body></html>`,
+        "",
+        {},
+        {
+          mode: "production",
+          slug: "page",
+          environment: "preview",
+          importMapJson: `{"imports":{"a":"$'"}}`,
+          hydrationData: '{"props":{"text":"$&"}}',
+        },
+      );
+
+      assertEquals(result.split(script).length, 3);
+      assertStringIncludes(result, `"a":"$'"`);
+      assertStringIncludes(
+        result,
+        `<body><script id="veryfront-hydration-data" type="application/json">{"props":{"text":"$&"}}</script>${script}`,
+      );
+      assertStringIncludes(result.slice(result.indexOf("<p>Page</p>")), "/_veryfront/");
+      assertEquals(result.endsWith("</body></html>"), true);
     });
 
     it("injects a minimal dependency snapshot for non-client full documents", () => {

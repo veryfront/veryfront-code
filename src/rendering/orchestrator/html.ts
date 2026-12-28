@@ -3,19 +3,19 @@ import { getExtensionName } from "#veryfront/utils/path-utils.ts";
 import type { HTMLGenerationOptions } from "#veryfront/html";
 import {
   buildImportMapJson,
-  buildStructuredManagedHeadDescriptors,
   escapeHTML,
   extractHTMLMetadata,
   generateHTMLShellParts,
   injectHTMLContent,
   isFullHTMLDocument,
 } from "#veryfront/html";
+import { insertAtHeadEnd } from "#veryfront/html/document-structure.ts";
 import { buildNonceAttribute } from "#veryfront/html/html-escape.ts";
+import { DEFAULT_DOCUMENT_TITLE } from "#veryfront/html/metadata-extraction.ts";
 import {
   HEAD_PROVENANCE_ATTRIBUTE,
   HEAD_SHELL_PROVENANCE_ATTRIBUTE,
   headMetaSingletonKeyFromRecord,
-  serializeManagedHeadPayload,
 } from "#veryfront/html/managed-head-protocol.ts";
 import type { MDXFrontmatter } from "#veryfront/transforms/mdx/types.ts";
 import type { RenderMetadata } from "#veryfront/types";
@@ -29,7 +29,6 @@ import { getReadyManifestForRenderAsync } from "#veryfront/release-assets/manife
 import type { ReleaseAssetManifest } from "#veryfront/release-assets/manifest-schema.ts";
 import { resolveProjectReactVersion } from "#veryfront/transforms/esm/package-registry.ts";
 import { profilePhase, profileSyncPhase } from "#veryfront/observability";
-import { NOT_SUPPORTED } from "#veryfront/errors";
 import {
   hasImmutableReleaseHydrationRuntime,
   resolveProdHydrationModulePath,
@@ -46,10 +45,12 @@ import {
   startProjectCSSPreparation,
 } from "./html-project-css.ts";
 import {
-  buildCollectedHeadDescriptors,
+  applyHeadToDocument,
   buildHeadElements as buildCollectedHeadElements,
+  buildManagedHeadPayload,
   mergeCollectedHeadWithShell,
   mergeFrontmatter as mergeCollectedFrontmatter,
+  moveHeadMarkersIntoBody,
   resolveCommittedHeadFromHTML,
 } from "./html-head.ts";
 import { mergeImportedCSS as mergeImportedProjectCss } from "./html-imported-css.ts";
@@ -99,19 +100,6 @@ export function resolveErrorContentSourceParameters(
     ),
     releaseId,
   };
-}
-
-function hasCollectedHeadEntries(
-  head: HTMLGenerationContext["collectedHead"],
-): boolean {
-  return head !== undefined && (
-    head.title !== undefined ||
-    head.description !== undefined ||
-    head.metas.length > 0 ||
-    head.links.length > 0 ||
-    head.styles.length > 0 ||
-    head.scripts.length > 0
-  );
 }
 
 function toShellFrontmatter(
@@ -270,7 +258,7 @@ function injectThemePersistenceScript(
   enabled: boolean | undefined,
   nonce?: string,
 ): string {
-  if (!enabled || !colorScheme || !/<\/head>/i.test(html)) return html;
+  if (!enabled || !colorScheme) return html;
   if (html.includes(`localStorage.setItem('theme','${colorScheme}')`)) return html;
 
   const nonceAttr = buildNonceAttribute(nonce);
@@ -278,7 +266,7 @@ function injectThemePersistenceScript(
 (function(){try{localStorage.setItem('theme','${colorScheme}')}catch(e){/* SILENT: localStorage may be unavailable */}})();
 </script>`;
 
-  return html.replace(/<\/head>/i, `${script}\n</head>`);
+  return insertAtHeadEnd(html, script);
 }
 
 export class HTMLGenerator {
@@ -399,12 +387,6 @@ export class HTMLGenerator {
   private async handleFullHTMLDocument(
     context: HTMLGenerationContext,
   ): Promise<string> {
-    if (hasCollectedHeadEntries(context.collectedHead)) {
-      throw NOT_SUPPORTED.create({
-        detail:
-          "React <Head> cannot be combined with a component-authored full HTML document; declare that document head directly",
-      });
-    }
     const mergedFrontmatter = mergeCollectedFrontmatter(context);
     const hasReleaseIdentity = hasImmutableReleaseHydrationRuntime(
       resolveReleaseId(context.options),
@@ -417,13 +399,21 @@ export class HTMLGenerator {
       () => this.buildHTMLOptions(context, mergedFrontmatter, hasReleaseIdentity || hasPageIsland),
     );
     const projectCSSPromise = startProjectCSSPreparation(context, htmlOptions);
-    const metadata = extractHTMLMetadata(
+    const layoutFrontmatter = (context.layoutBundle?.frontmatter || {}) as MDXFrontmatter;
+    const { frontmatter, emissionHead } = mergeCollectedHeadWithShell(
       mergedFrontmatter,
-      (context.layoutBundle?.frontmatter || {}) as MDXFrontmatter,
+      layoutFrontmatter,
+      context.collectedHead,
     );
-    // Full-document placeholders use the same bounded structured-head contract
-    // as framework shells even though their authored placement is custom.
-    buildStructuredManagedHeadDescriptors(metadata, metadata.title ?? "Veryfront App");
+    const metadata = extractHTMLMetadata(frontmatter, layoutFrontmatter);
+    // Full documents use the same bounded structured-head contract as framework
+    // shells even though their authored placement is custom.
+    const managedHeadPayload = buildManagedHeadPayload(
+      metadata,
+      metadata.title ?? DEFAULT_DOCUMENT_TITLE,
+      emissionHead,
+    );
+    const template = moveHeadMarkersIntoBody(context.html);
 
     const pagePath = context.pageInfo.entity.path;
     const [isClientPage, releaseAssetManifest] = await Promise.all([
@@ -445,7 +435,7 @@ export class HTMLGenerator {
 
     const themedHtml = injectThemePersistenceScript(
       applyExplicitThemeToDocument(
-        context.html,
+        template,
         context.options?.colorScheme,
         context.options?.colorSchemeFromParam,
       ),
@@ -482,15 +472,21 @@ export class HTMLGenerator {
           context.options?.params ?? {},
           context.options?.props ?? {},
           { ...htmlOptions, releaseAssetManifest },
-          { pretty: false },
+          { pretty: false, managedHeadPayload },
         )
         : undefined,
       directories: this.config.config.directories,
     });
+    const fullDocument = applyHeadToDocument(injectedHtml, {
+      template,
+      metadata,
+      head: emissionHead,
+      nonce: context.options?.nonce,
+    });
 
-    if (injectedHtml.trimStart().toLowerCase().startsWith("<!doctype")) return injectedHtml;
+    if (fullDocument.trimStart().toLowerCase().startsWith("<!doctype")) return fullDocument;
 
-    return `<!DOCTYPE html>\n${injectedHtml}`;
+    return `<!DOCTYPE html>\n${fullDocument}`;
   }
 
   private async resolveProjectStylesheetHref(
@@ -573,17 +569,15 @@ export class HTMLGenerator {
       head,
     );
 
-    const completeManagedHeadPayload = serializeManagedHeadPayload([
-      ...buildStructuredManagedHeadDescriptors(
-        extractHTMLMetadata(enrichedFrontmatter, layoutFrontmatter),
-        enrichedFrontmatter.title || "Veryfront App",
-      ),
-      ...buildCollectedHeadDescriptors(emissionHead),
-    ]);
+    const completeManagedHeadPayload = buildManagedHeadPayload(
+      extractHTMLMetadata(enrichedFrontmatter, layoutFrontmatter),
+      enrichedFrontmatter.title || DEFAULT_DOCUMENT_TITLE,
+      emissionHead,
+    );
 
     const { start, end } = await generateHTMLShellParts(
       {
-        title: enrichedFrontmatter.title || "Veryfront App",
+        title: enrichedFrontmatter.title || DEFAULT_DOCUMENT_TITLE,
         description: enrichedFrontmatter.description || "",
         slug: context.slug,
         frontmatter: toShellFrontmatter(enrichedFrontmatter),
