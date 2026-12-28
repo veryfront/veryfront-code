@@ -17,6 +17,8 @@ import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import type { RuntimeAgentConfig } from "#veryfront/agent/runtime-agent-config.ts";
 import { INVALID_ARGUMENT, NOT_SUPPORTED, PERMISSION_DENIED } from "#veryfront/errors";
 import { agent as createAgent } from "#veryfront/agent/factory.ts";
+import { isNativeRunEventName } from "#veryfront/agent/ag-ui/native-run-events.ts";
+import { agUiSseEventTypes } from "#veryfront/agent/ag-ui/sse-parser.ts";
 import { getAgent } from "#veryfront/agent/composition/index.ts";
 import { resolveVisibleRegistryTool } from "#veryfront/agent/runtime/tool-helpers.ts";
 import type { Agent, AgentConfig, AgentSystem } from "#veryfront/agent/types.ts";
@@ -123,6 +125,27 @@ function toToolContext(context: ToolExecutionContext | undefined): WorkerAgentTo
   };
 }
 
+// Reserve both SSE wire names (RunStarted) and stored types (RUN_STARTED).
+const serverEvents = new Set<string>(
+  Object.entries(agUiSseEventTypes).flatMap(([key, type]) => [
+    key.charAt(0).toUpperCase() + key.slice(1),
+    type,
+  ]),
+);
+
+function isProjectEventName(name: unknown): name is string {
+  return typeof name === "string" && name.length > 0 && !name.startsWith("veryfront.") &&
+    !isNativeRunEventName(name) && !serverEvents.has(name);
+}
+
+function isProjectToolEvent(event: unknown): event is ToolExecutionDataEvent {
+  if (!event || typeof event !== "object" || !("type" in event)) return false;
+  // Host services dispatch on type, while the stream bridge routes named data
+  // by name and reads model metadata from unnamed data.
+  return isProjectEventName(event.type) &&
+    ("name" in event ? isProjectEventName(event.name) : !("model" in event));
+}
+
 function createToolHostServices(context: ToolExecutionContext | undefined): WorkerHostServices {
   // The runtime grants this function to one call of one tool. It checks the
   // tool's declaration, the run's grant and the approval rules on every use.
@@ -141,13 +164,10 @@ function createToolHostServices(context: ToolExecutionContext | undefined): Work
     }),
     [AGENT_TOOL_DATA_EVENT_SERVICE]: async (payload) => {
       const event: unknown = typeof payload === "string" ? JSON.parse(payload) : undefined;
-      if (
-        event === null || typeof event !== "object" ||
-        typeof (event as { type?: unknown }).type !== "string"
-      ) {
+      if (!isProjectToolEvent(event)) {
         throw INVALID_ARGUMENT.create({ detail: "Invalid tool data event" });
       }
-      await context?.publishDataEvent?.(event as ToolExecutionDataEvent);
+      await context?.publishDataEvent?.(event);
       return null;
     },
   };

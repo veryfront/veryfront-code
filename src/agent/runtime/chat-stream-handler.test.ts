@@ -1504,6 +1504,9 @@ describe("chat-stream-handler", () => {
         await processStream(result, state, controller, encoder, "t", {
           streamIdleTimeoutMs: 10,
           requireProviderFinish: false,
+          // Scheduling between reasoning-start and the signature must not
+          // consume the first-progress budget. The pending read still times out.
+          streamLifecyclePolicy: { clock: new ManualMonotonicClock() },
         });
         assertEquals(state.finishReason, kind === "tool" ? "tool-calls" : "stop");
       });

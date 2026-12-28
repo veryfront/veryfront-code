@@ -2,7 +2,7 @@
   "repository": "veryfront/veryfront-api",
   "commit": "fb5d835c1059cc9ca35b17a4e55328abd457e182",
   "path": "src/api/contracts/generated/openapi.sdk.json",
-  "sha256": "2960d1ba3eacd4991f2827e214f2df35ad16588300338dff48d50f2e14fc3a67",
+  "sha256": "e27f2d90d20b9116a027950873f0d808f465f800f14c280722ccf9414b47cd15",
   "baseSha256": "60519b7bbd35c57f0b8c1781643581162db007a6d7b5c96e302c46a2efc67d32",
   "toolTargets": {
     "repository": "veryfront/veryfront-api",
@@ -83,6 +83,14 @@
     "path": "src/api/contracts/generated/openapi.sdk.json",
     "sourceSha256": "cce14425b009125ddb837781b8723ab4bbb8c1ed7543882b681599d1d3f9ac66",
     "change": "Add the 16 optional request_snapshot aliases to numeric and exact worker claims and lease renewals. Omit the integration_connection_bindings default so the generated alias stays optional. The source includes toolApproval under both config spellings. Only agent_config gains it here because the older agentConfig schema stays pinned."
+  },
+  "environmentServingMetadata": {
+    "repository": "veryfront/veryfront-api",
+    "pullRequest": 10462,
+    "commit": "53392da55fbcc39bc34912c4e1a71a551e7e08af",
+    "path": "src/api/contracts/generated/openapi.sdk.json",
+    "sourceSha256": "e56d82d2714d0586164bda5a01390382e91fb4c3b2a08fe25eeec0857d73a24e",
+    "change": "Apply only active_deployment, hostname and domain_metadata, including their required entries, on Environment. All four environment response operations reference this schema."
   },
   "exactAgentWorkerOutcomes": {
     "repository": "veryfront/veryfront-api",

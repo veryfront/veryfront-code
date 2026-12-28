@@ -427,6 +427,11 @@ veryfront integration call gmail__list_emails --project "$VERYFRONT_PROJECT" \
   --args '{"q":"in:inbox","maxResults":1}' --json
 ```
 
+Without `--json`, `veryfront integration connections` prints one line per connection
+with its ID, scope (`user` or `project`), and status (`connected`, `expired`, or
+`disconnected`). An empty list points you to `veryfront integration connect`.
+Use `--json` for the complete connection rows, including connection generation IDs.
+
 Without `--json`, a successful `integration call` prints readable fields,
 record rows, and text content. Use `--json` to retain the complete result envelope
 for scripts.
