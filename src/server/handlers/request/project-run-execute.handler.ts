@@ -105,6 +105,7 @@ import {
   type SchemaValidationError,
 } from "#veryfront/schemas/validation-errors.ts";
 import { CONTROL_PLANE_RUNS_PATH_PREFIX } from "#veryfront/channels/control-plane.ts";
+import { CONTROL_PLANE_RUN_EXECUTE_PATH } from "#veryfront/channels/control-plane-routes.ts";
 import {
   requireHostPrivateApiHttps,
   resolveHostOwnedSourceApiBaseUrl,
@@ -259,6 +260,7 @@ import {
   createDirectRunEventAppend,
   getProjectRunObservationAbortReason,
   PROJECT_RUN_OBSERVATION_APPEND_TIMEOUT_MS,
+  readRejectionCode,
   requireProjectRunObservationParent,
   withProjectRunObservationDeadline,
 } from "./project-run/observation-request.ts";
@@ -321,7 +323,6 @@ const RunStopTimeout = AbortSignal.timeout;
 const RunStopAddListener = EventTarget.prototype.addEventListener;
 const ResponsePrototypeJson = Response.prototype.json;
 
-const EXECUTE_PATH_REGEX = /^\/api\/control-plane\/runs\/([^/]+)\/execute$/;
 const DEFAULT_WORKFLOW_STATUS_POLL_INTERVAL_MS = 100;
 const DEFAULT_WORKFLOW_STATUS_TIMEOUT_MS = 15 * 60 * 1_000;
 /** How long a durable run may read `waiting` on no record before a backend without event waits is blamed. */
@@ -1013,7 +1014,7 @@ function parseResumeSignal(
 const capturedArtifactJsonStringify = JSON.stringify.bind(JSON);
 
 function getRunId(pathname: string): string | null {
-  return EXECUTE_PATH_REGEX.exec(pathname)?.[1] ?? null;
+  return CONTROL_PLANE_RUN_EXECUTE_PATH.exec(pathname)?.[1] ?? null;
 }
 
 /** A failure's message, read without the live global Error; never throws. */
@@ -3088,12 +3089,17 @@ function createProjectRunObservationMirror(input: {
     // An advisory batch may be lost without losing the lane, unless the rejection
     // says this writer no longer holds authority over the run.
     let fatal = advisory === undefined;
-    function rejectAppend(status: number): never {
+    // Classify a rejection from its status alone, before any body is read, so a
+    // writer whose authority was refused is disabled even if the body stalls.
+    function markAppendRejected(status: number): void {
       if (advisory) advisory.rejectedStatus = status;
       if (isProjectRunObservationAuthorityRejection(status)) fatal = true;
       if (fatal) disabled = true;
+    }
+    function rejectAppend(status: number, code?: string): never {
+      const suffix = code ? `: ${code}` : "";
       throw new DurableRunEventPersistenceError(
-        `Project run observation append failed (${status})`,
+        `Project run observation append failed (${status})${suffix}`,
       );
     }
 
@@ -3179,10 +3185,11 @@ function createProjectRunObservationMirror(input: {
               continue;
             }
             if (response.status >= 200 && response.status < 300) break;
-            await cancelAcknowledgementBody(response);
             if (last || !isProjectRunObservationTransientStatus(response.status)) {
-              rejectAppend(response.status);
+              markAppendRejected(response.status);
+              rejectAppend(response.status, await readRejectionCode(response));
             }
+            await cancelAcknowledgementBody(response);
             timing.retryWait();
             await waitForProjectRunObservationRetry(attempt, signal);
           }

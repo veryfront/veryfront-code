@@ -1,5 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertExists } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertExists, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { injectHTMLContent } from "./html-injection.ts";
 import type { HTMLMetadata } from "#veryfront/transforms/mdx/types.ts";
@@ -68,6 +68,21 @@ function extractHydrationData(html: string): Record<string, unknown> {
 
 describe("html/html-injection", () => {
   describe("injectHTMLContent", () => {
+    it("wraps the real body for a local island and ignores tag-shaped script text", () => {
+      const script = '<script>const text = "<body></body>";</script>';
+      const html = injectHTMLContent(
+        `<html><head>${script}</head><body><header>Header</header></body></html>`,
+        "",
+        minMeta,
+        { mode: "development", slug: "index", wrapBodyInPageIsland: true },
+      );
+      assertEquals(html.includes(script), true);
+      assertEquals(
+        html.includes('<body><div id="veryfront-page-island"><header>Header</header></div>'),
+        true,
+      );
+    });
+
     it("should replace content placeholder", () => {
       const html = injectHTMLContent(
         "<div>{{ content }}</div>",
@@ -202,6 +217,75 @@ describe("html/html-injection", () => {
         html.indexOf('id="veryfront-hydration-data"') < html.indexOf("<p>content</p>"),
         true,
       );
+    });
+
+    it("includes MDX headings for client boundaries in a full document", () => {
+      const headings = [{ level: 2, id: "intro", text: "Introduction" }];
+      const html = injectHTMLContent(baseTemplate, "", minMeta, {
+        mode: "production",
+        slug: "test",
+        pagePath: "/app/page.mdx",
+        clientBoundaries: true,
+        headings,
+      });
+      assertEquals(extractHydrationData(html).headings, headings);
+    });
+
+    it("uses prepared hydration data and its runtime", () => {
+      for (const mode of ["production", "development"]) {
+        const html = injectHTMLContent(baseTemplate, "<p>content</p>", minMeta, {
+          mode,
+          slug: "test",
+          pagePath: "/app/page.tsx",
+          isClientPage: true,
+          hydrationData: '{"slug":"prepared"}',
+          prodHydrationModulePath: "/_veryfront/hydration-runtime.js",
+        });
+
+        assertEquals(extractHydrationData(html), { slug: "prepared" });
+        assertEquals(html.includes('src="/_veryfront/hydration-runtime.js"'), true);
+        assertEquals(html.includes("/_veryfront/rsc/client.js"), false);
+      }
+    });
+
+    it("keeps placeholders in page data", () => {
+      const params = { id: "{{ prodScripts }} {{ devScripts }} {{ devStyles }} {{ content }}" };
+      for (const mode of ["production", "development"]) {
+        const options = { mode, slug: "test", pagePath: "/app/page.tsx", isClientPage: true };
+        const own = injectHTMLContent(baseTemplate, "", minMeta, { ...options, params });
+        assertEquals(extractHydrationData(own).params, params);
+
+        const prepared = injectHTMLContent(baseTemplate, "", minMeta, {
+          ...options,
+          hydrationData: JSON.stringify({ params }),
+        });
+        assertEquals(extractHydrationData(prepared), { params });
+      }
+    });
+
+    it("leaves scripts that contain document tags as they are", () => {
+      const script = "<script>const sample = '</head><body class=x></body>';</script>";
+      const result = injectHTMLContent(
+        `<html><head>${script}</head><body>${script}<p>Page</p></body></html>`,
+        "",
+        {},
+        {
+          mode: "production",
+          slug: "page",
+          environment: "preview",
+          importMapJson: `{"imports":{"a":"$'"}}`,
+          hydrationData: '{"props":{"text":"$&"}}',
+        },
+      );
+
+      assertEquals(result.split(script).length, 3);
+      assertStringIncludes(result, `"a":"$'"`);
+      assertStringIncludes(
+        result,
+        `<body><script id="veryfront-hydration-data" type="application/json">{"props":{"text":"$&"}}</script>${script}`,
+      );
+      assertStringIncludes(result.slice(result.indexOf("<p>Page</p>")), "/_veryfront/");
+      assertEquals(result.endsWith("</body></html>"), true);
     });
 
     it("injects a minimal dependency snapshot for non-client full documents", () => {

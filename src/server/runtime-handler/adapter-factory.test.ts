@@ -2324,6 +2324,53 @@ describe("adapter-factory", () => {
     });
   });
 
+  it("fails for a release when the config read answers 404", async () => {
+    const adapter = createMockAdapter({});
+    adapter.fs.readFile = () =>
+      Promise.reject(
+        API_CLIENT_ERROR.create({ detail: "API request failed: 404 Not Found", status: 404 }),
+      );
+    const req = await makeReq();
+
+    const rejection = await assertRejects(() =>
+      resolveAdapter({
+        req,
+        projectDir: "/base/project",
+        adapter,
+        config: undefined,
+        projectSlug: "release404",
+        projectId: "proj_release404",
+        proxyToken: "token",
+        releaseId: "rel_1",
+        proxyEnv: "production",
+        branch: null,
+        environmentName: "production",
+        parsedDomain: {
+          slug: "release404",
+          branch: null,
+          environment: null,
+          isVeryfrontDomain: true,
+          isDraft: false,
+          allowIframeEmbed: false,
+        },
+        isProxyMode: true,
+        prepareHostedConfigContext: async () => ({
+          sourceContext: {
+            productionMode: true,
+            releaseId: "rel_1",
+            environmentName: "production",
+          },
+          preparedContext: await prepareDeclarativeConfigContext({
+            environmentName: "production",
+            environment: {},
+          }),
+        }),
+      })
+    );
+
+    assertEquals((rejection as VeryfrontError).status, 404);
+  });
+
   it("rejects an absent config result when its source generation changes", async () => {
     let sourceVersion = 1;
     const adapter = createMockAdapter({});

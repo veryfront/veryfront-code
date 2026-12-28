@@ -9,6 +9,7 @@ import {
   type IntegrationSelectedReadiness,
 } from "veryfront/integrations";
 import { setJsonMode } from "../../shared/json-output.ts";
+import { parseCliArgs } from "#cli/shared/args";
 import { handleIntegrationCommand } from "./handler.ts";
 
 describe("integration CLI envelopes", () => {
@@ -320,7 +321,7 @@ describe("integration subcommand usage", () => {
       assertEquals(error.slug, "invalid-argument");
       assertEquals(error.exitCode, 2);
       assertEquals(
-        error.message.includes("list, get, connections, tools, status, connect, call"),
+        error.message.includes("list, get, connections, tools, status, connect, call, disconnect"),
         true,
       );
       assertEquals(error.message.includes("veryfront integration --help"), true);
@@ -355,6 +356,26 @@ describe("integration subcommand usage", () => {
       assertEquals(resolutions, 1);
     });
   }
+});
+
+describe("integration disconnect", () => {
+  it("requires --connection before resolving configuration or creating a client", async () => {
+    let resolutions = 0;
+    const error = await assertRejects(
+      () =>
+        handleIntegrationCommand(parseCliArgs(["integration", "disconnect", "github"]), {
+          resolveConfig: () => {
+            resolutions++;
+            throw new Error("Unexpected configuration resolution");
+          },
+        }),
+      VeryfrontError,
+      "--connection",
+    );
+    assertInstanceOf(error, VeryfrontError);
+    assertEquals(error.exitCode, 2);
+    assertEquals(resolutions, 0);
+  });
 });
 
 describe("integration status output", () => {
@@ -447,7 +468,10 @@ describe("integration status output", () => {
     }
   }
 
-  const rows = ["connection-b  user  connected", `${selected.id}  project  expired`];
+  const rows = [
+    "connection-b  user  connected  generation-a",
+    `${selected.id}  project  expired  generation-a`,
+  ];
   const next =
     "Connect github first: run veryfront integration connect github --project example --scope project, then run this command again.";
   const flags = { scope: "project", connection: selected.id };
@@ -575,7 +599,7 @@ describe("integration status output", () => {
 });
 
 describe("integration connection inventory output", () => {
-  const connections: IntegrationClientConnection[] = [
+  const connections = [
     {
       id: "connection-a",
       integration: "github",
@@ -597,17 +621,49 @@ describe("integration connection inventory output", () => {
       scope: "user",
       status: "disconnected",
     },
-  ];
+  ] as const satisfies readonly IntegrationClientConnection[];
+  const [first, second, third] = connections;
+  const lines = [
+    "connection-a  user  connected  generation-a",
+    "connection-b  project  expired  generation-b",
+    "connection-c  user  disconnected  generation-c",
+  ] as const;
+  const empty = "No connections found. Run veryfront integration connect github --project explicit";
   for (const json of [false, true]) {
-    for (const rows of [connections, []]) {
-      it(`prints ${rows.length} connections (json=${json}) without extra requests or exits`, async () => {
+    for (
+      const { scope, rows, visible, readable } of [
+        { scope: undefined, rows: connections, visible: connections, readable: lines },
+        { scope: undefined, rows: [], visible: [], readable: [`${empty} to connect.`] },
+        {
+          scope: "user",
+          rows: connections,
+          visible: [first, third],
+          readable: [lines[0], lines[2]],
+        },
+        { scope: "project", rows: connections, visible: [second], readable: [lines[1]] },
+        {
+          scope: "project",
+          rows: [first],
+          visible: [],
+          readable: [`${empty} --scope project to connect.`],
+        },
+      ]
+    ) {
+      it(`lists ${scope ?? "all"} connections (rows=${rows.length}, json=${json})`, async () => {
         const output: string[] = [];
         const prior = console.log;
         let calls = 0, disposed = 0;
         console.log = (value) => output.push(String(value));
         setJsonMode(json);
         try {
-          await handleIntegrationCommand({ _: ["integration", "connections", "github"], json }, {
+          const args = parseCliArgs([
+            "integration",
+            "connections",
+            "github",
+            ...(scope ? ["--scope", scope] : []),
+            ...(json ? ["--json"] : []),
+          ]);
+          await handleIntegrationCommand(args, {
             resolveConfig: () =>
               Promise.resolve({
                 apiUrl: "https://api.example.test",
@@ -630,24 +686,13 @@ describe("integration connection inventory output", () => {
               throw new Error("unexpected exit");
             },
           });
-          let expected: string[];
-          if (json) {
-            expected = [JSON.stringify(
-              { success: true, command: "integration", data: { connections: rows } },
+          const expected = json
+            ? [JSON.stringify(
+              { success: true, command: "integration", data: { connections: visible } },
               null,
               2,
-            )];
-          } else if (rows.length) {
-            expected = [
-              "connection-a  user  connected",
-              "connection-b  project  expired",
-              "connection-c  user  disconnected",
-            ];
-          } else {
-            expected = [
-              "No connections found. Run veryfront integration connect github --project explicit to connect.",
-            ];
-          }
+            )]
+            : readable;
           assertEquals(output, expected);
           assertEquals([calls, disposed], [1, 1]);
         } finally {
@@ -830,59 +875,64 @@ describe("integration discovery output", () => {
         });
       }
     }
-    it(`preserves the unconnected tools next step (json=${json})`, async () => {
-      const output: string[] = [];
-      const prior = console.log;
-      console.log = (value) => output.push(String(value));
-      setJsonMode(json);
-      const next =
-        "Connect github first: run veryfront integration connect github --project example, then run this command again.";
-      try {
-        await handleIntegrationCommand({ _: ["integration", "tools", "github"] }, {
-          resolveConfig: () =>
-            Promise.resolve({
-              apiUrl: "https://api.example.test",
-              apiToken: "synthetic-token",
-              projectSlug: "example",
-            }),
-          createClient: () =>
-            Promise.resolve({
-              project: { slug: "example" },
-              listTools: async function* () {},
-              listConnections: async function* () {},
-              getIntegration: () =>
-                Promise.resolve({
-                  credential_requirement: { mode: "oauth_connection" },
-                  tools: [tool],
-                }),
-            } as unknown as IntegrationClient),
-          registerSignals: () => () => {},
-        });
-        assertEquals(
-          output,
-          json
-            ? [
-              JSON.stringify(
-                {
-                  success: true,
-                  command: "integration",
-                  data: { tools: [], connected: false, catalog_tools: [tool], next_step: next },
-                },
-                null,
-                2,
-              ),
-            ]
-            : [
-              "No tools found.",
-              "Catalog tools are available. Use --json to inspect catalog_tools before connecting.",
-              next,
-            ],
-        );
-      } finally {
-        console.log = prior;
-        setJsonMode(false);
-      }
-    });
+    for (const kind of [undefined, "read", "write"]) {
+      it(`preserves the unconnected tools next step (json=${json}, kind=${kind})`, async () => {
+        const output: string[] = [];
+        const prior = console.log;
+        console.log = (value) => output.push(String(value));
+        setJsonMode(json);
+        const next =
+          "Connect github first: run veryfront integration connect github --project example, then run this command again.";
+        try {
+          await handleIntegrationCommand({
+            _: ["integration", "tools", "github"],
+            ...(kind ? { kind } : {}),
+          }, {
+            resolveConfig: () =>
+              Promise.resolve({
+                apiUrl: "https://api.example.test",
+                apiToken: "synthetic-token",
+                projectSlug: "example",
+              }),
+            createClient: () =>
+              Promise.resolve({
+                project: { slug: "example" },
+                listTools: async function* () {},
+                listConnections: async function* () {},
+                getIntegration: () =>
+                  Promise.resolve({
+                    credential_requirement: { mode: "oauth_connection" },
+                    tools: [tool],
+                  }),
+              } as unknown as IntegrationClient),
+            registerSignals: () => () => {},
+          });
+          assertEquals(
+            output,
+            json
+              ? [
+                JSON.stringify(
+                  {
+                    success: true,
+                    command: "integration",
+                    data: { tools: [], connected: false, catalog_tools: [tool], next_step: next },
+                  },
+                  null,
+                  2,
+                ),
+              ]
+              : [
+                "No tools found.",
+                "Catalog tools are available. Use --json to inspect catalog_tools before connecting.",
+                next,
+              ],
+          );
+        } finally {
+          console.log = prior;
+          setJsonMode(false);
+        }
+      });
+    }
   }
   registerDiscoveryTests(false);
   registerDiscoveryTests(true);
@@ -1031,5 +1081,170 @@ describe("integration connect output", () => {
         });
       }
     }
+  }
+});
+
+describe("integration tools kind filter", () => {
+  for (const kind of ["read", "write"] as const) {
+    for (const json of [false, true]) {
+      it(`filters ${kind} tools (json=${json})`, async () => {
+        const rows = ["read", "write", "unknown", "missing"].map((id) => ({
+          name: `github__${id}`,
+          description: id,
+          inputSchema: {},
+        }));
+        const output: string[] = [];
+        const prior = console.log;
+        console.log = (value) => output.push(String(value));
+        setJsonMode(json);
+        try {
+          await handleIntegrationCommand(
+            parseCliArgs([
+              "integration",
+              "tools",
+              "github",
+              "--kind",
+              kind,
+              "--search",
+              "github",
+            ]),
+            {
+              resolveConfig: () =>
+                Promise.resolve({
+                  apiUrl: "https://api.example.test",
+                  apiToken: "synthetic-token",
+                  projectSlug: "example",
+                }),
+              createClient: () =>
+                Promise.resolve({
+                  listTools: async function* (_target: string, options: { name?: string }) {
+                    assertEquals(options.name, "github");
+                    yield* rows;
+                  },
+                  getIntegration: () =>
+                    Promise.resolve({
+                      tools: [
+                        { id: "read", requires_write: false },
+                        { id: "github__write", requires_write: true },
+                        { id: "unknown" },
+                      ],
+                    }),
+                } as unknown as IntegrationClient),
+              registerSignals: () => () => {},
+            },
+          );
+          assertEquals(
+            output,
+            json
+              ? [JSON.stringify(
+                {
+                  success: true,
+                  command: "integration",
+                  data: {
+                    tools: [rows[kind === "read" ? 0 : 1]],
+                  },
+                },
+                null,
+                2,
+              )]
+              : [
+                `github__${kind} - ${kind}${kind === "write" ? " [write]" : ""}`,
+                "Excluded 2 tools with unknown read/write classification.",
+              ],
+          );
+        } finally {
+          console.log = prior;
+          setJsonMode(false);
+        }
+      });
+    }
+  }
+  for (const kind of ["read", "write"] as const) {
+    for (const json of [false, true]) {
+      it(`excludes registered MCP tools without a catalog (${kind}, json=${json})`, async () => {
+        const output: string[] = [];
+        const prior = console.log;
+        console.log = (value) => output.push(String(value));
+        setJsonMode(json);
+        try {
+          await handleIntegrationCommand({ _: ["integration", "tools", "acme"], kind }, {
+            resolveConfig: () =>
+              Promise.resolve({
+                apiUrl: "https://api.example.test",
+                apiToken: "synthetic-token",
+                projectSlug: "example",
+              }),
+            createClient: () =>
+              Promise.resolve({
+                listTools: async function* () {
+                  yield { name: "acme__delete_all", description: "Delete data" };
+                },
+                getIntegration: () => Promise.reject(new IntegrationApiError("http", 404, false)),
+              } as unknown as IntegrationClient),
+            registerSignals: () => () => {},
+          });
+          assertEquals(
+            output,
+            json
+              ? [
+                JSON.stringify(
+                  { success: true, command: "integration", data: { tools: [] } },
+                  null,
+                  2,
+                ),
+              ]
+              : ["No tools found.", "Excluded 1 tool with unknown read/write classification."],
+          );
+        } finally {
+          console.log = prior;
+          setJsonMode(false);
+        }
+      });
+    }
+  }
+  for (const value of ["delete", "", true]) {
+    it(`rejects invalid kind ${JSON.stringify(value)} before resolving config`, async () => {
+      await assertRejects(
+        () =>
+          handleIntegrationCommand({
+            _: ["integration", "tools", "github"],
+            kind: value,
+          }, {
+            resolveConfig: () => {
+              throw new Error("must not resolve config");
+            },
+          }),
+        VeryfrontError,
+        "read",
+      );
+      await assertRejects(
+        () =>
+          handleIntegrationCommand({
+            _: ["integration", "tools", "github"],
+            kind: value,
+          }),
+        VeryfrontError,
+        "write",
+      );
+    });
+  }
+  for (
+    const subcommand of ["list", "get", "connections", "status", "connect", "call", "disconnect"]
+  ) {
+    it(`rejects kind on ${subcommand}`, async () => {
+      await assertRejects(
+        () =>
+          handleIntegrationCommand({
+            _: [
+              "integration",
+              subcommand,
+              ...(subcommand === "list" ? [] : [subcommand === "call" ? "github__read" : "github"]),
+            ],
+            kind: "read",
+          }),
+        VeryfrontError,
+        "--kind is not supported",
+      );
+    });
   }
 });

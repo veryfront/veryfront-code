@@ -1,3 +1,4 @@
+import { readFileSync, writeFileSync } from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
@@ -49,3 +50,54 @@ for (const entry of BROWSER_SAFE_EXPORTS) {
   }
   console.log(`Browser bundle OK: ${specifier}`);
 }
+
+// Execute the installed public entry in a DOM realm without process, require,
+// Buffer, or Node builtin shims. Use contract-generated examples, not schemas
+// maintained by the consumer.
+const fixtures = JSON.parse(readFileSync("runs-browser-fixtures.json", "utf8"));
+const contract = await build({
+  stdin: {
+    contents:
+      'import * as contract from "veryfront/runs/contract"; globalThis.runsContract = contract;',
+    resolveDir: process.cwd(),
+  },
+  bundle: true,
+  platform: "browser",
+  format: "iife",
+  write: false,
+  metafile: true,
+});
+const serverInputs = Object.keys(contract.metafile.inputs).filter((path) =>
+  /(?:_dnt|node:|platform\/|target\/(?:client|transport|index)\.js)/.test(path)
+);
+if (serverInputs.length) {
+  throw new Error(`Runs contract loads server modules: ${serverInputs}`);
+}
+writeFileSync(
+  "runs-contract-browser.js",
+  contract.outputFiles[0].text + `
+    const fixtures = ${JSON.stringify(fixtures)};
+    if (typeof process !== "undefined" || typeof require !== "undefined" || typeof Buffer !== "undefined") {
+      throw new Error("Node globals leaked into the browser");
+    }
+    const { validateRunsResponse, RUNS_OPERATIONS } = runsContract;
+    if (RUNS_OPERATIONS.getRun.path !== "/runs/{run_id}") throw new Error("Missing operation routes");
+    const cases = [
+      ["Run", fixtures.getRun.response.body, { status: 42 }],
+      ["ListRunsResponse", fixtures.listRuns.response.body, { data: {} }],
+      ["RunWait", { reason: "timer", resume_at: "2099-01-01T00:00:00Z" }, { reason: "invalid" }],
+      ["InputRequest", fixtures.getInputRequest.response.body, { fields: false }],
+      ["ListRunEventsResponse", fixtures.listRunEvents.response.body, { data: {} }],
+      ["RunEventSnapshot", fixtures.getRunSnapshot.response.body, { after_event_id: -1 }],
+      ["RunEventSummary", fixtures.getRunEventsSummary.response.body, { total: "0" }],
+      ["ListRunEventTypesResponse", fixtures.listRunEventTypes.response.body, { data: [{}] }],
+    ];
+    for (const [schema, body, invalidFields] of cases) {
+      const valid = validateRunsResponse(schema, body);
+      if (!valid.ok) throw new Error(schema + " rejected: " + JSON.stringify(valid.issues));
+      for (const malformed of [null, {}, { ...body, ...invalidFields }]) {
+        if (validateRunsResponse(schema, malformed).ok) throw new Error(schema + " accepted malformed resource");
+      }
+    }
+`,
+);

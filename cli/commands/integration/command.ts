@@ -26,6 +26,7 @@ const schema = defineSchema((v) =>
     argumentsJson: v.string().optional(),
     argumentsFile: v.string().optional(),
     search: v.string().optional(),
+    kind: v.enum(["read", "write"]).optional(),
     toolName: v.string().min(1).optional(),
     noBrowser: v.boolean().default(false),
     redirectUri: v.string().optional(),
@@ -44,6 +45,7 @@ export const parseIntegrationArgs = createArgParser(lazySchema(schema), {
   argumentsJson: { keys: ["args"], type: "string" },
   argumentsFile: { keys: ["args-file"], type: "string" },
   search: { keys: ["search"], type: "string" },
+  kind: { keys: ["kind"], type: "string" },
   toolName: { keys: ["tool"], type: "string" },
   noBrowser: { keys: ["no-browser"], type: "boolean" },
   redirectUri: { keys: ["redirect-uri"], type: "string" },
@@ -84,6 +86,13 @@ export function requireIntegrationTarget(options: IntegrationCommandOptions): st
     });
   }
   return options.target;
+}
+
+export function requireDisconnectConnectionId(options: IntegrationCommandOptions): string {
+  if (!options.connectionId) {
+    throw INVALID_ARGUMENT.create({ detail: "Disconnect requires --connection <uuid>." });
+  }
+  return options.connectionId;
 }
 
 /** The `connect` command for the project the client resolved, by slug, never by local path. */
@@ -220,6 +229,8 @@ export async function runIntegrationOperation(
   switch (options.subcommand) {
     case "get":
       return client.getIntegration(target);
+    case "disconnect":
+      return client.deleteConnection(target, requireDisconnectConnectionId(options), options.scope);
     case "connections":
       return { connections: await collectIntegrationRows(client.listConnections(target)) };
     case "tools": {

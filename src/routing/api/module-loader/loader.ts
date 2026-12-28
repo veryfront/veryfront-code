@@ -1,3 +1,9 @@
+import { parseMaskedImports, replaceSpecifiers } from "#veryfront/transforms/esm/lexer.ts";
+import {
+  registerClientExports,
+  SERVER_JSX_IMPORT_SOURCE,
+} from "#veryfront/rendering/rsc/server-jsx/source.ts";
+import { isRSCEnabled } from "#veryfront/utils/feature-flags.ts";
 import {
   createApiImportRejection,
   isApiImportRejection,
@@ -73,7 +79,6 @@ import { captureBoundedTextReader } from "#veryfront/platform/adapters/bounded-t
 import * as pathHelper from "#veryfront/compat/path";
 import { cwd } from "#veryfront/compat/process.ts";
 import { FILE_EXTENSIONS, getLoaderForFile, validateModulePath } from "./loader-helpers.ts";
-import { parseMaskedImports } from "#veryfront/transforms/esm/lexer.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { wrapWithCurrentContext } from "#veryfront/platform/adapters/fs/veryfront/multi-project-adapter.ts";
@@ -246,6 +251,7 @@ export function prepareRenderModule(
     layoutPaths?: readonly string[];
     /** How the page's Markdown and MDX modules compile. */
     content?: ReadonlyMap<string, ContentCompileInput>;
+    clientBoundaries?: boolean;
   },
 ): Promise<PreparedRenderModule> {
   for (const layoutPath of options.layoutPaths ?? []) {
@@ -257,6 +263,7 @@ export function prepareRenderModule(
     renderContent: options.content,
     renderStylesheets: stylesheets,
     renderDependencies: options.dependencies,
+    renderClientBoundaries: options.clientBoundaries,
   })
     .then((module) => Object.freeze({ module, stylesheets: Object.freeze(stylesheets) }));
 }
@@ -322,6 +329,7 @@ interface RenderBuildOptions {
   renderContent?: ReadonlyMap<string, ContentCompileInput>;
   renderStylesheets?: CSSImportReference[];
   renderDependencies?: Readonly<Record<string, string>>;
+  renderClientBoundaries?: boolean;
 }
 
 function prepareWorkerModule(
@@ -1517,11 +1525,11 @@ function createImportMapPlugin(options: {
             }) -> ${projectModuleLabel(absolutePath, projectDir)}`,
           );
 
-          return {
+          return importedFile(sourceSnapshot, {
             path: absolutePath,
             namespace: "import-map",
             suffix: moduleSuffixOfSpecifier(args.path),
-          };
+          });
         }
 
         if (!resolvedPath) return undefined;
@@ -1581,11 +1589,11 @@ function createImportMapPlugin(options: {
           `Import map resolved: ${args.path} -> ${projectModuleLabel(absolutePath, projectDir)}`,
         );
 
-        return {
+        return importedFile(sourceSnapshot, {
           path: absolutePath,
           namespace: "import-map",
           suffix: moduleSuffixOfSpecifier(resolvedPath),
-        };
+        });
       });
 
       build.onLoad(
@@ -2219,11 +2227,11 @@ function createProjectAliasPlugin(
           return { errors: [{ text: `Project alias escapes project: ${args.path}` }] };
         }
 
-        return {
+        return importedFile(sourceSnapshot, {
           path: absolutePath,
           namespace: "vf-project-alias",
           suffix: moduleSuffixOfSpecifier(aliasedPath),
-        };
+        });
       });
 
       build.onLoad(
@@ -2279,11 +2287,11 @@ function createAdapterResolvePlugin(
             args.importer ? projectModuleLabel(args.importer, projectDir) : "stdin"
           }) -> ${projectModuleLabel(absolutePath, projectDir)}`,
         );
-        return {
+        return importedFile(sourceSnapshot, {
           path: absolutePath,
           namespace: "vf-adapter",
           suffix: moduleSuffixOfSpecifier(args.path),
-        };
+        });
       });
 
       // Wrap the onLoad callback with wrapWithCurrentContext to preserve the
@@ -2508,6 +2516,7 @@ function buildTranspiledModuleSourceUncached(options: {
   renderStylesheets?: CSSImportReference[];
   /** The package map to build with instead of the project's `package.json`. */
   renderDependencies?: Readonly<Record<string, string>>;
+  renderClientBoundaries?: boolean;
 }, projectSource: ProjectSourceSnapshot): Promise<string> {
   const {
     projectDir,
@@ -2532,9 +2541,31 @@ function buildTranspiledModuleSourceUncached(options: {
   const renderLayoutPaths = options.renderLayoutPaths?.map((layoutPath) =>
     pathHelper.resolve(layoutPath)
   );
-  const sourceSnapshot = workerRender
+  const renderClientBoundaries = workerRender && options.renderClientBoundaries === true &&
+    isRSCEnabled(config);
+  const contentSource = workerRender
     ? withCompiledContent(projectSource, projectDir, options.renderContent)
     : projectSource;
+  const read = async (path: string) => {
+    const file = await contentSource.read(path);
+    if (/\.mdx?$/.test(file.logicalPath)) {
+      return {
+        ...file,
+        contents: await replaceSpecifiers(
+          file.contents,
+          (specifier) => specifier === "react/jsx-runtime" ? SERVER_JSX_IMPORT_SOURCE : null,
+        ),
+      };
+    }
+    if (!/\.(?:tsx?|jsx?|mjs)$/.test(file.logicalPath)) return file;
+    return {
+      ...file,
+      contents: await registerClientExports(file.contents, file.logicalPath, projectDir, "worker"),
+    };
+  };
+  const sourceSnapshot = renderClientBoundaries
+    ? { ...contentSource, read, readTextFile: async (path: string) => (await read(path)).contents }
+    : contentSource;
   return withSpan(
     "api.buildTranspiledModuleSource",
     async () => {
@@ -2710,7 +2741,7 @@ function buildTranspiledModuleSourceUncached(options: {
         platform: "neutral",
         target: "es2022",
         jsx: "automatic",
-        jsxImportSource: "react",
+        jsxImportSource: renderClientBoundaries ? SERVER_JSX_IMPORT_SOURCE : "react",
         resolveExtensions: [".ts", ".tsx", ".js", ".jsx", ".mjs"],
         // Injection binds only free identifiers and lets esbuild rename either
         // side of a collision. A raw banner would redeclare a route import such
@@ -3140,6 +3171,9 @@ function buildTranspiledModuleSource(
       reusedBuildKind(options),
       options.allowHostTypeScriptConfigReads ? "host-config" : "snapshot-config",
       suppliedConfigKey(options.config),
+      options.workerRender && options.renderClientBoundaries && isRSCEnabled(options.config)
+        ? "rsc-boundaries"
+        : "plain-render",
       suppliedDependenciesKey(options.renderDependencies),
     ]
     : undefined;
@@ -3166,6 +3200,23 @@ async function buildFromSnapshot(
   }
 }
 
+/**
+ * Points an import at the file it names, so the module is known under its own
+ * path: a folder's index file resolves its imports from that folder. A path
+ * that names no readable file stays as it is, and loading it reports why.
+ */
+async function importedFile<T extends { path: string }>(
+  sourceSnapshot: ProjectSourceSnapshot,
+  imported: T,
+): Promise<T> {
+  try {
+    return { ...imported, path: await sourceSnapshot.locate(imported.path) ?? imported.path };
+  } catch {
+    /* expected: loading this path fails with the same error */
+    return imported;
+  }
+}
+
 async function readFileWithExtensions(
   sourceSnapshot: ProjectSourceSnapshot,
   basePath: string,
@@ -3173,6 +3224,13 @@ async function readFileWithExtensions(
   projectDir?: string,
 ): Promise<{ filePath: string; contents: string }> {
   const resolvedProjectDir = projectDir ? pathHelper.resolve(projectDir) : undefined;
+
+  if (!resolvedProjectDir || isWithinDirectory(resolvedProjectDir, pathHelper.resolve(basePath))) {
+    const located = await sourceSnapshot.locate(basePath);
+    if (located !== null) {
+      return { filePath: located, contents: await sourceSnapshot.readTextFile(located) };
+    }
+  }
 
   for (const ext of extensions) {
     const filePath = ext ? basePath + ext : basePath;
@@ -3202,7 +3260,9 @@ async function readFileWithExtensions(
   throw toError(
     createError({
       type: "file",
-      message: `File not found: ${basePath}`,
+      message: `File not found: ${
+        projectDir ? projectModuleLabel(basePath, projectDir) : basePath
+      }`,
     }),
   );
 }

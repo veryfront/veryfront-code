@@ -1,12 +1,18 @@
 import { CommonArgs, createArgParser, parseArgsOrThrow } from "#cli/shared/args";
-import { resolveConfigWithAuthNoModule } from "#cli/shared/config";
+import { createApiClient, resolveConfigWithAuthNoModule } from "#cli/shared/config";
 import { withProjectSourceContext } from "#cli/shared/project-source-context";
+import { sanitizeLogText } from "veryfront/internal/utils/logger";
+import type { operations } from "../../../src/api/contract/api.generated.ts";
 import type { ParsedArgs } from "#cli/shared/types";
 import { cliLogger, exitProcessAfterOutput } from "#cli/utils";
-import { trustOperatorConfiguredVeryfrontApiOrigins } from "#cli/outbound-fetch";
+import {
+  createVeryfrontApiOriginBoundOutboundFetch,
+  trustOperatorConfiguredVeryfrontApiOrigins,
+} from "#cli/outbound-fetch";
 import { createSuccessEnvelope, isJsonMode, outputJson } from "../../shared/json-output.ts";
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import {
+  API_CLIENT_ERROR,
   DEPLOYMENT_ERROR,
   DEPLOYMENT_VERIFICATION_TIMEOUT,
   INVALID_ARGUMENT,
@@ -34,8 +40,9 @@ import {
   runTriggerTarget,
   type TriggerTarget,
 } from "veryfront/trigger";
-import { handleSchedulesCommand } from "../schedules/handler.ts";
+import { handleSchedulesCommand, listStoredSchedules } from "../schedules/handler.ts";
 import { outputTriggerRun, readJsonFile } from "../trigger-utils.ts";
+import { deleteStoredSchedule } from "./delete.ts";
 import { SCHEDULE_SUBCOMMANDS } from "./subcommands.ts";
 
 const REMOTE_SCHEDULE_POLL_INTERVAL_MS = 1_000;
@@ -486,10 +493,125 @@ export function describeActivatedSchedule(schedule: ActivatedSourceSchedule): st
       if (schedule.created === false) return `Schedule "${id}" was already active.`;
       return `Schedule "${id}" is active.`;
     case "paused":
-      return `Schedule "${id}" was activated before and is paused. Resume it in Orchestration > Triggers in Studio.`;
+      return `Schedule "${id}" was activated before and is paused. Run \`veryfront schedule resume ${id}\` to resume it.`;
     case "deleting":
       return `Schedule "${id}" is being deleted. Run \`veryfront schedule activate ${id}\` after the deletion finishes.`;
   }
+}
+
+const getScheduleId = defineSchema((v) => v.string().uuid());
+
+// Validate fields used for display while preserving the original REST page in JSON mode.
+const getRunSummaryPage = defineSchema((v) =>
+  v.object({
+    data: v.array(v.object({
+      run_id: v.string().min(1),
+      status: v.string().min(1),
+      started_at: v.string().nullable().optional(),
+    })),
+    page_info: v.object({ next: v.string().nullable() }),
+  })
+);
+
+async function showStoredScheduleRuns(
+  client: ReturnType<typeof createApiClient>,
+  path: string,
+  scheduleId: string,
+  id: string,
+): Promise<void> {
+  type SummaryPage =
+    operations["listScheduleAgentRunSummaries"]["responses"][200]["content"]["application/json"];
+  const page = await client.get<SummaryPage>(`${path}/${scheduleId}/agent-run-summaries`);
+  if (!getRunSummaryPage().safeParse(page).success) {
+    throw API_CLIENT_ERROR.create({ detail: `Could not read the run history for "${id}".` });
+  }
+  if (isJsonMode()) {
+    await outputJson(createSuccessEnvelope("schedule", page));
+    return;
+  }
+  if (page.data.length === 0) {
+    cliLogger.info(`No recent agent runs found for schedule "${id}".`);
+  }
+  for (const run of page.data) {
+    cliLogger.info(
+      [run.started_at ?? "not started", run.status, run.run_id].map(sanitizeLogText).join("  "),
+    );
+  }
+  if (page.page_info.next) {
+    cliLogger.info("More agent runs are available. Use --json to read the next cursor.");
+  }
+}
+
+async function manageStoredSchedule(
+  projectDir: string,
+  action: "pause" | "resume" | "runs" | "delete",
+  id: string,
+  yes: boolean,
+): Promise<void> {
+  const config = await resolveConfigWithAuthNoModule(projectDir);
+  const client = createApiClient(config, createVeryfrontApiOriginBoundOutboundFetch(config.apiUrl));
+  const path = `/projects/${encodeURIComponent(config.projectSlug)}/schedules`;
+  const unreadable = () =>
+    API_CLIENT_ERROR.create({ detail: `Could not read the stored schedules for "${id}".` });
+  const schedules = await listStoredSchedules(client, path, id).catch((error: unknown) => {
+    if (error instanceof SyntaxError || (error instanceof Error && error.name === "TimeoutError")) {
+      throw unreadable();
+    }
+    throw error;
+  });
+  if (!schedules) throw unreadable();
+  const stored = schedules.get(id);
+  if (!stored) {
+    throw RESOURCE_NOT_FOUND.create({
+      detail:
+        `Schedule "${id}" not found on the main branch. Run \`veryfront schedule list\` to check the ID and status.`,
+    });
+  }
+  if (stored.status === "deleting" && action !== "runs") {
+    throw INVALID_ARGUMENT.create({
+      detail: `Schedule "${id}" is being deleted. You cannot ${action} it.`,
+    });
+  }
+
+  const parsedId = getScheduleId().safeParse(stored.id);
+  if (!parsedId.success) throw unreadable();
+  const scheduleId = parsedId.data;
+  if (action === "runs") {
+    return await showStoredScheduleRuns(client, path, scheduleId, id);
+  }
+  const schedulePath = `${path}/${scheduleId}`;
+  if (action === "delete") {
+    return await deleteStoredSchedule(client, schedulePath, {
+      projectSlug: config.projectSlug,
+      scheduleId,
+      sourceTriggerId: id,
+      yes,
+    });
+  }
+  const status = action === "pause" ? "paused" : "active";
+  const updated = await client.patch<{ id: string; status: string }>(
+    schedulePath,
+    { status },
+    { retryPolicy: "none" },
+  );
+  if (updated?.id !== scheduleId || updated.status !== status) {
+    throw API_CLIENT_ERROR.create({
+      detail:
+        `Could not confirm the new status of schedule "${id}". Run \`veryfront schedule list\` to check it.`,
+    });
+  }
+  if (isJsonMode()) {
+    await outputJson(
+      createSuccessEnvelope("schedule", {
+        action,
+        scheduleId,
+        sourceTriggerId: id,
+        status: updated.status,
+      }),
+    );
+    return;
+  }
+  cliLogger.info(`Schedule "${id}" is now ${updated.status}.`);
 }
 
 export async function handleScheduleCommand(args: ParsedArgs): Promise<void> {
@@ -510,14 +632,26 @@ export async function handleScheduleCommand(args: ParsedArgs): Promise<void> {
     return;
   }
 
-  // action === "run"
-  if (!opts.id) {
-    throw INVALID_ARGUMENT.create({ detail: "Usage: veryfront schedule run <id>" });
+  // A named option must never redirect a status change to a different schedule.
+  const positionalTarget = args._.length === 3 && args._[1] === opts.action &&
+    String(args._[2]) === opts.id;
+  const incompatibleOptions = opts.all || opts.remote || opts.input !== undefined;
+  if (!opts.id || (opts.action !== "run" && (!positionalTarget || incompatibleOptions))) {
+    throw INVALID_ARGUMENT.create({ detail: `Usage: veryfront schedule ${opts.action} <id>` });
   }
 
   if (!isTriggerId(opts.id)) {
     throw INVALID_ARGUMENT.create({ detail: `Invalid schedule id: "${opts.id}".` });
   }
+  if (opts.action !== "run") {
+    return await manageStoredSchedule(
+      projectDir,
+      opts.action,
+      opts.id,
+      args.yes === true || args.y === true,
+    );
+  }
+
   if (opts.remote && opts.input !== undefined) {
     throw INVALID_ARGUMENT.create({
       detail:

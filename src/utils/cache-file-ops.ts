@@ -5,6 +5,8 @@
  * to ensure consistent, robust file handling across all cache code paths.
  */
 
+import { CACHE_ERROR } from "#veryfront/errors/error-registry/server.ts";
+import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { type FileSystem, isNotFoundError } from "#veryfront/platform/compat/fs.ts";
 import { redactPathFromText } from "#veryfront/utils/logger/redact.ts";
 import { rendererLogger as logger } from "#veryfront/utils";
@@ -17,8 +19,28 @@ function describeCacheError(error: unknown, ...paths: string[]): string {
   );
 }
 
+/** Publish complete bytes at a shared module path without truncating live readers. */
+export async function publishCacheFile(
+  fs: FileSystem | RuntimeAdapter["fs"],
+  path: string,
+  content: string,
+): Promise<void> {
+  if (!fs.rename) {
+    throw CACHE_ERROR.create({ detail: "Module cache requires atomic filesystem rename" });
+  }
+  const stagedPath = `${path}.pending-${crypto.randomUUID()}`;
+  try {
+    if ("writeTextFile" in fs) await fs.writeTextFile(stagedPath, content);
+    else await fs.writeFile(stagedPath, content);
+    await fs.rename(stagedPath, path);
+  } finally {
+    // Cleanup must not mask a failed write or publication.
+    await fs.remove(stagedPath).catch(() => undefined);
+  }
+}
+
 /**
- * Safely write a cache file: mkdir parent dir → write file → verify file exists.
+ * Safely write a cache file: mkdir parent dir → stage complete bytes → rename → verify file exists.
  *
  * Throws on write failure (after logging context). Returns `false` if the parent
  * directory was removed concurrently (cache cleanup race), which callers should
@@ -44,7 +66,7 @@ export async function writeCacheFile(
   }
 
   try {
-    await fs.writeTextFile(path, content);
+    await publishCacheFile(fs, path, content);
   } catch (writeError) {
     // ENOENT / NotFound / os error 22 = parent dir was removed concurrently (cache cleanup race)
     if (isCacheWriteRaceError(writeError)) {

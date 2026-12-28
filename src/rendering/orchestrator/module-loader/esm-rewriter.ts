@@ -1,3 +1,4 @@
+import { publishCacheFile } from "#veryfront/utils/cache-file-ops.ts";
 import { rendererLogger } from "#veryfront/utils";
 import { MODULE_NOT_FOUND } from "#veryfront/errors";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
@@ -446,7 +447,7 @@ async function materializeEsmModuleWithin(
     }
   }
 
-  await localAdapter.fs.writeFile(tempFilePath, code);
+  await publishCacheFile(localAdapter.fs, tempFilePath, code);
 
   // This module's own file now exists, so a descendant that pointed at its
   // predicted path is satisfied.

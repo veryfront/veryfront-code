@@ -456,6 +456,163 @@ describe("Proxy Handler", () => {
     }
   });
 
+  describe("historical environment name collisions", () => {
+    const staging = { id: "env-1", name: "staging", active_release_id: "rel-1", protected: true };
+    const publicPreview = {
+      id: "env-2",
+      name: "preview",
+      protected: false,
+      domains: ["example.com"],
+    };
+    const protectedPreview = { id: "env-3", name: "PREVIEW", protected: true };
+    const siblings = [publicPreview, protectedPreview];
+    function request(host: string) {
+      return new Request(`https://${host}/robots.txt`, { headers: { host } });
+    }
+
+    it("keeps a unique target protected and checks the requested name on cache hits", async () => {
+      let routingReads = 0;
+      let protection = true;
+      const { entries, logger } = createRecordingLogger();
+      const { server, port } = createMockServer((req: Request) => {
+        const { pathname } = new URL(req.url);
+        if (pathname === "/auth/token") return createTokenResponse();
+        const project = { id: "proj-123", slug: "my-project" };
+        if (pathname.startsWith("/projects/-/proxy-routing/")) {
+          routingReads++;
+          const target = {
+            ...staging,
+            active_release_id: protection ? null : staging.active_release_id,
+          };
+          return Response.json({ ...project, environments: [target, ...siblings] });
+        }
+        if (pathname.startsWith("/projects/-/proxy-access/")) {
+          return Response.json({
+            ...project,
+            environments: [...siblings, { ...staging, protected: protection }].reverse(),
+          });
+        }
+        return createNotFoundResponse();
+      });
+      const handler = createHandler(port, "", logger);
+      try {
+        const host = "my-project.staging.veryfront.org";
+        assertEquals((await handler.processRequest(request(host))).error?.status, 302);
+        protection = false;
+        const routed = await handler.processRequest(request(host));
+        assertEquals(routed.error, undefined);
+        assertEquals(routed.environmentId, staging.id);
+        assertEquals(routed.releaseId, staging.active_release_id);
+        const ambiguous = await handler.processRequest(request("my-project.preview.veryfront.org"));
+        assertEquals(ambiguous.error?.status, 502);
+        assertEquals(routingReads, 2);
+        const entry = entries.find((entry) =>
+          entry.message === "Proxy metadata lookup failed closed"
+        );
+        assertEquals(entry?.extra?.validationField, "environment name");
+        assertEquals(entry?.extra?.lookupType, "routing");
+        assertEquals(entry?.extra?.upstreamStatus, 200);
+      } finally {
+        await handler.close();
+        await server.shutdown();
+      }
+    });
+
+    it("confirms by ID and recovers on the next request after a name collision is fixed", async () => {
+      const target = { ...protectedPreview, active_release_id: "rel-2" };
+      let environments = [{ ...publicPreview, active_release_id: "rel-1" }, target];
+      let routingReads = 0;
+      const project = { id: "proj-123", slug: "my-project" };
+      const { server, port } = createMockServer((req: Request) => {
+        const { pathname } = new URL(req.url);
+        if (pathname === "/auth/token") return createTokenResponse();
+        if (pathname.startsWith("/projects/-/proxy-routing/")) {
+          routingReads++;
+          return Response.json({ ...project, environments });
+        }
+        if (pathname.startsWith("/projects/-/proxy-access/")) {
+          return Response.json({ ...project, environments });
+        }
+        return createNotFoundResponse();
+      });
+      const handler = createHandler(port);
+      try {
+        await handler.invalidateAndConfirmRoutingLookup({
+          projectId: project.id,
+          projectSlug: project.slug,
+          deploymentId: "deployment-2",
+          environmentId: target.id,
+          environmentName: target.name,
+          releaseId: target.active_release_id,
+        });
+        const host = "my-project.preview.veryfront.org";
+        assertEquals((await handler.processRequest(request(host))).error?.status, 502);
+        assertEquals(routingReads, 1);
+        environments = [target];
+        assertEquals((await handler.processRequest(request(host))).error?.status, 302);
+        assertEquals(routingReads, 2);
+      } finally {
+        await handler.close();
+        await server.shutdown();
+      }
+    });
+
+    it("requires explicit protection on a unique full-project target with sibling collisions", async () => {
+      let protection: boolean | undefined;
+      const { server, port } = createMockServer((req: Request) => {
+        const { pathname } = new URL(req.url);
+        if (pathname === "/auth/token") return createTokenResponse();
+        if (pathname.startsWith("/projects/-/")) return createNotFoundResponse();
+        return Response.json({
+          id: "proj-123",
+          slug: "my-project",
+          environments: [...siblings, { ...staging, protected: protection }],
+        });
+      });
+      const handler = createHandler(port);
+      try {
+        const host = "my-project.staging.veryfront.org";
+        assertEquals((await handler.processRequest(request(host))).error?.status, 502);
+        protection = true;
+        assertEquals((await handler.processRequest(request(host))).error?.status, 302);
+      } finally {
+        await handler.close();
+        await server.shutdown();
+      }
+    });
+
+    it("rejects ambiguous fresh access and full-project rows in either order", async () => {
+      let fallback = false;
+      let rows = siblings;
+      const { server, port } = createMockServer((req: Request) => {
+        const { pathname } = new URL(req.url);
+        if (pathname === "/auth/token") return createTokenResponse();
+        const project = { id: "proj-123", slug: "my-project" };
+        if (pathname.startsWith("/projects/-/proxy-routing/")) {
+          return Response.json({ ...project, environments: [publicPreview] });
+        }
+        if (fallback && pathname.startsWith("/projects/-/proxy-access/")) {
+          return createNotFoundResponse();
+        }
+        return Response.json({ ...project, environments: rows });
+      });
+      const handler = createHandler(port);
+      try {
+        for (fallback of [false, true]) {
+          for (rows of [siblings, [...siblings].reverse()]) {
+            for (const host of ["my-project.preview.veryfront.org", "example.com"]) {
+              const ctx = await handler.processRequest(request(host));
+              assertEquals(ctx.error?.status, 502);
+            }
+          }
+        }
+      } finally {
+        await handler.close();
+        await server.shutdown();
+      }
+    });
+  });
+
   describe("processRequest with custom domains", () => {
     it("resolves project slug for custom domain via domain lookup", async () => {
       const { server, port } = createMockServer((req: Request) => {

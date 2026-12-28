@@ -11,6 +11,7 @@ import {
   extractRunsFixtures,
   extractRunsResponseSchemas,
   generateRunsFixtures,
+  RUNS_RESPONSE_SCHEMA_ROOTS,
 } from "../../../scripts/generate-runs-fixtures.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 
@@ -79,6 +80,37 @@ describe("Runs target contract types", () => {
     }
     assertEquals(Object.hasOwn(RUNS_RESPONSE_SCHEMAS, "ListRunEventsResponse"), true);
     assertEquals(Object.hasOwn(RUNS_RESPONSE_SCHEMAS, "TargetRunEventsResponse"), true);
+  });
+
+  it("validates the response component of every event read in the maintained contract", async () => {
+    const document = JSON.parse(
+      await Deno.readTextFile(new URL("openapi.target.json", contractDir)),
+    );
+    const eventReads: string[] = [];
+    for (const [route, item] of Object.entries<Record<string, unknown>>(document.paths)) {
+      if (!/\/(?:events|snapshot|event-types)(?:\/|$)/.test(route)) continue;
+      const operation = item.get as
+        | { responses: Record<string, { content?: Record<string, { schema: unknown }> }> }
+        | undefined;
+      const schema = operation?.responses["200"]?.content?.["application/json"]?.schema;
+      if (schema === undefined) continue;
+      const references = JSON.stringify(schema).match(/#\/components\/schemas\/\w+/g) ?? [];
+      eventReads.push(...references.map((reference) => reference.split("/").pop()!));
+    }
+    assertEquals(eventReads.toSorted(), [
+      "ExactRunEvent",
+      "ExactRunEventsResponse",
+      "ListRunEventTypesResponse",
+      "ListRunEventsResponse",
+      "RunEvent",
+      "RunEventSnapshot",
+      "RunEventSummary",
+      "TargetRunEvent",
+      "TargetRunEventsResponse",
+    ]);
+    for (const name of eventReads) {
+      assertEquals(RUNS_RESPONSE_SCHEMA_ROOTS.includes(name as never), true, name);
+    }
   });
 
   it("keeps contract examples out of the handwritten SDK helper", async () => {

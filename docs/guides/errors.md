@@ -357,6 +357,26 @@ API route definition error.
 
 Raised while resolving or loading a module.
 
+### mdx-source-limit
+
+MDX source exceeds 262144 characters.
+
+- **HTTP status:** 500
+- **What to do:** Split the content into smaller documents
+
+### mdx-document-limit
+
+MDX document exceeds 25000 nodes.
+
+- **HTTP status:** 500
+- **What to do:** Split the content into smaller documents
+
+### import-specifier-limit
+
+Import specifier exceeds 8192 characters.
+
+- **HTTP status:** 500
+
 ### module-not-found
 
 Module could not be resolved.

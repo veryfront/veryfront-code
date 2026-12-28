@@ -3,19 +3,22 @@ import { getExtensionName } from "#veryfront/utils/path-utils.ts";
 import type { HTMLGenerationOptions } from "#veryfront/html";
 import {
   buildImportMapJson,
-  buildStructuredManagedHeadDescriptors,
   escapeHTML,
   extractHTMLMetadata,
   generateHTMLShellParts,
   injectHTMLContent,
   isFullHTMLDocument,
 } from "#veryfront/html";
+import { insertAtHeadEnd } from "#veryfront/html/document-structure.ts";
 import { buildNonceAttribute } from "#veryfront/html/html-escape.ts";
+import {
+  DEFAULT_DOCUMENT_TITLE,
+  resolveDocumentTitle,
+} from "#veryfront/html/metadata-extraction.ts";
 import {
   HEAD_PROVENANCE_ATTRIBUTE,
   HEAD_SHELL_PROVENANCE_ATTRIBUTE,
   headMetaSingletonKeyFromRecord,
-  serializeManagedHeadPayload,
 } from "#veryfront/html/managed-head-protocol.ts";
 import type { MDXFrontmatter } from "#veryfront/transforms/mdx/types.ts";
 import type { RenderMetadata } from "#veryfront/types";
@@ -23,17 +26,24 @@ import { DEFAULT_DASHBOARD_PORT, rendererLogger } from "#veryfront/utils";
 import { injectElementSelectors } from "#veryfront/studio/element-selector-injector.ts";
 import { computeSourceHash } from "#veryfront/studio/hash-utils.ts";
 import { extractRelativePath } from "#veryfront/utils/route-path-utils.ts";
-import { hasUseClientDirective } from "#veryfront/rendering/rsc/page-island.ts";
+import {
+  CLIENT_PAGE_ISLAND_ID,
+  clientErrorBoundaryProps,
+  getLocalIslandTag,
+  hasUseClientDirective,
+  isAppRouterPath,
+} from "#veryfront/rendering/rsc/page-island.ts";
 import type { RenderEnvironment } from "#veryfront/rendering/context/render-context.ts";
 import { getReadyManifestForRenderAsync } from "#veryfront/release-assets/manifest-cache.ts";
 import type { ReleaseAssetManifest } from "#veryfront/release-assets/manifest-schema.ts";
 import { resolveProjectReactVersion } from "#veryfront/transforms/esm/package-registry.ts";
 import { profilePhase, profileSyncPhase } from "#veryfront/observability";
-import { NOT_SUPPORTED } from "#veryfront/errors";
 import {
   hasImmutableReleaseHydrationRuntime,
   resolveProdHydrationModulePath,
 } from "#veryfront/html/hydration-script-builder/prod-runtime-selection.ts";
+import { generateHydrationData } from "#veryfront/html/hydration-script-builder/hydration-data-generator.ts";
+import { PROD_HYDRATION_MODULE_PATH } from "#veryfront/html/hydration-script-builder/prod-path.ts";
 import { resolveAppComponentPath } from "../layouts/utils/app-resolver.ts";
 import { awaitAbortable, throwIfAborted } from "#veryfront/utils/abort.ts";
 import { StreamTimeoutError, streamToString } from "../utils/stream-utils.ts";
@@ -44,8 +54,9 @@ import {
   startProjectCSSPreparation,
 } from "./html-project-css.ts";
 import {
-  buildCollectedHeadDescriptors,
+  applyHeadToDocument,
   buildHeadElements as buildCollectedHeadElements,
+  buildManagedHeadPayload,
   mergeCollectedHeadWithShell,
   mergeFrontmatter as mergeCollectedFrontmatter,
   resolveCommittedHeadFromHTML,
@@ -97,19 +108,6 @@ export function resolveErrorContentSourceParameters(
     ),
     releaseId,
   };
-}
-
-function hasCollectedHeadEntries(
-  head: HTMLGenerationContext["collectedHead"],
-): boolean {
-  return head !== undefined && (
-    head.title !== undefined ||
-    head.description !== undefined ||
-    head.metas.length > 0 ||
-    head.links.length > 0 ||
-    head.styles.length > 0 ||
-    head.scripts.length > 0
-  );
 }
 
 function toShellFrontmatter(
@@ -268,7 +266,7 @@ function injectThemePersistenceScript(
   enabled: boolean | undefined,
   nonce?: string,
 ): string {
-  if (!enabled || !colorScheme || !/<\/head>/i.test(html)) return html;
+  if (!enabled || !colorScheme) return html;
   if (html.includes(`localStorage.setItem('theme','${colorScheme}')`)) return html;
 
   const nonceAttr = buildNonceAttribute(nonce);
@@ -276,7 +274,7 @@ function injectThemePersistenceScript(
 (function(){try{localStorage.setItem('theme','${colorScheme}')}catch(e){/* SILENT: localStorage may be unavailable */}})();
 </script>`;
 
-  return html.replace(/<\/head>/i, `${script}\n</head>`);
+  return insertAtHeadEnd(html, script);
 }
 
 export class HTMLGenerator {
@@ -286,7 +284,35 @@ export class HTMLGenerator {
     this.config = config;
   }
 
+  private resolveLocalIsland(context: HTMLGenerationContext): HTMLGenerationContext {
+    if (!this.config.isLocalProject || this.config.mode !== "development") return context;
+    const tag = getLocalIslandTag();
+    const prefix = `<${tag} data-start="`;
+    const offset = context.html.indexOf(prefix);
+    if (offset === -1) return context;
+    const start = Number.parseInt(context.html.slice(offset + prefix.length), 10);
+    const document = isFullHTMLDocument(context.html);
+    const html = context.html.replace(
+      `${prefix}${start}">`,
+      document ? `<div id="${CLIENT_PAGE_ISLAND_ID}">` : "",
+    )
+      .replace(`</${tag}>`, document ? "</div>" : "");
+    if (!document) return { ...context, html };
+    const clientLayoutPaths = context.nestedLayouts.slice(start).map((layout) =>
+      layout.componentPath ?? layout.path ?? ""
+    );
+    return {
+      ...context,
+      html,
+      options: {
+        ...context.options,
+        clientPageIsland: { clientLayoutPaths, hasServerLayouts: true },
+      },
+    };
+  }
+
   async generateFullHTML(context: HTMLGenerationContext): Promise<string> {
+    context = this.resolveLocalIsland(context);
     // Configured preview must reach every HTML path. Omitted production keeps
     // legacy behavior; an explicit production request still enables project CSS.
     const environment = context.options?.environment ??
@@ -342,12 +368,13 @@ export class HTMLGenerator {
     // Match generateFullHTML: inherit only the positive preview signal.
     const environment = context.options?.environment ??
       (this.config.environment === "preview" ? "preview" : undefined);
-    const fullContext = {
+    const fullContext = this.resolveLocalIsland({
       ...context,
       ...(environment === undefined ? {} : { options: { ...context.options, environment } }),
       html: reactContent,
       ...(committedHead ? { collectedHead: committedHead } : {}),
-    } as HTMLGenerationContext;
+    } as HTMLGenerationContext);
+    reactContent = fullContext.html;
 
     if (isFullHTMLDocument(reactContent)) {
       const encoder = new TextEncoder();
@@ -397,28 +424,32 @@ export class HTMLGenerator {
   private async handleFullHTMLDocument(
     context: HTMLGenerationContext,
   ): Promise<string> {
-    if (hasCollectedHeadEntries(context.collectedHead)) {
-      throw NOT_SUPPORTED.create({
-        detail:
-          "React <Head> cannot be combined with a component-authored full HTML document; declare that document head directly",
-      });
-    }
     const mergedFrontmatter = mergeCollectedFrontmatter(context);
     const hasReleaseIdentity = hasImmutableReleaseHydrationRuntime(
       resolveReleaseId(context.options),
     );
+    // The server keeps the document and its layouts. The hydration runtime starts
+    // only the page island, with the same data as in a framework shell.
+    const hasPageIsland = context.options?.clientPageIsland !== undefined;
     const htmlOptions = await profilePhase(
       "html.build_options",
-      () => this.buildHTMLOptions(context, mergedFrontmatter, hasReleaseIdentity),
+      () => this.buildHTMLOptions(context, mergedFrontmatter, hasReleaseIdentity || hasPageIsland),
     );
     const projectCSSPromise = startProjectCSSPreparation(context, htmlOptions);
-    const metadata = extractHTMLMetadata(
+    const layoutFrontmatter = (context.layoutBundle?.frontmatter || {}) as MDXFrontmatter;
+    const { frontmatter, emissionHead } = mergeCollectedHeadWithShell(
       mergedFrontmatter,
-      (context.layoutBundle?.frontmatter || {}) as MDXFrontmatter,
+      layoutFrontmatter,
+      context.collectedHead,
     );
-    // Full-document placeholders use the same bounded structured-head contract
-    // as framework shells even though their authored placement is custom.
-    buildStructuredManagedHeadDescriptors(metadata, metadata.title ?? "Veryfront App");
+    const metadata = extractHTMLMetadata(frontmatter, layoutFrontmatter);
+    // Full documents use the same bounded structured-head contract as framework
+    // shells even though their authored placement is custom.
+    const managedHeadPayload = buildManagedHeadPayload(
+      metadata,
+      metadata.title ?? DEFAULT_DOCUMENT_TITLE,
+      emissionHead,
+    );
 
     const pagePath = context.pageInfo.entity.path;
     const [isClientPage, releaseAssetManifest] = await Promise.all([
@@ -437,6 +468,18 @@ export class HTMLGenerator {
       dependencyPinningSource: context.options?.dependencyPinningSource,
       releaseAssetManifest,
     });
+
+    // Only the rendered HTML tells us whether a local layout owns the document.
+    // Keep the entire layout tree in the local island, as in a framework shell,
+    // so providers in the root layout share the page's React tree.
+    const localDocumentIsland = !hasPageIsland && this.config.mode === "development" &&
+      this.config.isLocalProject === true && isClientPage && context.nestedLayouts.length > 0 &&
+      isAppRouterPath(
+        pagePath,
+        this.config.projectDir,
+        this.config.config.directories?.app ?? "app",
+      );
+    const hydrateIsland = hasPageIsland || localDocumentIsland;
 
     const themedHtml = injectThemePersistenceScript(
       applyExplicitThemeToDocument(
@@ -461,6 +504,10 @@ export class HTMLGenerator {
       pagePath,
       projectDir: this.config.projectDir,
       isClientPage,
+      headings: htmlOptions.headings,
+      frontmatter: { ...context.pageInfo.entity.frontmatter, ...context.pageBundle.frontmatter },
+      props: context.options?.props,
+      clientBoundaries: context.options?.clientBoundaries,
       params: context.options?.params,
       environment: context.options?.environment,
       isLocalProject: this.config.isLocalProject === true,
@@ -469,13 +516,31 @@ export class HTMLGenerator {
       projectStylesheetHref,
       dependencyPinningCacheKey: context.options?.dependencyPinningCacheKey,
       releaseAssetManifest,
-      prodHydrationModulePath: htmlOptions.prodHydrationModulePath,
+      prodHydrationModulePath: htmlOptions.prodHydrationModulePath ??
+        (hydrateIsland ? PROD_HYDRATION_MODULE_PATH : undefined),
+      wrapBodyInPageIsland: localDocumentIsland,
+      hydrationData: hydrateIsland
+        ? generateHydrationData(
+          context.slug,
+          context.options?.params ?? {},
+          context.options?.props ?? {},
+          { ...htmlOptions, isolatedClientPage: true, releaseAssetManifest },
+          { pretty: false, managedHeadPayload },
+        )
+        : undefined,
       directories: this.config.config.directories,
     });
+    const fullDocument = applyHeadToDocument(injectedHtml, {
+      template: context.html,
+      metadata,
+      head: emissionHead,
+      nonce: context.options?.nonce,
+      adoptAuthoredTags: hasPageIsland,
+    });
 
-    if (injectedHtml.trimStart().toLowerCase().startsWith("<!doctype")) return injectedHtml;
+    if (fullDocument.trimStart().toLowerCase().startsWith("<!doctype")) return fullDocument;
 
-    return `<!DOCTYPE html>\n${injectedHtml}`;
+    return `<!DOCTYPE html>\n${fullDocument}`;
   }
 
   private async resolveProjectStylesheetHref(
@@ -558,17 +623,15 @@ export class HTMLGenerator {
       head,
     );
 
-    const completeManagedHeadPayload = serializeManagedHeadPayload([
-      ...buildStructuredManagedHeadDescriptors(
-        extractHTMLMetadata(enrichedFrontmatter, layoutFrontmatter),
-        enrichedFrontmatter.title || "Veryfront App",
-      ),
-      ...buildCollectedHeadDescriptors(emissionHead),
-    ]);
+    const completeManagedHeadPayload = buildManagedHeadPayload(
+      extractHTMLMetadata(enrichedFrontmatter, layoutFrontmatter),
+      resolveDocumentTitle(enrichedFrontmatter.title),
+      emissionHead,
+    );
 
     const { start, end } = await generateHTMLShellParts(
       {
-        title: enrichedFrontmatter.title || "Veryfront App",
+        title: resolveDocumentTitle(enrichedFrontmatter.title),
         description: enrichedFrontmatter.description || "",
         slug: context.slug,
         frontmatter: toShellFrontmatter(enrichedFrontmatter),
@@ -702,7 +765,18 @@ export class HTMLGenerator {
         component: unknown,
         props: unknown,
       ) => unknown;
-      const element = createElement(loaded.component, { error, reset: () => {} });
+      const fallback = createElement(loaded.component, { error, reset: () => {} });
+      const marker = context.options?.clientBoundaries
+        ? await clientErrorBoundaryProps(
+          loaded.path,
+          this.config.projectDir,
+          this.config.adapter.fs,
+          context.options.abortSignal,
+        )
+        : undefined;
+      const element = marker
+        ? createElement("veryfront-client-boundary", { ...marker, children: fallback })
+        : fallback;
       throwIfAborted(context.options?.abortSignal);
       return { element, path: loaded.path };
     } catch (_) {
@@ -922,6 +996,7 @@ export class HTMLGenerator {
       // in the same app-router error boundary that rendered error.tsx on the server.
       errorPath: context.options?.errorPath,
       isolatedClientPage: context.options?.clientPageIsland ? true : undefined,
+      clientBoundaries: context.options?.clientBoundaries,
       layoutProps: hydrationLayoutProps,
       pagePath,
       pageType,

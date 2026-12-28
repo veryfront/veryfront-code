@@ -146,6 +146,52 @@ describe(
           });
         });
 
+        for (const forwarding of ["0", "1"]) {
+          it(`keeps production routes stable with forwarding=${forwarding}`, async () => {
+            await withTestContext("production-routes", async (context) => {
+              context.setEnv({
+                NODE_ENV: "production",
+                VERYFRONT_TRUST_FORWARDED_HEADERS: forwarding,
+              });
+              const { projectDir } = context;
+              await mkdir(join(projectDir, "notes"), { recursive: true });
+              await writeTextFile(join(projectDir, "README.md"), "# Project");
+              await writeTextFile(join(projectDir, "notes", "example.md"), "# Example");
+              const port = await context.allocatePort();
+              const server = await startProductionServer({
+                projectDir,
+                port,
+                bindAddress: "127.0.0.1",
+                defaultEnvironment: "production",
+              });
+              try {
+                await server.ready;
+                const cases = [
+                  ["/README.md"],
+                  ["/README.md?x-environment=preview"],
+                  ["/notes/example.md?x-environment=preview"],
+                  ["/_ws?x-environment=preview"],
+                  ["/_veryfront/hmr.js?x-environment=preview"],
+                  ["/README.md", "preview"],
+                ] as const;
+                for (const [path, environment] of cases) {
+                  const response = await fetch(`http://127.0.0.1:${port}${path}`, {
+                    headers: {
+                      "x-forwarded-host": "app.example.test",
+                      "x-forwarded-proto": "https",
+                      ...(environment && { "x-environment": environment }),
+                    },
+                  });
+                  await response.body?.cancel();
+                  assertEquals(response.status, 404, `${path} (environment: ${environment})`);
+                }
+              } finally {
+                await server.stop();
+              }
+            });
+          });
+        }
+
         it("handles concurrent requests efficiently", async () => {
           await withTestContext("prod-concurrent", async (context) => {
             for (let i = 0; i < 5; i++) {

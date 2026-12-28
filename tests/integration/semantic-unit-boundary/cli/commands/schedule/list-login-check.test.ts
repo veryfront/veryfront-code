@@ -158,6 +158,35 @@ describe("schedule and webhook listings skip the linked-login check", () => {
   }
 
   for (const [command, list] of SCHEDULE_LISTINGS) {
+    it(`${command} shows the timezone beside the cron only when set`, async () => {
+      const dir = await linkedProject(["default-zone", "weekday"]);
+      await Deno.writeTextFile(
+        `${dir}/schedules/weekday.ts`,
+        `export default ${
+          JSON.stringify({
+            id: "weekday",
+            schedule: "30 8 * * 1-5",
+            timezone: "Europe/Berlin",
+            target: { kind: "task", id: "digest" },
+          })
+        };`,
+      );
+      installMockFetch(
+        (() =>
+          Promise.resolve(Response.json({
+            data: [stored("default-zone", "active"), stored("weekday", "active")],
+            page_info: { next: null },
+          }))) as typeof fetch,
+      );
+      const lines: string[] = [];
+      cliLogger.info = (line) => lines.push(String(line));
+      await list(dir);
+      assertEquals(lines, [
+        "default-zone -> task:digest (0 8 * * *) [stored: active]",
+        "weekday -> task:digest (30 8 * * 1-5 Europe/Berlin) [stored: active]",
+      ]);
+    });
+
     it(`${command} shows the recorded last run or never and preserves null in JSON`, async () => {
       const dir = await linkedProject(["daily", "monthly", "weekly", "yearly"]);
       const daily = stored("daily", "active");
@@ -201,6 +230,44 @@ describe("schedule and webhook listings skip the linked-login check", () => {
         { id: monthly.id, status: "active", health_status: { state: "unknown" } },
         { id: weekly.id, status: "paused", health_status: ignored },
         { id: yearly.id, status: "active", health_status: multiline },
+      ]);
+    });
+
+    it(`${command} shows the next run time or none and preserves null in JSON`, async () => {
+      const dir = await linkedProject(["daily", "invalid", "weekly", "yearly"]);
+      const daily = { ...stored("daily", "active"), next_run_at: "2026-12-29T08:00:00.000Z" };
+      const weekly = { ...stored("weekly", "paused"), next_run_at: null };
+      const yearly = { ...stored("yearly", "active"), next_run_at: "2027-01-01\n08:00:00Z" };
+      const invalid = { ...stored("invalid", "active"), next_run_at: 123 };
+      const health_status = { state: "healthy", last_run_at: null };
+      installMockFetch(
+        (() =>
+          Promise.resolve(Response.json({
+            data: [{ ...daily, health_status }, weekly, yearly, invalid],
+            page_info: { next: null },
+          }))) as typeof fetch,
+      );
+
+      const lines: string[] = [];
+      cliLogger.info = (line) => lines.push(String(line));
+      await list(dir);
+      assertEquals(lines, [
+        "daily -> task:digest (0 8 * * *) [stored: active, health: healthy, last run: never, next run: 2026-12-29T08:00:00.000Z]",
+        "invalid -> task:digest (0 8 * * *) [stored: active]",
+        "weekly -> task:digest (0 8 * * *) [stored: paused, next run: none]",
+        "yearly -> task:digest (0 8 * * *) [stored: active, next run: 2027-01-01 08:00:00Z]",
+      ]);
+
+      const output: string[] = [];
+      setJsonMode(true);
+      console.log = (line) => output.push(line);
+      await list(dir);
+      const { data } = JSON.parse(output[0]!);
+      assertEquals(data.items.map((item: { storedSchedule: unknown }) => item.storedSchedule), [
+        { id: daily.id, status: "active", health_status, next_run_at: daily.next_run_at },
+        { id: invalid.id, status: "active" },
+        { id: weekly.id, status: "paused", next_run_at: null },
+        { id: yearly.id, status: "active", next_run_at: yearly.next_run_at },
       ]);
     });
 

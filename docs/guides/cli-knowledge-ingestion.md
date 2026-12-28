@@ -19,6 +19,11 @@ it ready. Failed-source results retain the canonical publication receipt so you
 can inspect the persisted document and retry. A source is successful only after
 its complete index commits on the destination branch.
 
+Some logins may write project files but not call models, such as the login of a
+command in a Veryfront sandbox. Ingest then waits up to five minutes for the
+platform to index the published version itself. The source succeeds once that
+index is complete, and its result has no `canonicalIndex`.
+
 Atomic indexing accepts at most 750 chunks and a 32 MiB request. With the
 default 3,072-dimension model a document near 750 chunks can reach the byte limit first; wider embeddings reach it sooner.
 Content is never truncated to fit the limit.

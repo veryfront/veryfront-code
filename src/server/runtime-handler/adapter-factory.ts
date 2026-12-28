@@ -30,6 +30,7 @@ import {
   isConfigOptionalControlPlaneRunRequest,
   isControlPlaneRuntimeCapabilitiesRequest,
 } from "#veryfront/channels/control-plane.ts";
+import { isProjectRunExecutionRoute } from "#veryfront/channels/control-plane-routes.ts";
 import { buildConfigCacheKey } from "#veryfront/cache/keys.ts";
 import { isWithinDirectory, joinPath } from "#veryfront/utils/path-utils.ts";
 import { timeAsync } from "./request-lifecycle.ts";
@@ -614,7 +615,9 @@ export async function resolveAdapter(
             }
             return config;
           } catch (error: unknown) {
-            const configAbsent = hasNotFoundStatus(error);
+            // For a release, the adapter proves a missing config from the file
+            // list and doesn't pass on a 404. One that arrives is a failure.
+            const configAbsent = !hosted.sourceContext.productionMode && hasNotFoundStatus(error);
             if (configSourceSnapshot !== undefined && configAbsent) {
               previewDocumentSourceSnapshot = await validatePreviewConfigSourceSnapshot(
                 effectiveAdapter,
@@ -656,6 +659,12 @@ export async function resolveAdapter(
                   // config-bound marker.
                   environmentName: hosted.sourceContext.environmentName ??
                     opts.environmentName ?? null,
+                  ...(isProjectRunExecutionRoute(
+                      opts.req.method,
+                      opts.pathname ?? new URL(opts.req.url).pathname,
+                    )
+                    ? { singleUseCredential: true }
+                    : {}),
                 },
               );
             } finally {

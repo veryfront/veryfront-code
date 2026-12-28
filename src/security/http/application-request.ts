@@ -39,6 +39,16 @@ const readRequestBody = captureInheritedGetter<ReadableStream | null>(
   "body",
   "Request",
 );
+const readRequestMethod = captureInheritedGetter<string>(
+  NativeRequest.prototype,
+  "method",
+  "Request",
+);
+const readRequestSignal = captureInheritedGetter<AbortSignal>(
+  NativeRequest.prototype,
+  "signal",
+  "Request",
+);
 const streamLockedGetter = getOwnPropertyDescriptor(ReadableStream.prototype, "locked")!.get!;
 const streamCancel = ReadableStream.prototype.cancel;
 const setAdd = NativeSet.prototype.add;
@@ -150,6 +160,11 @@ function defaultApplicationPreflightHeaders(denyHeaders: ReadonlySet<string>): s
 
 export interface ApplicationRequestHeaderOptions {
   readonly denyHeaders?: readonly string[];
+}
+
+export interface ApplicationRequestOptions extends ApplicationRequestHeaderOptions {
+  /** Address the application sees instead of the request's own. */
+  readonly url?: string;
 }
 
 /**
@@ -294,7 +309,7 @@ export function wasAdmittedLocally(request: Request): boolean {
  */
 export function createApplicationRequest(
   request: Request,
-  options: ApplicationRequestHeaderOptions = {},
+  options: ApplicationRequestOptions = {},
 ): Request {
   assertNativeHeaderProcessing();
   assertNativeRequestDefaults();
@@ -303,12 +318,22 @@ export function createApplicationRequest(
   const applicationHeaders = createApplicationRequestHeaders(headers, options);
   assertNativeHeaderProcessing();
   assertNativeRequestDefaults();
-  const applicationRequest = new NativeRequest(cloned, {
-    headers: applicationHeaders,
-  });
-  // Bun clones this intermediate body, whereas other runtimes transfer it.
-  // Release the remaining unlocked branch so cancellation reaches the source.
-  cancelUnusedRequestBody(cloned);
+  let applicationRequest: Request;
+  if (options.url === undefined) {
+    applicationRequest = new NativeRequest(cloned, { headers: applicationHeaders });
+    // Bun clones this intermediate body, whereas other runtimes transfer it.
+    // Release the remaining unlocked branch so cancellation reaches the source.
+    cancelUnusedRequestBody(cloned);
+  } else {
+    const init: RequestInit & { duplex: "half" } = {
+      method: readRequestMethod(cloned),
+      headers: applicationHeaders,
+      body: readRequestBody(cloned),
+      signal: readRequestSignal(cloned),
+      duplex: "half",
+    };
+    applicationRequest = new NativeRequest(options.url, init);
+  }
   inheritLocalAdmission(request, applicationRequest);
   return applicationRequest;
 }

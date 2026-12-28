@@ -33,6 +33,18 @@ export function controlPlaneRunIdFromPath(method: string, pathname: string): str
   return route?.exec(pathname)?.[1];
 }
 
+/** Matches the route that executes one project run. Group 1 is the run id. */
+export const CONTROL_PLANE_RUN_EXECUTE_PATH = /^\/api\/control-plane\/runs\/([^/]+)\/execute$/u;
+
+/**
+ * True for the route that executes one project run. The control plane issues a
+ * credential for each of these requests, so nothing stored for that credential
+ * can serve a later one. This is not authentication.
+ */
+export function isProjectRunExecutionRoute(method: string, pathname: string): boolean {
+  return method.toUpperCase() === "POST" && CONTROL_PLANE_RUN_EXECUTE_PATH.test(pathname);
+}
+
 /** The run id placeholder a templated control-plane run path carries. */
 export const CONTROL_PLANE_RUN_ID_PLACEHOLDER = ":runId";
 

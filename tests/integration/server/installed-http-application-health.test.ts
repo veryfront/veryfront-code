@@ -1,0 +1,142 @@
+import "#veryfront/schemas/_test-setup.ts";
+import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import { afterAll, beforeAll, describe, it } from "#veryfront/testing/bdd.ts";
+import { makeTempDir, withEnv } from "#veryfront/testing";
+import { createExecutorHttpApplicationRuntime } from "#veryfront/server/isolated-http/application-runtime.ts";
+import type { ExecutorHttpInstall } from "#veryfront/agent/hosted/executor-runtime-install-schema.ts";
+import { setServerInitialized } from "#veryfront/server/handlers/monitoring/health.handler.ts";
+import { RUNTIME_VERSION } from "#veryfront/utils/version.ts";
+import { mkdir, remove, writeTextFile } from "#veryfront/testing/deno-compat.ts";
+import { cleanupBundler } from "#veryfront/rendering/cleanup.ts";
+import { isDeno } from "#veryfront/platform/compat/runtime.ts";
+import { __setProjectBuildLimiterForTests } from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
+import { __resetPoolForTests } from "#veryfront/security/sandbox/worker-pool.ts";
+import {
+  getProjectReact,
+  getReactDOMServer,
+} from "#veryfront/react/compat/ssr-adapter/server-loader.ts";
+
+// Deno's browser renderer owns a process-lifetime MessageChannel. Node must
+// load its renderer inside the fixture's environment, alongside its JSX runtime.
+if (isDeno) await Promise.all([getProjectReact(), getReactDOMServer()]);
+
+const origin = "https://installed.example.test";
+const installation: ExecutorHttpInstall = {
+  version: 1,
+  mode: "http",
+  root: "project",
+  owner: { scopeKind: "project", projectId: "project-one" },
+  source: { type: "release", releaseId: "release-one" },
+  binding: { allocationId: "allocation-one", invocationId: "invocation-one", generation: 1 },
+  environmentId: "environment-one",
+  configurationId: "configuration-one",
+};
+const configuration = {
+  projectId: "project-one",
+  projectSlug: "project-one",
+  releaseId: "release-one",
+  environmentId: "environment-one",
+  environmentName: "staging",
+  configurationId: "configuration-one",
+  variables: {},
+};
+
+describe("installed HTTP application health checks", () => {
+  let projectDir: string;
+  let runtime: Awaited<ReturnType<typeof createExecutorHttpApplicationRuntime>>;
+
+  beforeAll(async () => {
+    projectDir = await makeTempDir({ prefix: "installed-http-health-" });
+    await mkdir(`${projectDir}/pages`, { recursive: true });
+    // Installed release roots include the build output directory.
+    await mkdir(`${projectDir}/dist/_veryfront`, { recursive: true });
+    await writeTextFile(
+      `${projectDir}/veryfront.config.ts`,
+      'export default { fs: { type: "local" } };',
+    );
+    // Exercise both exact public file collisions and a dynamic page on a nearby URL.
+    await mkdir(`${projectDir}/public`);
+    for (const name of ["healthz", "readyz", "_health"]) {
+      await writeTextFile(`${projectDir}/public/${name}`, "Project file");
+    }
+    await writeTextFile(
+      `${projectDir}/pages/[slug].tsx`,
+      "export default function Page() { return <h1>Project health page</h1>; }",
+    );
+    runtime = await withEnv({ PROXY_MODE: "0" }, () =>
+      createExecutorHttpApplicationRuntime({
+        installation,
+        configuration,
+        projectDir,
+        signal: new AbortController().signal,
+      }));
+  });
+
+  afterAll(async () => {
+    try {
+      await runtime?.close();
+    } finally {
+      const { projectIsolation } = await import(
+        "#veryfront/server/runtime-handler/project-isolation.ts"
+      );
+      projectIsolation.shutdown();
+      await __resetPoolForTests();
+      __setProjectBuildLimiterForTests(undefined)?.close();
+      await cleanupBundler();
+      if (projectDir) await remove(projectDir, { recursive: true });
+    }
+  });
+
+  function get(path: string) {
+    return runtime.handle(new Request(origin + path, { headers: { accept: "text/html" } }));
+  }
+
+  it("renders a nearby project page that shares the liveness prefix", async () => {
+    const response = await get("/healthz-info");
+    assertEquals(response.status, 200);
+    assertStringIncludes(response.headers.get("content-type") ?? "", "text/html");
+    assertStringIncludes(await response.text(), "Project health page");
+  });
+
+  it("serves the liveness document ahead of the project page at /healthz", async () => {
+    const response = await get("/healthz");
+    assertEquals(response.status, 200);
+    assertStringIncludes(response.headers.get("content-type") ?? "", "application/json");
+    assertEquals(await response.json(), { service: "veryfront-server", status: "ok" });
+  });
+
+  it("serves plain text at /readyz before and after server initialization", async () => {
+    // The installed runtime does not start the production server listener.
+    const pending = await get("/readyz");
+    assertEquals(pending.status, 503);
+    assertStringIncludes(pending.headers.get("content-type") ?? "", "text/plain");
+    assertEquals(await pending.text(), "not-ready");
+
+    setServerInitialized(true);
+    try {
+      const ready = await get("/readyz");
+      assertEquals(ready.status, 200);
+      assertStringIncludes(ready.headers.get("content-type") ?? "", "text/plain");
+      assertEquals(await ready.text(), "ready");
+    } finally {
+      setServerInitialized(false);
+    }
+  });
+
+  it("serves runtime diagnostics ahead of the project page at /_health", async () => {
+    const response = await get("/_health");
+    assertEquals(response.status, 200);
+    assertStringIncludes(response.headers.get("content-type") ?? "", "application/json");
+    const body = await response.json() as Record<string, unknown>;
+    assert(typeof body.timestamp === "string");
+    assertEquals(body, {
+      service: "veryfront-server",
+      status: "ok",
+      timestamp: new Date(body.timestamp).toISOString(),
+      mode: "static+ssr",
+      version: RUNTIME_VERSION,
+      capabilities: ["dependency-artifact-build-v1", "run-schema-snapshot-v1"],
+      tracing: { enabled: false, degraded: false },
+    });
+  });
+});

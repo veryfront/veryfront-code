@@ -44,6 +44,27 @@ const runs = createRunsClient({
 If you are already running inside a Veryfront request context, the client can
 also pick up request-scoped auth and project context automatically.
 
+## Validate Runs responses in the browser
+
+Use `veryfront/runs/contract` for generated response validation, contract types,
+and operation routes in browser applications. It loads no SDK transport and
+requires no Node builtin shims. The existing `veryfront/runs/target` SDK entry
+continues to include its server transport.
+
+```ts
+import { validateRunsResponse, type RunsResponseOf } from "veryfront/runs/contract";
+
+function readRun(body: unknown): RunsResponseOf<"Run"> {
+  const result = validateRunsResponse("Run", body);
+  if (!result.ok) throw new Error("Invalid Runs response");
+  return result.value;
+}
+```
+
+The validator uses the pinned generated contract for runs, list pages, waits,
+event history, and input requests. It returns validation issues with JSON Pointer
+paths when a response fails the contract.
+
 ## Create a task run
 
 ```ts
@@ -334,17 +355,25 @@ schedules belong to the platform scheduling API, not to task or workflow
 definitions. Scheduler and runtime-adapter details stay behind the platform API.
 
 Run `veryfront schedule list` or `veryfront schedules` to list local definitions.
+When a definition sets a timezone, the line shows it after the cron expression,
+for example `(30 8 * * 1-5 Europe/Berlin)`. Without a timezone, the line shows
+only the cron expression.
 For a linked project, each line shows the stored schedule status on the main
 branch (`active`, `paused`, or `deleting`) or `[not stored on main]` when no match exists.
 When Cloud reports health and the last run start time, the same line shows
 `[stored: active, health: stale, last run: 2026-12-01T08:00:00.000Z]`.
 If Cloud reports a null start time, the line shows `last run: never`.
+When Cloud reports the next fire time in UTC, the line adds
+`next run: 2026-12-29T08:00:00.000Z`, or `next run: none` if Cloud reports none.
 The CLI matches by source trigger ID, so a match does not confirm that you
 pushed your latest edits.
 
 With `--json`, each item includes `storedSchedule` with `id` and `status`, or
 `null` for no match. When available, `storedSchedule.health_status` includes
 `state` and `last_run_at`. The last run start is `null` if no start was recorded.
+When available, `storedSchedule.next_run_at` holds the next fire time. It is `null`
+for a paused, deleting or completed schedule, when the run limit is reached, or
+when no next fire can be calculated.
 If Cloud is unavailable or your login has expired, the CLI
 still lists local definitions and omits the status and `storedSchedule`.
 

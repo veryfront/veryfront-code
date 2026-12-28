@@ -37,7 +37,7 @@ function fixture(
     appendDelayMs?: number;
     appendFailure?: boolean;
     renewOutcome?: "missing" | "error" | "lease_lost" | "run_terminal";
-    renew?: () => Promise<unknown>;
+    renew?: (input?: { executionId?: string }) => Promise<unknown>;
     studioUrl?: string;
     apiFailure?: { path: string; status: number; detail?: string; invalidJson?: boolean };
     registerFailureOnce?: boolean;
@@ -96,6 +96,7 @@ function fixture(
           ? null
           : {
             run_id: `run-${id}`,
+            execution_id: "claimed-execution",
             conversation_id: options.claimConversationMismatch
               ? "foreign-conversation"
               : `conversation-${id}`,
@@ -104,12 +105,13 @@ function fixture(
           },
       ),
     renewRunLease,
-    renewRunLeaseWithOutcome: () => {
+    renewRunLeaseWithOutcome: (input: { executionId?: string }) => {
       const outcome =
         options.renewOutcome === "lease_lost" || options.renewOutcome === "run_terminal"
           ? options.renewOutcome
           : undefined;
-      if (options.renew) return options.renew().then((run) => ({ outcome, run }));
+      assertEquals(input.executionId, "claimed-execution");
+      if (options.renew) return options.renew(input).then((run) => ({ outcome, run }));
       if (options.renewOutcome === "error") return Promise.reject(new Error("API offline"));
       return Promise.resolve({ outcome, run: options.renewOutcome ? null : {} });
     },
@@ -150,6 +152,7 @@ function fixture(
             }.signature`,
           },
           run: {
+            execution_id: "claimed-execution",
             run_id: options.claimedRunId ?? `run-${id}`,
             conversation_id: "33333333-3333-4333-8333-333333333333",
             message_id: "44444444-4444-4444-8444-444444444444",

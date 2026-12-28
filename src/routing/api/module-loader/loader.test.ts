@@ -3532,7 +3532,7 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       Error,
     ) as Error;
     assertMatch(error.message, /handler build failed: app\/api\/route\.ts:2:\d+: /);
-    assertMatch(error.message, /File not found: missing\.ts/);
+    assertMatch(error.message, /File not found: app\/api\/missing\.ts/);
     assertEquals(error.message.includes(tmpDir), false, error.message);
   });
 

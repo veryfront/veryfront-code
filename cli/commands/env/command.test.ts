@@ -2,15 +2,28 @@ import "#veryfront/schemas/_test-setup.ts";
 
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { parseCliArgs } from "#cli/shared/args";
 import type { ResolvedConfig } from "#cli/shared/config";
 import type { ParsedArgs } from "#cli/shared/types";
-import { mintEnvironmentAccessToken, parseEnvironmentTokenArgs } from "./command.ts";
+import {
+  mintEnvironmentAccessToken,
+  parseEnvironmentListArgs,
+  parseEnvironmentTokenArgs,
+} from "./command.ts";
 
 const config: ResolvedConfig = {
   apiUrl: "https://control.example.test/api",
   apiToken: "test-api-key",
   projectSlug: "configured-project",
 };
+
+describe("veryfront env list", () => {
+  it("parses an exact name and rejects a missing value", () => {
+    const result = parseEnvironmentListArgs(parseCliArgs(["env", "list", "--name", "preview"]));
+    assertEquals(result.success && result.data.name, "preview");
+    assertEquals(parseEnvironmentListArgs(parseCliArgs(["env", "list", "--name"])).success, false);
+  });
+});
 
 describe("veryfront env token", () => {
   it("requires an environment name", () => {

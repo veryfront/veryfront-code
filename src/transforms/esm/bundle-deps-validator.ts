@@ -9,6 +9,7 @@
 
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
 import { join } from "#veryfront/compat/path/index.ts";
+import { publishCacheFile } from "#veryfront/utils/cache-file-ops.ts";
 import { rendererLogger } from "#veryfront/utils";
 import { BundleGraphReader, httpBundleCache } from "./http-cache-wrapper.ts";
 import { unbrand } from "./http-cache-types.ts";
@@ -160,7 +161,7 @@ export async function validateBundleDepsExist(
       const canonicalPath = join(absoluteCacheDir, `http-${hash}.mjs`);
       try {
         await fs.mkdir(absoluteCacheDir, { recursive: true });
-        await fs.writeTextFile(canonicalPath, code);
+        await publishCacheFile(fs, canonicalPath, code);
         logger.debug("Recovered dep from Redis", { hash });
 
         for (const dep of extractBundleDeps(code)) {

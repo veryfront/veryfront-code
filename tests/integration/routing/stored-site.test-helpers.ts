@@ -1,3 +1,4 @@
+import type { MiddlewareHandler } from "#veryfront/middleware/core/types.ts";
 import { runtime } from "#veryfront/platform/adapters/detect.ts";
 import { createAdapter } from "#veryfront/platform/adapters/fs/veryfront/adapter.test-helpers.ts";
 import { wrapFSAdapter } from "#veryfront/platform/adapters/fs/wrapper.ts";
@@ -7,6 +8,7 @@ import { RSCHandler } from "#veryfront/server/handlers/request/rsc/index.ts";
 import { SnippetHandler } from "#veryfront/server/handlers/request/snippet.handler.ts";
 import { SSRHandler } from "#veryfront/server/handlers/request/ssr/ssr.handler.ts";
 import { StaticHandler } from "#veryfront/server/handlers/request/static.handler.ts";
+import { ProjectMiddlewareRuntime } from "#veryfront/server/runtime-handler/project-middleware.ts";
 import type { HandlerContext } from "#veryfront/types";
 
 /** Answers a pattern as the API does, where `*` matches any characters. */
@@ -29,13 +31,32 @@ export interface StoredSite {
   source?: string;
   /** Project that several sources belong to. */
   project?: string;
+  /** The project's root middleware. */
+  middleware?: MiddlewareHandler;
+  /** Whether root middleware gets one address for each page. */
+  normalizeUrl?: boolean;
 }
 
-export type SiteRequest = (address: string, method?: string) => Promise<Response>;
+export type SiteRequest = (
+  address: string,
+  method?: string,
+  headers?: Record<string, string>,
+) => Promise<Response>;
 
 /** Serve a project stored in the API through the request handlers that open pages. */
 export async function withStoredSite(
-  { name, router, environment, files, rsc = true, directories, source, project }: StoredSite,
+  {
+    name,
+    router,
+    environment,
+    files,
+    rsc = true,
+    directories,
+    source,
+    project,
+    middleware,
+    normalizeUrl,
+  }: StoredSite,
   run: (request: SiteRequest) => Promise<void>,
 ): Promise<void> {
   const projectSlug = project ?? `${name}-${router}-${environment}`;
@@ -97,30 +118,42 @@ export async function withStoredSite(
     projectId: projectSlug,
     adapter: { ...await runtime.get(), fs: wrapFSAdapter(adapter) },
     securityConfig: null,
-    config: { router, directories, experimental: { rsc } },
+    config: { router, directories, experimental: { rsc }, middleware: { normalizeUrl } },
     isLocalProject: false,
     allowHostProjectCodeExecution: true,
     resolvedEnvironment: environment,
     releaseId: environment === "production" ? releaseId : undefined,
     requestContext: { mode: environment, branch } as HandlerContext["requestContext"],
   };
+  const projectMiddleware = new ProjectMiddlewareRuntime({
+    loadMiddleware: () => Promise.resolve(middleware ? [middleware] : []),
+  });
+  const openPage = async (request: Request): Promise<Response | undefined> => {
+    for (
+      const handler of [
+        new ModuleHandler(),
+        new RSCHandler(),
+        new ApiHandlerWrapper(projectDir, ctx.adapter),
+        new SnippetHandler(),
+        new StaticHandler(),
+        new SSRHandler(),
+      ]
+    ) {
+      const { response } = await handler.handle(request, ctx);
+      if (response) return response;
+    }
+    return undefined;
+  };
   try {
-    await run(async (address, method = "GET") => {
-      const req = new Request(`http://localhost${address}`, { method });
-      for (
-        const handler of [
-          new ModuleHandler(),
-          new RSCHandler(),
-          new ApiHandlerWrapper(projectDir, ctx.adapter),
-          new SnippetHandler(),
-          new StaticHandler(),
-          new SSRHandler(),
-        ]
-      ) {
-        const { response } = await handler.handle(req, ctx);
-        if (response) return response;
-      }
-      return new Response(null, { status: 404 });
+    await run(async (address, method = "GET", headers = {}) => {
+      const request = new Request(`http://localhost${address}`, { method, headers });
+      const response = await projectMiddleware.execute({
+        request,
+        handlerContext: ctx,
+        isSharedProxy: false,
+        next: () => openPage(request),
+      });
+      return response ?? new Response(null, { status: 404 });
     });
   } finally {
     adapter.dispose();

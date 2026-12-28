@@ -22,6 +22,7 @@ type WrapForHydration = <T>(
     params?: Record<string, string>;
     frontmatter?: Record<string, unknown>;
     data?: Record<string, unknown>;
+    headings?: ClientRuntimeHydrationData["headings"];
   },
 ) => T;
 
@@ -60,6 +61,7 @@ export async function wrapWithRouterProvider<T>(
       params: normalizeParams(hydrationData?.params),
       frontmatter: hydrationData?.frontmatter ?? {},
       data: hydrationData?.props ?? {},
+      headings: hydrationData?.headings,
     });
   } catch (error) {
     rscLogger.debug("router provider wrap failed", error);

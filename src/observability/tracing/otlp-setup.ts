@@ -209,6 +209,18 @@ function createInertSpan(): Span {
   return span;
 }
 
+const INVALID_TRACE_ID = "00000000000000000000000000000000";
+const INVALID_SPAN_ID = "0000000000000000";
+
+function hasInvalidSpanContext(span: Span): boolean {
+  try {
+    const context = span.spanContext();
+    return context.traceId === INVALID_TRACE_ID && context.spanId === INVALID_SPAN_ID;
+  } catch {
+    return false;
+  }
+}
+
 function isUsableSpan(value: unknown): value is Span {
   if ((typeof value !== "object" && typeof value !== "function") || value === null) return false;
   try {
@@ -377,6 +389,19 @@ function boundedSpanError(error: unknown): unknown {
  * on the wire with every failed span.
  */
 function reportSpanFailure(span: Span, error: unknown, options: WithSpanOptions | undefined): void {
+  // A span whose context is the all-zero (invalid) one is what a disabled
+  // tracer hands out: it discards status and exceptions and can never be
+  // exported, so classifying and sanitizing the error would be pure overhead.
+  // The caller's mapper still runs so its behaviour does not depend on tracing.
+  if (hasInvalidSpanContext(span)) {
+    if (options?.errorStatus) {
+      runTelemetryOperation(
+        () => void options.errorStatus?.(error),
+        "Failed to derive span error status",
+      );
+    }
+    return;
+  }
   const statusError = spanErrorStatus(error, options);
   runTelemetryOperation(
     () => {
