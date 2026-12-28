@@ -8,6 +8,10 @@
  * `release-dependency-vendor-missing` before it begins, so nothing is uploaded
  * and no manifest is written.
  *
+ * When an immutable build fails before it publishes anything, the same build
+ * runs again in source mode, so a library that cannot be vendored does not
+ * block a release. The two modes are never mixed in one manifest.
+ *
  * @module release-assets/hosted-dependency-vendoring
  */
 
@@ -16,6 +20,7 @@ import { RELEASE_DEPENDENCY_VENDOR_MISSING } from "#veryfront/errors/error-regis
 import { VeryfrontError } from "#veryfront/errors/types.ts";
 import { recordReleaseAssetBuild } from "#veryfront/observability/metrics/index.ts";
 import { getHostEnv } from "#veryfront/platform/compat/process.ts";
+import { serverLogger } from "#veryfront/utils";
 import {
   type ReleaseAssetBuildClient,
   type ReleaseAssetBuildInput,
@@ -28,6 +33,8 @@ import {
   RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING_ENV_FLAG,
 } from "./constants.ts";
 import type { ReleaseAssetDependencyMode } from "./manifest-schema.ts";
+
+const logger = serverLogger.component("release-asset-build");
 
 const ObjectKeys = Object.keys;
 const ReflectGetOwnPropertyDescriptor = Reflect.getOwnPropertyDescriptor;
@@ -116,9 +123,68 @@ function failureCodeOf(error: unknown): string {
   return error instanceof VeryfrontError ? error.slug : RELEASE_ASSET_BUILD_ERROR_CODE;
 }
 
+type ReleaseAssetBuildStart = Awaited<
+  ReturnType<ReleaseAssetBuildClient["beginReleaseAssetManifestBuild"]>
+>;
+
+/** What one attempt did through its client. */
+interface HostedBuildAttempt {
+  client: ReleaseAssetBuildClient;
+  start?: ReleaseAssetBuildStart;
+  publishStarted: boolean;
+  publishedDependencyCount?: number;
+}
+
+/**
+ * Wrap the build client for one attempt.
+ *
+ * `resumedStart` continues a build the API already acknowledged. With
+ * `mayRetry`, a failure is not reported while a retry is still possible: the
+ * API does not accept more work for a build that is reported as failed.
+ */
+function createHostedBuildAttempt(
+  source: ReleaseAssetBuildClient,
+  options: { resumedStart?: ReleaseAssetBuildStart; mayRetry: boolean },
+): HostedBuildAttempt {
+  const attempt: HostedBuildAttempt = {
+    start: options.resumedStart,
+    publishStarted: false,
+    client: {
+      beginReleaseAssetManifestBuild: async (version) =>
+        attempt.start ??= await source.beginReleaseAssetManifestBuild(version),
+      listAllReleaseFiles: (version) => source.listAllReleaseFiles(version),
+      uploadReleaseAsset: (version, hash, contentType, bytes) => {
+        attempt.publishStarted = true;
+        return source.uploadReleaseAsset(version, hash, contentType, bytes);
+      },
+      putReleaseAssetManifest: async (version, manifest) => {
+        attempt.publishStarted = true;
+        const acknowledgement = await source.putReleaseAssetManifest(version, manifest);
+        attempt.publishedDependencyCount = countManifestDependencies(manifest);
+        return acknowledgement;
+      },
+      reportReleaseAssetManifestState: (version, state, error, manifestVersion) =>
+        options.mayRetry && state === "failed" && canRetryInSourceMode(attempt)
+          ? Promise.resolve(undefined)
+          : source.reportReleaseAssetManifestState(version, state, error, manifestVersion),
+      compileProjectCss: (candidates, stylesheet, cssOptions) =>
+        source.compileProjectCss(candidates, stylesheet, cssOptions),
+    },
+  };
+  return attempt;
+}
+
+/** Only an acknowledged build that has published nothing can run again. */
+function canRetryInSourceMode(attempt: HostedBuildAttempt): boolean {
+  return attempt.start !== undefined && !attempt.publishStarted;
+}
+
 /**
  * Run a hosted release asset build in the mode the gate selects, and record
  * mode, outcome, duration, dependency count, and failure code.
+ *
+ * An immutable build that fails before it publishes anything runs again in
+ * source mode. Both attempts are recorded.
  *
  * Throws the typed `release-dependency-vendor-missing` error when the gate is
  * on and no vendor is registered; the build is not started in that case.
@@ -130,55 +196,57 @@ export async function runHostedReleaseAssetBuild(
 ): Promise<ReleaseAssetBuildResult> {
   const now = deps.now ?? Date.now;
   const record = deps.record ?? recordReleaseAssetBuild;
-  const startedAt = now();
+  const run = deps.run ?? runReleaseAssetBuild;
   const enabled = deps.enabled ?? isHostedDependencyVendoringEnabled();
-  let dependencyMode: ReleaseAssetDependencyMode = enabled ? "immutable" : "source";
-  try {
-    const selection = selectHostedReleaseAssetDependencyMode({
-      enabled,
-      resolveVendor: deps.resolveVendor ?? resolveHostedDependencyVendor,
-    });
-    dependencyMode = selection.dependencyMode;
 
-    let publishedDependencyCount: number | undefined;
-    const source = input.client;
-    const client: ReleaseAssetBuildClient = {
-      beginReleaseAssetManifestBuild: (version) => source.beginReleaseAssetManifestBuild(version),
-      listAllReleaseFiles: (version) => source.listAllReleaseFiles(version),
-      uploadReleaseAsset: (version, hash, contentType, bytes) =>
-        source.uploadReleaseAsset(version, hash, contentType, bytes),
-      putReleaseAssetManifest: async (version, manifest) => {
-        const acknowledgement = await source.putReleaseAssetManifest(version, manifest);
-        publishedDependencyCount = countManifestDependencies(manifest);
-        return acknowledgement;
-      },
-      reportReleaseAssetManifestState: (version, state, error, manifestVersion) =>
-        source.reportReleaseAssetManifestState(version, state, error, manifestVersion),
-      compileProjectCss: (candidates, stylesheet, options) =>
-        source.compileProjectCss(candidates, stylesheet, options),
-    };
-
-    const result = await (deps.run ?? runReleaseAssetBuild)(
-      { ...input, client, ...selection },
-      tempDir,
-    );
-    record({
-      dependencyMode,
-      outcome: result.success ? "success" : "failure",
-      durationMs: now() - startedAt,
-      ...(result.success && publishedDependencyCount !== undefined
-        ? { dependencyCount: publishedDependencyCount }
-        : {}),
-      ...(result.success ? {} : { failureCode: RELEASE_ASSET_BUILD_FAILED_CODE }),
-    });
-    return result;
-  } catch (error) {
-    record({
-      dependencyMode,
-      outcome: "failure",
-      durationMs: now() - startedAt,
-      failureCode: failureCodeOf(error),
-    });
-    throw error;
+  async function runAttempt(
+    dependencyMode: ReleaseAssetDependencyMode,
+    select: () => HostedReleaseAssetDependencySelection,
+    resumedStart?: ReleaseAssetBuildStart,
+  ): Promise<{ result: ReleaseAssetBuildResult; attempt: HostedBuildAttempt }> {
+    const startedAt = now();
+    try {
+      const selection = select();
+      const attempt = createHostedBuildAttempt(input.client, {
+        resumedStart,
+        mayRetry: dependencyMode === "immutable",
+      });
+      const result = await run({ ...input, client: attempt.client, ...selection }, tempDir);
+      const dependencyCount = attempt.publishedDependencyCount;
+      record({
+        dependencyMode,
+        outcome: result.success ? "success" : "failure",
+        durationMs: now() - startedAt,
+        ...(result.success && dependencyCount !== undefined ? { dependencyCount } : {}),
+        ...(result.success ? {} : { failureCode: RELEASE_ASSET_BUILD_FAILED_CODE }),
+      });
+      return { result, attempt };
+    } catch (error) {
+      record({
+        dependencyMode,
+        outcome: "failure",
+        durationMs: now() - startedAt,
+        failureCode: failureCodeOf(error),
+      });
+      throw error;
+    }
   }
+
+  const { result, attempt } = await runAttempt(
+    enabled ? "immutable" : "source",
+    () =>
+      selectHostedReleaseAssetDependencyMode({
+        enabled,
+        resolveVendor: deps.resolveVendor ?? resolveHostedDependencyVendor,
+      }),
+  );
+  if (!enabled || result.success || !canRetryInSourceMode(attempt)) return result;
+
+  logger.warn("Immutable release build failed; building in source mode", {
+    projectId: input.projectId,
+    releaseId: input.releaseId,
+    error: result.error,
+  });
+  const retry = await runAttempt("source", () => ({ dependencyMode: "source" }), attempt.start);
+  return retry.result;
 }

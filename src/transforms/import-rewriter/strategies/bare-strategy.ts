@@ -11,6 +11,8 @@ import {
   isConfiguredServerExternalPackage,
   isServerOnlyPackage,
 } from "#veryfront/transforms/shared/server-only-packages.ts";
+import { resolveImport } from "#veryfront/modules/import-map/resolver.ts";
+import { SERVER_ESM_TARGET } from "#veryfront/transforms/esm/http-cache-helpers.ts";
 import { rendererLogger } from "#veryfront/utils";
 import type {
   ImportRewriteStrategy,
@@ -102,6 +104,7 @@ export class BareStrategy implements ImportRewriteStrategy {
     const bareSpecifier = isNpmScheme ? info.specifier.slice("npm:".length) : info.specifier;
     const parsed = parseBarePackageSpecifier(bareSpecifier);
 
+    let ssrPin: string | undefined;
     if (
       ctx.target === "ssr" &&
       parsed &&
@@ -111,7 +114,7 @@ export class BareStrategy implements ImportRewriteStrategy {
       // The post-pipeline SSR adapter owns the live resolution/scheduling.
       // Record the same unresolved declaration here so pipeline/outer caches
       // can replay it without introducing a second fresh-miss write.
-      resolveDependencyPinForImport(parsed.packageName, {
+      ssrPin = resolveDependencyPinForImport(parsed.packageName, {
         ...ctx,
         dependencyResolutionObservationOnly: true,
       });
@@ -168,6 +171,23 @@ export class BareStrategy implements ImportRewriteStrategy {
           };
         }
         return { specifier: `${parsed.packageName}${parsed.subpath ?? ""}` };
+      }
+      // The SSR HTTP cache runs before the SSR adapter and turns a remaining
+      // bare name into an unversioned URL, so an exact package.json pin must be
+      // applied here. Import map entries still win over the pin.
+      if (
+        !isNpmScheme && parsed && ssrPin &&
+        parsed.packageName !== "tailwindcss" &&
+        (!ctx.importMap || resolveImport(bareSpecifier, ctx.importMap) === bareSpecifier)
+      ) {
+        return {
+          specifier: buildEsmShUrl(
+            parsed.packageName,
+            ssrPin,
+            parsed.subpath ?? undefined,
+            { external: ["react"], target: SERVER_ESM_TARGET },
+          ),
+        };
       }
       return { specifier: null };
     }

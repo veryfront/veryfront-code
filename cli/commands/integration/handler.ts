@@ -6,10 +6,12 @@ import { resolveManagementConfigNoModule } from "#cli/shared/config";
 import { projectApiReference } from "#cli/shared/project-resolution";
 import { getEnvironmentConfig } from "veryfront/config";
 import {
+  type ConnectionStatus,
   createIntegrationClient,
   createIntegrationErrorContext,
   IntegrationApiError,
   type IntegrationClientConnection,
+  type IntegrationDetails,
   MAX_REMOTE_INTEGRATION_TOOL_NAME_LENGTH,
   parseIntegrationToolIdentity,
 } from "veryfront/integrations";
@@ -31,7 +33,7 @@ import {
   runIntegrationOperation,
 } from "./command.ts";
 import { connectIntegration, type IntegrationConnectDependencies } from "./connect.ts";
-import { formatIntegrationCallOutput } from "./call-output.ts";
+import { formatIntegrationCallErrorOutput, formatIntegrationCallOutput } from "./call-output.ts";
 
 const INTEGRATION_INTERRUPTED = defineError({
   slug: "integration-operation-interrupted",
@@ -48,14 +50,67 @@ export interface IntegrationCommandDependencies extends IntegrationConnectDepend
   registerSignals?: typeof registerTerminationSignals;
   exit?: (code: number) => void;
 }
-function outputConnections(connections: IntegrationClientConnection[], command: string): void {
-  if (connections.length === 0) {
+
+function outputConnections(connections: IntegrationClientConnection[], command?: string): void {
+  if (connections.length === 0 && command) {
     console.log(`No connections found. Run ${command} to connect.`);
     return;
   }
   for (const connection of connections) {
     console.log(`${connection.id}  ${connection.scope}  ${connection.status}`);
   }
+}
+
+function outputSetupSteps(
+  guide: IntegrationDetails["setup_guide"] | undefined,
+  line: (value: string) => string,
+): void {
+  if (guide && typeof guide === "object" && !Array.isArray(guide) && Array.isArray(guide.steps)) {
+    if (guide.steps.length) console.log("Setup:");
+    for (const [index, step] of guide.steps.entries()) {
+      if (
+        step && typeof step === "object" && !Array.isArray(step) && typeof step.title === "string"
+      ) {
+        console.log(`${index + 1}. ${line(step.title)}`);
+      }
+    }
+  }
+}
+
+function outputIntegrationDetails(details: IntegrationDetails): void {
+  const line = (value: string) => value.replace(/[\p{Cc}\s]+/gu, " ").trim();
+  const name = line(details.name);
+  const description = typeof details.description === "string" ? line(details.description) : "";
+  console.log(description ? `${name} - ${description}` : name);
+  outputSetupSteps(details.setup_guide, line);
+  if (Array.isArray(details.env_vars)) {
+    const names = details.env_vars.flatMap((variable) =>
+      variable && typeof variable === "object" && !Array.isArray(variable) &&
+        typeof variable.name === "string"
+        ? [line(variable.name)]
+        : []
+    ).filter(Boolean);
+    if (names.length) console.log(`Environment variables: ${names.join(", ")}`);
+  }
+  const count = Array.isArray(details.tools) ? details.tools.length : 0;
+  console.log(`Tools: ${count}. Run veryfront integration tools ${name} to list tools.`);
+}
+
+interface StatusOutput {
+  status: Pick<ConnectionStatus, "integration" | "scope" | "connected">;
+  connections: IntegrationClientConnection[];
+  selected_connection?: IntegrationClientConnection;
+  next_step?: string;
+}
+
+function outputStatus(result: StatusOutput): void {
+  const { integration, scope, connected } = result.status;
+  console.log(`${integration} (${scope}): ${connected ? "connected" : "not connected"}`);
+  outputConnections(result.connections);
+  if (result.selected_connection) {
+    console.log(`Selected connection: ${result.selected_connection.id}`);
+  }
+  if (result.next_step) console.log(result.next_step);
 }
 
 export async function handleIntegrationCommand(
@@ -179,7 +234,7 @@ export async function handleIntegrationCommand(
         ...(nextStep ? { next_step: nextStep } : {}),
       };
       if (isJsonMode()) await outputJson(envelope);
-      else console.log(JSON.stringify(envelope, null, 2));
+      else console.log(formatIntegrationCallErrorOutput(result, envelope.error.message, nextStep));
       (dependencies.exit ?? exitProcess)(1);
       return;
     }
@@ -189,6 +244,8 @@ export async function handleIntegrationCommand(
         (result as { connections: IntegrationClientConnection[] }).connections,
         connectCommand(client, requireIntegrationTarget(options)),
       );
+    } else if (options.subcommand === "status" && !options.toolName) {
+      outputStatus(result as StatusOutput);
     } else if (options.subcommand === "list" || options.subcommand === "tools") {
       const listing = result as {
         integrations?: { name: string; description: string }[];
@@ -212,6 +269,8 @@ export async function handleIntegrationCommand(
         );
       }
       if (listing.next_step) console.log(listing.next_step);
+    } else if (options.subcommand === "get") {
+      outputIntegrationDetails(result as IntegrationDetails);
     } else if (options.subcommand === "call") console.log(formatIntegrationCallOutput(result));
     else console.log(JSON.stringify(result, null, 2));
   } catch (error) {

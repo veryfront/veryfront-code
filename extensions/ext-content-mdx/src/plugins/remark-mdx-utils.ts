@@ -197,8 +197,14 @@ interface CodeWithHProperties extends Code {
   };
 }
 
+// Highlighting is decorative. Bound both a single grammar invocation and the
+// total text passed to grammars, which can revisit input and expand token trees.
+const MAX_HIGHLIGHT_BLOCK_CHARACTERS = 16 * 1024;
+const MAX_HIGHLIGHT_DOCUMENT_CHARACTERS = 64 * 1024;
+
 export function remarkCodeBlocks(): (tree: Root) => void {
   return function transformer(tree: Root): void {
+    let remainingHighlightCharacters = MAX_HIGHLIGHT_DOCUMENT_CHARACTERS;
     visit(tree, "code", (node: Code) => {
       const codeNode = node as CodeWithHProperties;
       codeNode.data ??= {};
@@ -206,6 +212,14 @@ export function remarkCodeBlocks(): (tree: Root) => void {
 
       if (codeNode.lang) {
         codeNode.data.hProperties.className = [`language-${codeNode.lang}`];
+        if (
+          codeNode.value.length > MAX_HIGHLIGHT_BLOCK_CHARACTERS ||
+          codeNode.value.length > remainingHighlightCharacters
+        ) {
+          codeNode.data.hProperties.className.push("no-highlight");
+        } else {
+          remainingHighlightCharacters -= codeNode.value.length;
+        }
       }
 
       if (!codeNode.meta) return;

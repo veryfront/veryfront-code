@@ -31,17 +31,23 @@ export async function checkCredential(
   while (applyIntrinsic(stringEndsWith, base, ["/"])) {
     base = applyIntrinsic(stringSlice, base, [0, -1]) as string;
   }
-  const path = isApiKeyToken(apiToken) ? "/projects?limit=1" : "/me";
+  let path = isApiKeyToken(apiToken) ? "/api-keys/self" : "/me";
   const headers = objectCreate(null) as Record<string, string>;
   headers.Authorization = `Bearer ${apiToken}`;
   headers.Accept = "application/json";
   const init = objectCreate(null) as RequestInit;
   init.headers = headers;
   init.signal = applyIntrinsic(abortSignalTimeout, AbortSignal, [timeoutMs]) as AbortSignal;
-  const response = await transport(`${base}${path}`, init);
-  const body = applyIntrinsic(responseBody, response, []) as ReadableStream | null;
-  if (body) await (applyIntrinsic(streamCancel, body, []) as Promise<void>).catch(() => {});
-  const status = applyIntrinsic(responseStatus, response, []) as number;
-  if (isCredentialRejectionStatus(status)) return "rejected";
-  return status >= 200 && status < 300 ? "accepted" : "unknown";
+  while (true) {
+    const response = await transport(`${base}${path}`, init);
+    const body = applyIntrinsic(responseBody, response, []) as ReadableStream | null;
+    if (body) await (applyIntrinsic(streamCancel, body, []) as Promise<void>).catch(() => {});
+    const status = applyIntrinsic(responseStatus, response, []) as number;
+    if (status === 404 && path === "/api-keys/self") {
+      path = "/projects?limit=1";
+      continue;
+    }
+    if (isCredentialRejectionStatus(status)) return "rejected";
+    return status >= 200 && status < 300 ? "accepted" : "unknown";
+  }
 }

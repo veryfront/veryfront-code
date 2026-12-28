@@ -150,6 +150,31 @@ describe("agent/hosted-form-input-tool", () => {
     assertEquals(parsed.fields.map((field) => field.type), ["radio", "radio"]);
   });
 
+  it("keeps repeated hosted form guidance compact without losing control instructions", () => {
+    const description = createHostedFormInputTool(createContext(), API_URL).description!;
+    assert(
+      description.length <= 900,
+      `Repeated form guidance uses ${description.length} characters`,
+    );
+    for (
+      const instruction of [
+        "2-6",
+        "multiple: true",
+        "allowOther: true",
+        "recommended: true",
+        "text/textarea",
+        "password field",
+        "confirm",
+        "details",
+        "label, value",
+        "one at a time",
+        "submission or expiry",
+      ]
+    ) {
+      assert(description.includes(instruction), `Missing form guidance: ${instruction}`);
+    }
+  });
+
   it("creates and polls a durable input request until it is submitted", async () => {
     const calls = stubFetchSequence([
       jsonResponse(createInputRequestRecord(), 201),
