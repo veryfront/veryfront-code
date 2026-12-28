@@ -18,7 +18,8 @@ function search(paths: string[], pattern: string): string[] {
 
 export interface StoredSite {
   name: string;
-  router: "app" | "pages";
+  /** Left out to let the files decide. */
+  router?: "app" | "pages";
   environment: "production" | "preview";
   files: Record<string, string>;
   /** Whether React Server Components are enabled. They are by default here. */
@@ -26,16 +27,18 @@ export interface StoredSite {
   directories?: { app?: string; pages?: string };
   /** Release ID or preview branch. */
   source?: string;
+  /** Project that several sources belong to. */
+  project?: string;
 }
 
 export type SiteRequest = (address: string, method?: string) => Promise<Response>;
 
 /** Serve a project stored in the API through the request handlers that open pages. */
 export async function withStoredSite(
-  { name, router, environment, files, rsc = true, directories, source }: StoredSite,
+  { name, router, environment, files, rsc = true, directories, source, project }: StoredSite,
   run: (request: SiteRequest) => Promise<void>,
 ): Promise<void> {
-  const projectSlug = `${name}-${router}-${environment}`;
+  const projectSlug = project ?? `${name}-${router}-${environment}`;
   const projectDir = `/${projectSlug}`;
   const releaseId = source ?? "release-1";
   const branch = source ?? "main";
@@ -79,6 +82,8 @@ export async function withStoredSite(
     getPublishedFileContent: read,
     getFileContentBytesWithinLimit: readBytes,
     getPublishedFileContentBytesWithinLimit: readBytes,
+    // The release has no built assets.
+    getReleaseAssetManifest: () => Promise.resolve(null),
   });
   adapter.setContentContext(
     environment === "production"
