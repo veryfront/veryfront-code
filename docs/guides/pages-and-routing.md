@@ -269,7 +269,8 @@ client-side navigation. A page without `getServerData` sees an empty object.
 
 Pages and components render on the server first, then run in the browser too, so
 their code is sent to the browser. Read private values in `getServerData` or an
-API route instead.
+API route instead. Anything a page file exports can reach the browser, so keep
+secrets in files that only the server loads.
 
 With [React Server Components](./configuration.md#experimental-features) turned
 on, App Router components stay on the server unless their file starts with

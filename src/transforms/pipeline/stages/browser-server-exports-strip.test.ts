@@ -2879,6 +2879,19 @@ export function hook() {
         assertStringIncludes(await stripServerOnlyExports(code, "page.mdx"), "export const table");
       });
 
+      it("reads an MDX page as JavaScript", async () => {
+        const code = [
+          `export const [on, a, b] = [1, 2, 3];`,
+          `export function getServerData() { return "server"; }`,
+          `export default function MDXContent() { return on ? (a, b) : (event) => b; }`,
+        ].join("\n");
+        const result = await stripServerOnlyExports(code, "page.mdx", {
+          dropContentExports: true,
+        });
+        assertNotIncludes(result, `"server"`);
+        assertStringIncludes(result, "(a, b)");
+      });
+
       it("reads an MDX page that exports a name before it imports it", async () => {
         const code = [
           `export { load as query, format as price };`,
