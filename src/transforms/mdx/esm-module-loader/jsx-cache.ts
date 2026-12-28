@@ -1,3 +1,4 @@
+import { publishLocalModule } from "./cache/local-fs.ts";
 /**
  * Cached JSX artifact lifecycle.
  *
@@ -245,7 +246,7 @@ export async function ensureCachedJsxModulePatched(
     }
 
     await assertLeaseOwned?.();
-    await fs.writeTextFile(transformedPath, rewritten);
+    await publishLocalModule(transformedPath, rewritten);
     logger.debug(`${LOG_PREFIX_MDX_LOADER} Rewrote cached JSX dnt imports`, {
       sourceFilePath,
       transformedPath,

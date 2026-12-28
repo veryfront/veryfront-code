@@ -17,8 +17,25 @@ function describeCacheError(error: unknown, ...paths: string[]): string {
   );
 }
 
+/** Publish complete bytes at a shared module path without truncating live readers. */
+export async function publishCacheFile(
+  fs: FileSystem,
+  path: string,
+  content: string,
+): Promise<void> {
+  if (!fs.rename) throw new Error("Module cache requires atomic filesystem rename");
+  const stagedPath = `${path}.pending-${crypto.randomUUID()}`;
+  try {
+    await fs.writeTextFile(stagedPath, content);
+    await fs.rename(stagedPath, path);
+  } finally {
+    // Cleanup must not mask a failed write or publication.
+    await fs.remove(stagedPath).catch(() => undefined);
+  }
+}
+
 /**
- * Safely write a cache file: mkdir parent dir → write file → verify file exists.
+ * Safely write a cache file: mkdir parent dir → stage complete bytes → rename → verify file exists.
  *
  * Throws on write failure (after logging context). Returns `false` if the parent
  * directory was removed concurrently (cache cleanup race), which callers should
@@ -44,7 +61,7 @@ export async function writeCacheFile(
   }
 
   try {
-    await fs.writeTextFile(path, content);
+    await publishCacheFile(fs, path, content);
   } catch (writeError) {
     // ENOENT / NotFound / os error 22 = parent dir was removed concurrently (cache cleanup race)
     if (isCacheWriteRaceError(writeError)) {

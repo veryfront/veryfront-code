@@ -1,3 +1,4 @@
+import { publishLocalModule } from "../cache/local-fs.ts";
 /**
  * Distributed recovery for missing MDX ESM module dependencies.
  *
@@ -137,7 +138,7 @@ async function ensureModuleFileAndDeps(
   }
 
   await localFs.mkdir(dirname(absolutePath), { recursive: true });
-  await localFs.writeTextFile(absolutePath, recoveredCode);
+  await publishLocalModule(absolutePath, recoveredCode);
   recovered.add(absolutePath);
 
   options.log.debug(`${LOG_PREFIX_MDX_LOADER} Recovered vfmod dependency from distributed cache`, {

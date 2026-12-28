@@ -221,6 +221,112 @@ describe("module-loader/module-persistence", () => {
     }
   });
 
+  it("keeps a published ordinary module complete while an identical writer is paused", async () => {
+    const projectDir = await makeTempDir({ prefix: "vf-module-persist-project-" });
+    const tmpDir = await makeTempDir({ prefix: "vf-module-persist-out-" });
+    const localAdapter = await getLocalAdapter();
+    const transformedCode =
+      "export const useRouter = () => {}; export const PageContextProvider = {};";
+    const input = {
+      filePath: join(projectDir, "core.ts"),
+      projectDir,
+      tmpDir,
+      transformedCode,
+      localAdapter,
+      moduleCache: new Map<string, string>(),
+      cacheKey: "ordinary-first",
+    };
+    const entered = deferred();
+    const resume = deferred();
+    let writer: Promise<string> | undefined;
+    try {
+      const artifact = await persistTransformedModule(input);
+      const fs = Object.create(localAdapter.fs) as typeof localAdapter.fs;
+      fs.writeFile = async (path, content) => {
+        // Stop after truncation, before any export bytes reach the writer's file.
+        await localAdapter.fs.writeFile(path, "");
+        entered.resolve();
+        await resume.promise;
+        await localAdapter.fs.writeFile(path, content);
+      };
+      const adapter = Object.create(localAdapter) as typeof localAdapter;
+      Object.defineProperty(adapter, "fs", { value: fs });
+      writer = persistTransformedModule({
+        ...input,
+        localAdapter: adapter,
+        cacheKey: "ordinary-second",
+      });
+      await entered.promise;
+      assertEquals(await readTextFile(artifact), transformedCode);
+      resume.resolve();
+      assertEquals(await writer, artifact);
+      assertEquals(await readTextFile(artifact), transformedCode);
+      assertEquals(await stagedArtifactLeftovers(artifact), []);
+    } finally {
+      resume.resolve();
+      await writer;
+      await remove(projectDir, { recursive: true }).catch(() => undefined);
+      await remove(tmpDir, { recursive: true }).catch(() => undefined);
+    }
+  });
+
+  it("publishes concurrent ordinary artifacts only from complete staged files", async () => {
+    const projectDir = await makeTempDir({ prefix: "vf-module-persist-project-" });
+    const tmpDir = await makeTempDir({ prefix: "vf-module-persist-out-" });
+    const localAdapter = await getLocalAdapter();
+    const artifactPath = join(
+      tmpDir,
+      `app/page.${hashCodeHex("export const page = 1;").slice(0, 8)}.js`,
+    );
+    const writes: string[] = [];
+    const renames: Array<[string, string]> = [];
+    const fs = Object.create(localAdapter.fs) as typeof localAdapter.fs;
+    fs.writeFile = async (path, content) => {
+      writes.push(path);
+      await localAdapter.fs.writeFile(path, content);
+    };
+    fs.rename = async (from, to) => {
+      renames.push([from, to]);
+      await localAdapter.fs.rename!(from, to);
+    };
+    const adapter = Object.create(localAdapter) as typeof localAdapter;
+    Object.defineProperty(adapter, "fs", { value: fs });
+
+    try {
+      const paths = await Promise.all(
+        Array.from({ length: 8 }, (_, index) =>
+          persistTransformedModule({
+            filePath: join(projectDir, "app/page.ts"),
+            projectDir,
+            tmpDir,
+            transformedCode: "export const page = 1;",
+            localAdapter: adapter,
+            moduleCache: new Map(),
+            cacheKey: `cycle-${index}`,
+          })),
+      );
+
+      assertEquals(paths, Array(8).fill(artifactPath));
+      assert(
+        writes.every((path) =>
+          path !== artifactPath && path.startsWith(`${artifactPath}.pending-`)
+        ),
+        "ordinary writers must stage complete bytes away from the published path",
+      );
+      assertEquals(renames.length, 1, "identical later writers must reuse the durable artifact");
+      assertEquals(renames[0]?.[1], artifactPath);
+      assertEquals(await readTextFile(artifactPath), "export const page = 1;");
+      assertEquals(
+        await stagedArtifactLeftovers(artifactPath),
+        [],
+        "a finished publish must leave no staged file behind",
+      );
+    } finally {
+      await remove(projectDir, { recursive: true }).catch(() => undefined);
+      await remove(tmpDir, { recursive: true }).catch(() => undefined);
+    }
+  });
+
   it("publishes concurrent cycle artifacts only from complete staged files", async () => {
     const projectDir = await makeTempDir({ prefix: "vf-module-persist-project-" });
     const tmpDir = await makeTempDir({ prefix: "vf-module-persist-out-" });

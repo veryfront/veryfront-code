@@ -1,3 +1,4 @@
+import { publishLocalModule } from "../cache/local-fs.ts";
 /****
  * Local filesystem module caching and path normalization.
  *
@@ -104,7 +105,7 @@ export async function cacheModule(
   }
 
   await localFs.mkdir(esmCacheDir, { recursive: true });
-  await localFs.writeTextFile(cachePath, moduleCode);
+  await publishLocalModule(cachePath, moduleCode);
   pathCache.set(pathCacheKey, cachePath);
   await saveModulePathCache(esmCacheDir);
   log.debug(`${LOG_PREFIX_MDX_LOADER} Cached vf_module: ${normalizedPath} -> ${cachePath}`);
