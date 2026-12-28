@@ -63,6 +63,8 @@ export interface InjectHTMLContentOptions {
   isClientPage?: boolean;
   clientBoundaries?: boolean;
   headings?: Array<{ id: string; text: string; level: number }>;
+  frontmatter?: Record<string, unknown>;
+  props?: Record<string, unknown>;
   /**
    * Route params from the initial match, seeded into the 'use client' hydration
    * payload so full-HTML-document client pages hydrate with their params
@@ -252,7 +254,12 @@ export function injectHTMLContent(
           slug: options.slug,
           isClientPage: options.isClientPage === true,
           ...(options.clientBoundaries
-            ? { clientBoundaries: true, headings: options.headings }
+            ? {
+              clientBoundaries: true,
+              headings: options.headings,
+              frontmatter: options.frontmatter,
+              props: options.props,
+            }
             : {}),
           params: options.params ?? {},
           clientModuleStrategy: determineClientModuleStrategy({

@@ -141,6 +141,9 @@ async function writeServerCounterApp(
 import { Counter, InlineCounter, Row } from "../components/barrel.ts";
 import ClientFrame from "../components/ClientFrame.tsx";
 ${asyncPage ? 'import { loadMessage } from "../lib/db.ts";' : ""}
+export function getServerData() {
+  return { props: { greeting: "From server data" } };
+}
 export default ${asyncPage ? "async " : ""}function Page() {
   const message = ${asyncPage ? "await loadMessage()" : '"Server ready"'};
   return <main><p id="server-message">{message}</p>{h(Counter, { initialCount: 3 })}<ClientFrame><Counter initialCount={7} id="nested-counter" /></ClientFrame><p id="inline-parent">Before <InlineCounter initialCount={11} id="inline-counter"/> after</p><table><tbody><Row key="one" id="row-one"/><Row key="two" id="row-two"/><tr key="static" id="static-row"><td>Static row</td></tr></tbody></table></main>;
@@ -163,12 +166,14 @@ export default ${asyncPage ? "async " : ""}function Page() {
   await writeTextFile(
     join(projectDir, "components", "Counter.tsx"),
     `import { useEffect, useState } from "react";
+import { usePageContext } from "veryfront/context";
 type CounterProps = { initialCount: number; id?: string };
 function Counter({ initialCount, id = "counter" }: CounterProps) {
+  const { data, frontmatter } = usePageContext();
   const [count, setCount] = useState(initialCount);
   const [hydrated, setHydrated] = useState(false);
   useEffect(() => setHydrated(true), []);
-  return <button id={id} data-hydrated={hydrated ? "yes" : "no"} onClick={() => setCount(value => value + 1)}>Count: {count}</button>;
+  return <button id={id} data-hydrated={hydrated ? "yes" : "no"} data-page={data.greeting ?? frontmatter.title} onClick={() => setCount(value => value + 1)}>Count: {count}</button>;
 }
 export { Counter, CounterProps };`,
   );
@@ -205,6 +210,7 @@ async function assertServerCounterHydration(
     timeout: 15_000,
   });
   assertEquals(await page.textContent("#counter"), "Count: 3");
+  assertEquals(await page.getAttribute("#counter", "data-page"), "From server data");
   await page.click("#counter");
   await page.waitForFunction(() => document.querySelector("#counter")?.textContent === "Count: 4");
   await page.waitForSelector('#nested-counter[data-hydrated="yes"]', { timeout: 15_000 });
@@ -886,7 +892,10 @@ export default function Layout({ children }) {
           await remove(join(context.projectDir, "app", "page.tsx"));
           await writeTextFile(
             join(context.projectDir, "app", "page.mdx"),
-            `import { Counter } from "../components/barrel.ts";
+            `---
+title: Server guide
+---
+import { Counter } from "../components/barrel.ts";
 
 # Server MDX
 
@@ -902,6 +911,7 @@ export default function Layout({ children }) {
               assertEquals(response.status(), 200);
               await page.waitForSelector('#counter[data-hydrated="yes"]', { timeout: 15_000 });
               assertEquals(await page.textContent("#counter"), "Count: 3");
+              assertEquals(await page.getAttribute("#counter", "data-page"), "Server guide");
               await page.click("#counter");
               await page.waitForFunction(() =>
                 document.querySelector("#counter")?.textContent === "Count: 4"

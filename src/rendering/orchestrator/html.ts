@@ -505,6 +505,8 @@ export class HTMLGenerator {
       projectDir: this.config.projectDir,
       isClientPage,
       headings: htmlOptions.headings,
+      frontmatter: { ...context.pageInfo.entity.frontmatter, ...context.pageBundle.frontmatter },
+      props: context.options?.props,
       clientBoundaries: context.options?.clientBoundaries,
       params: context.options?.params,
       environment: context.options?.environment,

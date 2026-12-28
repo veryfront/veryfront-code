@@ -1,5 +1,10 @@
-import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import {
+  assertEquals,
+  assertStrictEquals,
+  assertStringIncludes,
+} from "#veryfront/testing/assert.ts";
 import { it } from "#veryfront/testing/bdd.ts";
+import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import * as React from "react";
 import { renderToString } from "react-dom/server";
 import { wrapWithServerRenderContext } from "#veryfront/react/server-render-context.ts";
@@ -201,11 +206,19 @@ it("unwraps boundary wrappers to the authored type outside a React render", () =
 });
 
 it("preserves React 18 context consumers as authored render-function elements", async () => {
-  const { default: React18 } = await import(import.meta.resolve("npm:react@18.3.1"));
-  const Theme = React18.createContext("default");
+  // Deno can load the pinned React 18 package. Node and Bun install only
+  // React 19, so model the legacy consumer with a separate provider there.
+  const Theme = isDeno
+    ? (await import(import.meta.resolve("npm:react@18.3.1"))).default.createContext("default")
+    : {
+      Consumer: {
+        $$typeof: Symbol.for("react.context"),
+        Provider: { $$typeof: Symbol.for("react.provider") },
+      },
+    };
   const render = (theme: string) => React.createElement("span", null, theme);
 
   const consumer = jsx(Theme.Consumer, { children: render });
-  assertEquals(consumer.type, Theme.Consumer);
+  assertStrictEquals(consumer.type, Theme.Consumer);
   assertEquals(consumer.props, { children: render });
 });
