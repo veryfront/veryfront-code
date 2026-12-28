@@ -26,6 +26,8 @@ export function toEsbuildPlugin(
   plugin: BundlerPlugin,
   runInContext: PluginContextRunner,
   wrapDispose: PluginDisposeWrapper,
+  checkLoaded: (result: OnLoadResult, args: OnLoadArgs) => Promise<OnLoadResult>,
+  onResolved: (path: string) => void,
 ): EsbuildPlugin {
   return {
     name: plugin.name,
@@ -51,6 +53,7 @@ export function toEsbuildPlugin(
               };
               const result = await callback(resolveArgs);
               if (result == null) return result ?? null;
+              if (result.path) onResolved(result.path);
               return result as OnResolveResult;
             }));
         },
@@ -67,7 +70,7 @@ export function toEsbuildPlugin(
               };
               const result = await callback(loadArgs);
               if (result == null) return result ?? null;
-              return result as OnLoadResult;
+              return await checkLoaded(result as OnLoadResult, loadArgs);
             }));
         },
         onDispose(callback) {
