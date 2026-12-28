@@ -59,7 +59,7 @@ function assertSiteHostnameLabel(value: string, label: string): void {
  * The canonical Veryfront Cloud address of a deployed environment, the same
  * `https://<slug>.<environment>.<cloud domain>` form `deploy` falls back to when
  * an environment carries no custom domain. `open --site` builds this address
- * without an API lookup; a project that has one reaches the same deployment
+ * without an API lookup; a project with a custom domain reaches the same deployment
  * through both names.
  */
 function buildSiteUrl(projectSlug: string, environment: string, cloudDomain: string): string {

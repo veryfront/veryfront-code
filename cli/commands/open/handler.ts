@@ -102,7 +102,10 @@ export async function resolveOpenUrl(
   const url = buildUrl(projectSlug, options, cloudDomain);
   if (!options.env || options.site || options.studio) return { url };
 
-  const { resolveManagementConfigNoModule } = await import("#cli/shared/config");
+  const { resolveManagementConfigNoModule, isUntrustedApiUrlCredentialError } = await import(
+    "#cli/shared/config"
+  );
+  const { VeryfrontError } = await import("veryfront/errors");
   let config;
   try {
     const { getEnvironmentConfig } = await import("veryfront/config");
@@ -110,10 +113,16 @@ export async function resolveOpenUrl(
       ...getEnvironmentConfig(),
       projectSlug,
     });
-  } catch {
-    return { url, note: "No saved login or usable API key; opening the environments list." };
+  } catch (error) {
+    const note = isUntrustedApiUrlCredentialError(error)
+      ? "Set VERYFRONT_API_URL to trust the API endpoint; opening the environments list."
+      : error instanceof VeryfrontError && error.slug === "authentication-required"
+      ? "No saved login or usable API key; opening the environments list."
+      : "Could not prepare the environment lookup; opening the environments list.";
+    return { url, note };
   }
 
+  const signal = AbortSignal.timeout(5_000);
   try {
     const { createHttpDeployControlPlane } = await import(
       "../../shared/deployment/control-plane.ts"
@@ -121,6 +130,7 @@ export async function resolveOpenUrl(
     const environment = await createHttpDeployControlPlane(config).getEnvironment(
       projectSlug,
       options.env,
+      signal,
     );
     if (environment) return { url: `${url}/${encodeURIComponent(environment.id)}` };
     return { url, note: "No matching environment found; opening the environments list." };
@@ -128,7 +138,9 @@ export async function resolveOpenUrl(
     // Do not expose API errors, which can include credentials or server details.
     return {
       url,
-      note: "Could not look up a unique environment; opening the environments list.",
+      note: signal.aborted
+        ? "Environment lookup timed out; opening the environments list."
+        : "Could not look up a unique environment; opening the environments list.",
     };
   }
 }
