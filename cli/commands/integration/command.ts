@@ -26,6 +26,10 @@ const schema = defineSchema((v) =>
     argumentsJson: v.string().optional(),
     argumentsFile: v.string().optional(),
     search: v.string().optional(),
+    status: v.string().regex(
+      /^(connected|expired|disconnected)(,(connected|expired|disconnected))*$/,
+      "--status must be a comma-separated list of connected, expired or disconnected.",
+    ).optional(),
     toolName: v.string().min(1).optional(),
     noBrowser: v.boolean().default(false),
     redirectUri: v.string().optional(),
@@ -44,6 +48,7 @@ export const parseIntegrationArgs = createArgParser(lazySchema(schema), {
   argumentsJson: { keys: ["args"], type: "string" },
   argumentsFile: { keys: ["args-file"], type: "string" },
   search: { keys: ["search"], type: "string" },
+  status: { keys: ["status"], type: "string" },
   toolName: { keys: ["tool"], type: "string" },
   noBrowser: { keys: ["no-browser"], type: "boolean" },
   redirectUri: { keys: ["redirect-uri"], type: "string" },
@@ -230,7 +235,11 @@ export async function runIntegrationOperation(
     case "disconnect":
       return client.deleteConnection(target, requireDisconnectConnectionId(options), options.scope);
     case "connections":
-      return { connections: await collectIntegrationRows(client.listConnections(target)) };
+      return {
+        connections: await collectIntegrationRows(client.listConnections(target, {
+          ...(options.status !== undefined ? { status: options.status } : {}),
+        })),
+      };
     case "tools": {
       const tools = await collectIntegrationRows(
         client.listTools(target, { name: options.search }),

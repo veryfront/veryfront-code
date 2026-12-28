@@ -444,6 +444,10 @@ connect session is created. Use `--json` to receive the one-time URL. JSON outpu
 retains the complete envelope.
 
 `veryfront integration connections` lists all visible connections by default.
+Use `--status expired,disconnected` to list only those states. The server applies
+the filter before pagination. Accepted values are `connected`, `expired` and
+`disconnected`, separated by commas. The TypeScript client accepts the same list
+as `client.listConnections("gmail", { status: "expired,disconnected" })`.
 Use `--scope user` or `--scope project` to list only that scope in either output format.
 
 Without `--json`, the command prints one line per connection
