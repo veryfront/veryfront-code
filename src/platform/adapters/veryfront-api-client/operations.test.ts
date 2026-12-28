@@ -1014,7 +1014,7 @@ describe("VeryfrontAPIOperations", () => {
           ]
         ) {
           const error = await assertRejects(read, VeryfrontError);
-          assertEquals(error.status, 404);
+          assertEquals((error as VeryfrontError).status, 404);
         }
       }
       assertEquals(requested, []);
