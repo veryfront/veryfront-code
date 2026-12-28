@@ -42,8 +42,35 @@ describe("cli/shared/credential-check", () => {
     const { transport, urls } = answer(401);
 
     assertEquals(await checkCredential("vf_api_key", API_URL, transport, 5_000), "rejected");
-    assertEquals(urls, [`${API_URL}/projects?limit=1`]);
+    assertEquals(urls, [`${API_URL}/api-keys/self`]);
   });
+
+  for (
+    const [status, expected] of [[200, "accepted"], [401, "rejected"], [403, "rejected"], [
+      503,
+      "unknown",
+    ]] as const
+  ) {
+    it(`checks API key self with ${status} without a fallback`, async () => {
+      const { transport, urls } = answer(status);
+      assertEquals(await checkCredential("vf_test_key", API_URL, transport, 5_000), expected);
+      assertEquals(urls, [`${API_URL}/api-keys/self`]);
+    });
+  }
+
+  for (
+    const [status, expected] of [[200, "accepted"], [401, "rejected"], [503, "unknown"]] as const
+  ) {
+    it(`falls back only after self returns 404, then reports ${status}`, async () => {
+      const urls: string[] = [];
+      const transport = ((input) => {
+        urls.push(String(input));
+        return Promise.resolve(new Response(null, { status: urls.length === 1 ? 404 : status }));
+      }) as typeof fetch;
+      assertEquals(await checkCredential("vf_test_key", API_URL, transport, 5_000), expected);
+      assertEquals(urls, [`${API_URL}/api-keys/self`, `${API_URL}/projects?limit=1`]);
+    });
+  }
 
   it("joins an API URL that ends in slashes without doubling them", async () => {
     const { transport, urls } = answer(401);
