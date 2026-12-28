@@ -64,7 +64,7 @@ export const integrationHelp: CommandHelp = {
   ],
   notes: [
     "Get prints a summary with setup step titles, environment variable names and tool count. Use --json for full catalog details.",
-    "List and tools print one line per result. Tools marked [write] change data. Use --json for the complete structured response.",
+    "List and tools print one line per result. Tools marked [write] change data; [unknown] means classification is unavailable. Use --json for the complete structured response.",
     "Requires an existing platform login or trusted API credential; this command does not launch a second platform login.",
     "Calls run once. No automatic tool replay or execution after connect.",
     "Connections print one line per ID, scope and status. Use --json for the complete connection rows.",

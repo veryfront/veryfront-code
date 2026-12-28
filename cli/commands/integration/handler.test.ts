@@ -2,7 +2,11 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertInstanceOf, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { VeryfrontError } from "veryfront/errors";
-import type { IntegrationClient, IntegrationClientConnection } from "veryfront/integrations";
+import {
+  IntegrationApiError,
+  type IntegrationClient,
+  type IntegrationClientConnection,
+} from "veryfront/integrations";
 import { setJsonMode } from "../../shared/json-output.ts";
 import { handleIntegrationCommand } from "./handler.ts";
 
@@ -597,19 +601,56 @@ describe("integration discovery output", () => {
       setJsonMode(false);
     }
   });
+  for (const scenario of ["missing tool", "missing flag", "MCP catalog 404"] as const) {
+    it(`marks unknown classifications (${scenario})`, async () => {
+      const output: string[] = [];
+      const prior = console.log;
+      console.log = (value) => output.push(String(value));
+      setJsonMode(false);
+      const target = scenario === "MCP catalog 404" ? "acme" : "github";
+      const name = `${target}__delete_all`;
+      try {
+        await handleIntegrationCommand({ _: ["integration", "tools", target] }, {
+          resolveConfig: () =>
+            Promise.resolve({
+              apiUrl: "https://api.example.test",
+              apiToken: "synthetic-token",
+              projectSlug: "example",
+            }),
+          createClient: () =>
+            Promise.resolve({
+              listTools: async function* () {
+                yield { name, description: "Delete data" };
+              },
+              getIntegration: () =>
+                scenario === "MCP catalog 404"
+                  ? Promise.reject(new IntegrationApiError("http", 404, false))
+                  : Promise.resolve({
+                    tools: scenario === "missing flag" ? [{ id: "delete_all" }] : [],
+                  }),
+            } as unknown as IntegrationClient),
+          registerSignals: () => () => {},
+        });
+        assertEquals(output, [`${name} - Delete data [unknown]`]);
+      } finally {
+        console.log = prior;
+        setJsonMode(false);
+      }
+    });
+  }
   function registerDiscoveryTests(json: boolean) {
     for (const subcommand of ["list", "tools"] as const) {
       for (const empty of [false, true]) {
         const first = subcommand === "list" ? integration : tool;
         const emptyMessage = subcommand === "list" ? "No integrations found." : "No tools found.";
         const textRows = empty ? [emptyMessage] : [
-          `${first.name} - ${first.description}`,
-          "another",
+          `${first.name} - ${first.description}${subcommand === "tools" ? " [unknown]" : ""}`,
+          `another${subcommand === "tools" ? " [unknown]" : ""}`,
           `github__write - Change data${subcommand === "tools" ? " [write]" : ""}`,
           `github__write_empty${subcommand === "tools" ? " [write]" : ""}`,
           "github__read - Read data",
-          "multiline - A short description here",
-          "control [2Jname - A [2J description here",
+          `multiline - A short description here${subcommand === "tools" ? " [unknown]" : ""}`,
+          `control [2Jname - A [2J description here${subcommand === "tools" ? " [unknown]" : ""}`,
         ];
         it(`renders ${subcommand} rows (json=${json}, empty=${empty})`, async () => {
           const rows = empty ? [] : [first, { ...first, name: "another", description: "" }, {
