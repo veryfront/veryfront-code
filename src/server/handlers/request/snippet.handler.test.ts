@@ -188,6 +188,31 @@ describe("SnippetHandler host-execution capability", () => {
     assertNotEquals(readPath, undefined, "the granted path must reach the source read");
   });
 
+  it("does not serve a hidden file", async () => {
+    const adapter = createMockAdapter();
+    for (const file of [".notes.md", "docs/.drafts/notes.md", "components/.card.snippet.mdx"]) {
+      adapter.fs.files.set(`/project/${file}`, "# Hidden");
+    }
+    const handler = new SnippetHandler({
+      renderSnippet: (content: string) => Promise.resolve({ html: content, frontmatter: {} }),
+    });
+    for (
+      const pathname of [
+        "/@/.notes.md",
+        "/@/docs/.drafts/notes.md",
+        "/@/%2enotes.md",
+        "/@components/.card",
+      ]
+    ) {
+      const result = await handler.handle(new Request(`http://localhost${pathname}`), {
+        projectDir: "/project",
+        isLocalProject: true,
+        adapter,
+      } as unknown as HandlerContext);
+      assertEquals(result.response?.status, 404, pathname);
+    }
+  });
+
   it("preserves the admitted prepared loader when source reads replace the adapter capability", async () => {
     const adapter = createMockAdapter();
     adapter.fs.files.set("/project/components/button.snippet.mdx", "# Button");
