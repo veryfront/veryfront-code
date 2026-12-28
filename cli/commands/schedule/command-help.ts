@@ -1,10 +1,12 @@
 import type { CommandHelp } from "../../help/types.ts";
+import { SCHEDULE_SUBCOMMANDS } from "./subcommands.ts";
 
 export const scheduleHelp: CommandHelp = {
   name: "schedule",
   category: "ai",
   description: "List, run, or activate source-defined schedules",
-  usage: "veryfront schedule <list|run|activate> [options]",
+  usage: `veryfront schedule <${SCHEDULE_SUBCOMMANDS.join("|")}> [options]`,
+  subcommands: SCHEDULE_SUBCOMMANDS,
   options: [
     {
       flag: "--input <file>",
