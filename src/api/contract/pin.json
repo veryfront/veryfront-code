@@ -2,7 +2,7 @@
   "repository": "veryfront/veryfront-api",
   "commit": "fb5d835c1059cc9ca35b17a4e55328abd457e182",
   "path": "src/api/contracts/generated/openapi.sdk.json",
-  "sha256": "a4acf9ef2a5303ce40196f112635c0049f0e2b37d13e52590fcb7d2414bc4fa2",
+  "sha256": "4979bb0cdbbcb77a99962a650f6712a0b8cc02d7cc7ab823a3676b0610829d71",
   "baseSha256": "60519b7bbd35c57f0b8c1781643581162db007a6d7b5c96e302c46a2efc67d32",
   "toolTargets": {
     "repository": "veryfront/veryfront-api",
@@ -123,5 +123,12 @@
     "path": "src/api/contracts/generated/openapi.sdk.json",
     "sourceSha256": "eab9d31474fd842c88edd6dfa74c3fe5eb1c408d7316122fe8f5cc80c4d9f80d",
     "change": "Add only execution_id to numeric and exact lease renewal and session update request bodies, and 429 responses to numeric and exact claims and renewals and the worker heartbeat."
+  },
+  "apiKeyListings": {
+    "repository": "veryfront/veryfront-api",
+    "commit": "4f75188e9262cd53424bf286e4faa1ebbe6547c3",
+    "path": "src/api/contracts/generated/openapi.sdk.json",
+    "sourceSha256": "eab9d31474fd842c88edd6dfa74c3fe5eb1c408d7316122fe8f5cc80c4d9f80d",
+    "change": "Refresh only listApiKeys and listAccountApiKeys query parameters and 200 responses, including permission, search, expires and expires_at sorting. requests_30d remains limited to listApiKeys as declared by the source."
   }
 }
