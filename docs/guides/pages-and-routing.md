@@ -349,6 +349,16 @@ client-side state (tabs, filters), opt into the soft fast path, updating the
 URL and re-rendering without a refetch, with the router's `shouldRevalidate`
 option.
 
+## Static file addresses
+
+Static files use public addresses in local development, hosted Previews and released
+sites. Names beginning with a dot are reserved, including encoded spellings.
+The public `.well-known` directory and generated `/.veryfront/optimized-images/`
+addresses remain available. Nested names in those addresses follow the same rule.
+
+Authored API routes can use dot-prefixed names. They are handled by API routing,
+independently of static file lookup.
+
 ## Verify it worked
 
 Start the dev server and request each page you added:
