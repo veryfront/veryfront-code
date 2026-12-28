@@ -596,6 +596,66 @@ export default function Page() { return View({ client: labels.join(",") }); }`,
       assertStringIncludes(result, `labels.push("ready")`);
     });
 
+    it("follows every kind of helper to the state it changes", async () => {
+      for (
+        const helper of [
+          `export function add() { return labels.push("ready"); }`,
+          `export const add = () => labels.push("ready");`,
+          `export class add { static { this.now = () => labels.push("ready"); } }`,
+          `export const { add } = { add: () => labels.push("ready") };`,
+          `{ var add = () => labels.push("ready"); }`,
+          `namespace Q { export const now = () => labels.push("ready"); } import add = Q.now;`,
+        ]
+      ) {
+        const result = await stripServerOnlyExports(
+          `const labels = [];
+${helper}
+class Status { static now = add(); static own = Status; }
+export function getServerData() { return { props: { status: Status.name } }; }
+export default function Page() { return labels.join(","); }`,
+          "pages/x.tsx",
+        );
+
+        assertStringIncludes(result, "class Status");
+      }
+    });
+
+    it("keeps a value that shares state with a statement that stays", async () => {
+      for (
+        const [stays, value] of [
+          [`const off = bus.on((v) => labels.push(v));`, `bus.emit(1)`],
+          [`const done = (bus.list = labels);`, `bus.list.push(1)`],
+          [``, `Object.assign(Page, { title: "ready" })`],
+        ]
+      ) {
+        const result = await stripServerOnlyExports(
+          `const labels = [];
+const bus = create();
+${stays}
+const client = ${value};
+function View({ client }) { return client; }
+export function getServerData() { return { props: { client } }; }
+export default function Page() { return View({ client: labels.join(",") }); }`,
+          "pages/x.jsx",
+        );
+
+        assertStringIncludes(result, `const client = `, value);
+      }
+    });
+
+    it("drops a hook's own error class", async () => {
+      const result = await stripServerOnlyExports(
+        `class DbError extends Error {
+  static wrap(cause) { return new DbError("server value", { cause }); }
+}
+export function getServerData() { return DbError.wrap(1); }
+export default function Page() { return null; }`,
+        "pages/x.jsx",
+      );
+
+      assertNotIncludes(result, "server value");
+    });
+
     it("keeps a value made by a module that the page imports from too", async () => {
       const result = await stripServerOnlyExports(
         `import { register, labels } from "./labels.js";

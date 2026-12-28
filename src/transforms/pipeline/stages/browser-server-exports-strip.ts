@@ -2352,7 +2352,9 @@ function dropUnusedModuleScopeBindings(
     const mayRunCode = decls.filter(({ statement, declarator, names }) =>
       (/^TS/.test(statement.type) || names.some(seemsUsed)) && !isInert(declarator ?? statement)
     );
-    for (const name of namesThatShareState(current, mayRunCode, excluded)) referenced.add(name);
+    for (const name of namesThatShareState(current, mayRunCode, hookClosure, excluded)) {
+      referenced.add(name);
+    }
     const destructuringDecisions = moduleScopeDestructuringDecisions(
       destructured,
       referenced,
@@ -2402,6 +2404,32 @@ const SHARED_GLOBALS = [
   "window",
 ];
 
+/** Built-in names that say nothing about shared state. The stub of a hook uses `Error`. */
+const BUILT_INS = new Set(
+  ("Array BigInt Boolean Date Error Infinity Intl JSON Map Math NaN Number Object Promise RegExp " +
+    "Set String Symbol TypeError URL URLSearchParams WeakMap WeakSet console process undefined")
+    .split(" "),
+);
+
+/** What a part of a module declares for the whole module, and what it uses. */
+function moduleNamesOf(part: Node, excluded: WeakSet<Node>): { names: string[]; used: string[] } {
+  if (part.type === "ImportDeclaration") {
+    // Two imports from one module share what that module holds.
+    const source = isNode(part.source) ? part.source.value : undefined;
+    return { names: importedBindings(part), used: [`from ${source}`] };
+  }
+  const names = declaredNames([isNode(part.declaration) ? part.declaration : part]);
+  const used = [...freeReferencedIdentifiers({ type: "Program", body: [part] }, excluded)];
+  walk(part, (node) => {
+    if (node.type.startsWith("JSX")) used.push("React");
+  });
+  walk(part, (node) => {
+    if (isOwnScope(node)) return false;
+    if (node.kind === "var") names.push(...declaredNames([node]));
+  });
+  return { names, used: used.filter((name) => !BUILT_INS.has(name)) };
+}
+
 /**
  * The names of the declarations in `candidates` that use something the
  * remaining code uses too, directly or through other declarations. Evaluating
@@ -2410,20 +2438,25 @@ const SHARED_GLOBALS = [
 function namesThatShareState(
   body: Node[],
   candidates: ModuleScopeDecl[],
+  hookClosure: Set<string>,
   excluded: WeakSet<Node>,
 ): Set<string> {
   const found = new Set<string>();
   if (candidates.length === 0) return found;
-  const { declarations } = analyzeModuleScopeDeclarations(body);
+  const droppable = new Set(
+    analyzeModuleScopeDeclarations(body).declarations.map(({ statement }) => statement),
+  );
+  const parts = body.flatMap((statement) =>
+    (statement.type === "VariableDeclaration"
+      ? declaratorsOf(statement).map((declarator) => ({ ...statement, declarations: [declarator] }))
+      : [statement]).map((part) => ({
+        ...moduleNamesOf(part, excluded),
+        mayGo: droppable.has(statement) || statement.type === "ImportDeclaration",
+      }))
+  );
   const uses = new Map<string, Set<string>>();
-  for (const { statement, declarator, names } of declarations) {
-    const used = freeReferencedIdentifiers(declarator ?? statement, excluded);
+  for (const { names, used } of parts) {
     for (const name of names) uses.set(name, new Set([...uses.get(name) ?? [], ...used]));
-  }
-  // Two imports from one module share what that module holds.
-  for (const statement of body.filter(({ type }) => type === "ImportDeclaration")) {
-    const source = isNode(statement.source) ? statement.source.value : undefined;
-    for (const name of importedBindings(statement)) uses.set(name, new Set([`from ${source}`]));
   }
   const reach = (names: Iterable<string>): Set<string> => {
     const reached = new Set(names);
@@ -2431,13 +2464,13 @@ function namesThatShareState(
     for (const name of reached) uses.get(name)?.forEach((used) => reached.add(used));
     return reached;
   };
-  const owned = new Set(declarations.map(({ statement }) => statement));
+  const closure = reach(hookClosure);
+  const staying = parts.filter(({ names, mayGo }) =>
+    !mayGo || !names.some((name) => closure.has(name))
+  );
   const live = reach([
     ...SHARED_GLOBALS,
-    ...body.filter((statement) => !owned.has(statement) && statement.type !== "ImportDeclaration")
-      .flatMap((statement) => [
-        ...freeReferencedIdentifiers({ type: "Program", body: [statement] }, excluded),
-      ]),
+    ...staying.flatMap(({ names, used }) => [...names, ...used]),
   ]);
   const waiting = candidates.map(({ names }) => ({ names, used: reach(names) }));
   for (;;) {
