@@ -13,9 +13,10 @@ and `VERYFRONT_RELEASE_ASSET_MANIFEST` from your environment. They have no
 effect any more.
 
 - `invoke_agent` records a child run through the API when the parent run has a
-  conversation. Without a conversation it runs the child locally, as before. If you run your own agent service and send it
-  conversation runs, child runs are now stored through the API. A child that
-  the API refuses fails, it does not run locally.
+  conversation. Without a conversation it runs the child locally, as before. If
+  you run your own agent service and send it conversation runs, child runs are
+  now stored through the API. A child that the API refuses fails, it does not
+  run locally.
 - A server uses a release's asset manifest whenever there is one. If you had
   `VERYFRONT_RELEASE_ASSET_MANIFEST` off, a production page can now wait up to
   10 seconds for the manifest when your API is slow or unreachable. The server
