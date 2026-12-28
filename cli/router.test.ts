@@ -704,6 +704,7 @@ describe("cli/router helpers", () => {
         assertStringIncludes(help, "veryfront env list");
         assertStringIncludes(help, "--name <name>");
         assertStringIncludes(help, "veryfront env list --name preview");
+        assertStringIncludes(help, "environment ID");
         assertStringIncludes(help, "veryfront env token --env production");
         assertStringIncludes(help, "--project");
         assertStringIncludes(help, "--dir");

@@ -1,3 +1,5 @@
+import { SERVER_JSX_IMPORT_SOURCE } from "#veryfront/rendering/rsc/server-jsx/source.ts";
+import { serverClientBoundaryScope } from "#veryfront/rendering/rsc/server-jsx/config.ts";
 import { DEFAULT_REACT_VERSION } from "../esm/react-cdn.ts";
 import { captureLocalReactPeers } from "#veryfront/platform/compat/react-paths.ts";
 /**
@@ -274,6 +276,10 @@ export function runPipeline(
             reactVersion: ctx.reactVersion,
             reactPeers: ctx.reactPeers,
             jsxImportSource: ctx.jsxImportSource,
+            clientBoundaryScope:
+              ctx.jsxImportSource === SERVER_JSX_IMPORT_SOURCE && effectiveOptions.ssr
+                ? serverClientBoundaryScope(ctx.dependencyPinningSource, ctx.projectId)
+                : undefined,
             moduleServerUrl: ctx.moduleServerUrl,
             moduleServerOrigin: ctx.moduleServerOrigin,
             vendorBundleHash: ctx.vendorBundleHash,

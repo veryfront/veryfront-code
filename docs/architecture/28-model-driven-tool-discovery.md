@@ -80,8 +80,9 @@ integer, or list of strings:
   The output schema is `null` when the source did not declare one. Use it when the exact
   name is known. The name never matches by substring. Provider-native tools have
   no inspectable schema, so load them with `query`.
-- `{"search":"create agent"}` ranks up to five tools by a short capability
-  phrase. It returns metadata only and does not load schemas or change exposure.
+- `{"search":"create agent"}` previews up to ten tools by a short capability
+  phrase. A truncated preview reports the number of additional distinct names
+  in `remaining`. It returns metadata only and does not load schemas or change exposure.
 - `{"inventory":"all","limit":10}` browses executable tool metadata without
   loading schemas or changing exposure. `inventory` is `all` for every authorized
   tool or `platform` for Veryfront platform tools only, excluding integration and

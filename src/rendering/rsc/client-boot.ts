@@ -302,7 +302,7 @@ export async function boot(): Promise<void> {
       globalThis.window?.location.search ?? "",
       hydrationData?.dependencyPinningCacheKey,
     );
-    if (shouldHydrateOnly()) {
+    if (shouldHydrateOnly() || hydrationData?.clientBoundaries) {
       await hydrateMarkers();
       return;
     }

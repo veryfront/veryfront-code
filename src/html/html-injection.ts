@@ -61,6 +61,10 @@ export interface InjectHTMLContentOptions {
   projectDir?: string;
   /** Whether the page has 'use client' directive */
   isClientPage?: boolean;
+  clientBoundaries?: boolean;
+  headings?: Array<{ id: string; text: string; level: number }>;
+  frontmatter?: Record<string, unknown>;
+  props?: Record<string, unknown>;
   /**
    * Route params from the initial match, seeded into the 'use client' hydration
    * payload so full-HTML-document client pages hydrate with their params
@@ -224,7 +228,9 @@ export function injectHTMLContent(
     headMarkup += `${getPreviewStylesheetLink()}\n`;
   }
 
-  const clientPagePath = options.isClientPage === true ? options.pagePath : undefined;
+  const clientPagePath = options.isClientPage === true || options.clientBoundaries
+    ? options.pagePath
+    : undefined;
   const dependencyPinningCacheKey = options.dependencyPinningCacheKey?.startsWith("on:")
     ? options.dependencyPinningCacheKey
     : undefined;
@@ -246,7 +252,15 @@ export function injectHTMLContent(
         ? {
           pagePath: toProjectRelativePath(clientPagePath, options.projectDir),
           slug: options.slug,
-          isClientPage: true,
+          isClientPage: options.isClientPage === true,
+          ...(options.clientBoundaries
+            ? {
+              clientBoundaries: true,
+              headings: options.headings,
+              frontmatter: options.frontmatter,
+              props: options.props,
+            }
+            : {}),
           params: options.params ?? {},
           clientModuleStrategy: determineClientModuleStrategy({
             isLocalProject: options.isLocalProject ?? options.mode === "development",
@@ -293,7 +307,7 @@ export function injectHTMLContent(
     html = html.replace(/{{\s*devScripts\s*}}/gi, "");
     html = html.replace(/{{\s*devStyles\s*}}/gi, "");
 
-    const prodScripts = options.prodHydrationModulePath
+    const prodScripts = !options.clientBoundaries && options.prodHydrationModulePath
       ? getProdScriptsForPath(options.prodHydrationModulePath, options.nonce)
       : getProdScripts(options.slug, options.nonce);
     const hasProdScriptsPlaceholder = /{{\s*prodScripts\s*}}/i.test(html);
