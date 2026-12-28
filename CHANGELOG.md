@@ -25,12 +25,16 @@ Check your root `middleware.ts` if it does one of these:
   `c.get("originalUrl")`.
 - It uses up a one-time token or handles a form, and then redirects `/guide` to
   `/guide/`. Put the redirect first, because middleware runs twice for `/guide/`.
-- It redirects `/guide` to `/guide/` without the query or with a fixed origin. The
-  redirect must keep the query and the origin, so build it from `c.request.url`
-  without encoding the path again.
+- It redirects `/guide` to `/guide/` without the query, with a fixed origin or with
+  a path that it encodes again. The redirect must keep all of these, so build it
+  from `c.request.url`. On your own server behind a proxy, a fixed origin works
+  if the server knows its public address. Set
+  `VERYFRONT_TRUST_FORWARDED_HEADERS=1`, but only if your proxy sets
+  `X-Forwarded-Host` and `X-Forwarded-Proto` itself and visitors can't reach the
+  server without it.
 
-Other redirects from `/guide` to `/guide/` keep working. API routes still get
-the requested address.
+Relative redirects start from `c.request.url`. Other redirects from `/guide` to
+`/guide/` keep working. API routes still get the requested address.
 
 ### Changed: Child runs and release manifests no longer need a setting
 

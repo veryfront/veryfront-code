@@ -415,7 +415,7 @@ for (const [place, run] of [["the server", inServer], ["the project worker", inW
   });
 }
 
-describe("redirect that leaves out the query", () => {
+describe("redirect that adds the slash and changes the address", () => {
   it("is logged once for each project and path, without the query", async () => {
     const entries: LogEntry[] = [];
     const unsubscribe = __subscribeLogRecordEmitter((entry) => entries.push(entry));
@@ -425,7 +425,10 @@ describe("redirect that leaves out the query", () => {
           Promise.resolve([
             (c, next) => {
               const path = pathOf(c.request.url);
-              return path.endsWith("/") ? next() : c.redirect(`${path}/`);
+              if (path.endsWith("/")) return next();
+              if (path === "/www") return c.redirect("https://www.example.com/www/");
+              if (path === "/@me") return c.redirect("/%40me/");
+              return c.redirect(path === "/away" ? "/login/" : `${path}/`);
             },
           ]),
       });
@@ -447,15 +450,27 @@ describe("redirect that leaves out the query", () => {
       await open("one", "/list/?q=private");
       await open("two", "/search/?q=private");
       await open("long", `/${"a".repeat(1_000)}/?q=private`);
+      await open("three", "/www/");
+      await open("three", "/@me/?q=private");
+      await open("three", "/%61way/");
+      await open("three", "/list/");
       for (let index = 0; index < 60; index++) await open("many", `/${index}/?q=private`);
     } finally {
       unsubscribe();
     }
-    const warnings = entries.filter((entry) => entry.message.includes("leaves out the query"));
-    const logged = warnings.map(({ context }) => `${context?.projectId} ${context?.path}`);
-    assertEquals(logged.slice(0, 3), ["one /search", "one /list", "two /search"]);
-    assertEquals(logged[3], `long /${"a".repeat(199)}`);
-    assertEquals(logged.length, 54);
+    const warnings = entries.filter((entry) => entry.message.includes("changes the rest of it"));
+    const logged = warnings.map(({ context }) =>
+      `${context?.projectId} ${context?.path} ${context?.changes}`
+    );
+    assertEquals(logged.slice(0, 6), [
+      "one /search query",
+      "one /list query",
+      "two /search query",
+      `long /${"a".repeat(199)} query`,
+      "three /www origin",
+      "three /@me encoding,query",
+    ]);
+    assertEquals(logged.length, 56);
     assertEquals(JSON.stringify(warnings).includes("private"), false);
   });
 });

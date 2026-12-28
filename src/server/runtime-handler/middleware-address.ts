@@ -65,16 +65,19 @@ export function normalizeReferer(headers: Headers): void {
   else headers.delete("referer");
 }
 
+/** What a redirect to the slash form changes in the requested address. */
+export type SlashRedirectChange = "origin" | "encoding" | "query";
+
 /**
- * Whether middleware redirects to the address that was requested: the page's own
- * address with a slash, on the same origin. The redirect starts from the address
- * that middleware saw. `query` is false if it leaves out the requested query.
+ * Whether middleware redirects to the page's own address with a slash, and what
+ * else the redirect changes. Without a change it is the address that was requested.
+ * The redirect starts from the address that middleware saw.
  */
 function findSlashRedirect(
   response: Response | undefined,
   request: Request,
   pageAddress: string,
-): { query: boolean } | undefined {
+): SlashRedirectChange[] | undefined {
   const location = response?.headers.get("location");
   if (!response || !location || !REDIRECT_STATUSES.has(response.status)) return undefined;
   // This one always continues with another request.
@@ -84,13 +87,19 @@ function findSlashRedirect(
   if (!URL.canParse(location, pageAddress)) return undefined;
   const target = new URL(location, pageAddress);
   const requested = new URL(request.url);
-  const isSlashForm = target.origin === requested.origin &&
-    target.username === "" && target.password === "" &&
-    target.pathname === requested.pathname &&
-    target.pathname === `${new URL(pageAddress).pathname}/`;
-  if (!isSlashForm) return undefined;
-  if (target.search === requested.search) return { query: true };
-  return target.search === "" ? { query: false } : undefined;
+  const { pathname } = new URL(pageAddress);
+  if (!target.pathname.endsWith("/") || normalizePath(target.pathname) !== pathname) {
+    return undefined;
+  }
+  const changes: SlashRedirectChange[] = [];
+  if (target.origin !== requested.origin || target.username !== "" || target.password !== "") {
+    changes.push("origin");
+  }
+  if (target.pathname !== requested.pathname || target.pathname !== `${pathname}/`) {
+    changes.push("encoding");
+  }
+  if (target.search !== requested.search) changes.push("query");
+  return changes;
 }
 
 /**
@@ -129,7 +138,7 @@ export async function askForPageAddress(
   request: Request,
   ask: AskMiddleware,
   next: () => Promise<Response | undefined>,
-  onQueryLeftOut?: (path: string) => void,
+  onOtherRedirect?: (path: string, changes: SlashRedirectChange[]) => void,
 ): Promise<Response | undefined> {
   const pageAddress = getPageAddress(request.url);
   if (pageAddress === request.url) return await ask(request.url, next);
@@ -141,9 +150,9 @@ export async function askForPageAddress(
   });
   // The request must not reach its handler twice.
   if (continued) return answer;
-  const redirect = findSlashRedirect(answer, request, pageAddress);
-  if (redirect?.query === false) onQueryLeftOut?.(new URL(pageAddress).pathname);
-  if (!redirect?.query) return resolveRedirect(answer, request, pageAddress);
+  const changes = findSlashRedirect(answer, request, pageAddress);
+  if (changes?.length) onOtherRedirect?.(new URL(pageAddress).pathname, changes);
+  if (changes?.length !== 0) return resolveRedirect(answer, request, pageAddress);
   // Not awaited: a copy of a response can wait for whoever holds the other copy.
   answer?.body?.cancel().catch(() => {});
   return await ask(request.url, next);

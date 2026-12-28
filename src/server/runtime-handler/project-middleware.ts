@@ -30,7 +30,12 @@ import { createApplicationRequest } from "#veryfront/security/http/application-r
 import { runWithRetainedPreviewDocumentSourceSnapshot } from "../handlers/request/source-snapshot-freshness.ts";
 
 import type { RunProjectWork } from "../handlers/request/api/project-work-runner.ts";
-import { askForPageAddress, type AskMiddleware, normalizeReferer } from "./middleware-address.ts";
+import {
+  askForPageAddress,
+  type AskMiddleware,
+  normalizeReferer,
+  type SlashRedirectChange,
+} from "./middleware-address.ts";
 import { ProjectMiddlewareUnavailableError, runMiddlewareInWorker } from "./worker-middleware.ts";
 
 const DEFAULT_MAX_ENTRIES = 100;
@@ -150,8 +155,8 @@ export class ProjectMiddlewareRuntime {
   readonly #cache: LRUCache<string, Promise<readonly MiddlewareFunction[]>>;
   /** Middleware file of a release, or undefined for none. */
   readonly #workerFiles: LRUCache<string, { sourceFile: string | undefined }>;
-  /** Paths of each project that were already logged by `#warnAboutQuery`. */
-  readonly #queryWarnings = new LRUCache<string, Set<string>>({
+  /** Paths of each project that were already logged by `#warnAboutRedirect`. */
+  readonly #redirectWarnings = new LRUCache<string, Set<string>>({
     maxEntries: MAX_WARNING_PROJECTS,
   });
   readonly #loadMiddleware: MiddlewareLoader;
@@ -294,7 +299,8 @@ export class ProjectMiddlewareRuntime {
     const environment = resolvedEnvironment(ctx);
     const branch = resolvedBranch(ctx);
     const allowHostProjectCodeExecution = isHostProjectCodeExecutionAllowed(ctx);
-    const warnAboutQuery = (path: string) => this.#warnAboutQuery(ctx, path);
+    const warnAboutRedirect = (path: string, changes: SlashRedirectChange[]) =>
+      this.#warnAboutRedirect(ctx, path, changes);
     const executeWorkerMiddleware = async (): Promise<Response | undefined> => {
       try {
         const sourceFile = await this.#findWorkerFile(ctx, environment, branch, isSharedProxy);
@@ -311,7 +317,7 @@ export class ProjectMiddlewareRuntime {
             identity: ctx.applicationIdentity ?? null,
             next,
           });
-        return await askForPageAddress(request, ask, next, warnAboutQuery);
+        return await askForPageAddress(request, ask, next, warnAboutRedirect);
       } catch (error) {
         if (!(error instanceof ProjectMiddlewareUnavailableError)) throw error;
         // Middleware may decide who can see a page, so no answer never means "continue".
@@ -370,7 +376,7 @@ export class ProjectMiddlewareRuntime {
         middlewareContext.set(ORIGINAL_URL_KEY, request.url);
         return await composed(middlewareContext, next);
       };
-      return await askForPageAddress(request, ask, next, warnAboutQuery);
+      return await askForPageAddress(request, ask, next, warnAboutRedirect);
     };
     const executeWithPreparedSnapshot = () =>
       runWithRetainedPreviewDocumentSourceSnapshot(ctx, executeMiddleware, {
@@ -381,17 +387,22 @@ export class ProjectMiddlewareRuntime {
   }
 
   /** Once for each project and path. The query can hold personal data, so it stays out. */
-  #warnAboutQuery(ctx: HandlerContext, fullPath: string): void {
+  #warnAboutRedirect(
+    ctx: HandlerContext,
+    fullPath: string,
+    changes: SlashRedirectChange[],
+  ): void {
     const path = fullPath.slice(0, MAX_WARNING_PATH_LENGTH);
     const project = ctx.projectId ?? ctx.projectSlug ?? ctx.projectDir;
-    const paths = this.#queryWarnings.get(project) ?? new Set();
+    const paths = this.#redirectWarnings.get(project) ?? new Set();
     if (paths.has(path) || paths.size >= MAX_WARNINGS_PER_PROJECT) return;
-    this.#queryWarnings.set(project, paths.add(path));
-    logger.warn("Middleware adds a slash to the address and leaves out the query", {
+    this.#redirectWarnings.set(project, paths.add(path));
+    logger.warn("Middleware adds a slash to the address and changes the rest of it", {
       projectSlug: ctx.projectSlug,
       projectId: ctx.projectId,
       releaseId: ctx.releaseId,
       path,
+      changes: changes.join(","),
     });
   }
 
