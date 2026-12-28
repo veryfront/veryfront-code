@@ -88,7 +88,14 @@ describe("server/handlers/request/rsc", () => {
 
       const shown: [number, boolean] = [200, true];
       const hidden: [number, boolean] = [404, false];
-      for (const endpoint of ["render/.notes", "stream/.notes", "stream/open?page=/.notes"]) {
+      for (
+        const endpoint of [
+          "render/.notes",
+          "stream/.notes",
+          "stream/open?page=/.notes",
+          "stream/open?page=%5C.notes",
+        ]
+      ) {
         assertEquals(
           await statuses(endpoint),
           { production: hidden, preview: hidden, local: shown },

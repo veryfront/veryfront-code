@@ -30,8 +30,8 @@ import { isHostProjectCodeExecutionAllowed } from "#veryfront/security/project-l
 /** The page an RSC transport names, or undefined for the other endpoints. */
 function requestedPage(endpoint: string, searchParams: URLSearchParams): string | undefined {
   const [, transport, page] = endpoint.match(/^(render|page|stream)\/(.*)$/) ?? [];
-  // A stream renders its `page` parameter when it has one.
-  return transport === "stream" ? searchParams.get("page") ?? page : page;
+  // A stream renders its `page` parameter when it has one, where a backslash separates names too.
+  return transport === "stream" ? (searchParams.get("page") ?? page)?.replaceAll("\\", "/") : page;
 }
 
 export class RSCHandler extends BaseHandler {
