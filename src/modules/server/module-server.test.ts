@@ -2469,7 +2469,8 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
       assertEquals(Boolean(first.record.phases["module.source_lookup"]), true);
       assertEquals(Boolean(first.record.phases["module.transform"]), true);
       assertEquals(second.record.phases["module.response_cache_hit"], 0);
-      assertEquals("module.source_lookup" in second.record.phases, false);
+      // The file is looked up again to check that a page still loads it.
+      assertEquals("module.source_lookup" in second.record.phases, true);
       assertEquals("module.transform" in second.record.phases, false);
     } finally {
       await Deno.remove(projectDir, { recursive: true });
@@ -2542,7 +2543,8 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
       assertEquals(Boolean(first.record.phases["module.source_lookup"]), true);
       assertEquals(Boolean(first.record.phases["module.transform"]), true);
       assertEquals(second.record.phases["module.response_cache_hit"], 0);
-      assertEquals("module.source_lookup" in second.record.phases, false);
+      // The file is looked up again to check that a page still loads it.
+      assertEquals("module.source_lookup" in second.record.phases, true);
       assertEquals("module.transform" in second.record.phases, false);
     } finally {
       await Deno.remove(projectDir, { recursive: true });
@@ -3893,7 +3895,8 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
       assertEquals(Boolean(second.record.phases["module.source_lookup"]), true);
       assertEquals("module.response_cache_hit" in second.record.phases, false);
       assertEquals(third.record.phases["module.response_cache_hit"], 0);
-      assertEquals("module.source_lookup" in third.record.phases, false);
+      // The file is looked up again to check that a page still loads it.
+      assertEquals("module.source_lookup" in third.record.phases, true);
     } finally {
       await Deno.remove(projectDir, { recursive: true });
       await Deno.remove(cacheDir, { recursive: true });
