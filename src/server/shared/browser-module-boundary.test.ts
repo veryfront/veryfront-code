@@ -258,6 +258,7 @@ export default function Page() { return new Shop().open(); }`;
         "export const getStaticPaths = () => 1;\nexport function getStaticData(value = getStaticPaths()) { return value; }\nexport function getServerData() { return getStaticData(); }\nexport const first = getServerData();",
         "export function getStaticData() { return 1; }\nexport function getServerData(code: string) { return eval(code); }\nexport const first = getServerData('getStaticData()');",
         "/** @jsxRuntime classic @jsx h @jsx getServerData */\nexport function getServerData() { return 1; }\nexport const text = <p />;",
+        "/** @jsxRuntime classic @jsxFrag @jsx getServerData */\nexport function getServerData() { return 1; }\nexport const text = <p />;",
         "/** @jsxRuntime automatic @jsxRuntime classic @jsxFrag getServerData.text */\nexport function getServerData() { return 1; }\nexport const text = <></>;",
         "/** @jsxRuntime classic */\n/** @jsx getServerData */\nexport function getServerData() { return 1; }\nexport const text = <p />;",
       ]

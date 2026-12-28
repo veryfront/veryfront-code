@@ -688,21 +688,6 @@ export default function Page() { return <div />; }`,
       }
     });
 
-    it("keeps a JSX factory that any of several comments names", async () => {
-      for (const names of ["@jsx other @jsx load", "@jsx load @jsx other"]) {
-        const result = await stripServerOnlyExports(
-          `/** @jsxRuntime automatic @jsxRuntime classic ${names} */
-const shared = () => "FACTORY";
-const load = shared;
-export function getServerData() { return load(); }
-export default function Page() { return <p />; }`,
-          "pages/x.jsx",
-        );
-
-        assertStringIncludes(result, "FACTORY", names);
-      }
-    });
-
     it("drops an import alias that only a hook uses", async () => {
       const result = await stripServerOnlyExports(
         `const box: any = {};

@@ -2127,8 +2127,9 @@ function compilerNameRegistrations(body: Node[]): CompilerNameRegistration[] {
   return registrations;
 }
 
-const JSX_PRAGMA_CLASSIC = /@jsxRuntime\s+classic(?!\S)/;
-const JSX_PRAGMA_NAMES = /@jsx(?:Frag)?\s+(\S+)/g;
+const JSX_PRAGMA_RUNTIME = /@jsxRuntime\s+(\S+)/;
+const JSX_PRAGMA_FACTORY = /@jsx\s+(\S+)/;
+const JSX_PRAGMA_FRAGMENT = /@jsxFrag\s+(\S+)/;
 const DEFAULT_CLASSIC_FACTORY_ROOT = "React";
 
 function pragmaRootBinding(expression: string | undefined): string | null {
@@ -2146,12 +2147,11 @@ function jsxPragmaBindings(ast: ASTNode): Set<string> {
     const text = isNode(comment) ? comment.value : undefined;
     if (typeof text === "string" && text.includes("@jsx")) texts.push(text);
   }
-  if (!texts.some((text) => JSX_PRAGMA_CLASSIC.test(text))) return pinned;
+  if (!texts.some((text) => JSX_PRAGMA_RUNTIME.exec(text)?.[1] === "classic")) return pinned;
 
-  // Compilers differ in which of several comments counts, so each one does here.
   for (const text of texts) {
-    for (const match of text.matchAll(JSX_PRAGMA_NAMES)) {
-      const root = pragmaRootBinding(match[1]);
+    for (const pattern of [JSX_PRAGMA_FACTORY, JSX_PRAGMA_FRAGMENT]) {
+      const root = pragmaRootBinding(pattern.exec(text)?.[1]);
       if (root) pinned.add(root);
     }
   }
@@ -3026,6 +3026,11 @@ async function emptyHooksInText(code: string, filePath: string): Promise<string>
   }
   for (const id of body.flatMap(declarationsIn).flatMap(hookIdentifiers)) ownExports.add(id);
   const read = new Set([...referencedIdentifiers(body, ownExports), ...jsxPragmaBindings(ast)]);
+  // Compilers differ in which of several JSX comments counts, so each one does here.
+  for (const [, name] of code.matchAll(/@jsx(?:Frag)?(?=\s+([^\s*]+))/g)) {
+    const root = pragmaRootBinding(name);
+    if (root) read.add(root);
+  }
 
   // A hook that stays keeps the hooks that it calls.
   let unread = hooks;
