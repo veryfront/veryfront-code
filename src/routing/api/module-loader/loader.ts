@@ -1487,7 +1487,8 @@ function createImportMapPlugin(options: {
   return {
     name: "import-map",
     setup(build) {
-      build.onResolve({ filter: /.*/ }, (args) => {
+      const filePathOf = importedFilePath(sourceSnapshot);
+      build.onResolve({ filter: /.*/ }, async (args) => {
         if (NPM_REACT_SPECIFIER.test(args.path) && linksReact) return undefined;
         if (args.path.startsWith("node:")) {
           // The dependency store plugin decides which built-ins its modules may import.
@@ -1518,7 +1519,7 @@ function createImportMapPlugin(options: {
           );
 
           return {
-            path: absolutePath,
+            path: await filePathOf(absolutePath),
             namespace: "import-map",
             suffix: moduleSuffixOfSpecifier(args.path),
           };
@@ -1582,7 +1583,7 @@ function createImportMapPlugin(options: {
         );
 
         return {
-          path: absolutePath,
+          path: await filePathOf(absolutePath),
           namespace: "import-map",
           suffix: moduleSuffixOfSpecifier(resolvedPath),
         };
@@ -2207,7 +2208,8 @@ function createProjectAliasPlugin(
   return {
     name: "vf-project-alias",
     setup(build) {
-      build.onResolve({ filter: /^@\// }, (args) => {
+      const filePathOf = importedFilePath(sourceSnapshot);
+      build.onResolve({ filter: /^@\// }, async (args) => {
         const aliasedPath = args.path.slice(2);
         const absolutePath = pathHelper.resolve(projectRoot, modulePathOfSpecifier(aliasedPath));
         if (!isWithinDirectory(projectRoot, absolutePath)) {
@@ -2220,7 +2222,7 @@ function createProjectAliasPlugin(
         }
 
         return {
-          path: absolutePath,
+          path: await filePathOf(absolutePath),
           namespace: "vf-project-alias",
           suffix: moduleSuffixOfSpecifier(aliasedPath),
         };
@@ -2254,7 +2256,8 @@ function createAdapterResolvePlugin(
   return {
     name: "vf-adapter-resolve",
     setup(build) {
-      build.onResolve({ filter: /^\.\.?\// }, (args) => {
+      const filePathOf = importedFilePath(sourceSnapshot);
+      build.onResolve({ filter: /^\.\.?\// }, async (args) => {
         if (args.namespace === "http-url" || args.namespace === "import-map") return undefined;
 
         const baseDir = args.importer ? pathHelper.dirname(args.importer) : args.resolveDir;
@@ -2280,7 +2283,7 @@ function createAdapterResolvePlugin(
           }) -> ${projectModuleLabel(absolutePath, projectDir)}`,
         );
         return {
-          path: absolutePath,
+          path: await filePathOf(absolutePath),
           namespace: "vf-adapter",
           suffix: moduleSuffixOfSpecifier(args.path),
         };
@@ -3166,6 +3169,26 @@ async function buildFromSnapshot(
   }
 }
 
+/**
+ * The path of the file an import names, so the module is known under its own
+ * path: a folder's index file resolves its imports from that folder. A path
+ * that names no readable file stays as it is, and loading it reports why.
+ */
+function importedFilePath(
+  sourceSnapshot: ProjectSourceSnapshot,
+): (path: string) => Promise<string> {
+  // The bundler calls plugins outside the request, and a hosted project's
+  // files are found through the request's context.
+  return wrapWithCurrentContext(async (path: string) => {
+    try {
+      return await sourceSnapshot.locate(path) ?? path;
+    } catch {
+      /* expected: the read of this path fails with the reason */
+      return path;
+    }
+  });
+}
+
 async function readFileWithExtensions(
   sourceSnapshot: ProjectSourceSnapshot,
   basePath: string,
@@ -3173,6 +3196,13 @@ async function readFileWithExtensions(
   projectDir?: string,
 ): Promise<{ filePath: string; contents: string }> {
   const resolvedProjectDir = projectDir ? pathHelper.resolve(projectDir) : undefined;
+
+  if (!resolvedProjectDir || isWithinDirectory(resolvedProjectDir, pathHelper.resolve(basePath))) {
+    const located = await sourceSnapshot.locate(basePath);
+    if (located !== null) {
+      return { filePath: located, contents: await sourceSnapshot.readTextFile(located) };
+    }
+  }
 
   for (const ext of extensions) {
     const filePath = ext ? basePath + ext : basePath;
@@ -3202,7 +3232,9 @@ async function readFileWithExtensions(
   throw toError(
     createError({
       type: "file",
-      message: `File not found: ${basePath}`,
+      message: `File not found: ${
+        projectDir ? projectModuleLabel(basePath, projectDir) : basePath
+      }`,
     }),
   );
 }
