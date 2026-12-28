@@ -85,13 +85,25 @@ async function assertEveryPageIsItsOwn(store: CacheStore): Promise<void> {
     "a:q:b-1",
     "a:theme-dark",
     "a*3Aq",
+    "a_3Aq",
+    "page_3Aa",
     "a|b-1",
     "*",
     "../a",
     ...prefixes.flatMap((prefix) => [`${prefix}:page:a`, `a:${prefix}:page:a`, `page:${prefix}`]),
     ...SOURCES.map((parts) => `${parts.join(":")}:page:a`),
   ];
-  const queries = ["", "?b=1", "?b=1&c=2", "?b=1%26c=2", "?b=1:theme-dark", "?q=:page:a"];
+  const queries = [
+    "",
+    "?b=1",
+    "?b=1&c=2",
+    "?b=1%26c=2",
+    "?b=1_c-2",
+    "?b-1=c",
+    "?b=1-c",
+    "?b=1:theme-dark",
+    "?q=:page:a",
+  ];
   const pages = contexts.flatMap((ctx) =>
     slugs.flatMap((slug) =>
       queries.flatMap((query) =>

@@ -110,7 +110,7 @@ export class CacheCoordinator {
    * @param cacheKey - Optional explicit cache key (still gets prefixed)
    */
   private buildCacheKey(slug: string, cacheKey?: string): string {
-    const baseKey = cacheKey ?? slug;
+    const baseKey = cacheKey ?? getPageCacheName(slug);
     return `${this.cachePrefix}${baseKey}`;
   }
 
@@ -250,7 +250,7 @@ export class CacheCoordinator {
   }
 
   async clearSlug(slug: string): Promise<void> {
-    const prefixedSlug = this.buildCacheKey(getPageCacheName(slug));
+    const prefixedSlug = this.buildCacheKey(slug);
 
     if (this.store.deleteByPrefix) {
       await this.store.deleteByPrefix(prefixedSlug);

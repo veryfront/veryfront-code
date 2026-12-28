@@ -110,6 +110,7 @@ describe("CacheCoordinator", () => {
       const coordinator = new CacheCoordinator({ projectId: "names" });
       for (const slug of [cleared, kept]) {
         await coordinator.persistResult(makeResult("page"), slug, buildQueryAwareCacheKey(slug));
+        assertEquals((await coordinator.checkCache(slug)).cachedResult?.html, "page");
       }
 
       await coordinator.clearSlug(cleared);

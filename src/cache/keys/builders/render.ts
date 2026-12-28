@@ -160,10 +160,11 @@ export function buildProxyManagerCacheKey(
 /**
  * Name a page in a cache key. The home page is `index`, so a page called `index` is `/index`.
  * Characters that separate the parts of a key are encoded, so no two pages share a name.
+ * The encoding uses no `*`, because clearing by prefix treats that as a wildcard.
  */
 export function getPageCacheName(slug: string): string {
   if (slug === "index") return "/index";
-  return slug.replace(/[*:|]/g, (char) => `*${char.charCodeAt(0).toString(16).toUpperCase()}`) ||
+  return slug.replace(/[_*:|]/g, (char) => `_${char.charCodeAt(0).toString(16).toUpperCase()}`) ||
     "index";
 }
 

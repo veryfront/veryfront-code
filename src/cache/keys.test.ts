@@ -584,6 +584,14 @@ describe("cache/keys", () => {
       assertEquals(result, "page-2_tag-b_tag-a");
     });
 
+    it("should keep names, values and entries apart", () => {
+      const queries = ["a-b=c", "a=b-c", "a=1_b-2", "a=1&b=2", "a_b=1", "a*5Fb=1", "a=", "a=-"];
+      const keys = queries.map((query) =>
+        sanitizeQueryParamsForCacheKey(new URLSearchParams(query))
+      );
+      assertEquals(new Set(keys).size, queries.length);
+    });
+
     it("should keep different repeated query param orders distinct", () => {
       const left = sanitizeQueryParamsForCacheKey(
         new URL("https://example.com/page?sort=price&sort=rating"),
@@ -611,11 +619,19 @@ describe("cache/keys", () => {
     });
 
     it("should encode the characters that separate the parts of a key", () => {
-      assertEquals(buildQueryAwareCacheKey("page:blog"), "page*3Ablog");
-      assertEquals(buildQueryAwareCacheKey("blog:q:a-1"), "blog*3Aq*3Aa-1");
-      assertEquals(buildQueryAwareCacheKey("blog:theme-dark"), "blog*3Atheme-dark");
-      assertEquals(buildQueryAwareCacheKey("blog|a-1"), "blog*7Ca-1");
-      assertEquals(buildQueryAwareCacheKey("page*3Ablog"), "page*2A3Ablog");
+      const names = [
+        ["page:blog", "page_3Ablog"],
+        ["blog:q:a-1", "blog_3Aq_3Aa-1"],
+        ["blog:theme-dark", "blog_3Atheme-dark"],
+        ["blog|a-1", "blog_7Ca-1"],
+        ["blog_3A", "blog_5F3A"],
+        ["blog*", "blog_2A"],
+      ] as const;
+      for (const [slug, name] of names) {
+        assertEquals(buildQueryAwareCacheKey(slug), name);
+        // Clearing by prefix works only on names that are stored as they are.
+        assertEquals(isValidCacheKey(name), true);
+      }
     });
 
     it("should return slug when URL has no query params", () => {

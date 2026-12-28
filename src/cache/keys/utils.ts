@@ -188,8 +188,9 @@ export function sanitizeQueryParamsForCacheKey(
   // - Percent-encode special characters using * as the escape marker
   const sanitized = sorted
     .map(([key, value]) => {
-      const safeKey = encodeCacheKeySegment(key);
-      const safeValue = encodeCacheKeySegment(value);
+      // A name ends at the first hyphen and an entry at the first underscore.
+      const safeKey = encodeCacheKeySegment(key).replaceAll("-", "*2D").replaceAll("_", "*5F");
+      const safeValue = encodeCacheKeySegment(value).replaceAll("_", "*5F");
       return `${safeKey}-${safeValue}`;
     })
     .join("_");

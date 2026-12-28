@@ -556,7 +556,7 @@ describe("rendering/shared/context-aware-cache", () => {
       assertEquals(afterClear.hit, false);
     });
 
-    for (const [cleared, kept] of [["", "index"], ["index", ""]] as const) {
+    for (const [cleared, kept] of [["", "index"], ["index", ""], ["a:b", "a"]] as const) {
       for (const prefix of [true, false]) {
         it(`clears the page "${cleared}" ${prefix ? "alone" : "without prefix deletion"}`, async () => {
           const store = createInMemoryStore();
