@@ -248,7 +248,7 @@ it("indexes a document of exactly 750 chunks atomically and rejects 751 before e
     });
     assertEquals(embedded, 750);
     assertEquals(committedChunks, 750);
-    assertEquals(receipt.indexed_chunk_count, 750);
+    assertEquals(receipt?.indexed_chunk_count, 750);
 
     await Deno.writeTextFile(localPath, paragraphs(751));
     const overCap = await publishedForLocalPath(localPath);
@@ -381,8 +381,8 @@ it("resolves named branches before accepting empty canonical source readiness", 
       paths: [published.path],
       lookup_target: { kind: "preview_branch", branch_id: branchId },
     });
-    assertEquals(receipt.indexed_chunk_count, 0);
-    assertEquals(receipt.model, null);
+    assertEquals(receipt?.indexed_chunk_count, 0);
+    assertEquals(receipt?.model, null);
   } finally {
     await Deno.remove(root, { recursive: true });
   }
@@ -874,7 +874,7 @@ it("commits a book-length index above 10 MiB as one atomic request", async () =>
     );
     assertEquals(commits[0]?.chunks, 200);
     assertEquals(commits[0]!.bytes > 10 * 1024 * 1024, true);
-    assertEquals(receipt.indexed_chunk_count, 200);
+    assertEquals(receipt?.indexed_chunk_count, 200);
   } finally {
     await Deno.remove(root, { recursive: true });
   }
@@ -979,7 +979,7 @@ it("indexes accepted uppercase Markdown without changing its authored path", asy
       committedPath,
       "/projects/project/branches/preview/files/knowledge%2FConcept.MD/index",
     );
-    assertEquals(receipt.path, uppercasePublished.path);
+    assertEquals(receipt?.path, uppercasePublished.path);
     assertEquals(await Deno.readTextFile(localPath), source);
   } finally {
     await Deno.remove(root, { recursive: true });
@@ -1018,8 +1018,8 @@ it("legacy null index acknowledgements require verified existing-version eligibi
       ...input,
       checksumAcknowledgement: "legacy-null",
     });
-    assertEquals(receipt.checksum, checksum);
-    assertEquals(receipt.version_id, versionId);
+    assertEquals(receipt?.checksum, checksum);
+    assertEquals(receipt?.version_id, versionId);
     replyChecksum = "f".repeat(64);
     await assertRejects(
       () => indexKnowledgeDocument({ ...input, checksumAcknowledgement: "legacy-null" }),
@@ -1090,5 +1090,91 @@ it("rejects changed local bytes before embedding against a published checksum", 
     assertEquals(postCalls, 0);
   } finally {
     await Deno.remove(tempDir, { recursive: true });
+  }
+});
+
+function refusedEmbedder(options: { status?: number; viaVeryfrontGateway?: boolean } = {}) {
+  const refusal = Object.assign(new Error("veryfront-cloud request failed: refused"), {
+    status: 401,
+    viaVeryfrontGateway: true,
+    ...options,
+  });
+  return { refusal, embedder: embedder(() => Promise.reject(refusal)) };
+}
+
+/** Index one document with a login the gateway refuses, against these index states in turn. */
+async function indexWithRefusedLogin(
+  answers: Array<Record<string, unknown> | Error>,
+  options: Parameters<typeof refusedEmbedder>[0] = {},
+) {
+  const root = await makeTempDir();
+  try {
+    const localPath = `${root}/topic.md`;
+    await Deno.writeTextFile(localPath, "---\ntype: Topic\n---\nContent the platform indexes.\n");
+    const posts: string[] = [];
+    const client = createMockClient({
+      post: async (path) => {
+        posts.push(path);
+        const answer = answers[Math.min(posts.length, answers.length) - 1]!;
+        if (answer instanceof Error) throw answer;
+        return {
+          data: [{
+            path: published.path,
+            file_id: fileId,
+            file_version_id: versionId,
+            index_ready: false,
+            ...answer,
+          }],
+        };
+      },
+    });
+    const { refusal, embedder: refused } = refusedEmbedder(options);
+    const outcome = await indexKnowledgeDocument({
+      client,
+      projectSlug: "project",
+      branch: "main",
+      published: await publishedForLocalPath(localPath),
+      localPath,
+      embedder: refused,
+      platformIndexWait: { timeoutMs: 40, intervalMs: 5 },
+    }).then((receipt) => ({ receipt }), (error: unknown) => ({ error }));
+    return { outcome, posts, refusal };
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+}
+
+it("accepts the platform's own index when the gateway refuses the login", async () => {
+  const { outcome, posts } = await indexWithRefusedLogin([
+    { index: { state: "queued" } },
+    { index: { state: "indexing" } },
+    { index_ready: true, index: { state: "ready" } },
+  ]);
+  assertEquals(outcome, { receipt: undefined });
+  assertEquals(posts, Array(3).fill("/projects/project/knowledge/index-status"));
+});
+
+it("keeps the gateway's refusal when the platform index is not there", async () => {
+  const cases: Array<[string, Array<Record<string, unknown> | Error>, number | undefined]> = [
+    ["the index run failed", [{ index: { state: "failed" } }], 1],
+    ["a newer version replaced it", [{ file_version_id: fileId, index_ready: true }], 1],
+    ["the API refuses the login too", [new Error("401")], 1],
+    ["it never becomes ready", [{ index: { state: "indexing" } }], undefined],
+  ];
+  for (const [name, answers, reads] of cases) {
+    const { outcome, posts, refusal } = await indexWithRefusedLogin(answers);
+    assertEquals("error" in outcome && outcome.error === refusal, true, name);
+    if (reads !== undefined) assertEquals(posts.length, reads, name);
+  }
+});
+
+it("does not wait for the platform after any other embedding failure", async () => {
+  for (const options of [{ status: 403 }, { status: 503 }, { viaVeryfrontGateway: false }]) {
+    const { outcome, posts, refusal } = await indexWithRefusedLogin(
+      [{ index_ready: true }],
+      options,
+    );
+    assertEquals("error" in outcome && outcome.error === refusal, true);
+    assertEquals(posts, []);
   }
 });

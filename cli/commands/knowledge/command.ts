@@ -1094,7 +1094,7 @@ export async function ingestResolvedSources(
     ) => Promise<void>;
     indexKnowledgeDocument?: (
       input: IndexKnowledgeDocumentInput,
-    ) => Promise<CanonicalKnowledgeIndexReceipt>;
+    ) => Promise<CanonicalKnowledgeIndexReceipt | undefined>;
     eventLogger?: Logger | null;
     signal?: AbortSignal;
   },

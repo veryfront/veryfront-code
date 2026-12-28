@@ -30,6 +30,8 @@ export interface IndexKnowledgeDocumentInput {
   embedder?: Embedding;
   /** Only the immutable existing-version path may accept a legacy null API checksum. */
   checksumAcknowledgement?: "legacy-null";
+  /** How long and how often to look for the platform's own index when the gateway refuses the login. */
+  platformIndexWait?: { timeoutMs: number; intervalMs: number };
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -65,6 +67,8 @@ interface KnowledgeIndexStatusItem {
   file_id: string;
   file_version_id: string;
   index_ready: boolean;
+  /** The platform's index run failed, so waiting longer cannot make the file ready. */
+  index_failed: boolean;
 }
 
 interface KnowledgeIndexStatusResponse {
@@ -106,7 +110,8 @@ function parseKnowledgeIndexStatusResponse(value: unknown): KnowledgeIndexStatus
     ) {
       throw new Error("Knowledge index status response was invalid.");
     }
-    data.push({ path, file_id, file_version_id, index_ready });
+    const index_failed = isRecord(item.index) && item.index.state === "failed";
+    data.push({ path, file_id, file_version_id, index_ready, index_failed });
   }
   return { data };
 }
@@ -192,13 +197,15 @@ function requirePublishedCanonicalVersion(
   };
 }
 
-async function readEmptyCanonicalIndexReceipt(
+type PreviewBranchLookupTarget = Awaited<ReturnType<typeof buildPreviewBranchLookupTarget>>;
+
+/** The index status of the published version, or undefined when the branch now holds another version. */
+async function readPublishedIndexStatus(
   input: IndexKnowledgeDocumentInput,
   published: PublishedCanonicalVersion,
-  source: string,
-): Promise<CanonicalKnowledgeIndexReceipt> {
+  lookup_target: PreviewBranchLookupTarget,
+): Promise<KnowledgeIndexStatusItem | undefined> {
   const { signal } = input;
-  const lookup_target = await buildPreviewBranchLookupTarget(input);
   const result = parseKnowledgeIndexStatusResponse(
     await input.client.post<unknown>(
       `/projects/${encodeURIComponent(input.projectSlug)}/knowledge/index-status`,
@@ -210,11 +217,20 @@ async function readEmptyCanonicalIndexReceipt(
     ),
   );
   signal?.throwIfAborted();
-  const current = result.data.find((item) => item.path === published.path);
-  if (
-    current?.file_id !== published.file_id ||
-    current.file_version_id !== published.version_id || !current.index_ready
-  ) {
+  return result.data.find((item) =>
+    item.path === published.path && item.file_id === published.file_id &&
+    item.file_version_id === published.version_id
+  );
+}
+
+async function readEmptyCanonicalIndexReceipt(
+  input: IndexKnowledgeDocumentInput,
+  published: PublishedCanonicalVersion,
+  source: string,
+): Promise<CanonicalKnowledgeIndexReceipt> {
+  const lookup_target = await buildPreviewBranchLookupTarget(input);
+  const current = await readPublishedIndexStatus(input, published, lookup_target);
+  if (!current?.index_ready) {
     throw new Error(
       "Empty canonical index readiness does not match the published document version.",
     );
@@ -235,10 +251,67 @@ async function readEmptyCanonicalIndexReceipt(
   };
 }
 
-/** Index the exact published canonical version, never a synthetic RAG document. */
+const PLATFORM_INDEX_WAIT = { timeoutMs: 5 * 60_000, intervalMs: 3_000 };
+
+/** The Veryfront gateway refused this login. A provider's own 401 does not count. */
+function isGatewayLoginRefusal(error: unknown): boolean {
+  return isRecord(error) && error.status === 401 && error.viaVeryfrontGateway === true;
+}
+
+function waitFor(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/**
+ * Wait until the platform has indexed the published version itself.
+ *
+ * The login of a sandbox command may write project files but not call models.
+ * The platform indexes a saved knowledge file on its own, so that index is the
+ * proof of success. Every other outcome keeps the gateway's refusal as the
+ * failure: a login the API refuses too, a newer version, a failed index run
+ * or no index in time.
+ */
+async function waitForPlatformIndex(
+  input: IndexKnowledgeDocumentInput,
+  published: PublishedCanonicalVersion,
+  refusal: unknown,
+): Promise<void> {
+  const { signal } = input;
+  const { timeoutMs, intervalMs } = input.platformIndexWait ?? PLATFORM_INDEX_WAIT;
+  const deadline = Date.now() + timeoutMs;
+  try {
+    const lookup_target = await buildPreviewBranchLookupTarget(input);
+    while (true) {
+      const current = await readPublishedIndexStatus(input, published, lookup_target);
+      if (current?.index_ready) return;
+      if (!current || current.index_failed || Date.now() + intervalMs > deadline) break;
+      await waitFor(intervalMs, signal);
+    }
+  } catch {
+    signal?.throwIfAborted();
+  }
+  throw refusal;
+}
+
+/**
+ * Index the exact published canonical version, never a synthetic RAG document.
+ *
+ * Returns undefined when the gateway refused this login and the platform
+ * indexed the version itself: there is then no receipt for a committed request.
+ */
 export async function indexKnowledgeDocument(
   input: IndexKnowledgeDocumentInput,
-): Promise<CanonicalKnowledgeIndexReceipt> {
+): Promise<CanonicalKnowledgeIndexReceipt | undefined> {
   const { published, signal } = input;
   signal?.throwIfAborted();
   if (!published.path.startsWith("knowledge/") || !/\.md$/i.test(published.path)) {
@@ -274,7 +347,15 @@ export async function indexKnowledgeDocument(
   }
   signal?.throwIfAborted();
   const embedder = input.embedder ?? embedding({});
-  const vectors = await embedder.embedMany(embeddedTexts, { signal });
+  let vectors: number[][];
+  try {
+    vectors = await embedder.embedMany(embeddedTexts, { signal });
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (!isGatewayLoginRefusal(error)) throw error;
+    await waitForPlatformIndex(input, canonicalVersion, error);
+    return undefined;
+  }
   signal?.throwIfAborted();
   const dimension = vectors[0]?.length ?? 0;
   function validateEmbeddingModel() {
