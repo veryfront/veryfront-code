@@ -311,8 +311,7 @@ export class LayoutApplicator {
         wrappedElement = React.createElement(RouterProvider, {
           router: ssrRouter,
           watchQuery: this.queryReads?.watchQuery,
-          children: wrappedElement,
-        }) as BundledReact.ReactElement;
+        }, wrappedElement) as BundledReact.ReactElement;
 
         logger.debug("Wrapped element with RouterProvider for SSR");
 

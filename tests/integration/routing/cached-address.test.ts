@@ -182,7 +182,7 @@ describe("a cached page is a page of its own address", () => {
         await withStoredSite({ name: "plain", router, environment, files }, async (request) => {
           const seen = new Set<string | undefined>();
           for (const query of ["?utm_source=a", "", "?utm_source=b", "?gclid=c"]) {
-            seen.add((await text(request, `/list${query}`)).match(/Plain [\d.e-]+/)?.[0]);
+            seen.add(/Plain [\d.e-]+/.exec(await text(request, `/list${query}`))?.[0]);
           }
           assertEquals(seen.size, 1);
           assertEquals(seen.has(undefined), false);

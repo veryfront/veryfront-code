@@ -332,7 +332,8 @@ describe("Renderer requests with params that the cache key leaves out", () => {
     internals.createServicesForContext = () => ({
       pipeline: {
         renderPage: async (_slug, options) => {
-          const search = options.url?.search || "plain";
+          const query = options.url?.search ?? "";
+          const search = query === "" ? "plain" : query;
           assertEquals(options.request && new URL(options.request.url).search, options.url?.search);
           rendered.push(search);
           await Promise.resolve();

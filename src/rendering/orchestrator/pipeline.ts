@@ -1672,26 +1672,23 @@ export class RenderPipeline {
       clearSSRModuleCacheForProject(projectId, { preserveActiveTransforms: true });
     }
 
+    const renderWithReads = () => {
+      const queryReads = options?.queryReads ?? new QueryReads();
+      const attempt = {
+        slug,
+        options: { ...options, queryReads },
+        timing,
+        cacheResult,
+        cacheKey,
+        shouldCache,
+        pipelineStartTime,
+      };
+      return queryReads.run(() => this.renderPageAttempt(attempt));
+    };
     const renderOnce = () =>
       withSpan(
         "render.page",
-        async () => {
-          const queryReads = options?.queryReads ?? new QueryReads();
-          const { result } = await runWithCSSCollector(() => {
-            return queryReads.run(() =>
-              this.renderPageAttempt({
-                slug,
-                options: { ...options, queryReads },
-                timing,
-                cacheResult,
-                cacheKey,
-                shouldCache,
-                pipelineStartTime,
-              })
-            );
-          });
-          return result;
-        },
+        async () => (await runWithCSSCollector(renderWithReads)).result,
         {
           "render.slug": slug,
           "render.project_id": options?.projectId || this.config.projectDir,
