@@ -486,6 +486,7 @@ describe("browser modules", () => {
         [`${load} const text = "say 'b/keys' please";`, []],
         [`${load} const text = (name) => \`say "b/keys" to \${name}, or 'b/keys'\`;`, []],
         [`${load} const quote = /["'\`]/; const text = "say 'b/keys'";`, []],
+        [`/*! For example "b/keys" */ ${load} //! or "b/keys"\n`, []],
         [`${load} const text = (name) => \`\${name ? "tabs/main" : \`\${{ name }}\`} 'b/keys'\`;`, [
           "widgets/tabs/main.ts",
         ]],
@@ -529,6 +530,21 @@ describe("browser modules", () => {
         code,
       );
     }
+  });
+
+  it("completes many addresses with many paths", async () => {
+    const numbers = Array.from({ length: 30 }, (_, index) => index);
+    const files = Object.fromEntries(
+      numbers.map((index) => [`widgets/w${index}/tabs/main.ts`, `export {};`]),
+    );
+    const paths = Array.from({ length: 800 }, (_, index) => `"tabs/other${index}"`);
+    const page = `const paths = [${paths.join()}, "tabs/main"]; const load = (name) => [
+        ${numbers.map((index) => `fetch("/_vf_modules/widgets/w${index}/" + name + ".js")`).join()}
+      ]; export default ({ index }) => <p>{load(paths[index])}</p>;`;
+    assertEquals(
+      await collectPaths({ ...files, "pages/index.tsx": page }),
+      ["pages/index.tsx", ...Object.keys(files)].sort(),
+    );
   });
 
   it("completes imports with and without project aliases", async () => {

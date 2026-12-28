@@ -102,13 +102,13 @@ const JSX_SCRIPT = /["'`]script["'`]\s*,\s*(?=\{)/g;
 const SCRIPT_TEXT = /\b(?:content|textContent|innerHTML)["']?\s*[:=]\s*/g;
 /** The whole text of a string that can be a path. */
 const WRITTEN_PATH = /^[\w@~.-]*\/[\w@~./-]*$/;
-/** Strings, regular expressions and what opens or closes a template or a block in compiled code. */
+/** Strings, comments, regular expressions and what opens or closes a template or a block in compiled code. */
 const CODE_TOKEN =
-  /"[^"\\]*(?:\\.[^"\\]*)*"|'[^'\\]*(?:\\.[^'\\]*)*'|(?<=[=(,:;!&|?{}[+\n]|=>|\breturn)\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\[\n])+\/|[`{}]/gs;
+  /"[^"\\]*(?:\\.[^"\\]*)*"|'[^'\\]*(?:\\.[^'\\]*)*'|\/\*.*?\*\/|\/\/[^\n]*|(?<=[=(,:;!&|?{}[+\n]|=>|\breturn)\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\[\n])+\/|[`{}]/gs;
 const TEMPLATE_TOKEN = /\\.|`|\$\{/gs;
 const MAX_WRITTEN_PATHS = 1_000;
 const MAX_WRITTEN_PATH_LENGTH = 200;
-/** How many pairs of an address and such a path are tried in a project. */
+/** How many pairs of an address and such a path are looked up in a project. */
 const MAX_COMBINED_ADDRESSES = 20_000;
 /** How many constants a script text is followed through. */
 const MAX_NAMED_STEPS = 5;
@@ -1188,6 +1188,7 @@ class BrowserModuleCollector {
   /** How many of both have been combined. */
   #combined = { completions: 0, written: 0 };
   #pairs = 0;
+  #reachedLimit = false;
   /** The names of all folders and files, without file extensions. */
   readonly #names: ReadonlySet<string>;
   readonly #protected = new Map<string, boolean>();
@@ -1221,6 +1222,12 @@ class BrowserModuleCollector {
         batch,
         ({ path, audience, folder }) => this.#follow(path, audience, folder),
       );
+    }
+    if (this.#reachedLimit) {
+      logger.warn("Too many computed module addresses to complete them all", {
+        addresses: this.#completions.size,
+        paths: this.#written.size,
+      });
     }
     return {
       paths: this.#browser,
@@ -1422,16 +1429,17 @@ class BrowserModuleCollector {
   }
 
   #addCompletion(key: string, complete: CompleteAddress): void {
-    if (this.#completions.size < MAX_ADDRESS_PATTERNS && !this.#completions.has(key)) {
-      this.#completions.set(key, complete);
-    }
+    if (this.#completions.has(key)) return;
+    if (this.#completions.size < MAX_ADDRESS_PATTERNS) this.#completions.set(key, complete);
+    else this.#reachedLimit = true;
   }
 
   /** Keep the paths that can name a project file. */
   #addWritten(paths: readonly string[]): void {
     for (const path of paths) {
-      if (this.#written.size >= MAX_WRITTEN_PATHS) return;
-      if (this.#canNameFile(path)) this.#written.add(path);
+      if (!this.#canNameFile(path) || this.#written.has(path)) continue;
+      if (this.#written.size < MAX_WRITTEN_PATHS) this.#written.add(path);
+      else this.#reachedLimit = true;
     }
   }
 
@@ -1468,8 +1476,13 @@ class BrowserModuleCollector {
 
   #combine(complete: CompleteAddress, paths: readonly string[]): void {
     for (const path of paths) {
-      if (++this.#pairs > MAX_COMBINED_ADDRESSES) return;
-      const targets = complete(path).flatMap(({ files, folder }) =>
+      if (this.#pairs >= MAX_COMBINED_ADDRESSES) {
+        this.#reachedLimit = true;
+        return;
+      }
+      const resolved = complete(path);
+      this.#pairs += resolved.length;
+      const targets = resolved.flatMap(({ files, folder }) =>
         files.map((target) => ({ target, folder }))
       );
       for (const { target, folder } of targets) {
@@ -1533,6 +1546,10 @@ class BrowserModuleCollector {
     if (end.includes(COMPUTED_PART) || end.includes(UNREAD_REST)) return null;
     return (path) => {
       const address = start + (start.endsWith("/") ? path.replace(/^\//, "") : path) + end;
+      // Most combinations name nothing, which their last name tells much faster.
+      const name = address.slice(address.lastIndexOf("/") + 1);
+      const stem = name.slice(0, (name + ".").indexOf("."));
+      if (stem !== "" && !this.#names.has(stem)) return [];
       return [resolveAddress(address, this.#paths, "browser")];
     };
   }
