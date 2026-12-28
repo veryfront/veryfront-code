@@ -280,6 +280,14 @@ describe("route-path-utils", () => {
   });
 
   describe("extractRouteParams", () => {
+    it("omits groups only from App Router parameter positions", () => {
+      const app = extractRouteParams("/app/(team)/[id]/(assets)/[...files]/page.tsx", "7/a/b");
+      assertEquals(app.params["id"], "7");
+      assertEquals(app.params["files"], ["a", "b"]);
+      const pages = extractRouteParams("/pages/(team)/[id].tsx", "(team)/7");
+      assertEquals(pages.params["id"], "7");
+    });
+
     it("should extract single dynamic param from app router", () => {
       const result = extractRouteParams("/app/users/[id]/page.tsx", "users/123");
       assertEquals(result.matched, true);

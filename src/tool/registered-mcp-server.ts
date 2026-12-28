@@ -83,3 +83,27 @@ export function registeredToolCall(name: string): RegisteredToolCall | undefined
   const broker = brokerCall.getStore();
   return broker && isSamePlatformToolName(broker.name, name) ? broker.call : undefined;
 }
+
+export type EnclosingToolCall = RegisteredToolCall & { tool_name: string };
+
+/**
+ * The approved call of the tool that is now calling `name`. The approval was asked under that tool's own name, so the
+ * name goes along. Undefined for the approved call itself, and inside a call that nobody approved.
+ */
+export function enclosingToolCall(name: string): EnclosingToolCall | undefined {
+  const dispatch = getCurrentToolCallOccurrenceIdentity();
+  if (dispatch) {
+    const approval = approvals.get(dispatch);
+    return approval && !isSamePlatformToolName(approval.name, name)
+      ? {
+        tool_name: approval.name,
+        tool_call_id: approval.toolCallId,
+        occurrence_id: approval.occurrenceId,
+      }
+      : undefined;
+  }
+  const broker = brokerCall.getStore();
+  return broker && !isSamePlatformToolName(broker.name, name)
+    ? { tool_name: broker.name, ...broker.call }
+    : undefined;
+}

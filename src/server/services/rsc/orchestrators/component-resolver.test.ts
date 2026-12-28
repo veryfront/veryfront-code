@@ -51,6 +51,7 @@ describe("server/services/rsc/orchestrators/component-resolver", () => {
       }
       const alone = createMockFs(new Set([page]));
       assertEquals(await resolveComponentPath("/index", "/project", alone), page);
+      assertEquals(await resolveComponentPath("/", "/project", alone), null);
     });
 
     it("should resolve page in subdirectory", async () => {
@@ -161,6 +162,12 @@ describe("server/services/rsc/orchestrators/component-resolver", () => {
   });
 
   describe("extractParams", () => {
+    it("extracts empty optional catch-all params at the root and literal index at /index", () => {
+      const page = "/project/app/(home)/[[...rest]]/page.tsx";
+      assertEquals(extractParams("/", page), { rest: [] });
+      assertEquals(extractParams("/index", page), { rest: ["index"] });
+    });
+
     it("should return empty object", () => {
       assertEquals(extractParams("/test"), {});
     });

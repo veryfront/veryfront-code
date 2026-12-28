@@ -14,7 +14,7 @@ import {
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { it } from "#veryfront/testing/bdd.ts";
 
-it("carries the approved occurrence only to the API for this registered tool", async () => {
+it("carries the approved occurrence only to the API, for the approved tool and the calls made inside it", async () => {
   const name = "tracker__close_issue";
   const call = { id: "call-1" };
   const occurrence = crypto.randomUUID();
@@ -24,6 +24,7 @@ it("carries the approved occurrence only to the API for this registered tool", a
   const ctx = { runId, toolCallId: call.id, authToken: "test-token" };
   const input = { issue: 42 };
   const seen: unknown[] = [];
+  const enclosing: unknown[] = [];
   const gate = createInputRequestApprovalGate({
     apiUrl,
     authToken: ctx.authToken,
@@ -48,12 +49,17 @@ it("carries the approved occurrence only to the API for this registered tool", a
         const body = JSON.parse(String(req.body));
         if (String(url).endsWith("/mcp")) {
           seen.push(body.params._meta?.registered_tool_call);
+          enclosing.push(body.params._meta?.enclosing_tool_call);
           return Promise.resolve(
             Response.json({ jsonrpc: "2.0", id: body.id, result: { content: [] } }),
           );
         }
-        const header = new Headers(req.headers).get("x-veryfront-registered-tool-call");
-        seen.push(header ? JSON.parse(decodeURIComponent(header)) : undefined);
+        const identity = (header: string) => {
+          const value = new Headers(req.headers).get(header);
+          return value ? JSON.parse(decodeURIComponent(value)) : undefined;
+        };
+        seen.push(identity("x-veryfront-registered-tool-call"));
+        enclosing.push(identity("x-veryfront-enclosing-tool-call"));
         assertEquals(body.arguments, input);
         return Promise.resolve(Response.json({ structuredContent: { ok: true } }));
       }, async () => {
@@ -70,10 +76,23 @@ it("carries the approved occurrence only to the API for this registered tool", a
           const config = { id: "veryfront-api", endpoint: apiUrl + "/mcp" };
           await createPlatformRemoteMCPToolSource(config).executeTool(name, input, ctx);
           await createRemoteMCPToolSource(config).executeTool(name, input, ctx);
+          await createPlatformRemoteMCPToolSource(config).executeTool("create_file", input, ctx);
+          await createRemoteMCPToolSource(config).executeTool("create_file", input, ctx);
         });
         await runRemoteIntegrationToolForAgent(name, input, ctx);
       }),
   );
   const binding = { tool_call_id: call.id, occurrence_id: occurrence };
-  assertEquals(seen, [binding, undefined, binding, undefined, undefined]);
+  assertEquals(seen, [binding, undefined, binding, undefined, undefined, undefined, undefined]);
+  // Another call made inside the approved one names that call and its tool, to the API alone.
+  const inside = { tool_name: name, ...binding };
+  assertEquals(enclosing, [
+    undefined,
+    inside,
+    undefined,
+    undefined,
+    inside,
+    undefined,
+    undefined,
+  ]);
 });

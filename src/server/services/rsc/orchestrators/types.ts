@@ -29,7 +29,7 @@ export interface RSCRendererConfig {
 }
 
 export interface RenderProps extends Record<string, unknown> {
-  params: Record<string, string>;
+  params: Record<string, string | string[]>;
   searchParams: Record<string, string>;
 }
 

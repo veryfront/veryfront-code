@@ -6,6 +6,21 @@ versions are listed at
 
 ## Unreleased
 
+### Breaking: Type exact worker claim and lease outcomes
+
+Exact worker claim and lease renewal responses now require `outcome`, matching
+the API and the numeric operations. When constructing typed response fixtures,
+set claim outcomes to `idle` or `claimed`, and lease renewal outcomes to `renewed`,
+`lease_lost` or `run_terminal`. Continue execution only after `renewed`.
+
+Affected exports
+
+- `src/api/contract/api.generated#operations changed`
+- `./api/agents#createAgentsApi changed`
+- `./api/execution#createExecutionApi changed`
+- `./api/identity-access#createIdentityAccessApi changed`
+- `./api/runtime#createRuntimeApi changed`
+
 ### Breaking: Environment variable response fixtures require `secret: true`
 
 Set `secret: true` on typed variable fixtures for create, get, update, write
@@ -544,6 +559,20 @@ Affected exports
 - `src/api/contract/api.generated#operations changed`
 
 ### Changed
+
+#### a runner process is checked against its memory budget every 50 ms
+
+With workers in runner processes (`WORKER_ISOLATION_PROCESS`), the pool now
+compares each runner with `WORKER_MEMORY_BUDGET_BYTES` every 50 ms instead of
+every 250 ms. On Linux it reads the runner's resident memory from the system
+instead of waiting for the runner's report, which comes once a second. A runner
+that allocates quickly is stopped closer to its budget. A runner that is over
+the budget only for a moment, which could go unnoticed before, is now stopped
+too. The budget itself, its default and the error a request gets are unchanged.
+
+Where the memory cannot be read directly, the runner's reports stay the
+measure, and a runner that stops reporting is still replaced. Set
+`WORKER_RUNNER_MEMORY_SAMPLE_INTERVAL_MS` to use another interval.
 
 #### Worker claim and lease results include an outcome
 

@@ -18,7 +18,7 @@ import {
   toError,
   wrapUnknownError,
 } from "#veryfront/errors";
-import { extractParams, resolveComponentPath } from "./component-resolver.ts";
+import { extractParams, resolveRenderComponent } from "./component-resolver.ts";
 import type { RenderProps } from "./types.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { getRuntimeModuleLoader } from "#veryfront/platform/adapters/module-loader.ts";
@@ -116,7 +116,7 @@ export class RenderHandler {
       const moduleServerOrigin = dependencySnapshot.cacheKey.startsWith("on:") && request
         ? new URL(request.url).origin
         : undefined;
-      const component = await awaitAbortable(
+      const { component, componentPath } = await awaitAbortable(
         this.loadComponent(
           pathname,
           adapter,
@@ -128,7 +128,7 @@ export class RenderHandler {
         ),
         signal,
       );
-      const props = this.buildProps(pathname, searchParams);
+      const props = this.buildProps(pathname, searchParams, componentPath);
       const reactRuntime = getRuntimeModuleLoader(adapter) || reactPeers
         ? {
           react: await awaitAbortable(getProjectReact(reactVersion, adapter, reactPeers), signal),
@@ -170,12 +170,13 @@ export class RenderHandler {
     moduleServerOrigin?: string,
     reactPeers?: LocalReactPeerSnapshot,
     signal?: AbortSignal,
-  ): Promise<React.ComponentType<RenderProps>> {
-    const componentPath = await resolveComponentPath(
+  ): Promise<{ component: React.ComponentType<RenderProps>; componentPath: string }> {
+    const componentPath = await resolveRenderComponent(
       pathname,
       this.projectDir,
-      adapter.fs,
+      adapter,
       this.appDir,
+      signal,
     );
     throwIfAborted(signal);
     if (!componentPath) {
@@ -211,7 +212,7 @@ export class RenderHandler {
       );
     }
 
-    return Component as React.ComponentType<RenderProps>;
+    return { component: Component as React.ComponentType<RenderProps>, componentPath };
   }
 
   private async loadComponentModule(
@@ -281,9 +282,13 @@ export class RenderHandler {
     });
   }
 
-  private buildProps(pathname: string, searchParams: URLSearchParams): RenderProps {
+  private buildProps(
+    pathname: string,
+    searchParams: URLSearchParams,
+    componentPath?: string,
+  ): RenderProps {
     return {
-      params: extractParams(pathname),
+      params: extractParams(pathname, componentPath, this.appDir),
       searchParams: Object.fromEntries(searchParams),
     };
   }

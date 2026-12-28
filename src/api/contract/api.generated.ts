@@ -57976,6 +57976,11 @@ export interface operations {
         };
         content: {
           "application/json": {
+            /**
+             * @description Idle returns a null run. Claimed returns the assigned run.
+             * @enum {string}
+             */
+            outcome: "idle" | "claimed";
             run: {
               /**
                * Format: uuid
@@ -58640,6 +58645,11 @@ export interface operations {
         };
         content: {
           "application/json": {
+            /**
+             * @description Continue only on renewed. Stop on lease_lost or run_terminal, even when a terminal run is returned.
+             * @enum {string}
+             */
+            outcome: "renewed" | "lease_lost" | "run_terminal";
             run: {
               /**
                * Format: uuid

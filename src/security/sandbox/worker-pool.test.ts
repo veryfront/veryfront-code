@@ -2694,6 +2694,51 @@ testSuite("WorkerPool - per-project limits", () => {
     assertEquals(worker.terminateCalls, 1);
   });
 
+  it("checks runner processes on an interval of their own", async () => {
+    const name = "WORKER_ISOLATION_PROCESS";
+    Deno.env.set(name, "1");
+    try {
+      const controlled = createControlledPool({
+        workerMemoryBudgetBytes: 64 * 1024 * 1024,
+        memorySampleIntervalMs: 60_000,
+        runnerMemorySampleIntervalMs: 5,
+      });
+      pool = controlled.pool;
+
+      const over = pool.execute("project-a", ["/tmp"], makeRequest("a-1"));
+      const worker = latestWorker(controlled.workers, "project-a");
+      worker.runnerMemoryBytes = 64 * 1024 * 1024 + 1;
+
+      // No sample of the host's memory is due for a minute.
+      const error = await limitRejection(over);
+      assertEquals(error.reason, "memory_budget");
+      assertEquals(worker.terminateCalls, 1);
+    } finally {
+      Deno.env.delete(name);
+    }
+  });
+
+  it("bounds runner processes while the host's own memory cannot be read", async () => {
+    const controlled = createControlledPool(
+      { workerMemoryBudgetBytes: 64 * 1024 * 1024, memorySampleIntervalMs: 60_000 },
+      {},
+      {
+        readMemoryUsage: () => {
+          throw new Error("unavailable");
+        },
+      },
+    );
+    pool = controlled.pool;
+
+    const over = pool.execute("project-a", ["/tmp"], makeRequest("a-1"));
+    const worker = latestWorker(controlled.workers, "project-a");
+    worker.runnerMemoryBytes = 64 * 1024 * 1024 + 1;
+    sampleMemory(pool);
+
+    assertEquals((await limitRejection(over)).reason, "memory_budget");
+    assertEquals(worker.terminateCalls, 1);
+  });
+
   it("replaces a worker whose runner process memory cannot be read", async () => {
     const controlled = createControlledPool({ memorySampleIntervalMs: 60_000 });
     pool = controlled.pool;
@@ -3432,6 +3477,7 @@ describe("Feature flag caching", () => {
       const [name, value] of [
         ["WORKER_MAX_POOL_SIZE", "0"],
         ["WORKER_REQUEST_TIMEOUT_MS", "Infinity"],
+        ["WORKER_RUNNER_MEMORY_SAMPLE_INTERVAL_MS", "0"],
       ] as const
     ) {
       await __resetPoolForTests();

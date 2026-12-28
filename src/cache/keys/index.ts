@@ -109,4 +109,5 @@ export {
   buildRenderCacheKey,
   buildRenderCachePrefix,
   computeContentSourceId,
+  getPageCacheName,
 } from "./builders/render.ts";
