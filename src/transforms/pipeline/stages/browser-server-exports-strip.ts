@@ -862,18 +862,16 @@ function namespacePatterns(block: Node): unknown[] {
   return patterns;
 }
 
-/** Whether a block, namespace, loop or catch clause binds one of `names` for itself. */
-function shadowsLexically(node: Node, names: Set<string>): boolean {
-  if (node.type === "TSModuleBlock") {
-    return namespacePatterns(node).flatMap(boundNames).some((name) => names.has(name));
-  }
+/** The names that a block, namespace, loop or catch clause binds for itself. */
+function namesBoundIn(node: Node): string[] {
+  if (node.type === "TSModuleBlock") return namespacePatterns(node).flatMap(boundNames);
   const inside = [
     ...nodesOf([node.init, node.left]),
     ...nodesOf(node.body),
     ...nodesOf(node.cases).flatMap(({ consequent }) => nodesOf(consequent)),
   ];
   const patterns = node.type === "CatchClause" ? [node.param] : inside.flatMap(lexicalPatterns);
-  return patterns.flatMap(boundNames).some((name) => names.has(name));
+  return patterns.flatMap(boundNames);
 }
 
 function withoutCasts(node: Node): Node {
@@ -912,27 +910,38 @@ function hookAssignments(
   body: Node[],
   targets: Set<string>,
 ): { node: Node; target: "left" | "id"; value: "right" | "init" }[] {
-  const givesOnlyHooks = (target: unknown): boolean => {
-    const names = isNode(target) ? patternBoundNames(withoutCasts(target)) : [];
-    return names.length > 0 && names.every((name) => targets.has(name));
-  };
   const declarations = new Set(body.flatMap(declarationsIn));
   const assignments: Node[] = [];
   const declarators: Node[] = [];
-  for (const statement of body) {
-    walk(statement, (node) => {
-      if (isOwnScope(node) || shadowsLexically(node, targets)) return false;
-      if (node.type === "ExpressionStatement") {
-        assignments.push(...unreadAssignments(node.expression));
+  const collect = (root: Node, hooks: Set<string>): void => {
+    const givesOnlyHooks = (target: unknown): boolean => {
+      const names = isNode(target) ? patternBoundNames(withoutCasts(target)) : [];
+      return names.length > 0 && names.every((name) => hooks.has(name));
+    };
+    walk(root, (node) => {
+      if (isOwnScope(node)) return false;
+      const bound = namesBoundIn(node);
+      if (bound.some((name) => hooks.has(name))) {
+        const free = new Set([...hooks].filter((name) => !bound.includes(name)));
+        for (const child of referenceChildren(node)) collect(child, free);
+        return false;
       }
-      if (node.kind === "var" && !declarations.has(node)) declarators.push(...declaratorsOf(node));
+      if (node.type === "ExpressionStatement") {
+        assignments.push(
+          ...unreadAssignments(node.expression).filter(({ left }) => givesOnlyHooks(left)),
+        );
+      }
+      if (node.kind === "var" && !declarations.has(node)) {
+        declarators.push(
+          ...declaratorsOf(node).filter(({ id, init }) => isNode(init) && givesOnlyHooks(id)),
+        );
+      }
     });
-  }
+  };
+  for (const statement of body) collect(statement, targets);
   return [
-    ...assignments.filter(({ left }) => givesOnlyHooks(left))
-      .map((node) => ({ node, target: "left", value: "right" }) as const),
-    ...declarators.filter(({ id, init }) => isNode(init) && givesOnlyHooks(id))
-      .map((node) => ({ node, target: "id", value: "init" }) as const),
+    ...assignments.map((node) => ({ node, target: "left", value: "right" }) as const),
+    ...declarators.map((node) => ({ node, target: "id", value: "init" }) as const),
   ];
 }
 
@@ -1060,6 +1069,39 @@ function namesWritten(body: Node[], excluded: WeakSet<Node>): Set<string> {
     });
   }
   return written;
+}
+
+/** The name at the start of `a.b[0]`. */
+function rootName(target: unknown): string | null {
+  if (!isNode(target)) return null;
+  const inner = withoutCasts(target);
+  return isNode(inner.object) ? rootName(inner.object) : nodeName(inner);
+}
+
+/** Whether evaluating a declaration calls other code or changes a value outside of it. */
+function changesOtherCode(declaration: Node, names: string[]): boolean {
+  const outside = freeReferencedIdentifiers(declaration);
+  for (const name of names) outside.delete(name);
+  const calledInPlace = new WeakSet<Node>();
+  let found = false;
+  walk(declaration, (node) => {
+    if (found) return false;
+    if (/Function|Method/.test(node.type)) return calledInPlace.has(node);
+    if (/^Class.*Property$/.test(node.type)) return node.static === true;
+    if (isNode(node.callee)) {
+      const callee = withoutCasts(node.callee);
+      if (/Function/.test(callee.type)) calledInPlace.add(callee);
+      else found = true;
+    }
+    if (node.type === "TaggedTemplateExpression" || node.type === "Decorator") found = true;
+    const changed = node.type === "AssignmentExpression" ? node.left : node.argument;
+    if (/^(Assignment|Update)Expression$/.test(node.type) || node.operator === "delete") {
+      found ||= boundNames(changed).concat(rootName(changed) ?? []).some((name) =>
+        outside.has(name)
+      );
+    }
+  });
+  return found;
 }
 
 /** A top-level declaration and the binding names / binding-id nodes it owns. */
@@ -2268,6 +2310,15 @@ function dropUnusedModuleScopeBindings(
     }
     const written = namesWritten(current, excluded);
     const seemsUsed = (name: string): boolean => written.has(name) || seemedUsed.has(name);
+    // A class or enum can register itself with code that stays.
+    for (const { statement, declarator, names } of decls) {
+      const own = declarator ?? statement;
+      const namesItself = own.type === "TSEnumDeclaration" ||
+        names.some((name) => namesWritten([own], excluded).has(name));
+      if (namesItself && changesOtherCode(own, names)) {
+        for (const name of names) referenced.add(name);
+      }
+    }
     const destructuringDecisions = moduleScopeDestructuringDecisions(
       destructured,
       referenced,

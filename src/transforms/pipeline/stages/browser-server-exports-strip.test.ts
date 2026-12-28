@@ -583,6 +583,78 @@ export default function Page() { return null; }`,
       );
     });
 
+    it("strips a hook next to a local of another hook's name", async () => {
+      for (
+        const block of [
+          `namespace C { export let getServerData; getStaticPaths = () => value; }`,
+          `namespace C { export let getServerData; { getStaticPaths = () => value; } }`,
+          `{ let getServerData; getStaticPaths = () => value; }`,
+        ]
+      ) {
+        const result = await stripServerOnlyExports(
+          `const value = "server value";
+export function getServerData() { return { props: {} }; }
+export let getStaticPaths;
+${block}
+export default function Page() { return null; }`,
+          "pages/x.tsx",
+        );
+
+        assertNotIncludes(result, "server value");
+      }
+    });
+
+    it("keeps a hook's class or enum that changes what the page reads", async () => {
+      for (
+        const declared of [
+          `class Status { static label = (labels.ready = Status.name); }`,
+          `class Status { static { labels.push(Status.name); } }`,
+          `class Status { static label = register(Status); }`,
+          `enum Status { Ready = labels.push("ready") }`,
+          `var Status = ((Status2) => {
+  Status2[Status2["Ready"] = labels.push("ready")] = "Ready";
+  return Status2;
+})(Status || {});`,
+        ]
+      ) {
+        const result = await stripServerOnlyExports(
+          `const labels: any = [];
+function register(value) { return labels.push(value); }
+${declared}
+export function getServerData() { return { props: { status: Status.name } }; }
+export default function Page() { return labels.join(","); }`,
+          "pages/x.tsx",
+        );
+
+        assertEquals(/(class|enum|var) Status/.test(result), true, declared);
+      }
+    });
+
+    it("drops a hook's class or enum that changes nothing else", async () => {
+      for (
+        const declared of [
+          `class Status { static key = "server value"; static self = Status.key; }`,
+          `class Status { static { this.key = "server value"; Status.other = 1; } }`,
+          `class Status { client = connect("server value", Status); }`,
+          `class Status { static read() { return connect("server value", Status); } }`,
+          `enum Status { Ready = "server value" }`,
+          `var Status = ((Status2) => {
+  Status2["Ready"] = "server value";
+  return Status2;
+})(Status || {});`,
+        ]
+      ) {
+        const result = await stripServerOnlyExports(
+          `${declared}
+export function getServerData() { return { props: { status: Status.name } }; }
+export default function Page() { return null; }`,
+          "pages/x.tsx",
+        );
+
+        assertNotIncludes(result, "server value");
+      }
+    });
+
     it("keeps an assignment to a namespace's own name", async () => {
       const assigned = `getServerData = () => "client value";`;
       for (
