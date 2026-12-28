@@ -436,6 +436,13 @@ veryfront integration call gmail__list_emails --project "$VERYFRONT_PROJECT" \
   --args '{"q":"in:inbox","maxResults":1}' --json
 ```
 
+Without `--json`, `veryfront integration connect` prints the integration, scope,
+and connection outcome, followed by a next command. Setup requirements are reported
+without claiming a connection. Text output excludes consent URLs and credential
+details. An OAuth `--no-browser --redirect-uri` handoff requires `--json` before a
+connect session is created. Use `--json` to receive the one-time URL. JSON output
+retains the complete envelope.
+
 Without `--json`, `veryfront integration connections` prints one line per connection
 with its ID, scope (`user` or `project`), and status (`connected`, `expired`, or
 `disconnected`). An empty list points you to `veryfront integration connect`.

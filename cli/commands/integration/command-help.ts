@@ -39,7 +39,7 @@ export const integrationHelp: CommandHelp = {
     { flag: "--search <text>", description: "Catalog search or tool-name filter" },
     {
       flag: "--no-browser",
-      description: "Return a headless OAuth handoff without waiting or claiming connection",
+      description: "Return a headless OAuth handoff with --json; requires --redirect-uri",
     },
     {
       flag: "--redirect-uri <uri>",
@@ -63,6 +63,7 @@ export const integrationHelp: CommandHelp = {
     "veryfront integration connect github --no-browser --redirect-uri veryfront:callback --json",
   ],
   notes: [
+    "Connect prints the integration, scope, outcome and next command. OAuth --no-browser requires --json before a handoff is created.",
     "Get prints a summary with setup step titles, environment variable names and tool count. Use --json for full catalog details.",
     "List and tools print one line per result. Tools marked [write] change data; [unknown] means classification is unavailable. Use --json for the complete structured response.",
     "Requires an existing platform login or trusted API credential; this command does not launch a second platform login.",

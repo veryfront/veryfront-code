@@ -952,3 +952,84 @@ describe("integration get output", () => {
     }
   }
 });
+
+describe("integration connect output", () => {
+  for (const scope of ["user", "project"] as const) {
+    for (
+      const status of ["connection_observed", "setup_required", "unsupported_auth", "oauth_handoff"]
+    ) {
+      for (const json of status === "oauth_handoff" ? [true] : [false, true]) {
+        it(`renders ${status} for ${scope} (json=${json})`, async () => {
+          const result = {
+            status,
+            integration: "github",
+            scope,
+            project_id: "example",
+            connect_url: "https://consent.example.test/synthetic-secret",
+            expires_at: "2099-01-01T00:00:00.000Z",
+            details: { secret: "synthetic-secret" },
+          };
+          const output: string[] = [];
+          const prior = console.log;
+          let calls = 0;
+          console.log = (value) => output.push(String(value));
+          setJsonMode(json);
+          try {
+            await handleIntegrationCommand({
+              _: ["integration", "connect", "github"],
+              scope,
+              "no-browser": true,
+              "redirect-uri": "veryfront:callback",
+            }, {
+              resolveConfig: () =>
+                Promise.resolve({
+                  apiUrl: "https://api.example.test",
+                  apiToken: "synthetic-token",
+                  projectSlug: "example",
+                }),
+              createClient: () =>
+                Promise.resolve({
+                  project: { id: "example", slug: "example" },
+                  connect: (target: string, options: { scope: string }) => {
+                    assertEquals([target, options.scope], ["github", scope]);
+                    calls++;
+                    return Promise.resolve(result);
+                  },
+                } as unknown as IntegrationClient),
+              registerSignals: () => () => {},
+            });
+            const data = status === "oauth_handoff"
+              ? {
+                status,
+                integration: "github",
+                project_id: "example",
+                scope,
+                connect_url: result.connect_url,
+                expires_at: result.expires_at,
+              }
+              : result;
+            const messages: Record<string, string> = {
+              connection_observed: "connected",
+              setup_required: "setup required",
+              unsupported_auth: "connection method not supported",
+              oauth_handoff: "connection pending",
+            };
+            const next = status === "setup_required" || status === "unsupported_auth"
+              ? "Next: veryfront integration get github --project example"
+              : `Next: veryfront integration status github --project example --scope ${scope}`;
+            assertEquals(
+              output,
+              json
+                ? [JSON.stringify({ success: true, command: "integration", data }, null, 2)]
+                : [`github (${scope}): ${messages[status]}`, next],
+            );
+            assertEquals(calls, 1);
+          } finally {
+            console.log = prior;
+            setJsonMode(false);
+          }
+        });
+      }
+    }
+  }
+});

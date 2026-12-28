@@ -284,6 +284,23 @@ export async function handleIntegrationCommand(
         (result as { connections: IntegrationClientConnection[] }).connections,
         connectCommand(client, requireIntegrationTarget(options)),
       );
+    } else if (options.subcommand === "connect") {
+      const target = requireIntegrationTarget(options);
+      const status = (result as { status: string }).status;
+      const messages: Record<string, string> = {
+        connection_observed: "connected",
+        setup_required: "setup required",
+        unsupported_auth: "connection method not supported",
+      };
+      console.log(
+        `${target} (${options.scope}): ${messages[status] ?? "connection not confirmed"}`,
+      );
+      const slug = client.project?.slug;
+      const project = slug && /^[a-z0-9][a-z0-9-]*$/.test(slug) ? ` --project ${slug}` : "";
+      const next = status === "setup_required" || status === "unsupported_auth"
+        ? `get ${target}${project}`
+        : `status ${target}${project} --scope ${options.scope}`;
+      console.log(`Next: veryfront integration ${next}`);
     } else if (options.subcommand === "status" && options.toolName) {
       const { selected_readiness } = result as { selected_readiness: IntegrationSelectedReadiness };
       outputToolStatus(selected_readiness);
