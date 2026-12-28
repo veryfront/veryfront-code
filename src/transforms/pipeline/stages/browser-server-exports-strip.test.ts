@@ -555,6 +555,21 @@ export const { getServerData, other } = loaders;`;
       await assertRejects(() => stripServerOnlyExports(code, "pages/x.tsx"));
     });
 
+    it("keeps a page whose hook shares a value and has an export clause", async () => {
+      for (
+        const code of [
+          `const { getServerData, Page } = create();\nexport { getServerData, Page as default };`,
+          `const { getServerData, Page } = create();\nexport { getServerData };\nexport default Page;`,
+          `const [getServerData, Page] = create();\nexport { getServerData, Page as default };`,
+        ]
+      ) {
+        const result = await stripServerOnlyExports(code, "pages/x.tsx");
+        assertStringIncludes(result, "_getServerData as getServerData");
+        assertStringIncludes(result, "= create()");
+        assertStringIncludes(result, "default");
+      }
+    });
+
     it("takes a hook out of a literal that browser code also reads", async () => {
       const result = await stripServerOnlyExports(
         `import { load } from "./loader.ts";

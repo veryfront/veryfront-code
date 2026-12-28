@@ -1,5 +1,5 @@
 import "../../_helpers/context.ts";
-import { assertEquals } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { type SiteRequest, withStoredSite } from "./stored-site.test-helpers.ts";
 
@@ -104,6 +104,30 @@ describe("the code of a page for the browser", () => {
           assertEquals(await read(request, `/_veryfront/pages/${page}.js`), ["404"]);
           assertEquals((await request(`/${page}`)).status, 200);
         }
+      });
+    });
+  }
+
+  for (const router of ["app", "pages"] as const) {
+    it(`opens a page that shares a value with its data function, ${router}`, async () => {
+      const code = `import { make } from "@/lib/make.tsx";
+const { getServerData, Page } = make();
+export { getServerData, Page as default };`;
+      const files = {
+        "lib/make.tsx": `export const make = () => ({
+  getServerData: () => ({ props: { text: "text" } }),
+  Page: ({ text }) => <p>Page {text}</p>,
+});`,
+        ...(router === "app"
+          ? { "app/layout.tsx": LAYOUT, "app/shared/page.tsx": `"use client";\n${code}` }
+          : { "pages/shared.tsx": code }),
+      };
+      const site = { name: "shared-value", router, environment: "production", files } as const;
+      await withStoredSite(site, async (request) => {
+        const response = await request("/shared");
+        assertEquals(response.status, 200);
+        assertStringIncludes((await response.text()).replaceAll("<!-- -->", ""), "Page text");
+        assertEquals((await request("/_veryfront/pages/shared.js")).status, 200);
       });
     });
   }

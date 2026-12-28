@@ -2520,6 +2520,9 @@ export async function stripServerOnlyExports(
   const isContent = /\.mdx?$/i.test(filePath ?? "");
   if (isContent) body = splitExportedDeclarations(body);
   assignTrailingComments(body);
+  const inline = new Set(
+    body.map(({ declaration }) => declaration).filter(isNode).flatMap(destructuredNames),
+  );
   const forwarded = new Set<string>();
   body = stubForwardedHooks(body, stubs.init, forwarded, code);
 
@@ -2536,9 +2539,11 @@ export async function stripServerOnlyExports(
   if (!emptyServerOnlyHooks(body, locals, stubs)) return code;
 
   const shared = takeSharedHooks(body, forwarded);
+  // With an export clause of its own, such a page has always been served. Its hook
+  // is exported as a stub, and the value it is taken out of stays.
   if (
     options.dropServerDestructuring !== true &&
-    shared.some((name) => SERVER_ONLY_EXPORTS.includes(name))
+    shared.some((name) => SERVER_ONLY_EXPORTS.includes(name) && inline.has(name))
   ) {
     throw new ServerExportStripError(filePath, "it is exported as `export const { … } = …`");
   }
