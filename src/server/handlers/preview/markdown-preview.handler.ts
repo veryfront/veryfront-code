@@ -47,6 +47,15 @@ export class MarkdownPreviewHandler extends BaseHandler {
   };
 
   async handle(req: Request, ctx: HandlerContext): Promise<HandlerResult> {
+    const result = await this.preview(req, ctx);
+    const { pathname } = new URL(req.url);
+    // A hidden path is never a page, as on released sites.
+    return result.continue && !pathname.startsWith("/_") && isHiddenPath(pathname)
+      ? await new NotFoundHandler().handle(req, ctx)
+      : result;
+  }
+
+  private async preview(req: Request, ctx: HandlerContext): Promise<HandlerResult> {
     const url = new URL(req.url);
     const pathname = url.pathname;
 
@@ -73,15 +82,11 @@ export class MarkdownPreviewHandler extends BaseHandler {
       projectSlug: ctx.projectSlug,
     });
 
-    const result = await this.withProxyContext(
+    return await this.withProxyContext(
       ctx,
       () => this.renderCurrentMarkdown(req, ctx, filePath, url),
       { requireToken: true },
     );
-    // A hidden path is never a page, as on released sites.
-    return result.continue && isHiddenPath(filePath)
-      ? await new NotFoundHandler().handle(req, ctx)
-      : result;
   }
 
   private async renderCurrentMarkdown(

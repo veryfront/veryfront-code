@@ -141,7 +141,15 @@ it("MarkdownPreviewHandler does not hand a hidden file to page rendering", async
       }),
     );
   assertEquals((await request("/docs/shown.md")).continue, true);
-  for (const pathname of ["/.notes.md", "/.veryfront/notes.md"]) {
+  for (
+    const pathname of [
+      "/.notes.md",
+      "/.veryfront/notes.md",
+      "/docs/pages/.notes.md",
+      "/docs/app/.notes.md",
+      "//.notes.md",
+    ]
+  ) {
     assertEquals((await request(pathname)).response?.status, 404, pathname);
   }
 });
