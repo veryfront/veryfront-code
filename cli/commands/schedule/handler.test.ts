@@ -14,8 +14,10 @@ import { stop as stopEsbuild } from "veryfront/extensions/bundler";
 import { VeryfrontError } from "veryfront/errors";
 import type { CreateScheduleRunFromSourceResult, VeryfrontRunsClient } from "veryfront/runs";
 import type { ScheduleDefinition } from "veryfront/schedule";
+import { cliLogger } from "#cli/utils";
 import { setJsonMode } from "../../shared/json-output.ts";
 import type { ParsedArgs } from "../../shared/types.ts";
+import { scheduleHelp } from "./command-help.ts";
 import {
   createLocalScheduleTimeout,
   describeActivatedSchedule,
@@ -433,6 +435,141 @@ describe("schedule command", () => {
     await assertActivationJson(scheduleId, { created: false });
   });
 
+  const stored = {
+    id: scheduleId,
+    source_trigger_id: "weekday-digest",
+    definition_source: "source",
+    runtime_target_kind: "main_branch",
+    status: "active",
+  };
+  const schedulesUrl = `${TEST_PUBLIC_API_ORIGIN}/projects/test-project/schedules`;
+  const lookup = `GET ${schedulesUrl}?source_trigger_id=weekday-digest`;
+
+  async function statusCommand(action: string, responses: unknown[], json = false) {
+    const dir = await makeTempDirWithOptions({ prefix: "vf-schedule-status-" });
+    const requests: string[] = [];
+    const output: string[] = [];
+    const info = cliLogger.info;
+    try {
+      await Deno.writeTextFile(
+        `${dir}/veryfront.config.ts`,
+        'throw new Error("local config executed");',
+      );
+      Deno.env.set("VERYFRONT_API_URL", TEST_PUBLIC_API_ORIGIN);
+      Deno.env.set("VERYFRONT_API_TOKEN", "shell-token");
+      Deno.env.set("VERYFRONT_PROJECT_SLUG", "test-project");
+      Deno.env.set("XDG_CONFIG_HOME", dir);
+      _resetEnvironmentConfig();
+      setJsonMode(json);
+      console.log = (...args: unknown[]) => output.push(args.map(String).join(" "));
+      cliLogger.info = (message) => output.push(String(message));
+      installMockFetch(
+        (async (input: string | URL | Request, init?: RequestInit) => {
+          const request = new Request(input, init);
+          const body = await request.text();
+          requests.push(`${request.method} ${request.url}${body ? " " + body : ""}`);
+          if (!responses.length) throw new Error("Unexpected request");
+          return jsonResponse(responses.shift());
+        }) as typeof fetch,
+      );
+      await handleScheduleCommand({
+        _: ["schedule", action, "weekday-digest"],
+        "project-dir": dir,
+        json,
+      });
+      return { requests, output };
+    } finally {
+      cliLogger.info = info;
+      await Deno.remove(dir, { recursive: true });
+    }
+  }
+
+  it("pauses only the stored main-branch source schedule and prints its status", async () => {
+    const result = await statusCommand("pause", [
+      { data: [{ ...stored, status: "deleting" }], page_info: { next: "next" } },
+      {
+        data: [stored, { ...stored, id: projectId, runtime_target_kind: "preview_branch" }],
+        page_info: { next: null },
+      },
+      { ...stored, status: "paused" },
+    ]);
+    assertEquals(result.requests, [
+      lookup,
+      `${lookup}&cursor=next`,
+      `PATCH ${schedulesUrl}/${scheduleId} {"status":"paused"}`,
+    ]);
+    assertEquals(result.output, ['Schedule "weekday-digest" is now paused.']);
+  });
+
+  it("resumes a paused schedule and prints just the JSON envelope", async () => {
+    const result = await statusCommand("resume", [
+      { data: [{ ...stored, status: "paused" }], page_info: { next: null } },
+      stored,
+    ], true);
+    assertEquals(result.requests, [
+      lookup,
+      `PATCH ${schedulesUrl}/${scheduleId} {"status":"active"}`,
+    ]);
+    assertEquals(result.output.map((line) => JSON.parse(line)), [{
+      success: true,
+      command: "schedule",
+      data: { action: "resume", scheduleId, sourceTriggerId: "weekday-digest", status: "active" },
+    }]);
+  });
+
+  it("does not claim success if the PATCH returns the old status", async () => {
+    await assertRejects(
+      () => statusCommand("pause", [{ data: [stored], page_info: { next: null } }, stored]),
+      VeryfrontError,
+      "Could not confirm the new status",
+    );
+  });
+
+  it("refuses an unknown schedule without creating one", async () => {
+    await assertRejects(
+      () => statusCommand("pause", [{ data: [], page_info: { next: null } }]),
+      VeryfrontError,
+      'Schedule "weekday-digest" not found',
+    );
+  });
+
+  it("refuses to resume a deleting schedule", async () => {
+    await assertRejects(
+      () =>
+        statusCommand("resume", [
+          { data: [{ ...stored, status: "deleting" }], page_info: { next: null } },
+        ]),
+      VeryfrontError,
+      'Schedule "weekday-digest" is being deleted',
+    );
+  });
+
+  it("requires a single schedule id to pause or resume", async () => {
+    for (const action of ["pause", "resume"]) {
+      for (
+        const args of [
+          { _: ["schedule", action] },
+          { _: ["schedule", action, "weekday-digest"], all: true },
+          { _: ["schedule", action, "weekday-digest", "another"] },
+          { _: ["schedule", action, "weekday-digest"], id: "another" },
+        ]
+      ) {
+        await assertRejects(
+          () => handleScheduleCommand(args),
+          VeryfrontError,
+          `Usage: veryfront schedule ${action} <id>`,
+        );
+      }
+    }
+  });
+
+  it("lists pause and resume in schedule help", () => {
+    assertEquals(
+      scheduleHelp.usage,
+      "veryfront schedule <list|run|activate|pause|resume> [options]",
+    );
+  });
+
   it("tells the user what each activation status means", () => {
     const schedule = { scheduleId, sourceTriggerId: "weekday-digest", name: "Weekday digest" };
     assertEquals(
@@ -449,7 +586,7 @@ describe("schedule command", () => {
     );
     assertEquals(
       describeActivatedSchedule({ ...schedule, status: "paused", created: false }),
-      'Schedule "weekday-digest" was activated before and is paused. Resume it in Orchestration > Triggers in Studio.',
+      'Schedule "weekday-digest" was activated before and is paused. Run `veryfront schedule resume weekday-digest` to resume it.',
     );
     assertEquals(
       describeActivatedSchedule({ ...schedule, status: "deleting", created: false }),

@@ -1434,7 +1434,7 @@ export interface ApiClient {
   ): Promise<T>;
   post<T>(path: string, body?: unknown, options?: ApiReadOptions): Promise<T>;
   put<T>(path: string, body?: unknown, options?: ApiReadOptions): Promise<T>;
-  patch<T>(path: string, body?: unknown): Promise<T>;
+  patch<T>(path: string, body?: unknown, options?: ApiReadOptions): Promise<T>;
   delete<T>(path: string): Promise<T>;
 }
 
@@ -1621,8 +1621,8 @@ export function createApiClient(
     put<T>(path: string, body?: unknown, options?: ApiReadOptions): Promise<T> {
       return request<T>("PUT", path, body, undefined, options);
     },
-    patch<T>(path: string, body?: unknown): Promise<T> {
-      return request<T>("PATCH", path, body);
+    patch<T>(path: string, body?: unknown, options?: ApiReadOptions): Promise<T> {
+      return request<T>("PATCH", path, body, undefined, options);
     },
     delete<T>(path: string): Promise<T> {
       return request<T>("DELETE", path);
