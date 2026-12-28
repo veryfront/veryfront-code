@@ -410,6 +410,7 @@ export class CodeValues {
   #fixedPick: FixedPick | null = null;
   #steps = 0;
   #joinedLength = 0;
+  #pageComponents: Set<ASTNode> | null = null;
   readonly #code: string;
   /** Counts values that were left out because they use themselves. */
   #cycles = 0;
@@ -503,7 +504,8 @@ export class CodeValues {
     let root: ASTNode | undefined = node;
     while (isMember(root)) root = child(root, "object");
     const binding = isType(root, "Identifier") ? this.#find(root) : undefined;
-    if (!binding?.isShared) return null;
+    // The value of a parameter differs per call.
+    if (binding?.sources.length !== 1 || binding.sources[0]!.owner) return null;
     const { texts, sources, canBeEmpty, picks = [] } = this.#read(node, []);
     const [text = UNKNOWN] = texts;
     const isFixed = texts.size === 1 && sources.length + picks.length === 0 && !canBeEmpty;
@@ -1716,8 +1718,34 @@ export class CodeValues {
       const call = this.#findCall(owner, use);
       return call ? [call] : [];
     });
+    if (this.#findPageComponents().has(owner)) {
+      const read = (index: number, path: Path) => index === 0 ? this.#readPageData(path) : NONE;
+      calls.push({ node: owner, owner, read });
+    }
     this.#functionCalls.set(owner, calls);
     return calls;
+  }
+
+  /** Find the components in the default export, such as `Page` in `withAuth(options)(Page)`. */
+  #findPageComponents(): ReadonlySet<ASTNode> {
+    if (this.#pageComponents) return this.#pageComponents;
+    const found = this.#pageComponents = new Set<ASTNode>();
+    const seen = new Set<ASTNode>();
+    const queue = [this.#exports.get("default")];
+    while (queue.length > 0) {
+      const node = queue.pop();
+      if (!node || seen.has(node)) continue;
+      seen.add(node);
+      if (isFunction(node)) found.add(node);
+      else if (isCall(node)) {
+        const callee = child(node, "callee");
+        queue.push(...children(node, "arguments"), isCall(callee) ? callee : undefined);
+      } else if (isType(node, "Identifier")) {
+        const sources = this.#find(node)?.sources ?? [];
+        queue.push(...sources.map(({ path, value }) => path.length === 0 ? value : undefined));
+      }
+    }
+    return found;
   }
 
   /** Find the uses of a function, also under the other names that it gets. */

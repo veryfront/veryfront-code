@@ -806,10 +806,19 @@ describe("browser modules", () => {
         `import { memo } from "react"; const Page = ({ file }) => ${script}; export default memo(Page);`,
         `import { memo } from "react"; const Page = ({ file }) => ${script};
           const Fast = memo(Page); export default Fast;`,
+        `import { withAuth } from "../ui/auth"; function Page({ file }) { return ${script}; }
+          export default withAuth(Page);`,
+        `import { withAuth } from "../ui/auth"; export default withAuth({ role: "a" })(
+          ({ file }) => ${script});`,
+        `const withTitle = (Inner) => (props) => <><h1>Title</h1><Inner {...props} /></>;
+          const Page = ({ file }) => ${script}; const Titled = withTitle(Page);
+          export default Titled;`,
+        `const url = (path) => "/_vf_modules/" + path + ".js"; const log = (text) => url(text);
+          const Page = ({ file, secret }) => <>{secret}${script}</>; export default Page;`,
       ]
     ) {
       const page = `${component} export async function getServerData() {
-        return { props: { file: "lib/a" } }; }`;
+        return { props: { file: "lib/a", secret: "lib/b" } }; }`;
       const files = { "pages/index.tsx": page, "lib/a.ts": "export {};", "lib/b.ts": "export {};" };
       assertEquals(await collectPaths(files), ["lib/a.ts", "pages/index.tsx"], page);
     }
@@ -847,6 +856,8 @@ describe("browser modules", () => {
       const script = (value: string) => `<script type="module" src={${value}} />`;
       const start = `const name = globalThis.name, names = ["a"]; ${code}`;
       const component = `${start} export default () => ${script(src)};`;
+      const local = `export default ({ name }) => { ${code} const names = ["a"];
+        return ${script(src)}; };`;
       const data = `${start} export async function getServerData() {
           return { props: { src: ${src} } }; }
         export default ({ src }) => ${script("src")};`;
@@ -855,6 +866,7 @@ describe("browser modules", () => {
         const [page, source] of [
           ["pages/index.tsx", component],
           ["pages/index.tsx", data],
+          ["pages/index.tsx", local],
           ["app/page.tsx", component],
         ] as const
       ) {
@@ -887,7 +899,7 @@ describe("browser modules", () => {
     ) {
       const found = await collectAll(code, src);
       assertEquals(found, await collectAll("", inline), code + src);
-      assertEquals(found, [expected, expected, expected].map((paths) => [...paths]), src);
+      assertEquals(found, [expected, expected, expected, expected].map((paths) => [...paths]), src);
     }
     for (
       const [code, src] of [
@@ -897,7 +909,7 @@ describe("browser modules", () => {
         [`const BASE = "/_vf_modules/" + ["widgets", "lib"][name];`, `BASE + "/" + name`],
         [`const BASE = "/_vf_modules/" + ["widgets"][name];`, `BASE + "/" + name`],
       ] as const
-    ) assertEquals(await collectAll(code, src), [[], [], []], code);
+    ) assertEquals(await collectAll(code, src), [[], [], [], []], code);
   });
 
   it("follows script texts that a page imports", async () => {
