@@ -414,6 +414,21 @@ function callTextMethod(
   }
 }
 
+/** Call a method on each text. Null when a result is not a short text. */
+function callTextMethods(
+  texts: ReadonlySet<string>,
+  name: string,
+  values: readonly (ASTNode | undefined)[],
+): Set<string> | null {
+  const results = new Set<string>();
+  for (const text of texts) {
+    const result = callTextMethod(text, name, values);
+    if (result === null || result.length > MAX_METHOD_TEXT) return null;
+    results.add(result);
+  }
+  return results;
+}
+
 /** Whether a value is empty or left out. */
 function isBlank(value: Texts): boolean {
   return isMissing(value) || (value.sources.length === 0 && value.texts.size === 1 &&
@@ -513,6 +528,9 @@ export class CodeValues {
   readonly #joinOwners = new Map<ASTNode, readonly ASTNode[]>();
   readonly #passedOwners = new Map<ASTNode, readonly ASTNode[]>();
   readonly #judged = new Map<ASTNode, Map<number, Name>>();
+  /** Whether other code can call each function, and whether it calls itself. */
+  readonly #otherUses = new Map<ASTNode, boolean>();
+  readonly #selfCalls = new Map<ASTNode, boolean>();
   readonly #guards = new Map<ASTNode, readonly Guard[]>();
   /** The statements of each block that can end it early. */
   readonly #endings = new Map<ASTNode, ASTNode[]>();
@@ -621,7 +639,7 @@ export class CodeValues {
   /** Write what a call passes into an address, once for each name that it can choose. */
   *#inlineNames(join: ASTNode, calls: Callers): Generator<string> {
     const context = this.#getInnerContext(calls);
-    if (!context || this.#isSkipped(join, context)) return;
+    if (!context || this.#isIncomplete(join, calls) || this.#isSkipped(join, context)) return;
     const fixed = this.#listFixedParts(join, calls);
     const nodes = new Set(fixed.map(([node]) => node));
     const names = this.#listNames(join, nodes);
@@ -635,10 +653,66 @@ export class CodeValues {
         if (!isLeftOut) yield this.#inlineTexts(join, fixed);
         return;
       }
+      // Such as `name` in `[file].map((name) => …)` without a file.
+      if (names.some((name) => name && this.#judgeInputs(name) === "blank")) return;
       yield* this.#inlineChoices(join, fixed, names);
     } finally {
       this.#context = outer;
     }
+  }
+
+  /** Whether other calls, which are read on their own, say more about an address. */
+  #isIncomplete(join: ASTNode, calls: Callers): boolean {
+    const owners = [
+      ...this.#listVariables(join).flatMap((part) => this.#listOwners(part)),
+      ...calls.flatMap((call) => this.#listPassedOwners(call.node)),
+    ];
+    // A call can only pass values of the calls around it.
+    const isMixed = calls.some((call, at) =>
+      this.#listPassedOwners(call.node).some((owner) =>
+        calls.slice(0, at).some((inner) => inner.owner === owner)
+      )
+    );
+    return isMixed ||
+      owners.some((owner) =>
+        !calls.some((call) => call.owner === owner) && this.#hasOnlyKnownCalls(owner)
+      );
+  }
+
+  /** Whether a function only runs for calls that are read, and not for an event or a list. */
+  #hasOnlyKnownCalls(owner: ASTNode): boolean {
+    return this.#findBrowserCalls(owner).length > 0 && !this.#hasOtherUses(owner) &&
+      !this.#callsItself(owner);
+  }
+
+  /** Whether other code can call a function. */
+  #hasOtherUses(owner: ASTNode): boolean {
+    let isUsed = this.#otherUses.get(owner);
+    if (isUsed === undefined) {
+      const known = new Set(this.#findCalls(owner).map(({ node }) => node));
+      isUsed = this.#findUses(owner).some((use) => {
+        const user = this.#parents.get(use);
+        if (use === owner || !user || known.has(user)) return false;
+        const isName = isType(user, "VariableDeclarator", "FunctionDeclaration") ||
+          (isType(user, "AssignmentExpression") && user.right === use);
+        return !isName && this.#isUse(use);
+      });
+      this.#otherUses.set(owner, isUsed);
+    }
+    return isUsed;
+  }
+
+  #callsItself(owner: ASTNode): boolean {
+    let isRepeated = this.#selfCalls.get(owner);
+    if (isRepeated === undefined) {
+      isRepeated = this.#findCalls(owner).some(({ node }) => this.#isInside(node, owner));
+      this.#selfCalls.set(owner, isRepeated);
+    }
+    return isRepeated;
+  }
+
+  #isInside(node: ASTNode, owner: ASTNode): boolean {
+    return node.start! >= owner.start! && node.end! <= owner.end!;
   }
 
   /** Write an address for each of the fixed names that a call can choose. */
@@ -705,6 +779,7 @@ export class CodeValues {
 
   /** List the tests in a block that end it before some code. */
   #listEndings(block: ASTNode, end: ASTNode): Guard[] {
+    if (isType(end, "FunctionDeclaration")) return []; // It can run before.
     let endings = this.#endings.get(block);
     if (!endings) {
       endings = children(block, "body").filter((item) => {
@@ -728,10 +803,23 @@ export class CodeValues {
       const parts = [child(test, "left"), child(test, "right")].map((part) => this.#isNever(part));
       return test.operator === "&&" ? parts.includes(true) : !parts.includes(false);
     }
-    // Other code can still fill a list or a ref.
-    const isParameter = isType(test, "Identifier", "MemberExpression") &&
-      this.#findRoot(test)?.sources.some(({ owner }) => owner);
-    return isParameter === true && isBlank(this.#read(test, []));
+    const source = isType(test, "Identifier", "MemberExpression")
+      ? this.#findRoot(test)?.sources.find(({ owner }) => owner)
+      : undefined;
+    let context = source ? this.#context : null;
+    while (context && context.call.owner !== source!.owner) context = context.parent;
+    return context !== null && isBlank(this.#read(test, [])) &&
+      !this.#callsItself(context.call.owner) && !this.#canBeFilled(test, source!, context.call);
+  }
+
+  /** Whether other code can fill what a test reads, such as `ref.current` for a passed ref. */
+  #canBeFilled(test: ASTNode, source: ValueSource, call: FunctionCall): boolean {
+    if (!isMember(test)) return false;
+    const object = child(test, "object")!;
+    const isProps = source.path.length === 0 && !isMember(object) &&
+      ELEMENT_FACTORIES.has(this.#readCalled(call.node) ?? "");
+    const passed = this.#findFixedArgument(object, source, call);
+    return !isProps && !isType(passed || undefined, "ObjectExpression");
   }
 
   #isAlways(test: ASTNode | undefined): boolean {
@@ -906,7 +994,6 @@ export class CodeValues {
     let context = this.#context;
     while (context && context.call.owner !== source.owner) context = context.parent;
     if (context) return this.#judgePassed(member, source, context);
-    if (context) return this.#judgePassed(member, source, context);
     const hook = this.#updates.get(source.owner!);
     // An update gets the state before it, and an action can be anything.
     if (hook) return source.index === 0 ? this.#judgeState(hook) : "passed";
@@ -950,6 +1037,7 @@ export class CodeValues {
     const isPassed = isCall(around) && around.callee !== owner && !isNamed &&
       !ELEMENT_FACTORIES.has(this.#readCalled(around) ?? "");
     if (isPassed) calls.push(around);
+    else if (this.#hasOtherUses(owner)) return undefined;
     if (calls.length === 0) return undefined;
     return calls.flatMap((call) => [child(call, "callee"), ...children(call, "arguments")])
       .filter((part) => part !== undefined && part !== owner) as ASTNode[];
@@ -2328,13 +2416,8 @@ export class CodeValues {
       const canAdd = isPadded || name === "concat";
       return isBlank(value) && !canAdd ? value : null;
     }
-    const texts = new Set<string>();
-    for (const text of value.texts) {
-      const result = callTextMethod(text, name, values);
-      if (result === null || result.length > MAX_METHOD_TEXT) return null;
-      texts.add(result);
-    }
-    return { ...value, texts };
+    const texts = callTextMethods(value.texts, name, values);
+    return texts && { ...value, texts };
   }
 
   /** Read an item that a method such as `slice` or `concat` keeps in its new list. */

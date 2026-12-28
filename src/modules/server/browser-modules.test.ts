@@ -1357,6 +1357,11 @@ describe("browser modules", () => {
             [box("name", code!, value!), "name={other}", all],
           ] as const
         ),
+        [
+          box("name, link", "if (!link.current) return null;", "name"),
+          "name={other} link={other.link}",
+          all,
+        ],
         // The code does not get to the address without the name.
         [
           box("name, lang", "if (!name) return null;", "other.slug(name, lang)"),
@@ -1396,6 +1401,16 @@ describe("browser modules", () => {
       export default () => <><Box dir="lib" /><Box dir="ui" name="a" /></>;`;
     const files = { "lib/a.ts": "", "lib/b.ts": "", "ui/a.ts": "", "pages/index.tsx": page };
     assertEquals(await collectPaths(files), ["pages/index.tsx", "ui/a.ts"]);
+    // The same through a function in the component, without a check.
+    const local = page.replace(
+      "<p>{dir}{name && <script src={url(dir, name)} />}</p>;",
+      "{ const load = (file) => url(dir, file); return <script src={load(name)} />; };",
+    )
+      .replace(`name="a"`, "name={globalThis.name}");
+    assertEquals(await collectPaths({ ...files, "pages/index.tsx": local }), [
+      "pages/index.tsx",
+      "ui/a.ts",
+    ]);
   });
 
   it("reads each name that a call chooses", async () => {
