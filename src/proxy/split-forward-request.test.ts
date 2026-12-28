@@ -3,6 +3,7 @@ import { assertEquals, assertStrictEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { _resetShimForTests, propagation } from "#veryfront/observability/tracing/api-shim.ts";
 import type { ProxyContext } from "./handler.ts";
+import { runWithProxyRequestContext } from "./logger.ts";
 import { createSplitForwardRequestInit } from "./split-forward-request.ts";
 
 function previewContext(): ProxyContext {
@@ -183,5 +184,28 @@ describe("split proxy forward request", () => {
     } finally {
       _resetShimForTests();
     }
+  });
+
+  it("forwards the proxy request ID so server error rows join the proxy access row", () => {
+    const request = new Request("https://project.preview.veryfront.test/api/items", {
+      headers: { "x-request-id": "caller-controlled" },
+    });
+
+    const init = runWithProxyRequestContext(
+      { requestId: "proxy-request-id" },
+      () => createSplitForwardRequestInit(request, previewContext(), null, request.signal),
+    );
+
+    assertEquals(new Headers(init.headers).get("x-request-id"), "proxy-request-id");
+  });
+
+  it("leaves the request ID header alone outside a proxy request", () => {
+    const request = new Request("https://project.preview.veryfront.test/api/items", {
+      headers: { "x-request-id": "caller-id" },
+    });
+
+    const init = createSplitForwardRequestInit(request, previewContext(), null, request.signal);
+
+    assertEquals(new Headers(init.headers).get("x-request-id"), "caller-id");
   });
 });
