@@ -9,10 +9,7 @@ import {
 } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { buildRenderCachePrefix } from "#veryfront/cache/keys.ts";
-import {
-  DEPENDENCY_PINNING_ENV_FLAG,
-  RELEASE_ASSET_MANIFEST_ENV_FLAG,
-} from "#veryfront/release-assets/constants.ts";
+import { DEPENDENCY_PINNING_ENV_FLAG } from "#veryfront/release-assets/constants.ts";
 import {
   clearReleaseAssetManifestCache,
   registerManifestFetcherForRelease,
@@ -1178,10 +1175,7 @@ describe("Renderer response metadata", () => {
 });
 
 describe("Renderer release asset cache isolation", () => {
-  const originalManifestFlag = getHostEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG);
-
   afterEach(() => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, originalManifestFlag ?? "");
     clearReleaseAssetManifestCache();
   });
 
@@ -1225,7 +1219,6 @@ describe("Renderer release asset cache isolation", () => {
   });
 
   it("checks the manifest-versioned cache prefix after awaiting a ready manifest", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     registerManifestFetcherForRelease(
       "rel-1",
       () => Promise.resolve({ state: "ready", manifest_version: 1, manifest: makeReadyManifest() }),
@@ -1261,7 +1254,6 @@ describe("Renderer release asset cache isolation", () => {
   });
 
   it("persists rendered HTML under the manifest-versioned cache prefix", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     registerManifestFetcherForRelease(
       "rel-1",
       () => Promise.resolve({ state: "ready", manifest_version: 1, manifest: makeReadyManifest() }),
@@ -1311,7 +1303,6 @@ describe("Renderer release asset cache isolation", () => {
   });
 
   it("keeps studio-embed renders off the manifest-versioned cache prefix", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     registerManifestFetcherForRelease(
       "rel-1",
       () => Promise.resolve({ state: "ready", manifest_version: 1, manifest: makeReadyManifest() }),

@@ -3893,6 +3893,7 @@ async function runBuildInner(
         // result from being published. Degrading it to a route-local gap would
         // let a module whose dependencies were never vendored reach a manifest.
         pushGap(gaps, `module-dependency-vendor-failed:${logicalPath}`);
+        recordFailureReason(failureReasons, logicalPath, error);
         logger.warn("HTTP dependency vendoring failed during release asset build", {
           path: logicalPath,
           error: sanitized,

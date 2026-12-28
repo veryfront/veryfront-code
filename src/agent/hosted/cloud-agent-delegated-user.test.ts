@@ -200,7 +200,6 @@ describe("hosted runtime with a delegated user grant that carries deployments.pr
           VERYFRONT_API_URL: "https://93.184.216.34",
           VERYFRONT_MCP_URL: "https://93.184.216.34/mcp",
           VERYFRONT_STUDIO_MCP_URL: "https://studio.example/mcp",
-          VERYFRONT_ENABLE_DURABLE_INVOKE_AGENT: false,
         }),
         logger: {
           debug: () => undefined,

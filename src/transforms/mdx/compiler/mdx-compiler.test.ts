@@ -29,6 +29,11 @@ import {
   refreshLoggerConfig,
   setLogLevel,
 } from "#veryfront/utils/logger/logger.ts";
+import {
+  captureApplicationError,
+  setApplicationErrorReporter,
+} from "#veryfront/observability/application-errors.ts";
+import type { ApplicationErrorContext } from "#veryfront/observability/application-error-contract.ts";
 import { compileMDXRuntime } from "./mdx-compiler.ts";
 
 describe("transforms/mdx/compiler/mdx-compiler", () => {
@@ -190,6 +195,18 @@ describe("transforms/mdx/compiler/mdx-compiler", () => {
           wrapped: false,
         },
         {
+          name: "a malformed export at the reported Acorn position",
+          content: "\n".repeat(80) + "export const SourceMarker = ".padEnd(40) + ";",
+          diagnostic: { rule: "acorn", bodyLine: 81, column: 41 },
+          wrapped: true,
+        },
+        {
+          name: "a malformed import",
+          content: "import SourceMarker from ;",
+          diagnostic: { rule: "acorn", bodyLine: 1, column: 26 },
+          wrapped: true,
+        },
+        {
           name: "malformed frontmatter",
           content: "---\ntitle: [SourceMarker\n---\n# Content",
           diagnostic: { rule: "frontmatter" },
@@ -218,8 +235,32 @@ describe("transforms/mdx/compiler/mdx-compiler", () => {
           } else {
             assertInstanceOf(error, VeryfrontError);
             assertEquals(error.slug, "mdx-compile-error");
-            assertStringIncludes(error.detail ?? "", "SourceMarker");
+            assertStringIncludes(
+              error.detail ?? "",
+              diagnostic.rule === "acorn"
+                ? "Could not parse import/exports with acorn"
+                : "SourceMarker",
+            );
             assertInstanceOf(error.cause, Error);
+          }
+          const captures: ApplicationErrorContext[] = [];
+          setApplicationErrorReporter({
+            capture(capturedError, context) {
+              assertStrictEquals(capturedError, error);
+              captures.push(context);
+              return undefined;
+            },
+            flush: () => Promise.resolve(true),
+          });
+          try {
+            captureApplicationError(error, { boundary: "test" });
+            assertEquals(captures.length, 1);
+            if (wrapped) {
+              assertEquals(captures[0]?.errorClass, "tenant-build");
+              assertEquals(captures[0]?.level, "warning");
+            }
+          } finally {
+            setApplicationErrorReporter(undefined);
           }
           assertEquals(JSON.stringify(records).includes("Marker"), false);
           const failures = records.filter((entry) => entry.component === "mdx-compiler");

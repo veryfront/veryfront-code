@@ -123,6 +123,10 @@ override is needed, and other outbound requests keep their existing restrictions
 
 ### Discover the tool
 
+Use `veryfront integration get gmail --project "$VERYFRONT_PROJECT"` to read
+its description, setup step titles, environment variable names and tool count.
+Add `--json` for full catalog details, including setup instructions and tool metadata.
+
 Tool discovery works before any connection exists. The response lists each
 tool's `name`, `description`, and `inputSchema`. Its `x-veryfront-project-id`
 header carries the project UUID that Veryfront resolved from the slug; the
@@ -433,8 +437,9 @@ with its ID, scope (`user` or `project`), and status (`connected`, `expired`, or
 Use `--json` for the complete connection rows, including connection generation IDs.
 
 Without `--json`, a successful `integration call` prints readable fields,
-record rows, and text content. Use `--json` to retain the complete result envelope
-for scripts.
+record rows, and text content. A failed call prints the error message, available
+condition details, tool error content, and a recovery command when one is available. Use `--json` to
+retain the complete result envelope for scripts.
 
 To avoid shell quoting, save the JSON object in a UTF-8 file named
 `args.json`.
@@ -458,13 +463,18 @@ request must each fit within 4 MiB.
 `--expected-generation` requires `--connection`. `status --tool` rejects
 `--scope` because the selected connection determines its scope.
 
-Without `--tool`, `integration status` adds `next_step` when the requested scope
-has no connected connection. It names the connect command for the resolved
+Run `veryfront integration status github` to see whether GitHub is connected
+for your user. Use `--scope project` to check the project instead. Without
+`--tool`, the CLI prints the status for that scope, one line per visible
+connection, and the selected ID if you pass `--connection`.
+
+When the requested scope has no active OAuth connection, the CLI prints the
+next step on its own line. It names the connect command for the resolved
 project, for example `veryfront integration connect github --project "<PROJECT_SLUG>"`.
 For project scope, the command includes `--scope project`.
-Status still exits 0 and preserves `status`, `connections`, and any
-`selected_connection`. Connectors configured through project environment
-variables get no connect hint.
+Connectors configured through project environment variables get no connect hint.
+Status still exits 0 when disconnected. Use `--json` for `status`, `connections`,
+and any `selected_connection` and `next_step` fields.
 
 ### Call with MCP
 
@@ -810,10 +820,10 @@ For credential types, scopes, and recovery that apply to every provider, see
 Browse the built-in connector catalog to find supported integrations. Whether you can use one
 depends on its package release and runtime configuration.
 
-| State                   | Meaning                                                                                 | Decided by                                        |
-| ----------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------- |
-| Package-declared        | The package ships the connector template and lists its name.                            | The `veryfront` package version                   |
-| Environment-enabled     | The running process publishes the connector in its catalog, CLI, and MCP catalog tools. | Environment variables of that process             |
+| State               | Meaning                                                                                 | Decided by                            |
+| ------------------- | --------------------------------------------------------------------------------------- | ------------------------------------- |
+| Package-declared    | The package ships the connector template and lists its name.                            | The `veryfront` package version       |
+| Environment-enabled | The running process publishes the connector in its catalog, CLI, and MCP catalog tools. | Environment variables of that process |
 
 ### Package-declared
 

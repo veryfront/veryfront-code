@@ -1,3 +1,4 @@
+import { resolveImportMapPrefix } from "#veryfront/transforms/shared/import-map-prefix.ts";
 import type { ImportMapConfig } from "./types.ts";
 import { resolveEsmShThroughImportMap } from "#veryfront/transforms/shared/esm-sh-import-map.ts";
 
@@ -34,18 +35,8 @@ export function resolveImport(
     if (mapped) return mapped;
   }
 
-  let prefixMatch: { key: string; value: string } | undefined;
-  for (const [key, value] of Object.entries(importMap.imports ?? {})) {
-    if (
-      key.endsWith("/") && specifier.startsWith(key) &&
-      (prefixMatch === undefined || key.length > prefixMatch.key.length)
-    ) {
-      prefixMatch = { key, value };
-    }
-  }
-  if (prefixMatch !== undefined) {
-    return prefixMatch.value + specifier.slice(prefixMatch.key.length);
-  }
+  const prefix = resolveImportMapPrefix(specifier, importMap.imports ?? {});
+  if (prefix !== null) return prefix;
 
   return specifier;
 }

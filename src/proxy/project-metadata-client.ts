@@ -106,10 +106,13 @@ export class ProxyLookupAuthError extends Error {
 export interface ProxyLookupFailureUpstreamContext {
   /** HTTP status returned by the metadata API for the failed lookup. */
   upstreamStatus?: number;
+  /** Schema field only, never the rejected response value. */
+  validationField?: string;
 }
 
 export class ProxyLookupFailure extends Error {
   readonly upstreamStatus?: number;
+  readonly validationField?: string;
 
   constructor(
     readonly lookupType: ProxyLookupType,
@@ -120,6 +123,7 @@ export class ProxyLookupFailure extends Error {
     super(message, options);
     this.name = "ProxyLookupFailure";
     this.upstreamStatus = options?.upstreamStatus;
+    this.validationField = options?.validationField;
   }
 }
 
@@ -233,6 +237,12 @@ export function normalizeProjectLookupKey(value: string): string {
   }
 }
 
+class ProxyMetadataValidationError extends TypeError {
+  constructor(readonly field: string, message: string) {
+    super(message);
+  }
+}
+
 function requireBoundedString(
   value: unknown,
   field: string,
@@ -244,12 +254,12 @@ function requireBoundedString(
     value.length > maxCodeUnits ||
     value !== value.trim()
   ) {
-    throw new TypeError(`Proxy metadata returned an invalid ${field}`);
+    throw new ProxyMetadataValidationError(field, `Proxy metadata returned an invalid ${field}`);
   }
   for (let index = 0; index < value.length; index++) {
     const code = value.charCodeAt(index);
     if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) {
-      throw new TypeError(`Proxy metadata returned an invalid ${field}`);
+      throw new ProxyMetadataValidationError(field, `Proxy metadata returned an invalid ${field}`);
     }
   }
   return value;
@@ -257,14 +267,17 @@ function requireBoundedString(
 
 function requireOpaqueId(value: unknown, field: string): string {
   if (!isCanonicalOpaqueProjectIdentifier(value)) {
-    throw new TypeError(`Proxy metadata returned an invalid ${field}`);
+    throw new ProxyMetadataValidationError(field, `Proxy metadata returned an invalid ${field}`);
   }
   return value;
 }
 
 function requireProjectSlug(value: unknown): string {
   if (typeof value !== "string" || !isCanonicalProjectSlug(value)) {
-    throw new TypeError("Proxy metadata returned an invalid project slug");
+    throw new ProxyMetadataValidationError(
+      "project slug",
+      "Proxy metadata returned an invalid project slug",
+    );
   }
   return value;
 }
@@ -276,7 +289,10 @@ function normalizeUpstreamDomain(value: unknown): string {
     MAX_DOMAIN_CODE_UNITS + 1,
   ).toLowerCase().replace(/\.$/u, "");
   if (containsForbiddenLookupCharacter(domain) || domain.includes(":")) {
-    throw new TypeError("Proxy metadata returned an invalid environment domain");
+    throw new ProxyMetadataValidationError(
+      "environment domain",
+      "Proxy metadata returned an invalid environment domain",
+    );
   }
   try {
     const parsed = new URL(`http://${domain}`);
@@ -290,27 +306,42 @@ function normalizeUpstreamDomain(value: unknown): string {
       parsed.hash ||
       parsed.hostname.length > MAX_DOMAIN_CODE_UNITS
     ) {
-      throw new TypeError("Proxy metadata returned an invalid environment domain");
+      throw new ProxyMetadataValidationError(
+        "environment domain",
+        "Proxy metadata returned an invalid environment domain",
+      );
     }
     return parsed.hostname;
   } catch {
-    throw new TypeError("Proxy metadata returned an invalid environment domain");
+    throw new ProxyMetadataValidationError(
+      "environment domain",
+      "Proxy metadata returned an invalid environment domain",
+    );
   }
 }
 
 function parseUsers(value: unknown): Array<{ id: string }> | undefined {
   if (value === undefined) return undefined;
   if (!Array.isArray(value) || value.length > MAX_USERS) {
-    throw new TypeError("Proxy metadata returned invalid project users");
+    throw new ProxyMetadataValidationError(
+      "project users",
+      "Proxy metadata returned invalid project users",
+    );
   }
   const seen = new Set<string>();
   return value.map((entry) => {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
-      throw new TypeError("Proxy metadata returned an invalid project user");
+      throw new ProxyMetadataValidationError(
+        "project user",
+        "Proxy metadata returned an invalid project user",
+      );
     }
     const id = requireOpaqueId((entry as Record<string, unknown>).id, "project user ID");
     if (seen.has(id)) {
-      throw new TypeError("Proxy metadata returned duplicate project users");
+      throw new ProxyMetadataValidationError(
+        "project users",
+        "Proxy metadata returned duplicate project users",
+      );
     }
     seen.add(id);
     return Object.freeze({ id });
@@ -322,14 +353,20 @@ function parseEnvironments(
   requireProtectionFlag: boolean,
 ): ProjectLookupEnvironment[] {
   if (!Array.isArray(value) || value.length > MAX_ENVIRONMENTS) {
-    throw new TypeError("Proxy metadata returned invalid project environments");
+    throw new ProxyMetadataValidationError(
+      "project environments",
+      "Proxy metadata returned invalid project environments",
+    );
   }
   const seenIds = new Set<string>();
   const seenNames = new Set<string>();
   const seenDomains = new Set<string>();
   return value.map((entry) => {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
-      throw new TypeError("Proxy metadata returned an invalid project environment");
+      throw new ProxyMetadataValidationError(
+        "project environment",
+        "Proxy metadata returned an invalid project environment",
+      );
     }
     const record = entry as Record<string, unknown>;
     const id = requireOpaqueId(record.id, "environment ID");
@@ -339,8 +376,17 @@ function parseEnvironments(
       MAX_ENVIRONMENT_NAME_CODE_UNITS,
     );
     const normalizedName = name.toLowerCase();
-    if (seenIds.has(id) || seenNames.has(normalizedName)) {
-      throw new TypeError("Proxy metadata returned duplicate project environments");
+    if (seenIds.has(id)) {
+      throw new ProxyMetadataValidationError(
+        "environment ID",
+        "Proxy metadata returned duplicate project environments",
+      );
+    }
+    if (seenNames.has(normalizedName)) {
+      throw new ProxyMetadataValidationError(
+        "environment name",
+        "Proxy metadata returned duplicate project environments",
+      );
     }
     seenIds.add(id);
     seenNames.add(normalizedName);
@@ -348,12 +394,18 @@ function parseEnvironments(
     let domains: string[] | undefined;
     if (record.domains !== undefined) {
       if (!Array.isArray(record.domains) || record.domains.length > MAX_DOMAINS_PER_ENVIRONMENT) {
-        throw new TypeError("Proxy metadata returned invalid environment domains");
+        throw new ProxyMetadataValidationError(
+          "environment domains",
+          "Proxy metadata returned invalid environment domains",
+        );
       }
       domains = record.domains.map((domain) => {
         const normalized = normalizeUpstreamDomain(domain);
         if (seenDomains.has(normalized)) {
-          throw new TypeError("Proxy metadata returned duplicate environment domains");
+          throw new ProxyMetadataValidationError(
+            "environment domains",
+            "Proxy metadata returned duplicate environment domains",
+          );
         }
         seenDomains.add(normalized);
         return normalized;
@@ -371,11 +423,17 @@ function parseEnvironments(
     let protectedEnvironment: boolean | undefined;
     if (record.protected !== undefined) {
       if (typeof record.protected !== "boolean") {
-        throw new TypeError("Proxy metadata returned an invalid environment protection flag");
+        throw new ProxyMetadataValidationError(
+          "environment protection flag",
+          "Proxy metadata returned an invalid environment protection flag",
+        );
       }
       protectedEnvironment = record.protected;
     } else if (requireProtectionFlag) {
-      throw new TypeError("Proxy access metadata omitted an environment protection flag");
+      throw new ProxyMetadataValidationError(
+        "environment protection flag",
+        "Proxy access metadata omitted an environment protection flag",
+      );
     }
 
     return Object.freeze({
@@ -393,7 +451,10 @@ function parseProjectMetadata(
   lookupType: ProxyLookupType,
 ): DomainLookupResult | ProjectRoutingLookupResult | ProjectAccessLookupResult {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new TypeError("Proxy metadata returned an invalid response envelope");
+    throw new ProxyMetadataValidationError(
+      "response envelope",
+      "Proxy metadata returned an invalid response envelope",
+    );
   }
   const record = value as Record<string, unknown>;
   const result = {
@@ -571,6 +632,9 @@ export function createProjectMetadataClient(
             {
               cause: error,
               upstreamStatus: response.status,
+              ...(error instanceof ProxyMetadataValidationError
+                ? { validationField: error.field }
+                : {}),
             },
           );
         }

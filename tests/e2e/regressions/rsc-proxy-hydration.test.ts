@@ -90,11 +90,22 @@ async function writeClientCounterApp(
   projectDir: string,
   configSource: string,
 ): Promise<void> {
+  await writeTextFile(
+    join(projectDir, "app-data.ts"),
+    `export const loadMessage = () => "server library";`,
+  );
   await writeClientApp(
     projectDir,
     configSource,
     `"use client";
 import { useEffect, useState } from "react";
+import { loadMessage } from "../app-data.ts";
+
+const prefix = "server constant";
+
+export function getServerData() {
+  return { props: { message: prefix + "server function" + loadMessage() } };
+}
 
 export default function Page() {
   const [count, setCount] = useState(0);
@@ -474,10 +485,12 @@ async function assertCounterHydration(
   const resources = await page.evaluate(() =>
     performance.getEntriesByType("resource").map((entry) => entry.name)
   );
-  assertEquals(
-    resources.some((name) => name.includes(options.expectedModulePath)),
-    true,
-  );
+  const modules = resources.filter((name) => name.includes(options.expectedModulePath));
+  assertEquals(modules.length > 0, true);
+  for (const module of modules) {
+    const code = await page.evaluate(async (url) => await (await fetch(url)).text(), module);
+    assertEquals(/server (?:constant|function|library)/.exec(code)?.[0], undefined, module);
+  }
 }
 
 async function assertPreviewChatStyling(

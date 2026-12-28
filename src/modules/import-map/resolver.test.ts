@@ -151,3 +151,20 @@ describe("modules/import-map/resolver", () => {
     });
   });
 });
+
+it("resolves a large module's esm.sh imports without enumerating unrelated aliases", () => {
+  const imports: Record<string, string> = {};
+  for (let i = 0; i < 5000; i++) imports[`alias-${i}/`] = `./modules/${i}/`;
+  let enumerations = 0;
+  const observed = new Proxy(imports, {
+    ownKeys(target) {
+      enumerations++;
+      return Reflect.ownKeys(target);
+    },
+  });
+  for (let i = 0; i < 16000; i++) {
+    const specifier = `https://esm.sh/example-${i}@1.0.0`;
+    assertEquals(resolveImport(specifier, { imports: observed }), specifier);
+  }
+  assertEquals(enumerations, 0, "prefix matching must inspect only prefixes of the specifier");
+});

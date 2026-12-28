@@ -134,7 +134,7 @@ describe("hosted release dependency vendor", () => {
       [react]: response("export const version = '19.1.1';"),
     }, calls));
     const result = await vendor(source, { tempDir: "/unused", reactVersion: "19.1.1" });
-    assertEquals(calls, ["https://esm.sh/first", react, "https://esm.sh/second"]);
+    assertEquals(calls, ["https://esm.sh/first", "https://esm.sh/second", react]);
     assertEquals(result.dependencies.length, 3);
     const hash = await computeHashBytes(encoder.encode("export const version = '19.1.1';"));
     for (const entry of ["//esm.sh/first", "https://esm.sh/second"]) {
@@ -283,20 +283,37 @@ describe("release-assets/dependency-artifact-builder", () => {
     assertEquals(deniedCalls, [rootUrl]);
   });
 
-  it("fails cyclic closures without uploading a partial graph", async () => {
+  it("bundles cyclic closures into deterministic executable immutable assets", async () => {
     const rootUrl = dependencyArtifactUpstreamUrl(standardIdentity);
     const childUrl = "https://esm.sh/fixture-package@1.2.3/es2022/child.mjs";
-    const { client, events } = recordingClient();
-    const result = await runDependencyArtifactBuild(buildTaskInput(), client, {
-      fetch: fixtureFetch({
-        [rootUrl]: response('export * from "/fixture-package@1.2.3/es2022/child.mjs";'),
-        [childUrl]: response(`export * from ${JSON.stringify(rootUrl)};`),
-      }),
-    });
-
-    assertEquals(result.success, false);
-    assertEquals(failureCodeOf(result), "graph_cycle");
-    assertEquals(events.map((event) => event.kind), ["result"]);
+    const build = () =>
+      buildDependencyArtifactGraph(standardIdentity, {
+        fetch: fixtureFetch({
+          [rootUrl]: response(
+            'export { read } from "/fixture-package@1.2.3/es2022/child.mjs"; export let value = 42; export function increment() { value++; }',
+          ),
+          [childUrl]: response(
+            `import { value } from ${
+              JSON.stringify(rootUrl)
+            }; export function read() { return value; }`,
+          ),
+        }),
+      });
+    const first = await build();
+    const second = await build();
+    assertEquals(first.rootContentHash, second.rootContentHash);
+    assertEquals(first.assets.length, 2);
+    const urls = new Map<string, string>();
+    for (const asset of first.assets) {
+      let code = new TextDecoder().decode(asset.bytes);
+      assertEquals(code.includes("esm.sh"), false);
+      for (const [hash, url] of urls) code = code.replaceAll(`/_vf/assets/${hash}.js`, url);
+      urls.set(asset.contentHash, `data:text/javascript;base64,${btoa(code)}`);
+    }
+    const module = await import(urls.get(first.rootContentHash)!);
+    assertEquals(module.read(), 42);
+    module.increment();
+    assertEquals(module.read(), 43);
   });
 
   it("fails unsupported dynamic and auxiliary asset references", async () => {
@@ -305,7 +322,7 @@ describe("release-assets/dependency-artifact-builder", () => {
       const [code, expectedFailureCode] of [
         ["export const load = (path) => import(path);", "non_literal_dynamic_import"],
         [
-          "export const value = 1;\n//# sourceMappingURL=module.js.map",
+          "export const value = 1;\n//# sourceMappingURL=module.js.map\nexport const other = 2;",
           "unsupported_asset_reference",
         ],
         [
@@ -323,6 +340,84 @@ describe("release-assets/dependency-artifact-builder", () => {
       assertEquals(calls, [rootUrl]);
       assertEquals(events.map((event) => event.kind), ["result"]);
     }
+  });
+
+  it("drops the trailing source map comment esm.sh adds to its modules", async () => {
+    const rootUrl = dependencyArtifactUpstreamUrl(standardIdentity);
+    const { client, events } = recordingClient();
+    const result = await runDependencyArtifactBuild(buildTaskInput(), client, {
+      fetch: fixtureFetch({
+        [rootUrl]: response("export const value = 1;\n//# sourceMappingURL=feature.mjs.map\n"),
+      }),
+    });
+
+    assertEquals(result.success, true);
+    const upload = events.find((event) => event.kind === "upload");
+    assertEquals(
+      new TextDecoder().decode(upload?.bytes as Uint8Array),
+      "export const value = 1;\n",
+    );
+  });
+
+  it("fetches the imports of one module in parallel", async () => {
+    const rootUrl = dependencyArtifactUpstreamUrl(standardIdentity);
+    const names = ["a", "b", "c"];
+    let started = 0;
+    let releaseAll!: () => void;
+    const allStarted = new Promise<void>((resolve) => releaseAll = resolve);
+    const child = async () => {
+      if (++started === names.length) releaseAll();
+      await allStarted;
+      return response("export const value = 1;");
+    };
+    const graph = await settleBeforeWatchdog(buildDependencyArtifactGraph(standardIdentity, {
+      fetch: fixtureFetch({
+        [rootUrl]: response(names.map((name) => `import "/${name}.mjs";`).join("\n")),
+        ...Object.fromEntries(names.map((name) => [`https://esm.sh/${name}.mjs`, child])),
+      }),
+    }));
+
+    assertEquals(started, names.length);
+    assertEquals(graph.assets.length, names.length + 1);
+  });
+
+  it("stops the other requests when one fails", async () => {
+    const rootUrl = dependencyArtifactUpstreamUrl(standardIdentity);
+    let pendingSignal: AbortSignal | null | undefined;
+    const fetcher = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === rootUrl) {
+        return Promise.resolve(response('import "/hangs.mjs"; import "/missing.mjs";'));
+      }
+      if (url === "https://esm.sh/missing.mjs") {
+        return Promise.resolve(new Response("missing", { status: 404 }));
+      }
+      pendingSignal = init?.signal;
+      return new Promise<Response>(() => {});
+    }) as typeof fetch;
+    const { client, events } = recordingClient();
+    const result = await settleBeforeWatchdog(
+      runDependencyArtifactBuild(buildTaskInput(), client, { fetch: fetcher }),
+    );
+
+    assertEquals(failureCodeOf(result), "upstream_http_error");
+    assertEquals(pendingSignal?.aborted, true);
+    assertEquals(events.map((event) => event.kind), ["result"]);
+  });
+
+  it("counts the bytes of parallel requests against one total", async () => {
+    const rootUrl = dependencyArtifactUpstreamUrl(standardIdentity);
+    const { client } = recordingClient();
+    const result = await runDependencyArtifactBuild(buildTaskInput(), client, {
+      limits: { maxTotalBytes: 100 },
+      fetch: fixtureFetch({
+        [rootUrl]: response('import "/a.mjs"; import "/b.mjs";'),
+        "https://esm.sh/a.mjs": response(`/*${"a".repeat(40)}*/`),
+        "https://esm.sh/b.mjs": response(`/*${"b".repeat(40)}*/`),
+      }),
+    });
+
+    assertEquals(failureCodeOf(result), "graph_total_size_limit");
   });
 
   it("rejects JavaScript imports of CSS assets before upload", async () => {

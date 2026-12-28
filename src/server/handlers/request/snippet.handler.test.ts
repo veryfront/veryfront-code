@@ -355,8 +355,10 @@ describe("SnippetHandler host-execution capability", () => {
 
   it("passes the canonical enriched release identity to snippet rendering", async () => {
     let renderedReleaseId: string | undefined;
+    let renderedProjectId: string | undefined;
     const handler = new SnippetHandler({
-      renderSnippet: (_content: string, options: { releaseId?: string }) => {
+      renderSnippet: (_content, options) => {
+        renderedProjectId = options.projectId;
         renderedReleaseId = options.releaseId;
         return Promise.resolve({ html: "<main>Snippet</main>", frontmatter: {} });
       },
@@ -398,6 +400,7 @@ describe("SnippetHandler host-execution capability", () => {
 
     assertEquals(result.response?.status, 200);
     assertEquals(renderedReleaseId, "canonical-release");
+    assertEquals(renderedProjectId, "serving-project");
   });
 });
 
