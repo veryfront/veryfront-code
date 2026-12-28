@@ -21,6 +21,8 @@ Affected exports
 - `./api/runtime#createRuntimeApi changed`
 - `src/api/contract/api.generated#operations changed`
 - `./api/identity-access#createIdentityAccessApi changed` (follow the API key migration below)
+- `./api/agents#createAgentsApi changed` (follow the removed-name migration below)
+- `./api/execution#createExecutionApi changed` (follow the removed-name migration below)
 
 ### Breaking: ChatContextProvider is a typed component
 

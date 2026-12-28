@@ -214,17 +214,21 @@
     }
   },
   {
-    "reason": "The runtime SDK now supports masked key lookup and models secret and stored timestamps on environment variable responses. Refresh the carried API key factory approval because its digest includes the shared operations type.",
-    "migration": "Set secret to true on typed variable fixtures, keep values masked and allow absent timestamps. Add lookupEnvironmentVariables returning data and missing to full runtime client mocks. Preserve the API key migration: narrow createApiKey with key in result before reading its first-issuance secret and construct replay fixtures without key.",
+    "reason": "The runtime SDK supports masked key lookup and models secret and stored timestamps on environment variable responses. The combined declarations retain the removed-name REST SDK changes from main; factory digests include the shared operations type.",
+    "migration": "Set secret to true on typed variable fixtures, keep values masked and allow absent timestamps. Add lookupEnvironmentVariables returning data and missing to full runtime client mocks. Follow the REST SDK removed-name table and API key replay guidance in the changelog for the carried changes.",
     "breaks": [
+      "./api/agents#createAgentsApi changed",
+      "./api/execution#createExecutionApi changed",
       "./api/identity-access#createIdentityAccessApi changed",
       "./api/runtime#createRuntimeApi changed",
       "src/api/contract/api.generated#operations changed"
     ],
     "digests": {
-      "./api/identity-access#createIdentityAccessApi changed": "681b10b89226",
-      "./api/runtime#createRuntimeApi changed": "54422280a5e5",
-      "src/api/contract/api.generated#operations changed": "e9f59904af67"
+      "./api/agents#createAgentsApi changed": "0bfc27634271",
+      "./api/execution#createExecutionApi changed": "7481c2447460",
+      "./api/identity-access#createIdentityAccessApi changed": "0c1b24a5d682",
+      "./api/runtime#createRuntimeApi changed": "f73ab9eb5529",
+      "src/api/contract/api.generated#operations changed": "d6b336e4429c"
     }
   },
   {
