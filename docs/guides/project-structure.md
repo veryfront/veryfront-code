@@ -192,7 +192,8 @@ Update the import to the suggested specifier before the fallback is removed.
 
 When a page completes a module address in code, such as
 `"/_vf_modules/widgets/" + name + ".js"`, the matching files in that folder are
-public.
+public. Do not put server code in it. On published sites, `name` cannot contain a
+`/`.
 
 ## Generated directories
 
