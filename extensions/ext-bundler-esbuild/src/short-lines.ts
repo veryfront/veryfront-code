@@ -222,7 +222,7 @@ export class ShortLines {
       const [script, typeScript] = await Promise.all([print("jsx"), print("tsx")]);
       return script === typeScript;
     } catch (error) {
-      if (error instanceof SourceCheckError) return false;
+      if (error instanceof SourceCheckError && error.isAboutSource) return false;
       throw error;
     }
   }

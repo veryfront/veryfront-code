@@ -44,19 +44,29 @@ const NO_WARNINGS: Readonly<Record<string, "silent">> = Object.fromEntries(
   WARNINGS.split(" ").map((name) => [name, "silent" as const]),
 );
 
-/** A file that esbuild must not compile. Shaped like esbuild's own failure. */
+/**
+ * A file that esbuild must not compile. Shaped like esbuild's own failure.
+ *
+ * Without a place in the source, the file itself may be fine. Callers then try
+ * again later, as they do when esbuild itself fails.
+ */
 export class SourceCheckError extends Error {
   readonly errors: {
     text: string;
-    location: { file: string; line: number; column: number; lineText: string };
+    location: { file: string; line: number; column: number; lineText: string } | null;
     notes: [];
   }[];
   readonly warnings: [] = [];
 
-  constructor(text: string, file = "<stdin>", line = 1, column = 0) {
-    super(`${file}:${line}:${column}: ERROR: ${text}`);
+  constructor(text: string, file = "<stdin>", place?: { line: number; column: number }) {
+    super(`${file}:${place ? `${place.line}:${place.column}:` : ""} ERROR: ${text}`);
     this.name = "SourceCheckError";
-    this.errors = [{ text, location: { file, line, column, lineText: "" }, notes: [] }];
+    this.errors = [{ text, location: place ? { file, ...place, lineText: "" } : null, notes: [] }];
+  }
+
+  /** Whether the source has an error, rather than the check itself. */
+  get isAboutSource(): boolean {
+    return this.errors[0]!.location !== null;
   }
 }
 
@@ -242,7 +252,11 @@ export async function runCheck(run: CheckRun): Promise<string> {
         const place = /\n {4}[^\n]*:(\d+):(\d+):\n/.exec(message);
         reject(
           text
-            ? new SourceCheckError(text, file, Number(place?.[1] ?? 1), Number(place?.[2] ?? 0))
+            ? new SourceCheckError(
+              text,
+              file,
+              place ? { line: Number(place[1]), column: Number(place[2]) } : undefined,
+            )
             : new Error(`[ext-bundler-esbuild] Source check ended with ${exitCode ?? signalName}`),
         );
       });

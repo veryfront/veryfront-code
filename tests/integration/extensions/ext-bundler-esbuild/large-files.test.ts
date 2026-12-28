@@ -8,6 +8,7 @@
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterAll, describe, it } from "#veryfront/testing/bdd.ts";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
+import { isEsbuildSourceDiagnostic } from "#veryfront/transforms/shared/source-diagnostics.ts";
 import type { Logger } from "#veryfront/utils/logger/index.ts";
 import { runWithRequestContextAsync } from "#veryfront/utils/logger/request-context.ts";
 import { Buffer } from "node:buffer";
@@ -15,6 +16,7 @@ import type { BundleOptions, BundlerPlugin, TransformOptions } from "veryfront/e
 
 import {
   __getServiceGenerationForTests,
+  __markEsbuildSourceDiagnosticForTests,
   __setAnswerLimitsForTests,
   EsbuildBundler,
 } from "../../../../extensions/ext-bundler-esbuild/src/esbuild-bundler.ts";
@@ -617,5 +619,15 @@ describe("large generated files", () => {
     );
     const { location } = (error as unknown as { errors: { location: object }[] }).errors[0]!;
     assertEquals(location, { file: "a.js", line: 2, column: 6, lineText: "" });
+  });
+
+  it("does not count a check that takes too long as an error in the source", async () => {
+    const isAboutSource = async (work: () => Promise<unknown>) => {
+      const error = await assertRejects(work);
+      __markEsbuildSourceDiagnosticForTests(error);
+      return isEsbuildSourceDiagnostic(error);
+    };
+    assertEquals(await isAboutSource(() => slowCheck()), false);
+    assertEquals(await isAboutSource(() => bundler.transform({ code: ERRORS })), true);
   });
 });
