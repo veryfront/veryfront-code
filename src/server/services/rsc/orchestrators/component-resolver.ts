@@ -16,14 +16,8 @@ export async function resolveComponentPath(
 ): Promise<string | null> {
   const cleanPath = cleanPathname(pathname);
   const normalizedAppDir = appDir.replace(/^\/+|(?<!\/)\/+$/g, "") || "app";
-  const rootPatterns = PAGE_EXTENSIONS.map((extension) => `${normalizedAppDir}/page.${extension}`);
-
-  if (cleanPath === "index") {
-    const rootMatch = await findFirstExistingPath(projectDir, rootPatterns, fsAdapter);
-    if (rootMatch) return rootMatch;
-  }
-
-  const patterns = getAppPageStems(cleanPath).flatMap((stem) =>
+  const stems = cleanPath === "index" ? ["page", "index"] : getAppPageStems(cleanPath);
+  const patterns = stems.flatMap((stem) =>
     PAGE_EXTENSIONS.map((extension) => `${normalizedAppDir}/${stem}.${extension}`)
   );
   return findFirstExistingPath(projectDir, patterns, fsAdapter);
