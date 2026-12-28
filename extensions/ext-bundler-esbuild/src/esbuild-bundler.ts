@@ -21,6 +21,7 @@ import type {
   TransformOptions,
   TransformResult,
 } from "veryfront/extensions/bundler";
+import { logger } from "veryfront/internal/utils/logger";
 import { rebuildContextWithSignal } from "./context-build-lifecycle.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { ChildProcess } from "node:child_process";
@@ -788,11 +789,24 @@ async function shortenStdin({ options, shortLines }: MappedBundleOptions): Promi
   if (options.stdin) options.stdin = await shortLines.ofOptions();
 }
 
+/** Log a failure with a very large file. The text is fixed, and names no file or source. */
+function logLargeFileFailure(error: unknown): void {
+  const errors = (error as { errors?: { text?: unknown }[] } | null)?.errors;
+  if (!Array.isArray(errors)) return;
+  const isExport = errors.some(({ text }) => String(text).startsWith("No matching export"));
+  logger.warn("[ext-bundler-esbuild] Build with a very large file failed", {
+    reason: isExport ? "missing-export" : "other",
+  });
+}
+
 /** Transform a source, and check a very large one first. */
 async function transformSource(esbuild: EsbuildModule, options: TransformOptions) {
   const { code, ...rest } = options;
   if (needsSourceCheck(code)) {
-    await checkSource(await getEsbuildCommand(esbuild), code, rest);
+    await checkSource(await getEsbuildCommand(esbuild), code, rest).catch((error: unknown) => {
+      logLargeFileFailure(error);
+      throw error;
+    });
     rest.logOverride = withoutWarnings(rest.logOverride);
   }
   return await invokeEsbuild(() => esbuild.transform(code, rest));
@@ -868,6 +882,9 @@ export class EsbuildBundler implements Bundler {
             errors: toMessages(result.errors),
             metafile: result.metafile as Metafile | undefined,
           };
+        } catch (error) {
+          if (mapped.shortLines.hasLargeFiles) logLargeFileFailure(error);
+          throw error;
         } finally {
           await finalizePluginDisposals(mapped);
         }
@@ -931,7 +948,11 @@ export class EsbuildBundler implements Bundler {
         return ctx;
       };
       const rebuild = async () => {
-        const result = await (await currentContext()).rebuild();
+        const context = await currentContext();
+        const result = await context.rebuild().catch((error: unknown) => {
+          if (mapped.shortLines.hasLargeFiles) logLargeFileFailure(error);
+          throw error;
+        });
         return {
           outputFiles: (result.outputFiles ?? []).map(toOutput),
           warnings: toMessages(result.warnings),

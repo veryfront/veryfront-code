@@ -8,6 +8,8 @@
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterAll, describe, it } from "#veryfront/testing/bdd.ts";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
+import type { Logger } from "#veryfront/utils/logger/index.ts";
+import { runWithRequestContextAsync } from "#veryfront/utils/logger/request-context.ts";
 import { Buffer } from "node:buffer";
 import type { BundleOptions, BundlerPlugin, TransformOptions } from "veryfront/extensions/bundler";
 
@@ -459,11 +461,56 @@ describe("large generated files", () => {
       assertEquals((await run('export { T, v } from "t.ts";', name)).v, 1);
       assertEquals((await run('import { T, v } from "t.ts"; export { T, v };', name)).v, 1);
     }
+    // Texts that only look like type arguments of a call.
+    for (
+      const text of [
+        'const text = "<p>(x)</p>";',
+        "const text = /<p>(x)/;",
+        "const text = <p>(x)</p>;",
+      ]
+    ) {
+      for (const jsx of ["automatic", "preserve"] as const) {
+        const contents = {
+          "a.tsx": `import { T, v } from "t.ts"; export { T, v }; export ${text}${padding}`,
+          "t.ts": "export type T = 1; export const v = 1;",
+        };
+        const { outputFiles } = await build(contents, {
+          format: "esm",
+          jsx,
+          external: ["react/*"],
+        });
+        assert(outputFiles[0]!.text.includes("(x)"), text);
+      }
+    }
     // Printed as "c < b > (d, 0)", which calls a function in TypeScript.
     const compared = 'export { v } from "t.ts"; const b = 3, c = 2, d = 1;' +
       `export const isLess = [(c < b) > (d, 0), (c < b) > ${"b + ".repeat(40)}b];`;
     assertEquals((await run(compared)).isLess, [true, false]);
     assertEquals((await run("export enum E { A = VALUE }")).E, { A: "hello" });
+  });
+
+  it("logs a failed build with a large file, without its names or text", async () => {
+    const logged: unknown[][] = [];
+    const logger = { warn: (...args: unknown[]) => logged.push(args) } as unknown as Logger;
+    const padding = "\n" + "a = 1;".repeat(4_000);
+    const message = "[ext-bundler-esbuild] Build with a very large file failed";
+    const large = { "a.js": 'import { secret } from "b.js"; secret();' + padding };
+    const small = { "a.js": 'import { secret } from "b.js"; secret();' };
+    const run = async (work: () => Promise<unknown>) => {
+      logged.length = 0;
+      await runWithRequestContextAsync({ logger, requestId: "test" }, async () => {
+        await assertRejects(work);
+      });
+      return logged.slice();
+    };
+    assertEquals(await run(() => build({ ...large, "b.js": "export {};" })), [
+      [message, { reason: "missing-export" }],
+    ]);
+    assertEquals(await run(() => build({ "a.js": ERRORS })), [[message, { reason: "other" }]]);
+    assertEquals(await run(() => bundler.transform({ code: ERRORS, loader: "js" })), [
+      [message, { reason: "other" }],
+    ]);
+    assertEquals(await run(() => build({ ...small, "b.js": "export {};" })), []);
   });
 
   it("prints a file whatever its name is", async () => {
