@@ -995,6 +995,61 @@ describe("observability/tracing/otlp-setup", () => {
       assertEquals(calls.includes("recordException"), true);
       assertEquals(calls.at(-1), "end");
     });
+
+    it("still reports failures when only one of the ids is all zeros", async () => {
+      const { withSpan } = await import("./otlp-setup.ts");
+      const { span, calls } = recordingSpan({ ...invalidContext, spanId: "b7ad6b7169203331" });
+      installSpan(span);
+
+      await withSpan("static.pathname", async () => {
+        throw new Error("not found");
+      }).catch(() => undefined);
+
+      assertEquals(calls.includes("setStatus"), true);
+      assertEquals(calls.includes("recordException"), true);
+    });
+
+    it("reports failures normally when the span context cannot be read", async () => {
+      const { withSpan } = await import("./otlp-setup.ts");
+      const { span, calls } = recordingSpan();
+      span.spanContext = () => {
+        throw new Error("span context unavailable");
+      };
+      installSpan(span);
+      const applicationError = new Error("not found");
+
+      const caught = await withSpan("static.pathname", async () => {
+        throw applicationError;
+      }).catch((error) => error);
+
+      assertStrictEquals(caught, applicationError);
+      assertEquals(calls.includes("setStatus"), true);
+      assertEquals(calls.includes("recordException"), true);
+      assertEquals(calls.at(-1), "end");
+    });
+
+    it("contains a throwing error mapper on an invalid span", async () => {
+      const { withSpan } = await import("./otlp-setup.ts");
+      const { span, calls } = recordingSpan(invalidContext);
+      installSpan(span);
+      const applicationError = new Error("not found");
+
+      const caught = await withSpan(
+        "static.pathname",
+        async () => {
+          throw applicationError;
+        },
+        {},
+        {
+          errorStatus: () => {
+            throw new Error("mapper failed");
+          },
+        },
+      ).catch((error) => error);
+
+      assertStrictEquals(caught, applicationError, "the application error must win");
+      assertEquals(calls, ["end"]);
+    });
   });
 });
 
