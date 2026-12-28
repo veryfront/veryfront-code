@@ -20,6 +20,7 @@ import {
   materializeDependencyArtifactEntries,
   materializeDependencyArtifactGraph,
   readDependencyArtifactModuleSpecifiers,
+  stripTrailingSourceMapComment,
 } from "./dependency-artifact-graph.ts";
 
 export type {
@@ -38,6 +39,7 @@ const PACKAGE_NAME = /^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/;
 const SUBPATH = /^(?:[A-Za-z0-9._~+-]+)(?:\/[A-Za-z0-9._~+-]+)*$/;
 const FAILURE_CODE = /^[a-z][a-z0-9_-]{0,63}$/;
 const MAX_UPSTREAM_REDIRECTS = 5;
+const MAX_CONCURRENT_UPSTREAM_REQUESTS = 16;
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 export interface DependencyArtifactBuildClient {
@@ -371,6 +373,8 @@ function mergeLimits(
 
 interface UpstreamDeadline {
   readonly signal: AbortSignal;
+  /** Settle every active race with this reason and abort their requests. */
+  stop(reason: unknown): void;
   race<T>(operation: () => Promise<T>, cleanup?: (reason: unknown) => void): Promise<T>;
   dispose(): void;
 }
@@ -384,8 +388,8 @@ function upstreamTimeoutError(): DependencyArtifactBuildError {
 
 /**
  * Bounds upstream operations by the internal timeout and the caller's signal.
- * Either one settles the active race at once, even when the operation ignores
- * its AbortSignal, and runs the operation's cleanup once with the stop reason.
+ * Either one settles every active race at once, even when an operation ignores
+ * its AbortSignal, and runs each operation's cleanup once with the stop reason.
  */
 function createUpstreamDeadline(timeoutMs: number, callerSignal?: AbortSignal): UpstreamDeadline {
   if (
@@ -404,7 +408,7 @@ function createUpstreamDeadline(timeoutMs: number, callerSignal?: AbortSignal): 
   const timeoutError = upstreamTimeoutError();
   let stopped = false;
   let disposed = false;
-  let activeOperation: { token: object; cleanup?: (reason: unknown) => void } | undefined;
+  const activeOperations = new Set<{ cleanup?: (reason: unknown) => void }>();
   let rejectStop!: (reason: unknown) => void;
   const stop = new Promise<never>((_resolve, reject) => {
     rejectStop = reject;
@@ -416,12 +420,14 @@ function createUpstreamDeadline(timeoutMs: number, callerSignal?: AbortSignal): 
     if (stopped || disposed) return;
     stopped = true;
     rejectStop(reason);
-    const cleanup = activeOperation?.cleanup;
-    activeOperation = undefined;
-    try {
-      cleanup?.(reason);
-    } catch {
-      // Cancellation is best-effort cleanup; the stop rejection is authoritative.
+    const stoppedOperations = [...activeOperations];
+    activeOperations.clear();
+    for (const { cleanup } of stoppedOperations) {
+      try {
+        cleanup?.(reason);
+      } catch {
+        // Cancellation is best-effort cleanup; the stop rejection is authoritative.
+      }
     }
   };
   const expire = (): void => {
@@ -439,22 +445,27 @@ function createUpstreamDeadline(timeoutMs: number, callerSignal?: AbortSignal): 
 
   return {
     signal,
+    stop(reason: unknown): void {
+      if (stopped || disposed) return;
+      controller.abort(reason);
+      settle(reason);
+    },
     async race<T>(operation: () => Promise<T>, cleanup?: (reason: unknown) => void): Promise<T> {
       if (!stopped && performance.now() >= expiresAt) expire();
       if (stopped) return await stop;
 
-      const token = {};
-      activeOperation = { token, cleanup };
+      const active = { cleanup };
+      activeOperations.add(active);
       try {
         return await Promise.race([operation(), stop]);
       } finally {
-        if (activeOperation?.token === token) activeOperation = undefined;
+        activeOperations.delete(active);
       }
     },
     dispose(): void {
       if (disposed) return;
       disposed = true;
-      activeOperation = undefined;
+      activeOperations.clear();
       clearTimeout(timeout);
       callerSignal?.removeEventListener("abort", onCallerAbort);
     },
@@ -476,7 +487,7 @@ async function fetchSourceModules(
   callerSignal?: AbortSignal,
 ): Promise<Map<string, DependencyArtifactSourceModule>> {
   const modules = new Map<string, DependencyArtifactSourceModule>();
-  let totalBytes = 0;
+  const received: ReceivedBytes = { total: 0 };
   const deadline = createUpstreamDeadline(limits.timeoutMs, callerSignal);
 
   async function fetchAllowedModule(moduleId: string): Promise<{
@@ -540,22 +551,9 @@ async function fetchSourceModules(
     );
   }
 
-  async function visit(moduleId: string, depth: number): Promise<void> {
-    callerSignal?.throwIfAborted();
-    if (modules.has(moduleId)) return;
-    if (depth > limits.maxDepth) {
-      throw new DependencyArtifactBuildError(
-        "graph_depth_limit",
-        "Dependency artifact graph exceeds the depth limit",
-      );
-    }
-    if (modules.size >= limits.maxModules) {
-      throw new DependencyArtifactBuildError(
-        "graph_module_limit",
-        "Dependency artifact graph exceeds the module limit",
-      );
-    }
-
+  async function fetchSourceModule(
+    moduleId: string,
+  ): Promise<{ module: DependencyArtifactSourceModule; importedIds: string[] }> {
     const { response, finalUrl } = await fetchAllowedModule(moduleId);
     callerSignal?.throwIfAborted();
 
@@ -585,7 +583,7 @@ async function fetchSourceModules(
 
     let bytes: Uint8Array<ArrayBuffer>;
     try {
-      bytes = await readBoundedResponseBytes(response, totalBytes, limits, deadline);
+      bytes = await readBoundedResponseBytes(response, received, limits, deadline);
     } catch (error) {
       callerSignal?.throwIfAborted();
       if (
@@ -605,8 +603,6 @@ async function fetchSourceModules(
         "Dependency artifact upstream request failed",
       );
     }
-    totalBytes += bytes.byteLength;
-
     const code = new TextDecoder().decode(bytes);
     if (looksLikeHtmlContent(code)) {
       throw new DependencyArtifactBuildError(
@@ -617,11 +613,11 @@ async function fetchSourceModules(
 
     const module: DependencyArtifactSourceModule = {
       id: moduleId,
-      code,
+      code: contentType === "text/javascript" ? stripTrailingSourceMapComment(code) : code,
       contentType,
       resolutionBaseId: finalUrl,
     };
-    modules.set(moduleId, module);
+    const importedIds: string[] = [];
     for (const specifier of await readDependencyArtifactModuleSpecifiers(module)) {
       callerSignal?.throwIfAborted();
       const resolution = resolveImport(specifier, module);
@@ -632,21 +628,70 @@ async function fetchSourceModules(
           "Dependency artifact contains an import outside its allowed closure",
         );
       }
-      await visit(resolution.moduleId, depth + 1);
+      importedIds.push(resolution.moduleId);
     }
+    return { module, importedIds };
+  }
+
+  async function fetchLevel(moduleIds: readonly string[]): Promise<string[]> {
+    const fetched = new Array<Awaited<ReturnType<typeof fetchSourceModule>>>(moduleIds.length);
+    let nextIndex = 0;
+    const work = async (): Promise<void> => {
+      while (nextIndex < moduleIds.length) {
+        const index = nextIndex++;
+        fetched[index] = await fetchSourceModule(moduleIds[index]!);
+      }
+    };
+    try {
+      await Promise.all(
+        Array.from(
+          { length: Math.min(MAX_CONCURRENT_UPSTREAM_REQUESTS, moduleIds.length) },
+          work,
+        ),
+      );
+    } catch (error) {
+      // The first failure decides the build, so stop the other requests.
+      deadline.stop(error);
+      throw error;
+    }
+    for (const { module } of fetched) modules.set(module.id, module);
+    return fetched.flatMap(({ importedIds }) => importedIds);
   }
 
   try {
-    for (const id of entryIds) await visit(id, 0);
+    let level = [...new Set(entryIds)];
+    // One import level at a time, so a module's depth does not depend on timing.
+    for (let depth = 0; level.length > 0; depth++) {
+      callerSignal?.throwIfAborted();
+      if (depth > limits.maxDepth) {
+        throw new DependencyArtifactBuildError(
+          "graph_depth_limit",
+          "Dependency artifact graph exceeds the depth limit",
+        );
+      }
+      if (modules.size + level.length > limits.maxModules) {
+        throw new DependencyArtifactBuildError(
+          "graph_module_limit",
+          "Dependency artifact graph exceeds the module limit",
+        );
+      }
+      const importedIds = await fetchLevel(level);
+      level = [...new Set(importedIds)].filter((moduleId) => !modules.has(moduleId));
+    }
     return modules;
   } finally {
     deadline.dispose();
   }
 }
 
+/** Bytes received so far, shared by every request of one graph. */
+interface ReceivedBytes {
+  total: number;
+}
+
 async function readBoundedResponseBytes(
   response: Response,
-  currentTotalBytes: number,
+  received: ReceivedBytes,
   limits: DependencyArtifactBuildLimits,
   deadline: UpstreamDeadline,
 ): Promise<Uint8Array<ArrayBuffer>> {
@@ -661,7 +706,7 @@ async function readBoundedResponseBytes(
           "Dependency artifact asset exceeds the size limit",
         );
       }
-      if (currentTotalBytes + declaredLength > limits.maxTotalBytes) {
+      if (received.total + declaredLength > limits.maxTotalBytes) {
         cancelResponseBody(response);
         throw new DependencyArtifactBuildError(
           "graph_total_size_limit",
@@ -684,6 +729,7 @@ async function readBoundedResponseBytes(
       );
       if (done) break;
       size += value.byteLength;
+      received.total += value.byteLength;
       if (size > limits.maxAssetBytes) {
         void reader.cancel().catch(() => undefined);
         throw new DependencyArtifactBuildError(
@@ -691,7 +737,7 @@ async function readBoundedResponseBytes(
           "Dependency artifact asset exceeds the size limit",
         );
       }
-      if (currentTotalBytes + size > limits.maxTotalBytes) {
+      if (received.total > limits.maxTotalBytes) {
         void reader.cancel().catch(() => undefined);
         throw new DependencyArtifactBuildError(
           "graph_total_size_limit",
