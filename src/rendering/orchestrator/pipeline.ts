@@ -1,3 +1,8 @@
+import {
+  serverClientBoundaryCacheScope,
+  serverClientBoundaryScope,
+} from "#veryfront/rendering/rsc/server-jsx/config.ts";
+import { isRSCEnabled } from "#veryfront/utils/feature-flags.ts";
 import { getSSRReactRuntimeCacheScope } from "#veryfront/transforms/esm/http-cache-helpers.ts";
 import { isBun, isNode } from "#veryfront/platform/compat/runtime.ts";
 import {
@@ -129,9 +134,13 @@ import {
   createDependencyPinningSource,
   resolveDependencyPinningSnapshot,
   resolveProjectReactVersion,
+  withDependencyPinningSourceBoundaryMode,
 } from "#veryfront/transforms/esm/package-registry.ts";
 import {
   type ClientPageIslandPlan,
+  hasUseClientDirective,
+  isAppRouterPath,
+  isClientLayout,
   planClientPageIsland,
 } from "#veryfront/rendering/rsc/page-island.ts";
 import { determineClientModuleStrategy } from "#veryfront/rendering/rsc/client-module-strategy.ts";
@@ -490,6 +499,39 @@ export class RenderPipeline {
       config: this.config.config,
       reactPeers,
     });
+  }
+
+  private async usesServerClientBoundaries(
+    pageInfo: EntityInfo,
+    nestedLayouts: LayoutItem[],
+  ): Promise<boolean> {
+    const serverPage = isRSCEnabled(this.config.config) &&
+      isAppRouterPath(
+        pageInfo.entity.path,
+        this.config.projectDir,
+        this.config.directories?.app ?? this.config.config?.directories?.app ?? "app",
+      ) && !hasUseClientDirective(pageInfo.entity.content ?? "", pageInfo.entity.path);
+    const fs = this.config.adapter.fs;
+    if (!serverPage || !fs) return false;
+    // Preserve the existing document hydration path for client layouts. Their
+    // context and server children cannot be reproduced by independent roots.
+    for (const layout of nestedLayouts) {
+      const path = layout.componentPath ?? layout.path;
+      if (path && await isClientLayout({ kind: layout.kind, path }, fs)) return false;
+    }
+    return true;
+  }
+
+  private withBoundaryMode(options: RenderOptions, enabled: boolean): RenderOptions {
+    if (!isRSCEnabled(this.config.config)) return options;
+    return {
+      ...options,
+      dependencyPinningSource: withDependencyPinningSourceBoundaryMode(
+        options.dependencyPinningSource,
+        this.config.projectDir,
+        enabled,
+      ),
+    };
   }
 
   private planClientPageIsland(
@@ -1199,7 +1241,7 @@ export class RenderPipeline {
     const { slug, timing, cacheResult, cacheKey, shouldCache, pipelineStartTime } = input;
     const queryReads = input.options.queryReads ?? new QueryReads();
     queryReads.expectPage();
-    const options: RenderOptions = { ...input.options, queryReads };
+    let options: RenderOptions = { ...input.options, queryReads };
     const pageResolveStart = performance.now();
     const pageInfo = await profilePhase(
       "render.resolve_page",
@@ -1242,6 +1284,12 @@ export class RenderPipeline {
           ),
       );
       timing.layoutCollect = Math.round(performance.now() - layoutCollectStart);
+
+      const clientBoundaries = await this.usesServerClientBoundaries(
+        pageInfo,
+        layoutResult.nestedLayouts,
+      );
+      options = this.withBoundaryMode(options, clientBoundaries);
 
       const isolatedRender = isSSRIsolationEnabled();
       const isolatedRenderSupport = {
@@ -1345,11 +1393,16 @@ export class RenderPipeline {
       }
       timing.dataFetch = Math.round(performance.now() - dataFetchStart);
 
-      const mergedOptions = mergeRenderDataOptions(
-        renderInputOptions,
-        dataFetchingProps,
-        resolvedParams,
-      );
+      const mergedOptions = {
+        ...mergeRenderDataOptions(renderInputOptions, dataFetchingProps, resolvedParams),
+        clientBoundaries,
+        clientBoundaryScope: clientBoundaries
+          ? serverClientBoundaryScope(
+            renderInputOptions.dependencyPinningSource,
+            renderInputOptions.projectId ?? this.config.projectId ?? this.config.projectDir,
+          )
+          : undefined,
+      };
 
       if (isolatedRender) {
         // The project's process gets the whole query and doesn't report what it read.
@@ -1613,9 +1666,12 @@ export class RenderPipeline {
     options = {
       ...options,
       reactPeers,
-      reactRuntimeCacheScope: reactPeers
-        ? await awaitAbortable(getSSRReactRuntimeCacheScope(reactPeers), options?.abortSignal)
-        : undefined,
+      reactRuntimeCacheScope: serverClientBoundaryCacheScope(
+        reactPeers
+          ? await awaitAbortable(getSSRReactRuntimeCacheScope(reactPeers), options?.abortSignal)
+          : undefined,
+        isRSCEnabled(this.config.config),
+      ),
     };
     const pipelineStartTime = performance.now();
     const timing: Record<string, number> = {};
@@ -1788,6 +1844,12 @@ export class RenderPipeline {
       () => this.config.layoutOrchestrator.collectLayouts(pageInfo, options?.abortSignal),
     );
 
+    const clientBoundaries = await this.usesServerClientBoundaries(
+      pageInfo,
+      layoutResult.nestedLayouts,
+    );
+    options = this.withBoundaryMode(options, clientBoundaries);
+
     if (isolatedRender) {
       // Refuse what a request for the page itself refuses, before its data runs.
       await awaitAbortable(
@@ -1896,6 +1958,11 @@ export class RenderPipeline {
       () => this.resolvePageDataCss(slug, options, projectUpdatedAt, dataResolution),
     );
 
+    const requiresFullDocumentNavigation = pageIslandPlan?.serverLayouts.length ||
+        clientBoundaries
+      ? true
+      : undefined;
+
     resolvePageDataLog.debug("Resolved page data", {
       slug,
       pagePath,
@@ -1904,7 +1971,7 @@ export class RenderPipeline {
       appPath,
       errorPath,
       isolatedClientPage: pageIslandPlan ? true : undefined,
-      requiresFullDocumentNavigation: pageIslandPlan?.serverLayouts.length ? true : undefined,
+      requiresFullDocumentNavigation,
       headingsCount: headings.length,
       hasCss: !!css,
       cssAction,
@@ -1929,7 +1996,7 @@ export class RenderPipeline {
       appPath,
       errorPath,
       isolatedClientPage: pageIslandPlan ? true : undefined,
-      requiresFullDocumentNavigation: pageIslandPlan?.serverLayouts.length ? true : undefined,
+      requiresFullDocumentNavigation,
       releaseId: options?.releaseId,
       releaseAssetModules: buildReleaseAssetModules(options?.releaseAssetManifest),
       headings,
