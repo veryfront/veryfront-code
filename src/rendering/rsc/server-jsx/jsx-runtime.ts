@@ -29,9 +29,12 @@ const wrappedComponents = new WeakMap<object, ElementType>();
 // also travels on the wrapper under a shared symbol.
 const AUTHORED_TYPE = Symbol.for("veryfront.server-boundary.authored-type");
 
-function markWrapper(wrapper: object, type: ElementType): void {
+function markWrapper(
+  wrapper: React.ComponentType<Record<string, unknown>>,
+  type: ElementType,
+): void {
   wrappedComponents.set(wrapper, type);
-  (wrapper as Record<symbol, unknown>)[AUTHORED_TYPE] = type;
+  Object.defineProperty(wrapper, AUTHORED_TYPE, { value: type });
 }
 const restrictedHosts = new Set([
   "table",
@@ -94,10 +97,10 @@ function originalType(type: ElementType): ElementType {
 /** Returns the authored type of an element built by this runtime. The wrappers
  * read React context, so a caller that invokes components outside a React
  * render (the RSC tree processor) must unwrap them first. */
-export function unwrapServerBoundaryType<T>(type: T): T {
+export function unwrapServerBoundaryType(type: ElementType): ElementType {
   if (typeof type !== "function") return type;
-  const authored = (type as unknown as Record<symbol, unknown>)[AUTHORED_TYPE];
-  return (authored ?? type) as T;
+  const wrapper = type as typeof type & { [AUTHORED_TYPE]?: ElementType };
+  return wrapper[AUTHORED_TYPE] ?? type;
 }
 
 function clientReference(type: ComponentType, scope: string): string | undefined {

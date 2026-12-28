@@ -4,6 +4,7 @@ import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { renderChildren, renderTree } from "./tree-processor.ts";
 import { treeToHTML } from "./html-generator.ts";
+import { jsx, registerClientComponent } from "../server-jsx/jsx-runtime.ts";
 import * as React from "react";
 import type { ClientComponentMeta, RSCNode } from "../types.ts";
 
@@ -124,6 +125,42 @@ describe("rendering/rsc/server-renderer/tree-processor", () => {
       );
 
       assertEquals(result.type, "client");
+    });
+
+    it("preserves authored client and host types within client boundary children", async () => {
+      function Frame() {
+        return null;
+      }
+      function Counter() {
+        return React.createElement("li", null, "Counter");
+      }
+      registerClientComponent(Frame, "/frame.js#Frame", "nested");
+      registerClientComponent(Counter, "/counter.js#Counter", "nested");
+      const manifest = new Map<string, ClientComponentMeta>([
+        ["Frame", { id: "Frame", path: "/frame.js", exports: ["Frame"] }],
+        ["Counter", { id: "Counter", path: "/counter.js", exports: ["Counter"] }],
+      ]);
+      const refs = new Map<string, string>();
+      const child = jsx(Counter, {});
+      const Context = React.createContext("default");
+      const provider = jsx(Context, {
+        value: "provider",
+        children: React.createElement(Context.Consumer, {
+          children: (value) => React.createElement("span", null, value),
+        }),
+      });
+      const element = jsx(Frame, { children: [child, jsx("ul", { children: child }), provider] });
+
+      const result = await renderTree(element, {}, manifest, refs);
+
+      assertEquals(result.type, "client");
+      const counter: RSCNode = { type: "client", component: "Counter", props: {}, children: [] };
+      assertEquals(result.children, [
+        counter,
+        { type: "server", component: "ul", props: {}, children: [counter] },
+        { type: "html", html: "<span>provider</span>" },
+      ]);
+      assertEquals(refs.get("Counter"), "/counter.js");
     });
 
     it("should handle React fragment elements", async () => {

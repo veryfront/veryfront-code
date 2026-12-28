@@ -196,7 +196,7 @@ async function renderBoundaryChild(
     return { type: "fragment", children: [] };
   }
 
-  const type = child.type;
+  const type = unwrapServerBoundaryType(child.type);
   const props = child.props as Record<string, unknown>;
   if (type === runtimeReact.Fragment) {
     return {
@@ -260,6 +260,10 @@ async function renderBoundaryChild(
       : { type: "fragment", children: renderedChildren };
   }
 
-  const html = await renderToStringAdapter(child, { reactVersion, reactRuntime });
+  const authoredChild = type === child.type ? child : runtimeReact.createElement(
+    type as React.ElementType,
+    { ...props, key: child.key ?? undefined },
+  );
+  const html = await renderToStringAdapter(authoredChild, { reactVersion, reactRuntime });
   return { type: "html", html };
 }
