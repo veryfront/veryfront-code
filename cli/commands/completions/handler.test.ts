@@ -102,7 +102,7 @@ describe("Completions Command", () => {
 
   describe("generateBashCompletions", () => {
     it("adds integration subcommands only at the second argument", () => {
-      const branch = generateBashCompletions().match(/integration\)(.*?) ;;/s)?.[1] ?? "";
+      const branch = /integration\)(.*?) ;;/s.exec(generateBashCompletions())?.[1] ?? "";
       assertStringIncludes(branch, "if [[ $COMP_CWORD -eq 2 ]]");
       assertStringIncludes(branch, `subcommands="${INTEGRATION_SUBCOMMANDS.join(" ")}"`);
       assertStringIncludes(branch, 'compgen -W "$subcommands --project');
@@ -147,7 +147,7 @@ describe("Completions Command", () => {
 
   describe("generateZshCompletions", () => {
     it("completes the first integration argument alongside its flags", () => {
-      const branch = generateZshCompletions().match(/integration\)(.*?) ;;/s)?.[1] ?? "";
+      const branch = /integration\)(.*?) ;;/s.exec(generateZshCompletions())?.[1] ?? "";
       assertStringIncludes(branch, "if (( CURRENT == 2 ))");
       assertStringIncludes(branch, `subcommands="${INTEGRATION_SUBCOMMANDS.join(" ")}"`);
       assertStringIncludes(branch, `_arguments "1:subcommand:($subcommands)" '*:arg:()'`);
@@ -193,7 +193,7 @@ describe("Completions Command", () => {
       const script = generateFishCompletions();
       assertStringIncludes(
         script,
-        `-n '__fish_seen_subcommand_from integration; and test (count (commandline -opc)) -eq 2' -a '${
+        `-n '__fish_seen_subcommand_from integration; and test (count (commandline -opc)) -eq 2' -f -a '${
           INTEGRATION_SUBCOMMANDS.join(" ")
         }'`,
       );

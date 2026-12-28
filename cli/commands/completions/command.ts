@@ -160,7 +160,7 @@ export function generateFishCompletions(): string {
     if (cmd.subcommands?.length) {
       const condition =
         `__fish_seen_subcommand_from ${cmd.name}; and test (count (commandline -opc)) -eq 2`;
-      script += `complete -c veryfront -n '${condition}' -a '${cmd.subcommands.join(" ")}'\n`;
+      script += `complete -c veryfront -n '${condition}' -f -a '${cmd.subcommands.join(" ")}'\n`;
     }
     const flags = extractFishFlags(cmd.options ?? []);
     for (const flag of flags) {
