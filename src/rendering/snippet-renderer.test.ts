@@ -76,25 +76,31 @@ const compileToStubModule: ContentProcessor["compileMdx"] = () =>
  */
 const UNDIALABLE_MODULE_SERVER_URL = "http://127.0.0.1:99999";
 
-/** Seed the snippet cache for one project and return the entry's hash. */
-async function seedSnippet(mdxContent: string, projectSlug: string): Promise<string> {
+const fixtureId = "snippet-cache-project";
+const fixtureDir = "/snippet-cache-project";
+
+async function seedSnippet(
+  mdxContent: string,
+  projectSlug: string,
+  isLocalProject = false,
+): Promise<string> {
   const adapter = createMockAdapter();
   await withContentProcessor(
     compileToStubModule,
     () =>
       renderSnippet(mdxContent, {
         mode: "production",
-        projectDir: "/snippet-cache-project",
+        projectDir: fixtureDir,
         projectSlug,
-        projectId: "snippet-cache-project",
+        projectId: isLocalProject ? undefined : fixtureId,
         adapter,
-        isLocalProject: false,
+        isLocalProject,
         moduleServerUrl: UNDIALABLE_MODULE_SERVER_URL,
       }),
   );
   const hash = (await computeHash(mdxContent + projectSlug)).slice(0, 16);
   assertEquals(
-    getCompiledSnippet(hash) !== undefined,
+    getCompiledSnippet(hash, isLocalProject ? fixtureDir : fixtureId) !== undefined,
     true,
     "seeding must leave the compiled snippet in the cache without dialling a module server",
   );
@@ -319,7 +325,7 @@ describe("rendering/snippet-renderer", () => {
           Error,
           "Dependency pinning snapshot is unavailable: on:unknown",
         );
-        assertEquals(getCompiledSnippet(hash), undefined);
+        assertEquals(getCompiledSnippet(hash, "project-a"), undefined);
       } finally {
         restoreEnv(DEPENDENCY_PINNING_ENV_FLAG, originalFlag);
         clearReactVersionCache();
@@ -413,13 +419,54 @@ describe("rendering/snippet-renderer", () => {
     });
   });
 
+  describe("snippet module requests", () => {
+    async function request(hash: string, projectUUID?: string, isLocalProject = false) {
+      const { serveModule } = await import("#veryfront/modules/server/module-server.ts");
+      return serveModule(
+        new Request(`https://fixture-a.example/_vf_modules/_snippets/${hash}.js`),
+        {
+          projectUUID,
+          projectSlug: "fixture-a",
+          projectId: fixtureDir,
+          projectDir: fixtureDir,
+          adapter: createMockAdapter(),
+          dev: true,
+          isLocalProject,
+        },
+      );
+    }
+
+    it("serves cached snippet modules in their project context", async () => {
+      const hash = await seedSnippet("# Module request", "fixture-a");
+      try {
+        const owner = await request(hash, fixtureId);
+        assertEquals(owner.status, 200);
+        assertStringIncludes(await owner.text(), "Snippet");
+        assertEquals((await request(hash, "another-project")).status, 404);
+        assertEquals(getCompiledSnippet(hash, "another-project"), undefined);
+      } finally {
+        clearSnippetCache();
+      }
+    });
+
+    it("uses the project directory only for explicit local previews", async () => {
+      const hash = await seedSnippet("# Local module", "fixture-a", true);
+      try {
+        assertEquals((await request(hash, undefined, true)).status, 200);
+        assertEquals((await request(hash)).status, 404);
+      } finally {
+        clearSnippetCache();
+      }
+    });
+  });
+
   describe("getCompiledSnippet", () => {
     it("should return undefined for non-existent hash", () => {
-      assertEquals(getCompiledSnippet("nonexistent-hash"), undefined);
+      assertEquals(getCompiledSnippet("nonexistent-hash", fixtureId), undefined);
     });
 
     it("should return undefined for empty hash", () => {
-      assertEquals(getCompiledSnippet(""), undefined);
+      assertEquals(getCompiledSnippet("", fixtureId), undefined);
     });
   });
 
@@ -427,7 +474,7 @@ describe("rendering/snippet-renderer", () => {
     it("should evict every cached snippet", async () => {
       const hash = await seedSnippet("# Global clear", "clear-all-project");
       assertEquals(
-        getCompiledSnippet(hash) !== undefined,
+        getCompiledSnippet(hash, fixtureId) !== undefined,
         true,
         "the snippet must be cached before clearing",
       );
@@ -435,7 +482,7 @@ describe("rendering/snippet-renderer", () => {
       clearSnippetCache();
 
       assertEquals(
-        getCompiledSnippet(hash),
+        getCompiledSnippet(hash, fixtureId),
         undefined,
         "clearSnippetCache must evict every cached snippet",
       );
@@ -444,7 +491,7 @@ describe("rendering/snippet-renderer", () => {
     it("should be idempotent", async () => {
       const hash = await seedSnippet("# Idempotent clear", "clear-idempotent-project");
       assertEquals(
-        getCompiledSnippet(hash) !== undefined,
+        getCompiledSnippet(hash, fixtureId) !== undefined,
         true,
         "the snippet must be cached before clearing",
       );
@@ -453,7 +500,7 @@ describe("rendering/snippet-renderer", () => {
       clearSnippetCache();
 
       assertEquals(
-        getCompiledSnippet(hash),
+        getCompiledSnippet(hash, fixtureId),
         undefined,
         "clearing an already empty cache must leave it empty",
       );
@@ -468,12 +515,12 @@ describe("rendering/snippet-renderer", () => {
       clearSnippetCacheForProject("unknown-project");
 
       assertEquals(
-        getCompiledSnippet(hashA) !== undefined,
+        getCompiledSnippet(hashA, fixtureId) !== undefined,
         true,
         "clearing an unknown project must leave project-a's compiled snippet intact",
       );
       assertEquals(
-        getCompiledSnippet(hashB) !== undefined,
+        getCompiledSnippet(hashB, fixtureId) !== undefined,
         true,
         "clearing an unknown project must leave project-b's compiled snippet intact",
       );
@@ -487,12 +534,12 @@ describe("rendering/snippet-renderer", () => {
       clearSnippetCacheForProject("project-a");
 
       assertEquals(
-        getCompiledSnippet(hashA),
+        getCompiledSnippet(hashA, fixtureId),
         undefined,
         "clearSnippetCacheForProject must evict the target project's compiled snippets",
       );
       assertEquals(
-        getCompiledSnippet(hashB) !== undefined,
+        getCompiledSnippet(hashB, fixtureId) !== undefined,
         true,
         "clearing project-a must leave project-b's compiled snippet intact",
       );

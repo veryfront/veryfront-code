@@ -125,7 +125,8 @@ export class SnippetHandler extends BaseHandler {
           adapter: stableAdapter,
           isLocalProject: ctx.isLocalProject,
           allowHostProjectCodeExecution: isHostProjectCodeExecutionAllowed(ctx),
-          projectId: dependencyIdentity.projectId,
+          // The enriched dependency identity can fall back to a slug.
+          projectId: ctx.projectId,
           contentSourceId: dependencyIdentity.contentSourceId,
           releaseId: dependencyIdentity.releaseId,
           dependencyPinningSource: createHandlerDependencyPinningSource(ctx),
