@@ -1,5 +1,10 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertRejects, assertStrictEquals } from "#veryfront/testing/assert.ts";
+import {
+  assertEquals,
+  assertRejects,
+  assertStrictEquals,
+  assertStringIncludes,
+} from "#veryfront/testing/assert.ts";
 import { VeryfrontError } from "#veryfront/errors";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { ModelRuntime } from "#veryfront/provider";
@@ -132,6 +137,30 @@ describe("agent/runtime-step", () => {
       assertEquals(result.loadedCount, 1);
       assertEquals(state.loadedToolNames.has(name), true);
     }
+  });
+
+  it("keeps a deferred attachment helper discoverable when a provider sibling is core", async () => {
+    const prepared = await prepareAgentRuntimeStep(
+      bootstrapStepInput(["gmail__list_emails"], {
+        resolveRuntimeState: async () => ({
+          systemPrompt: withRuntimeToolInventory("Base", ["veryfront__tool_search"]),
+        }),
+        getAvailableTools: async () => [
+          toolDefinition("gmail__list_emails"),
+          platformToolDefinition("gmail__upload_attachment"),
+          ...Array.from({ length: 21 }, (_, i) => platformToolDefinition(`veryfront__tool_${i}`)),
+        ],
+      }),
+    );
+    assertStringIncludes(systemText(prepared.systemPrompt), "- gmail__: 1 tool");
+    assertEquals(
+      prepared.toolExposurePlan.visible.some((tool) => tool.name === "gmail__list_emails"),
+      true,
+    );
+    assertEquals(
+      prepared.toolExposurePlan.deferred.some((tool) => tool.name === "gmail__upload_attachment"),
+      true,
+    );
   });
 
   it("optional startup schemas intersect the final step catalog and preserve mandatory readers", async () => {

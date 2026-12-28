@@ -408,6 +408,29 @@ it("requires more than a platform attachment helper to suggest a mail namespace"
   assertStringIncludes(custom[0]!.content, "- gmail__: 1 tool");
 });
 
+for (const provider of ["gmail", "outlook"]) {
+  const helper = markTrustedPlatformPolicyToolDefinition({
+    name: `${provider}__upload_attachment`,
+    description: "Save a mail attachment.",
+    parameters: { type: "object" as const, properties: {} },
+  });
+  const deferred = [
+    helper,
+    ...Array.from({ length: 25 }, (_, i) => ({ name: `other__tool_${i}` })),
+  ];
+  const visible = ["veryfront__tool_search", `${provider}__list_emails`];
+  it(`keeps the ${provider} helper discoverable with a callable sibling in hosted inventory`, () => {
+    const content = withRuntimeToolInventory("", visible, deferred)[0]!.content;
+    assertStringIncludes(content, `- ${provider}__: 1 tool`);
+    const removed = withRuntimeToolInventory("", ["veryfront__tool_search"], deferred)[0]!.content;
+    assertEquals(removed.includes(`- ${provider}__:`), false);
+  });
+  it(`keeps the ${provider} helper discoverable with a callable sibling in standalone inventory`, () => {
+    const content = withDeferredToolGroups("", deferred, visible) as string;
+    assertStringIncludes(content, `- ${provider}__: 1 tool`);
+  });
+}
+
 it("lists namespace groups beyond the first twenty deferred tools", () => {
   const deferred = Array.from({ length: 25 }, (_, index) => ({ name: `alpha__tool_${index}` }));
   deferred.push({ name: "outlook__list_mail" });

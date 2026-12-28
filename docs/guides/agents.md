@@ -231,7 +231,8 @@ count reports members still deferred; repeat the group query on the next model
 step to load the next batch. Tools without resource metadata keep their namespace
 group. The platform registers `gmail__upload_attachment` and
 `outlook__upload_attachment` even without a connection. If one of these helpers
-is the only deferred tool for its app, the map omits that group. You can still
+has no other authorized tool for its app, either callable or deferred, the map
+omits that group. A callable provider sibling keeps the helper discoverable. You can still
 look up the helper by name and check the connection with
 `veryfront__search_integrations` when available. Group discovery never changes
 tool authorization.
