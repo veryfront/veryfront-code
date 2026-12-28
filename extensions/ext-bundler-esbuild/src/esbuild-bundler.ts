@@ -21,6 +21,7 @@ import type {
   TransformOptions,
   TransformResult,
 } from "veryfront/extensions/bundler";
+import { logger } from "veryfront/internal/utils/logger";
 import { rebuildContextWithSignal } from "./context-build-lifecycle.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { ChildProcess } from "node:child_process";
@@ -45,15 +46,33 @@ const ObjectPrototypeHasOwnProperty = Object.prototype.hasOwnProperty;
 const ReflectApply = Reflect.apply;
 const ReflectGetOwnPropertyDescriptor = Reflect.getOwnPropertyDescriptor;
 /**
- * Unexpected service-child deaths tolerated before the adapter gives up.
+ * Unexpected service-child deaths tolerated in one burst.
  *
  * The child can be killed by something outside the process (OOM-kill, a
  * container runtime signal). That is recoverable: esbuild respawns the
  * service once its module state is reset, so it must not poison the process
  * the way foreign ownership does. The budget keeps a crash-looping binary
- * from respawning forever.
+ * from respawning forever. A quiet interval replenishes this budget.
  */
 export const MAX_SERVICE_RESTARTS = 3;
+/** A quiet interval restores the burst budget without restarting the adapter. */
+const SERVICE_RESTART_COOLDOWN_MS = 5 * 60_000;
+let lastUnexpectedServiceLoss: number | null = null;
+
+function refreshServiceRestartBudget(): void {
+  if (
+    lastUnexpectedServiceLoss !== null &&
+    performance.now() - lastUnexpectedServiceLoss >= SERVICE_RESTART_COOLDOWN_MS
+  ) {
+    remainingServiceRestarts = MAX_SERVICE_RESTARTS;
+  }
+}
+
+function restartBudgetError(): Error {
+  return new Error(
+    "[ext-bundler-esbuild] esbuild service exited unexpectedly too often; retry after the restart cooldown",
+  );
+}
 /** How often work may run when the service was replaced. */
 const MAX_ATTEMPTS = 4;
 const childProcess = createRequire(import.meta.url)("node:child_process") as {
@@ -415,16 +434,11 @@ function recoverLostService(): Promise<void> {
       uninstallServiceLossSpawnGuard();
       throw error;
     }
-    uninstallServiceLossSpawnGuard();
+    refreshServiceRestartBudget();
     if (!esbuildServiceLostToAnswer && remainingServiceRestarts <= 0) {
-      throw recordOwnershipError(
-        new Error(
-          `esbuild service exited unexpectedly ${
-            MAX_SERVICE_RESTARTS + 1
-          } times (last: ${esbuildServiceLostDetail})`,
-        ),
-      );
+      throw restartBudgetError();
     }
+    uninstallServiceLossSpawnGuard();
     // The budget is for a binary that keeps crashing, not for an answer that nobody can read.
     if (!esbuildServiceLostToAnswer) remainingServiceRestarts -= 1;
     const detail = esbuildServiceLostDetail;
@@ -530,6 +544,8 @@ function recordUnexpectedManagedServiceLoss(
   // permanent ownership error.
   if (service.expectedClose || service.lossRecorded) return;
   service.lossRecorded = true;
+  refreshServiceRestartBudget();
+  lastUnexpectedServiceLoss = performance.now();
   esbuildServiceLost = true;
   esbuildServiceLostToAnswer = service.answerRefused === true;
   esbuildServiceLostDetail = esbuildServiceLostToAnswer
@@ -604,6 +620,7 @@ export function __resetServiceRecoveryForTests(): void {
   esbuildServiceForeignReplacement = null;
   esbuildServiceGeneration = 0;
   remainingServiceRestarts = MAX_SERVICE_RESTARTS;
+  lastUnexpectedServiceLoss = null;
   uninstallServiceLossSpawnGuard();
 }
 
@@ -788,11 +805,24 @@ async function shortenStdin({ options, shortLines }: MappedBundleOptions): Promi
   if (options.stdin) options.stdin = await shortLines.ofOptions();
 }
 
+/** Log a failure with a very large file. The text is fixed, and names no file or source. */
+function logLargeFileFailure(error: unknown): void {
+  const errors = (error as { errors?: { text?: unknown }[] } | null)?.errors;
+  if (!Array.isArray(errors)) return;
+  const isExport = errors.some((item) => String(item?.text).startsWith("No matching export"));
+  logger.warn("[ext-bundler-esbuild] Build with a very large file failed", {
+    reason: isExport ? "missing-export" : "other",
+  });
+}
+
 /** Transform a source, and check a very large one first. */
 async function transformSource(esbuild: EsbuildModule, options: TransformOptions) {
   const { code, ...rest } = options;
   if (needsSourceCheck(code)) {
-    await checkSource(await getEsbuildCommand(esbuild), code, rest);
+    await checkSource(await getEsbuildCommand(esbuild), code, rest).catch((error: unknown) => {
+      logLargeFileFailure(error);
+      throw error;
+    });
     rest.logOverride = withoutWarnings(rest.logOverride);
   }
   return await invokeEsbuild(() => esbuild.transform(code, rest));
@@ -868,6 +898,9 @@ export class EsbuildBundler implements Bundler {
             errors: toMessages(result.errors),
             metafile: result.metafile as Metafile | undefined,
           };
+        } catch (error) {
+          if (mapped.shortLines.hasLargeFiles) logLargeFileFailure(error);
+          throw error;
         } finally {
           await finalizePluginDisposals(mapped);
         }
@@ -931,7 +964,11 @@ export class EsbuildBundler implements Bundler {
         return ctx;
       };
       const rebuild = async () => {
-        const result = await (await currentContext()).rebuild();
+        const context = await currentContext();
+        const result = await context.rebuild().catch((error: unknown) => {
+          if (mapped.shortLines.hasLargeFiles) logLargeFileFailure(error);
+          throw error;
+        });
         return {
           outputFiles: (result.outputFiles ?? []).map(toOutput),
           warnings: toMessages(result.warnings),
@@ -987,18 +1024,11 @@ export class EsbuildBundler implements Bundler {
         uninstallServiceLossSpawnGuard();
         throw error;
       }
+      refreshServiceRestartBudget();
       if (
         esbuildServiceLost && !esbuildServiceLostToAnswer && remainingServiceRestarts <= 0
       ) {
-        const error = recordOwnershipError(
-          new Error(
-            `esbuild service exited unexpectedly ${
-              MAX_SERVICE_RESTARTS + 1
-            } times (last: ${esbuildServiceLostDetail})`,
-          ),
-        );
-        uninstallServiceLossSpawnGuard();
-        throw error;
+        throw restartBudgetError();
       }
       let chargedLostService = false;
       if (esbuildServiceLost) {
@@ -1015,7 +1045,7 @@ export class EsbuildBundler implements Bundler {
       ) {
         // A dead managed child within the restart budget is a crash, which a
         // stop resets anyway; only an exhausted budget still means giving up.
-        recordOwnershipError();
+        throw restartBudgetError();
       }
       const ownershipError = esbuildOwnershipError;
       const disposalError = pluginDisposalError;

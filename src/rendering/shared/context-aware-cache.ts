@@ -701,6 +701,9 @@ export class ContextAwareCacheCoordinator {
     if (result.headers) {
       cloned.headers = { ...result.headers };
     }
+    if (result.ignoresLeftOutParams) {
+      cloned.ignoresLeftOutParams = true;
+    }
 
     return cloned;
   }

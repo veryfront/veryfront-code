@@ -123,6 +123,7 @@ import {
 } from "#veryfront/modules/react-loader/css-import-collector.ts";
 import { joinPrivateAbortSignals } from "#veryfront/security/private-abort.ts";
 import { assembleRenderResult } from "./render-result-assembly.ts";
+import { QueryReads } from "../query-reads.ts";
 import { isContentModulePath } from "#veryfront/routing/api/module-loader/isolated-page-entry.ts";
 import {
   isMdxEsmExportMismatchError,
@@ -231,6 +232,8 @@ interface PageCssResult {
   css: string | undefined;
   cssAction: PageDataResponse["cssAction"] | undefined;
   cssError: string | undefined;
+  /** False when the styles, or their absence, may depend on what the page read. */
+  ignoresLeftOutParams: boolean;
 }
 
 interface FetchedDataResult {
@@ -847,6 +850,11 @@ export class RenderPipeline {
         dataContext,
         options,
       );
+      if (dataResults.length > 0) options.queryReads?.markDependent();
+      // A failed function doesn't say which kind it was.
+      if (dataResults.some(({ serverData, error }) => serverData || error)) {
+        options.queryReads?.markServerData();
+      }
       const responseMetadata = this.applyFetchedDataResults(
         slug,
         dataResults,
@@ -889,6 +897,12 @@ export class RenderPipeline {
     if (dataJobs.length === 0) {
       return { params, pageProps, layoutProps };
     }
+    // A data function gets the whole address.
+    options.queryReads?.markDependent();
+    if (
+      !options.staticDataOnly &&
+      dataJobs.some(({ mod }) => selectsServerData(mod as PageWithData, this.config.mode))
+    ) options.queryReads?.markServerData();
 
     const dataWorkerIdentity = await awaitAbortable(
       this.resolveDataWorkerIdentity(options),
@@ -903,7 +917,13 @@ export class RenderPipeline {
           () =>
             withDeadlineSignal(
               (signal) =>
-                this.fetchHostModuleData(dataJobs, dataContext, signal, dataWorkerIdentity),
+                this.fetchHostModuleData(
+                  dataJobs,
+                  dataContext,
+                  signal,
+                  dataWorkerIdentity,
+                  options.repeatsFailure,
+                ),
               DATA_FETCH_TIMEOUT_MS,
               `Data fetch for ${slug}`,
               dataContext.signal,
@@ -941,6 +961,7 @@ export class RenderPipeline {
     dataContext: DataContext,
     signal: AbortSignal,
     identity: DataWorkerIdentity,
+    repeatsFailure: boolean | undefined,
   ): Promise<FetchedDataResult[]> {
     return Promise.all(dataJobs.map(async (job) => {
       try {
@@ -948,6 +969,7 @@ export class RenderPipeline {
         const fetchOptions: FetchDataOptions = {
           modulePath: jobPath,
           projectDir: this.config.projectDir,
+          repeatsFailure,
           ...identity,
         };
         const result = await this.dataFetcher.fetchData(
@@ -1004,6 +1026,7 @@ export class RenderPipeline {
                     select,
                     prepareModule: () => this.prepareDataModule(job.path, options),
                     timeoutMs: remainingMs,
+                    repeatsFailure: options.repeatsFailure,
                     ...identity,
                   },
                 );
@@ -1216,7 +1239,9 @@ export class RenderPipeline {
     pipelineStartTime: number;
   }): Promise<RenderResult> {
     const { slug, timing, cacheResult, cacheKey, shouldCache, pipelineStartTime } = input;
-    let { options } = input;
+    const queryReads = input.options.queryReads ?? new QueryReads();
+    queryReads.expectPage();
+    let options: RenderOptions = { ...input.options, queryReads };
     const pageResolveStart = performance.now();
     const pageInfo = await profilePhase(
       "render.resolve_page",
@@ -1380,6 +1405,8 @@ export class RenderPipeline {
       };
 
       if (isolatedRender) {
+        // The project's process gets the whole query and doesn't report what it read.
+        queryReads.markDependent();
         const ssrStart = performance.now();
         const identity = await this.resolveIsolatedDataWorkerIdentity(options);
         const clientPage = await awaitAbortable(
@@ -1534,6 +1561,7 @@ export class RenderPipeline {
                 options?.dependencyPinningConfiguredVersions,
                 options?.reactPeers,
                 frameworkProviders,
+                queryReads,
               ),
             {
               "render.slug": slug,
@@ -1616,6 +1644,7 @@ export class RenderPipeline {
         headers: responseHeaders,
         cookies: responseCookies,
         serverData,
+        ignoresLeftOutParams: queryReads.ignoresLeftOutParams,
       });
 
       timing.total = Math.round(performance.now() - pipelineStartTime);
@@ -1699,23 +1728,23 @@ export class RenderPipeline {
       clearSSRModuleCacheForProject(projectId, { preserveActiveTransforms: true });
     }
 
+    const renderWithReads = () => {
+      const queryReads = options?.queryReads ?? new QueryReads();
+      const attempt = {
+        slug,
+        options: { ...options, queryReads },
+        timing,
+        cacheResult,
+        cacheKey,
+        shouldCache,
+        pipelineStartTime,
+      };
+      return queryReads.run(() => this.renderPageAttempt(attempt));
+    };
     const renderOnce = () =>
       withSpan(
         "render.page",
-        async () => {
-          const { result } = await runWithCSSCollector(() => {
-            return this.renderPageAttempt({
-              slug,
-              options,
-              timing,
-              cacheResult,
-              cacheKey,
-              shouldCache,
-              pipelineStartTime,
-            });
-          });
-          return result;
-        },
+        async () => (await runWithCSSCollector(renderWithReads)).result,
         {
           "render.slug": slug,
           "render.project_id": options?.projectId || this.config.projectDir,
@@ -1758,6 +1787,15 @@ export class RenderPipeline {
 
   /** Resolve page data for SPA client-side navigation without rendering HTML. */
   async resolvePageData(slug: string, options?: RenderOptions): Promise<PageDataResponse> {
+    const queryReads = new QueryReads();
+    return await queryReads.run(() => this.resolvePageDataAttempt(slug, queryReads, options));
+  }
+
+  private async resolvePageDataAttempt(
+    slug: string,
+    queryReads: QueryReads,
+    options?: RenderOptions,
+  ): Promise<PageDataResponse> {
     const isolatedRender = isSSRIsolationEnabled();
     setupSSRGlobals();
     const dependencyPinningSource = options?.dependencyPinningSource ??
@@ -1775,6 +1813,7 @@ export class RenderPipeline {
     );
     options = {
       ...options,
+      queryReads,
       dependencyPinningCacheKey: dependencySnapshot.cacheKey,
       dependencyPinningDependencies: dependencySnapshot.dependencies,
       dependencyPinningConfiguredVersions: dependencySnapshot.configuredVersions,
@@ -1914,7 +1953,7 @@ export class RenderPipeline {
       },
     );
 
-    const { css, cssAction, cssError } = await profilePhase(
+    const { css, cssAction, cssError, ignoresLeftOutParams } = await profilePhase(
       "page_data.resolve_css",
       () => this.resolvePageDataCss(slug, options, projectUpdatedAt, dataResolution),
     );
@@ -1965,6 +2004,9 @@ export class RenderPipeline {
       cssAction,
       cssError,
       ...(dataResolution.serverData ? { serverData: true } : {}),
+      ...(queryReads.ignoresLeftOutParams && ignoresLeftOutParams
+        ? { ignoresLeftOutParams: true }
+        : {}),
     };
   }
 
@@ -2051,7 +2093,12 @@ export class RenderPipeline {
     dataResolution: DataResolutionResult,
   ): Promise<PageCssResult> {
     if (this.hasReadyReleaseCss(options)) {
-      return { css: undefined, cssAction: "clear", cssError: undefined };
+      return {
+        css: undefined,
+        cssAction: "clear",
+        cssError: undefined,
+        ignoresLeftOutParams: true,
+      };
     }
 
     const cssCacheKey = getPageCssCacheKey(
@@ -2070,7 +2117,13 @@ export class RenderPipeline {
     const cachedCss = canShareCss ? getCachedPageCss(cssCacheKey) : undefined;
     if (cachedCss) {
       resolvePageDataLog.debug("CSS cache hit", { slug, cssLength: cachedCss.length });
-      return { css: cachedCss, cssAction: undefined, cssError: undefined };
+      // Only styles that don't depend on the request are stored.
+      return {
+        css: cachedCss,
+        cssAction: undefined,
+        cssError: undefined,
+        ignoresLeftOutParams: true,
+      };
     }
 
     let cssSignal: AbortSignal | undefined;
@@ -2094,7 +2147,13 @@ export class RenderPipeline {
       // A cancelled request must fail, not resolve with a CSS error.
       throwIfAborted(options?.abortSignal);
       if (cssSignal?.aborted && error === cssSignal.reason) {
-        return { css: undefined, cssAction: undefined, cssError: undefined };
+        // The page didn't finish, so nobody knows what it would have read.
+        return {
+          css: undefined,
+          cssAction: undefined,
+          cssError: undefined,
+          ignoresLeftOutParams: false,
+        };
       }
       // The page cannot be rendered here, or not now: its data without styles
       // would be cached as a good answer.
@@ -2118,6 +2177,7 @@ export class RenderPipeline {
         css: undefined,
         cssAction: undefined,
         cssError: `CSS generation failed: ${errorMessage}`,
+        ignoresLeftOutParams: false,
       };
     }
   }
@@ -2130,8 +2190,10 @@ export class RenderPipeline {
     cssCacheKey: string | null,
     signal: AbortSignal,
   ): Promise<PageCssResult> {
+    const queryReads = new QueryReads();
     const cssRenderOptions: InternalRenderOptions = {
       ...options,
+      queryReads,
       abortSignal: signal,
       delivery: "string",
       skipCacheCheck: true,
@@ -2145,7 +2207,12 @@ export class RenderPipeline {
     );
 
     if (!renderResult?.html) {
-      return { css: undefined, cssAction: undefined, cssError: undefined };
+      return {
+        css: undefined,
+        cssAction: undefined,
+        cssError: undefined,
+        ignoresLeftOutParams: false,
+      };
     }
 
     let cssAction: PageDataResponse["cssAction"] | undefined;
@@ -2182,8 +2249,16 @@ export class RenderPipeline {
     }
 
     throwIfAborted(signal);
-    if (css && cssCacheKey !== null) cachePageCss(cssCacheKey, css);
-    return { css, cssAction, cssError: undefined };
+    // The key names neither the query nor the data that the page shows.
+    const canStoreCss = queryReads.ignoresLeftOutParams &&
+      options?.queryReads?.ignoresLeftOutParams === true;
+    if (css && cssCacheKey !== null && canStoreCss) cachePageCss(cssCacheKey, css);
+    return {
+      css,
+      cssAction,
+      cssError: undefined,
+      ignoresLeftOutParams: queryReads.ignoresLeftOutParams,
+    };
   }
 
   private hasReadyReleaseCss(options: RenderOptions | undefined): boolean {

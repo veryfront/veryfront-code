@@ -1,5 +1,14 @@
 import type { HTMLMetadata, MDXFrontmatter } from "#veryfront/transforms/mdx/types.ts";
 
+/** Title of a page that declares none. */
+export const DEFAULT_DOCUMENT_TITLE = "Veryfront App";
+
+/** The title of a page, or the default if it is missing or empty. */
+export function resolveDocumentTitle(title: string | undefined): string {
+  if (title) return title;
+  return DEFAULT_DOCUMENT_TITLE;
+}
+
 const RESERVED_KEYS = new Set([
   "title",
   "description",
@@ -23,7 +32,7 @@ export function extractHTMLMetadata(
   }
 
   const metadata: HTMLMetadata = {
-    title: merged.title || "Veryfront App",
+    title: resolveDocumentTitle(merged.title),
     description: merged.description || "",
     viewport: merged.viewport,
     themeColor: merged.themeColor,

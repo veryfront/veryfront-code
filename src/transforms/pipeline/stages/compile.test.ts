@@ -179,6 +179,17 @@ describe("transforms/pipeline/stages/compile", () => {
       );
     });
 
+    it("marks a file whose check did not finish as a tenant build failure", async () => {
+      const failure = new Error("The file takes too long to compile.");
+      failure.name = "SourceCheckError";
+
+      const error = await transformWithBundlerFailure(failure);
+      assertEquals(
+        (error.context as { tenantBuildFailure?: unknown } | undefined)?.tenantBuildFailure,
+        true,
+      );
+    });
+
     it("does not use an inherited esbuild diagnostic collection", async () => {
       const marker = Symbol.for("veryfront.bundler.esbuild-source-diagnostic");
       const previousErrors = Object.getOwnPropertyDescriptor(Error.prototype, "errors");

@@ -1,1 +1,1 @@
-export const SCHEDULE_SUBCOMMANDS = ["list", "run", "activate"] as const;
+export const SCHEDULE_SUBCOMMANDS = ["list", "run", "activate", "pause", "resume"] as const;

@@ -56,6 +56,7 @@ import {
   indexKnowledgeDocument,
   type IndexKnowledgeDocumentInput,
   MAX_INDEX_CHUNKS,
+  PLATFORM_INDEX_WAIT,
 } from "./indexing.ts";
 import {
   buildPartResource,
@@ -1094,7 +1095,7 @@ export async function ingestResolvedSources(
     ) => Promise<void>;
     indexKnowledgeDocument?: (
       input: IndexKnowledgeDocumentInput,
-    ) => Promise<CanonicalKnowledgeIndexReceipt>;
+    ) => Promise<CanonicalKnowledgeIndexReceipt | undefined>;
     eventLogger?: Logger | null;
     signal?: AbortSignal;
   },
@@ -1780,7 +1781,8 @@ export async function knowledgeCommand(
                 apiToken: config.apiToken,
                 projectSlug: config.projectSlug,
                 serviceLayer: "cloud",
-              }, () => indexKnowledgeDocument(indexInput)),
+              }, () =>
+                indexKnowledgeDocument({ ...indexInput, platformIndexWait: PLATFORM_INDEX_WAIT })),
             uploadKnowledgeFile: (remotePath, localPath, metadata, storageKind, expected) =>
               storageKind === "binary"
                 ? putBinaryKnowledgeAsset({

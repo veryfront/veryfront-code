@@ -19,6 +19,7 @@ export interface KnowledgeRetiredPartResult {
 }
 
 export interface KnowledgeIngestFileResult {
+  /** Absent when the platform built the index itself, because the login may not call models. */
   canonicalIndex?: CanonicalKnowledgeIndexReceipt;
   /**
    * The document's position in its source's split, counted from 1, and the

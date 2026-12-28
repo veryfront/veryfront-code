@@ -4,7 +4,12 @@
  * @module server/handlers/request/project-run/observation-request
  */
 
-import { cancelPrivateStream } from "#veryfront/security/private-stream.ts";
+import { privateByteLength } from "#veryfront/security/private-bytes.ts";
+import { privateJsonParse } from "#veryfront/security/private-json.ts";
+import { testPrivateRegExp } from "#veryfront/security/private-regexp.ts";
+import { readOwnDataProperty } from "#veryfront/security/project-locality.ts";
+import { createPrivateTextDecoder } from "#veryfront/security/private-text.ts";
+import { cancelPrivateStream, getPrivateStreamReader } from "#veryfront/security/private-stream.ts";
 import type {
   RunEgressReply,
   RunEventAppend,
@@ -154,4 +159,51 @@ export function requireProjectRunObservationParent(
 /** Release acknowledgement bodies through operations captured before project code runs. */
 export async function cancelAcknowledgementBody({ body }: RunEgressReply): Promise<void> {
   if (body) await cancelPrivateStream(body);
+}
+
+const REJECTION_BODY_MAX_BYTES = 4096;
+const REJECTION_CODE_PATTERN = /^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/;
+
+/**
+ * Read the machine code of a rejected append, then release the body.
+ *
+ * Only a short identifier from a bounded prefix of the body is returned, never
+ * message text, so the code can name a refusal in an error without carrying
+ * request content. Any unreadable or oversized body yields `undefined`.
+ */
+export async function readRejectionCode(reply: RunEgressReply): Promise<string | undefined> {
+  const { body } = reply;
+  if (!body) return undefined;
+  const reader = getPrivateStreamReader(body);
+  try {
+    const decoder = createPrivateTextDecoder("utf-8", { fatal: true });
+    let text = "";
+    let bytes = 0;
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      bytes += privateByteLength(chunk.value);
+      if (bytes > REJECTION_BODY_MAX_BYTES) return undefined;
+      text += decoder.decode(chunk.value, { stream: true });
+    }
+    // Read own data properties only: project code may have patched shared
+    // prototypes, and an inherited getter must never see the parsed body.
+    const parsed: unknown = privateJsonParse(text + decoder.decode());
+    const flat = readOwnDataProperty(parsed, "code");
+    const code = typeof flat === "string"
+      ? flat
+      : readOwnDataProperty(readOwnDataProperty(parsed, "error"), "code");
+    return typeof code === "string" && testPrivateRegExp(REJECTION_CODE_PATTERN, code)
+      ? code
+      : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    try {
+      await reader.cancel();
+    } catch {
+      // The body is already closed.
+    }
+    reader.releaseLock();
+  }
 }
