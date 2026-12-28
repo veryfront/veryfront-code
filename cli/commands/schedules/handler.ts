@@ -6,6 +6,7 @@ import { type ApiClient, createApiClient } from "#cli/shared/config";
 import { withProjectSourceContext } from "#cli/shared/project-source-context";
 import type { ParsedArgs } from "#cli/shared/types";
 import { discoverSchedules, type ScheduleDefinition } from "veryfront/schedule";
+import { sanitizeLogText } from "veryfront/internal/utils/logger";
 import type { InferSchema } from "veryfront/extensions/schema";
 import { defineSchema } from "veryfront/schemas";
 import { getVeryfrontCloudHostBootstrap } from "../../../src/platform/cloud/resolver.ts";
@@ -105,7 +106,11 @@ function formatSchedule(schedule: ListedSchedule): string {
   if (!stored) return `${local} [not stored on main]`;
   const state = stored.health_status?.state;
   const health = state ? `, health: ${state}` : "";
-  return `${local} [stored: ${stored.status}${health}]`;
+  const lastRunAt = stored.health_status?.last_run_at;
+  const lastRun = lastRunAt === undefined
+    ? ""
+    : `, last run: ${sanitizeLogText(lastRunAt ?? "never")}`;
+  return `${local} [stored: ${stored.status}${health}${lastRun}]`;
 }
 
 export async function handleSchedulesCommand(

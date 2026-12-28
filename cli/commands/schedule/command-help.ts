@@ -34,6 +34,7 @@ export const scheduleHelp: CommandHelp = {
   ],
   notes: [
     "Listings show the stored schedule status and health on the main branch when available.",
+    'Each line shows the last run start time when available, or "never" if no start was recorded.',
     "In JSON, storedSchedule contains id, status, and optional health_status with state and last_run_at.",
     "The last_run_at field is null if no run start was recorded.",
     "The CLI returns null for storedSchedule if no match exists and omits it if the lookup is unavailable.",
