@@ -3716,7 +3716,7 @@ async function runBuildInner(
       ...(browserModuleImports.get(logicalPath) ?? []),
     ],
   );
-  for (const logicalPath of [...transformedModules.keys()]) {
+  for (const logicalPath of transformedModules.keys()) {
     if (!reachedModules.has(logicalPath)) transformedModules.delete(logicalPath);
   }
 
