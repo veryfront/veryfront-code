@@ -32,7 +32,7 @@ function requestedPage(endpoint: string, searchParams: URLSearchParams): string 
   const [, transport, page] = /^(render|page|stream)\/(.*)$/.exec(endpoint) ?? [];
   // A stream renders its `page` parameter when it has one, as a path.
   const streamed = transport === "stream" ? searchParams.get("page") : null;
-  return streamed?.replaceAll("\\", "/").replace(/^\//, "") ?? page;
+  return streamed?.replace(/^\//, "") ?? page;
 }
 
 export class RSCHandler extends BaseHandler {

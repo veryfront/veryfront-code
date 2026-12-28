@@ -126,17 +126,13 @@ async function tryExactMatch<T>(
   session: EntityResolutionSession,
   loadPage: PageFileLoader<T>,
 ): Promise<T | null> {
-  const base = slug === "" ? appRoot : join(appRoot, slug);
   const stems = getAppPageStems(slug).map((stem) => join(appRoot, stem));
 
   if (session.hasResolveFile) {
     for (const basePath of stems) {
       const resolvedPath = await session.resolveFile(basePath);
       if (resolvedPath === null) continue;
-      if (
-        !isPageFileOf(resolvedPath, basePath, projectDir) &&
-        !(basePath === base && isPageFileOf(resolvedPath, `${base}/index`, projectDir))
-      ) continue;
+      if (!isPageFileOf(resolvedPath, basePath, projectDir)) continue;
 
       const entity = await loadPage(
         resolvedPath,
@@ -150,8 +146,7 @@ async function tryExactMatch<T>(
     return null;
   }
 
-  const files = stems.includes(base) ? [...stems, join(base, "index")] : stems;
-  const candidates = files.flatMap((stem) =>
+  const candidates = stems.flatMap((stem) =>
     APP_PAGE_EXTENSION_PRIORITY.map((extension) => `${stem}${extension}`)
   );
   for (const candidate of candidates) {

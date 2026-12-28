@@ -22,6 +22,7 @@ import { tryNotFoundFallback } from "../request/ssr/not-found-fallback.ts";
 import { NotFoundHandler } from "../response/not-found.ts";
 import { generateMarkdownHtml } from "./markdown-html-generator.ts";
 import { validateLexicalPath, validatePath, ValidationPresets } from "#veryfront/security";
+import { isPageFileOf } from "#veryfront/utils/route-path-utils.ts";
 import { requiresIsolatedProjectRuntime } from "#veryfront/security/project-locality.ts";
 import { createSourceSnapshotChangedError } from "#veryfront/errors/source-snapshot-change.ts";
 import { isHiddenPath } from "../request/route-visibility-policy.ts";
@@ -153,7 +154,10 @@ export class MarkdownPreviewHandler extends BaseHandler {
         return this.continue();
       }
 
-      const hidden = isHiddenPath(filePath) || isHiddenPath(admittedPath);
+      // An adapter may answer with a page, which has an address of its own.
+      const isOtherFile = resolvedPath !== null &&
+        !isPageFileOf(resolvedPath, filePath.replace(/\.md$/, ""), ctx.projectDir);
+      const hidden = isOtherFile || isHiddenPath(filePath) || isHiddenPath(admittedPath);
 
       let content: string | undefined;
       try {

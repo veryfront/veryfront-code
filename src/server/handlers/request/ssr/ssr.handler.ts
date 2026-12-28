@@ -143,20 +143,9 @@ export class SSRHandler extends BaseHandler {
 
     // Another spelling of an address names no page. The proper address is asked
     // for again, so everything that checks a request sees it.
-    const ownPathname = pathname.replace(/\/{2,}/g, "/").replace(/^\/index\/?$/, "/");
+    const ownPathname = pathname.replace(/\/{2,}/g, "/");
     if (ownPathname !== pathname) {
-      return Promise.resolve(
-        req.method === "GET" || req.method === "HEAD"
-          ? this.respond(
-            this.createResponseBuilder(ctx)
-              .withSecurity(ctx.securityConfig ?? undefined, req)
-              .withCache("no-cache")
-              .withHeaders({ location: ownPathname + url.search })
-              .withStatus(308)
-              .build(),
-          )
-          : this.continue(),
-      );
+      return Promise.resolve(this.redirectToAddress(req, ctx, ownPathname + url.search));
     }
 
     // With WORKER_ISOLATION_SSR the page itself renders in the project worker
@@ -190,6 +179,27 @@ export class SSRHandler extends BaseHandler {
       if (unavailable) return this.respond(unavailable);
       throw error;
     });
+  }
+
+  private redirectToAddress(req: Request, ctx: HandlerContext, location: string): HandlerResult {
+    if (req.method !== "GET" && req.method !== "HEAD") return this.continue();
+    return this.respond(
+      this.createResponseBuilder(ctx)
+        .withSecurity(ctx.securityConfig ?? undefined, req)
+        .withCache("no-cache")
+        .withHeaders({ location })
+        .withStatus(308)
+        .build(),
+    );
+  }
+
+  private pageExists(req: Request, ctx: HandlerContext, slug: string): Promise<boolean> {
+    return new PageResolver({
+      projectDir: ctx.projectDir,
+      projectId: ctx.projectId,
+      config: ctx.config ?? {},
+      adapter: ctx.adapter,
+    }).pageExists(slug, { signal: req.signal });
   }
 
   private setupContextAndRender(
@@ -315,13 +325,7 @@ export class SSRHandler extends BaseHandler {
             () => ensurePreviewDocumentSourceSnapshot(ctx),
           );
           if (reclassified) return reclassified;
-          const resolver = new PageResolver({
-            projectDir: ctx.projectDir,
-            projectId: ctx.projectId,
-            config: ctx.config ?? {},
-            adapter: ctx.adapter,
-          });
-          if (!await resolver.pageExists(slug, { signal: req.signal })) {
+          if (!await this.pageExists(req, ctx, slug)) {
             endRequest(requestId);
             return this.continue();
           }
@@ -354,6 +358,12 @@ export class SSRHandler extends BaseHandler {
           () => ensurePreviewDocumentSourceSnapshot(ctx),
         );
         if (reclassified) return reclassified;
+
+        // Where a dynamic page takes any name, `index` can be one of them.
+        if (slug === "index" && await this.pageExists(req, ctx, "")) {
+          endRequest(requestId);
+          return this.redirectToAddress(req, ctx, `/${url.search}`);
+        }
 
         const postRefreshMemoryStatus = this.ssrService.checkMemoryPressure();
         if (postRefreshMemoryStatus.shouldReject) {
