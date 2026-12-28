@@ -2171,6 +2171,10 @@ function removeMarkedModuleDeclarators(removableDeclarators: Map<Node, Set<Node>
   }
 }
 
+function addReferences(nodes: Node[], names: Set<string>): void {
+  for (const name of nodes.flatMap((node) => [...freeReferencedIdentifiers(node)])) names.add(name);
+}
+
 /** The binding whose method a statement calls or whose property it sets, as in `pool.on(…)`. */
 function configuredBinding(statement: Node): string | undefined {
   if (statement.type !== "ExpressionStatement") return undefined;
@@ -2242,9 +2246,7 @@ function dropUnusedModuleScopeBindings(
 
     const setup = hookOnlySetup(current, decls, hookClosure, pinned);
     if (setup.size > 0) {
-      for (const statement of setup) {
-        for (const name of freeReferencedIdentifiers(statement)) hookClosure.add(name);
-      }
+      addReferences([...setup], hookClosure);
       current = current.filter((statement) => !setup.has(statement));
       continue;
     }
@@ -2284,11 +2286,7 @@ function dropUnusedModuleScopeBindings(
     // Grow the closure through the removed declarations' initialisers, so a
     // chain that only fed the hook (`const RAW = getEnv(); const TOKEN = RAW…`)
     // is pruned end to end while unrelated declarations stay outside it.
-    for (const decl of removedDecls) {
-      for (const name of freeReferencedIdentifiers(decl.declarator ?? decl.statement)) {
-        hookClosure.add(name);
-      }
-    }
+    addReferences(removedDecls.map((decl) => decl.declarator ?? decl.statement), hookClosure);
 
     removeMarkedModuleDeclarators(removableDeclarators);
 
