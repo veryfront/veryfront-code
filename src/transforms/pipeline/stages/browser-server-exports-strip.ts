@@ -2094,6 +2094,30 @@ class ServerExportStripError extends Error {
   }
 }
 
+/** Exports of a content page that the framework reads. */
+const CONTENT_PAGE_EXPORTS = new Set(["frontmatter", "headings", "layout", "metadata"]);
+
+/**
+ * The single declarations an MDX page exports, by their export statement. MDX
+ * has no private declarations, so its exports that only a hook uses are
+ * dropped as the private ones of other modules are.
+ */
+function contentExportsOf(body: Node[], hooks: Set<string>): Map<Node, Node> {
+  const found = new Map<Node, Node>();
+  for (const statement of body) {
+    const declaration = statement.declaration;
+    if (statement.type !== "ExportNamedDeclaration" || !isNode(declaration)) continue;
+    const declarators = declaration.type === "VariableDeclaration"
+      ? declaration.declarations
+      : [declaration];
+    if (!Array.isArray(declarators) || declarators.length !== 1) continue;
+    const name = isNode(declarators[0]) ? nodeName(declarators[0].id) : undefined;
+    if (!name || hooks.has(name) || CONTENT_PAGE_EXPORTS.has(name)) continue;
+    found.set(statement, declaration);
+  }
+  return found;
+}
+
 /**
  * Empty the server-only hooks in `code` and drop the import bindings they were
  * the last user of. Returns `code` unchanged when there is nothing to strip.
@@ -2161,9 +2185,15 @@ export async function stripServerOnlyExports(
   // them. Moving this pass back after compile must restore a later
   // unused-import erasure step or revisit that policy.
   const pinned = jsxPragmaBindings(ast);
+  const contentExports = /\.mdx?$/i.test(filePath ?? "")
+    ? contentExportsOf(body, locals)
+    : new Map<Node, Node>();
+  const declared = body.map((statement) => contentExports.get(statement) ?? statement);
+  const exports = new Map([...contentExports].map(([statement, inner]) => [inner, statement]));
   const pruned = retainLeadingComments(
     body,
-    dropUnusedModuleScopeBindings(body, hookClosure, filePath, pinned),
+    dropUnusedModuleScopeBindings(declared, hookClosure, filePath, pinned)
+      .map((statement) => exports.get(statement) ?? statement),
   );
   setBody(
     ast,

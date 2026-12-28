@@ -2533,6 +2533,30 @@ export function hook() {
         assertStringIncludes(result, "const Low = boot()");
         assertStringIncludes(result, "analytics.ts");
       });
+
+      it("drops what an MDX page exports for its hook only", async () => {
+        const code = [
+          `import { load } from "../lib/data.ts";`,
+          `export const table = ["orders"];`,
+          `export const title = ["Orders"];`,
+          `export const metadata = { list: ["Orders"] };`,
+          `export function unused() {}`,
+          `export function getServerData() { return load(table, title, metadata); }`,
+          `export default function MDXContent() { return title; }`,
+        ].join("\n");
+
+        const result = await stripServerOnlyExports(code, "page.mdx");
+
+        assertNotIncludes(result, "table");
+        assertNotIncludes(result, "load");
+        assertStringIncludes(result, "export const title");
+        assertStringIncludes(result, "export const metadata");
+        assertStringIncludes(result, "export function unused");
+        assertStringIncludes(
+          await stripServerOnlyExports(code, "page.tsx"),
+          "export const table",
+        );
+      });
     });
   });
 });

@@ -248,7 +248,14 @@ client-side navigation. A page without `getServerData` sees an empty object.
 
 ## Client components
 
-By default, components render on the server. Add `'use client'` to make a component interactive:
+Pages and components render on the server first, then run in the browser too, so
+their code is sent to the browser. Read private values in `getServerData` or an
+API route instead.
+
+With [React Server Components](./configuration.md#experimental-features) turned
+on, App Router components stay on the server unless their file starts with
+`"use client"`. Add it to every component that uses state, effects or event
+handlers:
 
 ```tsx
 "use client";
