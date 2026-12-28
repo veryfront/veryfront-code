@@ -215,10 +215,16 @@ export function classifyBrowserModuleSourcePath(
   };
 }
 
-/** Framework-owned project surfaces that are never browser module entrypoints. */
-export function isProtectedBrowserModulePath(
-  logicalPath: string,
+/**
+ * Normalize the path of a module request. Null when the path is protected or not
+ * valid. Read exactly the returned path, so that the checked file is the read one.
+ */
+export function admitBrowserModulePath(
+  requestedPath: string,
   config?: VeryfrontConfig,
-): boolean {
-  return classifyBrowserModuleSourcePath(logicalPath, { config }).protectionReason !== null;
+): string | null {
+  const policy = classifyBrowserModuleSourcePath(requestedPath, { config });
+  if (policy.protectionReason !== null || policy.canonicalPath === null) return null;
+  // A trailing slash names a folder, which the lookup tells apart from a file.
+  return policy.canonicalPath + (requestedPath.endsWith("/") ? "/" : "");
 }

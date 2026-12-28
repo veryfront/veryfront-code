@@ -2,10 +2,14 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
+  admitBrowserModulePath,
   classifyBrowserModuleAbsoluteSourcePath,
   classifyBrowserModuleSourcePath,
-  isProtectedBrowserModulePath,
 } from "./browser-module-admission.ts";
+
+function isProtectedBrowserModulePath(...args: Parameters<typeof admitBrowserModulePath>): boolean {
+  return admitBrowserModulePath(...args) === null;
+}
 
 describe("browser module admission", () => {
   it("protects project metadata and environment files", () => {
@@ -29,7 +33,15 @@ describe("browser module admission", () => {
       assertEquals(classifyBrowserModuleSourcePath(path).protectionReason, "invalid-path", path);
       assertEquals(isProtectedBrowserModulePath(path), true, path);
     }
-    assertEquals(isProtectedBrowserModulePath("lib/@/a.ts"), false);
+    for (
+      const [path, admitted] of [
+        ["lib/@/a.ts", "lib/@/a.ts"],
+        ["lib//./x/../a.ts", "lib/a.ts"],
+        ["lib/a/", "lib/a/"],
+      ] as const
+    ) {
+      assertEquals(admitBrowserModulePath(path), admitted, path);
+    }
   });
 
   it("protects hidden project paths", () => {

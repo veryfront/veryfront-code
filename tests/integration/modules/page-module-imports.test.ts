@@ -293,49 +293,66 @@ describe("modules that pages import", () => {
   });
 
   it("answers a repeated alias with 404", async () => {
-    const dir = await Deno.realPath(await makeTempDir({ prefix: "vf-page-imports-" }));
-    try {
-      const files = {
-        "pages/index.tsx": `export default ({ path }) => <i onClick={() => import(path)} />;`,
-        "lib/a.ts": `export const a = 1;`,
-        "agents/a.ts": `export const a = 1;`,
-        "pages/api/a.ts": `export const a = 1;`,
-      };
-      for (const [path, content] of Object.entries(files)) {
-        // Hosted projects read `@/lib/a.ts` as `lib/a.ts`. The second copy stands in for that.
-        for (const file of [`${dir}/${path}`, `${dir}/@/${path}`]) {
-          await Deno.mkdir(file.replace(/\/[^/]+$/, ""), { recursive: true });
-          await Deno.writeTextFile(file, content);
-        }
+    const button = `import { a } from "../lib/a"; export default ({ path }) =>`;
+    const files = {
+      "pages/index.tsx": `${button} <i>{a}</i>;`,
+      "lib/a.ts": `export const a = 1;`,
+      "agents/a.ts": `export const a = 1;`,
+      "pages/api/a.ts": `export const a = 1;`,
+    };
+    const computed = `${button} <i onClick={() => import(path)}>{a}</i>;`;
+    const plain = await buildRelease({ ...PAGES_PROJECT, config: {} as VeryfrontConfig, files });
+    const preview = { ...plain, projectId: "repeated-alias" };
+    // Hosted projects read `@/lib/a.ts` as `lib/a.ts`. These copies stand in for that.
+    for (const [path, content] of Object.entries(files)) {
+      for (const folder of ["@", "@/@"]) {
+        const file = `${plain.dir}/${folder}/${path}`;
+        await Deno.mkdir(file.replace(/\/[^/]+$/, ""), { recursive: true });
+        await Deno.writeTextFile(file, content);
       }
+    }
+    try {
       for (
-        const [path, expected] of [
-          ["lib/a.js", 200],
-          ["@/lib/a.js", 200],
-          ["@/agents/a.js", 404],
-          ["@/@/lib/a.js", 404],
-          ["@/@/agents/a.js", 404],
-          ["@/@/pages/api/a.js", 404],
-          ["@//@/agents/a.js", 404],
-          ["components/@/agents/a.js", 404],
-          ["lib/@/agents/a.js", 404],
+        const [release, mode, page] of [
+          [plain, "production", files["pages/index.tsx"]],
+          [plain, "preview", files["pages/index.tsx"]],
+          [preview, "preview", computed],
         ] as const
       ) {
-        const response = await serveModule(new Request(`http://localhost/_vf_modules/${path}`), {
-          projectId: "repeated-alias",
-          projectDir: dir,
-          adapter: denoAdapter,
-          dev: false,
-          mode: "preview",
-          isLocalProject: false,
-          isProxyMode: true,
-          config: {} as VeryfrontConfig,
-        });
-        await response.body?.cancel();
-        assertEquals([path, response.status], [path, expected]);
+        await Deno.writeTextFile(`${plain.dir}/pages/index.tsx`, page);
+        for (const path of ["lib/a.js", "@/lib/a.js"]) {
+          assertEquals([path, (await requestModule(release, path, mode)).status], [path, 200]);
+        }
+        for (const file of ["agents/a.js", "pages/api/a.js"]) {
+          for (
+            const start of [
+              "",
+              "@/",
+              "@/@/",
+              "@/@/@/",
+              "@//@/",
+              "@/./@/",
+              "@/x/../@/",
+              "@/x/%2e%2e/@/",
+              "@/%2e/@/",
+              "@/@%2f",
+              "@/@\\",
+              "%40/",
+              "@/%40/",
+              "%40/@/",
+              "components/@/",
+              "lib/@/",
+              "_vf_modules/@/@/",
+            ]
+          ) {
+            const { status, body } = await requestModule(release, start + file, mode);
+            assertEquals([mode, start + file, status], [mode, start + file, 404]);
+            assertEquals(body.includes("const a"), false);
+          }
+        }
       }
     } finally {
-      await Deno.remove(dir, { recursive: true });
+      await Deno.remove(plain.dir, { recursive: true });
     }
   });
 

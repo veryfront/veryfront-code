@@ -4,6 +4,7 @@ import { FILE_NOT_FOUND, VeryfrontError } from "#veryfront/errors";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
+import { isPrivateRouteFolder } from "#veryfront/release-assets/route-path.ts";
 import type { EntityInfo } from "#veryfront/types";
 import {
   type EntityResolutionOptions,
@@ -246,7 +247,7 @@ export class PageResolver {
 
         const isRouteGroup = dirName.startsWith("(");
         const isParallelRoute = dirName.startsWith("@");
-        const isPrivateFolder = dirName.startsWith("_");
+        const isPrivateFolder = isPrivateRouteFolder(dirName);
 
         if (isParallelRoute || isPrivateFolder) {
           continue;

@@ -23,6 +23,7 @@ import {
 } from "#veryfront/release-assets/project-imports.ts";
 import {
   configuredRoutePath,
+  isPrivateRouteFolder,
   routeForConfiguredPage,
 } from "#veryfront/release-assets/route-path.ts";
 import {
@@ -95,9 +96,11 @@ const LAYOUT_EXTENSIONS = ["mdx", "md", "tsx", "jsx", "ts", "js"];
 const LAYOUT_FILE = /(?:^|\/)layout\.(?:mdx|md|tsx|jsx|ts|js)$/;
 const APP_ROUTER_FILE =
   /(?:^|\/)(?:page|layout|template|loading|error|global-error|not-found|default)\.(?:mdx|md|tsx|jsx|ts|js)$/;
-/** A folder in the App Router directory that holds no routes. */
-const PRIVATE_FOLDER = /(?:^|\/)_[^/]*\//;
 const MDX_PROJECT_DIR = "/project";
+
+function isAppRouterFile(path: string): boolean {
+  return APP_ROUTER_FILE.test(path) && !path.split("/").slice(0, -1).some(isPrivateRouteFolder);
+}
 const READ_CONCURRENCY = 16;
 const MAX_CACHED_FILES = 20_000;
 
@@ -773,7 +776,7 @@ class BrowserModuleCollector {
     const pages: string[] = [];
     for (const path of this.#paths) {
       const appPath = configuredRoutePath(path, directories, "app");
-      if (appPath !== null && APP_ROUTER_FILE.test(appPath) && !PRIVATE_FOLDER.test(appPath)) {
+      if (appPath !== null && isAppRouterFile(appPath)) {
         this.#add(path, rscEnabled ? "server" : "browser");
         pages.push(path);
         continue;

@@ -111,8 +111,8 @@ import {
 } from "#veryfront/server/shared/browser-module-bundler.ts";
 import { ensureDefaultParserContracts } from "#veryfront/extensions/parser/defaults.ts";
 import {
+  admitBrowserModulePath,
   classifyBrowserModuleAbsoluteSourcePath,
-  isProtectedBrowserModulePath,
 } from "./browser-module-admission.ts";
 import { acceptsModule, getBrowserModules, isRouteModule } from "./project-browser-modules.ts";
 import { isRSCEnabled } from "#veryfront/utils/feature-flags.ts";
@@ -700,18 +700,18 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
       if (kind.kind === "cross-project-versioned" || kind.kind === "cross-project-latest") {
         const crossProjectSlug = kind.slug;
         const crossVersion = kind.kind === "cross-project-versioned" ? kind.version : "latest";
-        const crossPath = kind.path;
 
-        if (!crossProjectSlug || !crossPath) {
+        if (!crossProjectSlug || !kind.path) {
           return moduleNotFound(method, "Invalid cross-project import path");
         }
 
         // The remote project's configuration is unavailable here, so enforce
         // the framework-owned default private roots before any registry fetch.
-        if (isProtectedBrowserModulePath(crossPath)) {
+        const crossPath = admitBrowserModulePath(kind.path);
+        if (crossPath === null) {
           logger.warn("Rejected protected cross-project browser module path", {
             project: crossProjectSlug,
-            path: crossPath,
+            path: kind.path,
           });
           return moduleRejected(method);
         }
@@ -829,13 +829,20 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
 
       // dev-module path (kind.kind === "dev-module")
 
-      let modulePath = url.pathname.replace(DEV_MODULE_PREFIX, "");
-      modulePath = modulePath.replace(/^\/+/, "");
-      if (modulePath.startsWith("_vf_modules/")) {
-        modulePath = modulePath.slice("_vf_modules/".length);
+      let requestedPath = url.pathname.replace(DEV_MODULE_PREFIX, "");
+      requestedPath = requestedPath.replace(/^\/+/, "");
+      if (requestedPath.startsWith("_vf_modules/")) {
+        requestedPath = requestedPath.slice("_vf_modules/".length);
       }
-      if (modulePath.startsWith("@/")) modulePath = modulePath.slice(2);
+      if (requestedPath.startsWith("@/")) requestedPath = requestedPath.slice(2);
 
+      const modulePath = admitBrowserModulePath(requestedPath, options.config);
+      if (modulePath === null) {
+        logger.warn("Rejected protected project path from browser module endpoint", {
+          modulePath: requestedPath,
+        });
+        return moduleRejected(method);
+      }
       const filePathWithoutExt = modulePath.replace(/\.(?:mjs|js)$/i, "");
 
       let projectSlug = options.projectSlug ?? url.searchParams.get("project");
@@ -847,13 +854,6 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
       }
 
       const isSSR = isSSRModuleRequest(req, url, options);
-      if (isProtectedBrowserModulePath(modulePath, options.config)) {
-        logger.warn("Rejected protected project path from browser module endpoint", {
-          modulePath,
-        });
-        return moduleRejected(method);
-      }
-
       const requiresProductionManifestAdmission = !isSSR &&
         options.mode === "production" &&
         options.isLocalProject !== true &&
