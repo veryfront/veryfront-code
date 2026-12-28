@@ -246,6 +246,7 @@ const PROCESS_ISOLATED_TEST_FILES = new Set([
   // that window is attributed to the worker and breaches its 512 MiB budget.
   "tests/integration/rendering/isolated-error-pages.test.ts",
   "tests/integration/rendering/isolated-app-router.test.ts",
+  "tests/integration/rendering/isolated-client-pages.test.ts",
   "tests/integration/rendering/isolated-page-framework-imports.test.ts",
   "tests/integration/rendering/isolated-page-packages.test.ts",
   "tests/integration/rendering/isolated-page-render.test.ts",
