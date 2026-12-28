@@ -176,7 +176,6 @@ async function preparedRouteOptions(
     modulePath: "/test/project/handler.ts",
     projectDir: "/test/project",
     isLocalProject: false,
-    allowHostAgentHandoff: false,
   };
 }
 

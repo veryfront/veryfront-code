@@ -22,6 +22,7 @@ import { resolveVisibleRegistryTool } from "#veryfront/agent/runtime/tool-helper
 import type { Agent, AgentConfig, AgentSystem } from "#veryfront/agent/types.ts";
 import type { Prompt } from "#veryfront/prompt";
 import type { WorkerHostServices } from "#veryfront/security/sandbox/worker-types.ts";
+import { markWorkerAgentRefusal, setAgentStartCheck } from "./worker-agent-refusal.ts";
 import { confirmToolStart } from "#veryfront/tool/approval-start-gate.ts";
 import { isToolVisibleTo } from "#veryfront/tool/executor.ts";
 import { dynamicTool, type DynamicToolConfig } from "#veryfront/tool/factory.ts";
@@ -278,6 +279,7 @@ function createAgentStandIn(description: AgentDescription, run: RunWorkerAgentWo
  * gets the same refusal as a hosted run.
  */
 export function checkAgentWhenStarted(agent: Agent): void {
+  setAgentStartCheck(agent, () => assertWorkerAgentSupported(agent));
   const { generate, stream, respond } = agent;
   const checked = <Input, Output>(start: (input: Input) => Promise<Output>) =>
   async (
@@ -324,7 +326,9 @@ export async function loadWorkerAgentModule(
 
 /** A client error, so its detail reaches whoever started the run. */
 function createRefusal(agentName: string, settings: readonly string[]): Error {
-  return INVALID_ARGUMENT.create({ detail: `Agent "${agentName}" ${cannotRun(settings)}` });
+  return markWorkerAgentRefusal(
+    INVALID_ARGUMENT.create({ detail: `Agent "${agentName}" ${cannotRun(settings)}` }),
+  );
 }
 
 function cannotRun(settings: readonly string[]): string {

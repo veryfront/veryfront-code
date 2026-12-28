@@ -5,7 +5,6 @@
  */
 
 import { appComponentBlocker } from "./app-component.ts";
-import { appRouterBlocker } from "./app-router.ts";
 import { clientIslandBlocker } from "./client-island.ts";
 import { contentLayoutBlocker, contentPageBlocker, frontmatterLayoutBlocker } from "./content.ts";
 import { dependencyBlocker } from "./dependencies.ts";
@@ -20,7 +19,6 @@ const CHECKS: readonly IsolatedRenderBlockerCheck[] = [
   contentPageBlocker,
   frontmatterLayoutBlocker,
   contentLayoutBlocker,
-  appRouterBlocker,
   dependencyBlocker,
   appComponentBlocker,
   clientIslandBlocker,

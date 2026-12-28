@@ -84,6 +84,13 @@ streams the AG-UI response. The `context` value must be plain data. The
 tools with a `sessionManager`, run route code during the stream, so an isolated
 route that uses them answers `501`.
 
+A server that many projects share runs such an agent only with
+`WORKER_ISOLATION_AGENTS=1` and in a process of the project's own, as described
+below. Without them the route answers `503`. An agent with settings the project
+worker cannot provide answers `501`, and the host's log names them.
+Of the route's `context`, only `userId` reaches the run there; the server sets
+everything else.
+
 With `WORKER_ISOLATION_AGENTS=1`, the project worker evaluates agent, tool and
 prompt modules. The host still runs the agent loop, model calls and tool approvals,
 and sends each tool call to the worker. An agent run fails with an error that
