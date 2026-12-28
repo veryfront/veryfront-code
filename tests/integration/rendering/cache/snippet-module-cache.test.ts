@@ -9,7 +9,10 @@ import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { deleteEnv, getHostEnv, setEnv } from "#veryfront/platform/compat/process.ts";
 import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { clearSnippetCache, getCompiledSnippet } from "#veryfront/rendering/snippet-renderer.ts";
+import {
+  clearSnippetCacheForProject,
+  getCompiledSnippet,
+} from "#veryfront/rendering/snippet-renderer.ts";
 
 describe("shared snippet cache", () => {
   it("serves compiled modules in their project context", async () => {
@@ -79,7 +82,7 @@ describe("shared snippet cache", () => {
       assertStringIncludes(await owner.text(), "Snippet");
       assertEquals(getCompiledSnippet(hash, ownerId), code);
     } finally {
-      clearSnippetCache();
+      clearSnippetCacheForProject("fixture-a");
       if (oldBackend === undefined) deleteEnv("VF_CACHE_BACKEND");
       else setEnv("VF_CACHE_BACKEND", oldBackend);
       if (oldDir === undefined) deleteEnv("VF_DISK_CACHE_DIR");

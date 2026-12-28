@@ -445,7 +445,7 @@ describe("rendering/snippet-renderer", () => {
         assertEquals((await request(hash, "another-project")).status, 404);
         assertEquals(getCompiledSnippet(hash, "another-project"), undefined);
       } finally {
-        clearSnippetCache();
+        clearSnippetCacheForProject("fixture-a");
       }
     });
 
@@ -455,7 +455,7 @@ describe("rendering/snippet-renderer", () => {
         assertEquals((await request(hash, undefined, true)).status, 200);
         assertEquals((await request(hash)).status, 404);
       } finally {
-        clearSnippetCache();
+        clearSnippetCacheForProject("fixture-a");
       }
     });
   });
