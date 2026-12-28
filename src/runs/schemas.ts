@@ -159,6 +159,7 @@ const getScheduleReferenceSchema = defineSchema((v) =>
     }),
     definition_source: v.enum(["manual", "source"] as const),
     source_trigger_id: v.string().nullable(),
+    runtime_target_kind: getRunRuntimeTargetKindSchema().optional(),
     timeout_seconds: v.number().int().positive(),
   })
 );

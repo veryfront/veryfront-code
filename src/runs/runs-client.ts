@@ -447,7 +447,8 @@ export class VeryfrontRunsClient {
     const schedule = listed.data.find((candidate) =>
       candidate.status === "active" &&
       candidate.definition_source === "source" &&
-      candidate.source_trigger_id === input.sourceTriggerId
+      candidate.source_trigger_id === input.sourceTriggerId &&
+      candidate.runtime_target_kind !== "preview_branch"
     );
     if (!schedule) {
       const source = await this.listSourceSchedules(projectReference);
