@@ -12767,7 +12767,11 @@ describe("project run inference credential header", () => {
             }
             if (finish) finishKeys.push(new Headers(init?.headers).get("idempotency-key"));
             if (finish && outcome === "end500") {
-              return Promise.resolve(new Response(null, { status: 500 }));
+              return Promise.resolve(
+                Response.json({ code: "RUN_STORE_UNAVAILABLE", message: "private detail" }, {
+                  status: 500,
+                }),
+              );
             }
             if (
               finish && (outcome === "end520exhausted" ||
@@ -12805,7 +12809,11 @@ describe("project run inference credential header", () => {
       if (outcome === "end500") {
         assertEquals(entered, true);
         // Mandatory evidence failure takes precedence over the business error it could not persist.
-        assertStringIncludes(responseBody.error, "Project run observation append failed (500)");
+        assertStringIncludes(
+          responseBody.error,
+          "Project run observation append failed (500): RUN_STORE_UNAVAILABLE",
+        );
+        assertEquals(String(responseBody.error).includes("private detail"), false);
         assertEquals(String(responseBody.error).includes("Failed after 2 lines"), false);
         assertEquals(finishKeys.length, 1); // not a transient status: never retried
         return;
@@ -22417,6 +22425,9 @@ describe("knowledge ingest progress persistence", () => {
     { rejection: "403", keepsResult: false },
     { rejection: "404", keepsResult: false },
     { rejection: "409", keepsResult: false },
+    // The status alone refuses authority; a body that never finishes must not
+    // let the observation deadline turn that into an ordinary lost event.
+    { rejection: "403-stalled", keepsResult: false },
   ];
 
   for (const { rejection, keepsResult } of outcomes) {
@@ -22479,6 +22490,16 @@ describe("knowledge ingest progress persistence", () => {
               if (events.some((event) => event.kind === "knowledge_ingest_progress")) {
                 progressAttempts++;
                 if (rejection === "network") throw new TypeError("connection reset");
+                if (rejection === "403-stalled") {
+                  return new Response(
+                    new ReadableStream({
+                      start(controller) {
+                        controller.enqueue(new TextEncoder().encode('{"code":"FORBID'));
+                      },
+                    }),
+                    { status: 403 },
+                  );
+                }
                 return new Response(null, { status: Number(rejection) });
               }
               cursor += events.length;
@@ -22511,7 +22532,9 @@ describe("knowledge ingest progress persistence", () => {
         assertEquals(payload.result, undefined);
         assertStringIncludes(
           String(payload.error),
-          `Project run observation append failed (${rejection})`,
+          rejection === "403-stalled"
+            ? "Project run observation append timed out"
+            : `Project run observation append failed (${rejection})`,
         );
       },
     );

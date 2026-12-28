@@ -9,6 +9,7 @@ import {
   type IntegrationSelectedReadiness,
 } from "veryfront/integrations";
 import { setJsonMode } from "../../shared/json-output.ts";
+import { parseCliArgs } from "#cli/shared/args";
 import { handleIntegrationCommand } from "./handler.ts";
 
 describe("integration CLI envelopes", () => {
@@ -320,7 +321,7 @@ describe("integration subcommand usage", () => {
       assertEquals(error.slug, "invalid-argument");
       assertEquals(error.exitCode, 2);
       assertEquals(
-        error.message.includes("list, get, connections, tools, status, connect, call"),
+        error.message.includes("list, get, connections, tools, status, connect, call, disconnect"),
         true,
       );
       assertEquals(error.message.includes("veryfront integration --help"), true);
@@ -355,6 +356,26 @@ describe("integration subcommand usage", () => {
       assertEquals(resolutions, 1);
     });
   }
+});
+
+describe("integration disconnect", () => {
+  it("requires --connection before resolving configuration or creating a client", async () => {
+    let resolutions = 0;
+    const error = await assertRejects(
+      () =>
+        handleIntegrationCommand(parseCliArgs(["integration", "disconnect", "github"]), {
+          resolveConfig: () => {
+            resolutions++;
+            throw new Error("Unexpected configuration resolution");
+          },
+        }),
+      VeryfrontError,
+      "--connection",
+    );
+    assertInstanceOf(error, VeryfrontError);
+    assertEquals(error.exitCode, 2);
+    assertEquals(resolutions, 0);
+  });
 });
 
 describe("integration status output", () => {
