@@ -41,6 +41,13 @@ describe("transforms/mdx/esm-module-loader/loader-helpers", () => {
       );
     });
 
+    it("finds side-effect _vf_modules imports", () => {
+      const result = findVfModuleImports('import "/_vf_modules/lib/setup.ts";');
+      assertEquals(result.length, 1);
+      assertEquals(result[0]!.path, "_vf_modules/lib/setup.ts");
+      assertEquals(result[0]!.isSideEffect, true);
+    });
+
     it("finds dynamic _vf_modules imports and flags them", () => {
       const code = `const m = await import("/_vf_modules/lib/utils.js");`;
       const result = findVfModuleImports(code);

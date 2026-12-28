@@ -219,6 +219,18 @@ describe("html/html-injection", () => {
       );
     });
 
+    it("includes MDX headings for client boundaries in a full document", () => {
+      const headings = [{ level: 2, id: "intro", text: "Introduction" }];
+      const html = injectHTMLContent(baseTemplate, "", minMeta, {
+        mode: "production",
+        slug: "test",
+        pagePath: "/app/page.mdx",
+        clientBoundaries: true,
+        headings,
+      });
+      assertEquals(extractHydrationData(html).headings, headings);
+    });
+
     it("uses prepared hydration data and its runtime", () => {
       for (const mode of ["production", "development"]) {
         const html = injectHTMLContent(baseTemplate, "<p>content</p>", minMeta, {

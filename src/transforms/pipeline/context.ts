@@ -1,3 +1,8 @@
+import { usesServerClientBoundaries } from "#veryfront/rendering/rsc/server-jsx/config.ts";
+import {
+  projectModuleRelativePath,
+  SERVER_JSX_IMPORT_SOURCE,
+} from "#veryfront/rendering/rsc/server-jsx/source.ts";
 import { resolveInstalledReactRange } from "#veryfront/platform/compat/react-paths.ts";
 import { computeShortContentHash } from "../esm/transform-utils.ts";
 import { DEFAULT_REACT_VERSION } from "../esm/react-cdn.ts";
@@ -35,7 +40,11 @@ function buildContext(
     moduleServerOrigin: options.moduleServerOrigin,
     vendorBundleHash: options.vendorBundleHash,
     apiBaseUrl: options.apiBaseUrl,
-    jsxImportSource: options.jsxImportSource ?? "react",
+    jsxImportSource: target === "ssr" && (options.jsxImportSource ?? "react") === "react" &&
+        usesServerClientBoundaries(options.dependencyPinningSource) &&
+        projectModuleRelativePath(filePath, projectDir) !== null
+      ? SERVER_JSX_IMPORT_SOURCE
+      : options.jsxImportSource ?? "react",
     timing: new Map(),
     debug: false,
     metadata: new Map(),

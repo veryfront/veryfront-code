@@ -425,9 +425,11 @@ the next model step.
 
 Search ranks an exact tool name first, then an exact action after a namespace.
 For example, `get run` ranks `veryfront__get_run` ahead of
-`veryfront__get_run_event`. A phrase query returns
-up to five matches. A group query returns up to ten. The `search`, `query`
-and `names` modes include a compact signature when the runtime can summarize
+`veryfront__get_run_event`. Use `search` to preview up to ten matches without
+loading tools. If more names match, `remaining` counts the additional distinct
+names. Narrow the phrase or browse `inventory` to find other tools.
+Use `query` to load up to five phrase matches or ten group members.
+The `search`, `query` and `names` modes include a compact signature when the runtime can summarize
 the inputs. For example, `(user_id: string, project_reference?: string)`
 means you must supply `user_id` and can omit `project_reference`. Use the loaded
 tool definition on the next step for the full input constraints.
