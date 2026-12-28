@@ -29,14 +29,12 @@ import type { VeryfrontConfig } from "#veryfront/config";
 import { collectFiles } from "#veryfront/utils/file-discovery.ts";
 import { importDiscoveryModule } from "#veryfront/discovery/module-import.ts";
 import type { WorkflowDefinition } from "../types.ts";
-import { captureWorkflowDefinition } from "../executor/workflow-definition-snapshot.ts";
-import { isProxyWithoutHooks } from "#veryfront/platform/compat/error-introspection.ts";
+import { extractWorkflowDefinition } from "./workflow-exports.ts";
 import { snapshotThrowableDiagnostic } from "#veryfront/errors/safe-diagnostics.ts";
 import { INVALID_ARGUMENT } from "#veryfront/errors";
 import { normalizeProjectRelativeDiscoveryPath } from "#veryfront/utils/discovery-path-policy.ts";
 
 const logger = baseLogger.component("workflow-discovery");
-const arrayIsArray = Array.isArray;
 const arrayJoin = Array.prototype.join;
 const arrayPush = Array.prototype.push;
 const arraySlice = Array.prototype.slice;
@@ -45,7 +43,6 @@ const MapConstructor = Map;
 const mapHas = Map.prototype.has;
 const mapSet = Map.prototype.set;
 const objectEntries = Object.entries;
-const objectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const reflectApply = Reflect.apply;
 
 function append<T>(values: T[], value: T): void {
@@ -114,45 +111,6 @@ export interface WorkflowDiscoveryResult {
 
   /** Errors encountered during discovery */
   errors: Array<{ filePath: string; error: string }>;
-}
-
-function isWorkflowDefinitionCandidate(value: unknown): value is WorkflowDefinition {
-  if (
-    typeof value !== "object" || value === null || arrayIsArray(value) ||
-    isProxyWithoutHooks(value)
-  ) {
-    return false;
-  }
-  try {
-    return objectGetOwnPropertyDescriptor(value, "id") !== undefined &&
-      objectGetOwnPropertyDescriptor(value, "steps") !== undefined;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Extract workflow definition from a module export
- */
-function extractWorkflowDefinition(value: unknown): WorkflowDefinition | null {
-  if (
-    typeof value !== "object" || value === null || arrayIsArray(value) ||
-    isProxyWithoutHooks(value)
-  ) {
-    return null;
-  }
-
-  let candidate: unknown = value;
-  const definitionDescriptor = objectGetOwnPropertyDescriptor(value, "definition");
-  if (definitionDescriptor !== undefined) {
-    if (!("value" in definitionDescriptor)) {
-      throw new TypeError("Workflow wrapper definition must be a data property");
-    }
-    candidate = definitionDescriptor.value;
-  }
-
-  if (!isWorkflowDefinitionCandidate(candidate)) return null;
-  return captureWorkflowDefinition(candidate, { allowEmptySteps: true });
 }
 
 function finalizeWorkflowDiscoveryResult(

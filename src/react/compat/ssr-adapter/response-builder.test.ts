@@ -1,4 +1,10 @@
-import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import { renderToStreamAdapter } from "./stream-renderer.ts";
+import {
+  assertEquals,
+  assertRejects,
+  assertStrictEquals,
+  assertStringIncludes,
+} from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import * as React from "react";
 import { createSSRResponse, createSSRResponseFromResult } from "./response-builder.ts";
@@ -69,6 +75,35 @@ describe("createSSRResponse", () => {
       await response.text(),
       '<div id="root"><section>pipeable</section></div>',
     );
+  });
+
+  it("preserves a late pipeable boundary failure through the response body", async () => {
+    const failure = { redirect: { destination: "/new" } };
+    let fail!: () => void;
+    let aborted = 0;
+    __injectReactDOMServerForTests({
+      renderToString: () => "unused",
+      renderToStaticMarkup: () => "unused",
+      renderToPipeableStream: (_element, options) => {
+        fail = () => options?.onError?.(failure, { componentStack: "" });
+        queueMicrotask(() => options?.onShellReady?.());
+        return {
+          pipe(destination) {
+            destination.write(encoder.encode("<main>Loading</main>"));
+            return destination;
+          },
+          abort() {
+            aborted++;
+          },
+        };
+      },
+    });
+    const result = await renderToStreamAdapter(React.createElement("main"));
+    const response = await createSSRResponseFromResult(result, {}, "18.3.1");
+    const body = response.text().catch((error) => error);
+    fail();
+    assertStrictEquals(await body, failure);
+    assertEquals(aborted, 1);
   });
 
   it("keeps document bootstrap tags outside the hydration root", async () => {

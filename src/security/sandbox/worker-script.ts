@@ -87,7 +87,12 @@ import {
 } from "node:path";
 import { types as nodeUtilTypes } from "node:util";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
-import { isDataControlResult, toDataControlResult } from "#veryfront/data/helpers.ts";
+import { validateDataResult } from "#veryfront/data/data-result-validation.ts";
+import {
+  findDataControlResult,
+  isDataControlResult,
+  toDataControlResult,
+} from "#veryfront/data/helpers.ts";
 import type { SourceIntegrationPolicyManifest } from "#veryfront/integrations/source-policy.ts";
 import { createBodyReader } from "#veryfront/routing/api/context-builder.ts";
 import {
@@ -3933,13 +3938,25 @@ async function processSSRWorkerRequest(
       };
       sendControlMessage(outputLimit);
     } else {
+      let failureError = error;
+      let controlResult: WorkerSSRWireError["controlResult"];
+      try {
+        const control = findDataControlResult(error);
+        if (control) {
+          controlResult = validateDataResult(toDataControlResult(control), "getServerData");
+        }
+      } catch (validationError) {
+        // Invalid page results fail this request, not the worker protocol.
+        failureError = validationError;
+      }
       const failure: WorkerSSRWireError = {
         type: "ssr-wire-error",
         id: execution.id,
         generation: execution.generation,
         token: execution.token,
         sequence: execution.sequence,
-        error: serializeError(error),
+        error: serializeError(failureError),
+        ...(controlResult ? { controlResult } : {}),
       };
       sendControlMessage(failure);
     }
@@ -4178,6 +4195,8 @@ const WORK_HANDLERS: Record<ProjectWorkKind, () => Promise<ProjectWorkHandler>> 
   middleware: async () =>
     (await import("#veryfront/middleware/worker-middleware-work.ts")).runWorkerMiddleware,
   eval: async () => (await import("#veryfront/eval/worker-eval-work.ts")).runWorkerEvalWork,
+  workflow: async () =>
+    (await import("#veryfront/workflow/isolation/worker-workflow-work.ts")).runWorkerWorkflowWork,
 };
 
 function loadWorkHandler(kind: ProjectWorkKind): Promise<ProjectWorkHandler> {

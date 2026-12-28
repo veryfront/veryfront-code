@@ -9,6 +9,8 @@
  */
 
 import { getRequestContext, getRequestLogger } from "#veryfront/utils/logger/request-context.ts";
+import { validateDataResult } from "#veryfront/data/data-result-validation.ts";
+import { notFound, redirect } from "#veryfront/data/helpers.ts";
 import type { Logger } from "#veryfront/utils/logger/logger.ts";
 import {
   getWorkerConsoleLevelMask,
@@ -1723,7 +1725,23 @@ export class ProjectWorker {
         this.failWorker("crashed", "Worker returned an invalid isolated SSR error");
         return;
       }
-      const error = deserializeWorkerError(serialized);
+      const controlResult = readOwnDataProperty(message, "controlResult");
+      let error = deserializeWorkerError(serialized);
+      if (controlResult !== undefined) {
+        try {
+          const control = validateDataResult(controlResult, "getServerData");
+          if (!control.redirect && control.notFound !== true) {
+            throw new TypeError("Expected an SSR control result");
+          }
+          const outcome = control.redirect
+            ? redirect(control.redirect.destination, control.redirect.permanent, control)
+            : notFound(control);
+          error = new Error("Isolated SSR control result", { cause: outcome });
+        } catch {
+          this.failWorker("crashed", "Worker returned an invalid isolated SSR control result");
+          return;
+        }
+      }
       state.terminal = true;
       if (state.delivery === "stream") {
         const handler = this.streamHandlers.get(id);
@@ -1736,11 +1754,14 @@ export class ProjectWorker {
         clearTimeout(pending.timer);
         this.pending.delete(id);
         this.updateIdleStatus();
-        pending.resolve({
-          type: "error",
-          id,
-          error: serialized,
-        });
+        if (controlResult !== undefined) pending.reject(error);
+        else {
+          pending.resolve({
+            type: "error",
+            id,
+            error: serialized,
+          });
+        }
       }
     }
   }
