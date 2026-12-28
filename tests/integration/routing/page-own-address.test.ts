@@ -1,7 +1,7 @@
 import "../../_helpers/context.ts";
 import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { withStoredSite } from "./stored-site.test-helpers.ts";
+import { type SiteRequest, withStoredSite } from "./stored-site.test-helpers.ts";
 
 const page = (name: string) => `export default function Page() { return <p>Page ${name}</p>; }`;
 const LAYOUT = {
@@ -75,6 +75,75 @@ const dataAddresses = (name: string) => [
   `/_veryfront/rsc/stream/${name}`,
 ];
 
+/** Addresses that name no page, for every spelling of the site's pages and files. */
+function refusedAddresses(router: "app" | "pages"): string[] {
+  const names = [...OTHER_NAMES[router], ...OTHER_NAMES_IN_BOTH];
+  const sources = [...Object.keys(FILES[router]), "lib/data.ts"];
+  return [
+    ...names.map((name) => `/${name}`),
+    ...[...names, ...DOUBLED, ...UNDERSCORED].flatMap(dataAddresses),
+    ...sources.flatMap((file) =>
+      [file, `/${file}`, `./${file}`, file.replace("p", "%70")].map((path) => `/@/${path}`)
+    ),
+  ];
+}
+
+const REDIRECTED = [
+  ["//guide", "/guide"],
+  ["///example.com//guide?a=1//2", "/example.com/guide?a=1//2"],
+  ["/items//7", "/items/7"],
+  ["/guide//", "/guide/"],
+  ["/index", "/"],
+  ["/index/", "/"],
+  ["//index?a=1", "/index?a=1"],
+  ["/files//note.txt", "/files/note.txt"],
+] as const;
+
+/** Addresses and the text they show, or false where they open nothing. */
+type Opened = Array<[address: string, shown: string | false]>;
+
+const OPENED: Opened = [
+  ["/@/components/card.snippet.mdx", "Page snippet"],
+  ["/@components/card", "Page snippet"],
+  ["/files/note.txt", "Page note"],
+  ["/", "Page home"],
+  ["/_veryfront/data/index.json", "Page home"],
+  ["/_veryfront/data/guide/.json", "Page guide"],
+  ["/guide", "Page guide"],
+  ["/guide/", "Page guide"],
+  ...["7", "guide.tsx", "(team)", "@side", "_x", "index", "page"].flatMap((name): Opened => [
+    [`/items/${name}`, "Page item"],
+    [`/_veryfront/data/items/${name}.json`, "Page item"],
+  ]),
+];
+const OPENED_IN: Record<"app" | "pages", Opened> = {
+  app: [
+    ["/_veryfront/rsc/render/guide", "Page guide"],
+    ["/_veryfront/rsc/stream/x?page=/guide", "Page guide"],
+    ["/_veryfront/rsc/stream/x?page=/guide%5C", false],
+    ["/_veryfront/rsc/stream/x?page=%5Cguide", false],
+    ["/error", "Page failure"],
+    ["/_veryfront/rsc/render/error", "Page failure"],
+    ["/start", "Page start"],
+    ["/_veryfront/rsc/render/start", "Page start"],
+  ],
+  pages: [["/docs", "Page docs"]],
+};
+const OPENED_IN_PAGES_PREVIEW: Opened = [
+  ["/.veryfront/chat", "Page chat"],
+  ["/.veryfront/help", "Page help"],
+  ["/.veryfront/help/index", false],
+  ["/.veryfront/chat.js", false],
+  ["/.veryfront/chat.mdx", false],
+];
+
+async function shownAt(request: SiteRequest, address: string): Promise<string | false> {
+  const response = await request(address);
+  const body = await response.text();
+  const shown = /Page \w+/.exec(body) ?? /"pagePath"/.exec(body);
+  return (response.ok && shown?.[0]) || false;
+}
+
 describe("a page opens only at its own address", () => {
   it("opens a page of its own for the name index", async () => {
     const home = { "app/page.tsx": page("home") };
@@ -99,84 +168,24 @@ describe("a page opens only at its own address", () => {
   for (const router of ["app", "pages"] as const) {
     for (const environment of ["production", "preview"] as const) {
       it(`${router} router, ${environment}`, async () => {
-        const site = {
-          name: "own-address",
-          router,
-          environment,
-          files: { ...FILES[router], ...OTHER_FILES },
-        };
+        const files = { ...FILES[router], ...OTHER_FILES };
+        const site = { name: "own-address", router, environment, files };
+        const opened = [
+          ...OPENED,
+          ...OPENED_IN[router],
+          ...(router === "pages" && environment === "preview" ? OPENED_IN_PAGES_PREVIEW : []),
+        ];
         await withStoredSite(site, async (request) => {
-          const opens = async (address: string) => {
-            const response = await request(address);
-            const body = await response.text();
-            const shown = /Page \w+/.exec(body) ?? /"pagePath"/.exec(body);
-            return (response.ok && shown?.[0]) || false;
-          };
-
-          for (const name of [...OTHER_NAMES[router], ...OTHER_NAMES_IN_BOTH]) {
-            for (const address of [`/${name}`, ...dataAddresses(name)]) {
-              assertEquals(await opens(address), false, address);
-            }
+          for (const address of refusedAddresses(router)) {
+            assertEquals(await shownAt(request, address), false, address);
           }
-          for (const name of [...DOUBLED, ...UNDERSCORED]) {
-            for (const address of dataAddresses(name)) {
-              assertEquals(await opens(address), false, address);
-            }
+          for (const [address, shown] of opened) {
+            assertEquals(await shownAt(request, address), shown, address);
           }
-
-          for (
-            const [address, location] of [
-              ["//guide", "/guide"],
-              ["///example.com//guide?a=1//2", "/example.com/guide?a=1//2"],
-              ["/items//7", "/items/7"],
-              ["/guide//", "/guide/"],
-              ["/index", "/"],
-              ["/index/", "/"],
-              ["//index?a=1", "/index?a=1"],
-              ["/files//note.txt", "/files/note.txt"],
-            ] as const
-          ) {
+          for (const [address, location] of REDIRECTED) {
             const response = await request(address);
             assertEquals([response.status, response.headers.get("location")], [308, location]);
             assertEquals((await request(address, "POST")).ok, false, address);
-          }
-
-          for (const file of [...Object.keys(FILES[router]), "lib/data.ts"]) {
-            for (const path of [file, `/${file}`, `./${file}`, file.replace("p", "%70")]) {
-              assertEquals(await opens(`/@/${path}`), false, path);
-            }
-          }
-          assertEquals(await opens("/@/components/card.snippet.mdx"), "Page snippet");
-          assertEquals(await opens("/@components/card"), "Page snippet");
-          assertEquals(await opens("/files/note.txt"), "Page note");
-
-          assertEquals(await opens("/"), "Page home");
-          assertEquals(await opens("/_veryfront/data/index.json"), "Page home");
-          assertEquals(await opens("/_veryfront/data/guide/.json"), "Page guide");
-          for (const name of ["guide", "guide/"]) {
-            assertEquals(await opens(`/${name}`), "Page guide", name);
-          }
-          for (const name of ["7", "guide.tsx", "(team)", "@side", "_x", "index", "page"]) {
-            assertEquals(await opens(`/items/${name}`), "Page item", name);
-            assertEquals(await opens(`/_veryfront/data/items/${name}.json`), "Page item", name);
-          }
-          if (router === "pages" && environment === "preview") {
-            assertEquals(await opens("/.veryfront/chat"), "Page chat");
-            assertEquals(await opens("/.veryfront/help"), "Page help");
-            assertEquals(await opens("/.veryfront/help/index"), false);
-            assertEquals(await opens("/.veryfront/chat.js"), false);
-            assertEquals(await opens("/.veryfront/chat.mdx"), false);
-          }
-          if (router === "pages") assertEquals(await opens("/docs"), "Page docs");
-          if (router === "app") {
-            assertEquals(await opens("/_veryfront/rsc/render/guide"), "Page guide");
-            assertEquals(await opens("/_veryfront/rsc/stream/x?page=/guide"), "Page guide");
-            assertEquals(await opens("/_veryfront/rsc/stream/x?page=/guide%5C"), false);
-            assertEquals(await opens("/_veryfront/rsc/stream/x?page=%5Cguide"), false);
-            for (const [name, shown] of [["error", "failure"], ["start", "start"]]) {
-              assertEquals(await opens(`/${name}`), `Page ${shown}`, name);
-              assertEquals(await opens(`/_veryfront/rsc/render/${name}`), `Page ${shown}`, name);
-            }
           }
         });
       });
