@@ -134,11 +134,11 @@ export class StaticHandler extends BaseHandler {
         }
 
         // The address of a built page is its folder.
-        if (result.source === "dist" && /(^|\/)index\.html$/i.test(pathname)) {
+        if (result.source === "dist" && pathname.endsWith("/index.html")) {
           return builder
             .withSecurity(ctx.securityConfig ?? undefined, req)
             .withCache("no-cache")
-            .withHeaders({ location: pathname.replace(/index\.html$/i, "") + url.search })
+            .withHeaders({ location: pathname.slice(0, -"index.html".length) + url.search })
             .withStatus(308)
             .build();
         }

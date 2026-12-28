@@ -16,9 +16,7 @@ export async function resolveComponentPath(
 ): Promise<string | null> {
   const cleanPath = cleanPathname(pathname);
   const normalizedAppDir = appDir.replace(/^\/+|(?<!\/)\/+$/g, "") || "app";
-  const stems = cleanPath === "index"
-    ? ["page", "index", "index/page"]
-    : getAppPageStems(cleanPath);
+  const stems = pageStems(cleanPath);
   const patterns = stems.flatMap((stem) =>
     PAGE_EXTENSIONS.map((extension) => `${normalizedAppDir}/${stem}.${extension}`)
   );
@@ -26,8 +24,13 @@ export async function resolveComponentPath(
 }
 
 function cleanPathname(pathname: string): string {
-  const cleaned = pathname.replace(/^\//, "").replace(/^_veryfront\/rsc\/render\//, "");
-  return cleaned || "index";
+  return pathname.replace(/^\//, "").replace(/^_veryfront\/rsc\/render\//, "");
+}
+
+function pageStems(path: string): string[] {
+  if (path === "") return ["page", "index", "index/page"];
+  // A page of its own comes before the home page.
+  return path === "index" ? ["index/page", "page", "index"] : getAppPageStems(path);
 }
 
 async function findFirstExistingPath(
