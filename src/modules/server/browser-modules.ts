@@ -96,8 +96,10 @@ const HTML_SCRIPT = /<script\b/gi;
 const HTML_SCRIPT_END = /<\\?\/script/gi;
 /** A compiled script element, up to its properties. */
 const JSX_SCRIPT = /["'`]script["'`]\s*,\s*(?=\{)/g;
-/** The inline scripts in page metadata, such as `scripts: [{ content: "..." }]`. */
-const METADATA_SCRIPTS = /\bscripts["']?\s*[:=]\s*(?=\[)/g;
+/** The text of an inline script in page metadata, such as `scripts: [{ content: "..." }]`. */
+const METADATA_SCRIPT_TEXT = /\bcontent["']?\s*:\s*(["'`])/g;
+/** The MDX compiler refuses these files, so the browser cannot load them either. */
+const MDX_LIMIT_ERROR = /\bMDX (?:source|document) exceeds \d+ (?:characters|nodes)\b/;
 /** The fixed start of `import(`../widgets/${name}.js`)` or `import("../widgets/" + name)`. */
 const COMPUTED_IMPORT_START = /^\s*(?:`([^`$\\]*)\$\{|"([^"\\]*)"\s*\+)/;
 /** `import(`, `import.meta` or either with a comment or space in between. */
@@ -186,6 +188,7 @@ function isSourceProblem(error: unknown): boolean {
     ) return true;
     if (!(current instanceof Error)) return false;
     if (current.name === "ServerExportStripError") return true;
+    if (MDX_LIMIT_ERROR.test(current.message)) return true;
     current = current.cause;
   }
   return false;
@@ -411,37 +414,49 @@ function fixedStart(pattern: string): string {
 
 type Range = readonly [start: number, end: number];
 
-/** The end of the object or array literal that starts at `start`. */
+/** The end of the object literal that starts at `start`. */
 function findObjectEnd(code: string, start: number): number {
-  const isArray = code[start] === "[";
-  const tokens = isArray ? /\\.|["'`[\]]/gs : /\\.|["'`{}]/gs;
-  const open = isArray ? "[" : "{";
   let depth = 0;
   let quote = "";
   // Escaped characters match as a pair, so an escaped quote is skipped.
-  for (const { 0: token, index } of code.slice(start).matchAll(tokens)) {
+  for (const { 0: token, index } of code.slice(start).matchAll(/\\.|["'`{}]/gs)) {
     if (quote) {
       if (token === quote) quote = "";
     } else if (/["'`]/.test(token)) quote = token;
-    else if (token === open) depth++;
-    else if (!token.startsWith("\\") && --depth === 0) return start + index;
+    else if (token === "{") depth++;
+    else if (token === "}" && --depth === 0) return start + index;
   }
   return start;
 }
 
-/** Find the literals that follow each match of a pattern. */
-function findLiterals(code: string, pattern: RegExp): Range[] {
-  const literals: Range[] = [];
+/** Find the text of inline scripts in page metadata, also when a constant holds them. */
+function findMetadataScripts(code: string): Range[] {
+  if (!/\bscripts\b/.test(code)) return [];
+  const texts: Range[] = [];
+  const unclosed = new Set<string>();
   let searched = 0;
-  for (const { 0: match, index } of code.matchAll(pattern)) {
-    if (index < searched) continue;
+  for (const { 0: match, 1: quote, index } of code.matchAll(METADATA_SCRIPT_TEXT)) {
+    if (index < searched || unclosed.has(quote!)) continue;
     const start = index + match.length;
-    const end = findObjectEnd(code, start);
-    if (end === start) break;
-    literals.push([start, end]);
+    const end = findStringEnd(code, start, quote!);
+    if (end === null) {
+      unclosed.add(quote!);
+      continue;
+    }
+    texts.push([start, end]);
     searched = end;
   }
-  return literals;
+  return texts;
+}
+
+/** The end of the text that starts at `start`. Null when the quote is missing. */
+function findStringEnd(code: string, start: number, quote: string): number | null {
+  for (let end = code.indexOf(quote, start); end !== -1; end = code.indexOf(quote, end + 1)) {
+    let slashes = 0;
+    while (end - slashes > start && code[end - slashes - 1] === "\\") slashes++;
+    if (slashes % 2 === 0) return end;
+  }
+  return null;
 }
 
 /** Find the text of script elements in HTML strings, compiled JSX and page metadata. */
@@ -457,11 +472,16 @@ function findScripts(code: string): Range[] {
     scripts.push([index, end]);
     searched = end;
   }
-  return [
-    ...scripts,
-    ...findLiterals(code, JSX_SCRIPT),
-    ...findLiterals(code, METADATA_SCRIPTS),
-  ];
+  searched = 0;
+  for (const { 0: match, index } of code.matchAll(JSX_SCRIPT)) {
+    if (index < searched) continue;
+    const start = index + match.length;
+    const end = findObjectEnd(code, start);
+    if (end === start) break;
+    scripts.push([start, end]);
+    searched = end;
+  }
+  return [...scripts, ...findMetadataScripts(code)];
 }
 
 /** Check positions against ranges. Positions must be given in increasing order. */

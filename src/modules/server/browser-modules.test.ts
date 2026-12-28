@@ -315,7 +315,11 @@ describe("browser modules", () => {
       const [code, listed] of [
         [`export default () => ({ html: "", frontmatter: { scripts: [${script}] } });`, true],
         [`export const metadata = { "scripts": [{ src: "/a.js" }, ${script}] };`, true],
-        [`export const metadata = { scripts: [] }; export const example = ${script};`, false],
+        [`const scripts = [${script}]; export const metadata = { scripts };`, true],
+        [`export const metadata = { scripts: x ? [${script}] : [] };`, true],
+        [`const scripts = []; scripts.push(${script}); export const metadata = { scripts };`, true],
+        [`export const example = ${script};`, false],
+        [`export const scripts = ["import '@/lib/start.js'"];`, false],
       ] as const
     ) {
       const paths = await collectPaths({ "pages/index.ts": code, "lib/start.ts": `export {};` });
