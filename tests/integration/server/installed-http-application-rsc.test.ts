@@ -80,7 +80,9 @@ describe("installed HTTP application RSC surfaces", () => {
     );
     assertEquals(response.status, 200);
     assertStringIncludes(response.headers.get("content-type") ?? "", "text/html");
-    assertStringIncludes(await response.text(), "Installed RSC page");
+    const html = await response.text();
+    assertStringIncludes(html, "Installed RSC page");
+    assertStringIncludes(html, "Installed client button");
   });
 
   it("serves the RSC page bootstrap pointing to its render payload", async () => {
@@ -99,6 +101,10 @@ describe("installed HTTP application RSC surfaces", () => {
     assertStringIncludes(response.headers.get("content-type") ?? "", "application/json");
     const payload = await response.json();
     assertStringIncludes(payload.html, "Installed RSC page");
+    assertStringIncludes(
+      payload.clientRefs.Button,
+      "/_veryfront/rsc/module?rel=app%2FButton.client.tsx&v=",
+    );
   });
 
   it("returns not found for an unknown RSC endpoint", async () => {
