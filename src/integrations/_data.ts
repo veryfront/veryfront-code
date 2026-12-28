@@ -13823,7 +13823,7 @@ export const connectors: IntegrationConfig[] = [
     "displayName": "Chargebee",
     "icon": "chargebee.svg",
     "description":
-      "Read Chargebee subscriptions, customers, and invoices and create customers for subscription billing",
+      "Read Chargebee customers, subscriptions, invoices, catalog, credit notes, comments, events and payment sources, and create customers",
     "auth": {
       "type": "basic",
       "requiredApis": [{ "name": "Chargebee API Keys", "enableUrl": "https://www.chargebee.com" }],
@@ -14199,6 +14199,407 @@ export const connectors: IntegrationConfig[] = [
           "phone": { "type": "string", "description": "Phone number (max 50 chars)" },
         },
         "contentType": "application/x-www-form-urlencoded",
+      },
+    }, {
+      "id": "chargebee__get_customer",
+      "name": "Get Customer",
+      "description": "Get a Chargebee customer",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{site}.chargebee.com/api/v2/customers/{customerId}",
+        "params": {
+          "site": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Chargebee site name (subdomain), e.g. acme or acme-test — same value as CHARGEBEE_SITE",
+            "required": true,
+          },
+          "customerId": {
+            "type": "string",
+            "in": "path",
+            "description": "Chargebee customer ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "chargebee__get_item",
+      "name": "Get Item",
+      "description": "Get a Chargebee item",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{site}.chargebee.com/api/v2/items/{itemId}",
+        "params": {
+          "site": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Chargebee site name (subdomain), e.g. acme or acme-test — same value as CHARGEBEE_SITE",
+            "required": true,
+          },
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "Chargebee item ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "chargebee__get_item_family",
+      "name": "Get Item Family",
+      "description": "Get a Chargebee item family",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{site}.chargebee.com/api/v2/item_families/{itemFamilyId}",
+        "params": {
+          "site": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Chargebee site name (subdomain), e.g. acme or acme-test — same value as CHARGEBEE_SITE",
+            "required": true,
+          },
+          "itemFamilyId": {
+            "type": "string",
+            "in": "path",
+            "description": "Chargebee item family ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "chargebee__get_item_price",
+      "name": "Get Item Price",
+      "description": "Get a Chargebee item price",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{site}.chargebee.com/api/v2/item_prices/{itemPriceId}",
+        "params": {
+          "site": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Chargebee site name (subdomain), e.g. acme or acme-test — same value as CHARGEBEE_SITE",
+            "required": true,
+          },
+          "itemPriceId": {
+            "type": "string",
+            "in": "path",
+            "description": "Chargebee item price ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "chargebee__get_coupon",
+      "name": "Get Coupon",
+      "description": "Get a Chargebee coupon",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{site}.chargebee.com/api/v2/coupons/{couponId}",
+        "params": {
+          "site": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Chargebee site name (subdomain), e.g. acme or acme-test — same value as CHARGEBEE_SITE",
+            "required": true,
+          },
+          "couponId": {
+            "type": "string",
+            "in": "path",
+            "description": "Chargebee coupon ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "chargebee__get_credit_note",
+      "name": "Get Credit Note",
+      "description": "Get a Chargebee credit note",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{site}.chargebee.com/api/v2/credit_notes/{creditNoteId}",
+        "params": {
+          "site": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Chargebee site name (subdomain), e.g. acme or acme-test — same value as CHARGEBEE_SITE",
+            "required": true,
+          },
+          "creditNoteId": {
+            "type": "string",
+            "in": "path",
+            "description": "Chargebee credit note ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "chargebee__get_event",
+      "name": "Get Event",
+      "description": "Get a Chargebee event",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{site}.chargebee.com/api/v2/events/{eventId}",
+        "params": {
+          "site": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Chargebee site name (subdomain), e.g. acme or acme-test — same value as CHARGEBEE_SITE",
+            "required": true,
+          },
+          "eventId": {
+            "type": "string",
+            "in": "path",
+            "description": "Chargebee event ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "chargebee__list_items",
+      "name": "List Items",
+      "description": "List Chargebee items",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{site}.chargebee.com/api/v2/items",
+        "params": {
+          "site": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Chargebee site name (subdomain), e.g. acme or acme-test — same value as CHARGEBEE_SITE",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of resources to return (1-100)",
+            "default": 25,
+          },
+          "offset": {
+            "type": "string",
+            "in": "query",
+            "description": "Opaque next_offset from the previous response; keep filters unchanged",
+          },
+        },
+      },
+    }, {
+      "id": "chargebee__list_item_families",
+      "name": "List Item Families",
+      "description": "List Chargebee item families",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{site}.chargebee.com/api/v2/item_families",
+        "params": {
+          "site": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Chargebee site name (subdomain), e.g. acme or acme-test — same value as CHARGEBEE_SITE",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of resources to return (1-100)",
+            "default": 25,
+          },
+          "offset": {
+            "type": "string",
+            "in": "query",
+            "description": "Opaque next_offset from the previous response; keep filters unchanged",
+          },
+        },
+      },
+    }, {
+      "id": "chargebee__list_coupons",
+      "name": "List Coupons",
+      "description": "List Chargebee coupons",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{site}.chargebee.com/api/v2/coupons",
+        "params": {
+          "site": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Chargebee site name (subdomain), e.g. acme or acme-test — same value as CHARGEBEE_SITE",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of resources to return (1-100)",
+            "default": 25,
+          },
+          "offset": {
+            "type": "string",
+            "in": "query",
+            "description": "Opaque next_offset from the previous response; keep filters unchanged",
+          },
+        },
+      },
+    }, {
+      "id": "chargebee__list_credit_notes",
+      "name": "List Credit Notes",
+      "description": "List Chargebee credit notes",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{site}.chargebee.com/api/v2/credit_notes",
+        "params": {
+          "site": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Chargebee site name (subdomain), e.g. acme or acme-test — same value as CHARGEBEE_SITE",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of resources to return (1-100)",
+            "default": 25,
+          },
+          "offset": {
+            "type": "string",
+            "in": "query",
+            "description": "Opaque next_offset from the previous response; keep filters unchanged",
+          },
+        },
+      },
+    }, {
+      "id": "chargebee__list_comments",
+      "name": "List Comments",
+      "description": "List Chargebee comments",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{site}.chargebee.com/api/v2/comments",
+        "params": {
+          "site": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Chargebee site name (subdomain), e.g. acme or acme-test — same value as CHARGEBEE_SITE",
+            "required": true,
+          },
+          "entity_type": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Entity type, such as customer, subscription, invoice, item or item_price",
+          },
+          "entity_id": {
+            "type": "string",
+            "in": "query",
+            "description": "ID of the entity whose comments to retrieve",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of resources to return (1-100)",
+            "default": 25,
+          },
+          "offset": {
+            "type": "string",
+            "in": "query",
+            "description": "Opaque next_offset from the previous response; keep filters unchanged",
+          },
+        },
+      },
+    }, {
+      "id": "chargebee__list_events",
+      "name": "List Events",
+      "description": "List Chargebee events",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{site}.chargebee.com/api/v2/events",
+        "params": {
+          "site": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Chargebee site name (subdomain), e.g. acme or acme-test — same value as CHARGEBEE_SITE",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of resources to return (1-100)",
+            "default": 25,
+          },
+          "offset": {
+            "type": "string",
+            "in": "query",
+            "description": "Opaque next_offset from the previous response; keep filters unchanged",
+          },
+        },
+      },
+    }, {
+      "id": "chargebee__list_payment_sources",
+      "name": "List Payment Sources",
+      "description": "List Chargebee payment sources",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{site}.chargebee.com/api/v2/payment_sources",
+        "params": {
+          "site": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Chargebee site name (subdomain), e.g. acme or acme-test — same value as CHARGEBEE_SITE",
+            "required": true,
+          },
+          "customer_id[is]": {
+            "type": "string",
+            "in": "query",
+            "description": "Only return payment sources for this customer ID",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of resources to return (1-100)",
+            "default": 25,
+          },
+          "offset": {
+            "type": "string",
+            "in": "query",
+            "description": "Opaque next_offset from the previous response; keep filters unchanged",
+          },
+        },
       },
     }],
     "prompts": [{
