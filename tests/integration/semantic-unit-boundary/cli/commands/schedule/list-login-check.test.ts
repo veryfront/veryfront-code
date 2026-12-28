@@ -158,6 +158,35 @@ describe("schedule and webhook listings skip the linked-login check", () => {
   }
 
   for (const [command, list] of SCHEDULE_LISTINGS) {
+    it(`${command} shows the timezone beside the cron only when set`, async () => {
+      const dir = await linkedProject(["default-zone", "weekday"]);
+      await Deno.writeTextFile(
+        `${dir}/schedules/weekday.ts`,
+        `export default ${
+          JSON.stringify({
+            id: "weekday",
+            schedule: "30 8 * * 1-5",
+            timezone: "Europe/Berlin",
+            target: { kind: "task", id: "digest" },
+          })
+        };`,
+      );
+      installMockFetch(
+        (() =>
+          Promise.resolve(Response.json({
+            data: [stored("default-zone", "active"), stored("weekday", "active")],
+            page_info: { next: null },
+          }))) as typeof fetch,
+      );
+      const lines: string[] = [];
+      cliLogger.info = (line) => lines.push(String(line));
+      await list(dir);
+      assertEquals(lines, [
+        "default-zone -> task:digest (0 8 * * *) [stored: active]",
+        "weekday -> task:digest (30 8 * * 1-5 Europe/Berlin) [stored: active]",
+      ]);
+    });
+
     it(`${command} shows the recorded last run or never and preserves null in JSON`, async () => {
       const dir = await linkedProject(["daily", "monthly", "weekly", "yearly"]);
       const daily = stored("daily", "active");

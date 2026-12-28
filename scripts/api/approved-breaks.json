@@ -478,6 +478,17 @@
     }
   },
   {
+    "reason": "Register fixed MDX source, MDX document and import specifier admission diagnostics without changing existing registry entries.",
+    "migration": "None. Existing registry keys and lookup behavior are preserved; the three admission slugs are additive.",
+    "compatible": true,
+    "breaks": [
+      "./errors#ERROR_REGISTRY changed"
+    ],
+    "digests": {
+      "./errors#ERROR_REGISTRY changed": "3b0417c6357e"
+    }
+  },
+  {
     "reason": "Worker lease renewals and session updates accept an optional execution_id, and worker claims, renewals and heartbeat declare 429 responses.",
     "migration": "None.",
     "compatible": true,
