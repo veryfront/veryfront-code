@@ -114,6 +114,8 @@ describe("worker memory accounting", () => {
   it("isolates the worker from process-wide RSS growth in integration and coverage", () => {
     const errorPages =
       "tests/integration/rendering/isolated-error-pages.test.ts";
+    const frameworkImports =
+      "tests/integration/rendering/isolated-page-framework-imports.test.ts";
     const packages =
       "tests/integration/rendering/isolated-page-packages.test.ts";
     const render = "tests/integration/rendering/isolated-page-render.test.ts";
@@ -126,11 +128,17 @@ describe("worker memory accounting", () => {
     const agent = "tests/integration/security/isolated-agent-api-route.test.ts";
     const work = "tests/integration/security/project-work.test.ts";
     const tools = "tests/integration/security/isolated-agent-tools.test.ts";
+    const lists = "tests/integration/security/isolated-agent-lists.test.ts";
+    const inline =
+      "tests/integration/security/isolated-inline-agent-api-route.test.ts";
+    const ragStore =
+      "tests/integration/security/isolated-rag-store-api-route.test.ts";
     const evals = "tests/integration/security/isolated-eval-runs.test.ts";
     const tasks = "tests/integration/security/isolated-task-runs.test.ts";
     const peer = "tests/integration/runs/canonical-v1-read.test.ts";
     const isolated = [
       errorPages,
+      frameworkImports,
       packages,
       render,
       pipeline,
@@ -141,6 +149,9 @@ describe("worker memory accounting", () => {
       evals,
       tasks,
       work,
+      lists,
+      inline,
+      ragStore,
     ];
     for (const limit of [50, 100, null]) {
       assertEquals(

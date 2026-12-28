@@ -1115,24 +1115,6 @@ export function createExecutionApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
-    /** @deprecated Renamed by the agents domain contract. Use List agent runtimes (`listAgentRuntimes`) instead. */
-    listConnectedAgents: (
-      ...args: ApiArgs<"listConnectedAgents">
-    ): Promise<ApiResult<"listConnectedAgents", false>> =>
-      callOperation<"listConnectedAgents", false>(
-        config,
-        {
-          "route": "/projects/{project_reference}/connected-agents",
-          "method": "GET",
-          "parameters": [{ "name": "project_reference", "in": "path", "required": true }],
-          "bodyRequired": false,
-          "media": [],
-          "raw": false,
-          "emptyStatuses": [],
-        },
-        args[0],
-        args[1],
-      ),
     listConversationChildAgentRunSummaries: (
       ...args: ApiArgs<"listConversationChildAgentRunSummaries">
     ): Promise<ApiResult<"listConversationChildAgentRunSummaries", false>> =>
@@ -1301,7 +1283,6 @@ export function createExecutionApi(config: ApiConfig) {
           "method": "GET",
           "parameters": [
             { "name": "project_reference", "in": "query", "required": false },
-            { "name": "type", "in": "query", "required": false },
             { "name": "participant_ids", "in": "query", "required": false },
             { "name": "agent_id", "in": "query", "required": false },
             { "name": "user_id", "in": "query", "required": false },
@@ -1312,7 +1293,6 @@ export function createExecutionApi(config: ApiConfig) {
             { "name": "limit", "in": "query", "required": false },
             { "name": "sort_by", "in": "query", "required": false },
             { "name": "sort_order", "in": "query", "required": false },
-            { "name": "project_id", "in": "query", "required": false },
           ],
           "bodyRequired": false,
           "media": [],

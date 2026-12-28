@@ -30,6 +30,7 @@ import {
   runIntegrationOperation,
 } from "./command.ts";
 import { connectIntegration, type IntegrationConnectDependencies } from "./connect.ts";
+import { formatIntegrationCallOutput } from "./call-output.ts";
 
 const INTEGRATION_INTERRUPTED = defineError({
   slug: "integration-operation-interrupted",
@@ -195,7 +196,8 @@ export async function handleIntegrationCommand(
         );
       }
       if (listing.next_step) console.log(listing.next_step);
-    } else console.log(JSON.stringify(result, null, 2));
+    } else if (options.subcommand === "call") console.log(formatIntegrationCallOutput(result));
+    else console.log(JSON.stringify(result, null, 2));
   } catch (error) {
     if (!userInterrupted) throw error;
     // Keep only validated outcome facts. Native Problem/consent data and causes

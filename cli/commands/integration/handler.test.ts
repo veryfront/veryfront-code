@@ -293,7 +293,7 @@ describe("integration discovery output", () => {
     description: "Get the current user",
     inputSchema: {},
   };
-  for (const json of [false, true]) {
+  function registerDiscoveryTests(json: boolean) {
     for (const subcommand of ["list", "tools"] as const) {
       for (const empty of [false, true]) {
         const first = subcommand === "list" ? integration : tool;
@@ -408,4 +408,6 @@ describe("integration discovery output", () => {
       }
     });
   }
+  registerDiscoveryTests(false);
+  registerDiscoveryTests(true);
 });

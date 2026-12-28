@@ -33,8 +33,10 @@ export const scheduleHelp: CommandHelp = {
     },
   ],
   notes: [
-    "Listings show the stored schedule status on the main branch when Cloud is available.",
-    "In JSON, storedSchedule contains id and status, is null if no match exists, and is omitted if the lookup is unavailable.",
+    "Listings show the stored schedule status and health on the main branch when available.",
+    "In JSON, storedSchedule contains id, status, and optional health_status with state and last_run_at.",
+    "The last_run_at field is null if no run start was recorded.",
+    "The CLI returns null for storedSchedule if no match exists and omits it if the lookup is unavailable.",
   ],
   examples: [
     "veryfront schedule list",

@@ -114,7 +114,7 @@ describe("loadMiddlewareFile", () => {
 
   it("does not take a failed lookup for a project without middleware", async () => {
     const adapter = createVirtualAdapter(undefined);
-    // Like the hosted adapter, `exists` hides the failure.
+    // A failed hosted search must propagate through stat even if exists returns false.
     adapter.fs.stat = () => Promise.reject(new Error("source unavailable"));
 
     await assertRejects(

@@ -26,6 +26,7 @@ import {
   FIXTURE_CHILD_RUN_IDS,
   FIXTURE_EVENT_NAME,
 } from "./every-callback-workflow.test-helpers.ts";
+import { messageDefinition } from "../isolation/message-definition.test-helpers.ts";
 import { remoteDefinition } from "./remote-definition.test-helpers.ts";
 
 /** What a run calls in the project's code: a function, a schema, a tool or an agent. */
@@ -157,10 +158,14 @@ function coveredCalls(value: unknown): string[] {
 
 /** The contract is the same wherever the project's functions run. */
 const PLACES: ReadonlyArray<
-  [name: string, place: (definition: WorkflowDefinition) => WorkflowDefinition]
+  [
+    name: string,
+    place: (definition: WorkflowDefinition) => WorkflowDefinition | Promise<WorkflowDefinition>,
+  ]
 > = [
   ["in this process", (definition) => definition],
   ["in another process", remoteDefinition],
+  ["described and called with messages", messageDefinition],
 ];
 
 for (const [placeName, place] of PLACES) {
@@ -180,14 +185,14 @@ for (const [placeName, place] of PLACES) {
     });
 
     /** A client as another server instance would build it: new definitions, same stored runs. */
-    function nextClient(): WorkflowClient {
+    async function nextClient(): Promise<WorkflowClient> {
       // The parked run must continue from the store alone, not from the previous client's timers.
       clients.at(-1)?.getEventWaitManager().stop();
       const client = createWorkflowClient({ backend });
       const record = (name: string, args: readonly unknown[]) =>
         void calls.push({ name, args: args.map(snapshot) });
-      client.register(place(everyCallbackWorkflow(record)));
-      client.register(place(dynamicStepsWorkflow(record)));
+      client.register(await place(everyCallbackWorkflow(record)));
+      client.register(await place(dynamicStepsWorkflow(record)));
       clients.push(client);
       return client;
     }
@@ -227,14 +232,14 @@ for (const [placeName, place] of PLACES) {
     }
 
     async function runUntilApproval(): Promise<string> {
-      const handle = await nextClient().start("every-callback", { items: ["a", "b"] });
+      const handle = await (await nextClient()).start("every-callback", { items: ["a", "b"] });
       await handle.settled();
       await assertParkedOn(handle.runId, "approve");
       return handle.runId;
     }
 
     async function answerApproval(runId: string, data: unknown): Promise<void> {
-      const client = nextClient();
+      const client = await nextClient();
       const [approval] = await client.getPendingApprovals(runId);
       assertExists(approval);
       await client.approve(runId, approval.id, "approver", undefined, data);
@@ -242,7 +247,7 @@ for (const [placeName, place] of PLACES) {
 
     /** Let another client find the delay after it has passed. */
     async function endDelay(runId: string): Promise<void> {
-      const client = nextClient();
+      const client = await nextClient();
       const time = new FakeTime(Date.now() + 2 * 60 * 60 * 1000);
       try {
         await client.getEventWaitManager().checkExpiredEventWaits(runId);
@@ -260,7 +265,7 @@ for (const [placeName, place] of PLACES) {
       await assertParkedOn(runId, "event");
 
       assertEquals(
-        await nextClient().publishEvent(runId, FIXTURE_EVENT_NAME, { ok: true }),
+        await (await nextClient()).publishEvent(runId, FIXTURE_EVENT_NAME, { ok: true }),
         "delivered",
       );
       assertEquals(newCalls(), [], "a delay calls no project function");
@@ -272,7 +277,7 @@ for (const [placeName, place] of PLACES) {
       assertEquals(boundary.map(({ runIds }) => runIds), [FIXTURE_CHILD_RUN_IDS]);
 
       assertEquals(
-        await nextClient().resumeChildRuns(runId, boundary),
+        await (await nextClient()).resumeChildRuns(runId, boundary),
         true,
       );
       assertEquals(newCalls(), CALLS_UNTIL_COMPLETION);
@@ -296,10 +301,10 @@ for (const [placeName, place] of PLACES) {
     it("covers every field that can hold project code", async () => {
       const runId = await runUntilApproval();
       await answerApproval(runId, { choice: "yes" });
-      await nextClient().publishEvent(runId, FIXTURE_EVENT_NAME);
+      await (await nextClient()).publishEvent(runId, FIXTURE_EVENT_NAME);
       await endDelay(runId);
       const parked = await assertParkedOn(runId, "children");
-      await nextClient().resumeChildRuns(runId, childRunWaitBoundary(parked));
+      await (await nextClient()).resumeChildRuns(runId, childRunWaitBoundary(parked));
       await runDynamicSteps();
 
       const called = new Set(calls.map(({ name }) => name));
@@ -397,7 +402,7 @@ for (const [placeName, place] of PLACES) {
     });
 
     async function runDynamicSteps(): Promise<string> {
-      const handle = await nextClient().start("dynamic-steps", { names: ["x", "y"] });
+      const handle = await (await nextClient()).start("dynamic-steps", { names: ["x", "y"] });
       await handle.settled();
       await assertParkedOn(handle.runId, "gate");
       await answerApproval(handle.runId, undefined);

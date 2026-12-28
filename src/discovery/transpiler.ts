@@ -2732,7 +2732,7 @@ function classifyBundleFailure(
 /**
  * Import and transpile a module for discovery
  */
-/** Load an agent or tool module, through the runtime's own loader when it has one. */
+/** Load an agent, tool or prompt module, through the runtime's own loader when it has one. */
 export async function importAgentModule(
   file: string,
   context: FileDiscoveryContext,

@@ -46,6 +46,8 @@ interface DiscoveryRecord {
   discardedAfterCompletion?: boolean;
   /** Set when the result has errors: rediscover once the clock reaches it. */
   retryAt?: number;
+  /** A module could not be described, here or in the results this one replaced. */
+  undescribed?: boolean;
 }
 
 const discoveredProjects = new LRUCacheAdapter({ maxEntries: 1000 });
@@ -58,6 +60,12 @@ const discoveredProjects = new LRUCacheAdapter({ maxEntries: 1000 });
  * discovery after this window retries.
  */
 export const PRODUCTION_DISCOVERY_ERROR_RETRY_MS = 60_000;
+
+/**
+ * The same for the first try with a module that its worker could not describe,
+ * which often passes at once. A module that fails again gets the longer window.
+ */
+export const UNDESCRIBED_MODULE_RETRY_MS = 5_000;
 
 let now: () => number = Date.now;
 
@@ -213,7 +221,6 @@ export function shouldCacheCompletedDiscovery(ctx: HandlerContext): boolean {
  */
 const HOST_ONLY_DISCOVERY_DIRS = {
   resourceDirs: [],
-  promptDirs: [],
   workflowDirs: [],
   taskDirs: [],
   scheduleDirs: [],
@@ -221,7 +228,7 @@ const HOST_ONLY_DISCOVERY_DIRS = {
 };
 
 /** What a project worker runs. Each has workers of its own, within the limits of the project. */
-const WORKER_SCOPES = ["agents", "tasks", "evals"] as const;
+const WORKER_SCOPES = ["agents", "tasks", "evals", "middleware"] as const;
 type WorkerScope = (typeof WORKER_SCOPES)[number];
 
 function workerScope(scope: WorkerScope, key: string): string {
@@ -231,6 +238,12 @@ function workerScope(scope: WorkerScope, key: string): string {
 /** The pool scope of the workers that run one part of the project's current source. */
 export function getProjectWorkerScope(ctx: HandlerContext, scope: WorkerScope): string {
   return workerScope(scope, discoveryKey(ctx));
+}
+
+async function hasUndescribedModule({ errors }: DiscoveryResult): Promise<boolean> {
+  if (!isAgentIsolationEnabled()) return false;
+  const { isUndescribedModule } = await import("./project-worker-discovery.ts");
+  return errors.some(({ error }) => isUndescribedModule(error));
 }
 
 async function createWorkerDiscoveryOptions(ctx: HandlerContext, key: string) {
@@ -487,7 +500,11 @@ export async function ensureProjectDiscovery(
     const result = await discovery.promise;
     if (result.errors.length > 0) {
       if (shouldCacheCompletedDiscovery(ctx)) {
-        discovery.retryAt = now() + PRODUCTION_DISCOVERY_ERROR_RETRY_MS;
+        discovery.undescribed = await hasUndescribedModule(result);
+        discovery.retryAt = now() +
+          (discovery.undescribed && !existing?.undescribed
+            ? UNDESCRIBED_MODULE_RETRY_MS
+            : PRODUCTION_DISCOVERY_ERROR_RETRY_MS);
       } else {
         // Mutable sources retry at once: the failing file may already be fixed.
         const current = discoveredProjects.get<DiscoveryRecord>(key);

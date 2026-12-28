@@ -9,6 +9,7 @@ import {
   assertThrows,
 } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { FakeTime } from "#std/testing/time";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { VeryfrontError } from "#veryfront/errors/types.ts";
 import { runWithProjectEnv } from "#veryfront/server/project-env/storage.ts";
@@ -124,6 +125,10 @@ function makeWorkRequest(id: string, timeoutMs = 60_000): WorkerRequest {
     timeoutMs,
     sourceIntegrationPolicy: TEST_SOURCE_INTEGRATION_POLICY,
   };
+}
+
+function makeMiddlewareRequest(id: string): WorkerRequest {
+  return { ...makeWorkRequest(id), kind: "middleware" } as WorkerRequest;
 }
 
 function makeDataRequest(id: string): WorkerRequest {
@@ -1470,6 +1475,61 @@ testSuite("WorkerPool - bounded admission and retirement", () => {
     await next;
   });
 
+  it("keeps slots for the code behind middleware", async () => {
+    const controlled = createControlledPool({ maxPoolSize: 1, maxWorkersPerProject: 1 });
+    pool = controlled.pool;
+    const options = { projectKey: "project-a" };
+
+    const waiting = pool.execute("middleware-a", ["/tmp"], makeMiddlewareRequest("m-1"), options);
+    const task = pool.execute("work-a", ["/tmp"], makeWorkRequest("w-1"), options);
+    // Middleware workers have limits of their own.
+    await assertRejects(
+      () =>
+        pool!.execute("middleware-b", ["/tmp"], makeMiddlewareRequest("m-2"), {
+          projectKey: "project-b",
+        }),
+      VeryfrontError,
+      "Worker pool capacity reached (1/1)",
+    );
+    latestWorker(controlled.workers, "work-a").complete("w-1");
+    await task;
+    latestWorker(controlled.workers, "middleware-a").complete("m-1");
+    await waiting;
+  });
+
+  it("queues the code behind middleware apart from middleware", async () => {
+    const controlled = createControlledPool({
+      maxPoolSize: 1,
+      maxWorkersPerProject: 1,
+      maxQueuedRequestsPerProject: 1,
+      maxQueuedRequests: 1,
+    });
+    pool = controlled.pool;
+    const run = (key: string, request: WorkerRequest, projectKey: string) =>
+      pool!.execute(key, ["/tmp"], request, { projectKey });
+
+    const holdsMiddleware = run("middleware-b", makeMiddlewareRequest("m-1"), "project-b");
+    const holdsRoute = run("api-b", makeRequest("r-1"), "project-b");
+    const queuedMiddleware = run("middleware-a", makeMiddlewareRequest("m-2"), "project-a");
+    const queuedRoute = run("api-a", makeRequest("r-2"), "project-a");
+    await assertRejects(
+      () => run("api-a", makeRequest("r-3"), "project-a"),
+      VeryfrontError,
+      "Project request queue is full (1/1)",
+    );
+
+    latestWorker(controlled.workers, "api-b").complete("r-1");
+    await holdsRoute;
+    await waitForWorkerGeneration(controlled.workers, "api-a", 1);
+    latestWorker(controlled.workers, "api-a").complete("r-2");
+    await queuedRoute;
+    latestWorker(controlled.workers, "middleware-b").complete("m-1");
+    await holdsMiddleware;
+    await waitForWorkerGeneration(controlled.workers, "middleware-a", 1);
+    latestWorker(controlled.workers, "middleware-a").complete("m-2");
+    await queuedMiddleware;
+  });
+
   it("gives work its own deadline instead of the request budget", async () => {
     const controlled = createControlledPool({ requestWallTimeMs: 20 });
     pool = controlled.pool;
@@ -1625,6 +1685,116 @@ testSuite("WorkerPool - bounded admission and retirement", () => {
 
     pool.evictWorker("scope-a");
     assertEquals(workerA.terminateCalls, 1);
+  });
+
+  it("retires a worker after the shorter idle time its request asks for", async () => {
+    using time = new FakeTime();
+    const controlled = createControlledPool({ idleTimeoutMs: 300_000 });
+    pool = controlled.pool;
+    const short = { idleTimeoutMs: 30_000 };
+    const execute = (id: string) => pool.execute("scope-a", ["/tmp"], makeWorkRequest(id), short);
+
+    const first = execute("a-1");
+    const other = pool.execute("scope-b", ["/tmp"], makeWorkRequest("b-1"));
+    const workerA = latestWorker(controlled.workers, "scope-a");
+    const workerB = latestWorker(controlled.workers, "scope-b");
+    // The idle time starts when the request ends, however long that took.
+    await time.tickAsync(50_000);
+    workerA.complete("a-1");
+    workerB.complete("b-1");
+    await Promise.all([first, other]);
+    await time.tickAsync(29_000);
+    assertEquals(workerA.terminateCalls, 0);
+
+    // A new request stops the clock, and runs longer than the idle time.
+    const second = execute("a-2");
+    await time.tickAsync(40_000);
+    assertEquals(workerA.terminateCalls, 0);
+    workerA.complete("a-2");
+    await second;
+    await time.tickAsync(29_999);
+    assertEquals(workerA.terminateCalls, 0);
+    await time.tickAsync(1);
+    assertEquals(workerA.terminateCalls, 1);
+    assertEquals(pool.getStats().workers["scope-a"], undefined);
+    assertEquals(workerB.terminateCalls, 0);
+  });
+
+  it("keeps a worker with a shorter idle time until its last request ends", async () => {
+    using time = new FakeTime();
+    const controlled = createControlledPool({
+      maxConcurrentRequestsPerWorker: 2,
+      // A health check in progress would postpone the retirement.
+      healthCheckIntervalMs: 600_000,
+    });
+    pool = controlled.pool;
+    const execute = (id: string) =>
+      pool.execute("scope-a", ["/tmp"], makeWorkRequest(id), { idleTimeoutMs: 30_000 });
+
+    const requests = [execute("a-1"), execute("a-2")];
+    const worker = latestWorker(controlled.workers, "scope-a");
+    worker.complete("a-1");
+    await requests[0];
+    await time.tickAsync(45_000);
+    assertEquals(worker.terminateCalls, 0);
+    worker.complete("a-2");
+    await requests[1];
+    await time.tickAsync(30_000);
+    assertEquals(worker.terminateCalls, 1);
+  });
+
+  it("takes requests on a worker whose idle time ends during a health check", async () => {
+    using time = new FakeTime();
+    const controlled = createControlledPool({
+      maxWorkersPerProject: 1,
+      healthCheckIntervalMs: 20_000,
+    });
+    pool = controlled.pool;
+    const execute = (id: string) =>
+      pool.execute("scope-a", ["/tmp"], makeWorkRequest(id), { idleTimeoutMs: 30_000 });
+
+    const first = execute("a-1");
+    const worker = latestWorker(controlled.workers, "scope-a");
+    const check = deferred<boolean>();
+    worker.healthCheckResult = check.promise;
+    worker.complete("a-1");
+    await first;
+    await time.tickAsync(30_000);
+    assertEquals(worker.healthCheckCalls, 1);
+
+    // The project may have one worker, so a retiring one would turn this away.
+    const second = execute("a-2");
+    assertEquals(worker.requests.length, 2);
+    worker.healthCheckResult = true;
+    check.resolve(true);
+    worker.complete("a-2");
+    await second;
+    await time.tickAsync(29_000);
+    assertEquals(worker.terminateCalls, 0);
+    await time.tickAsync(60_000);
+    assertEquals(worker.terminateCalls, 1);
+  });
+
+  it("retires an idle worker soon after a health check at the end of its idle time", async () => {
+    using time = new FakeTime();
+    const controlled = createControlledPool({ healthCheckIntervalMs: 30_000 });
+    pool = controlled.pool;
+
+    const done = pool.execute("scope-a", ["/tmp"], makeWorkRequest("a-1"), {
+      idleTimeoutMs: 30_000,
+    });
+    const worker = latestWorker(controlled.workers, "scope-a");
+    // Idle from just after one health check, so the idle time ends during the next.
+    await time.tickAsync(30_050);
+    worker.complete("a-1");
+    await done;
+    const check = deferred<boolean>();
+    worker.healthCheckResult = check.promise;
+    await time.tickAsync(30_000);
+    assertEquals([worker.healthCheckCalls, worker.terminateCalls], [1, 0]);
+    check.resolve(true);
+    await time.tickAsync(1_000);
+    assertEquals(worker.terminateCalls, 1);
   });
 
   it("observes idle settlement for direct worker consumers without polling", async () => {

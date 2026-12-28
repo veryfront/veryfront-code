@@ -234,7 +234,7 @@ export interface FetchDataRequest {
 }
 
 /** Handlers a {@link RunWorkRequest} can name. */
-export const PROJECT_WORK_KINDS = ["agent", "task", "eval"] as const;
+export const PROJECT_WORK_KINDS = ["agent", "task", "eval", "middleware", "workflow"] as const;
 
 /** What a {@link RunWorkRequest} runs. The worker has one handler per kind. */
 export type ProjectWorkKind = (typeof PROJECT_WORK_KINDS)[number];
@@ -420,6 +420,8 @@ export interface WorkerSSRWireError {
   token: string;
   sequence: number;
   error: SerializedError;
+  /** Branded render control, reduced to data before structured cloning. */
+  controlResult?: SerializedDataResult;
 }
 
 export type WorkerResponse =
