@@ -1112,22 +1112,34 @@ async function indexWithRefusedLogin(
     const localPath = `${root}/topic.md`;
     await Deno.writeTextFile(localPath, "---\ntype: Topic\n---\nContent the platform indexes.\n");
     const posts: string[] = [];
-    const client = createMockClient({
-      post: async (path) => {
-        posts.push(path);
-        const answer = answers[Math.min(posts.length, answers.length) - 1]!;
-        if (answer instanceof Error) throw answer;
-        return {
-          data: [{
-            path: published.path,
-            file_id: fileId,
-            file_version_id: versionId,
-            index_ready: false,
-            ...answer,
-          }],
-        };
-      },
-    });
+    const post: ReturnType<typeof createMockClient>["post"] = async <T>(
+      path: string,
+      _body?: unknown,
+      request?: { signal?: AbortSignal },
+    ): Promise<T> => {
+      posts.push(path);
+      const answer = answers[Math.min(posts.length, answers.length) - 1]!;
+      if (answer instanceof Error) throw answer;
+      if (answer.stalls) {
+        await new Promise((_resolve, reject) => {
+          const open = setTimeout(() => {}, 10_000);
+          request?.signal?.addEventListener("abort", () => {
+            clearTimeout(open);
+            reject(new Error("aborted"));
+          });
+        });
+      }
+      return {
+        data: [{
+          path: published.path,
+          file_id: fileId,
+          file_version_id: versionId,
+          index_ready: false,
+          ...answer,
+        }],
+      } as T;
+    };
+    const client = { ...createMockClient(), post };
     const { refusal, embedder: refused } = refusedEmbedder(options);
     const outcome = await indexKnowledgeDocument({
       client,
@@ -1159,6 +1171,7 @@ it("keeps the gateway's refusal when the platform index is not there", async () 
     ["the index run failed", [{ index: { state: "failed" } }], 1],
     ["a newer version replaced it", [{ file_version_id: fileId, index_ready: true }], 1],
     ["the API refuses the login too", [new Error("401")], 1],
+    ["a status request stalls", [{ stalls: true }], 1],
     ["it never becomes ready", [{ index: { state: "indexing" } }], undefined],
   ];
   for (const [name, answers, reads] of cases) {

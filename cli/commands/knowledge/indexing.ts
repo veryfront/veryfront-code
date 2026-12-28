@@ -258,18 +258,17 @@ function isGatewayLoginRefusal(error: unknown): boolean {
   return isRecord(error) && error.status === 401 && error.viaVeryfrontGateway === true;
 }
 
-function waitFor(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const onAbort = () => {
+async function waitFor(ms: number, signal: AbortSignal): Promise<void> {
+  await new Promise<void>((resolve) => {
+    const done = () => {
       clearTimeout(timer);
-      reject(signal?.reason);
-    };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort);
+      signal.removeEventListener("abort", done);
       resolve();
-    }, ms);
-    signal?.addEventListener("abort", onAbort, { once: true });
+    };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener("abort", done, { once: true });
   });
+  signal.throwIfAborted();
 }
 
 /**
@@ -286,19 +285,21 @@ async function waitForPlatformIndex(
   published: PublishedCanonicalVersion,
   refusal: unknown,
 ): Promise<void> {
-  const { signal } = input;
   const { timeoutMs, intervalMs } = input.platformIndexWait ?? PLATFORM_INDEX_WAIT;
-  const deadline = Date.now() + timeoutMs;
+  // One signal bounds the requests and the pauses, so a stalled request cannot outlast the wait.
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const signal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout;
+  const bounded = { ...input, signal };
   try {
-    const lookup_target = await buildPreviewBranchLookupTarget(input);
-    while (true) {
-      const current = await readPublishedIndexStatus(input, published, lookup_target);
-      if (current?.index_ready) return;
-      if (!current || current.index_failed || Date.now() + intervalMs > deadline) break;
+    const lookup_target = await buildPreviewBranchLookupTarget(bounded);
+    let current = await readPublishedIndexStatus(bounded, published, lookup_target);
+    while (current && !current.index_ready && !current.index_failed) {
       await waitFor(intervalMs, signal);
+      current = await readPublishedIndexStatus(bounded, published, lookup_target);
     }
+    if (current?.index_ready) return;
   } catch {
-    signal?.throwIfAborted();
+    input.signal?.throwIfAborted();
   }
   throw refusal;
 }
