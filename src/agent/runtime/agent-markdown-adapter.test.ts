@@ -13,6 +13,7 @@ import { getEffectiveAgentSystem } from "./effective-agent-system.ts";
 import { parseRuntimeAgentMarkdownDefinition } from "./agent-definition.ts";
 import { createEphemeralAgent } from "../factory.ts";
 import { scriptedModel } from "./model-runtime.test-helpers.ts";
+import type { RuntimeResolvedAgentConfig } from "../runtime-agent-config.ts";
 
 it("createRuntimeAgentFromMarkdownDefinition preserves provider-native tools", () => {
   const runtimeAgent = createRuntimeAgentFromMarkdownDefinition({
@@ -307,8 +308,10 @@ it("markdown runtime agents preserve optional startup hints separately from requ
     bootstrapTools: ["read_state"],
     optionalBootstrapTools: ["write_state"],
   });
-  assertEquals(runtime.config.bootstrapTools, ["read_state"]);
-  assertEquals(runtime.config.optionalBootstrapTools, ["write_state"]);
+  assertEquals((runtime.config as RuntimeResolvedAgentConfig).bootstrapTools, ["read_state"]);
+  assertEquals((runtime.config as RuntimeResolvedAgentConfig).optionalBootstrapTools, [
+    "write_state",
+  ]);
 });
 
 it("markdown knowledge agents can opt out of searching first", () => {

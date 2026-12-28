@@ -3064,6 +3064,11 @@ it("resolves compact platform queries like their full forms in previews and load
         "veryfront__read",
       ]],
       [
+        "projects/files#Read..Read",
+        "veryfront__projects__files__#veryfront__Read..veryfront__Read",
+        ["veryfront__Read"],
+      ],
+      [
         "@projects/files#Read..Read",
         "veryfront__projects__files__#veryfront__Read..veryfront__Read",
         ["veryfront__Read"],
@@ -3090,4 +3095,58 @@ it("resolves compact platform queries like their full forms in previews and load
     searchToolExposureMetadata({ query: "@projects/fiels", authorized }).suggestedGroup,
     "veryfront__projects__files__",
   );
+});
+
+it("loads all eight eval tools on the first agents/evals search without the map marker", () => {
+  const discovery = platform("agents", "Evals");
+  const names = [
+    "create_eval",
+    "create_eval_run",
+    "get_eval",
+    "get_eval_run",
+    "get_eval_run_report",
+    "get_eval_source",
+    "list_evals",
+    "update_eval",
+  ].map((id) => "veryfront__" + id);
+  const authorized = [
+    ...names.map((name) => ({ ...definition(name, "Eval"), discovery })),
+    { ...definition("outlook__get_eval", "Mail"), discovery },
+    Object.assign(hiddenDefinition("veryfront__delete_eval", "Hidden"), { discovery }),
+  ];
+  const query = "agents/evals";
+  const preview = searchToolExposureMetadata({ query, authorized });
+  assertEquals(preview.matches.map((m) => m.name), names);
+  assertEquals(preview.remaining, 0);
+  const state = createToolExposureState();
+  const result = searchToolExposure({ query, authorized, state });
+  assertEquals(result.loadedCount, 8);
+  assertEquals(result.remaining, 0);
+  assertEquals([...state.loadedToolNames], names);
+});
+
+it("preserves literal names and ordinary text searches for slash paths", () => {
+  const groupTool = {
+    ...definition("veryfront__list_evals", "List evals"),
+    discovery: platform("agents", "Evals"),
+  };
+  const authorized = [
+    groupTool,
+    definition("agents/evals", "Local"),
+    definition("read_docs", "Read docs/agents"),
+  ];
+  for (
+    const [query, expected] of [["agents/evals", "agents/evals"], [
+      "docs/agents",
+      "read_docs",
+    ]] as const
+  ) {
+    const state = createToolExposureState();
+    const result = searchToolExposure({ query, authorized, state });
+    assertEquals([...state.loadedToolNames], [expected]);
+    assertEquals(result.remaining, undefined);
+    const preview = searchToolExposureMetadata({ query, authorized });
+    assertEquals(preview.matches.map((m) => m.name), [expected]);
+    assertEquals(preview.remaining, undefined);
+  }
 });

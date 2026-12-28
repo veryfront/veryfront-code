@@ -22,6 +22,7 @@ import {
 import { pushPrivateArray } from "#veryfront/security/private-array.ts";
 import { createPrivateAsyncLocalStorage } from "#veryfront/security/private-async-context.ts";
 import { createPrivateMap } from "#veryfront/security/private-map.ts";
+import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import { joinPrivateAbortSignals } from "#veryfront/security/private-abort.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import { chainPrivatePromise, createPrivateDeferred } from "#veryfront/security/private-promise.ts";
@@ -95,7 +96,7 @@ interface StartingCall {
   /** The context the call runs with. An approval is recorded on it, too. */
   context?: {
     toolCallId?: string;
-    abortSignal?: AbortSignal;
+    signal?: AbortSignal;
   };
 }
 
@@ -120,12 +121,21 @@ function refuse(options: { detail: string; cause?: unknown }): never {
   throw PERMISSION_DENIED.create(options);
 }
 
+const unconfirmedStarts = createPrivateWeakStore<object, true>();
+
+/** @internal Classifies a refused start without exposing its diagnostic across a tool channel. */
+export function isUnconfirmedApprovedToolStart(error: unknown): boolean {
+  return typeof error === "object" && error !== null && unconfirmedStarts.get(error) === true;
+}
+
 function refuseStart(toolName: string, cause?: unknown): never {
-  refuse({
+  const error = PERMISSION_DENIED.create({
     detail: `The approved ${toolName} call was not started, because its start was not confirmed. ` +
       "It may already have run.",
     cause,
   });
+  unconfirmedStarts.set(error, true);
+  throw error;
 }
 
 /** A call that may have been approved does not run on the guess that it was not. */
@@ -165,12 +175,12 @@ export function createApprovedToolStarts(
 
   const scope: StartScope = {
     confirm: async ({ toolName, approved, gated, context }) => {
-      const { toolCallId, abortSignal } = context ?? {};
+      const toolCallId = context?.toolCallId;
       if (context && wasApprovedInAnotherDispatch(context)) refuseUntracked(toolName);
       const key = getCurrentToolCallInvocation(toolCallId);
       const call = key === undefined ? undefined : calls.get(key);
       if (call) {
-        call.start ??= askToStart(call, toolCallId, abortSignal);
+        call.start ??= askToStart(call, toolCallId, readSignal(context));
         return await call.start;
       }
       // The call runs outside its own dispatch, so an approval of it could not be found.

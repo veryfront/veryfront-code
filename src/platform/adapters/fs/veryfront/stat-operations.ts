@@ -12,6 +12,7 @@ import {
 } from "#veryfront/platform/adapters/veryfront-api-client/ambient-abort.ts";
 import { logger as baseLogger } from "#veryfront/utils";
 import { isFrameworkSourcePath } from "#veryfront/utils/path-utils.ts";
+import { isNameWithExtension } from "#veryfront/platform/adapters/veryfront-api-client/literal-name.ts";
 import type { FileInfo, ResolveFileOptions } from "../../base.ts";
 import type { ProjectFile } from "../../veryfront-api-client/index.ts";
 import { VeryfrontOperationsBase } from "./base-operations.ts";
@@ -84,8 +85,8 @@ function hasVerifiedListingRefresh(
 
 /**
  * Match one resolve search pattern against an index as the API search does:
- * an exact path, or a prefix followed by one trailing `*` that spans any
- * characters. Matches are taken newest first, then by extension priority.
+ * an exact path, or a name followed by `.*` for its extension. Matches are
+ * taken newest first, then by extension priority.
  * Returns `undefined` for any other pattern shape.
  */
 function matchIndexedSearchPattern(
@@ -94,16 +95,29 @@ function matchIndexedSearchPattern(
 ): string | null | undefined {
   const wildcard = pattern.indexOf("*");
   if (wildcard === -1) return fileIndex.has(pattern) ? pattern : null;
-  if (wildcard !== pattern.length - 1) return undefined;
-  const prefix = pattern.slice(0, -1);
+  if (wildcard !== pattern.length - 1 || !pattern.endsWith(".*")) return undefined;
+  const name = pattern.slice(0, -2);
   const candidates: Array<{ path: string; updatedAt: string }> = [];
   for (const [path, file] of fileIndex) {
-    if (path.startsWith(prefix)) candidates.push({ path, updatedAt: file.updated_at ?? "" });
+    if (isNameWithExtension(path, name)) {
+      candidates.push({ path, updatedAt: file.updated_at ?? "" });
+    }
   }
   candidates.sort((a, b) =>
     compareStrings(b.updatedAt, a.updatedAt) || compareStrings(a.path, b.path)
   );
   return sortPathsByExtensionPriority(candidates, EXTENSION_PRIORITY)[0]?.path ?? null;
+}
+
+/** Whether a cached resolution names the requested file, not one a wildcard matched. */
+function isResolutionOf(cached: string, normalizedPath: string): boolean {
+  if (cached === NOT_FOUND_SENTINEL || cached === normalizedPath) return true;
+  const name = stripKnownExtension(normalizedPath, EXTENSION_PRIORITY);
+  return [normalizedPath, name].some((base) =>
+    [base, `pages/${base}`, `${base}/index`, `pages/${base}/index`].some((candidate) =>
+      isNameWithExtension(cached, candidate)
+    )
+  );
 }
 
 interface StatIndexSnapshot {
@@ -298,9 +312,7 @@ export class StatOperations extends VeryfrontOperationsBase {
       hasVerifiedListingRefresh(ctx) &&
       !snapshot.fileIndex.has(normalizedPath) && !snapshot.directoryIndex.has(normalizedPath) &&
       !this.isSnapshotAuthoritative(snapshot, ctx) &&
-      !isFrameworkSourcePath(normalizedPath) &&
-      EXTENSION_PRIORITY.some((ext) => normalizedPath.endsWith(ext)) &&
-      this.apiSearchCircuitBreaker.canSearch()
+      !isFrameworkSourcePath(normalizedPath)
     ) {
       // Only a complete, verified listing can renew published absence authority.
       // Keep that scoped snapshot, even if another request replaces the index.
@@ -362,49 +374,65 @@ export class StatOperations extends VeryfrontOperationsBase {
     // the index is the authoritative listing for this snapshot: it has already
     // answered, and asking again costs one file-listing request per probe.
     if (
-      !this.isSnapshotAuthoritative(snapshot, ctx) && !isFrameworkSourcePath(normalizedPath) &&
-      this.apiSearchCircuitBreaker.canSearch()
+      !this.isSnapshotAuthoritative(snapshot, ctx) && !isFrameworkSourcePath(normalizedPath)
     ) {
+      if (!this.apiSearchCircuitBreaker.canSearch()) {
+        throw new Error("Project source lookup is temporarily unavailable");
+      }
       const hasKnownExt = EXTENSION_PRIORITY.some((ext) => normalizedPath.endsWith(ext));
-      if (hasKnownExt) {
-        logger.debug("stat file not in index, trying API search", {
+      logger.debug("stat file not in index, trying API search", {
+        normalizedPath,
+        indexSize: fileIdx.size,
+      });
+
+      try {
+        // Search for the exact file path
+        const matches = await this.client.searchFiles(
           normalizedPath,
-          indexSize: fileIdx.size,
-        });
+          searchContext(),
+        );
+        const exactMatch = matches.find((m) => m.path === normalizedPath);
+        const children = !exactMatch && !hasKnownExt
+          ? await this.client.searchFiles(`${normalizedPath}/*`, searchContext())
+          : [];
+        this.apiSearchCircuitBreaker.recordSuccess();
 
-        try {
-          // Search for the exact file path
-          const matches = await this.client.searchFiles(
-            normalizedPath,
-            searchContext(),
-          );
-          this.apiSearchCircuitBreaker.recordSuccess();
-
-          const exactMatch = matches.find((m) => m.path === normalizedPath);
-          if (exactMatch) {
-            logger.debug("stat found via API search", { normalizedPath });
-            // Add to index for future lookups
-            fileIdx.set(normalizedPath, {
-              id: exactMatch.id,
-              version_id: undefined,
-              path: normalizedPath,
-              content: undefined,
-              type: "file",
-              size: 0,
-              updated_at: new Date().toISOString(),
-            });
-            return {
-              size: 0,
-              mtime: new Date(),
-              isDirectory: false,
-              isFile: true,
-              isSymlink: false,
-            };
-          }
-        } catch (error) {
-          resolveRequestSignal(undefined)?.throwIfAborted();
-          reportSearchFailure(error);
+        if (children.some((m) => m.path.startsWith(`${normalizedPath}/`))) {
+          dirIdx.add(normalizedPath);
+          return {
+            size: 0,
+            mtime: new Date(),
+            isDirectory: true,
+            isFile: false,
+            isSymlink: false,
+          };
         }
+        if (exactMatch) {
+          logger.debug("stat found via API search", { normalizedPath });
+          // Add to index for future lookups
+          fileIdx.set(normalizedPath, {
+            id: exactMatch.id,
+            version_id: undefined,
+            path: normalizedPath,
+            content: undefined,
+            type: "file",
+            size: 0,
+            updated_at: new Date().toISOString(),
+          });
+          return {
+            size: 0,
+            mtime: new Date(),
+            isDirectory: false,
+            isFile: true,
+            isSymlink: false,
+          };
+        }
+      } catch (error) {
+        resolveRequestSignal(undefined)?.throwIfAborted();
+        reportSearchFailure(error);
+        // A failed search is not an authoritative not-found answer, including
+        // when its transport error has a not-found cause.
+        throw new Error("Project source lookup is temporarily unavailable");
       }
     }
 
@@ -1025,7 +1053,12 @@ export class StatOperations extends VeryfrontOperationsBase {
         sawSuccessfulSearch = true;
         this.apiSearchCircuitBreaker.recordSuccess();
 
-        const normalizedMatches = this.normalizeMatchedPaths(matches);
+        // Every pattern is a literal name, followed by `.*` unless it is exact.
+        const normalizedMatches = this.normalizeMatchedPaths(matches).filter((match) =>
+          pattern === normalizedPath
+            ? match.path === pattern
+            : isNameWithExtension(match.path, pattern.slice(0, -2))
+        );
         const selected = selectMatch(normalizedMatches, pattern);
         if (selected.found) return selected.path;
         if (selected.exact) continue;
@@ -1174,6 +1207,26 @@ export class StatOperations extends VeryfrontOperationsBase {
     return null;
   }
 
+  private resolveFromCurrentBranchIndex(
+    contentContext: ResolvedContentContext | null | undefined,
+    scopeKey: string,
+    normalizedPath: string,
+    options: ResolveFileOptions | undefined,
+    resolveStart: number,
+  ): string | null {
+    if (contentContext?.sourceType !== "branch" || this.resolveDropsInFlight > 0) return null;
+    if (!this.fileIndex || !this.isIndexAuthoritative()) return null;
+    return this.resolveFromIndex(
+      this.fileIndex,
+      this.pathMapping,
+      scopeKey,
+      normalizedPath,
+      options,
+      0,
+      resolveStart,
+    );
+  }
+
   private resolveFromIndex(
     fileIdx: Map<string, ProjectFile>,
     pathMapping: Map<string, string>,
@@ -1320,11 +1373,19 @@ export class StatOperations extends VeryfrontOperationsBase {
       );
     if (earlyAnswer !== undefined) return earlyAnswer;
 
+    // A branch listing cannot prove a path absent, but a path it holds is what
+    // a persistent cache miss would resolve to below, without the round trip.
+    const indexed = pathInvalidatedAtStart || isScopeInvalidated()
+      ? null
+      : this.resolveFromCurrentBranchIndex(ctx, scopeKey, normalizedPath, options, resolveStart);
+    if (indexed !== null) return indexed;
+
     const cachedCandidate = isScopeInvalidated()
       ? undefined
       : await this.cache.getAsync<string>(cacheKey);
     const cached = isScopeInvalidated() ||
-        (cachedCandidate !== undefined && !this.trustCachedResolution(cacheKey, resolveEpoch))
+        (cachedCandidate !== undefined && !this.trustCachedResolution(cacheKey, resolveEpoch)) ||
+        (cachedCandidate !== undefined && !isResolutionOf(cachedCandidate, normalizedPath))
       ? undefined
       : cachedCandidate;
     if (cached === NOT_FOUND_SENTINEL) {

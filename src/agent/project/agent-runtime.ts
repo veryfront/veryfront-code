@@ -1,3 +1,7 @@
+import {
+  readAgentAvatarUrl,
+  type RuntimeAgentConfig,
+} from "#veryfront/agent/runtime-agent-config.ts";
 import { describeAgentToolApprovalRules } from "../tool-approval-rules.ts";
 import { getAgentExecutionConfig } from "../runtime/execution-config.ts";
 import { isKnowledgeEnabled } from "#veryfront/agent/runtime/knowledge-tools.ts";
@@ -329,6 +333,21 @@ export function doesProjectAgentRuntimeAgentMatchSource(
   return source === "markdown" ? markdownAgent : !markdownAgent;
 }
 
+/**
+ * The hosted definition carries only an absolute avatar URL. A root-relative
+ * one such as the starter's `/avatar.svg` names a file on the project's own
+ * host: the project's chat UI reads it from the agent, but the hosted schema
+ * and the services that read the definition need a full URL, so it is left out
+ * there rather than failing discovery.
+ */
+function withAbsoluteAvatarUrl(
+  definition: RuntimeAgentMarkdownDefinition,
+): RuntimeAgentMarkdownDefinition {
+  if (definition.avatarUrl === undefined || URL.canParse(definition.avatarUrl)) return definition;
+  const { avatarUrl: _relative, ...rest } = definition;
+  return rest;
+}
+
 /** Create runtime agent definition from agent. */
 export async function createRuntimeAgentDefinitionFromAgent(
   runtimeAgent: Agent,
@@ -337,7 +356,7 @@ export async function createRuntimeAgentDefinitionFromAgent(
   if (markdownDefinition) {
     return markdownDefinition;
   }
-  const config = { ...getAgentExecutionConfig(runtimeAgent.config) };
+  const config: RuntimeAgentConfig = { ...getAgentExecutionConfig(runtimeAgent.config) };
   objectSetPrototypeOf(config, null);
   const toolNames = resolveAgentToolNames(config.tools, config.knowledge);
   const deniedToolNames = resolveAgentDeniedToolNames(config.tools);
@@ -345,15 +364,13 @@ export async function createRuntimeAgentDefinitionFromAgent(
   const system = await resolveAgentSystem(config.system);
   const skills = snapshotSerializableSkillSelector(config.skills);
 
-  return {
+  return withAbsoluteAvatarUrl({
     id: runtimeAgent.id,
     name: config.name ?? runtimeAgent.id,
     description: config.description ?? "",
     ...(config.visibility === undefined ? {} : { visibility: config.visibility }),
     ...(config.listed === undefined ? {} : { listed: config.listed }),
-    ...(config.avatarUrl ?? config.avatar_url
-      ? { avatarUrl: config.avatarUrl ?? config.avatar_url }
-      : {}),
+    ...(readAgentAvatarUrl(config) ? { avatarUrl: readAgentAvatarUrl(config) } : {}),
     instructions: typeof system === "string" ? system : flattenSystemInstructions(system),
     ...(typeof system === "string" ? {} : { system }),
     model: config.model,
@@ -388,7 +405,7 @@ export async function createRuntimeAgentDefinitionFromAgent(
     ...(config.actsForPeople === undefined
       ? {}
       : { actsForPeople: copyActsForPeopleDeclaration(config.actsForPeople) }),
-  };
+  });
 }
 
 export { hasDiscoverySelectorDrift } from "#veryfront/discovery/discovery-engine.ts";

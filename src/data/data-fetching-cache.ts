@@ -16,6 +16,10 @@ export class CacheManager {
   private cache = new LRUCache<string, CacheEntry>({
     maxEntries: DATA_FETCHING_MAX_ENTRIES,
     ttlMs: isLruIntervalDisabled() ? undefined : DATA_FETCHING_TTL_MS,
+    // RenderPipeline creates a DataFetcher per request. A recurring timer here
+    // retains the cache and its inherited request context after rendering ends.
+    // The LRU still enforces TTL on access and bounds entries and retained bytes.
+    cleanupIntervalMs: 0,
   });
 
   get(key: string): CacheEntry | null {

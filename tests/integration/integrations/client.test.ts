@@ -13,11 +13,24 @@ import {
   __runWithOutboundFetchTransportForTests,
 } from "#veryfront/security/http/outbound-fetch.ts";
 import { createIntegrationClient, IntegrationApiError } from "../../../src/integrations/client.ts";
-import type { IntegrationToolResult } from "../../../src/integrations/client-types.ts";
+import type {
+  IntegrationClient,
+  IntegrationToolResult,
+} from "../../../src/integrations/client-types.ts";
+
+/** The method names used before 0.1.1296: deployed projects can call them, the types don't declare them. */
+function earlierNames(client: IntegrationClient) {
+  return client as unknown as {
+    status(integration: string, scope: "user" | "project"): Promise<unknown>;
+    discover: IntegrationClient["listIntegrations"];
+    readiness: IntegrationClient["checkReadiness"];
+    call: IntegrationClient["runTool"];
+  };
+}
 
 const project = { id: "11111111-1111-4111-8111-111111111111", slug: "test-project" };
 const context = {
-  apiBaseUrl: "https://api.example.test/v1",
+  apiUrl: "https://api.example.test/v1",
   authToken: "synthetic-client-token",
   projectReference: project.slug,
 };
@@ -231,7 +244,7 @@ describe("explicit integration client", () => {
       return projectOr(url, status);
     }, async () => {
       const client = await createIntegrationClient(context);
-      assertEquals(await client.status("github", "user"), {
+      assertEquals(await earlierNames(client).status("github", "user"), {
         connected: true,
         connectionId: project.id,
         connectionGenerationId: generation,
@@ -244,6 +257,23 @@ describe("explicit integration client", () => {
     assertEquals(statusReads, 1);
   });
 
+  it("still reads apiBaseUrl and abortSignal, the earlier option names", async () => {
+    const { apiUrl, ...rest } = context;
+    const controller = new AbortController();
+    await withClientFetch(async (url) => projectOr(url, {}), async () => {
+      const client = await createIntegrationClient(
+        {
+          ...rest,
+          apiBaseUrl: apiUrl,
+          signal: new AbortController().signal,
+          abortSignal: controller.signal,
+        } as unknown as Parameters<typeof createIntegrationClient>[0],
+      );
+      controller.abort(new Error("stopped"));
+      await assertRejects(() => client.getConnectionStatus("github", "user"));
+    });
+  });
+
   it("keeps the legacy disconnected status shape without connection IDs", async () => {
     await withClientFetch(async (url) =>
       projectOr(url, {
@@ -254,7 +284,7 @@ describe("explicit integration client", () => {
         connection_generation_id: null,
       }), async () => {
       const client = await createIntegrationClient(context);
-      assertEquals(await client.status("github", "project"), {
+      assertEquals(await earlierNames(client).status("github", "project"), {
         connected: false,
         integration: "github",
         scope: "project",
@@ -270,7 +300,7 @@ describe("explicit integration client", () => {
     }, async () => {
       await assertRejects(() => createIntegrationClient(context), Error, "project");
       await assertRejects(
-        () => createIntegrationClient({ ...context, apiBaseUrl: "http://api.example.test" }),
+        () => createIntegrationClient({ ...context, apiUrl: "http://api.example.test" }),
         TypeError,
         "HTTPS",
       );
@@ -291,7 +321,7 @@ describe("explicit integration client", () => {
       requests++;
       return Response.json(project);
     }, async () => {
-      const client = await createIntegrationClient({ ...context, abortSignal: controller.signal });
+      const client = await createIntegrationClient({ ...context, signal: controller.signal });
       controller.abort(reason);
       try {
         await client.runTool(tool.name, {});
@@ -514,7 +544,7 @@ describe("explicit integration client", () => {
     };
     await withClientFetch(async (url) => projectOr(url, status), async () => {
       const client = await createIntegrationClient(context);
-      await assertRejects(() => client.status("github", "user"), IntegrationApiError);
+      await assertRejects(() => client.getConnectionStatus("github", "user"), IntegrationApiError);
     });
   });
 
@@ -539,7 +569,7 @@ describe("explicit integration client", () => {
     }, async () => {
       const client = await createIntegrationClient(context);
       const error = await assertRejects(
-        () => client.runTool(tool.name, {}, { abortSignal: controller.signal }),
+        () => client.runTool(tool.name, {}, { signal: controller.signal }),
         IntegrationApiError,
       );
       assertInstanceOf(error, IntegrationApiError);
@@ -1001,7 +1031,7 @@ describe("audited REST wire contract", () => {
         },
         response: {
           session_token: token,
-          connect_url: `${context.apiBaseUrl}/oauth/connect/github?session_token=${token}`,
+          connect_url: `${context.apiUrl}/oauth/connect/github?session_token=${token}`,
           expires_at: "2099-01-01T00:00:00.000Z",
         },
       },
@@ -1040,7 +1070,7 @@ describe("audited REST wire contract", () => {
         2,
       );
       assertEquals((await collect(client.listConnections("github"))).length, 2);
-      assertEquals((await client.status("github", "user")).connected, true);
+      assertEquals((await client.getConnectionStatus("github", "user")).connected, true);
       await client.runTool(tool.name, { run_id: "native", connection_id: "provider-native" }, {
         connectionId,
       });
@@ -1068,10 +1098,10 @@ describe("audited REST wire contract", () => {
       return Response.json(url.pathname.endsWith("/run") ? { content: [] } : {}, { headers });
     }, async () => {
       const client = await createIntegrationClient(context);
-      assertEquals(await collect(client.discover()), []);
+      assertEquals(await collect(earlierNames(client).discover()), []);
       // An empty readiness body is invalid on both names; only the route is under test.
-      await assertRejects(() => client.readiness(tool.name), IntegrationApiError);
-      assertEquals(await client.call(tool.name, {}), {
+      await assertRejects(() => earlierNames(client).readiness(tool.name), IntegrationApiError);
+      assertEquals(await earlierNames(client).call(tool.name, {}), {
         status: "success",
         result: { content: [] },
       });
@@ -1316,7 +1346,7 @@ describe("canonical connection methods", () => {
       const error = await assertRejects(
         () =>
           client.deleteConnection("github", connectionId, "user", {
-            abortSignal: controller.signal,
+            signal: controller.signal,
           }),
         IntegrationApiError,
       ) as IntegrationApiError;
@@ -1334,17 +1364,17 @@ describe("canonical connection methods", () => {
       const controller = new AbortController();
       const reason = new Error("synthetic abort");
       controller.abort(reason);
-      const abortSignal = controller.signal;
+      const signal = controller.signal;
       for (
         const operation of [
           () =>
             client.createConnectSession("github", {
               scope: "user",
               redirectUri: "http://localhost:9876/callback",
-              abortSignal,
+              signal,
             }),
-          () => client.getConnectionStatus("github", "user", { abortSignal }),
-          () => client.deleteConnection("github", connectionId, "user", { abortSignal }),
+          () => client.getConnectionStatus("github", "user", { signal }),
+          () => client.deleteConnection("github", connectionId, "user", { signal }),
         ]
       ) {
         const error = await assertRejects(operation);

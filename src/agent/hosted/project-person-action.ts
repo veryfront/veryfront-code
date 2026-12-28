@@ -12,6 +12,7 @@
  *
  * @module
  */
+import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import { joinPrivateAbortSignals } from "#veryfront/security/private-abort.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import { defineSchema, getJsonValueSchema, type JsonValue } from "#veryfront/schemas/index.ts";
@@ -550,8 +551,9 @@ export function createProjectPersonActionReceiver(scope: {
       const allowed = createPrivateSet<string>(capabilities);
       let ended = false;
       const open = createPrivateSet<() => void>();
-      const callSignal = context.abortSignal
-        ? joinPrivateAbortSignals(context.abortSignal, scope.signal)
+      const callerSignal = readSignal(context);
+      const callSignal = callerSignal
+        ? joinPrivateAbortSignals(callerSignal, scope.signal)
         : scope.signal;
       const live = () => {
         scope.assertActive();

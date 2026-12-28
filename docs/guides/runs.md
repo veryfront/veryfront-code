@@ -18,8 +18,7 @@ runs through the built-in eval task.
 - The run that `runs.getRun()` returns groups its execution details: `target`
   is `{ type, id }`, `input`, `config`, `output`, `error` and `artifacts` sit at
   the top level, and `execution` holds `logs`, `duration_ms`, `exit_code` and
-  `timeout_seconds`. The deprecated `get()` returns the older flat shape,
-  with those fields at the top level.
+  `timeout_seconds`.
 - Runtime adapters such as process execution are implementation details.
 
 ## Prerequisites
@@ -62,7 +61,7 @@ console.log(accepted.run.status);
 The task, workflow, and eval create helpers accept an optional `name` (1 to
 255 characters) and send it as the canonical run `title`. Omit `name` to leave
 the title to the server, which derives it from the target. Full-resource
-create responses, `get()`, and `list()` retain `title`, as does the canonical
+create responses and `list()` retain `title`, as does the canonical
 `getRun()` resource; a compact create receipt carries only `run_id` and
 `status`, so it has no `title`.
 
@@ -102,8 +101,7 @@ target declares an input or output schema, the run from `runs.getRun()` also
 carries `schemas.input` and `schemas.output`, each with the canonical JSON
 Schema the run was admitted against and its `sha256`. Each is `null` when the
 target declares no schema, and `schemas` is absent on API versions that
-predate it. The deprecated `get()` exposes the digests as
-`input_schema_sha256` and `output_schema_sha256`.
+predate it.
 
 See [Run input and output](./run-input-output.md) for what each run kind
 stores, declared schemas, rejected input, `null` output, and JSON
@@ -133,9 +131,6 @@ await runs.createEvalRun({
 });
 ```
 
-The deprecated `startMode` option remains accepted for source compatibility,
-but task-based eval runs ignore it.
-
 `createEvalRun()` sends `target: { type: "task", id: "eval" }` and places the
 provided eval target in `config.eval_id`. Historical eval executions read back
 as task resources through the canonical API.
@@ -162,9 +157,7 @@ console.log(run.output);
 
 `getRun()` requires the canonical run UUID and returns the grouped run
 resource: its `id` is the UUID, `target` is an object, labels stay available,
-and execution diagnostics live in `execution`. The older `get()` is deprecated:
-it reads the same resource and adapts it to the flat shape existing framework
-callers use. Retain the ETag when preparing a metadata update:
+and execution diagnostics live in `execution`. Retain the ETag when preparing a metadata update:
 
 ```ts
 let etag: string | null = null;
@@ -236,7 +229,7 @@ compaction raises `ContextCompactionError` before generating a summary.
 and response types come from that pinned contract. The SDK sends every request
 through the canonical Veryfront API transport from `createRunsApiTransport`,
 which handles the API origin, credentials, retries, body limits and telemetry. Set
-`authMode: "api-key"` to send a project API key as `X-API-Key`. Set `baseUrl` to your API origin. The legacy client at
+`authMode: "api-key"` to send a project API key as `X-API-Key`. Set `apiUrl` to your API origin. The legacy client at
 `veryfront/runs` uses the canonical wire contract and adapts the grouped Run
 resource for existing framework callers. Creation returns either this full
 resource or a compact receipt with only `run_id` and `status`. Both variants
@@ -256,8 +249,8 @@ import {
 
 const sdk = createRunsSdk({
   transport: createRunsApiTransport({
-    baseUrl: "<RUNS_API_ORIGIN>",
-    getToken: () => process.env.VERYFRONT_API_KEY!,
+    apiUrl: "<RUNS_API_ORIGIN>",
+    authToken: process.env.VERYFRONT_API_KEY!,
   }),
 });
 
@@ -340,11 +333,15 @@ definitions. Scheduler and runtime-adapter details stay behind the platform API.
 Run `veryfront schedule list` or `veryfront schedules` to list local definitions.
 For a linked project, each line shows the stored schedule status on the main
 branch (`active`, `paused`, or `deleting`) or `[not stored on main]` when no match exists.
+When Cloud reports health, the same line shows both values, for example
+`[stored: active, health: stale]`.
 The CLI matches by source trigger ID, so a match does not confirm that you
 pushed your latest edits.
 
 With `--json`, each item includes `storedSchedule` with `id` and `status`, or
-`null` for no match. If Cloud is unavailable or your login has expired, the CLI
+`null` for no match. When available, `storedSchedule.health_status` includes
+`state` and `last_run_at`. The last run start is `null` if no start was recorded.
+If Cloud is unavailable or your login has expired, the CLI
 still lists local definitions and omits the status and `storedSchedule`.
 
 ## Verify it worked

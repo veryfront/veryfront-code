@@ -1,3 +1,4 @@
+import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import { getAlreadyLoadedSkillInstructions } from "#veryfront/skill/activation-result.ts";
 import { isFrameworkSkillBootstrapExecution } from "#veryfront/skill/loader-provenance.ts";
 import { privateJsonParse, privateJsonStringify } from "#veryfront/security/private-json.ts";
@@ -2072,7 +2073,7 @@ export function createRuntimeLoadSkillTool(
     let skillId = request.skillId;
     let file = request.file;
     const budget = createSkillOperationBudget({
-      abortSignal: executionContext?.abortSignal,
+      abortSignal: readSignal(executionContext),
       timeoutMs: SKILL_FILE_OPERATION_TIMEOUT_MS,
     });
     const loadedSkillResponses = getOrCreateRuntimeCacheRecord<RuntimeLoadedSkillResponse>(

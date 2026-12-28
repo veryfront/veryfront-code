@@ -24,8 +24,11 @@ export type SandboxLifetimeMode = "default" | "duration" | "always_on";
 export interface SandboxClientOptions {
   /** Base URL of the Veryfront API. Set apiUrl or VERYFRONT_API_URL outside a scoped Veryfront Cloud context. */
   apiUrl?: string;
-  /** Explicit Veryfront auth token or API key override. */
-  authToken?: string;
+  /**
+   * Explicit Veryfront auth token or API key override, or a function that returns the current
+   * one before each request when the host renews it.
+   */
+  authToken?: string | (() => string);
 }
 
 /** Options for discovering caller creation capabilities in a billing project. */
@@ -36,8 +39,6 @@ export interface SandboxCapabilitiesOptions extends SandboxClientOptions {
 
 /** Options for creating a sandbox. */
 export interface SandboxOptions extends SandboxClientOptions {
-  /** Read the current credential before each request when the host renews it. */
-  getAuthToken?: () => string;
   /** Synchronously observe the acknowledged workspace ID before readiness polling. */
   onCreated?: (id: string) => void;
   /** Cancel sandbox provisioning and readiness polling. */

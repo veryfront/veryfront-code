@@ -22,7 +22,7 @@ import {
 } from "./page-data-endpoint-handler.ts";
 import { DEPENDENCY_PINNING_ENV_FLAG } from "#veryfront/release-assets/constants.ts";
 import { getHostEnv, setEnv } from "#veryfront/platform/compat/process.ts";
-import { FILE_NOT_FOUND, RENDER_ERROR } from "#veryfront/errors";
+import { FILE_NOT_FOUND, PROJECT_EXECUTION_UNAVAILABLE, RENDER_ERROR } from "#veryfront/errors";
 import { WorkerPoolLimitError } from "#veryfront/security/sandbox/worker-pool.ts";
 import { notFound, redirect } from "#veryfront/data/helpers.ts";
 import {
@@ -919,29 +919,37 @@ describe("server/handlers/request/module/page-data-endpoint-handler", () => {
     );
   });
 
-  it("shares page-data cache entries across tracking and cache-busting query params", async () => {
-    let calls = 0;
-    setRendererInitializer(
-      createInitializer((slug) => Promise.resolve(createPageData(slug, ++calls))),
-    );
-
-    const ctx = makeCtx();
-    const first = await callPageDataEndpoint(
-      new Request("http://localhost/_veryfront/page-data/index.json?page=1"),
-      ctx,
-    );
-    const second = await callPageDataEndpoint(
-      new Request(
-        "http://localhost/_veryfront/page-data/index.json?page=1&utm_source=google&cb=abc",
-      ),
-      ctx,
-    );
-
-    assertEquals(first.status, 200);
-    assertEquals(second.status, 200);
-    assertEquals(calls, 1);
-    assertEquals(await first.text(), await second.text());
-  });
+  for (const trackedFirst of [true, false]) {
+    it(`bypasses page-data sharing for omitted query inputs (tracked first: ${trackedFirst})`, async () => {
+      let calls = 0;
+      setRendererInitializer(createInitializer((slug, _ctx, options) => {
+        calls++;
+        return Promise.resolve({
+          ...createPageData(slug, calls),
+          frontmatter: { query: options?.url?.search },
+        });
+      }));
+      const ctx = makeCtx();
+      const plain = "http://localhost/_veryfront/page-data/index.json?page=1";
+      const tracked = `${plain}&utm_source=example&cb=abc`;
+      for (
+        const url of trackedFirst
+          ? [tracked, plain, tracked, plain]
+          : [plain, tracked, plain, tracked]
+      ) {
+        const response = await callPageDataEndpoint(new Request(url), ctx);
+        assertEquals(response.status, 200);
+        assertEquals((await response.json()).frontmatter.query, new URL(url).search);
+        if (url === tracked) {
+          assertEquals(
+            response.headers.get("cache-control"),
+            "no-cache, no-store, must-revalidate",
+          );
+        }
+      }
+      assertEquals(calls, 3);
+    });
+  }
 
   it("keeps distinct page-data cache entries for meaningful query params", async () => {
     let calls = 0;
@@ -1109,6 +1117,23 @@ describe("server/handlers/request/module/page-data-endpoint-handler", () => {
       error: "Project worker restarted after project code exceeded its execution limit",
       status: 503,
     });
+  });
+
+  it("answers a 503 naming why the page cannot be rendered", async () => {
+    setRendererInitializer(
+      createInitializer(() =>
+        Promise.reject(PROJECT_EXECUTION_UNAVAILABLE.create({ detail: "script pages" }))
+      ),
+    );
+
+    const response = await callPageDataEndpoint(
+      new Request("http://localhost/_veryfront/page-data/index.json"),
+      makeCtx(),
+    );
+
+    assertEquals(response.status, 503);
+    assertEquals(response.headers.get("cache-control"), "no-store");
+    assertEquals((await response.json()).detail, "script pages");
   });
 
   it("keeps its generic answer for a worker pool admission refusal", async () => {

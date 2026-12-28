@@ -276,6 +276,8 @@ describe("project runner process", () => {
       const runner = new ProjectRunnerProcess({
         permissions: buildWorkerPermissions([]),
         command: [Deno.execPath(), "eval", "--allow-all", source],
+        // The figures are made up, so the process's real memory must not count.
+        readProcessMemory: () => undefined,
       });
       const channel = new MessageChannel();
       try {
@@ -298,6 +300,135 @@ describe("project runner process", () => {
       assertEquals(runner.readMemoryGrowthBytes(), undefined);
     });
   }
+
+  /** A runner that connects, sends one report and then runs `afterwards`. */
+  async function withReportingRunner(
+    options: { reportBytes: number; afterwards?: string; read?: (pid: number) => number },
+    check: (runner: ProjectRunnerProcess) => void | Promise<void>,
+  ): Promise<void> {
+    const codecUrl = import.meta.resolve("#veryfront/security/sandbox/runner-frame-codec.ts");
+    const source = `
+      import { encodeRunnerFrame } from ${JSON.stringify(codecUrl)};
+      const token = await new Response(Deno.stdin.readable).text();
+      const connection = await Deno.connect({ transport: "unix", path: Deno.args.at(-1) });
+      await connection.write(encodeRunnerFrame({ type: "hello", token }));
+      await connection.write(encodeRunnerFrame([${options.reportBytes}, 1000]));
+      ${options.afterwards ?? ""}
+      await new Promise((r) => setTimeout(r, 60000));
+    `;
+    const runner = new ProjectRunnerProcess({
+      permissions: buildWorkerPermissions([]),
+      command: [Deno.execPath(), "eval", "--allow-all", source],
+      readProcessMemory: options.read,
+    });
+    const channel = new MessageChannel();
+    try {
+      runner.postMessage({ type: "initialize-egress", controlPort: channel.port2 }, [
+        channel.port2,
+      ]);
+      const deadline = Date.now() + 10_000;
+      while (runner.readMemoryBytes() === undefined && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      await check(runner);
+    } finally {
+      runner.terminate();
+      await runner.closed;
+      channel.port1.close();
+    }
+  }
+
+  const MIB = 1024 * 1024;
+
+  runnerIt("measures a runner between its reports", async () => {
+    let current = 100 * MIB;
+    const pids = new Set<number>();
+    await withReportingRunner({
+      reportBytes: 100 * MIB,
+      read: (pid) => {
+        pids.add(pid);
+        return current;
+      },
+    }, (runner) => {
+      assertEquals(runner.readMemoryGrowthBytes(), 0);
+      // No further report arrives.
+      current = 900 * MIB;
+      assertEquals(runner.readMemoryBytes(), 900 * MIB);
+      assertEquals(runner.readMemoryGrowthBytes(), 800 * MIB);
+    });
+    assertEquals(pids.size, 1);
+  });
+
+  runnerIt("keeps to a runner's reports when its memory cannot be read", async () => {
+    let readable = true;
+    await withReportingRunner({
+      reportBytes: 100 * MIB,
+      read: () => {
+        if (!readable) throw new Error("unreadable");
+        return 300 * MIB;
+      },
+    }, (runner) => {
+      assertEquals(runner.readMemoryBytes(), 300 * MIB);
+      readable = false;
+      assertEquals(runner.readMemoryBytes(), 100 * MIB);
+      assertEquals(runner.readMemoryGrowthBytes(), 0);
+    });
+  });
+
+  runnerIt("charges a runner for its reports when a launcher stays as its parent", async () => {
+    await withReportingRunner({
+      reportBytes: 700 * MIB,
+      afterwards: `await connection.write(encodeRunnerFrame([${1300 * MIB}, 2000]));`,
+      // The host reads the launcher, which stays small.
+      read: () => 2 * MIB,
+    }, async (runner) => {
+      const deadline = Date.now() + 10_000;
+      while (runner.readMemoryBytes() !== 1300 * MIB && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      assertEquals(runner.readMemoryBytes(), 1300 * MIB);
+      assertEquals(runner.readMemoryGrowthBytes(), 600 * MIB);
+    });
+  });
+
+  runnerIt("does not raise the baseline when the host handles the first report late", async () => {
+    await withReportingRunner({
+      reportBytes: 100 * MIB,
+      // By then the runner already holds more than it reported.
+      read: () => 700 * MIB,
+    }, (runner) => {
+      assertEquals(runner.readMemoryGrowthBytes(), 600 * MIB);
+    });
+  });
+
+  bddIt("reads a process's memory from the system on Linux", {
+    ignore: !isDeno || Deno.build.os !== "linux",
+  }, async () => {
+    // Deno lets only a process with every permission read `/proc/<pid>`, as the
+    // compiled host has. The test process has fewer, so this runs in its own.
+    const moduleUrl = import.meta.resolve(
+      "#veryfront/security/sandbox/project-runner-process.ts",
+    );
+    const source = `
+      const { readProcessResidentMemory } = await import(${JSON.stringify(moduleUrl)});
+      const before = readProcessResidentMemory(Deno.pid);
+      globalThis.held = new Uint8Array(200 * 1024 * 1024).fill(1);
+      console.log(JSON.stringify([before, readProcessResidentMemory(Deno.pid)]));
+      Deno.exit(0);
+    `;
+    const output = await new Deno.Command(Deno.execPath(), {
+      args: [
+        "eval",
+        "--config",
+        new URL("../../../../deno.json", import.meta.url).pathname,
+        source,
+      ],
+    }).output();
+    const text = new TextDecoder().decode(output.stdout);
+    assert(output.success, new TextDecoder().decode(output.stderr));
+    const [before, after] = JSON.parse(text.trim().split("\n").at(-1)!);
+    assert(before > MIB && after - before >= 190 * MIB, `read ${text}`);
+  });
 
   for (
     const [name, reports, reason] of [

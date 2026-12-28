@@ -3,8 +3,8 @@
  * project worker.
  *
  * The server runs the agent loop, model calls, approvals and persistence. The
- * worker evaluates one project module per request: it describes the agents and
- * tools the module exports, runs one tool call, or resolves a system prompt
+ * worker evaluates one project module per request: it describes the agents,
+ * tools and prompts the module exports, runs one tool call, or resolves a system prompt
  * function.
  *
  * @module agent/hosted/worker-agent-work-protocol
@@ -12,6 +12,7 @@
 
 import type { InferSchema } from "#veryfront/extensions/schema/index.ts";
 import { defineSchema, getJsonValueSchema } from "#veryfront/schemas/index.ts";
+import { getPromptMCPConfigSchema } from "#veryfront/prompt/schemas/prompt.schema.ts";
 import { getExecutorProjectCallContextSchema } from "./executor-project-context.ts";
 
 /** Host service that receives the data events a tool publishes while it runs. */
@@ -90,6 +91,12 @@ export const getWorkerAgentWorkInputSchema = defineSchema((v) =>
     v.object({ op: v.literal("describe-module") }).strict(),
     v.object({ op: v.literal("resolve-system"), exportName: getNameSchema() }).strict(),
     v.object({
+      op: v.literal("check-tool-input"),
+      exportName: getNameSchema(),
+      inlineName: getNameSchema().optional(),
+      input: getJsonValueSchema(),
+    }).strict(),
+    v.object({
       op: v.literal("call-tool"),
       /** The export that holds the tool: the tool itself, or the agent that defines it. */
       exportName: getNameSchema(),
@@ -112,6 +119,8 @@ const getToolDescriptionSchema = defineSchema((v) => {
     id: getNameSchema().optional(),
     description: v.string(),
     parameters: record(),
+    /** The tool checks its input when it is called. Otherwise `check-tool-input` does. */
+    parsesInput: v.boolean(),
     outputSchema: record().optional(),
     discovery: record().optional(),
     display: record().optional(),
@@ -146,7 +155,22 @@ export const getWorkerAgentModuleDescriptionSchema = defineSchema((v) => {
         systemFunction: v.boolean(),
         /** Tools the agent defines in place. The others are in `config.tools`. */
         inlineTools: v.record(v.string(), getToolDescriptionSchema()),
+        /** JSON Schema of the declared `outputSchema`, or null when it has no such form. */
+        outputSchema: v.union([v.boolean(), v.record(v.string(), getJsonValueSchema())])
+          .nullable().optional(),
         unsupported: v.array(getNameSchema()).max(1024),
+      }).strict(),
+      v.object({
+        kind: v.literal("prompt"),
+        exportNames,
+        /** What is shown about a prompt. Its content stays in the project's process. */
+        prompt: v.object({
+          /** Absent when the project gave no id and discovery names the prompt. */
+          id: getNameSchema().optional(),
+          description: v.string(),
+          suggestion: v.string().optional(),
+          mcp: getPromptMCPConfigSchema().optional(),
+        }).strict(),
       }).strict(),
     ])).max(4096),
   }).strict();

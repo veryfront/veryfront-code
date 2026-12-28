@@ -1429,29 +1429,6 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
-  "/projects/{project_reference}/agent-cards": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    /**
-     * List agent cards
-     * @deprecated
-     * @description List executable agent protocol cards. Requires project.agents.read.
-     *
-     *     **Deprecated.** The same list as listAgents under a second path. Use List agents (`listAgents`) instead.
-     */
-    get: operations["listAgentCards"];
-    put?: never;
-    post?: never;
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
   "/agents": {
     parameters: {
       query?: never;
@@ -1564,29 +1541,6 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
-  "/agent-labels": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    /**
-     * List account agent labels
-     * @deprecated
-     * @description List the distinct labels on the agents the caller can list in an account.
-     *
-     *     **Deprecated.** No caller lists labels across an account; it is removed once usage logs show no calls. Use List agent labels (`listAgentLabels`) instead.
-     */
-    get: operations["listAccountAgentLabels"];
-    put?: never;
-    post?: never;
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
   "/projects/{project_reference}/agents/{agent_id}/labels/{label_id}": {
     parameters: {
       query?: never;
@@ -1623,29 +1577,6 @@ export interface paths {
      * @description List the agent templates that can be forked or installed, filtered by search text, category, kind or origin; returns one page and a cursor.
      */
     get: operations["listAgentTemplates"];
-    put?: never;
-    post?: never;
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  "/marketplace-agents": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    /**
-     * List marketplace agents
-     * @deprecated
-     * @description List the marketplace agents that can be installed in a project, filtered by search text, category or origin; returns one page and a cursor, or a feature-not-available error while marketplace agents are off.
-     *
-     *     **Deprecated.** Marketplace agents are the agent templates of kind installable_agent. Use List agent templates (`listAgentTemplates`) instead.
-     */
-    get: operations["listMarketplaceAgents"];
     put?: never;
     post?: never;
     delete?: never;
@@ -1710,29 +1641,6 @@ export interface paths {
      * @description Search every tool an agent can be given (platform, project, integration and MCP-server tools) as compact metadata without schemas; use exact returned names in tool_ids, never provider_tool_ids. Requires project.agents.read.
      */
     get: operations["listAssignableTools"];
-    put?: never;
-    post?: never;
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  "/projects/{project_reference}/agent-tool-references": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    /**
-     * Search attachable agent tools
-     * @deprecated
-     * @description Search every tool an agent can be given (platform, project, integration and MCP-server tools) as compact metadata without schemas; use exact returned names in tool_ids, never provider_tool_ids. Requires project.agents.read.
-     *
-     *     **Deprecated.** Renamed by the agents domain contract. Use List assignable tools (`listAssignableTools`) instead.
-     */
-    get: operations["listAgentToolReferences"];
     put?: never;
     post?: never;
     delete?: never;
@@ -4325,29 +4233,6 @@ export interface paths {
      * @description List the push runtime services and pull workers that run a project's agents outside Veryfront, to check that they are connected; returns one page and a cursor. Requires project.runtime.manage.
      */
     get: operations["listAgentRuntimes"];
-    put?: never;
-    post?: never;
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  "/projects/{project_reference}/connected-agents": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    /**
-     * List connected agents
-     * @deprecated
-     * @description List a project's connected agents as one page: every push runtime service first, then at most the 50 most recently updated pull workers, with no continuation for the rest. Requires project.runtime.manage.
-     *
-     *     **Deprecated.** Renamed by the agents domain contract. Use List agent runtimes (`listAgentRuntimes`) instead.
-     */
-    get: operations["listConnectedAgents"];
     put?: never;
     post?: never;
     delete?: never;
@@ -7412,6 +7297,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/projects/{project_reference}/environments/{environment_id}/variable-keys": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Look up environment variables
+     * @description Check up to 100 keys in one environment and return masked variables and missing keys in request order. Requires project.env_vars.read.
+     */
+    get: operations["lookupEnvironmentVariables"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/projects/{project_reference}/environments/{environment_id}/variables/{key}": {
     parameters: {
       query?: never;
@@ -7462,29 +7367,6 @@ export interface paths {
      * @description Create a dedicated veryfront-server instance for one environment of a project; returns the server. Requires project.runtime.manage.
      */
     post: operations["createServer"];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  "/projects/{project_reference}/environments/{environment_id}/servers": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    /**
-     * Create server in environment
-     * @deprecated
-     * @description Create a dedicated veryfront-server instance for one environment of a project; returns the server. Requires project.runtime.manage.
-     *
-     *     **Deprecated.** Legacy name, kept until its callers have moved. Use Create server (`createServer`) instead.
-     */
-    post: operations["createEnvironmentServer"];
     delete?: never;
     options?: never;
     head?: never;
@@ -10819,6 +10701,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api-keys/self": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get current API key
+     * @description Return the metadata and effective scopes of the API key used for this request, without its secret.
+     */
+    get: operations["getApiKeySelf"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/agent-runtimes/push-services": {
     parameters: {
       query?: never;
@@ -11152,16 +11054,6 @@ export interface components {
       category?: string | null;
       /** @description Template gallery description, or null when none is set. */
       description?: string | null;
-      /** @description Legacy camelCase spelling of `disable_meta_robots`; carries the same value. Prefer `disable_meta_robots`. */
-      disableMetaRobots?: boolean;
-      /** @description Legacy camelCase spelling of `provider_id`; carries the same value. Prefer `provider_id`. */
-      providerId?: string | null;
-      /** @description Legacy camelCase spelling of `layout_id`; carries the same value. Prefer `layout_id`. */
-      layoutId?: string | null;
-      /** @description Legacy camelCase spelling of `is_template`; carries the same value. Prefer `is_template`. */
-      isTemplate?: boolean;
-      /** @description Legacy camelCase spelling of `coming_soon`; carries the same value. Prefer `coming_soon`. */
-      comingSoon?: boolean;
     };
     Project: {
       /** Format: uuid */
@@ -11990,16 +11882,6 @@ export interface components {
       category?: string;
       /** @description Template gallery description. */
       description?: string;
-      /** @description Legacy camelCase spelling of `disable_meta_robots`; carries the same value. Prefer `disable_meta_robots`. */
-      disableMetaRobots?: boolean;
-      /** @description Legacy camelCase spelling of `provider_id`; carries the same value. Prefer `provider_id`. */
-      providerId?: string;
-      /** @description Legacy camelCase spelling of `layout_id`; carries the same value. Prefer `layout_id`. */
-      layoutId?: string;
-      /** @description Legacy camelCase spelling of `is_template`; carries the same value. Prefer `is_template`. */
-      isTemplate?: boolean;
-      /** @description Legacy camelCase spelling of `coming_soon`; carries the same value. Prefer `coming_soon`. */
-      comingSoon?: boolean;
     };
     UploadFolder: {
       /**
@@ -12610,7 +12492,7 @@ export interface components {
     /** @description Model capability flags */
     PublicCatalogCapabilities: {
       /** @description Whether Studio default chat can enable live web research. */
-      webResearch: boolean;
+      web_research: boolean;
       /** @description Whether streaming responses are supported. */
       streaming: boolean;
       /** @description Whether tool calls are supported. */
@@ -12695,40 +12577,40 @@ export interface components {
     /** @description Customer price after markup. Excludes provider cost and the markup amount. */
     PublicCatalogPricing: {
       /** @description Input-token price. EUR per 1M tokens. */
-      inputEurPer1M: number;
+      input_eur_per_1m: number;
       /** @description Output-token price. EUR per 1M tokens. */
-      outputEurPer1M: number;
+      output_eur_per_1m: number;
       /** @description Default-retention cache-write input-token price, when the provider bills it separately. EUR per 1M tokens. */
-      cacheCreationInputEurPer1M?: number;
+      cache_creation_input_eur_per_1m?: number;
       /** @description One-hour cache-write input-token price, when the provider bills it apart from the default cache write. EUR per 1M tokens. */
-      cacheCreation1hInputEurPer1M?: number;
+      cache_creation_1h_input_eur_per_1m?: number;
       /** @description Cache-read input-token price, when the provider bills it separately. EUR per 1M tokens. */
-      cacheReadInputEurPer1M?: number;
+      cache_read_input_eur_per_1m?: number;
       /** @description Audio input-token price, when the provider bills it separately. EUR per 1M tokens. */
-      audioInputEurPer1M?: number;
+      audio_input_eur_per_1m?: number;
       /** @description Audio output-token price, when the provider bills it separately. EUR per 1M tokens. */
-      audioOutputEurPer1M?: number;
+      audio_output_eur_per_1m?: number;
       /** @description Audio cache-read token price, when the provider bills it separately. EUR per 1M tokens. */
-      audioCacheReadInputEurPer1M?: number;
+      audio_cache_read_input_eur_per_1m?: number;
     } | null;
     /** @description What the provider charges Veryfront (our upstream cost), before markup, in EUR. For a host that invoices in EUR these are that host's published EUR list, unconverted and unrounded. */
     PublicCatalogProviderPricing: {
       /** @description Input-token price. EUR per 1M tokens. */
-      inputEurPer1M: number;
+      input_eur_per_1m: number;
       /** @description Output-token price. EUR per 1M tokens. */
-      outputEurPer1M: number;
+      output_eur_per_1m: number;
       /** @description Default-retention cache-write input-token price, when the provider bills it separately. EUR per 1M tokens. */
-      cacheCreationInputEurPer1M?: number;
+      cache_creation_input_eur_per_1m?: number;
       /** @description One-hour cache-write input-token price, when the provider bills it apart from the default cache write. EUR per 1M tokens. */
-      cacheCreation1hInputEurPer1M?: number;
+      cache_creation_1h_input_eur_per_1m?: number;
       /** @description Cache-read input-token price, when the provider bills it separately. EUR per 1M tokens. */
-      cacheReadInputEurPer1M?: number;
+      cache_read_input_eur_per_1m?: number;
       /** @description Audio input-token price, when the provider bills it separately. EUR per 1M tokens. */
-      audioInputEurPer1M?: number;
+      audio_input_eur_per_1m?: number;
       /** @description Audio output-token price, when the provider bills it separately. EUR per 1M tokens. */
-      audioOutputEurPer1M?: number;
+      audio_output_eur_per_1m?: number;
       /** @description Audio cache-read token price, when the provider bills it separately. EUR per 1M tokens. */
-      audioCacheReadInputEurPer1M?: number;
+      audio_cache_read_input_eur_per_1m?: number;
       /** @description Provider pricing tiers that apply instead of the base prices under a condition */
       tiers?: {
         /**
@@ -12745,23 +12627,23 @@ export interface components {
          * @description Condition where this provider pricing tier applies.
          * @example Prompts over 200k tokens
          */
-        appliesTo: string;
+        applies_to: string;
         /** @description Input-token price. EUR per 1M tokens. */
-        inputEurPer1M: number;
+        input_eur_per_1m: number;
         /** @description Output-token price. EUR per 1M tokens. */
-        outputEurPer1M: number;
+        output_eur_per_1m: number;
         /** @description Default-retention cache-write input-token price, when the provider bills it separately. EUR per 1M tokens. */
-        cacheCreationInputEurPer1M?: number;
+        cache_creation_input_eur_per_1m?: number;
         /** @description One-hour cache-write input-token price, when the provider bills it apart from the default cache write. EUR per 1M tokens. */
-        cacheCreation1hInputEurPer1M?: number;
+        cache_creation_1h_input_eur_per_1m?: number;
         /** @description Cache-read input-token price, when the provider bills it separately. EUR per 1M tokens. */
-        cacheReadInputEurPer1M?: number;
+        cache_read_input_eur_per_1m?: number;
         /** @description Audio input-token price, when the provider bills it separately. EUR per 1M tokens. */
-        audioInputEurPer1M?: number;
+        audio_input_eur_per_1m?: number;
         /** @description Audio output-token price, when the provider bills it separately. EUR per 1M tokens. */
-        audioOutputEurPer1M?: number;
+        audio_output_eur_per_1m?: number;
         /** @description Audio cache-read token price, when the provider bills it separately. EUR per 1M tokens. */
-        audioCacheReadInputEurPer1M?: number;
+        audio_cache_read_input_eur_per_1m?: number;
       }[];
     } | null;
     /** @description A model deployment, including its location, terms, and pricing. */
@@ -12805,7 +12687,7 @@ export interface components {
        * @description How `quantization` is evidenced. Known values: `contractual`, `published`, `reported`, `unknown`.
        * @example unknown
        */
-      precisionSource: string;
+      precision_source: string;
       /** @description Certifications evidenced for this deployment. Empty when none is recorded. */
       certifications: string[];
       /**
@@ -12814,12 +12696,12 @@ export interface components {
        *       "web_search"
        *     ]
        */
-      supportedProviderTools: string[];
+      supported_provider_tools: string[];
       /**
        * @description Prompt retention on this deployment. Known values: `zero`, `metadata-only`, `unknown`, or `{ "days": N }`.
        * @example unknown
        */
-      dataRetention: string | {
+      data_retention: string | {
         days: number;
       };
       pricing: components["schemas"]["PublicCatalogPricing"];
@@ -12835,7 +12717,7 @@ export interface components {
        * @description Unified model ID (provider/model).
        * @example anthropic/claude-sonnet-4-6
        */
-      modelId: string;
+      model_id: string;
       /**
        * @description Provider name.
        * @example anthropic
@@ -12845,12 +12727,12 @@ export interface components {
        * @description Public provider display name.
        * @example Anthropic
        */
-      providerLabel: string;
+      provider_label: string;
       /**
        * @description Public provider logo key.
        * @example anthropic
        */
-      providerLogoKey: string;
+      provider_logo_key: string;
       /**
        * @description Display name.
        * @example Claude Sonnet
@@ -12876,7 +12758,7 @@ export interface components {
        *       "web_fetch"
        *     ]
        */
-      supportedProviderTools: string[];
+      supported_provider_tools: string[];
       /** @description Per-model temperature limits; null when the runtime fixes or omits temperature. */
       temperature: {
         /** @description Minimum supported temperature. */
@@ -12886,7 +12768,8 @@ export interface components {
       } | null;
       capabilities: components["schemas"]["PublicCatalogCapabilities"];
       pricing: components["schemas"]["PublicCatalogPricing"];
-      providerPricing: components["schemas"]["PublicCatalogProviderPricing"];
+      /** @description What the provider charges Veryfront in EUR per million tokens before markup, or null if unknown. */
+      provider_pricing: components["schemas"]["PublicCatalogProviderPricing"];
       /** @description Available deployments in routing preference order. Without a policy, requests use the first deployment. */
       deployments: components["schemas"]["PublicCatalogDeployment"][];
     };
@@ -12900,7 +12783,7 @@ export interface components {
        * @description Default unified model ID recommended by the API
        * @example mistral/mistral-small-2503
        */
-      defaultModelId: string;
+      default_model_id: string;
       /** @description 1 `base` = `rate` `quote`. EUR prices converted from USD are the USD price divided by `rate`, rounded to 6 decimal places. For a host that invoices in EUR the EUR prices are that host's published EUR list, unconverted and unrounded. */
       fx: {
         /**
@@ -13287,11 +13170,6 @@ export interface components {
       avatar_url?: string | null;
       /** @description Whether the agent default security guardrails are enabled. */
       security_enabled: boolean | null;
-      /**
-       * @description Deprecated and ignored. Use the publication API to publish or withdraw an agent. Deploys preserve that choice. The default read value is `account` unless the legacy setting selects `project`.
-       * @enum {string}
-       */
-      visibility: "account" | "project";
       /** @description False marks a sub-agent: it is not listed in the account, cannot be shared and is never published. Absent means true. */
       listed: boolean;
       /** @description Agent IDs of this project that this agent may call, in order. The runtime gives the agent one `agent_<id>` tool per delegate. On a save each must be another agent of the project, named once, at most 50; otherwise the save answers 422 `agent-delegates-invalid`. Omitted on update keeps the current list; empty means none. */
@@ -16907,6 +16785,75 @@ export interface components {
       } | null;
       created_at?: string;
       updated_at?: string;
+      /** @description Newest deployment serving a release in the deployed or completed state, or null when none is served or the caller lacks project.releases.read. */
+      active_deployment: {
+        /**
+         * Format: uuid
+         * @description Persistent UUID of the deployment attempt.
+         */
+        id: string;
+        /**
+         * Format: uuid
+         * @description UUID of the environment targeted by this deployment.
+         */
+        environment_id: string;
+        /**
+         * Format: uuid
+         * @description UUID of the release targeted by this deployment.
+         */
+        release_id: string;
+        /**
+         * Format: date-time
+         * @description When the deployment attempt was created, if recorded.
+         * @example 2026-01-01T00:00:00.123Z
+         */
+        created_at?: string;
+        /**
+         * Format: date-time
+         * @description When the deployment attempt last changed, if recorded.
+         * @example 2026-01-01T00:00:00.123Z
+         */
+        updated_at?: string;
+        /**
+         * @description Outcome of the deployment attempt, independent of the release phases.
+         * @enum {string}
+         */
+        status: "deployed";
+      } | null;
+      /** @description Stored platform hostname for the environment, or null if unassigned. */
+      hostname: string | null;
+      /** @description Stored domain assignments in the same order as domains. */
+      domain_metadata: {
+        /**
+         * Format: uuid
+         * @description Persistent UUID of the domain assignment.
+         */
+        id: string;
+        /** @description Hostname assigned to the environment. */
+        domain: string;
+        /**
+         * Format: uuid
+         * @description UUID of the environment the domain is assigned to.
+         */
+        environment_id: string;
+        /**
+         * Format: uuid
+         * @description UUID of the project that owns the environment.
+         */
+        project_id: string;
+        /**
+         * Format: date-time
+         * @description When the domain assignment was created, or null if unrecorded.
+         * @example 2026-01-01T00:00:00.123Z
+         */
+        created_at: string | null;
+        /**
+         * Format: date-time
+         * @description When the domain assignment last changed, or null if unrecorded.
+         * @example 2026-01-01T00:00:00.123Z
+         */
+        updated_at: string | null;
+      }[];
     };
     ProjectConnectionList: components["schemas"]["ConnectionList"] & {
       /** @description Interactive users see their own private project-user connections and shared project connections in the selected project. Noninteractive callers see only shared project connections. An integration filter restricts both connection scopes. */
@@ -25860,12 +25807,10 @@ export interface operations {
          * @example {
          *       "name": "My Project",
          *       "description": "A sample project description",
-         *       "templateSlug": "minimal"
+         *       "template_slug": "minimal"
          *     }
          */
         "application/json": {
-          /** Format: uuid */
-          accountId?: string;
           /** @description Required project name. Creates an owned project. A project-scoped API key cannot create projects; use a user session or account-wide API key. */
           name: string;
           /** @description Project slug; generated when omitted. */
@@ -25873,12 +25818,12 @@ export interface operations {
           /** @description Project description. */
           description?: string;
           /** @description Starter slug or accessible template project slug. Omit or use blank for an empty project. */
-          templateSlug?: string;
+          template_slug?: string;
           /**
            * Format: uuid
-           * @description Template project UUID. Without a template, the project starts with no source files.
+           * @description Accessible template project UUID to copy. Overrides template_slug. Without a template, the project starts with no source files.
            */
-          templateProjectId?: string;
+          template_project_id?: string;
           /**
            * Format: uuid
            * @description Destination account UUID. Defaults to the signed-in user’s default account.
@@ -26282,7 +26227,7 @@ export interface operations {
         content: {
           "application/json": {
             /** @description All active project labels ordered by namespace, key, and value. This list is not paginated. */
-            labels: components["schemas"]["Label"][];
+            data: components["schemas"]["Label"][];
           };
         };
       };
@@ -26458,7 +26403,7 @@ export interface operations {
         content: {
           "application/json": {
             /** @description Distinct labels on the projects the caller can list in the account, ordered by namespace, key and value. */
-            labels: {
+            data: {
               /** @description Normalized label namespace. API-created labels use user. */
               namespace: string;
               /** @description Normalized lowercase label key. */
@@ -27076,8 +27021,6 @@ export interface operations {
           "application/json": {
             /** @description Path-derived file identifier. */
             id: string;
-            /** @description Alias for id; canonical file identifier committed by this write. */
-            file_id: string;
             /** @description Normalized stored file path. */
             path: string;
             /** @description Text supplied by this write request. */
@@ -27111,8 +27054,6 @@ export interface operations {
           "application/json": {
             /** @description Path-derived file identifier. */
             id: string;
-            /** @description Alias for id; canonical file identifier committed by this write. */
-            file_id: string;
             /** @description Normalized stored file path. */
             path: string;
             /** @description Text supplied by this write request. */
@@ -30397,8 +30338,8 @@ export interface operations {
           is_regex?: boolean;
           /** @description Case sensitive search (default: false) */
           case_sensitive?: boolean;
-          /** @description Maximum matching files, integer 1–100 (default: 50). */
-          max_results?: number;
+          /** @description Maximum matching files, integer 1–100 (default: 50). Limits files, not lines. */
+          limit?: number;
         };
       };
     };
@@ -30499,10 +30440,6 @@ export interface operations {
           case_sensitive?: boolean;
           /** @description Maximum matching files, from 1 to 100 (default: 50). Limits files, not lines. */
           limit?: number;
-          /** @description Earlier spelling of limit. Maximum matching files, from 1 to 100 (default: 50). Limits files, not lines. */
-          max_results?: number;
-          /** @description Compatibility alias for max_results. Maximum matching files, from 1 to 100 (default: 50). Limits files, not lines. */
-          maxResults?: number;
         };
       };
     };
@@ -32567,8 +32504,6 @@ export interface operations {
     requestBody?: {
       content: {
         "application/json": {
-          /** @description Legacy alias of file_references. Conflicting alias values return 400. */
-          file_ids?: string[];
           /** @description Paths or legacy file UUIDs whose pending edits, deletions and renames are committed. Files commit independently: a conflict may leave other files committed. */
           file_references?: string[];
           /** @description Branch whose pending changes are committed; defaults to main. */
@@ -33202,8 +33137,6 @@ export interface operations {
         "application/json": {
           /** @description Folder path (for example, "assets/images/"). Trailing slash is added automatically. */
           folder_path?: string;
-          /** @description Another spelling of folder_path. Send one of the two. */
-          path?: string;
           /**
            * @description Folder visibility; defaults to project. Changing inherited visibility requires path administration; public visibility follows the paid-project policy.
            * @default project
@@ -34116,14 +34049,10 @@ export interface operations {
         "application/json": {
           /** @description Project-relative path where the upload is stored. */
           path?: string;
-          /** @description Another spelling of path. Send one of the two. */
-          file_path?: string;
           /** @description MIME type of the file */
           content_type?: string;
           /** @description File size in bytes (required for quota tracking). */
           size_bytes?: number;
-          /** @description Another spelling of size_bytes. Send one of the two. */
-          size?: number;
         };
       };
     };
@@ -34420,7 +34349,6 @@ export interface operations {
     parameters: {
       query?: {
         ttl_seconds?: number;
-        ttl?: number;
       };
       header?: never;
       path: {
@@ -34510,8 +34438,6 @@ export interface operations {
           upload_references: string[];
           /** @description Requested lifetime in seconds. Private uploads are capped at 1800 seconds; public uploads at 86400 seconds. */
           ttl_seconds?: number;
-          /** @description Another spelling of ttl_seconds. Send one of the two. */
-          ttl?: number;
         };
       };
     };
@@ -34611,8 +34537,6 @@ export interface operations {
         "application/json": {
           /** @description Project-relative destination path. */
           destination_path?: string;
-          /** @description Another spelling of destination_path. Send one of the two. */
-          new_path?: string;
         };
       };
     };
@@ -35059,11 +34983,6 @@ export interface operations {
           /** @description Only literal true opts in to checking that an owned generated avatar_url references an active project SVG upload before writing agent source. Other values are accepted and ignored for compatibility. */
           validate_generated_avatar?: unknown;
           security_enabled?: boolean;
-          /**
-           * @description Deprecated and ignored. Use the publication API to publish or withdraw an agent. Deploys preserve that choice. The default read value is `account` unless the legacy setting selects `project`.
-           * @enum {string}
-           */
-          visibility?: "account" | "project";
           /** @description False marks a sub-agent: it is not listed in the account, cannot be shared and is never published. Absent means true. */
           listed?: boolean;
           /** @description Agent IDs of this project that this agent may call, in order. The runtime gives the agent one `agent_<id>` tool per delegate. On a save each must be another agent of the project, named once, at most 50; otherwise the save answers 422 `agent-delegates-invalid`. Omitted on update keeps the current list; empty means none. */
@@ -35136,88 +35055,6 @@ export interface operations {
       };
       /** @description agent-delegates-invalid: a delegate is not another agent of the project, names the agent itself, or is named twice. The detail names each refused delegate. */
       422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Server error */
-      500: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description internal: authentication state is temporarily unavailable and the request was not processed; retry shortly. */
-      503: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-    };
-  };
-  listAgentCards: {
-    parameters: {
-      query?: {
-        runtime_target_kind?: "main_branch" | "environment" | "preview_branch" | null;
-        target_environment_id?: string | null;
-        target_branch_id?: string | null;
-        source_target_kind?: "project" | "main_branch" | "environment" | "preview_branch";
-      };
-      header?: never;
-      path: {
-        /** @description Project slug, UUID, or domain that identifies the project. */
-        project_reference: components["parameters"]["ProjectReference"];
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Discovered agents */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["AgentCardList"];
-        };
-      };
-      /** @description Bad request */
-      400: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Unauthorized */
-      401: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Forbidden */
-      403: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Not found */
-      404: {
         headers: {
           [name: string]: unknown;
         };
@@ -35781,11 +35618,6 @@ export interface operations {
           /** @description Only literal true opts in to checking that an owned generated avatar_url references an active project SVG upload before writing agent source. Other values are accepted and ignored for compatibility. */
           validate_generated_avatar?: unknown;
           security_enabled?: boolean;
-          /**
-           * @description Deprecated and ignored. Use the publication API to publish or withdraw an agent. Deploys preserve that choice. The default read value is `account` unless the legacy setting selects `project`.
-           * @enum {string}
-           */
-          visibility?: "account" | "project";
           /** @description False marks a sub-agent: it is not listed in the account, cannot be shared and is never published. Absent means true. */
           listed?: boolean;
           /** @description Agent IDs of this project that this agent may call, in order. The runtime gives the agent one `agent_<id>` tool per delegate. On a save each must be another agent of the project, named once, at most 50; otherwise the save answers 422 `agent-delegates-invalid`. Omitted on update keeps the current list; empty means none. */
@@ -36142,7 +35974,7 @@ export interface operations {
         };
         content: {
           "application/json": {
-            labels: components["schemas"]["Label"][];
+            data: components["schemas"]["Label"][];
           };
         };
       };
@@ -36276,85 +36108,6 @@ export interface operations {
       };
       /** @description Conflict */
       409: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Server error */
-      500: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description internal: authentication state is temporarily unavailable and the request was not processed; retry shortly. */
-      503: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-    };
-  };
-  listAccountAgentLabels: {
-    parameters: {
-      query: {
-        account_id: string;
-      };
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Distinct labels on the accessible agents in the account */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": {
-            /** @description Distinct labels on the agents the caller can list in the account, ordered by namespace, key and value. */
-            labels: {
-              /** @description Normalized label namespace. API-created labels use user. */
-              namespace: string;
-              /** @description Normalized lowercase label key. */
-              key: string;
-              /** @description Most recently updated display value, or null for a key-only label. */
-              value: string | null;
-              /** @description Most recently updated display color, or null when unset. */
-              color: string | null;
-            }[];
-          };
-        };
-      };
-      /** @description Bad request */
-      400: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Unauthorized */
-      401: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Forbidden */
-      403: {
         headers: {
           [name: string]: unknown;
         };
@@ -36694,153 +36447,6 @@ export interface operations {
       };
       /** @description Bad request */
       400: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      429: components["responses"]["RateLimited"];
-      /** @description Server error */
-      500: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-    };
-  };
-  listMarketplaceAgents: {
-    parameters: {
-      query?: {
-        cursor?: string;
-        /** @description Maximum number of agents per page. */
-        limit?: number;
-        search?: string;
-        category?: string;
-        origin?: "veryfront" | "user";
-        /** @description Sort field. Ties break by ID ascending. */
-        sort_by?: "name" | "agent_id" | "category_label";
-        /** @description Sort direction. */
-        sort_order?: "asc" | "desc";
-      };
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Paginated marketplace agents */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": {
-            /** @description Unified catalog: agents from configured template projects and approved installable registry entries. Template agents expose the fork action; installable agents expose the install action. */
-            data: {
-              id: string;
-              agent_id: string;
-              /**
-               * @description Catalog identity kind. Template agents are fork-only; installable agents are installed into a project before they can run.
-               * @enum {string}
-               */
-              kind: "template_agent" | "installable_agent";
-              name: string;
-              description: string | null;
-              /** Format: uri */
-              avatar_url?: string | null;
-              category_id: string;
-              category_label: string;
-              provider_name: string;
-              /** Format: uri */
-              provider_url: string | null;
-              model?: string | null;
-              version: string | null;
-              tools?: string[];
-              suggestions?: (string | {
-                title: string;
-                prompt: string;
-              } | {
-                /** @enum {string} */
-                type: "prompt";
-                id: string;
-                /** @description The linked prompt's name. */
-                title: string;
-                /** @description The linked prompt's suggestion, else its content. */
-                prompt: string;
-              } | {
-                /** @enum {string} */
-                type: "prompt";
-                id: string;
-              })[];
-              /** @description Allowed catalog actions for the caller. Clients should use this instead of inferring behavior from provenance. */
-              actions: ("fork" | "install")[];
-              /** @description Present for template_agent items; omitted for installable_agent items. */
-              template_project?: {
-                /** @description Display name of the template project used as the forked project name. */
-                name: string;
-                /** @description Template project reference used by the fork flow. */
-                project_reference: string;
-                /** @description Source path of the agent inside the template project. */
-                source_path: string | null;
-              };
-              /** @description Project-install state for installable_agent items. */
-              installability?: {
-                /** @enum {string} */
-                status: "installable" | "already_installed" | "unavailable";
-                reason: string | null;
-              };
-              /** @enum {string} */
-              origin?: "veryfront" | "user";
-              /** @enum {string} */
-              runtime_mode?: "push_service" | "pull_worker" | "none";
-              /** @description Runtime registry key when the entry is backed by a registered service. Internal invoke URLs are intentionally not exposed. */
-              runtime_service_key?: string | null;
-              /** @enum {string} */
-              environment_scope?: "development" | "staging" | "production" | "all";
-              card?: {
-                id: string;
-                name: string;
-                description: string | null;
-                provider: {
-                  name: string;
-                  /** Format: uri */
-                  url: string | null;
-                };
-                version: string | null;
-                /** @enum {string} */
-                runtime_mode: "push_service" | "pull_worker" | "none";
-                runtime_service_key: string | null;
-                default_input_modes: string[];
-                default_output_modes: string[];
-                skills: {
-                  id: string;
-                  name: string;
-                  description?: string;
-                }[];
-                tools: string[];
-              };
-            }[];
-            page_info: components["schemas"]["PageInfo"];
-            total: number;
-          };
-        };
-      };
-      /** @description Bad request */
-      400: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Forbidden */
-      403: {
         headers: {
           [name: string]: unknown;
         };
@@ -37258,7 +36864,6 @@ export interface operations {
            */
           relation?: "owner" | "admin" | "editor" | "viewer";
           selected_project_references?: string[];
-          selected_project_ids?: string[];
         };
       };
     };
@@ -37347,120 +36952,6 @@ export interface operations {
     };
   };
   listAssignableTools: {
-    parameters: {
-      query?: {
-        source_target_kind?: string;
-        target_branch_id?: string | null;
-        /** @description Opaque cursor pointing at the next page. Omit it to read the first page. */
-        cursor?: components["parameters"]["PaginationCursor"];
-        /** @description Maximum number of compact references to return. Defaults to 20; maximum is 100. */
-        limit?: number;
-        /** @description Focused text query matched against valid tool reference names and descriptions. */
-        query?: string;
-        /** @description Exact candidate names to return when they are valid for agent tool_ids. */
-        names?: string[];
-      };
-      header?: never;
-      path: {
-        project_reference: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Matching assignable tools */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": {
-            /** @description Deterministically ranked and deduplicated tool references assignable to project agents. This search does not load callable tool contracts; use host tool discovery for executable tools. */
-            data: {
-              /** @description Returned tool identity. Submit this canonical name for a new platform selection. */
-              name: string;
-              /** @description Deprecated bare alias of a platform tool, kept as migration metadata. Still accepted in tool_ids for agents saved before canonical ids; the API stores the canonical name. */
-              legacy_name?: string;
-              /** @description Compact purpose of the referenced tool. */
-              description: string;
-              /**
-               * @description Control-plane source that makes this tool reference valid for the selected project target; mcp_server is a tool of an MCP server registered on the project.
-               * @enum {string}
-               */
-              source: "platform" | "project" | "integration" | "mcp_server";
-              /** @description Slug of the registered MCP server that serves the tool; present only when source is mcp_server. */
-              mcp_server?: string;
-              /**
-               * @description Agent field used to attach this reference. Use the exact returned name in tool_ids, never in provider_tool_ids.
-               * @enum {string}
-               */
-              attach_via: "tool_ids";
-            }[];
-            page_info: components["schemas"]["PageInfo"];
-            /** @description Number of references returned after applying the limit. */
-            returned: number;
-            /** @description Total matching references before applying the limit. */
-            total_matches: number;
-          };
-        };
-      };
-      /** @description Bad request */
-      400: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Unauthorized */
-      401: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Forbidden */
-      403: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Not found */
-      404: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Server error */
-      500: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description internal: authentication state is temporarily unavailable and the request was not processed; retry shortly. */
-      503: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-    };
-  };
-  listAgentToolReferences: {
     parameters: {
       query?: {
         source_target_kind?: string;
@@ -39133,7 +38624,7 @@ export interface operations {
         /** @description Copy page_info.next unchanged to continue. */
         cursor?: string;
         /** @description Case-insensitive text matched against the agent name and description. Keep it unchanged across pages. */
-        q?: string;
+        search?: string;
       };
       header?: never;
       path: {
@@ -39285,13 +38776,11 @@ export interface operations {
         /** @description Copy page_info.next unchanged to continue. */
         cursor?: string;
         /** @description Case-insensitive text matched against the agent name and description. Keep it unchanged across pages. */
-        q?: string;
+        search?: string;
         /** @description Field to sort the complete directory by. Defaults to name. Omitting both standard sort parameters preserves legacy name ascending. Ties use publication ID ascending. Keep unchanged across pages. */
         sort_by?: "name" | "updated_at";
         /** @description Sort direction, default desc when a standard sort parameter is supplied. Omitting both preserves legacy name ascending. Keep unchanged across pages. */
         sort_order?: "asc" | "desc";
-        /** @description Deprecated. Use sort_by and sort_order. Overrides them: name sorts ascending, updated sorts newest first. Keep unchanged across pages. */
-        sort?: "name" | "updated";
       };
       header?: never;
       path: {
@@ -40341,7 +39830,7 @@ export interface operations {
         /** @description Copy page_info.next unchanged to continue. */
         cursor?: string;
         /** @description Search existing account members by name or email. */
-        q?: string;
+        search?: string;
       };
       header?: never;
       path: {
@@ -45596,7 +45085,6 @@ export interface operations {
       query?: {
         /** @description Project UUID or slug */
         project_reference?: string;
-        type?: string;
         participant_ids?: string;
         agent_id?: string;
         user_id?: string;
@@ -45609,7 +45097,6 @@ export interface operations {
         limit?: number;
         sort_by?: "updated_at" | "created_at" | "title" | "message_count";
         sort_order?: "asc" | "desc";
-        project_id?: string;
       };
       header?: never;
       path?: never;
@@ -45752,16 +45239,6 @@ export interface operations {
         "application/json": {
           /** @description Project UUID or slug */
           project_reference?: string;
-          /** @enum {string} */
-          type?:
-            | "chat"
-            | "default_chat"
-            | "plan"
-            | "research"
-            | "agent_task"
-            | "support"
-            | "channel"
-            | "project_agent";
           title?: string;
           idempotency_key?: string;
           metadata?: {
@@ -45915,8 +45392,6 @@ export interface operations {
               [key: string]: unknown;
             };
           };
-          /** Format: uuid */
-          project_id?: string;
         };
       };
     };
@@ -46286,8 +45761,6 @@ export interface operations {
           summary?: string;
           /** @description Project UUID or slug */
           project_reference?: string;
-          /** Format: uuid */
-          project_id?: string;
         };
       };
     };
@@ -48295,7 +47768,8 @@ export interface operations {
               last_scheduled_at: string | null;
               last_successful_at: string | null;
               health: {
-                maxStalenessSeconds: number;
+                /** @description Seconds until a stale alert, measured from the latest of schedule creation, activation (including resume) and the last successful run. */
+                max_staleness_seconds: number;
               } | null;
               max_runs: number | null;
               run_count: number;
@@ -48326,6 +47800,49 @@ export interface operations {
               }[];
               created_at: string;
               updated_at: string;
+              /** @description The same expression as schedule. */
+              cron: string;
+              /** @description The runtime target and its environment or preview branch, if any. */
+              runtime_target: {
+                /** @enum {string} */
+                kind: "main_branch" | "environment" | "preview_branch";
+                /** Format: uuid */
+                environment_id: string | null;
+                /** Format: uuid */
+                branch_id: string | null;
+              };
+              /** @description The same overlap policy as concurrency_policy. */
+              concurrency: {
+                policy: string;
+              };
+              /**
+               * Format: date-time
+               * @description Next fire time in UTC, calculated from the cron expression and timezone. Null for paused, deleting or completed schedules, when the run limit is reached, or when no next fire can be calculated.
+               * @example 2026-01-01T00:00:00.123Z
+               */
+              next_run_at: string | null;
+              /** @description Evaluated schedule health, separate from the configured staleness budget. */
+              health_status: {
+                /**
+                 * @description Current schedule health. A fire skipped pending owner action is unknown.
+                 * @enum {string}
+                 */
+                state: "healthy" | "stale" | "failed" | "ignored" | "unknown";
+                /**
+                 * Format: date-time
+                 * @description UTC time when the API evaluated schedule health.
+                 * @example 2026-01-01T00:00:00.123Z
+                 */
+                evaluated_at: string;
+                /** @description Seconds since the health baseline when the classifier reports a stale age, otherwise null. */
+                age_seconds: number | null;
+                /**
+                 * Format: date-time
+                 * @description Latest persisted run start in UTC. Null when no start is recorded, even after a scheduled fire.
+                 * @example 2026-01-01T00:00:00.123Z
+                 */
+                last_run_at: string | null;
+              };
             }[];
             page_info: components["schemas"]["PageInfo"] & unknown;
           };
@@ -48457,7 +47974,8 @@ export interface operations {
           max_runs?: number | null;
           /** @description Staleness budget: the schedule alerts when no run has succeeded for maxStalenessSeconds since its last success, or since it was created. Null removes it; omitted on update keeps it. */
           health?: {
-            maxStalenessSeconds: number;
+            /** @description Seconds until a stale alert, measured from the latest of schedule creation, activation (including resume) and the last successful run. */
+            max_staleness_seconds: number;
           } | null;
           /**
            * @description manual (the default) requires name, target and schedule. source activates a schedule declared in source and requires only source_trigger_id and source_hash, plus the runtime target that selects which source is read. A source activation stores the definition the synced source declares (name, target, cron, timezone, input, limits and health); definition fields in the body are accepted for compatibility and ignored.
@@ -48529,7 +48047,8 @@ export interface operations {
               last_scheduled_at: string | null;
               last_successful_at: string | null;
               health: {
-                maxStalenessSeconds: number;
+                /** @description Seconds until a stale alert, measured from the latest of schedule creation, activation (including resume) and the last successful run. */
+                max_staleness_seconds: number;
               } | null;
               max_runs: number | null;
               run_count: number;
@@ -48560,6 +48079,49 @@ export interface operations {
               }[];
               created_at: string;
               updated_at: string;
+              /** @description The same expression as schedule. */
+              cron: string;
+              /** @description The runtime target and its environment or preview branch, if any. */
+              runtime_target: {
+                /** @enum {string} */
+                kind: "main_branch" | "environment" | "preview_branch";
+                /** Format: uuid */
+                environment_id: string | null;
+                /** Format: uuid */
+                branch_id: string | null;
+              };
+              /** @description The same overlap policy as concurrency_policy. */
+              concurrency: {
+                policy: string;
+              };
+              /**
+               * Format: date-time
+               * @description Next fire time in UTC, calculated from the cron expression and timezone. Null for paused, deleting or completed schedules, when the run limit is reached, or when no next fire can be calculated.
+               * @example 2026-01-01T00:00:00.123Z
+               */
+              next_run_at: string | null;
+              /** @description Evaluated schedule health, separate from the configured staleness budget. */
+              health_status: {
+                /**
+                 * @description Current schedule health. A fire skipped pending owner action is unknown.
+                 * @enum {string}
+                 */
+                state: "healthy" | "stale" | "failed" | "ignored" | "unknown";
+                /**
+                 * Format: date-time
+                 * @description UTC time when the API evaluated schedule health.
+                 * @example 2026-01-01T00:00:00.123Z
+                 */
+                evaluated_at: string;
+                /** @description Seconds since the health baseline when the classifier reports a stale age, otherwise null. */
+                age_seconds: number | null;
+                /**
+                 * Format: date-time
+                 * @description Latest persisted run start in UTC. Null when no start is recorded, even after a scheduled fire.
+                 * @example 2026-01-01T00:00:00.123Z
+                 */
+                last_run_at: string | null;
+              };
             };
           };
         };
@@ -48617,7 +48179,8 @@ export interface operations {
               last_scheduled_at: string | null;
               last_successful_at: string | null;
               health: {
-                maxStalenessSeconds: number;
+                /** @description Seconds until a stale alert, measured from the latest of schedule creation, activation (including resume) and the last successful run. */
+                max_staleness_seconds: number;
               } | null;
               max_runs: number | null;
               run_count: number;
@@ -48648,6 +48211,49 @@ export interface operations {
               }[];
               created_at: string;
               updated_at: string;
+              /** @description The same expression as schedule. */
+              cron: string;
+              /** @description The runtime target and its environment or preview branch, if any. */
+              runtime_target: {
+                /** @enum {string} */
+                kind: "main_branch" | "environment" | "preview_branch";
+                /** Format: uuid */
+                environment_id: string | null;
+                /** Format: uuid */
+                branch_id: string | null;
+              };
+              /** @description The same overlap policy as concurrency_policy. */
+              concurrency: {
+                policy: string;
+              };
+              /**
+               * Format: date-time
+               * @description Next fire time in UTC, calculated from the cron expression and timezone. Null for paused, deleting or completed schedules, when the run limit is reached, or when no next fire can be calculated.
+               * @example 2026-01-01T00:00:00.123Z
+               */
+              next_run_at: string | null;
+              /** @description Evaluated schedule health, separate from the configured staleness budget. */
+              health_status: {
+                /**
+                 * @description Current schedule health. A fire skipped pending owner action is unknown.
+                 * @enum {string}
+                 */
+                state: "healthy" | "stale" | "failed" | "ignored" | "unknown";
+                /**
+                 * Format: date-time
+                 * @description UTC time when the API evaluated schedule health.
+                 * @example 2026-01-01T00:00:00.123Z
+                 */
+                evaluated_at: string;
+                /** @description Seconds since the health baseline when the classifier reports a stale age, otherwise null. */
+                age_seconds: number | null;
+                /**
+                 * Format: date-time
+                 * @description Latest persisted run start in UTC. Null when no start is recorded, even after a scheduled fire.
+                 * @example 2026-01-01T00:00:00.123Z
+                 */
+                last_run_at: string | null;
+              };
             };
           };
         };
@@ -48785,7 +48391,6 @@ export interface operations {
               concurrency_policy: string;
               max_runs: number | null;
               health: {
-                maxStalenessSeconds: number;
                 /** @description Seconds until a stale alert, measured from the latest of schedule creation, activation (including resume) and the last successful run. */
                 max_staleness_seconds?: number;
               } | null;
@@ -49023,7 +48628,8 @@ export interface operations {
             last_successful_at: string | null;
             /** @description Optional staleness budget used for schedule health alerting. */
             health: {
-              maxStalenessSeconds: number;
+              /** @description Seconds until a stale alert, measured from the latest of schedule creation, activation (including resume) and the last successful run. */
+              max_staleness_seconds: number;
             } | null;
             /** @description Optional maximum run count. */
             max_runs: number | null;
@@ -49058,6 +48664,49 @@ export interface operations {
             created_at: string;
             /** @description Last update timestamp. */
             updated_at: string;
+            /** @description The same expression as schedule. */
+            cron: string;
+            /** @description The runtime target and its environment or preview branch, if any. */
+            runtime_target: {
+              /** @enum {string} */
+              kind: "main_branch" | "environment" | "preview_branch";
+              /** Format: uuid */
+              environment_id: string | null;
+              /** Format: uuid */
+              branch_id: string | null;
+            };
+            /** @description The same overlap policy as concurrency_policy. */
+            concurrency: {
+              policy: string;
+            };
+            /**
+             * Format: date-time
+             * @description Next fire time in UTC, calculated from the cron expression and timezone. Null for paused, deleting or completed schedules, when the run limit is reached, or when no next fire can be calculated.
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            next_run_at: string | null;
+            /** @description Evaluated schedule health, separate from the configured staleness budget. */
+            health_status: {
+              /**
+               * @description Current schedule health. A fire skipped pending owner action is unknown.
+               * @enum {string}
+               */
+              state: "healthy" | "stale" | "failed" | "ignored" | "unknown";
+              /**
+               * Format: date-time
+               * @description UTC time when the API evaluated schedule health.
+               * @example 2026-01-01T00:00:00.123Z
+               */
+              evaluated_at: string;
+              /** @description Seconds since the health baseline when the classifier reports a stale age, otherwise null. */
+              age_seconds: number | null;
+              /**
+               * Format: date-time
+               * @description Latest persisted run start in UTC. Null when no start is recorded, even after a scheduled fire.
+               * @example 2026-01-01T00:00:00.123Z
+               */
+              last_run_at: string | null;
+            };
           };
         };
       };
@@ -49267,7 +48916,8 @@ export interface operations {
           max_runs?: number | null;
           /** @description Staleness budget: the schedule alerts when no run has succeeded for maxStalenessSeconds since its last success, or since it was created. Null removes it; omitted on update keeps it. */
           health?: {
-            maxStalenessSeconds: number;
+            /** @description Seconds until a stale alert, measured from the latest of schedule creation, activation (including resume) and the last successful run. */
+            max_staleness_seconds: number;
           } | null;
           /**
            * @description Updated schedule status.
@@ -49383,7 +49033,8 @@ export interface operations {
             last_successful_at: string | null;
             /** @description Optional staleness budget used for schedule health alerting. */
             health: {
-              maxStalenessSeconds: number;
+              /** @description Seconds until a stale alert, measured from the latest of schedule creation, activation (including resume) and the last successful run. */
+              max_staleness_seconds: number;
             } | null;
             /** @description Optional maximum run count. */
             max_runs: number | null;
@@ -49418,6 +49069,49 @@ export interface operations {
             created_at: string;
             /** @description Last update timestamp. */
             updated_at: string;
+            /** @description The same expression as schedule. */
+            cron: string;
+            /** @description The runtime target and its environment or preview branch, if any. */
+            runtime_target: {
+              /** @enum {string} */
+              kind: "main_branch" | "environment" | "preview_branch";
+              /** Format: uuid */
+              environment_id: string | null;
+              /** Format: uuid */
+              branch_id: string | null;
+            };
+            /** @description The same overlap policy as concurrency_policy. */
+            concurrency: {
+              policy: string;
+            };
+            /**
+             * Format: date-time
+             * @description Next fire time in UTC, calculated from the cron expression and timezone. Null for paused, deleting or completed schedules, when the run limit is reached, or when no next fire can be calculated.
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            next_run_at: string | null;
+            /** @description Evaluated schedule health, separate from the configured staleness budget. */
+            health_status: {
+              /**
+               * @description Current schedule health. A fire skipped pending owner action is unknown.
+               * @enum {string}
+               */
+              state: "healthy" | "stale" | "failed" | "ignored" | "unknown";
+              /**
+               * Format: date-time
+               * @description UTC time when the API evaluated schedule health.
+               * @example 2026-01-01T00:00:00.123Z
+               */
+              evaluated_at: string;
+              /** @description Seconds since the health baseline when the classifier reports a stale age, otherwise null. */
+              age_seconds: number | null;
+              /**
+               * Format: date-time
+               * @description Latest persisted run start in UTC. Null when no start is recorded, even after a scheduled fire.
+               * @example 2026-01-01T00:00:00.123Z
+               */
+              last_run_at: string | null;
+            };
           };
         };
       };
@@ -57582,148 +57276,6 @@ export interface operations {
       };
     };
   };
-  listConnectedAgents: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        project_reference: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Project push runtime services and pull workers in one list: every push runtime service first, then at most the 50 most recently updated pull workers, with no continuation for the rest. */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": {
-            /** @description The project's connected agents: every push runtime service first, then at most the 50 most recently updated pull workers, with no continuation for the rest. */
-            data: ({
-              /** Format: uuid */
-              id: string;
-              service_name: string;
-              service_key: string;
-              /** @enum {string} */
-              scope_kind: "global" | "project";
-              scope_key: string;
-              /** Format: uuid */
-              project_id: string | null;
-              agent_id: string | null;
-              /** Format: uri */
-              base_url: string;
-              /** Format: uri */
-              invoke_url: string;
-              /** @enum {string} */
-              status: "active" | "disabled";
-              capabilities?: unknown;
-              metadata?: unknown;
-              managed_source: {
-                /** Format: uuid */
-                project_id: string;
-                /** Format: uuid */
-                environment_id: string;
-                /** Format: uuid */
-                release_id: string;
-              } | null;
-              version: string | null;
-              runtime: string | null;
-              region: string | null;
-              last_heartbeat_at: string | null;
-              created_at: string;
-              updated_at: string;
-              /** @enum {string} */
-              kind: "registered_push_service";
-              /** @enum {string} */
-              mode: "push";
-              /** @enum {string} */
-              source: "runtime_service_registry";
-              /** @enum {string} */
-              connection_status: "online" | "offline" | "disabled";
-            } | {
-              /** @enum {string} */
-              kind: "pull_worker";
-              /** @enum {string} */
-              mode: "pull";
-              /** @enum {string} */
-              source: "agent_worker_registry";
-              /** Format: uuid */
-              id: string;
-              /** Format: uuid */
-              project_id: string;
-              implementation_kind: string;
-              worker_key: string;
-              display_name: string | null;
-              /** @enum {string} */
-              status: "active" | "disabled";
-              /** @enum {string} */
-              connection_status: "online" | "offline" | "disabled";
-              metadata?: unknown;
-              last_heartbeat_at: string | null;
-              created_at: string;
-              updated_at: string;
-            })[];
-          };
-        };
-      };
-      /** @description Bad request */
-      400: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Unauthorized */
-      401: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Forbidden */
-      403: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Not found */
-      404: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Server error */
-      500: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description internal: authentication state is temporarily unavailable and the request was not processed; retry shortly. */
-      503: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-    };
-  };
   claimAgentWorkerRun: {
     parameters: {
       query?: never;
@@ -58053,6 +57605,236 @@ export interface operations {
                 authorization?: {
                   [key: string]: unknown;
                 };
+                task_id?: string;
+                task_input?: unknown;
+                agent_service_id?: string;
+                agent_source?: {
+                  /** @enum {string} */
+                  type: "branch";
+                  branch: string;
+                } | {
+                  /** @enum {string} */
+                  type: "environment";
+                  environmentName: string;
+                  releaseId: string;
+                } | {
+                  /** @enum {string} */
+                  type: "release";
+                  releaseId: string;
+                };
+                managed_runtime_source?: {
+                  /** Format: uuid */
+                  serviceId: string;
+                  sourceBinding: {
+                    /** Format: uuid */
+                    projectId: string;
+                    /** Format: uuid */
+                    environmentId: string;
+                    /** Format: uuid */
+                    releaseId: string;
+                  };
+                  sourceProject: {
+                    /** Format: uuid */
+                    projectId: string;
+                    projectSlug: string;
+                    /** @enum {string|null} */
+                    runtimeTargetKind?: "main_branch" | "environment" | "preview_branch" | null;
+                    /** Format: uuid */
+                    runtimeTargetEnvironmentId?: string | null;
+                    runtimeTargetEnvironmentName?: string;
+                    runtimeTargetBranchName?: string;
+                    /** Format: uuid */
+                    executionEnvironmentId?: string;
+                    /** Format: uuid */
+                    sourceTargetEnvironmentId?: string | null;
+                    /** Format: uuid */
+                    sourceTargetBranchId?: string | null;
+                    /** Format: uuid */
+                    runtimeTargetBranchId?: string | null;
+                  };
+                  agentSource: {
+                    /** @enum {string} */
+                    type: "branch";
+                    branch: string;
+                  } | {
+                    /** @enum {string} */
+                    type: "environment";
+                    environmentName: string;
+                    releaseId: string;
+                  } | {
+                    /** @enum {string} */
+                    type: "release";
+                    releaseId: string;
+                  };
+                };
+                allow_delegation?: boolean;
+                agent_config?: {
+                  id: string;
+                  name: string;
+                  /** @default  */
+                  description: string;
+                  instructions: string;
+                  thinking?: {
+                    enabled: boolean;
+                    budgetTokens?: number;
+                  };
+                  model?: string;
+                  temperature?: number;
+                  maxSteps?: number;
+                  providerTools?: string[];
+                  skills?: boolean | string | string[] | {
+                    [key: string]: boolean;
+                  };
+                  knowledge?: boolean | string | string[] | {
+                    [key: string]: boolean;
+                  };
+                  knowledgeSelector?: boolean | string | string[] | {
+                    [key: string]: boolean;
+                  };
+                  tools?: boolean | string[] | {
+                    [key: string]: boolean;
+                  } | string[];
+                  toolApproval?: {
+                    tools?: string[];
+                    /** @enum {boolean} */
+                    destructive?: true;
+                    approvers: ({
+                      /** @enum {string} */
+                      kind: "user";
+                      userId: string;
+                    } | {
+                      /** @enum {string} */
+                      kind: "role";
+                      /** @enum {string} */
+                      role: "owner" | "admin" | "developer" | "member";
+                    } | {
+                      /** @enum {string} */
+                      kind: "list";
+                      name: string;
+                    })[];
+                    quorum?: number;
+                    expiresInSeconds?: number;
+                    stepUpSeconds?: number;
+                  }[];
+                  /** @enum {string} */
+                  toolLoading?: "eager" | "deferred";
+                  toolResultContext?: boolean | {
+                    maxInlineBytes?: number;
+                    previewBytes?: number;
+                    maxSectionBytes?: number;
+                    maxStoredResults?: number;
+                  };
+                  deniedTools?: string[];
+                  delegates?: string[];
+                  requiredTools?: string[];
+                  bootstrapSkill?: string;
+                  bootstrapTools?: string[];
+                  optionalBootstrapTools?: string[];
+                };
+                required_tools?: string[];
+                agent_identity?: {
+                  id: string;
+                  name: string;
+                  /** @enum {string} */
+                  kind?: "project";
+                };
+                server_resolved_platform_tools?: string[];
+                server_resolved_client_tool_catalog?: string[];
+                local_noncharge_admission?: {
+                  canonicalModelId: string;
+                  upstreamModelId: string;
+                  /** @enum {string} */
+                  servedHostId: "deployment-owned-local";
+                  /** @enum {string} */
+                  veryfrontChargeUsd: "0";
+                };
+                forwarded_props?: {
+                  [key: string]: unknown;
+                };
+                integration_connection_bindings?: (
+                  | ({
+                    integration: string;
+                    /** @enum {string} */
+                    kind?: "oauth";
+                    /** @enum {string} */
+                    source?: "project_policy" | "user_config";
+                    /** Format: uuid */
+                    connectionId: string;
+                    /** Format: uuid */
+                    connectionGenerationId: string;
+                    /** Format: uuid */
+                    policyGenerationId?: string | null;
+                    /** Format: uuid */
+                    ownerId: string;
+                    /** @enum {string} */
+                    scope: "user";
+                    /** @enum {string} */
+                    ownerKind: "user";
+                  } | {
+                    integration: string;
+                    /** @enum {string} */
+                    kind?: "oauth";
+                    /** @enum {string} */
+                    source?: "project_policy" | "user_config";
+                    /** Format: uuid */
+                    connectionId: string;
+                    /** Format: uuid */
+                    connectionGenerationId: string;
+                    /** Format: uuid */
+                    policyGenerationId?: string | null;
+                    /** Format: uuid */
+                    ownerId: string;
+                    /** @enum {string} */
+                    scope: "project";
+                    /** @enum {string} */
+                    ownerKind: "project";
+                  })
+                  | {
+                    /** @enum {string} */
+                    kind: "service_identity";
+                    /** @enum {string} */
+                    integration:
+                      | "github"
+                      | "jira"
+                      | "salesforce"
+                      | "outlook"
+                      | "onedrive"
+                      | "sharepoint"
+                      | "confluence"
+                      | "servicenow"
+                      | "box";
+                    /** @enum {string} */
+                    ownerKind: "project";
+                    /** Format: uuid */
+                    ownerId: string;
+                    targetEnvironmentId: string | null;
+                    /** Format: uuid */
+                    policyGenerationId?: string | null;
+                  }
+                  | {
+                    /** @enum {string} */
+                    kind: "mock";
+                    integration: string;
+                    /** @enum {string} */
+                    scope: "project";
+                    /** @enum {string} */
+                    ownerKind: "project";
+                    /** Format: uuid */
+                    ownerId: string;
+                    /** Format: uuid */
+                    policyGenerationId: string;
+                  }
+                )[];
+                trace_context?: {
+                  traceId: string;
+                  spanId: string;
+                  traceFlags: number;
+                };
+                trigger_principal?: {
+                  /** @enum {string} */
+                  type: "system" | "user" | "api_key" | "service_account";
+                  id: string;
+                };
               } | null;
               latest_event_id: number;
               latest_external_event_sequence: number;
@@ -58194,6 +57976,11 @@ export interface operations {
         };
         content: {
           "application/json": {
+            /**
+             * @description Idle returns a null run. Claimed returns the assigned run.
+             * @enum {string}
+             */
+            outcome: "idle" | "claimed";
             run: {
               /**
                * Format: uuid
@@ -58493,6 +58280,236 @@ export interface operations {
                 };
                 authorization?: {
                   [key: string]: unknown;
+                };
+                task_id?: string;
+                task_input?: unknown;
+                agent_service_id?: string;
+                agent_source?: {
+                  /** @enum {string} */
+                  type: "branch";
+                  branch: string;
+                } | {
+                  /** @enum {string} */
+                  type: "environment";
+                  environmentName: string;
+                  releaseId: string;
+                } | {
+                  /** @enum {string} */
+                  type: "release";
+                  releaseId: string;
+                };
+                managed_runtime_source?: {
+                  /** Format: uuid */
+                  serviceId: string;
+                  sourceBinding: {
+                    /** Format: uuid */
+                    projectId: string;
+                    /** Format: uuid */
+                    environmentId: string;
+                    /** Format: uuid */
+                    releaseId: string;
+                  };
+                  sourceProject: {
+                    /** Format: uuid */
+                    projectId: string;
+                    projectSlug: string;
+                    /** @enum {string|null} */
+                    runtimeTargetKind?: "main_branch" | "environment" | "preview_branch" | null;
+                    /** Format: uuid */
+                    runtimeTargetEnvironmentId?: string | null;
+                    runtimeTargetEnvironmentName?: string;
+                    runtimeTargetBranchName?: string;
+                    /** Format: uuid */
+                    executionEnvironmentId?: string;
+                    /** Format: uuid */
+                    sourceTargetEnvironmentId?: string | null;
+                    /** Format: uuid */
+                    sourceTargetBranchId?: string | null;
+                    /** Format: uuid */
+                    runtimeTargetBranchId?: string | null;
+                  };
+                  agentSource: {
+                    /** @enum {string} */
+                    type: "branch";
+                    branch: string;
+                  } | {
+                    /** @enum {string} */
+                    type: "environment";
+                    environmentName: string;
+                    releaseId: string;
+                  } | {
+                    /** @enum {string} */
+                    type: "release";
+                    releaseId: string;
+                  };
+                };
+                allow_delegation?: boolean;
+                agent_config?: {
+                  id: string;
+                  name: string;
+                  /** @default  */
+                  description: string;
+                  instructions: string;
+                  thinking?: {
+                    enabled: boolean;
+                    budgetTokens?: number;
+                  };
+                  model?: string;
+                  temperature?: number;
+                  maxSteps?: number;
+                  providerTools?: string[];
+                  skills?: boolean | string | string[] | {
+                    [key: string]: boolean;
+                  };
+                  knowledge?: boolean | string | string[] | {
+                    [key: string]: boolean;
+                  };
+                  knowledgeSelector?: boolean | string | string[] | {
+                    [key: string]: boolean;
+                  };
+                  tools?: boolean | string[] | {
+                    [key: string]: boolean;
+                  } | string[];
+                  toolApproval?: {
+                    tools?: string[];
+                    /** @enum {boolean} */
+                    destructive?: true;
+                    approvers: ({
+                      /** @enum {string} */
+                      kind: "user";
+                      userId: string;
+                    } | {
+                      /** @enum {string} */
+                      kind: "role";
+                      /** @enum {string} */
+                      role: "owner" | "admin" | "developer" | "member";
+                    } | {
+                      /** @enum {string} */
+                      kind: "list";
+                      name: string;
+                    })[];
+                    quorum?: number;
+                    expiresInSeconds?: number;
+                    stepUpSeconds?: number;
+                  }[];
+                  /** @enum {string} */
+                  toolLoading?: "eager" | "deferred";
+                  toolResultContext?: boolean | {
+                    maxInlineBytes?: number;
+                    previewBytes?: number;
+                    maxSectionBytes?: number;
+                    maxStoredResults?: number;
+                  };
+                  deniedTools?: string[];
+                  delegates?: string[];
+                  requiredTools?: string[];
+                  bootstrapSkill?: string;
+                  bootstrapTools?: string[];
+                  optionalBootstrapTools?: string[];
+                };
+                required_tools?: string[];
+                agent_identity?: {
+                  id: string;
+                  name: string;
+                  /** @enum {string} */
+                  kind?: "project";
+                };
+                server_resolved_platform_tools?: string[];
+                server_resolved_client_tool_catalog?: string[];
+                local_noncharge_admission?: {
+                  canonicalModelId: string;
+                  upstreamModelId: string;
+                  /** @enum {string} */
+                  servedHostId: "deployment-owned-local";
+                  /** @enum {string} */
+                  veryfrontChargeUsd: "0";
+                };
+                forwarded_props?: {
+                  [key: string]: unknown;
+                };
+                integration_connection_bindings?: (
+                  | ({
+                    integration: string;
+                    /** @enum {string} */
+                    kind?: "oauth";
+                    /** @enum {string} */
+                    source?: "project_policy" | "user_config";
+                    /** Format: uuid */
+                    connectionId: string;
+                    /** Format: uuid */
+                    connectionGenerationId: string;
+                    /** Format: uuid */
+                    policyGenerationId?: string | null;
+                    /** Format: uuid */
+                    ownerId: string;
+                    /** @enum {string} */
+                    scope: "user";
+                    /** @enum {string} */
+                    ownerKind: "user";
+                  } | {
+                    integration: string;
+                    /** @enum {string} */
+                    kind?: "oauth";
+                    /** @enum {string} */
+                    source?: "project_policy" | "user_config";
+                    /** Format: uuid */
+                    connectionId: string;
+                    /** Format: uuid */
+                    connectionGenerationId: string;
+                    /** Format: uuid */
+                    policyGenerationId?: string | null;
+                    /** Format: uuid */
+                    ownerId: string;
+                    /** @enum {string} */
+                    scope: "project";
+                    /** @enum {string} */
+                    ownerKind: "project";
+                  })
+                  | {
+                    /** @enum {string} */
+                    kind: "service_identity";
+                    /** @enum {string} */
+                    integration:
+                      | "github"
+                      | "jira"
+                      | "salesforce"
+                      | "outlook"
+                      | "onedrive"
+                      | "sharepoint"
+                      | "confluence"
+                      | "servicenow"
+                      | "box";
+                    /** @enum {string} */
+                    ownerKind: "project";
+                    /** Format: uuid */
+                    ownerId: string;
+                    targetEnvironmentId: string | null;
+                    /** Format: uuid */
+                    policyGenerationId?: string | null;
+                  }
+                  | {
+                    /** @enum {string} */
+                    kind: "mock";
+                    integration: string;
+                    /** @enum {string} */
+                    scope: "project";
+                    /** @enum {string} */
+                    ownerKind: "project";
+                    /** Format: uuid */
+                    ownerId: string;
+                    /** Format: uuid */
+                    policyGenerationId: string;
+                  }
+                )[];
+                trace_context?: {
+                  traceId: string;
+                  spanId: string;
+                  traceFlags: number;
+                };
+                trigger_principal?: {
+                  /** @enum {string} */
+                  type: "system" | "user" | "api_key" | "service_account";
+                  id: string;
                 };
               } | null;
               latest_event_id: string;
@@ -58628,6 +58645,11 @@ export interface operations {
         };
         content: {
           "application/json": {
+            /**
+             * @description Continue only on renewed. Stop on lease_lost or run_terminal, even when a terminal run is returned.
+             * @enum {string}
+             */
+            outcome: "renewed" | "lease_lost" | "run_terminal";
             run: {
               /**
                * Format: uuid
@@ -58927,6 +58949,236 @@ export interface operations {
                 };
                 authorization?: {
                   [key: string]: unknown;
+                };
+                task_id?: string;
+                task_input?: unknown;
+                agent_service_id?: string;
+                agent_source?: {
+                  /** @enum {string} */
+                  type: "branch";
+                  branch: string;
+                } | {
+                  /** @enum {string} */
+                  type: "environment";
+                  environmentName: string;
+                  releaseId: string;
+                } | {
+                  /** @enum {string} */
+                  type: "release";
+                  releaseId: string;
+                };
+                managed_runtime_source?: {
+                  /** Format: uuid */
+                  serviceId: string;
+                  sourceBinding: {
+                    /** Format: uuid */
+                    projectId: string;
+                    /** Format: uuid */
+                    environmentId: string;
+                    /** Format: uuid */
+                    releaseId: string;
+                  };
+                  sourceProject: {
+                    /** Format: uuid */
+                    projectId: string;
+                    projectSlug: string;
+                    /** @enum {string|null} */
+                    runtimeTargetKind?: "main_branch" | "environment" | "preview_branch" | null;
+                    /** Format: uuid */
+                    runtimeTargetEnvironmentId?: string | null;
+                    runtimeTargetEnvironmentName?: string;
+                    runtimeTargetBranchName?: string;
+                    /** Format: uuid */
+                    executionEnvironmentId?: string;
+                    /** Format: uuid */
+                    sourceTargetEnvironmentId?: string | null;
+                    /** Format: uuid */
+                    sourceTargetBranchId?: string | null;
+                    /** Format: uuid */
+                    runtimeTargetBranchId?: string | null;
+                  };
+                  agentSource: {
+                    /** @enum {string} */
+                    type: "branch";
+                    branch: string;
+                  } | {
+                    /** @enum {string} */
+                    type: "environment";
+                    environmentName: string;
+                    releaseId: string;
+                  } | {
+                    /** @enum {string} */
+                    type: "release";
+                    releaseId: string;
+                  };
+                };
+                allow_delegation?: boolean;
+                agent_config?: {
+                  id: string;
+                  name: string;
+                  /** @default  */
+                  description: string;
+                  instructions: string;
+                  thinking?: {
+                    enabled: boolean;
+                    budgetTokens?: number;
+                  };
+                  model?: string;
+                  temperature?: number;
+                  maxSteps?: number;
+                  providerTools?: string[];
+                  skills?: boolean | string | string[] | {
+                    [key: string]: boolean;
+                  };
+                  knowledge?: boolean | string | string[] | {
+                    [key: string]: boolean;
+                  };
+                  knowledgeSelector?: boolean | string | string[] | {
+                    [key: string]: boolean;
+                  };
+                  tools?: boolean | string[] | {
+                    [key: string]: boolean;
+                  } | string[];
+                  toolApproval?: {
+                    tools?: string[];
+                    /** @enum {boolean} */
+                    destructive?: true;
+                    approvers: ({
+                      /** @enum {string} */
+                      kind: "user";
+                      userId: string;
+                    } | {
+                      /** @enum {string} */
+                      kind: "role";
+                      /** @enum {string} */
+                      role: "owner" | "admin" | "developer" | "member";
+                    } | {
+                      /** @enum {string} */
+                      kind: "list";
+                      name: string;
+                    })[];
+                    quorum?: number;
+                    expiresInSeconds?: number;
+                    stepUpSeconds?: number;
+                  }[];
+                  /** @enum {string} */
+                  toolLoading?: "eager" | "deferred";
+                  toolResultContext?: boolean | {
+                    maxInlineBytes?: number;
+                    previewBytes?: number;
+                    maxSectionBytes?: number;
+                    maxStoredResults?: number;
+                  };
+                  deniedTools?: string[];
+                  delegates?: string[];
+                  requiredTools?: string[];
+                  bootstrapSkill?: string;
+                  bootstrapTools?: string[];
+                  optionalBootstrapTools?: string[];
+                };
+                required_tools?: string[];
+                agent_identity?: {
+                  id: string;
+                  name: string;
+                  /** @enum {string} */
+                  kind?: "project";
+                };
+                server_resolved_platform_tools?: string[];
+                server_resolved_client_tool_catalog?: string[];
+                local_noncharge_admission?: {
+                  canonicalModelId: string;
+                  upstreamModelId: string;
+                  /** @enum {string} */
+                  servedHostId: "deployment-owned-local";
+                  /** @enum {string} */
+                  veryfrontChargeUsd: "0";
+                };
+                forwarded_props?: {
+                  [key: string]: unknown;
+                };
+                integration_connection_bindings?: (
+                  | ({
+                    integration: string;
+                    /** @enum {string} */
+                    kind?: "oauth";
+                    /** @enum {string} */
+                    source?: "project_policy" | "user_config";
+                    /** Format: uuid */
+                    connectionId: string;
+                    /** Format: uuid */
+                    connectionGenerationId: string;
+                    /** Format: uuid */
+                    policyGenerationId?: string | null;
+                    /** Format: uuid */
+                    ownerId: string;
+                    /** @enum {string} */
+                    scope: "user";
+                    /** @enum {string} */
+                    ownerKind: "user";
+                  } | {
+                    integration: string;
+                    /** @enum {string} */
+                    kind?: "oauth";
+                    /** @enum {string} */
+                    source?: "project_policy" | "user_config";
+                    /** Format: uuid */
+                    connectionId: string;
+                    /** Format: uuid */
+                    connectionGenerationId: string;
+                    /** Format: uuid */
+                    policyGenerationId?: string | null;
+                    /** Format: uuid */
+                    ownerId: string;
+                    /** @enum {string} */
+                    scope: "project";
+                    /** @enum {string} */
+                    ownerKind: "project";
+                  })
+                  | {
+                    /** @enum {string} */
+                    kind: "service_identity";
+                    /** @enum {string} */
+                    integration:
+                      | "github"
+                      | "jira"
+                      | "salesforce"
+                      | "outlook"
+                      | "onedrive"
+                      | "sharepoint"
+                      | "confluence"
+                      | "servicenow"
+                      | "box";
+                    /** @enum {string} */
+                    ownerKind: "project";
+                    /** Format: uuid */
+                    ownerId: string;
+                    targetEnvironmentId: string | null;
+                    /** Format: uuid */
+                    policyGenerationId?: string | null;
+                  }
+                  | {
+                    /** @enum {string} */
+                    kind: "mock";
+                    integration: string;
+                    /** @enum {string} */
+                    scope: "project";
+                    /** @enum {string} */
+                    ownerKind: "project";
+                    /** Format: uuid */
+                    ownerId: string;
+                    /** Format: uuid */
+                    policyGenerationId: string;
+                  }
+                )[];
+                trace_context?: {
+                  traceId: string;
+                  spanId: string;
+                  traceFlags: number;
+                };
+                trigger_principal?: {
+                  /** @enum {string} */
+                  type: "system" | "user" | "api_key" | "service_account";
+                  id: string;
                 };
               } | null;
               latest_event_id: string;
@@ -59719,6 +59971,236 @@ export interface operations {
                 authorization?: {
                   [key: string]: unknown;
                 };
+                task_id?: string;
+                task_input?: unknown;
+                agent_service_id?: string;
+                agent_source?: {
+                  /** @enum {string} */
+                  type: "branch";
+                  branch: string;
+                } | {
+                  /** @enum {string} */
+                  type: "environment";
+                  environmentName: string;
+                  releaseId: string;
+                } | {
+                  /** @enum {string} */
+                  type: "release";
+                  releaseId: string;
+                };
+                managed_runtime_source?: {
+                  /** Format: uuid */
+                  serviceId: string;
+                  sourceBinding: {
+                    /** Format: uuid */
+                    projectId: string;
+                    /** Format: uuid */
+                    environmentId: string;
+                    /** Format: uuid */
+                    releaseId: string;
+                  };
+                  sourceProject: {
+                    /** Format: uuid */
+                    projectId: string;
+                    projectSlug: string;
+                    /** @enum {string|null} */
+                    runtimeTargetKind?: "main_branch" | "environment" | "preview_branch" | null;
+                    /** Format: uuid */
+                    runtimeTargetEnvironmentId?: string | null;
+                    runtimeTargetEnvironmentName?: string;
+                    runtimeTargetBranchName?: string;
+                    /** Format: uuid */
+                    executionEnvironmentId?: string;
+                    /** Format: uuid */
+                    sourceTargetEnvironmentId?: string | null;
+                    /** Format: uuid */
+                    sourceTargetBranchId?: string | null;
+                    /** Format: uuid */
+                    runtimeTargetBranchId?: string | null;
+                  };
+                  agentSource: {
+                    /** @enum {string} */
+                    type: "branch";
+                    branch: string;
+                  } | {
+                    /** @enum {string} */
+                    type: "environment";
+                    environmentName: string;
+                    releaseId: string;
+                  } | {
+                    /** @enum {string} */
+                    type: "release";
+                    releaseId: string;
+                  };
+                };
+                allow_delegation?: boolean;
+                agent_config?: {
+                  id: string;
+                  name: string;
+                  /** @default  */
+                  description: string;
+                  instructions: string;
+                  thinking?: {
+                    enabled: boolean;
+                    budgetTokens?: number;
+                  };
+                  model?: string;
+                  temperature?: number;
+                  maxSteps?: number;
+                  providerTools?: string[];
+                  skills?: boolean | string | string[] | {
+                    [key: string]: boolean;
+                  };
+                  knowledge?: boolean | string | string[] | {
+                    [key: string]: boolean;
+                  };
+                  knowledgeSelector?: boolean | string | string[] | {
+                    [key: string]: boolean;
+                  };
+                  tools?: boolean | string[] | {
+                    [key: string]: boolean;
+                  } | string[];
+                  toolApproval?: {
+                    tools?: string[];
+                    /** @enum {boolean} */
+                    destructive?: true;
+                    approvers: ({
+                      /** @enum {string} */
+                      kind: "user";
+                      userId: string;
+                    } | {
+                      /** @enum {string} */
+                      kind: "role";
+                      /** @enum {string} */
+                      role: "owner" | "admin" | "developer" | "member";
+                    } | {
+                      /** @enum {string} */
+                      kind: "list";
+                      name: string;
+                    })[];
+                    quorum?: number;
+                    expiresInSeconds?: number;
+                    stepUpSeconds?: number;
+                  }[];
+                  /** @enum {string} */
+                  toolLoading?: "eager" | "deferred";
+                  toolResultContext?: boolean | {
+                    maxInlineBytes?: number;
+                    previewBytes?: number;
+                    maxSectionBytes?: number;
+                    maxStoredResults?: number;
+                  };
+                  deniedTools?: string[];
+                  delegates?: string[];
+                  requiredTools?: string[];
+                  bootstrapSkill?: string;
+                  bootstrapTools?: string[];
+                  optionalBootstrapTools?: string[];
+                };
+                required_tools?: string[];
+                agent_identity?: {
+                  id: string;
+                  name: string;
+                  /** @enum {string} */
+                  kind?: "project";
+                };
+                server_resolved_platform_tools?: string[];
+                server_resolved_client_tool_catalog?: string[];
+                local_noncharge_admission?: {
+                  canonicalModelId: string;
+                  upstreamModelId: string;
+                  /** @enum {string} */
+                  servedHostId: "deployment-owned-local";
+                  /** @enum {string} */
+                  veryfrontChargeUsd: "0";
+                };
+                forwarded_props?: {
+                  [key: string]: unknown;
+                };
+                integration_connection_bindings?: (
+                  | ({
+                    integration: string;
+                    /** @enum {string} */
+                    kind?: "oauth";
+                    /** @enum {string} */
+                    source?: "project_policy" | "user_config";
+                    /** Format: uuid */
+                    connectionId: string;
+                    /** Format: uuid */
+                    connectionGenerationId: string;
+                    /** Format: uuid */
+                    policyGenerationId?: string | null;
+                    /** Format: uuid */
+                    ownerId: string;
+                    /** @enum {string} */
+                    scope: "user";
+                    /** @enum {string} */
+                    ownerKind: "user";
+                  } | {
+                    integration: string;
+                    /** @enum {string} */
+                    kind?: "oauth";
+                    /** @enum {string} */
+                    source?: "project_policy" | "user_config";
+                    /** Format: uuid */
+                    connectionId: string;
+                    /** Format: uuid */
+                    connectionGenerationId: string;
+                    /** Format: uuid */
+                    policyGenerationId?: string | null;
+                    /** Format: uuid */
+                    ownerId: string;
+                    /** @enum {string} */
+                    scope: "project";
+                    /** @enum {string} */
+                    ownerKind: "project";
+                  })
+                  | {
+                    /** @enum {string} */
+                    kind: "service_identity";
+                    /** @enum {string} */
+                    integration:
+                      | "github"
+                      | "jira"
+                      | "salesforce"
+                      | "outlook"
+                      | "onedrive"
+                      | "sharepoint"
+                      | "confluence"
+                      | "servicenow"
+                      | "box";
+                    /** @enum {string} */
+                    ownerKind: "project";
+                    /** Format: uuid */
+                    ownerId: string;
+                    targetEnvironmentId: string | null;
+                    /** Format: uuid */
+                    policyGenerationId?: string | null;
+                  }
+                  | {
+                    /** @enum {string} */
+                    kind: "mock";
+                    integration: string;
+                    /** @enum {string} */
+                    scope: "project";
+                    /** @enum {string} */
+                    ownerKind: "project";
+                    /** Format: uuid */
+                    ownerId: string;
+                    /** Format: uuid */
+                    policyGenerationId: string;
+                  }
+                )[];
+                trace_context?: {
+                  traceId: string;
+                  spanId: string;
+                  traceFlags: number;
+                };
+                trigger_principal?: {
+                  /** @enum {string} */
+                  type: "system" | "user" | "api_key" | "service_account";
+                  id: string;
+                };
               } | null;
               latest_event_id: number;
               latest_external_event_sequence: number;
@@ -60381,10 +60863,6 @@ export interface operations {
           "application/json": {
             data: components["schemas"]["EvalSourceDocument"][];
             page_info: components["schemas"]["PageInfo"];
-            errors?: {
-              filePath: string;
-              error: string;
-            }[];
             diagnostics?: {
               /** @enum {string} */
               kind:
@@ -64295,9 +64773,9 @@ export interface operations {
             data: {
               name: string;
               /** @description Previously saved platform selector retained as migration metadata. */
-              legacyName?: string;
+              legacy_name?: string;
               /** @description Canonical tool identity used for calls and agent tool_ids. */
-              canonicalName: string;
+              canonical_name: string;
               /** @enum {string} */
               type: "platform" | "integration" | "project";
               category: string;
@@ -64315,15 +64793,19 @@ export interface operations {
                 integration?: string;
               };
               /** @enum {string} */
-              riskLevel: "read_only" | "mutating" | "credential_bearing";
+              risk_level: "read_only" | "mutating" | "credential_bearing";
               href: string;
-              hasOutputSchema: boolean;
+              has_output_schema: boolean;
               /** @enum {string|null} */
-              attachVia: "tool_ids" | null;
+              attach_via: "tool_ids" | null;
             }[];
             page_info: components["schemas"]["PageInfo"];
-            /** @description When the catalog was generated, as an ISO 8601 timestamp. */
-            generatedAt: string;
+            /**
+             * Format: date-time
+             * @description When the catalog was generated, as an ISO 8601 timestamp.
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            generated_at: string;
           };
         };
       };
@@ -64378,9 +64860,9 @@ export interface operations {
             data: {
               name: string;
               /** @description Previously saved platform selector retained as migration metadata. */
-              legacyName?: string;
+              legacy_name?: string;
               /** @description Canonical tool identity used for calls and agent tool_ids. */
-              canonicalName: string;
+              canonical_name: string;
               /** @enum {string} */
               type: "platform" | "integration" | "project";
               category: string;
@@ -64398,9 +64880,13 @@ export interface operations {
                 integration?: string;
               };
               /** @enum {string} */
-              riskLevel: "read_only" | "mutating" | "credential_bearing";
+              risk_level: "read_only" | "mutating" | "credential_bearing";
             };
-            generatedAt: string;
+            /**
+             * Format: date-time
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            generated_at: string;
           };
         };
       };
@@ -77686,6 +78172,23 @@ export interface operations {
               /** @enum {string} */
               value: "********";
               has_value: boolean;
+              /**
+               * @description All environment variables are secret.
+               * @enum {boolean}
+               */
+              secret: true;
+              /**
+               * Format: date-time
+               * @description When the variable was created, if recorded.
+               * @example 2026-01-01T00:00:00.123Z
+               */
+              created_at?: string;
+              /**
+               * Format: date-time
+               * @description When the variable last changed, if recorded.
+               * @example 2026-01-01T00:00:00.123Z
+               */
+              updated_at?: string;
             }[];
             page_info: components["schemas"]["PageInfo"];
           };
@@ -77788,6 +78291,23 @@ export interface operations {
             /** @enum {string} */
             value: "********";
             has_value: boolean;
+            /**
+             * @description All environment variables are secret.
+             * @enum {boolean}
+             */
+            secret: true;
+            /**
+             * Format: date-time
+             * @description When the variable was created, if recorded.
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            created_at?: string;
+            /**
+             * Format: date-time
+             * @description When the variable last changed, if recorded.
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            updated_at?: string;
           };
         };
       };
@@ -77856,6 +78376,119 @@ export interface operations {
       };
     };
   };
+  lookupEnvironmentVariables: {
+    parameters: {
+      query: {
+        /** @description Comma-separated keys, up to 100 of at most 255 characters each. The decoded value must fit in 4096 bytes when re-encoded with encodeURIComponent, including %2C for each comma. Surrounding spaces, blank entries and duplicates are ignored. */
+        keys: string;
+      };
+      header?: never;
+      path: {
+        project_reference: string;
+        /** @description Environment ID containing the variable. */
+        environment_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Masked environment variables and missing keys */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            /** @description Matching variables in request order, with values masked. */
+            data: {
+              /** Format: uuid */
+              id: string;
+              key: string;
+              /**
+               * @description Always masked. Secret values are never returned.
+               * @enum {string}
+               */
+              value: "********";
+              has_value: boolean;
+              /**
+               * @description All environment variables are secret.
+               * @enum {boolean}
+               */
+              secret: true;
+              /**
+               * Format: date-time
+               * @description When the variable was created, if recorded.
+               * @example 2026-01-01T00:00:00.123Z
+               */
+              created_at?: string;
+              /**
+               * Format: date-time
+               * @description When the variable last changed, if recorded.
+               * @example 2026-01-01T00:00:00.123Z
+               */
+              updated_at?: string;
+            }[];
+            /** @description Requested keys absent from the environment, in request order. */
+            missing: string[];
+          };
+        };
+      };
+      /** @description Bad request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description The request was not processed because authentication is temporarily unavailable. Retry shortly. */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
   getEnvironmentVariable: {
     parameters: {
       query?: never;
@@ -77884,6 +78517,23 @@ export interface operations {
             /** @enum {string} */
             value: "********";
             has_value: boolean;
+            /**
+             * @description All environment variables are secret.
+             * @enum {boolean}
+             */
+            secret: true;
+            /**
+             * Format: date-time
+             * @description When the variable was created, if recorded.
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            created_at?: string;
+            /**
+             * Format: date-time
+             * @description When the variable last changed, if recorded.
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            updated_at?: string;
           };
         };
       };
@@ -77983,6 +78633,23 @@ export interface operations {
             /** @enum {string} */
             value: "********";
             has_value: boolean;
+            /**
+             * @description All environment variables are secret.
+             * @enum {boolean}
+             */
+            secret: true;
+            /**
+             * Format: date-time
+             * @description When the variable was created, if recorded.
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            created_at?: string;
+            /**
+             * Format: date-time
+             * @description When the variable last changed, if recorded.
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            updated_at?: string;
           };
         };
       };
@@ -78173,6 +78840,23 @@ export interface operations {
             /** @enum {string} */
             value: "********";
             has_value: boolean;
+            /**
+             * @description All environment variables are secret.
+             * @enum {boolean}
+             */
+            secret: true;
+            /**
+             * Format: date-time
+             * @description When the variable was created, if recorded.
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            created_at?: string;
+            /**
+             * Format: date-time
+             * @description When the variable last changed, if recorded.
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            updated_at?: string;
           };
         };
       };
@@ -78429,152 +79113,6 @@ export interface operations {
         };
       };
       /** @description The dedicated server reservation is unavailable or already claimed */
-      409: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Server error */
-      500: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Bad gateway */
-      502: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Service unavailable */
-      503: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-    };
-  };
-  createEnvironmentServer: {
-    parameters: {
-      query?: {
-        /** @description With buy_if_needed, the most additional units authorized. A larger shortfall is refused before payment (409, purchase_quantity_exceeded). Omit to buy the full shortfall. */
-        max_purchase_quantity?: number;
-      };
-      header?: never;
-      path: {
-        /** @description Project slug, UUID, or domain that identifies the project. */
-        project_reference: components["parameters"]["ProjectReference"];
-        /** @description Environment ID to create a dedicated veryfront-server instance for */
-        environment_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        "application/json": {
-          /** @description Buy the capacity this needs when none is free: charged on the saved card, or paid at a Stripe Checkout whose completion does the action. Needs account.billing.manage as well. Requires idempotency_key. A subscription paid by invoice buys nothing here: refused with 409, slug subscription-invoice-billed and reason invoice_billed_contact_us (contact Veryfront). */
-          buy_if_needed?: boolean;
-          /** @description Idempotency key for this purchase, unique per request: the same key answers the same outcome, and a key reused for a different request is refused with 409. */
-          idempotency_key?: string;
-          /**
-           * Format: uri
-           * @description Where Stripe Checkout returns to (a Veryfront address); the default billing page otherwise.
-           */
-          success_url?: string;
-          /**
-           * Format: uri
-           * @description Where Stripe Checkout returns to (a Veryfront address); the default billing page otherwise.
-           */
-          cancel_url?: string;
-        };
-      };
-    };
-    responses: {
-      /** @description With buy_if_needed: the server was created on capacity bought on the saved card (outcome done, server_id), or the capacity was bought and the server could no longer be created (outcome purchased_not_done). */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["InFlowPurchaseOutcome"];
-        };
-      };
-      /** @description Server created. */
-      201: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["Server"];
-        };
-      };
-      /** @description With buy_if_needed: pay for a server add-on at checkout_url; the server is created once it is paid. Retry with the same idempotency_key to read the outcome. */
-      202: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["InFlowPurchaseOutcome"];
-        };
-      };
-      /** @description Bad request */
-      400: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Unauthorized */
-      401: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Payment required */
-      402: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Forbidden */
-      403: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Not found */
-      404: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Conflict */
       409: {
         headers: {
           [name: string]: unknown;
@@ -81568,10 +82106,11 @@ export interface operations {
         };
         content: {
           "application/json": {
-            traces: {
+            data: {
               trace_id: string;
               root_span_name: string;
               root_service: string;
+              /** Format: date-time */
               started_at: string;
               duration_ms: number;
               /** @enum {string} */
@@ -83357,7 +83896,7 @@ export interface operations {
         /** @description Maximum entries per page. Integer from 1 to 100; defaults to 20. */
         limit?: number;
         /** @description Matches part of the name or email, ignoring case. Omit it to list every account member. */
-        q?: string;
+        search?: string;
       };
       header?: never;
       path: {
@@ -90603,7 +91142,7 @@ export interface operations {
         /** @description true lists only requests you have archived; false leaves them out. */
         archived?: "true" | "false";
         /** @description Matches part of the request's title, the name of the person it asks for, or the asking agent's name, ignoring case. Keep it unchanged across pages. */
-        q?: string;
+        search?: string;
         /** @description Decisions to include, any of: pending (still open, waiting on an answer; the same requests as status=open), approved or denied (an answered approval) or answered (an answered question). A cancelled or expired request has no decision and is left out. Combined with status, a request must match both. Several values are comma-separated (pending,approved) or a repeated parameter, and match any of them. */
         decision?: string;
         /** @description Opaque cursor pointing at the next page. Omit it to read the first page. */
@@ -91451,7 +91990,9 @@ export interface operations {
   createApiKey: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        "idempotency-key"?: string;
+      };
       path?: never;
       cookie?: never;
     };
@@ -91468,6 +92009,42 @@ export interface operations {
       };
     };
     responses: {
+      /** @description Original creation metadata on replay. The secret is unavailable. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            project_id: string | null;
+            /** Format: uuid */
+            user_id: string;
+            /** Format: uuid */
+            account_id?: string | null;
+            name: string;
+            key_prefix: string;
+            /**
+             * Format: date-time
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            expires_at: string | null;
+            /**
+             * Format: date-time
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            created_at: string;
+            scopes: string[];
+            /**
+             * @description Personal keys act as their user across permitted accounts. Account-owned keys are restricted to account_id. Project keys are restricted to project_id.
+             * @enum {string}
+             */
+            scope: "account" | "project";
+          };
+        };
+      };
       /** @description API key created successfully */
       201: {
         headers: {
@@ -91526,6 +92103,15 @@ export interface operations {
       };
       /** @description Not found */
       404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description The same Idempotency-Key is in progress or was used with different input */
+      409: {
         headers: {
           [name: string]: unknown;
         };
@@ -99735,6 +100321,166 @@ export interface operations {
       429: components["responses"]["RateLimited"];
       /** @description Server error */
       500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  getApiKeySelf: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Calling API key metadata and effective scopes */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            project_id: string | null;
+            /** Format: uuid */
+            user_id: string;
+            /** Format: uuid */
+            account_id?: string | null;
+            name: string;
+            key_prefix: string;
+            /**
+             * Format: date-time
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            last_used_at: string | null;
+            /**
+             * Format: date-time
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            expires_at: string | null;
+            /**
+             * Format: date-time
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            created_at: string;
+            /**
+             * Format: date-time
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            updated_at: string;
+            /** @enum {string} */
+            status: "active" | "expired" | "revoked";
+            /**
+             * Format: date-time
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            revoked_at: string | null;
+            scopes: string[];
+            /**
+             * @description Personal keys act as their user across permitted accounts. Account-owned keys are restricted to account_id. Project keys are restricted to project_id.
+             * @enum {string}
+             */
+            scope: "account" | "project";
+          } | {
+            /** Format: uuid */
+            id: string;
+            project_id: null;
+            user_id: null;
+            /** Format: uuid */
+            account_id: string;
+            name: string;
+            key_prefix: string;
+            /**
+             * Format: date-time
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            last_used_at: string | null;
+            /**
+             * Format: date-time
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            expires_at: string | null;
+            /**
+             * Format: date-time
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            created_at: string;
+            /**
+             * Format: date-time
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            updated_at: string;
+            /** @enum {string} */
+            status: "active" | "expired" | "revoked";
+            /**
+             * Format: date-time
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            revoked_at: string | null;
+            scopes: string[];
+            /**
+             * @description Personal keys act as their user across permitted accounts. Account-owned keys are restricted to account_id. Project keys are restricted to project_id.
+             * @enum {string}
+             */
+            scope: "account" | "project";
+          };
+        };
+      };
+      /** @description Bad request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description API key not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description internal: authentication state is temporarily unavailable and the request was not processed; retry shortly. */
+      503: {
         headers: {
           [name: string]: unknown;
         };

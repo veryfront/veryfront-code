@@ -18,6 +18,7 @@ import {
   runWithToolCallOccurrenceDispatch,
 } from "#veryfront/runtime/tool-call-occurrence.ts";
 import {
+  enclosingToolCall,
   registeredToolCall,
   rememberRegisteredToolApproval,
 } from "#veryfront/tool/registered-mcp-server.ts";
@@ -721,9 +722,11 @@ describe("executor tool bridge", () => {
 
   it("carries the approved call across the executor channel without leaking it to the next dispatch", async () => {
     const seen: unknown[] = [];
+    const enclosing: unknown[] = [];
     const f = fixture({
       async executeTool(name) {
         seen.push(registeredToolCall(name));
+        enclosing.push(enclosingToolCall(name), enclosingToolCall("veryfront__create_file"));
         return { ok: true };
       },
     });
@@ -738,7 +741,15 @@ describe("executor tool bridge", () => {
         await facade!.executeTool("lookup", {});
       });
       await facade!.executeTool("lookup", {});
-      assertEquals(seen, [{ tool_call_id: invocation.id, occurrence_id: occurrenceId }, undefined]);
+      const approved = { tool_call_id: invocation.id, occurrence_id: occurrenceId };
+      assertEquals(seen, [approved, undefined]);
+      // Another call made inside it names it and its tool; the next dispatch names nothing.
+      assertEquals(enclosing, [
+        undefined,
+        { tool_name: "lookup", ...approved },
+        undefined,
+        undefined,
+      ]);
     } finally {
       await channels.close();
     }
@@ -990,7 +1001,7 @@ describe("executor tool bridge", () => {
       const frames = await collect(f.stream("tool.execute", call));
       assertEquals((frames.at(-1) as { type: string }).type, "failure");
       assert(!frames.some((frame) => (frame as { type: string }).type === "result"));
-      assertEquals(ctx!.abortSignal!.aborted, true);
+      assertEquals(ctx!.signal!.aborted, true);
     }
   });
 
@@ -1207,7 +1218,7 @@ describe("executor tool bridge", () => {
       const started = Promise.withResolvers<void>();
       let signal: AbortSignal | undefined;
       const invoke = (context?: ToolExecutionContext) => {
-        signal = context!.abortSignal;
+        signal = context!.signal;
         started.resolve();
         return done.promise;
       };
@@ -1371,7 +1382,7 @@ describe("executor tool bridge", () => {
     });
     await started.promise;
     await tick();
-    assertEquals(context!.abortSignal!.aborted, true);
+    assertEquals(context!.signal!.aborted, true);
     assertEquals(settled, false);
     assertThrows(() => context!.publishDataEvent!({ type: "progress" }));
     execution.resolve();

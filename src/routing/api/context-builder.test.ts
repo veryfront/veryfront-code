@@ -10,6 +10,7 @@ import {
   type APIContext,
   createBodyReader,
   createContext,
+  type LegacyRequestContext,
   normalizeParams,
   parseCookies,
 } from "./context-builder.ts";
@@ -191,7 +192,10 @@ describe("API Context Builder", () => {
       );
 
       assertEquals(context.identity, identity);
-      assertEquals(context.applicationIdentity, identity);
+      // Deployed projects still read these names, which the type no longer declares.
+      const earlier = context as unknown as LegacyRequestContext;
+      assertEquals(earlier.applicationIdentity, identity);
+      assertEquals(earlier.req, request);
       assertEquals(Object.isFrozen(context.identity), true);
       assertEquals(Object.isFrozen(context.identity?.claims), true);
     });
@@ -201,17 +205,15 @@ describe("API Context Builder", () => {
       const context = createContext(request, createMatch("/api/users", "/api/users.ts"), mockFs);
 
       assertEquals(context.identity, null);
-      assertEquals(context.applicationIdentity, null);
+      assertEquals((context as unknown as LegacyRequestContext).applicationIdentity, null);
     });
 
     it("keeps application identity optional on the exported API context type", () => {
       const request = new Request("http://localhost/api/users");
       const context = createContext(request, createMatch("/api/users", "/api/users.ts"), mockFs);
       const exported: APIContext = context;
-      const legacyAssignable: Omit<APIContext, "applicationIdentity"> = exported;
-      const legacyConstructed: APIContext = {
+      const constructed: APIContext = {
         request,
-        req: request,
         params: {},
         query: new URLSearchParams(),
         cookies: {},
@@ -224,9 +226,8 @@ describe("API Context Builder", () => {
         env: {},
       };
 
-      assertEquals(legacyAssignable.identity, null);
-      assertEquals(legacyConstructed.identity, undefined);
-      assertEquals(exported.applicationIdentity, null);
+      assertEquals(exported.identity, null);
+      assertEquals(constructed.identity, undefined);
     });
 
     it("should extract route parameters from match", () => {

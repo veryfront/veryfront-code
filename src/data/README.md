@@ -145,7 +145,7 @@ const result = await fetcher.fetchServerData({
   slug: "about",
   params: {},
   query: new URLSearchParams(),
-  req: request,
+  request,
 });
 
 // Fetch static data
@@ -229,7 +229,7 @@ export async function getServerData(context: DataContext) {
 
 // Redirect
 export async function getServerData(context: DataContext) {
-  if (!isAuthenticated(context.req)) {
+  if (!isAuthenticated(context.request)) {
     return redirect("/login", { permanent: false });
   }
   return { props: { user } };

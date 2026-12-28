@@ -8,7 +8,11 @@ import {
 import { isScheduleDefinition, type ScheduleDefinition } from "./types.ts";
 import { normalizeScheduleDefinition } from "./validation.ts";
 
-/** Inputs for deterministic source schedule discovery. */
+/**
+ * Inputs for deterministic source schedule discovery.
+ *
+ * @beta
+ */
 export interface ScheduleDiscoveryOptions {
   /** Project root containing configured schedule source directories. */
   projectDir: string;
@@ -22,10 +26,18 @@ export interface ScheduleDiscoveryOptions {
   allowHostProjectCodeExecution?: boolean;
 }
 
-/** Valid schedules and bounded per-file discovery diagnostics. */
+/**
+ * Valid schedules and bounded per-file discovery diagnostics.
+ *
+ * @beta
+ */
 export type ScheduleDiscoveryResult = SourceTriggerDiscoveryResult<ScheduleDefinition>;
 
-/** Discover and validate canonical schedule definitions from a project directory. */
+/**
+ * Discover and validate canonical schedule definitions from a project directory.
+ *
+ * @beta
+ */
 export async function discoverSchedules(
   options: ScheduleDiscoveryOptions,
 ): Promise<ScheduleDiscoveryResult> {

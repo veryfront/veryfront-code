@@ -1,3 +1,4 @@
+import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import {
   renamedPlatformToolNameCounterpart,
   reservedRenamedPlatformToolNames,
@@ -885,9 +886,8 @@ function getToolCallId(executionContext?: ToolExecutionContext): string {
 }
 
 function getAbortSignal(executionContext?: ToolExecutionContext): AbortSignal | undefined {
-  return executionContext?.abortSignal instanceof AbortSignal
-    ? executionContext.abortSignal
-    : undefined;
+  const signal = readSignal(executionContext);
+  return signal instanceof AbortSignal ? signal : undefined;
 }
 
 function applyChildAgentExecutionConfig(

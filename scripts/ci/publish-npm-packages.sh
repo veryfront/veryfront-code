@@ -242,7 +242,26 @@ is_transient_publish_failure() {
     | grep -E 'npm error code E409|409 Conflict|Failed to save packument|IDENTITY_TOKEN_READ_ERROR' >/dev/null; then
     return 0
   fi
-  is_sigstore_tlog_transient_failure "${CONFLICT_OUTPUT_CANDIDATE}"
+  is_sigstore_tlog_transient_failure "${CONFLICT_OUTPUT_CANDIDATE}" \
+    || is_oidc_token_exchange_server_failure "${CONFLICT_OUTPUT_CANDIDATE}"
+}
+
+# A trusted-publishing write whose OIDC token exchange got an HTTP 5xx from npm.
+# npm reports the rejected publish as a bare E404, the same answer it gives for
+# a missing package or trusted publisher, and only its debug log shows that the
+# exchange itself failed. The exchange runs before any registry write, so the
+# publish never landed and is safe to retry. A 404 without a 5xx exchange line
+# in the log (missing package, missing trusted publisher, no log) is not
+# classified here and still fails at once.
+is_oidc_token_exchange_server_failure() {
+  local publish_output="$1" debug_log
+  printf '%s\n' "${publish_output}" \
+    | grep -E 'npm (error|ERR!) code E404|404 Not Found' >/dev/null || return 1
+  debug_log="$(printf '%s\n' "${publish_output}" \
+    | sed -nE 's/^npm (error|ERR!) A complete log of this run can be found in: (.+)$/\2/p' \
+    | tail -n 1)"
+  [[ -n "${debug_log}" && -r "${debug_log}" ]] || return 1
+  grep -E 'http fetch POST 5[0-9]{2} [^[:space:]]*oidc/token/exchange' "${debug_log}" >/dev/null
 }
 
 is_identity_token_read_failure() {
@@ -261,7 +280,9 @@ is_sigstore_tlog_transient_failure() {
 
 # Failures raised while npm prepares provenance, before any registry write.
 is_pre_registry_publish_failure() {
-  is_identity_token_read_failure "$1" || is_sigstore_tlog_transient_failure "$1"
+  is_identity_token_read_failure "$1" \
+    || is_sigstore_tlog_transient_failure "$1" \
+    || is_oidc_token_exchange_server_failure "$1"
 }
 
 # npm rejects a reused name/version with "You cannot publish over the
@@ -1269,17 +1290,30 @@ run_rc_unsettled_check() (
   echo "Every earlier RC publication has settled."
 )
 
+# Succeeds when the `npm RC publication` job of a run concluded as a failure,
+# which is a publication that stopped partway, not a version npm holds. Reading
+# the jobs is best effort: when they cannot be read the publication is reported
+# as acknowledged, as before.
+rc_publication_job_failed() {
+  local failed
+  failed="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/$1/jobs?per_page=100" \
+    --jq '[.jobs[] | select((.name | startswith("npm RC publication")) and .conclusion == "failure")] | length' \
+    2>/dev/null)" || return 1
+  [[ "${failed}" =~ ^[0-9]+$ && "${failed}" -gt 0 ]]
+}
+
 # Report every RC publication npm acknowledged at least
 # NPM_RC_HOLD_ALERT_AFTER_SECONDS ago and has not settled, as one JSON line
-# {version, run_id, recorded_at, missing: [package names], details: [reasons]}
-# per publication. A package is unsettled while npm does not show the version,
+# {version, run_id, recorded_at, publication_failed, missing: [package names],
+# details: [reasons]} per publication. publication_failed is true when the
+# publishing job itself failed, so the packages need that run re-run, not a wait. A package is unsettled while npm does not show the version,
 # while its rc tag is behind (which also keeps later RCs off npm), or while its
 # packument cannot be read, so an outage is reported rather than hidden.
 # Prints nothing when every publication has settled. Each package is read once,
 # all in parallel, so the report fits the watch deadline during an npm outage.
 run_rc_hold_report() {
   require_env GITHUB_REPOSITORY
-  local now unsettled workdir artifact_id run_id intent_epoch pending_version package_name index decision
+  local now unsettled workdir artifact_id run_id intent_epoch pending_version package_name index decision publication_failed
   local -a missing=() details=()
   if ! [[ "${NPM_RC_HOLD_ALERT_AFTER_SECONDS}" =~ ^[1-9][0-9]*$ ]]; then
     echo "::error::NPM_RC_HOLD_ALERT_AFTER_SECONDS must be a positive whole number of seconds." >&2
@@ -1320,12 +1354,15 @@ run_rc_hold_report() {
       missing+=("${package_name}")
     done < "${workdir}/${artifact_id}.packages"
     if [[ "${#missing[@]}" -gt 0 ]]; then
+      publication_failed=false
+      if rc_publication_job_failed "${run_id}"; then publication_failed=true; fi
       jq -cn \
         --arg version "${pending_version}" --arg run_id "${run_id}" \
+        --argjson publication_failed "${publication_failed}" \
         --arg recorded_at "$(jq -nr --argjson epoch "${intent_epoch}" '$epoch | todateiso8601')" \
         --argjson missing "$(printf '%s\n' "${missing[@]}" | jq -R . | jq -cs .)" \
         --argjson details "$(printf '%s\n' "${details[@]}" | jq -R . | jq -cs .)" \
-        '{version: $version, run_id: $run_id, recorded_at: $recorded_at, missing: $missing, details: $details}'
+        '{version: $version, run_id: $run_id, recorded_at: $recorded_at, publication_failed: $publication_failed, missing: $missing, details: $details}'
     fi
   done
 }

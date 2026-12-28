@@ -102,7 +102,7 @@ export async function POST(request: Request): Promise<Response> {
 
   const conversation = await Conversation.create(
     { projectReference: projectId, title: "Runtime connection demo" },
-    { transport: createConversationsApiTransport({ baseUrl: apiUrl, getToken: () => token }) },
+    { transport: createConversationsApiTransport({ apiUrl, authToken: token }) },
   );
   const prompt = "Say hello to the teammate inspecting this run.";
   await conversation.createMessage({ parts: [{ type: "text", text: prompt }] });
@@ -136,7 +136,7 @@ export async function POST(request: Request): Promise<Response> {
     // This bounded, one-step demonstration finishes before the 60-second lease.
     const result = await assistant.generate({
       input: prompt,
-      abortSignal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(20_000),
     });
     output = result.text;
     const messageId = run.message_id;
@@ -292,7 +292,10 @@ ownership. Pass an abort signal to your agent.
 
 For event IDs past `Number.MAX_SAFE_INTEGER`, use `claimExactRun` and
 `renewExactRunLease`. Both return a run with `latest_event_id` as decimal
-text or `null`. They do not return an outcome.
+text or `null`. To also get the renewal outcome, call
+`renewExactRunLeaseWithOutcome` in place of `renewExactRunLease`. It returns
+`{ outcome, run }` with the same outcomes listed above and keeps exact event
+IDs even on a terminal run.
 
 Never reuse a claim after lease loss or use the project token to replace a
 missing event or terminal credential. Do not retry user execution after an

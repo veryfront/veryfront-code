@@ -195,6 +195,7 @@ export async function findUnconnectedIntegrationLines(
     const connectedNames: string[] = [];
     const discovery = await getRemoteIntegrationToolDiscoveryWithEvidence({
       ...snapshot.executionContext,
+      signal,
       abortSignal: signal,
     }, {
       onDiscoveredToolName: (name) => pushPrivateArray(connectedNames, name),

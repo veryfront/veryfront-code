@@ -192,6 +192,11 @@ export class ComponentRegistry {
     >;
   }
 
+  /** Names of the project's components, without loading any. */
+  getRegisteredNames(): string[] {
+    return [...new Set([...this.componentSources.keys(), ...this.components.keys()])];
+  }
+
   has(name: string, dependencyPinningCacheKey?: string): boolean {
     return this.getDependencySnapshotComponents(dependencyPinningCacheKey)?.has(name) === true;
   }

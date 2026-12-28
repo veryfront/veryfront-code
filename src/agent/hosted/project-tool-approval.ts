@@ -1,3 +1,4 @@
+import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import { joinPrivateAbortSignals } from "#veryfront/security/private-abort.ts";
 import { privateJsonStringify } from "#veryfront/security/private-json.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
@@ -212,8 +213,9 @@ export function createProjectToolApprovalReceiver(scope: {
       // One ask at a time; once it settles the call may ask again, as an inner gate that names other
       // approvers than its wrapper's does.
       let asking: (() => void) | undefined;
-      const callSignal = context.abortSignal
-        ? joinPrivateAbortSignals(context.abortSignal, scope.signal)
+      const callerSignal = readSignal(context);
+      const callSignal = callerSignal
+        ? joinPrivateAbortSignals(callerSignal, scope.signal)
         : scope.signal;
       const close = () => {
         ended = true;

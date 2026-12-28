@@ -2,7 +2,7 @@
   "repository": "veryfront/veryfront-api",
   "commit": "fb5d835c1059cc9ca35b17a4e55328abd457e182",
   "path": "src/api/contracts/generated/openapi.sdk.json",
-  "sha256": "b8fef8cc4c3996163572c7f903d9115f2686eedb77acc6876e61672baf6a2856",
+  "sha256": "81b3001c639e8f1646e16bb792528f87984154e812148ec9c6a0c75118f8e312",
   "baseSha256": "60519b7bbd35c57f0b8c1781643581162db007a6d7b5c96e302c46a2efc67d32",
   "toolTargets": {
     "repository": "veryfront/veryfront-api",
@@ -59,5 +59,61 @@
     "path": "src/api/contracts/generated/openapi.sdk.json",
     "sourceSha256": "8568d04df70c9a90e04b39afe2aa0562daa99d2652b61ea8edd98c0ead7036ef",
     "change": "Apply only source schedule cron, optional nullable materialized_schedule_id, optional health.max_staleness_seconds and the createSchedule 200 reuse response; retain the pinned stored schedule body."
+  },
+  "apiKeySelfAndIdempotency": {
+    "repository": "veryfront/veryfront-api",
+    "pullRequest": 10105,
+    "commit": "1214f68db7cbcde8502c35baace70b0c18118650",
+    "path": "src/api/contracts/generated/openapi.sdk.json",
+    "sourceSha256": "1ba607eda93b894b3ce0c2fcab174de11a3bfdd6753ca30c4cb069854a97bbbd",
+    "change": "Apply only getApiKeySelf and the createApiKey idempotency-key header, metadata-only 200 replay and 409 conflict response, with its error metadata."
+  },
+  "removedNames": {
+    "repository": "veryfront/veryfront-api",
+    "pullRequest": 10280,
+    "commit": "2286f43fe8525d8db0969cf2c719c1404b724eb8",
+    "path": "src/api/contracts/generated/openapi.sdk.json",
+    "sourceSha256": "9bcc18ef679c92364c449f0295fef0abeda59015264a65de8d90514702c0f72d",
+    "change": "Remove the operations, parameters, body fields and response fields that the API no longer has, and add the current name where the pinned base had only the old one. Add nothing else."
+  },
+  "agentWorkerSnapshotAliases": {
+    "repository": "veryfront/veryfront-api",
+    "pullRequest": 10149,
+    "commit": "327a647dab7a4c69fc76cc7f7550fe8077a49ef8",
+    "path": "src/api/contracts/generated/openapi.sdk.json",
+    "sourceSha256": "cce14425b009125ddb837781b8723ab4bbb8c1ed7543882b681599d1d3f9ac66",
+    "change": "Add the 16 optional request_snapshot aliases to numeric and exact worker claims and lease renewals. Omit the integration_connection_bindings default so the generated alias stays optional. The source includes toolApproval under both config spellings. Only agent_config gains it here because the older agentConfig schema stays pinned."
+  },
+  "scheduleResponses": {
+    "repository": "veryfront/veryfront-api",
+    "pullRequest": 10374,
+    "commit": "3587464e615bd6da70e35f6546625c04b67ca2e2",
+    "path": "src/api/contracts/generated/openapi.sdk.json",
+    "sourceSha256": "e0db6eb05a6a753aa12c2b4966326b7e6d674247b467fa2a51a5a99028ac7b01",
+    "change": "Add cron, runtime_target, concurrency, next_run_at and health_status to list, get, update and create schedule responses; retain health.max_staleness_seconds and keep the already pinned 200 reuse schema equal to 201."
+  },
+  "environmentServingMetadata": {
+    "repository": "veryfront/veryfront-api",
+    "pullRequest": 10462,
+    "commit": "53392da55fbcc39bc34912c4e1a71a551e7e08af",
+    "path": "src/api/contracts/generated/openapi.sdk.json",
+    "sourceSha256": "e56d82d2714d0586164bda5a01390382e91fb4c3b2a08fe25eeec0857d73a24e",
+    "change": "Apply only active_deployment, hostname and domain_metadata, including their required entries, on Environment. All four environment response operations reference this schema."
+  },
+  "exactAgentWorkerOutcomes": {
+    "repository": "veryfront/veryfront-api",
+    "pullRequest": 10349,
+    "commit": "7234d3355caa111fee885c8629d06c3f75b920a8",
+    "path": "src/api/contracts/generated/openapi.sdk.json",
+    "sourceSha256": "7adbf2d898c520eba60432aa6d815d60650f028e03a2455aad8e481f07054662",
+    "change": "Apply only the typed outcome fields on exact worker claim and lease renewal responses; require outcome as on the numeric pair."
+  },
+  "environmentVariableMetadataAndLookup": {
+    "repository": "veryfront/veryfront-api",
+    "pullRequest": 10242,
+    "commit": "5274e4a544a0e13f7babc34c2e4a5429a1b3ec81",
+    "path": "src/api/contracts/generated/openapi.sdk.json",
+    "sourceSha256": "54766cb5c5d5d71445137ce623f14f5a77ad4b7cb42457d197a37927788bfe8b",
+    "change": "Add secret, created_at and updated_at to variable create, get, update, write and list responses and add lookupEnvironmentVariables."
   }
 }

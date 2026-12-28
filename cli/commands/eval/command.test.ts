@@ -1832,7 +1832,7 @@ describe("eval CLI command helpers", () => {
       description: "Lookup that never finishes.",
       inputSchema: {} as Tool["inputSchema"],
       execute: (_input: unknown, context?: Parameters<Tool["execute"]>[1]) => {
-        executionSignal = context?.abortSignal;
+        executionSignal = context?.signal;
         return new Promise((resolve) => {
           releaseExecution = () => resolve({ ok: true });
         });

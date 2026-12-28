@@ -1,3 +1,8 @@
+import { getRequestCacheContext } from "#veryfront/cache/request-cache-batcher.ts";
+import { resolveCacheRequestAuthority } from "#veryfront/cache/request-authority.ts";
+import { buildImmutableL1Scope } from "#veryfront/cache/immutable-l1.ts";
+import { getCacheBaseDir } from "#veryfront/utils/cache-dir.ts";
+import { READ_BATCH_MAX_KEYS, readCacheChunkWithFallback } from "./http-cache-batcher.ts";
 import { registerCache } from "#veryfront/utils/memory/index.ts";
 import { logger as baseLogger } from "#veryfront/utils";
 import { buildTransformCacheKey } from "#veryfront/cache/keys.ts";
@@ -351,6 +356,78 @@ export function generateCacheKey(
   return buildTransformCacheKey(filePath, contentHash, ssr, studioEmbed, options);
 }
 
+type TransformGateway = NonNullable<ReturnType<typeof getEffectiveCacheGateway>>;
+type TransformReadContext = NonNullable<ReturnType<typeof getRequestCacheContext>>;
+type PendingTransformRead = PromiseWithResolvers<string | null>;
+interface TransformReadQueue {
+  pending: Map<string, PendingTransformRead>;
+  waiting: Map<string, PendingTransformRead>;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+const transformReads = new WeakMap<
+  TransformReadContext,
+  WeakMap<TransformGateway, Map<string, TransformReadQueue>>
+>();
+
+function transformReadQueue(
+  request: TransformReadContext,
+  gateway: TransformGateway,
+  scopeKey: string,
+): TransformReadQueue {
+  let gateways = transformReads.get(request);
+  if (!gateways) {
+    gateways = new WeakMap();
+    transformReads.set(request, gateways);
+  }
+  let scopes = gateways.get(gateway);
+  if (!scopes) {
+    scopes = new Map();
+    gateways.set(gateway, scopes);
+  }
+  let queue = scopes.get(scopeKey);
+  if (!queue) {
+    queue = { pending: new Map(), waiting: new Map(), timer: null };
+    scopes.set(scopeKey, queue);
+  }
+  return queue;
+}
+
+async function flushTransformReads(
+  gateway: TransformGateway,
+  reads: TransformReadQueue,
+): Promise<void> {
+  if (reads.timer !== null) clearTimeout(reads.timer);
+  reads.timer = null;
+  const batch = reads.waiting;
+  reads.waiting = new Map();
+  const values = await readCacheChunkWithFallback(gateway, [...batch.keys()]);
+  for (const [key, read] of batch) {
+    reads.pending.delete(key);
+    read.resolve(values.get(key) ?? null);
+  }
+}
+
+/** Share only concurrent reads. Later reads must observe writes and retries. */
+function getRawTransform(gateway: TransformGateway, key: string): Promise<string | null> {
+  const request = getRequestCacheContext();
+  if (!request || gateway.type === "memory" || !gateway.getBatch) return gateway.get(key);
+  const authority = resolveCacheRequestAuthority();
+  const scope = buildImmutableL1Scope(gateway.type, authority);
+  if (scope === null) return gateway.get(key);
+
+  const scopeKey = `${getCacheBaseDir()}\0${authority.tokenSource}\0${scope}`;
+  const reads = transformReadQueue(request, gateway, scopeKey);
+  const existing = reads.pending.get(key);
+  if (existing) return existing.promise;
+
+  const read = Promise.withResolvers<string | null>();
+  reads.pending.set(key, read);
+  reads.waiting.set(key, read);
+  if (reads.waiting.size >= READ_BATCH_MAX_KEYS) void flushTransformReads(gateway, reads);
+  else reads.timer ??= setTimeout(() => void flushTransformReads(gateway, reads), 1);
+  return read.promise;
+}
+
 export async function getCachedTransformAsync(
   key: string,
 ): Promise<TransformCacheEntry | undefined> {
@@ -358,8 +435,8 @@ export async function getCachedTransformAsync(
 
   if (gateway) {
     try {
-      // Use raw get() since we store JSON and handle tokenization at the entry level
-      const raw = await gateway.get(key);
+      // Batch raw JSON envelopes; detokenize only their code field below.
+      const raw = await getRawTransform(gateway, key);
       if (raw) {
         const entry = JSON.parse(raw) as TransformCacheEntry;
         if (!entry.code) {

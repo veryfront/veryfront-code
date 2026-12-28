@@ -4,15 +4,26 @@ import { CommonArgs, createArgParser } from "#cli/shared/args";
 import { createFileSystem, getStdinReader, type StdinReader } from "veryfront/internal/platform";
 import { INVALID_ARGUMENT } from "veryfront/errors";
 import {
+  type ConnectionStatus,
   type IntegrationClient,
   MAX_INTEGRATION_CALL_REQUEST_BYTES,
   MAX_REMOTE_INTEGRATION_TOOL_NAME_LENGTH,
   parseIntegrationToolIdentity,
 } from "veryfront/integrations";
 
+export const INTEGRATION_SUBCOMMANDS = [
+  "list",
+  "get",
+  "connections",
+  "tools",
+  "status",
+  "connect",
+  "call",
+] as const;
+
 const schema = defineSchema((v) =>
   v.object({
-    subcommand: v.enum(["list", "get", "connections", "tools", "status", "connect", "call"]),
+    subcommand: v.enum(INTEGRATION_SUBCOMMANDS),
     target: v.string().min(1).optional(),
     projectReference: v.string().min(1).optional(),
     projectDir: v.string().optional(),
@@ -45,6 +56,20 @@ export const parseIntegrationArgs = createArgParser(lazySchema(schema), {
   redirectUri: { keys: ["redirect-uri"], type: "string" },
   timeout: { keys: ["timeout"], type: "number" },
 }, { rejectUnknown: true });
+/** The JSON the CLI prints for a connection status: both ID spellings, only when connected. */
+export function connectionStatusOutput(
+  { connectionId, connectionGenerationId, ...status }: ConnectionStatus,
+): Record<string, unknown> {
+  return connectionId && connectionGenerationId
+    ? {
+      ...status,
+      connectionId,
+      connectionGenerationId,
+      connection_id: connectionId,
+      connection_generation_id: connectionGenerationId,
+    }
+    : { ...status };
+}
 export async function collectIntegrationRows<T>(rows: AsyncIterable<T>): Promise<T[]> {
   const result: T[] = [];
   for await (const row of rows) result.push(row);
@@ -69,10 +94,16 @@ export function requireIntegrationTarget(options: IntegrationCommandOptions): st
 }
 
 /** The `connect` command for the project the client resolved, by slug, never by local path. */
-export function connectCommand(client: IntegrationClient, target: string): string {
+export function connectCommand(
+  client: IntegrationClient,
+  target: string,
+  scope: "user" | "project" = "user",
+): string {
   const slug = client.project?.slug;
   const selection = slug && /^[a-z0-9][a-z0-9-]*$/.test(slug) ? ` --project ${slug}` : "";
-  return `veryfront integration connect ${target}${selection}`;
+  return `veryfront integration connect ${target}${selection}${
+    scope === "project" ? " --scope project" : ""
+  }`;
 }
 
 /**
@@ -95,7 +126,7 @@ async function describeUnconnectedTools(
   if (connections.some((row) => row.status === "connected")) return {};
 
   const details = await client.getIntegration(target);
-  if (details.credential_requirement?.mode === "project_credentials") return {};
+  if (details.credential_requirement?.mode !== "oauth_connection") return {};
   const needle = search?.toLowerCase();
   const catalogTools = (Array.isArray(details.tools) ? details.tools : []).filter((tool) => {
     if (!tool || typeof tool !== "object" || Array.isArray(tool)) return false;
@@ -222,7 +253,7 @@ export async function runIntegrationOperation(
           }),
         };
       }
-      const status = await client.status(target, options.scope);
+      const status = await client.getConnectionStatus(target, options.scope);
       const connections = await collectIntegrationRows(client.listConnections(target));
       const selected = options.connectionId
         ? connections.find((row) => row.id === options.connectionId && row.scope === options.scope)
@@ -232,7 +263,28 @@ export async function runIntegrationOperation(
           detail: "The selected connection is not visible in the requested scope.",
         });
       }
-      return { status, connections, ...(selected ? { selected_connection: selected } : {}) };
+      let nextStep: string | undefined;
+      if (
+        !status.connected &&
+        !connections.some((row) => row.scope === options.scope && row.status === "connected")
+      ) {
+        try {
+          const details = await client.getIntegration(target);
+          if (details.credential_requirement?.mode === "oauth_connection") {
+            nextStep = `Connect ${target} first: run ${
+              connectCommand(client, target, options.scope)
+            }, then run this command again.`;
+          }
+        } catch {
+          // Advisory only: keep a successful status result when metadata is unavailable.
+        }
+      }
+      return {
+        status: connectionStatusOutput(status),
+        connections,
+        ...(selected ? { selected_connection: selected } : {}),
+        ...(nextStep ? { next_step: nextStep } : {}),
+      };
     }
     case "call": {
       const args = callArguments ?? await readIntegrationCallArguments(options);

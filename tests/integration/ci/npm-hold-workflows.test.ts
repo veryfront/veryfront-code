@@ -118,6 +118,27 @@ describe("npm hold watch", () => {
     );
   });
 
+  it("tells a failed publication apart from a hold and links the publishing run", async () => {
+    const result = await runIssueStep(
+      [{
+        version: "0.1.2-rc.7",
+        run_id: "9",
+        recorded_at: "2026-12-08T10:00:00Z",
+        publication_failed: true,
+        missing: ["@veryfront/ext-yaml"],
+        details: ["@veryfront/ext-yaml: npm does not show 0.1.2-rc.7"],
+      }],
+      [],
+    );
+    assertEquals(result.code, 0, result.stdout);
+    const create = result.calls.find((call) => call.startsWith("issue create"));
+    assertStringIncludes(String(create), "--title npm has not published 0.1.2-rc.7");
+    const calls = result.calls.join("\n");
+    assertStringIncludes(calls, "failed before every package reached npm");
+    assertStringIncludes(calls, "[the publishing run](https://example.invalid/run/9)");
+    assertEquals(calls.includes("Record an npm block"), false);
+  });
+
   it("updates an open issue instead of opening another", async () => {
     const result = await runIssueStep(
       [{

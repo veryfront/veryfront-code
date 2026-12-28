@@ -5,7 +5,7 @@
  * @module server/handlers/request/api/project-work-runner
  */
 
-import { UNKNOWN_ERROR } from "#veryfront/errors";
+import { isVeryfrontError, PROJECT_WORKER_RESTARTED, UNKNOWN_ERROR } from "#veryfront/errors";
 import { isAbsolute, join } from "#veryfront/compat/path";
 import { prepareHandlerModule } from "#veryfront/routing/api/module-loader/loader.ts";
 import { snapshotWorkerSemanticContext } from "#veryfront/routing/api/route-executor.ts";
@@ -28,6 +28,8 @@ import type { HandlerContext } from "../../types.ts";
 
 /** Describing a module and building a system prompt hold up the start of a run. */
 export const PREPARATION_TIMEOUT_MS = 60_000;
+/** A run's own deadline ends its work. This only bounds a run that has none. */
+export const PROJECT_RUN_TIMEOUT_MS = 7 * 24 * 60 * 60_000;
 
 /** Variables that hold the run's own credential, which stays in the server. */
 const SERVER_ONLY_VARIABLES = ["VERYFRONT_API_TOKEN", "VERYFRONT_API_TOKEN_FILE"];
@@ -46,13 +48,27 @@ async function snapshotWorkerContext(describes: boolean) {
   return { ...context, environment };
 }
 
-export interface ProjectWorkOptions extends Omit<WorkerExecuteOptions, "projectKey"> {
+/** How long a worker that only describes modules stays idle: its descriptions are kept. */
+export const DESCRIBING_WORKER_IDLE_MS = 30_000;
+
+export interface ProjectWorkOptions
+  extends Omit<WorkerExecuteOptions, "projectKey" | "idleTimeoutMs"> {
   timeoutMs: number;
   /**
    * The work only describes the module. It gets no project environment, and a
    * worker of its own: a module that fails to load ends no other work there.
    */
   describes?: boolean;
+}
+
+const reportedErrors = new WeakSet<Error>();
+
+/**
+ * Whether the worker answered with this error. Any other failure means the
+ * work got no answer: it was refused, stopped, or lost with its process.
+ */
+export function isReportedByProjectWork(error: unknown): error is Error {
+  return error instanceof Error && reportedErrors.has(error);
 }
 
 /** Sends one JSON request to the handler of the module's kind of work. */
@@ -100,11 +116,32 @@ export async function prepareProjectWork(
     }, {
       ...options,
       ...(projectKey === undefined ? {} : { projectKey }),
+      ...(describes ? { idleTimeoutMs: DESCRIBING_WORKER_IDLE_MS } : {}),
     });
-    if (response.type === "error") throw deserializeWorkerError(response.error);
+    if (response.type === "error") {
+      const error = deserializeWorkerError(response.error);
+      reportedErrors.add(error);
+      throw error;
+    }
     if (response.type !== "work-result") {
       throw UNKNOWN_ERROR.create({ detail: "The project worker gave an unexpected response" });
     }
     return JSON.parse(response.output);
   };
+}
+
+/**
+ * Ask the module's handler to describe it, in a worker that runs no other work.
+ */
+export async function requestModuleDescription(run: RunProjectWork): Promise<unknown> {
+  const describe = () =>
+    run({ op: "describe-module" }, { timeoutMs: PREPARATION_TIMEOUT_MS, describes: true });
+  try {
+    return await describe();
+  } catch (error) {
+    if (!isVeryfrontError(error) || error.slug !== PROJECT_WORKER_RESTARTED.slug) throw error;
+    // Another module may have stopped the worker that describes them. One that stops it
+    // itself does so again.
+    return await describe();
+  }
 }

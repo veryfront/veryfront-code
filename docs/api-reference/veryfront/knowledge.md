@@ -5,6 +5,8 @@ order: 18
 status: stable
 ---
 
+**Only these names are stable:** `createSearchKnowledgeTool`, `CreateSearchKnowledgeToolOptions`, `inspectOkfDocument`, `OkfDocumentDiagnostic`, `OkfDocumentInspection`, `ProjectKnowledge`, `projectKnowledge`, `ProjectKnowledgeConfig`, `ProjectKnowledgeLookupFrontmatterField`, `ProjectKnowledgeLookupInput`, `ProjectKnowledgeLookupItem`, `ProjectKnowledgeLookupOutput`, `ProjectKnowledgeLookupPageInfo`, `ProjectKnowledgeLookupShard`, `ProjectKnowledgeResult`, `ProjectKnowledgeRetrieveOptions`, `ProjectKnowledgeScopeSelector`, `SearchKnowledgeTool`. Every other name on this page can change or move in a minor release.
+
 ## Import
 
 ```ts

@@ -1,45 +1,22 @@
 [
   {
-    "reason": "A conversation no longer has a category or a single responding agent. The API removed both fields.",
-    "migration": "Remove type from Conversation.create and Conversation.list, and stop importing ConversationType. Use participants, and the senderType and senderId of a message.",
+    "reason": "Environment responses expose the required serving deployment, hostname and domain metadata returned by the API. The shared type graph also changes the hashes of declarations already approved on main.",
+    "migration": "Include active_deployment, hostname and domain_metadata when constructing typed Environment response fixtures. For no serving deployment, hostname or domains, use null, null and [] respectively.",
     "breaks": [
-      "./conversations#ConversationDetails changed",
-      "./conversations#ConversationType export-removed",
-      "./conversations#CreateConversationInput changed",
-      "./conversations#ListConversationsParams changed"
+      "./api/agents#createAgentsApi changed",
+      "./api/execution#createExecutionApi changed",
+      "./api/identity-access#createIdentityAccessApi changed",
+      "./api/runtime#createRuntimeApi changed",
+      "src/api/contract/api.generated#components changed",
+      "src/api/contract/api.generated#operations changed"
     ],
     "digests": {
-      "./conversations#ConversationDetails changed": "e05dac6a22df",
-      "./conversations#ConversationType export-removed": "removed",
-      "./conversations#CreateConversationInput changed": "935d9fa65733",
-      "./conversations#ListConversationsParams changed": "59cd82eda424"
-    }
-  },
-  {
-    "reason": "requested_by_user_id in an agent run summary can be null: runs started by a schedule or another agent have no requesting user.",
-    "migration": "Handle null when you read requested_by_user_id from an agent run summary.",
-    "breaks": [
-      "src/api/contract/api.generated#components changed"
-    ],
-    "digests": {
-      "src/api/contract/api.generated#components changed": "122c6a38da3f"
-    }
-  },
-  {
-    "reason": "A file part can carry an optional estimatedTokens.",
-    "migration": "None.",
-    "compatible": true,
-    "breaks": [
-      "src/agent/schemas/agent.schema#getAgentContextSchema changed",
-      "src/agent/schemas/agent.schema#getAgentResponseSchema changed",
-      "src/agent/schemas/agent.schema#getMessagePartSchema changed",
-      "src/agent/schemas/agent.schema#getMessageSchema changed"
-    ],
-    "digests": {
-      "src/agent/schemas/agent.schema#getAgentContextSchema changed": "0c8d6a8c5102",
-      "src/agent/schemas/agent.schema#getAgentResponseSchema changed": "49cb238ddbe0",
-      "src/agent/schemas/agent.schema#getMessagePartSchema changed": "e0d3f11493f5",
-      "src/agent/schemas/agent.schema#getMessageSchema changed": "5f34b5594936"
+      "./api/agents#createAgentsApi changed": "3f3b41cbd4f2",
+      "./api/execution#createExecutionApi changed": "76319a4db683",
+      "./api/identity-access#createIdentityAccessApi changed": "3c6f4c36e659",
+      "./api/runtime#createRuntimeApi changed": "641dbadcdf68",
+      "src/api/contract/api.generated#components changed": "76b5c12c3888",
+      "src/api/contract/api.generated#operations changed": "44fb77a35681"
     }
   },
   {
@@ -65,161 +42,22 @@
     }
   },
   {
-    "reason": "A command result can say that its output was cut short, in two optional fields.",
-    "migration": "None.",
+    "reason": "Worker claims and lease renewals add optional snake_case snapshot aliases. Four client declarations also reference the shared operations type.",
+    "migration": "No additional changes. Existing leases remain valid. Follow the existing guidance for removed REST names and API key replay.",
     "compatible": true,
     "breaks": [
-      "./sandbox#CommandResult changed"
-    ],
-    "digests": {
-      "./sandbox#CommandResult changed": "460f31b7e64d"
-    }
-  },
-  {
-    "reason": "An integration tool parameter can carry an optional fixed flag.",
-    "migration": "None.",
-    "compatible": true,
-    "breaks": [
-      "./integrations#IntegrationConfigSchema changed",
-      "./integrations#IntegrationToolSchema changed",
-      "src/integrations/schema#getIntegrationConfigSchema changed",
-      "src/integrations/schema#getIntegrationToolSchema changed"
-    ],
-    "digests": {
-      "./integrations#IntegrationConfigSchema changed": "1b3ad484552c",
-      "./integrations#IntegrationToolSchema changed": "1c996f8f483e",
-      "src/integrations/schema#getIntegrationConfigSchema changed": "c97b41c633a6",
-      "src/integrations/schema#getIntegrationToolSchema changed": "d8d38b09c310"
-    }
-  },
-  {
-    "reason": "The API no longer returns type or responding_agent_id on conversation records.",
-    "migration": "Remove both fields from generated conversation response reads. Use agent?.id for display and the message sender for authorship.",
-    "breaks": [
+      "./api/agents#createAgentsApi changed",
+      "./api/execution#createExecutionApi changed",
+      "./api/identity-access#createIdentityAccessApi changed",
+      "./api/runtime#createRuntimeApi changed",
       "src/api/contract/api.generated#operations changed"
     ],
     "digests": {
-      "src/api/contract/api.generated#operations changed": "6958abecf579"
-    }
-  },
-  {
-    "reason": "Tools can name sensitive arguments, whose values only approvers may read, with an optional sensitiveArguments field.",
-    "migration": "None.",
-    "compatible": true,
-    "breaks": [
-      "./tool#DynamicToolConfig changed",
-      "./tool#HostToolDefinition changed",
-      "./tool#Tool changed",
-      "./tool#ToolApprovalRequest changed",
-      "./tool#ToolConfig changed",
-      "./tool#ToolDefinition changed",
-      "./workflow#WorkflowToolApprovalCall changed",
-      "src/tool/approval#ToolApprovalOrigin changed"
-    ],
-    "digests": {
-      "./tool#DynamicToolConfig changed": "69fec47282c4",
-      "./tool#HostToolDefinition changed": "1ebe413893be",
-      "./tool#Tool changed": "2b85c727c6ce",
-      "./tool#ToolApprovalRequest changed": "9d9fffffd7f9",
-      "./tool#ToolConfig changed": "470f6e81ac87",
-      "./tool#ToolDefinition changed": "a3d6eadf3a43",
-      "./workflow#WorkflowToolApprovalCall changed": "1a44a3dea4fe",
-      "src/tool/approval#ToolApprovalOrigin changed": "418969efbb6a"
-    }
-  },
-  {
-    "reason": "Worker claim and lease responses now expose the required typed outcome returned by the API.",
-    "migration": "Include outcome when constructing typed claimAgentWorkerRun and renewAgentWorkerRunLease response fixtures: idle or claimed for claims; renewed, lease_lost or run_terminal for renewals. External worker client method return types are unchanged, and responses without outcome retain their previous behavior.",
-    "breaks": [
-      "src/api/contract/api.generated#operations changed"
-    ],
-    "digests": {
-      "src/api/contract/api.generated#operations changed": "b2f0c9e78c38"
-    }
-  },
-  {
-    "reason": "sanitizeData was deprecated: it rewrote input instead of encoding output.",
-    "migration": "Validate input with a schema and encode output where you render it.",
-    "breaks": [
-      ".#sanitizeData export-removed"
-    ],
-    "digests": {
-      ".#sanitizeData export-removed": "removed"
-    }
-  },
-  {
-    "reason": "sanitizeData was deprecated: it rewrote input instead of encoding output.",
-    "migration": "Validate input with a schema and encode output where you render it.",
-    "breaks": [
-      "./index.client#sanitizeData export-removed"
-    ],
-    "digests": {
-      "./index.client#sanitizeData export-removed": "removed"
-    }
-  },
-  {
-    "reason": "sanitizeData was deprecated: it rewrote input instead of encoding output.",
-    "migration": "Validate input with a schema and encode output where you render it.",
-    "breaks": [
-      "./security#sanitizeData export-removed"
-    ],
-    "digests": {
-      "./security#sanitizeData export-removed": "removed"
-    }
-  },
-  {
-    "reason": "These helpers were deprecated and have safer replacements.",
-    "migration": "Use SecurityConfigLoader for loadSecurityConfig and isValidSecurityConfig, and validateLexicalPath for validatePathSync.",
-    "breaks": [
-      "./security#isValidSecurityConfig export-removed",
-      "./security#loadSecurityConfig export-removed",
-      "./security#validatePathSync export-removed"
-    ],
-    "digests": {
-      "./security#isValidSecurityConfig export-removed": "removed",
-      "./security#loadSecurityConfig export-removed": "removed",
-      "./security#validatePathSync export-removed": "removed"
-    }
-  },
-  {
-    "reason": "executeRemoteIntegrationTool was deprecated.",
-    "migration": "Use runRemoteIntegrationTool.",
-    "breaks": [
-      "./integrations#executeRemoteIntegrationTool export-removed"
-    ],
-    "digests": {
-      "./integrations#executeRemoteIntegrationTool export-removed": "removed"
-    }
-  },
-  {
-    "reason": "The older task discovery helpers were deprecated.",
-    "migration": "Use discoverProjectTaskRuntime, and findProjectRuntimeTask with its result.",
-    "breaks": [
-      "./task#deriveTaskId export-removed",
-      "./task#DiscoveredTask export-removed",
-      "./task#discoverTasks export-removed",
-      "./task#findTaskById export-removed",
-      "./task#TaskDiscoveryOptions export-removed",
-      "./task#TaskDiscoveryResult export-removed"
-    ],
-    "digests": {
-      "./task#deriveTaskId export-removed": "removed",
-      "./task#DiscoveredTask export-removed": "removed",
-      "./task#discoverTasks export-removed": "removed",
-      "./task#findTaskById export-removed": "removed",
-      "./task#TaskDiscoveryOptions export-removed": "removed",
-      "./task#TaskDiscoveryResult export-removed": "removed"
-    }
-  },
-  {
-    "reason": "listEnvironments accepts an optional name query for exact, case-sensitive matches. Existing requests and response types are unchanged.",
-    "migration": "No change is required. To filter by name, pass query.name on each page and handle all matches.",
-    "compatible": true,
-    "breaks": [
-      "src/api/contract/api.generated#operations changed"
-    ],
-    "digests": {
-      "src/api/contract/api.generated#operations changed": "5639c1835c52"
+      "./api/agents#createAgentsApi changed": "4f234fef5355",
+      "./api/execution#createExecutionApi changed": "9480bf746be6",
+      "./api/identity-access#createIdentityAccessApi changed": "7ce08e4e419f",
+      "./api/runtime#createRuntimeApi changed": "a6364ccfbff6",
+      "src/api/contract/api.generated#operations changed": "a05201f13620"
     }
   },
   {
@@ -240,6 +78,374 @@
     ],
     "digests": {
       "src/api/contract/api.generated#operations changed": "e605b61ca9ee"
+    }
+  },
+  {
+    "reason": "API key creation models metadata-only idempotent replay and self metadata lookup from the reviewed API contract.",
+    "migration": "Narrow createApiKey results with \"key\" in result before reading the first-issuance secret. Construct typed replay fixtures without key; send idempotency-key to retry creation safely.",
+    "breaks": [
+      "./api/identity-access#createIdentityAccessApi changed",
+      "src/api/contract/api.generated#operations changed"
+    ],
+    "digests": {
+      "./api/identity-access#createIdentityAccessApi changed": "c6fe9bb62366",
+      "src/api/contract/api.generated#operations changed": "1f03e4097e9f"
+    }
+  },
+  {
+    "reason": "These exports serve hosts and Veryfront's own tools. Listing only what a project writes against keeps them free to change after 1.0.",
+    "migration": "Your imports keep working. If you use a name that is no longer listed as stable, pin the framework version or move to a stable name.",
+    "breaks": [
+      "./errors no-longer-stable",
+      "./eval no-longer-stable",
+      "./integrations#createIntegrationErrorContext no-longer-stable",
+      "./integrations#EnvVarSchema no-longer-stable",
+      "./integrations#getRemoteIntegrationToolDefinitions no-longer-stable",
+      "./integrations#getRemoteIntegrationToolDiscovery no-longer-stable",
+      "./integrations#IntegrationConfigSchema no-longer-stable",
+      "./integrations#IntegrationEndpointHistoricalSummarySchema no-longer-stable",
+      "./integrations#IntegrationNameSchema no-longer-stable",
+      "./integrations#IntegrationPromptSchema no-longer-stable",
+      "./integrations#IntegrationToolSchema no-longer-stable",
+      "./integrations#isIntegrationErrorContext no-longer-stable",
+      "./integrations#isRemoteIntegrationTool no-longer-stable",
+      "./integrations#MAX_REMOTE_INTEGRATION_TOOL_NAME_LENGTH no-longer-stable",
+      "./integrations#OAuthConfigSchema no-longer-stable",
+      "./integrations#OAuthFieldSchema no-longer-stable",
+      "./integrations#parseIntegrationToolIdentity no-longer-stable",
+      "./integrations#readIntegrationErrorContext no-longer-stable",
+      "./integrations#readIntegrationThrowableContext no-longer-stable",
+      "./integrations#RemoteIntegrationToolDiscoveryResult no-longer-stable",
+      "./integrations#runRemoteIntegrationTool no-longer-stable",
+      "./knowledge no-longer-stable",
+      "./mcp#clearMCPRegistry no-longer-stable",
+      "./mcp#formatSSEEvent no-longer-stable",
+      "./mcp#formatSSEPrimingEvent no-longer-stable",
+      "./mcp#formatSSERetry no-longer-stable",
+      "./mcp#getMCPRegistry no-longer-stable",
+      "./mcp#getMCPStats no-longer-stable",
+      "./mcp#MCPStats no-longer-stable",
+      "./mcp#SessionManager no-longer-stable",
+      "./mcp#Task no-longer-stable",
+      "./mcp#TaskStore no-longer-stable",
+      "./mcp#ToolListEntry no-longer-stable",
+      "./oauth#AuthorizationUrlOptionsSchema no-longer-stable",
+      "./oauth#getAuthorizationUrlOptionsSchema no-longer-stable",
+      "./oauth#getOAuthProviderConfigSchema no-longer-stable",
+      "./oauth#getOAuthServiceConfigSchema no-longer-stable",
+      "./oauth#getOAuthStateSchema no-longer-stable",
+      "./oauth#getOAuthTokensSchema no-longer-stable",
+      "./oauth#getTokenExchangeOptionsSchema no-longer-stable",
+      "./oauth#getTokenExchangeResultSchema no-longer-stable",
+      "./oauth#OAuthProviderConfigSchema no-longer-stable",
+      "./oauth#OAuthServiceConfigSchema no-longer-stable",
+      "./oauth#OAuthStateSchema no-longer-stable",
+      "./oauth#OAuthTokensSchema no-longer-stable",
+      "./oauth#TokenExchangeOptionsSchema no-longer-stable",
+      "./oauth#TokenExchangeResultSchema no-longer-stable",
+      "./provider no-longer-stable",
+      "./sandbox#normalizeBashToolSet no-longer-stable",
+      "./sandbox#renameSandboxFileTools no-longer-stable",
+      "./sandbox#resolveDefaultSandboxRuntimeEndpoint no-longer-stable",
+      "./sandbox#unwrapSandboxWorkingDirectoryCommand no-longer-stable",
+      "./schedule#discoverSchedules no-longer-stable",
+      "./schedule#legacyScheduleTargetDiagnostic no-longer-stable",
+      "./schedule#ScheduleDiscoveryOptions no-longer-stable",
+      "./schedule#ScheduleDiscoveryResult no-longer-stable",
+      "./security no-longer-stable",
+      "./skill no-longer-stable",
+      "./task#discoverProjectTaskRuntime no-longer-stable",
+      "./task#findProjectRuntimeTask no-longer-stable",
+      "./task#formatProjectRuntimeDiscoveryErrors no-longer-stable",
+      "./task#listProjectRuntimeTasks no-longer-stable",
+      "./task#ProjectTaskRuntimeDiscovery no-longer-stable",
+      "./task#ProjectTaskRuntimeOptions no-longer-stable",
+      "./task#RunnableTask no-longer-stable",
+      "./task#runTask no-longer-stable",
+      "./task#RunTaskOptions no-longer-stable",
+      "./task#TaskRunResult no-longer-stable",
+      "./testing no-longer-stable",
+      "./tool no-longer-stable",
+      "./webhook#discoverWebhooks no-longer-stable",
+      "./webhook#PreparedWebhookInvocation no-longer-stable",
+      "./webhook#prepareWebhookInvocation no-longer-stable",
+      "./webhook#WebhookDiscoveryOptions no-longer-stable",
+      "./webhook#WebhookDiscoveryResult no-longer-stable",
+      "./workflow no-longer-stable"
+    ],
+    "digests": {
+      "./eval no-longer-stable": "9fbba9fb791a",
+      "./tool no-longer-stable": "e188e56170ab",
+      "./workflow no-longer-stable": "3d2f2d2f9b03",
+      "./skill no-longer-stable": "ef0e1847f4e1",
+      "./task#discoverProjectTaskRuntime no-longer-stable": "removed",
+      "./task#findProjectRuntimeTask no-longer-stable": "removed",
+      "./task#formatProjectRuntimeDiscoveryErrors no-longer-stable": "removed",
+      "./task#listProjectRuntimeTasks no-longer-stable": "removed",
+      "./task#ProjectTaskRuntimeDiscovery no-longer-stable": "removed",
+      "./task#ProjectTaskRuntimeOptions no-longer-stable": "removed",
+      "./task#RunnableTask no-longer-stable": "removed",
+      "./task#runTask no-longer-stable": "removed",
+      "./task#RunTaskOptions no-longer-stable": "removed",
+      "./task#TaskRunResult no-longer-stable": "removed",
+      "./schedule#discoverSchedules no-longer-stable": "removed",
+      "./schedule#legacyScheduleTargetDiagnostic no-longer-stable": "removed",
+      "./schedule#ScheduleDiscoveryOptions no-longer-stable": "removed",
+      "./schedule#ScheduleDiscoveryResult no-longer-stable": "removed",
+      "./webhook#discoverWebhooks no-longer-stable": "removed",
+      "./webhook#PreparedWebhookInvocation no-longer-stable": "removed",
+      "./webhook#prepareWebhookInvocation no-longer-stable": "removed",
+      "./webhook#WebhookDiscoveryOptions no-longer-stable": "removed",
+      "./webhook#WebhookDiscoveryResult no-longer-stable": "removed",
+      "./mcp#clearMCPRegistry no-longer-stable": "removed",
+      "./mcp#formatSSEEvent no-longer-stable": "removed",
+      "./mcp#formatSSEPrimingEvent no-longer-stable": "removed",
+      "./mcp#formatSSERetry no-longer-stable": "removed",
+      "./mcp#getMCPRegistry no-longer-stable": "removed",
+      "./mcp#getMCPStats no-longer-stable": "removed",
+      "./mcp#MCPStats no-longer-stable": "removed",
+      "./mcp#SessionManager no-longer-stable": "removed",
+      "./mcp#Task no-longer-stable": "removed",
+      "./mcp#TaskStore no-longer-stable": "removed",
+      "./mcp#ToolListEntry no-longer-stable": "removed",
+      "./errors no-longer-stable": "3603b5031962",
+      "./security no-longer-stable": "778024d2472f",
+      "./oauth#AuthorizationUrlOptionsSchema no-longer-stable": "removed",
+      "./oauth#getAuthorizationUrlOptionsSchema no-longer-stable": "removed",
+      "./oauth#getOAuthProviderConfigSchema no-longer-stable": "removed",
+      "./oauth#getOAuthServiceConfigSchema no-longer-stable": "removed",
+      "./oauth#getOAuthStateSchema no-longer-stable": "removed",
+      "./oauth#getOAuthTokensSchema no-longer-stable": "removed",
+      "./oauth#getTokenExchangeOptionsSchema no-longer-stable": "removed",
+      "./oauth#getTokenExchangeResultSchema no-longer-stable": "removed",
+      "./oauth#OAuthProviderConfigSchema no-longer-stable": "removed",
+      "./oauth#OAuthServiceConfigSchema no-longer-stable": "removed",
+      "./oauth#OAuthStateSchema no-longer-stable": "removed",
+      "./oauth#OAuthTokensSchema no-longer-stable": "removed",
+      "./oauth#TokenExchangeOptionsSchema no-longer-stable": "removed",
+      "./oauth#TokenExchangeResultSchema no-longer-stable": "removed",
+      "./provider no-longer-stable": "a8690c89ca10",
+      "./integrations#createIntegrationErrorContext no-longer-stable": "removed",
+      "./integrations#EnvVarSchema no-longer-stable": "removed",
+      "./integrations#getRemoteIntegrationToolDefinitions no-longer-stable": "removed",
+      "./integrations#getRemoteIntegrationToolDiscovery no-longer-stable": "removed",
+      "./integrations#IntegrationConfigSchema no-longer-stable": "removed",
+      "./integrations#IntegrationEndpointHistoricalSummarySchema no-longer-stable": "removed",
+      "./integrations#IntegrationNameSchema no-longer-stable": "removed",
+      "./integrations#IntegrationPromptSchema no-longer-stable": "removed",
+      "./integrations#IntegrationToolSchema no-longer-stable": "removed",
+      "./integrations#isIntegrationErrorContext no-longer-stable": "removed",
+      "./integrations#isRemoteIntegrationTool no-longer-stable": "removed",
+      "./integrations#MAX_REMOTE_INTEGRATION_TOOL_NAME_LENGTH no-longer-stable": "removed",
+      "./integrations#OAuthConfigSchema no-longer-stable": "removed",
+      "./integrations#OAuthFieldSchema no-longer-stable": "removed",
+      "./integrations#parseIntegrationToolIdentity no-longer-stable": "removed",
+      "./integrations#readIntegrationErrorContext no-longer-stable": "removed",
+      "./integrations#readIntegrationThrowableContext no-longer-stable": "removed",
+      "./integrations#RemoteIntegrationToolDiscoveryResult no-longer-stable": "removed",
+      "./integrations#runRemoteIntegrationTool no-longer-stable": "removed",
+      "./sandbox#normalizeBashToolSet no-longer-stable": "removed",
+      "./sandbox#renameSandboxFileTools no-longer-stable": "removed",
+      "./sandbox#resolveDefaultSandboxRuntimeEndpoint no-longer-stable": "removed",
+      "./sandbox#unwrapSandboxWorkingDirectoryCommand no-longer-stable": "removed",
+      "./knowledge no-longer-stable": "87ee8ad08884",
+      "./testing no-longer-stable": "429e04997c61"
+    }
+  },
+  {
+    "reason": "The runtime SDK supports masked key lookup and models secret and stored timestamps on environment variable responses. The combined declarations retain the removed-name REST SDK changes and optional worker snapshot aliases, environment-serving metadata and schedule response fields from main; factory digests include the shared operations type.",
+    "migration": "Set secret to true on typed variable fixtures, keep values masked and allow absent timestamps. Add lookupEnvironmentVariables returning data and missing to full runtime client mocks. Follow the REST SDK removed-name table and API key replay guidance in the changelog for the carried changes. Follow the schedule response fixture guidance in the changelog for the carried schedule fields.",
+    "breaks": [
+      "./api/agents#createAgentsApi changed",
+      "./api/execution#createExecutionApi changed",
+      "./api/identity-access#createIdentityAccessApi changed",
+      "./api/runtime#createRuntimeApi changed",
+      "src/api/contract/api.generated#operations changed"
+    ],
+    "digests": {
+      "./api/agents#createAgentsApi changed": "fadc395b4dfb",
+      "./api/execution#createExecutionApi changed": "3be461ffddcf",
+      "./api/identity-access#createIdentityAccessApi changed": "b1f1865dfa76",
+      "./api/runtime#createRuntimeApi changed": "593ddf66ba07",
+      "src/api/contract/api.generated#operations changed": "f799f59b0bea"
+    }
+  },
+  {
+    "reason": "The REST SDK no longer describes operations and second names that the Veryfront API has removed.",
+    "migration": "Use the current name listed for each operation in the changelog. The API refuses the old request names and no longer returns the old response names.",
+    "breaks": [
+      "./api/agents#createAgentsApi changed",
+      "./api/execution#createExecutionApi changed",
+      "./api/identity-access#createIdentityAccessApi changed",
+      "./api/runtime#createRuntimeApi changed",
+      "src/api/contract/api.generated#components changed",
+      "src/api/contract/api.generated#operations changed"
+    ],
+    "digests": {
+      "./api/agents#createAgentsApi changed": "51775377f9d9",
+      "./api/execution#createExecutionApi changed": "5133e52e4d46",
+      "./api/identity-access#createIdentityAccessApi changed": "740ca46e079b",
+      "./api/runtime#createRuntimeApi changed": "e87925e6a251",
+      "src/api/contract/api.generated#components changed": "a64052ec9f3c",
+      "src/api/contract/api.generated#operations changed": "5a820c15d4b7"
+    }
+  },
+  {
+    "reason": "ChatContextProvider is a component that also clears an outer Chat.Root's row context, so transcript rows under a nested provider read the nearest chat.",
+    "migration": "Pass a value typed as ChatContextValue and children; the provider no longer accepts arbitrary props.",
+    "breaks": [
+      "./chat#ChatContextProvider changed"
+    ],
+    "digests": {
+      "./chat#ChatContextProvider changed": "2c84127c01ed"
+    }
+  },
+  {
+    "reason": "One name for each setting: the types drop the earlier names, and the runtime still reads them.",
+    "migration": "Use the name in the changelog table: signal, apiUrl, authToken, avatarUrl, eagerSkills, getRun and the others.",
+    "breaks": [
+      "./agent#AgentConfig changed",
+      "./agent#AgentGenerateInput changed",
+      "./agent#AgentStreamInput changed",
+      "./api#createApiConfig changed",
+      "./conversations#ConversationsApiTransportOptions changed",
+      "./integrations#ConnectionRequestOptions changed",
+      "./integrations#CreateConnectSessionOptions changed",
+      "./integrations#IntegrationClient changed",
+      "./integrations#IntegrationClientContext changed",
+      "./integrations#IntegrationConnectionStatus export-removed",
+      "./integrations#IntegrationConnectionWaitOptions changed",
+      "./integrations#IntegrationConnectionWaitOutcome changed",
+      "./integrations#IntegrationConnectOptions changed",
+      "./integrations#IntegrationSelectionOptions changed",
+      "./llm#GenerateInput changed",
+      "./middleware#Context changed",
+      "./oauth#OAuthCallbackHandlerOptions changed",
+      "./prompt#PromptRenderContext changed",
+      "./runs#CreateEvalRunInput changed",
+      "./runs#ListRunEventsOptions changed",
+      "./runs#VeryfrontRunsClient changed",
+      "./sandbox#LazySandboxOptions changed",
+      "./sandbox#SandboxClientOptions changed",
+      "./sandbox#SandboxOptions changed",
+      "./security#CsrfConfig changed",
+      "./security#CsrfTokenOptions changed",
+      "./security#ParseJsonOptions changed",
+      "./tool#ToolApprovalContext changed",
+      "./tool#ToolExecutionContext changed",
+      "./webhook#WebhookAgentMessageMapping changed",
+      "./workflow#BackendConfig changed",
+      "./workflow#RedisBackendConfig changed",
+      "./workflow#WorkflowBackend changed",
+      ".#APIContext changed",
+      "src/config/schemas/config.schema#getVeryfrontConfigSchema changed",
+      "src/data/schemas/data.schema#getDataContextSchema changed"
+    ],
+    "digests": {
+      "./agent#AgentConfig changed": "b90878ff3ef7",
+      "./agent#AgentGenerateInput changed": "6cebe8acb571",
+      "./agent#AgentStreamInput changed": "5b12a7a4fa53",
+      "./api#createApiConfig changed": "634d6ee5c682",
+      "./conversations#ConversationsApiTransportOptions changed": "44e9f4880124",
+      "./integrations#ConnectionRequestOptions changed": "3f0e29b40cce",
+      "./integrations#CreateConnectSessionOptions changed": "9008ffa9ca18",
+      "./integrations#IntegrationClient changed": "74c10d29b20c",
+      "./integrations#IntegrationClientContext changed": "e2ec23e06334",
+      "./integrations#IntegrationConnectionStatus export-removed": "removed",
+      "./integrations#IntegrationConnectionWaitOptions changed": "2ffb14febfd5",
+      "./integrations#IntegrationConnectionWaitOutcome changed": "4cb20ac5735c",
+      "./integrations#IntegrationConnectOptions changed": "9a968c0b1486",
+      "./integrations#IntegrationSelectionOptions changed": "5a321a73be35",
+      "./llm#GenerateInput changed": "4fcbca2facbc",
+      "./middleware#Context changed": "a36d725f08c8",
+      "./oauth#OAuthCallbackHandlerOptions changed": "98bd36d93194",
+      "./prompt#PromptRenderContext changed": "6e5beef75ba3",
+      "./runs#CreateEvalRunInput changed": "937a4d9be68b",
+      "./runs#ListRunEventsOptions changed": "342845038678",
+      "./runs#VeryfrontRunsClient changed": "589f0698fdc3",
+      "./sandbox#LazySandboxOptions changed": "7a4a9b50a644",
+      "./sandbox#SandboxClientOptions changed": "2885ee431fa2",
+      "./sandbox#SandboxOptions changed": "d6c2be4f909c",
+      "./security#CsrfConfig changed": "51d675d2268b",
+      "./security#CsrfTokenOptions changed": "e73e485c019f",
+      "./security#ParseJsonOptions changed": "be3248caaa19",
+      "./tool#ToolApprovalContext changed": "01926a9bbb53",
+      "./tool#ToolExecutionContext changed": "f54f073854a2",
+      "./webhook#WebhookAgentMessageMapping changed": "9b7de7d6fdb6",
+      "./workflow#BackendConfig changed": "8dffb8fa59d0",
+      "./workflow#RedisBackendConfig changed": "841137274fd7",
+      "./workflow#WorkflowBackend changed": "45992a3d3605",
+      ".#APIContext changed": "66ce4b33de09",
+      "src/config/schemas/config.schema#getVeryfrontConfigSchema changed": "170114b5be0e",
+      "src/data/schemas/data.schema#getDataContextSchema changed": "8add634db848"
+    }
+  },
+  {
+    "reason": "Schedule responses add evaluated health, next run and nested cron, runtime target and concurrency fields alongside canonical flat fields. The declaration graph also preserves the reviewed REST SDK removals already on main.",
+    "migration": "Include health_status, next_run_at, cron, runtime_target and concurrency when constructing typed schedule response fixtures, including create reuse. Keep health.max_staleness_seconds. Apply the existing REST SDK removed-name migration described in the changelog.",
+    "breaks": [
+      "./api/agents#createAgentsApi changed"
+    ],
+    "digests": {
+      "./api/agents#createAgentsApi changed": "28c03b037a6e"
+    }
+  },
+  {
+    "reason": "Schedule responses add evaluated health, next run and nested cron, runtime target and concurrency fields alongside canonical flat fields. The declaration graph also preserves the reviewed REST SDK removals already on main.",
+    "migration": "Include health_status, next_run_at, cron, runtime_target and concurrency when constructing typed schedule response fixtures, including create reuse. Keep health.max_staleness_seconds. Apply the existing REST SDK removed-name migration described in the changelog.",
+    "breaks": [
+      "./api/execution#createExecutionApi changed"
+    ],
+    "digests": {
+      "./api/execution#createExecutionApi changed": "f09e3914c216"
+    }
+  },
+  {
+    "reason": "Schedule responses add evaluated health, next run and nested cron, runtime target and concurrency fields alongside canonical flat fields. The declaration graph also preserves the reviewed REST SDK removals already on main.",
+    "migration": "Include health_status, next_run_at, cron, runtime_target and concurrency when constructing typed schedule response fixtures, including create reuse. Keep health.max_staleness_seconds. Apply the existing REST SDK removed-name migration described in the changelog.",
+    "breaks": [
+      "./api/identity-access#createIdentityAccessApi changed"
+    ],
+    "digests": {
+      "./api/identity-access#createIdentityAccessApi changed": "9a8955406511"
+    }
+  },
+  {
+    "reason": "Schedule responses add evaluated health, next run and nested cron, runtime target and concurrency fields alongside canonical flat fields. The declaration graph also preserves the reviewed REST SDK removals already on main.",
+    "migration": "Include health_status, next_run_at, cron, runtime_target and concurrency when constructing typed schedule response fixtures, including create reuse. Keep health.max_staleness_seconds. Apply the existing REST SDK removed-name migration described in the changelog.",
+    "breaks": [
+      "./api/runtime#createRuntimeApi changed"
+    ],
+    "digests": {
+      "./api/runtime#createRuntimeApi changed": "bb2f8005d3ef"
+    }
+  },
+  {
+    "reason": "Schedule responses add evaluated health, next run and nested cron, runtime target and concurrency fields alongside canonical flat fields. The declaration graph also preserves the reviewed REST SDK removals already on main.",
+    "migration": "Include health_status, next_run_at, cron, runtime_target and concurrency when constructing typed schedule response fixtures, including create reuse. Keep health.max_staleness_seconds. Apply the existing REST SDK removed-name migration described in the changelog.",
+    "breaks": [
+      "src/api/contract/api.generated#operations changed"
+    ],
+    "digests": {
+      "src/api/contract/api.generated#operations changed": "0edf10d50268"
+    }
+  },
+  {
+    "reason": "Exact worker claim and lease renewal responses require the outcome already returned by the API. Four client facades reference the shared operations declaration.",
+    "migration": "Include outcome when constructing typed exact worker response fixtures: idle or claimed for claimExactAgentWorkerRun; renewed, lease_lost or run_terminal for renewExactAgentWorkerRunLease. Existing response readers can use the typed outcome directly.",
+    "breaks": [
+      "./api/agents#createAgentsApi changed",
+      "./api/execution#createExecutionApi changed",
+      "./api/identity-access#createIdentityAccessApi changed",
+      "./api/runtime#createRuntimeApi changed",
+      "src/api/contract/api.generated#operations changed"
+    ],
+    "digests": {
+      "./api/agents#createAgentsApi changed": "261fd8205f77",
+      "./api/execution#createExecutionApi changed": "cb2451402497",
+      "./api/identity-access#createIdentityAccessApi changed": "5a6569207d07",
+      "./api/runtime#createRuntimeApi changed": "e2f5afe4dba0",
+      "src/api/contract/api.generated#operations changed": "536256c8afe3"
     }
   }
 ]

@@ -32,6 +32,12 @@
  * function may call the project's own API, and a request must never wait for
  * a thread or an in-flight slot its own caller holds.
  *
+ * Middleware keeps its worker while the handlers behind it run, and those may
+ * need workers of their own. Its workers therefore have their own slots:
+ * `maxWorkersPerProject`, `maxPoolSize` and the queue limits apply to
+ * middleware and, separately, to all other work, so neither side waits for a
+ * slot the other holds.
+ *
  * Runaway work: each request has a wall-time budget (`requestWallTimeMs`).
  * When it is exceeded the pool terminates that project's worker, rejects the
  * request with `WorkerPoolLimitError` (`project-execution-limit-exceeded`,
@@ -59,8 +65,11 @@
  * allocates faster than one sampling interval can still exhaust the process.
  * Hard limits require a separate process or container with an enforced limit.
  * A worker that runs in a runner process is measured directly instead: the
- * runner reports its resident memory, and the same budget bounds how far that
- * figure has grown since the runner connected. A runtime decides how it
+ * host reads its resident memory every `runnerMemorySampleIntervalMs`, or uses
+ * the runner's own report from the last second where it cannot, and the same
+ * budget bounds how far that figure has grown since the runner connected. This
+ * too is a guard with a delay: a runner can pass its budget by what it takes on
+ * between two samples, and a host that is busy samples late. A runtime decides how it
  * accounts resident memory, so the absolute figure is not comparable across
  * runtimes, while the growth over the runner's own start is.
  * `runnerMemoryTotalBudgetBytes` adds a total over all runners: past it, idle
@@ -109,7 +118,7 @@ import {
   WORKER_INTERNAL_EGRESS_OVERRIDE_ENV,
 } from "./worker-egress-guard.ts";
 import { isWorkerGenerationInScope } from "./worker-generation.ts";
-import { buildWorkerPermissions } from "./worker-permissions.ts";
+import { buildWorkerPermissions, getSourceRunnerReadPaths } from "./worker-permissions.ts";
 import { type CpuBudget, projectConcurrencyForCpuBudget, resolveCpuBudget } from "./cpu-budget.ts";
 import {
   isIsolatedApiPreparationSupported,
@@ -160,6 +169,7 @@ const WORKER_POOL_CONFIG_KEYS = new Set([
   "requestWallTimeMs",
   "workerMemoryBudgetBytes",
   "memorySampleIntervalMs",
+  "runnerMemorySampleIntervalMs",
   "runnerMemoryTotalBudgetBytes",
   "runnerCpuBudgetMs",
   "runnerCpuWindowMs",
@@ -246,6 +256,13 @@ export interface WorkerPoolLimitConfig extends RouteStreamLimits {
   /** Interval between process memory samples (default: 250). */
   memorySampleIntervalMs: number;
   /**
+   * Interval between checks of each runner process against
+   * `workerMemoryBudgetBytes` (default: 50). Shorter than
+   * `memorySampleIntervalMs`, because a runner can take on more than a
+   * gigabyte in a second.
+   */
+  runnerMemorySampleIntervalMs: number;
+  /**
    * Memory all runner processes together may hold before the pool retires
    * idle runners, least recently used first; 0 sets no total (default: 0).
    * This total is about the memory the host has handed out, so a runner
@@ -297,6 +314,7 @@ export const DEFAULT_WORKER_POOL_LIMITS: Readonly<
   queueTimeoutMs: 10_000,
   workerMemoryBudgetBytes: 512 * MIB,
   memorySampleIntervalMs: 250,
+  runnerMemorySampleIntervalMs: 50,
   runnerMemoryTotalBudgetBytes: 0,
   runnerCpuBudgetMs: 0,
   runnerCpuWindowMs: 10_000,
@@ -432,6 +450,11 @@ function callerWorkerKey(workerKey: string): string {
 /** The kind of work a worker does; thread limits are counted per kind. */
 type WorkerWorkKind = "api" | "data" | "render" | ProjectWorkKind;
 
+/** Which slots a worker takes: middleware must not use up those of the code behind it. */
+function slotsOf(kind: WorkerWorkKind): "middleware" | "other" {
+  return kind === "middleware" ? "middleware" : "other";
+}
+
 function isProjectWorkKind(kind: WorkerWorkKind): kind is ProjectWorkKind {
   return (PROJECT_WORK_KINDS as readonly WorkerWorkKind[]).includes(kind);
 }
@@ -441,6 +464,13 @@ function workKindOf(request: WorkerRequest): WorkerWorkKind {
   if (request.type === "fetch-data") return "data";
   if (request.type === "run-work") return request.kind;
   return "api";
+}
+
+/** A runner process within its own budget, with what it counts for in the total. */
+interface MeasuredRunner {
+  projectId: string;
+  entry: PoolEntry;
+  bytes: number;
 }
 
 interface PoolEntry {
@@ -457,6 +487,10 @@ interface PoolEntry {
   retirementRequested: boolean;
   retirementReason?: string;
   releaseIdleListener: () => void;
+  /** The shorter idle time the latest request asked for, if any. */
+  idleTimeoutMs: number | undefined;
+  /** Runs while the worker is idle and has such an idle time. */
+  idleTimer: ReturnType<typeof setTimeout> | undefined;
   shutdown: Promise<void> | null;
   healthCheckInFlight: boolean;
   preparedModuleCapacityReached: boolean;
@@ -545,6 +579,12 @@ export interface WorkerExecuteOptions {
    * worker stopped, for a caller that reports the code as stopped.
    */
   waitForStop?: boolean;
+  /**
+   * Retires the worker once it has been idle for this long after the request,
+   * when that is sooner than the pool's `idleTimeoutMs`. The worker's latest
+   * request decides.
+   */
+  idleTimeoutMs?: number;
 }
 
 /** The part of {@link ProjectRunnerSpares} the pool uses. */
@@ -568,6 +608,9 @@ export interface WorkerPoolDependencies {
   /** Test seam for the process CPU budget that sizes per-project concurrency. */
   resolveCpuBudget?: () => CpuBudget;
 }
+
+/** How soon to look again at a worker that was busy when its idle time ended. */
+const BUSY_IDLE_RETRY_MS = 1_000;
 
 const FRAMED_SCOPE_PATTERN =
   /^veryfront-worker:v1:kind=\d+:[a-z]+:scope=(\d+:[A-Za-z0-9_=-]*):generation=/;
@@ -931,6 +974,7 @@ export class WorkerPool {
   private cleanupInterval: ReturnType<typeof setInterval> | undefined;
   private healthCheckInterval: ReturnType<typeof setInterval> | undefined;
   private memoryInterval: ReturnType<typeof setInterval> | undefined;
+  private runnerMemoryInterval: ReturnType<typeof setInterval> | undefined;
 
   constructor(
     config: Partial<WorkerPoolConfig & WorkerPoolLimitConfig> = {},
@@ -1024,6 +1068,14 @@ export class WorkerPool {
         valueOrDefault(
           input.memorySampleIntervalMs,
           DEFAULT_WORKER_POOL_LIMITS.memorySampleIntervalMs,
+        ),
+        MAX_TIMER_DELAY_MS,
+      ),
+      runnerMemorySampleIntervalMs: requirePositivePoolInteger(
+        "runnerMemorySampleIntervalMs",
+        valueOrDefault(
+          input.runnerMemorySampleIntervalMs,
+          DEFAULT_WORKER_POOL_LIMITS.runnerMemorySampleIntervalMs,
         ),
         MAX_TIMER_DELAY_MS,
       ),
@@ -1173,8 +1225,13 @@ export class WorkerPool {
     const projectKey = callerProjectKey ?? projectKeyOf(projectId, normalizedReadPaths);
     this.ensureCapacityForAdmission(projectKey, kind);
 
-    const permissions = buildWorkerPermissions(normalizedReadPaths);
     const runner = getHostEnvBoolean(WORKER_ISOLATION_PROCESS_ENV, false) ? "process" : "worker";
+    const permissions = buildWorkerPermissions(
+      runner === "process"
+        ? [...normalizedReadPaths, ...getSourceRunnerReadPaths()]
+        : normalizedReadPaths,
+    );
+    if (runner === "process") this.startRunnerMemorySampling();
     if (runner === "process" && this.config.runnerSpareCount > 0) {
       this.runnerSpares ??= this.createRunnerSpares(this.config.runnerSpareCount);
     }
@@ -1207,6 +1264,8 @@ export class WorkerPool {
       overdueRequests: 0,
       retirementRequested: false,
       releaseIdleListener: () => {},
+      idleTimeoutMs: undefined,
+      idleTimer: undefined,
       shutdown: null,
       healthCheckInFlight: false,
       preparedModuleCapacityReached: false,
@@ -1233,7 +1292,7 @@ export class WorkerPool {
     logger.debug("Worker created", {
       ...describeWorkerKey(projectId, projectKey),
       workKind: kind,
-      projectWorkers: this.countProjectWorkers(projectKey),
+      projectWorkers: this.countWorkers(slotsOf(kind), projectKey),
       poolSize: this.pool.size,
     });
 
@@ -1305,6 +1364,7 @@ export class WorkerPool {
             // Immediate admission stays synchronous so the worker receives the
             // request in the caller's turn; only queued admissions await.
             entry = admitted instanceof Promise ? await admitted : admitted;
+            entry.idleTimeoutMs = options.idleTimeoutMs;
           } catch (error) {
             const current = this.pool.get(projectId);
             if (
@@ -1600,9 +1660,9 @@ export class WorkerPool {
    * Get aggregate metrics suitable for Prometheus exposition.
    */
   getMetrics(): {
-    /** Current number of active workers */
+    /** Current number of active workers, of middleware and all other work together */
     workerPoolSize: number;
-    /** Configured maximum worker count */
+    /** Configured maximum worker count, for middleware and, separately, all other work */
     workerPoolCapacity: number;
     /** Total requests processed across all workers */
     totalRequestsProcessed: number;
@@ -1650,6 +1710,8 @@ export class WorkerPool {
     this.cleanupInterval = undefined;
     this.healthCheckInterval = undefined;
     this.memoryInterval = undefined;
+    if (this.runnerMemoryInterval) clearInterval(this.runnerMemoryInterval);
+    this.runnerMemoryInterval = undefined;
 
     for (const queued of this.queue.splice(0)) {
       this.settleQueued(queued);
@@ -1700,6 +1762,16 @@ export class WorkerPool {
     unrefTimer(this.memoryInterval);
   }
 
+  /** Runs once the pool has had a runner process; there is nothing to check before. */
+  private startRunnerMemorySampling(): void {
+    if (this.runnerMemoryInterval !== undefined) return;
+    this.runnerMemoryInterval = setInterval(() => {
+      this.enforceRunnerMemoryBudgets();
+    }, this.config.runnerMemorySampleIntervalMs);
+
+    unrefTimer(this.runnerMemoryInterval);
+  }
+
   /**
    * Attribute process memory growth since the last sample to the workers that
    * were busy in that interval, in proportion to busy time, and terminate a
@@ -1711,6 +1783,12 @@ export class WorkerPool {
    * nothing, so a quiet project is never charged for another's allocation.
    */
   private sampleMemory(): void {
+    // Runners have measures of their own, so their limits do not depend on the
+    // host's figures being available.
+    const measured: MeasuredRunner[] = [];
+    this.enforceRunnerMemoryBudgets(measured);
+    this.enforceRunnerMemoryTotal(measured);
+    this.enforceRunnerCpuBudgets();
     let sample: WorkerPoolMemorySample;
     try {
       sample = this.readMemoryUsage();
@@ -1718,8 +1796,6 @@ export class WorkerPool {
       logger.debug("Process memory statistics unavailable for worker guard", { error });
       return;
     }
-    this.enforceRunnerMemoryBudgets();
-    this.enforceRunnerCpuBudgets();
     const now = Date.now();
     const previous = this.lastMemorySample;
     const intervalStart = this.lastMemorySampleAt;
@@ -1779,28 +1855,31 @@ export class WorkerPool {
    * not about one project's use, so it counts the reported figure. The part
    * of it from before the runner connected is the part a sandboxed runtime
    * inflates, so that part counts up to `RUNNER_START_MEMORY_LIMIT_BYTES`.
+   * Runners within their budget are added to `measured` for that total.
    */
-  private enforceRunnerMemoryBudgets(): void {
-    const measured: Array<{ projectId: string; entry: PoolEntry; bytes: number }> = [];
+  private enforceRunnerMemoryBudgets(measured?: MeasuredRunner[]): void {
     // Map iteration tolerates the deletions a breach makes.
     for (const [projectId, entry] of this.pool) {
       let bytes: number | undefined;
       let growth: number | undefined;
       try {
-        bytes = entry.worker.readRunnerMemoryBytes?.();
         growth = entry.worker.readRunnerMemoryGrowthBytes?.();
+        // Only the total needs this figure, and reading it is not free.
+        bytes = measured && entry.worker.readRunnerMemoryBytes?.();
       } catch (error) {
         logger.debug("Runner memory statistics unavailable for worker guard", { error });
         bytes = Number.POSITIVE_INFINITY;
         growth = Number.POSITIVE_INFINITY;
       }
-      if (bytes === undefined || growth === undefined) continue;
+      if (growth === undefined) continue;
       if (growth <= this.config.workerMemoryBudgetBytes) {
-        measured.push({
-          projectId,
-          entry,
-          bytes: Math.min(bytes, growth + RUNNER_START_MEMORY_LIMIT_BYTES),
-        });
+        if (measured && bytes !== undefined) {
+          measured.push({
+            projectId,
+            entry,
+            bytes: Math.min(bytes, growth + RUNNER_START_MEMORY_LIMIT_BYTES),
+          });
+        }
         continue;
       }
       this.breachWorker(
@@ -1814,7 +1893,6 @@ export class WorkerPool {
         ),
       );
     }
-    this.enforceRunnerMemoryTotal(measured);
   }
 
   /**
@@ -1871,9 +1949,7 @@ export class WorkerPool {
    * retired, least recently used first, until the rest fit. A busy runner is
    * never stopped for the total: its own budget is the limit on it.
    */
-  private enforceRunnerMemoryTotal(
-    measured: Array<{ projectId: string; entry: PoolEntry; bytes: number }>,
-  ): void {
+  private enforceRunnerMemoryTotal(measured: MeasuredRunner[]): void {
     const budget = this.config.runnerMemoryTotalBudgetBytes;
     if (budget === 0) return;
     let total = 0;
@@ -1936,7 +2012,8 @@ export class WorkerPool {
   private ensureWorkLeavesWorker(projectKey: string): void {
     const limit = Math.max(1, this.config.maxWorkersPerProject - 1);
     const isWork = (entry: PoolEntry) =>
-      entry.projectKey === projectKey && isProjectWorkKind(entry.kind);
+      entry.projectKey === projectKey && isProjectWorkKind(entry.kind) &&
+      slotsOf(entry.kind) === "other";
     const countWork = () => [...this.pool.values()].filter(isWork).length;
     if (countWork() < limit) return;
     const victim = this.findIdleVictim(isWork);
@@ -1949,12 +2026,15 @@ export class WorkerPool {
   }
 
   private ensureCapacityForAdmission(projectKey: string, kind: WorkerWorkKind): void {
-    if (isProjectWorkKind(kind)) this.ensureWorkLeavesWorker(projectKey);
+    const slots = slotsOf(kind);
+    if (isProjectWorkKind(kind) && slots === "other") this.ensureWorkLeavesWorker(projectKey);
     const limit = this.config.maxWorkersPerProject;
-    if (this.countProjectWorkers(projectKey) >= limit) {
-      const victim = this.findIdleVictim((entry) => entry.projectKey === projectKey);
+    if (this.countWorkers(slots, projectKey) >= limit) {
+      const victim = this.findIdleVictim((entry) =>
+        entry.projectKey === projectKey && slotsOf(entry.kind) === slots
+      );
       if (victim) this.requestRetirement(victim[0], victim[1], "project_worker_limit");
-      if (this.countProjectWorkers(projectKey) >= limit) {
+      if (this.countWorkers(slots, projectKey) >= limit) {
         throw new WorkerPoolLimitError(
           "project_worker_limit",
           `Project worker limit reached (${limit}); all of the project's workers are busy`,
@@ -1962,15 +2042,16 @@ export class WorkerPool {
       }
     }
 
-    if (this.pool.size < this.config.maxPoolSize) return;
+    if (this.countWorkers(slots) < this.config.maxPoolSize) return;
 
-    const victim = this.findIdleVictim(() => true);
+    const victim = this.findIdleVictim((entry) => slotsOf(entry.kind) === slots);
     if (victim) this.requestRetirement(victim[0], victim[1], "capacity_lru");
 
-    if (this.pool.size >= this.config.maxPoolSize) {
+    const size = this.countWorkers(slots);
+    if (size >= this.config.maxPoolSize) {
       throw new WorkerPoolLimitError(
         "pool_capacity",
-        `Worker pool capacity reached (${this.pool.size}/${this.config.maxPoolSize}); all workers are busy or retiring`,
+        `Worker pool capacity reached (${size}/${this.config.maxPoolSize}); all workers are busy or retiring`,
       );
     }
   }
@@ -2020,10 +2101,12 @@ export class WorkerPool {
       : this.config.maxConcurrentRequestsPerWorker;
   }
 
-  private countProjectWorkers(projectKey: string): number {
+  /** Workers that hold these slots, of one project or of all. */
+  private countWorkers(slots: ReturnType<typeof slotsOf>, projectKey?: string): number {
     let count = 0;
     for (const entry of this.pool.values()) {
-      if (entry.projectKey === projectKey) count++;
+      if (slotsOf(entry.kind) !== slots) continue;
+      if (projectKey === undefined || entry.projectKey === projectKey) count++;
     }
     return count;
   }
@@ -2158,6 +2241,7 @@ export class WorkerPool {
     }
 
     entry.activeRequests++;
+    clearTimeout(entry.idleTimer);
     const now = Date.now();
     entry.lastAccessedAt = now;
     entry.busySince ??= now;
@@ -2190,8 +2274,13 @@ export class WorkerPool {
       waitReason = error as Error;
     }
 
+    // Queued middleware must not turn away the code behind other middleware.
+    const slots = slotsOf(kind);
+    let totalQueued = 0;
     let projectQueued = 0;
     for (const queued of this.queue) {
+      if (slotsOf(queued.kind) !== slots) continue;
+      totalQueued++;
       if (queued.projectKey === projectKey) projectQueued++;
     }
     if (projectQueued >= this.config.maxQueuedRequestsPerProject) {
@@ -2200,10 +2289,10 @@ export class WorkerPool {
         `Project request queue is full (${projectQueued}/${this.config.maxQueuedRequestsPerProject}): ${waitReason.message}`,
       );
     }
-    if (this.queue.length >= this.config.maxQueuedRequests) {
+    if (totalQueued >= this.config.maxQueuedRequests) {
       throw new WorkerPoolLimitError(
         "pool_queue_full",
-        `Worker pool request queue is full (${this.queue.length}/${this.config.maxQueuedRequests}): ${waitReason.message}`,
+        `Worker pool request queue is full (${totalQueued}/${this.config.maxQueuedRequests}): ${waitReason.message}`,
       );
     }
 
@@ -2293,17 +2382,21 @@ export class WorkerPool {
    * goes to another waiting project before the same project gets a second.
    */
   private admitNextQueued(): boolean {
+    // A project's running middleware does not count against the code behind it.
+    const share = ({ kind, projectKey }: { kind: WorkerWorkKind; projectKey: string }) =>
+      `${slotsOf(kind)}:${projectKey}`;
     const slots = new Map<string, number>();
     const active = new Map<string, number>();
     for (const entry of this.pool.values()) {
-      slots.set(entry.projectKey, (slots.get(entry.projectKey) ?? 0) + 1);
+      const key = share(entry);
+      slots.set(key, (slots.get(key) ?? 0) + 1);
       if (entry.activeRequests > 0) {
-        active.set(entry.projectKey, (active.get(entry.projectKey) ?? 0) + entry.activeRequests);
+        active.set(key, (active.get(key) ?? 0) + entry.activeRequests);
       }
     }
     const ordered = [...this.queue].sort((left, right) =>
-      (active.get(left.projectKey) ?? 0) - (active.get(right.projectKey) ?? 0) ||
-      (slots.get(left.projectKey) ?? 0) - (slots.get(right.projectKey) ?? 0) ||
+      (active.get(share(left)) ?? 0) - (active.get(share(right)) ?? 0) ||
+      (slots.get(share(left)) ?? 0) - (slots.get(share(right)) ?? 0) ||
       left.sequence - right.sequence
     );
     const blockedKeys = new Set<string>();
@@ -2644,7 +2737,26 @@ export class WorkerPool {
 
     if (entry.retirementRequested) {
       this.tryFinalizeRetirement(projectId, entry);
+      return;
     }
+
+    this.startIdleTimer(projectId, entry);
+  }
+
+  /** Retires the worker after its shorter idle time, or once a health check at that time is over. */
+  private startIdleTimer(
+    projectId: string,
+    entry: PoolEntry,
+    delayMs = entry.idleTimeoutMs,
+  ): void {
+    if (delayMs === undefined || entry.activeRequests > 0) return;
+    clearTimeout(entry.idleTimer);
+    entry.idleTimer = setTimeout(() => {
+      // Retiring a busy worker would keep its slot while new requests wait for another.
+      if (this.isBusy(entry)) this.startIdleTimer(projectId, entry, BUSY_IDLE_RETRY_MS);
+      else this.requestRetirement(projectId, entry, "idle_timeout");
+    }, delayMs);
+    unrefTimer(entry.idleTimer);
   }
 
   private markPreparedModuleCapacityReached(
@@ -2717,6 +2829,7 @@ export class WorkerPool {
 
   private terminateEntry(entry: PoolEntry): Promise<void> {
     if (entry.shutdown) return entry.shutdown;
+    clearTimeout(entry.idleTimer);
 
     let workerShutdown: Promise<void>;
     try {
@@ -2844,6 +2957,8 @@ let _apiIsolation = false;
 let _dataIsolation = false;
 let _ssrIsolation = false;
 let _agentIsolation = false;
+let _middlewareIsolation = false;
+let _workflowIsolation = false;
 let _posture: IsolationPosture | null = null;
 
 /** What one isolation surface was asked for versus what it resolved to. */
@@ -2869,6 +2984,9 @@ export interface IsolationPosture {
   data: IsolationSurfacePosture;
   ssr: IsolationSurfacePosture;
   agents: IsolationSurfacePosture;
+  middleware: IsolationSurfacePosture;
+  /** Needs the agents surface too: a workflow's steps use the project's agents and tools. */
+  workflows: IsolationSurfacePosture;
   /**
    * Whether this runtime can prepare isolated API route source at all
    * (security/sandbox/isolation-capability.ts). When false with
@@ -2896,24 +3014,36 @@ function resolveFlags(): void {
   const dataFlag = getHostEnvBoolean("WORKER_ISOLATION_DATA", false);
   const ssrFlag = getHostEnvBoolean("WORKER_ISOLATION_SSR", false);
   const agentsFlag = getHostEnvBoolean("WORKER_ISOLATION_AGENTS", false);
+  const middlewareFlag = getHostEnvBoolean("WORKER_ISOLATION_MIDDLEWARE", false);
+  const workflowsFlag = getHostEnvBoolean("WORKER_ISOLATION_WORKFLOWS", false);
   const apiRequested = master && apiFlag;
   _dataIsolation = master && dataFlag;
   _ssrIsolation = master && ssrFlag;
   _agentIsolation = master && agentsFlag;
+  _middlewareIsolation = master && middlewareFlag;
+  _workflowIsolation = _agentIsolation && workflowsFlag;
 
   const preparationSupported = isIsolatedApiPreparationSupported();
   const hostExecutionGranted = isHostProjectExecutionOverrideEnabled();
   _apiIsolation = apiRequested;
   _flagsResolved = true;
 
-  const effectiveSurfaces = [_apiIsolation, _dataIsolation, _ssrIsolation, _agentIsolation]
-    .filter(Boolean).length;
+  const effectiveSurfaces = [
+    _apiIsolation,
+    _dataIsolation,
+    _ssrIsolation,
+    _agentIsolation,
+    _middlewareIsolation,
+    _workflowIsolation,
+  ].filter(Boolean).length;
   _posture = {
     master,
     api: { requested: apiRequested, effective: _apiIsolation },
     data: { requested: _dataIsolation, effective: _dataIsolation },
     ssr: { requested: _ssrIsolation, effective: _ssrIsolation },
     agents: { requested: _agentIsolation, effective: _agentIsolation },
+    middleware: { requested: _middlewareIsolation, effective: _middlewareIsolation },
+    workflows: { requested: master && workflowsFlag, effective: _workflowIsolation },
     apiPreparationSupported: preparationSupported,
     hostExecutionGranted,
     inForce: effectiveSurfaces > 0,
@@ -2933,14 +3063,21 @@ function resolveFlags(): void {
           "WORKER_ISOLATION_DATA",
           "WORKER_ISOLATION_SSR",
           "WORKER_ISOLATION_AGENTS",
+          "WORKER_ISOLATION_MIDDLEWARE",
+          "WORKER_ISOLATION_WORKFLOWS",
         ],
         workerIsolationApi: apiFlag,
         workerIsolationData: dataFlag,
         workerIsolationSsr: ssrFlag,
         workerIsolationAgents: agentsFlag,
+        workerIsolationMiddleware: middlewareFlag,
+        workerIsolationWorkflows: workflowsFlag,
       },
     );
-  } else if (!master && (apiFlag || dataFlag || ssrFlag || agentsFlag)) {
+  } else if (
+    !master &&
+    (apiFlag || dataFlag || ssrFlag || agentsFlag || middlewareFlag || workflowsFlag)
+  ) {
     logger.warn(
       "Worker isolation surface flags are set but WORKER_ISOLATION_ENABLED is not; every surface resolves to off",
       {
@@ -2949,6 +3086,8 @@ function resolveFlags(): void {
         workerIsolationData: dataFlag,
         workerIsolationSsr: ssrFlag,
         workerIsolationAgents: agentsFlag,
+        workerIsolationMiddleware: middlewareFlag,
+        workerIsolationWorkflows: workflowsFlag,
       },
     );
   } else {
@@ -2964,6 +3103,8 @@ function resolveFlags(): void {
       workerIsolationData: _dataIsolation,
       workerIsolationSsr: _ssrIsolation,
       workerIsolationAgents: _agentIsolation,
+      workerIsolationMiddleware: _middlewareIsolation,
+      workerIsolationWorkflows: _workflowIsolation,
       apiPreparationSupported: preparationSupported,
     });
   }
@@ -3009,6 +3150,8 @@ export function getIsolationPosture(): IsolationPosture {
     data: { requested: false, effective: false },
     ssr: { requested: false, effective: false },
     agents: { requested: false, effective: false },
+    middleware: { requested: false, effective: false },
+    workflows: { requested: false, effective: false },
     apiPreparationSupported: isIsolatedApiPreparationSupported(),
     hostExecutionGranted: false,
     inForce: false,
@@ -3064,6 +3207,26 @@ export function isAgentIsolationEnabled(): boolean {
   return _agentIsolation;
 }
 
+/**
+ * Whether a server that may not run project code sends root middleware to the
+ * project worker instead of refusing the request.
+ * Controlled by WORKER_ISOLATION_MIDDLEWARE=1 (requires WORKER_ISOLATION_ENABLED=1).
+ */
+export function isMiddlewareIsolationEnabled(): boolean {
+  resolveFlags();
+  return _middlewareIsolation;
+}
+
+/**
+ * Whether workflow runs call the project's functions in the project worker. Without it they are
+ * refused wherever agents run in the worker.
+ * Controlled by WORKER_ISOLATION_WORKFLOWS=1 (requires WORKER_ISOLATION_AGENTS=1).
+ */
+export function isWorkflowIsolationEnabled(): boolean {
+  resolveFlags();
+  return _workflowIsolation;
+}
+
 function getHostNonNegativeInteger(key: string): number | undefined {
   const value = getHostEnv(key);
   if (value === undefined) return undefined;
@@ -3103,6 +3266,7 @@ function getHostPoolLimits(maxPoolSize: number): Partial<WorkerPoolLimitConfig> 
     ["requestWallTimeMs", "WORKER_REQUEST_WALL_TIME_MS", MAX_TIMER_DELAY_MS],
     ["workerMemoryBudgetBytes", "WORKER_MEMORY_BUDGET_BYTES"],
     ["memorySampleIntervalMs", "WORKER_MEMORY_SAMPLE_INTERVAL_MS", MAX_TIMER_DELAY_MS],
+    ["runnerMemorySampleIntervalMs", "WORKER_RUNNER_MEMORY_SAMPLE_INTERVAL_MS", MAX_TIMER_DELAY_MS],
     ["runnerCpuWindowMs", "WORKER_RUNNER_CPU_WINDOW_MS", MAX_TIMER_DELAY_MS],
     ["streamIdleTimeoutMs", "WORKER_STREAM_IDLE_TIMEOUT_MS", MAX_TIMER_DELAY_MS],
     ["streamTotalTimeoutMs", "WORKER_STREAM_TOTAL_TIMEOUT_MS", MAX_TIMER_DELAY_MS],

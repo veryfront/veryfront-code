@@ -25,7 +25,7 @@ import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/
 import { contentSourceDiagnostic } from "#veryfront/transforms/mdx/compiler/mdx-compiler.ts";
 import { rendererLogger as logger } from "#veryfront/utils";
 import { noteIsolatedRenderReadiness } from "./isolated-render-readiness.ts";
-import { preparedSourceGeneration } from "../isolated-worker-render.ts";
+import { preparedSourceGeneration, unsupportedImportRefusal } from "../isolated-worker-render.ts";
 import { getExtensionName } from "#veryfront/utils/path-utils.ts";
 import { awaitAbortable, throwIfAborted } from "#veryfront/utils/abort.ts";
 import { createBuildVersion } from "#veryfront/utils/version.ts";
@@ -38,7 +38,10 @@ import {
   buildDependencyPinnedRenderCacheKey,
   type RenderCacheKeyComposition,
 } from "#veryfront/cache/keys/dependency-pinning.ts";
-import { requestHasCacheSensitiveState } from "#veryfront/cache/request-cacheability.ts";
+import {
+  requestHasCacheSensitiveState,
+  urlHasUnkeyedQueryParams,
+} from "#veryfront/cache/request-cacheability.ts";
 import {
   extractRelativePath as extractRelativePathShared,
   extractRouteParams as extractRouteParamsShared,
@@ -67,10 +70,12 @@ import { selectDataFunctionFor, selectsServerData } from "#veryfront/data/data-f
 import {
   isDataIsolationEnabled,
   isSSRIsolationEnabled,
+  WorkerPoolLimitError,
 } from "#veryfront/security/sandbox/worker-pool.ts";
 import { prepareDataModule } from "#veryfront/routing/api/module-loader/loader.ts";
 import type { PreparedWorkerModule } from "#veryfront/security/sandbox/worker-types.ts";
-import { assertHostPageRenderingAllowed } from "../ssr-isolation-gate.ts";
+import { projectExecutionUnavailableDetail } from "../ssr-isolation-gate.ts";
+import { findAppRouterComponents } from "./isolated-app-router.ts";
 import {
   assertIsolatedRenderSupported,
   renderPageInProjectWorker,
@@ -113,7 +118,12 @@ import {
 } from "#veryfront/modules/react-loader/css-import-collector.ts";
 import { joinPrivateAbortSignals } from "#veryfront/security/private-abort.ts";
 import { assembleRenderResult } from "./render-result-assembly.ts";
-import { isMdxEsmExportMismatchError, recoverStaleMdxEsmPreviewCaches } from "../page-rendering.ts";
+import { isContentModulePath } from "#veryfront/routing/api/module-loader/isolated-page-entry.ts";
+import {
+  isMdxEsmExportMismatchError,
+  prepareMDXPageBundles,
+  recoverStaleMdxEsmPreviewCaches,
+} from "../page-rendering.ts";
 import {
   createDependencyPinningSource,
   resolveDependencyPinningSnapshot,
@@ -574,12 +584,19 @@ export class RenderPipeline {
     modulePath: string,
     options: RenderOptions | undefined,
   ): Promise<PreparedWorkerModule> {
+    // The page renders in the worker with these versions, so its data does too.
+    const dependencies = isSSRIsolationEnabled()
+      ? options?.dependencyPinningDependencies
+      : undefined;
     const prepare = () =>
       prepareDataModule({
         projectDir: this.config.projectDir,
         modulePath,
         adapter: this.config.adapter,
         config: this.config.config,
+        dependencies,
+      }).catch((error: unknown) => {
+        throw unsupportedImportRefusal(error) ?? error;
       });
     if (this.config.mode === "development") return prepare();
 
@@ -588,6 +605,7 @@ export class RenderPipeline {
       options?.contentSourceId ?? this.config.contentSourceId ?? null,
       options?.releaseId ?? null,
       modulePath,
+      dependencies ? Object.entries(dependencies).sort(([a], [b]) => a < b ? -1 : 1) : null,
     ]);
     const cached = this.preparedDataModules.get(key);
     if (cached) return cached;
@@ -755,7 +773,8 @@ export class RenderPipeline {
       }
     }
 
-    const dataContext: DataContext = {
+    // Deployed pages still read `applicationIdentity`, the name used before 0.1.1296.
+    const dataContext: DataContext & { applicationIdentity: DataContext["identity"] } = {
       signal: options.abortSignal ?? options.request?.signal,
       params,
       query: options.staticDataOnly ? new URLSearchParams() : options.url.searchParams,
@@ -1207,13 +1226,13 @@ export class RenderPipeline {
         adapter: this.config.adapter,
         config: this.config.config,
         options,
-        hasClientPageIsland: async () =>
-          (await this.planClientPageIsland(pageInfo, layoutResult.nestedLayouts, options)) !==
-            null,
       };
       if (isolatedRender) {
         // Refuse a page this worker render cannot serve before its data runs.
-        await assertIsolatedRenderSupported(isolatedRenderSupport);
+        await awaitAbortable(
+          assertIsolatedRenderSupported(isolatedRenderSupport),
+          options?.abortSignal,
+        );
       } else {
         // Measure, without waiting, what isolated rendering would refuse on this page.
         void noteIsolatedRenderReadiness(isolatedRenderSupport);
@@ -1309,6 +1328,10 @@ export class RenderPipeline {
       if (isolatedRender) {
         const ssrStart = performance.now();
         const identity = await this.resolveIsolatedDataWorkerIdentity(options);
+        const clientPage = await awaitAbortable(
+          this.planClientPageIsland(pageInfo, layoutResult.nestedLayouts, mergedOptions),
+          options?.abortSignal,
+        );
         const { ssrResult, pageBundle } = await profilePhase(
           "render.ssr_isolated",
           () =>
@@ -1323,7 +1346,7 @@ export class RenderPipeline {
                 mergedOptions,
                 layoutDataMap,
                 serializeLayoutProps(layoutDataMap, this.config.projectDir),
-                undefined,
+                buildClientPageIslandOptions(clientPage),
               ),
               layoutDataMap,
               resolvedParams,
@@ -1344,7 +1367,7 @@ export class RenderPipeline {
           ssrResult,
           pageBundle,
           clientModuleCode: pageBundle.clientModuleCode,
-          pageModuleType: "component",
+          pageModuleType: isContentModulePath(pageInfo.entity.path) ? "mdx" : "component",
           shouldCache,
           skipCachePersist: options?.skipCachePersist,
           cacheCoordinator: this.config.cacheCoordinator,
@@ -1678,7 +1701,7 @@ export class RenderPipeline {
 
   /** Resolve page data for SPA client-side navigation without rendering HTML. */
   async resolvePageData(slug: string, options?: RenderOptions): Promise<PageDataResponse> {
-    assertHostPageRenderingAllowed();
+    const isolatedRender = isSSRIsolationEnabled();
     setupSSRGlobals();
     const dependencyPinningSource = options?.dependencyPinningSource ??
       this.getDependencyPinningSource();
@@ -1724,6 +1747,22 @@ export class RenderPipeline {
       "page_data.collect_layouts",
       () => this.config.layoutOrchestrator.collectLayouts(pageInfo, options?.abortSignal),
     );
+
+    if (isolatedRender) {
+      // Refuse what a request for the page itself refuses, before its data runs.
+      await awaitAbortable(
+        assertIsolatedRenderSupported({
+          pageInfo,
+          nestedLayouts: layoutResult.nestedLayouts,
+          layoutBundle: layoutResult.layoutBundle,
+          projectDir: this.config.projectDir,
+          adapter: this.config.adapter,
+          config: this.config.config,
+          options,
+        }),
+        options?.abortSignal,
+      );
+    }
 
     const pagePath = extractRelativePathShared(pageInfo.entity.path, this.config.projectDir);
     const fileExtension = getExtensionName(pageInfo.entity.path);
@@ -1787,16 +1826,27 @@ export class RenderPipeline {
     const errorPath = await profilePhase(
       "page_data.resolve_error_path",
       async () => {
-        const resolved = await this.config.ssrOrchestrator.resolveErrorComponentPath({
-          pageInfo,
-          pageBundle: {} as PageBundle,
-          layoutBundle: layoutResult.layoutBundle,
-          nestedLayouts: layoutResult.nestedLayouts,
-          collectedMetadata: {},
-          slug,
-          cssImports: [],
-          options,
-        });
+        // The host lookup loads the component; this one finds it by path.
+        const resolved = isolatedRender
+          ? (await awaitAbortable(
+            findAppRouterComponents({
+              pagePath: pageInfo.entity.path,
+              projectDir: this.config.projectDir,
+              adapter: this.config.adapter,
+              config: this.config.config,
+            }),
+            options?.abortSignal,
+          )).errorPath
+          : await this.config.ssrOrchestrator.resolveErrorComponentPath({
+            pageInfo,
+            pageBundle: {} as PageBundle,
+            layoutBundle: layoutResult.layoutBundle,
+            nestedLayouts: layoutResult.nestedLayouts,
+            collectedMetadata: {},
+            slug,
+            cssImports: [],
+            options,
+          });
         return resolved ? extractRelativePathShared(resolved, this.config.projectDir) : undefined;
       },
     );
@@ -1862,15 +1912,21 @@ export class RenderPipeline {
     }
 
     try {
-      const bundleResult = await this.config.pageRenderer.preparePageBundles(
-        pageInfo,
-        slug,
-        undefined,
-        {
-          ...options,
-          ...(Object.keys(params).length > 0 ? { params } : {}),
-        },
-      );
+      // An isolated page is only compiled here, never imported.
+      const bundleResult = isSSRIsolationEnabled()
+        ? await prepareMDXPageBundles(pageInfo, this.config.projectDir, {
+          studioEmbed: options?.studioEmbed,
+          abortSignal: options?.abortSignal,
+        })
+        : await this.config.pageRenderer.preparePageBundles(
+          pageInfo,
+          slug,
+          undefined,
+          {
+            ...options,
+            ...(Object.keys(params).length > 0 ? { params } : {}),
+          },
+        );
 
       const pageBundle = bundleResult.pageBundle;
       return {
@@ -1939,7 +1995,11 @@ export class RenderPipeline {
       options?.url?.origin,
     );
 
-    const cachedCss = getCachedPageCss(cssCacheKey);
+    const canShareCss = !urlHasUnkeyedQueryParams(
+      options?.url ?? (options?.request ? new URL(options.request.url) : undefined),
+      this.config.queryParamOptions,
+    );
+    const cachedCss = canShareCss ? getCachedPageCss(cssCacheKey) : undefined;
     if (cachedCss) {
       resolvePageDataLog.debug("CSS cache hit", { slug, cssLength: cachedCss.length });
       return { css: cachedCss, cssAction: undefined, cssError: undefined };
@@ -1950,7 +2010,13 @@ export class RenderPipeline {
       return await withDeadlineSignal(
         (signal) => {
           cssSignal = signal;
-          return this.generatePageDataCss(slug, options, dataResolution, cssCacheKey, signal);
+          return this.generatePageDataCss(
+            slug,
+            options,
+            dataResolution,
+            canShareCss ? cssCacheKey : null,
+            signal,
+          );
         },
         CSS_SSR_TIMEOUT_MS,
         `CSS SSR for ${slug}`,
@@ -1961,6 +2027,15 @@ export class RenderPipeline {
       throwIfAborted(options?.abortSignal);
       if (cssSignal?.aborted && error === cssSignal.reason) {
         return { css: undefined, cssAction: undefined, cssError: undefined };
+      }
+      // The page cannot be rendered here, or not now: its data without styles
+      // would be cached as a good answer.
+      if (
+        isSSRIsolationEnabled() &&
+        (projectExecutionUnavailableDetail(error) !== undefined ||
+          error instanceof WorkerPoolLimitError)
+      ) {
+        throw error;
       }
       const errorMessage = error instanceof Error ? error.message : String(error);
       // Surface CSS generation failures instead of silently swallowing them.
@@ -1984,7 +2059,7 @@ export class RenderPipeline {
     slug: string,
     options: RenderOptions | undefined,
     dataResolution: DataResolutionResult,
-    cssCacheKey: string,
+    cssCacheKey: string | null,
     signal: AbortSignal,
   ): Promise<PageCssResult> {
     const cssRenderOptions: InternalRenderOptions = {
@@ -2039,7 +2114,7 @@ export class RenderPipeline {
     }
 
     throwIfAborted(signal);
-    if (css) cachePageCss(cssCacheKey, css);
+    if (css && cssCacheKey !== null) cachePageCss(cssCacheKey, css);
     return { css, cssAction, cssError: undefined };
   }
 
@@ -2089,6 +2164,12 @@ export class RenderPipeline {
       reactRuntimeScope: options?.reactRuntimeCacheScope,
     };
     const environment = options?.environment === "preview" ? "preview" : "production";
+    if (
+      urlHasUnkeyedQueryParams(
+        options?.url ?? (options?.request ? new URL(options.request.url) : undefined),
+        this.config.queryParamOptions,
+      )
+    ) return null;
     if (options?.cacheKey) {
       const cacheKey = `${options.cacheKey}:environment-${environment}`;
       return buildDependencyPinnedRenderCacheKey(

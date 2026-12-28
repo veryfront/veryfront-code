@@ -342,6 +342,36 @@ describe("server/handlers/request/static.handler", () => {
     assertEquals(result.response.headers.get("location"), "http://localhost/favicon.svg");
   });
 
+  it("sends the file name of a built page to the address of the page", async () => {
+    const request = async (pathname: string, source: "dist" | "public") => {
+      const handler = new StaticHandler();
+      (handler as any).staticService = {
+        resolveFile: () =>
+          Promise.resolve({
+            path: `/tmp/test-project/${source}/docs/index.html`,
+            data: new TextEncoder().encode("<html></html>"),
+            etag: '"page-etag"',
+            contentType: "text/html; charset=utf-8",
+            cacheStrategy: "medium",
+            source,
+          }),
+        isAssetRequest: () => true,
+      };
+      const { response } = await handler.handle(
+        new Request(`http://localhost${pathname}`),
+        makeCtx(),
+      );
+      return [response?.status, response?.headers.get("location") ?? null];
+    };
+
+    assertEquals(await request("/docs/index.html?a=1", "dist"), [308, "/docs/?a=1"]);
+    assertEquals(await request("/index.html", "dist"), [308, "/"]);
+    assertEquals(await request("/docs/INDEX.HTML", "dist"), [200, null]);
+    assertEquals(await request("/docs", "dist"), [200, null]);
+    assertEquals(await request("/docs/", "dist"), [200, null]);
+    assertEquals(await request("/docs/index.html", "public"), [200, null]);
+  });
+
   it("adds matching nonces to source-authored static HTML before applying CSP", async () => {
     const handler = new StaticHandler();
     (handler as any).staticService = {

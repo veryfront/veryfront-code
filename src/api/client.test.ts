@@ -1,6 +1,7 @@
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { type ApiConfig, type ApiResult, callOperation } from "./client.ts";
+import apiContract from "./contract/openapi.sdk.json" with { type: "json" };
 import { createProjectsApi } from "./projects.generated.ts";
 import type { TransportRequestInit } from "#veryfront/platform/adapters/veryfront-api-transport.ts";
 
@@ -17,6 +18,86 @@ function recorder() {
   return { calls, config };
 }
 describe("generated API request transport", () => {
+  it("reads the calling key metadata without a secret", async () => {
+    const { createIdentityAccessApi } = await import("./identity-access.generated.ts");
+    const record = {
+      id: "22222222-2222-4222-8222-222222222222",
+      project_id: null,
+      user_id: "33333333-3333-4333-8333-333333333333",
+      account_id: null,
+      name: "Read-only key",
+      key_prefix: "vf_example",
+      last_used_at: null,
+      expires_at: null,
+      created_at: "2026-01-01T00:00:00.000Z",
+      updated_at: "2026-01-01T00:00:00.000Z",
+      status: "active",
+      revoked_at: null,
+      scopes: ["read"],
+      scope: "account",
+    } satisfies ApiResult<"getApiKeySelf", false>;
+    const { config, calls } = recorder();
+    config.transport = {
+      request(path, init) {
+        calls.push({ path, init });
+        return Promise.resolve(record);
+      },
+    };
+    const result = await createIdentityAccessApi(config).getApiKeySelf();
+    assertEquals(calls[0]?.path, "/api-keys/self");
+    assertEquals(calls[0]?.init?.method, "GET");
+    assertEquals(result, record);
+    assertEquals("key" in result, false);
+  });
+
+  it("sends the creation idempotency header and accepts metadata-only replay", async () => {
+    const { createIdentityAccessApi } = await import("./identity-access.generated.ts");
+    const { config, calls } = recorder();
+    const body = { name: "Build key", scopes: ["read"] };
+    const api = createIdentityAccessApi(config);
+    await api.createApiKey({ body, headers: { "idempotency-key": "create-build-key-1" } });
+    assertEquals(calls[0]?.path, "/api-keys");
+    assertEquals(calls[0]?.init?.method, "POST");
+    assertEquals(calls[0]?.init?.body, JSON.stringify(body));
+    assertEquals(new Headers(calls[0]?.init?.headers).get("idempotency-key"), "create-build-key-1");
+    // The first response has a secret; retries return only the original metadata.
+    type Responses = import("./contract/api.generated.ts").operations["createApiKey"]["responses"];
+    const replay = {
+      id: "22222222-2222-4222-8222-222222222222",
+      project_id: null,
+      user_id: "33333333-3333-4333-8333-333333333333",
+      scope: "account",
+      name: body.name,
+      key_prefix: "vf_example",
+      created_at: "2026-01-01T00:00:00.000Z",
+      expires_at: null,
+      scopes: body.scopes,
+    } satisfies Responses[200]["content"]["application/json"];
+    config.transport = { request: () => Promise.resolve(replay) };
+    assertEquals(
+      await api.createApiKey({ body, headers: { "idempotency-key": "create-build-key-1" } }),
+      replay,
+    );
+    type Conflict = Responses[409]["content"]["application/problem+json"];
+    const conflict: Conflict = { type: "about:blank", title: "Conflict", status: 409 };
+    const problem = Object.assign(new Error("Conflict"), { problem: conflict });
+    config.transport = { request: () => Promise.reject(problem) };
+    const error = await assertRejects(
+      () => api.createApiKey({ body, headers: { "idempotency-key": "create-build-key-1" } }),
+      Error,
+      "Conflict",
+    );
+    assertEquals(error, problem);
+    const created = {
+      ...replay,
+      key: "vf_example_secret",
+    } satisfies Responses[201]["content"]["application/json"];
+    config.transport = { request: () => Promise.resolve(created) };
+    const result = await api.createApiKey({ body });
+    if (!("key" in result)) throw new Error("First issuance must return the secret");
+    assertEquals(result.key, created.key);
+  });
+
   it("reads linked, unlinked and older source schedules through the REST client", async () => {
     const { createExecutionApi } = await import("./execution.generated.ts");
     type Entry = ApiResult<"listSourceSchedules", false>["data"][number];
@@ -36,7 +117,7 @@ describe("generated API request transport", () => {
       backoff_limit: 0,
       concurrency_policy: "Forbid",
       max_runs: null,
-      health: { maxStalenessSeconds: 86400, max_staleness_seconds: 86400 },
+      health: { max_staleness_seconds: 86400 },
       definition_source: "source" as const,
       source_trigger_id: "daily",
       source_path: "schedules/daily.ts",
@@ -57,6 +138,37 @@ describe("generated API request transport", () => {
     ]);
     assertEquals(page.data[0]?.cron, base.schedule);
     assertEquals(page.data[0]?.health?.max_staleness_seconds, 86400);
+  });
+
+  it("describes no operation or name that the API has removed", () => {
+    type Operation = { parameters: { name?: string }[]; requestBody?: unknown };
+    const paths = apiContract.paths as unknown as Record<string, Record<string, Operation>>;
+    for (
+      const path of [
+        "/agent-labels",
+        "/marketplace-agents",
+        "/projects/{project_reference}/agent-cards",
+        "/projects/{project_reference}/agent-tool-references",
+        "/projects/{project_reference}/connected-agents",
+        "/projects/{project_reference}/environments/{environment_id}/servers",
+      ]
+    ) {
+      assertEquals(paths[path], undefined, path);
+    }
+    const names = (path: string, method: string) =>
+      JSON.stringify(paths[path]?.[method]?.requestBody);
+    const uploads = names("/projects/{project_reference}/uploads", "post");
+    assert(uploads.includes('"size_bytes"') && !uploads.includes('"file_path":'));
+    const create = names("/conversations", "post");
+    assert(create.includes('"project_reference"'));
+    const list = (paths["/conversations"]?.get?.parameters ?? []).map((parameter) =>
+      parameter.name
+    );
+    assert(list.includes("project_reference") && !list.includes("project_id"));
+    // Shared response types keep their current fields when a list around them is renamed.
+    const schemas = apiContract.components.schemas;
+    assertEquals(["id", "key", "value"].filter((key) => !(key in schemas.Label.properties)), []);
+    assert("input_eur_per_1m" in schemas.PublicCatalogProviderPricing.properties);
   });
 
   it("sends the exact environment name with the pagination cursor", async () => {
@@ -306,20 +418,116 @@ void checkTypes;
 
 // Exercise the canonical decoder boundary rather than a transport that already decoded emptiness.
 describe("contract response decoding", () => {
-  it("decodes stored run timestamps on numeric and exact worker claims and renewals", async () => {
+  it("reads typed outcomes from exact worker claim and lease renewal responses", async () => {
+    const { readVeryfrontApiResponse } = await import(
+      "#veryfront/platform/adapters/veryfront-api-transport.ts"
+    );
+    const { createExecutionApi } = await import("./execution.generated.ts");
+    const path = { worker_id: "22222222-2222-4222-8222-222222222222", run_id: "run-1" };
+    const replies = [
+      { run: null, outcome: "idle" },
+      { run: null, outcome: "lease_lost" },
+      { run: null, outcome: "run_terminal" },
+    ];
+    const calls: string[] = [];
+    const api = createExecutionApi({
+      transport: {
+        request(route, init = {}) {
+          calls.push(route);
+          return readVeryfrontApiResponse(
+            Response.json(replies.shift()),
+            init,
+            "https://api.veryfront.org" + route,
+          );
+        },
+      },
+    });
+    const claim = await api.claimExactAgentWorkerRun({ path });
+    const claimOutcome: ApiResult<"claimAgentWorkerRun", false>["outcome"] = claim.outcome;
+    assertEquals(claimOutcome, "idle");
+    assertEquals(claim.run, null);
+    for (const expected of ["lease_lost", "run_terminal"]) {
+      const renewal = await api.renewExactAgentWorkerRunLease({ path });
+      const renewalOutcome: ApiResult<"renewAgentWorkerRunLease", false>["outcome"] =
+        renewal.outcome;
+      assertEquals(renewalOutcome, expected);
+      assertEquals(renewal.run, null);
+    }
+    assertEquals(calls, [
+      `/agent-workers/workers/${path.worker_id}/claim/exact`,
+      `/agent-workers/workers/${path.worker_id}/runs/${path.run_id}/lease/exact`,
+      `/agent-workers/workers/${path.worker_id}/runs/${path.run_id}/lease/exact`,
+    ]);
+  });
+
+  type Timestamps = {
+    created_at: string;
+    claimed_at: string | null;
+    last_heartbeat_at: string | null;
+    finished_at: string | null;
+  };
+  type WorkerRun = NonNullable<ApiResult<"claimAgentWorkerRun", false>["run"]>;
+  async function decodeWorkerLeases(
+    timestamps: Timestamps,
+    request_snapshot: WorkerRun["request_snapshot"],
+  ) {
     const { readVeryfrontApiResponse } = await import(
       "#veryfront/platform/adapters/veryfront-api-transport.ts"
     );
     const { createExecutionApi } = await import("./execution.generated.ts");
     const worker_id = "22222222-2222-4222-8222-222222222222";
     const run_id = "run-1";
+    const run = {
+      run_id,
+      conversation_id: "33333333-3333-4333-8333-333333333333",
+      message_id: "44444444-4444-4444-8444-444444444444",
+      project_id: null,
+      agent_id: "researcher",
+      status: "running",
+      request_snapshot,
+      latest_event_id: 1,
+      latest_external_event_sequence: 0,
+      lease_owner: worker_id,
+      lease_expires_at: "2026-01-01T00:01:00.000Z",
+      worker_session: null,
+      ...timestamps,
+    } satisfies NonNullable<
+      & ApiResult<"claimAgentWorkerRun", false>["run"]
+      & ApiResult<"renewAgentWorkerRunLease", false>["run"]
+    >;
+    const exact = {
+      ...run,
+      latest_event_id: "1",
+      event_id_encoding: "postgres-bigint-decimal-v1",
+    } satisfies NonNullable<
+      & ApiResult<"claimExactAgentWorkerRun", false>["run"]
+      & ApiResult<"renewExactAgentWorkerRunLease", false>["run"]
+    >;
+    const api = createExecutionApi({
+      transport: {
+        request(path, init = {}) {
+          const response = path.endsWith("/exact")
+            ? { run: exact, outcome: path.endsWith("/claim/exact") ? "claimed" : "renewed" }
+            : { run, outcome: path.endsWith("/claim") ? "claimed" : "renewed" };
+          return readVeryfrontApiResponse(
+            Response.json(response),
+            init,
+            "https://api.veryfront.org" + path,
+          );
+        },
+      },
+    });
+    const path = { worker_id, run_id };
+    return [
+      await api.claimAgentWorkerRun({ path }),
+      await api.claimExactAgentWorkerRun({ path }),
+      await api.renewAgentWorkerRunLease({ path }),
+      await api.renewExactAgentWorkerRunLease({ path }),
+    ];
+  }
+
+  it("decodes stored run timestamps on numeric and exact worker claims and renewals", async () => {
     const created_at = "2026-01-01T00:00:00.123Z";
-    type Timestamps = {
-      created_at: string;
-      claimed_at: string | null;
-      last_heartbeat_at: string | null;
-      finished_at: string | null;
-    };
     const cases: Timestamps[] = [
       {
         created_at,
@@ -330,59 +538,177 @@ describe("contract response decoding", () => {
       { created_at, claimed_at: null, last_heartbeat_at: null, finished_at: null },
     ];
     for (const timestamps of cases) {
-      const run = {
-        run_id,
-        conversation_id: "33333333-3333-4333-8333-333333333333",
-        message_id: "44444444-4444-4444-8444-444444444444",
-        project_id: null,
-        agent_id: "researcher",
-        status: "running",
-        request_snapshot: null,
-        latest_event_id: 1,
-        latest_external_event_sequence: 0,
-        lease_owner: worker_id,
-        lease_expires_at: "2026-01-01T00:01:00.000Z",
-        worker_session: null,
-        ...timestamps,
-      } satisfies NonNullable<
-        & ApiResult<"claimAgentWorkerRun", false>["run"]
-        & ApiResult<"renewAgentWorkerRunLease", false>["run"]
-      >;
-      const exact = {
-        ...run,
-        latest_event_id: "1",
-        event_id_encoding: "postgres-bigint-decimal-v1",
-      } satisfies NonNullable<
-        & ApiResult<"claimExactAgentWorkerRun", false>["run"]
-        & ApiResult<"renewExactAgentWorkerRunLease", false>["run"]
-      >;
-      const api = createExecutionApi({
-        transport: {
-          request(path, init = {}) {
-            const response = path.endsWith("/exact")
-              ? { run: exact }
-              : { run, outcome: path.endsWith("/claim") ? "claimed" : "renewed" };
-            return readVeryfrontApiResponse(
-              Response.json(response),
-              init,
-              "https://api.veryfront.org" + path,
-            );
-          },
-        },
-      });
-      const path = { worker_id, run_id };
-      for (
-        const result of [
-          await api.claimAgentWorkerRun({ path }),
-          await api.claimExactAgentWorkerRun({ path }),
-          await api.renewAgentWorkerRunLease({ path }),
-          await api.renewExactAgentWorkerRunLease({ path }),
-        ]
-      ) {
+      for (const [index, result] of (await decodeWorkerLeases(timestamps, null)).entries()) {
+        assertEquals(result.outcome, index < 2 ? "claimed" : "renewed");
         assert(result.run);
         const { created_at, claimed_at, last_heartbeat_at, finished_at }: Timestamps = result.run;
         assertEquals({ created_at, claimed_at, last_heartbeat_at, finished_at }, timestamps);
       }
+    }
+  });
+
+  it("reads masked environment variable metadata and reports missing lookup keys", async () => {
+    const { readVeryfrontApiResponse } = await import(
+      "#veryfront/platform/adapters/veryfront-api-transport.ts"
+    );
+    const { createRuntimeApi } = await import("./runtime.generated.ts");
+    const variable = {
+      id: "33333333-3333-4333-8333-333333333333",
+      key: "DATABASE_URL",
+      value: "********",
+      has_value: true,
+      secret: true,
+      created_at: "2026-01-01T10:00:00.000Z",
+      updated_at: "2026-01-02T10:00:00.000Z",
+    } satisfies ApiResult<"getEnvironmentVariable", false>;
+    const lookup = {
+      data: [variable],
+      missing: ["CACHE_URL"],
+    } satisfies ApiResult<"lookupEnvironmentVariables", false>;
+    const path = {
+      project_reference: "my-project",
+      environment_id: "22222222-2222-4222-8222-222222222222",
+    };
+    const base = `/projects/my-project/environments/${path.environment_id}`;
+    const api = createRuntimeApi({
+      transport: {
+        request(route, init = {}) {
+          assertEquals(init.method, "GET");
+          const single = route === `${base}/variables/DATABASE_URL`;
+          if (!single) assertEquals(route, `${base}/variable-keys?keys=DATABASE_URL%2CCACHE_URL`);
+          return readVeryfrontApiResponse(
+            Response.json(single ? variable : lookup),
+            init,
+            "https://api.veryfront.org" + route,
+          );
+        },
+      },
+    });
+    const found = await api.getEnvironmentVariable({ path: { ...path, key: variable.key } });
+    const result = await api.lookupEnvironmentVariables({
+      path,
+      query: { keys: "DATABASE_URL,CACHE_URL" },
+    });
+    assertEquals(found, variable);
+    assertEquals(result.data, [variable]);
+    assertEquals(result.missing, ["CACHE_URL"]);
+  });
+
+  it("preserves both snapshot spellings and native payloads on worker claims and renewals", async () => {
+    const timestamps = {
+      created_at: "2026-01-01T00:00:00.123Z",
+      claimed_at: null,
+      last_heartbeat_at: null,
+      finished_at: null,
+    };
+    const legacy = {
+      messages: [{ id: "m1", role: "user", parts: [], createdAt: timestamps.created_at }],
+      tools: [{ name: "lookup", inputSchema: { type: "object" } }],
+      context: [{ type: "resource", uri: "file:///example", mimeType: "text/plain" }],
+      agentSource: { type: "environment", environmentName: "test", releaseId: "r1" },
+      integrationConnectionBindings: [],
+      forwardedProps: { exampleKey: true },
+      traceContext: { traceId: "trace", spanId: "span", traceFlags: 1 },
+    } satisfies NonNullable<WorkerRun["request_snapshot"]>;
+    const config = {
+      id: "researcher",
+      name: "Researcher",
+      description: "",
+      instructions: "Research the topic.",
+      toolApproval: [{ approvers: [{ kind: "role", role: "owner" }], expiresInSeconds: 60 }],
+    } satisfies NonNullable<WorkerRun["request_snapshot"]>["agent_config"];
+    const dual = {
+      ...legacy,
+      agentConfig: config,
+      agent_config: config,
+      agent_source: legacy.agentSource,
+      integration_connection_bindings: legacy.integrationConnectionBindings,
+      forwarded_props: legacy.forwardedProps,
+      trace_context: legacy.traceContext,
+    } satisfies NonNullable<WorkerRun["request_snapshot"]>;
+    for (const snapshot of [legacy, dual]) {
+      for (const result of await decodeWorkerLeases(timestamps, snapshot)) {
+        const decoded = result.run?.request_snapshot;
+        assert(decoded);
+        assertEquals(decoded, snapshot);
+        assertEquals(decoded.agent_source, snapshot === dual ? legacy.agentSource : undefined);
+        assertEquals(decoded.trace_context?.traceId, snapshot === dual ? "trace" : undefined);
+        assertEquals(
+          decoded.agent_config?.toolApproval?.[0]?.expiresInSeconds,
+          snapshot === dual ? 60 : undefined,
+        );
+      }
+    }
+  });
+
+  it("decodes schedule health and keeps nested values alongside the flat fields", async () => {
+    const { readVeryfrontApiResponse } = await import(
+      "#veryfront/platform/adapters/veryfront-api-transport.ts"
+    );
+    const { createExecutionApi } = await import("./execution.generated.ts");
+    // Selected fields from a schedule response with a staleness budget configured.
+    const record = {
+      schedule: "0 6 * * *",
+      cron: "0 6 * * *",
+      runtime_target_kind: "environment",
+      runtime_target_environment_id: "22222222-2222-4222-8222-222222222222",
+      runtime_target_branch_id: null,
+      runtime_target: {
+        kind: "environment",
+        environment_id: "22222222-2222-4222-8222-222222222222",
+        branch_id: null,
+      },
+      concurrency_policy: "Forbid",
+      concurrency: { policy: "Forbid" },
+      health: { max_staleness_seconds: 86400 },
+      health_status: {
+        state: "healthy",
+        evaluated_at: "2026-12-27T13:42:06.732Z",
+        age_seconds: null,
+        last_run_at: "2026-12-27T06:00:24.636244Z",
+      },
+      next_run_at: "2026-12-28T06:00:00.000Z",
+    } as const;
+    let createStatus = 201;
+    const api = createExecutionApi({
+      transport: {
+        request(path, init = {}) {
+          const created = init.method === "POST";
+          const readBody = path.endsWith("/schedules") ? { data: [record] } : record;
+          const body = created ? { schedule: record } : readBody;
+          return readVeryfrontApiResponse(
+            Response.json(body, { status: created ? createStatus : 200 }),
+            init,
+            "https://api.veryfront.org" + path,
+          );
+        },
+      },
+    });
+    const project = { project_reference: "project" };
+    const path = { ...project, schedule_id: "schedule" };
+    const page = await api.listSchedules({ path: project });
+    const found = await api.getSchedule({ path });
+    const updated = await api.updateSchedule({ path, body: { schedule: record.schedule } });
+    const created = await api.createSchedule({
+      path: project,
+      body: { name: "Daily", target: { kind: "task", id: "daily" }, schedule: record.schedule },
+    });
+    createStatus = 200;
+    const reused = await api.createSchedule({
+      path: project,
+      body: { name: "Daily", target: { kind: "task", id: "daily" }, schedule: record.schedule },
+    });
+    assert(page.data[0]);
+    for (const result of [page.data[0], found, updated, created.schedule, reused.schedule]) {
+      assertEquals(result.cron, result.schedule);
+      assertEquals(result.runtime_target.kind, result.runtime_target_kind);
+      assertEquals(result.runtime_target.environment_id, result.runtime_target_environment_id);
+      assertEquals(result.runtime_target.branch_id, result.runtime_target_branch_id);
+      assertEquals(result.concurrency.policy, result.concurrency_policy);
+      assert(result.health);
+      assertEquals(result.health.max_staleness_seconds, 86400);
+      assertEquals(result.health_status, record.health_status);
+      assertEquals(result.next_run_at, record.next_run_at);
     }
   });
 
@@ -500,5 +826,95 @@ describe("contract query scope and response negotiation", () => {
       new URL("https://example.test" + calls[4]!.path).searchParams.get("branch_id"),
       "branch",
     );
+  });
+});
+
+describe("environment serving metadata responses", () => {
+  it("declares the served deployment and domain fields in the environment contract", async () => {
+    const { default: contract } = await import("./contract/openapi.sdk.json", {
+      with: { type: "json" },
+    });
+    const schema = contract.components.schemas.Environment;
+    for (const field of ["active_deployment", "hostname", "domain_metadata"]) {
+      assert(field in schema.properties, `Environment is missing ${field}`);
+      assert(schema.required.includes(field), `Environment must require ${field}`);
+    }
+  });
+
+  it("decodes deployment and domain metadata on every environment response", async () => {
+    const { createRuntimeApi } = await import("./runtime.generated.ts");
+    const { readVeryfrontApiResponse } = await import(
+      "#veryfront/platform/adapters/veryfront-api-transport.ts"
+    );
+    type Environment =
+      & ApiResult<"listEnvironments", false>["data"][number]
+      & ApiResult<"getEnvironment", false>
+      & ApiResult<"createEnvironment", false>
+      & ApiResult<"updateEnvironment", false>;
+    const projectId = "2b4c6d8e-1f3a-4b5c-8d9e-0a1b2c3d4e5f";
+    const environmentId = "00c9c35d-bd1f-425a-836a-536b21b0662f";
+    const record = {
+      id: environmentId,
+      project_id: projectId,
+      name: "preview",
+      protected: false,
+      domains: ["preview.example.test"],
+      environment_variables: [],
+      deployment: null,
+      created_at: "2026-01-01T00:00:00.123Z",
+      updated_at: "2026-01-01T00:00:00.123Z",
+      active_deployment: {
+        id: "11111111-1111-4111-8111-111111111111",
+        environment_id: environmentId,
+        release_id: "22222222-2222-4222-8222-222222222222",
+        status: "deployed",
+      },
+      hostname: "preview.example.test",
+      domain_metadata: [{
+        id: "33333333-3333-4333-8333-333333333333",
+        domain: "preview.example.test",
+        environment_id: environmentId,
+        project_id: projectId,
+        created_at: null,
+        updated_at: null,
+      }],
+    } satisfies Environment;
+    for (
+      const data of [record, {
+        ...record,
+        active_deployment: null,
+        hostname: null,
+        domain_metadata: [],
+      }]
+    ) {
+      const api = createRuntimeApi({
+        transport: {
+          request(path, init = {}) {
+            const body = init.method === "GET" && path.endsWith("/environments")
+              ? { data: [data], page_info: { has_next_page: false, end_cursor: null } }
+              : data;
+            const response = Response.json(body);
+            return (init.onResponse ?? readVeryfrontApiResponse)(
+              response,
+              init,
+              "https://api.veryfront.org" + path,
+            );
+          },
+        },
+      });
+      const path = { project_reference: "example", environment_id: environmentId };
+      const page = await api.listEnvironments({ path });
+      const results = [
+        page.data[0]!,
+        await api.getEnvironment({ path }),
+        await api.createEnvironment({ path, body: { name: "preview" } }),
+        await api.updateEnvironment({ path, body: { name: "preview" } }),
+      ];
+      for (const result of results) {
+        assertEquals(result.active_deployment, data.active_deployment);
+        assertEquals(result.hostname, data.hostname);
+        assertEquals(result.domain_metadata, data.domain_metadata);
+      }
+    }
   });
 });

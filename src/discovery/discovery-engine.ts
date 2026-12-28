@@ -12,6 +12,7 @@ import { type NormalizedProjectKnowledgeScopeSelector } from "#veryfront/knowled
 import { detectPlatform } from "#veryfront/platform/core-platform.ts";
 import { agentLogger } from "#veryfront/utils";
 import { ensureError } from "#veryfront/errors";
+import { createFailedModuleError } from "./failed-module.ts";
 import { isExplicitHostProjectCodeExecutionAllowed } from "#veryfront/security/project-locality.ts";
 import { assertProjectModulesRunHere } from "./host-evaluation.ts";
 import {
@@ -175,13 +176,16 @@ function getCandidateId<T, Candidate, Prepared>(
   return candidate.exportName;
 }
 
+/** What {@link DiscoveryConfig.loadAgentModule} loads. */
+const AGENT_MODULE_TYPES = ["agent", "tool", "prompt"];
+
 async function loadItemModule(
   file: string,
   typeName: string,
   context: FileDiscoveryContext,
 ): Promise<unknown> {
   if (context.loadModule) return await context.loadModule(file);
-  if (typeName === "agent" || typeName === "tool") return await importAgentModule(file, context);
+  if (AGENT_MODULE_TYPES.includes(typeName)) return await importAgentModule(file, context);
   return await importModule(file, context);
 }
 
@@ -211,7 +215,7 @@ async function discoverItems<T, Candidate, Prepared>(
       module = await loadItemModule(file, handler.typeName, context);
     } catch (error) {
       if (error instanceof DiscoveryUnavailableError) throw error;
-      result.errors.push({ file, error: ensureError(error) });
+      result.errors.push(createFailedModuleError(file, ensureError(error), handler.typeName));
 
       if (verbose) {
         logger.error(`Error loading ${file}:`, error);
@@ -383,7 +387,11 @@ export async function discoverAll(config: DiscoveryConfig): Promise<DiscoveryRes
     cacheNamespace: config.cacheNamespace,
     baseDir,
     ...(hostExecutionAllowed ? { allowHostProjectCodeExecution: true } : {}),
-    ...(config.loadAgentModule ? { loadAgentModule: config.loadAgentModule } : {}),
+    // Whoever loads modules elsewhere must learn that some were not found because
+    // the source could not be read.
+    ...(config.loadAgentModule
+      ? { loadAgentModule: config.loadAgentModule, abortOnReadError: true }
+      : {}),
     assertCurrent: config.assertCurrent,
   };
 

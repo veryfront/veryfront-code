@@ -129,7 +129,7 @@ accepts `x-veryfront-expected-project-id`, which rejects a request when the slug
 resolves to a different project UUID. The TypeScript client sends it for you.
 
 Connection rows from `GET /projects/<ref>/connections?integration=<NAME>`,
-`client.listConnections`, and `veryfront integration connections` contain:
+`client.listConnections`, and `veryfront integration connections --json` contain:
 
 | Field                      | Meaning                                                                   |
 | -------------------------- | ------------------------------------------------------------------------- |

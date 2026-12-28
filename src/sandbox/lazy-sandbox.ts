@@ -23,6 +23,8 @@ import {
   fetchSandboxRuntimeUrl,
   fetchSandboxUrl,
   isBufferedSandboxUrl,
+  readExplicitSandboxAuthToken,
+  readSandboxAuthTokenRenewal,
   resolveSandboxApiUrl,
   resolveSandboxAuthToken,
 } from "./config.ts";
@@ -61,8 +63,6 @@ export interface LazySandboxOptions extends Omit<SandboxOptions, "onCreated"> {
   /** Delete the sandbox when closing. Defaults to false for persistent, always-on or attached workspaces, and true for temporary workspaces created by this client. */
   deleteOnClose?: boolean;
   getProjectId?: () => string | null | undefined;
-  /** Read the current credential before each request when the host renews it. */
-  getAuthToken?: () => string;
   startupTimeoutMs?: number;
   pollIntervalMs?: number;
   heartbeatIntervalMs?: number;
@@ -149,7 +149,11 @@ function getLazySandboxAuthToken(sandbox: LazySandbox): string {
     : state.authToken;
 }
 
-/** Resolves default sandbox runtime endpoint. */
+/**
+ * Resolves default sandbox runtime endpoint.
+ *
+ * @beta
+ */
 export function resolveDefaultSandboxRuntimeEndpoint(input: { endpoint: string }): string {
   if (!getHostEnv("KUBERNETES_SERVICE_HOST")) {
     return input.endpoint;
@@ -222,14 +226,11 @@ export class LazySandbox {
 
   constructor(options: LazySandboxOptions = {}) {
     assertSandboxCreationOptions(options);
-    const explicitAuthToken = options.authToken === undefined
-      ? ""
-      : applyIntrinsic(stringTrim, options.authToken, []) as string;
     applyIntrinsic(weakMapSet, lazySandboxPrivateStates, [this, {
       apiUrl: resolveSandboxApiUrl(options),
       authToken: resolveSandboxAuthToken(options),
-      getAuthToken: options.getAuthToken,
-      allowsCustomRuntimeEndpoint: explicitAuthToken.length > 0,
+      getAuthToken: readSandboxAuthTokenRenewal(options),
+      allowsCustomRuntimeEndpoint: Boolean(readExplicitSandboxAuthToken(options)),
     }]);
     this.creationPolicy = {
       accessScope: options.accessScope,

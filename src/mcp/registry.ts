@@ -6,7 +6,11 @@ import { toolRegistry } from "#veryfront/tool";
 import { resourceRegistry } from "#veryfront/resource";
 import { promptRegistry } from "#veryfront/prompt";
 
-/** Return MCP registry. */
+/**
+ * Return MCP registry.
+ *
+ * @beta
+ */
 export function getMCPRegistry(): MCPRegistry {
   return {
     tools: toolRegistry.getAll(),
@@ -34,7 +38,11 @@ export function registerPrompt(id: string, prompt: Prompt): void {
   promptRegistry.register(id, prompt);
 }
 
-/** Return MCP stats. */
+/**
+ * Return MCP stats.
+ *
+ * @beta
+ */
 export function getMCPStats(): MCPStats {
   const tools = toolRegistry.getAll().size;
   const resources = resourceRegistry.getAll().size;
@@ -43,7 +51,11 @@ export function getMCPStats(): MCPStats {
   return { tools, resources, prompts, total: tools + resources + prompts };
 }
 
-/** Clear MCP registry. */
+/**
+ * Clear MCP registry.
+ *
+ * @beta
+ */
 export function clearMCPRegistry(): void {
   toolRegistry.clear();
   resourceRegistry.clear();

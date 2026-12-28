@@ -1,7 +1,7 @@
 import { datasets, evalAgent, judges, metrics } from "veryfront/eval";
 
 export default evalAgent({
-  name: "Assistant smoke test",
+  name: "Your Agent smoke test",
   target: "agent:assistant",
 
   dataset: datasets.inline([

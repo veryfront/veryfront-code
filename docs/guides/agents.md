@@ -63,8 +63,8 @@ Use the account publication API to publish or withdraw an agent. A published
 agent follows the deployed production release. Deploying a release never
 publishes an agent or withdraws its publication. Sharing sets who can use it.
 
-`visibility` is deprecated and ignored. Existing definitions with `"account"` or
-`"project"` still load.
+Existing definitions with a `visibility` field still load. The field is ignored
+and is no longer in the types, so remove it.
 
 Set `listed: false` for a sub-agent. You can call it as a delegate. You cannot
 publish or share it. `GET /api/agents` and the chat agent picker leave it out.
@@ -234,7 +234,9 @@ group. Group discovery never changes tool authorization.
 With more than 20 platform resources, the map uses short queries. For example,
 `@identity-access/users (2, Project members)` lists two tools. Pass
 `@identity-access/users` as `query`. The full `veryfront__identity-access__users__`
-query still works, even if the map changes between turns.
+query still works, even if the map changes between turns. If you omit the
+leading `@`, search accepts the path when it matches an authorized platform
+group or range. An exact tool name takes precedence over a bare path.
 
 For a listing, look for a `list only` name beside the group. For example,
 pass `veryfront__list_evals` as `query` to load just the listing tool. The
@@ -664,10 +666,10 @@ serialized history does not grant skill activation. Later steps fail before infe
 if that original authenticated result becomes missing, ambiguous or changed. In Markdown agent definitions,
 use `eager-skills`.
 
-`bootstrapSkill`, `bootstrapTools` and `optionalBootstrapTools` are legacy names
-for `eagerSkills`, `eagerTools` and `optionalEagerTools`. They still work. Use the
-`eager` names in new agents. The agent fails to load when a field and its legacy
-name hold different values.
+`bootstrapSkill`, `bootstrapTools` and `optionalBootstrapTools` are the earlier
+names for `eagerSkills`, `eagerTools` and `optionalEagerTools`. They are no longer
+in the types, but agents that still use them keep loading. The agent fails to load
+when a field and its earlier name hold different values.
 
 ```ts
 import { agent } from "veryfront/agent";

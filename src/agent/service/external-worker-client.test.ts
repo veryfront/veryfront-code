@@ -1,7 +1,10 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { it } from "#veryfront/testing/bdd.ts";
-import { createExternalAgentWorkerClient } from "./external-worker-client.ts";
+import {
+  createExternalAgentWorkerClient,
+  type ExternalAgentWorker,
+} from "./external-worker-client.ts";
 
 const id = "11111111-1111-4111-8111-111111111111";
 const runId = "worker-run";
@@ -33,6 +36,107 @@ const credentials = {
   }.signature`,
 };
 const input = { workerId: id, runId, leaseDurationSeconds: 30 };
+
+const worker = {
+  id,
+  project_id: id,
+  implementation_kind: "external",
+  worker_key: "worker",
+  status: "active",
+};
+
+for (const connection_status of ["online", "offline", "disabled", undefined] as const) {
+  const expected = connection_status ? { ...worker, connection_status } : worker;
+  const label = connection_status ?? "a missing connection_status";
+
+  it(`createWorker and registerWorker preserve ${label}`, async () => {
+    const client = createExternalAgentWorkerClient({
+      apiUrl: "https://api.example.test",
+      authToken: "owner",
+      fetch: () => Promise.resolve(Response.json({ worker: expected, token: "worker" })),
+    });
+    const registration = {
+      projectReference: id,
+      implementationKind: worker.implementation_kind,
+      implementationDisplayName: "External",
+      workerKey: worker.worker_key,
+    };
+    const deployed: {
+      registerWorker(input: typeof registration): Promise<ExternalAgentWorker>;
+    } = client;
+    assertEquals(await client.createWorker(registration), expected);
+    assertEquals(await deployed.registerWorker(registration), expected);
+  });
+
+  it(`heartbeat and heartbeatWorker preserve ${label}`, async () => {
+    const client = createExternalAgentWorkerClient({
+      apiUrl: "https://api.example.test",
+      authToken: "owner",
+      fetch: () => Promise.resolve(Response.json({ worker: expected })),
+    });
+    const deployed: {
+      heartbeatWorker(workerId: string): Promise<ExternalAgentWorker>;
+    } = client;
+    assertEquals(await client.heartbeat(id), expected);
+    assertEquals(await deployed.heartbeatWorker(id), expected);
+  });
+}
+
+const storedTimestamps = {
+  created_at: "2026-12-27T10:00:00.000Z",
+  started_at: "2026-12-27T10:01:00.000Z",
+  claimed_at: "2026-12-27T10:02:00.000Z",
+  last_heartbeat_at: "2026-12-27T10:03:00.000Z",
+  finished_at: "2026-12-27T10:04:00.000Z",
+};
+
+for (
+  const [timestampCase, timestamps] of Object.entries({
+    populated: storedTimestamps,
+    nullable: {
+      created_at: storedTimestamps.created_at,
+      started_at: null,
+      claimed_at: null,
+      last_heartbeat_at: null,
+      finished_at: null,
+    },
+    legacy: {},
+  })
+) {
+  for (const exact of [false, true]) {
+    it(`${exact ? "exact" : "numeric"} claims and renewals preserve ${timestampCase} timestamps`, async () => {
+      const numericExpected = { ...run, ...timestamps };
+      const expected = exact
+        ? {
+          ...numericExpected,
+          event_id_encoding: "postgres-bigint-decimal-v1" as const,
+          latest_event_id: "9007199254740993",
+        }
+        : numericExpected;
+      const responses = [
+        { outcome: "claimed", run: expected, credentials },
+        { outcome: "renewed", run: expected, credentials },
+        { outcome: "renewed", run: expected, credentials },
+      ];
+      const client = createExternalAgentWorkerClient({
+        apiUrl: "https://api.example.test",
+        authToken: "owner",
+        fetch: () => Promise.resolve(Response.json(responses.shift())),
+      });
+      assertEquals(await (exact ? client.claimExactRun(input) : client.claimRun(input)), expected);
+      assertEquals(
+        await (exact ? client.renewExactRunLease(input) : client.renewRunLease(input)),
+        expected,
+      );
+      if (!exact) {
+        assertEquals(await client.renewRunLeaseWithOutcome(input), {
+          outcome: "renewed",
+          run: numericExpected,
+        });
+      }
+    });
+  }
+}
 
 for (const outcome of ["run_terminal", "lease_lost", undefined] as const) {
   it(`renewRunLeaseWithOutcome clears the claim on ${outcome ?? "a legacy null run"}`, async () => {
@@ -83,15 +187,55 @@ for (const outcome of ["renewed", undefined] as const) {
   });
 }
 
+const exactRun = {
+  ...run,
+  event_id_encoding: "postgres-bigint-decimal-v1" as const,
+  latest_event_id: "9007199254740993",
+};
+
+for (const outcome of ["renewed", "lease_lost", "run_terminal", undefined] as const) {
+  it(`renewExactRunLeaseWithOutcome handles ${outcome ?? "a missing outcome"}`, async () => {
+    const updated = {
+      ...exactRun,
+      latest_event_id: "9007199254740995",
+      status: outcome === "run_terminal" ? "completed" : "running",
+    };
+    const responses = [
+      { outcome: "claimed", run: exactRun, credentials },
+      { outcome, run: updated, credentials },
+    ];
+    const requests: Request[] = [];
+    const client = createExternalAgentWorkerClient({
+      apiUrl: "https://api.example.test",
+      authToken: "owner",
+      fetch: (url, init) => {
+        requests.push(new Request(url, init));
+        return Promise.resolve(Response.json(responses.shift()));
+      },
+    });
+    await client.claimExactRun(input);
+    assertEquals(await client.renewExactRunLeaseWithOutcome(input), {
+      outcome,
+      run: outcome === "lease_lost" ? null : updated,
+    });
+    assertEquals(requests[1]?.method, "POST");
+    assertEquals(
+      requests[1]?.url,
+      `https://api.example.test/agent-workers/workers/${id}/runs/${runId}/lease/exact`,
+    );
+    if (outcome === "lease_lost" || outcome === "run_terminal") {
+      await assertRejects(
+        () => client.appendRunEvents({ runId, conversationId: id, events: [] }),
+        Error,
+        "claim authority",
+      );
+    }
+  });
+}
+
 for (const exact of [false, true]) {
   const family = exact ? "exact" : "numeric";
-  const claimedRun = exact
-    ? {
-      ...run,
-      event_id_encoding: "postgres-bigint-decimal-v1" as const,
-      latest_event_id: "9007199254740993",
-    }
-    : run;
+  const claimedRun = exact ? exactRun : run;
 
   for (const outcome of ["lease_lost", "run_terminal"]) {
     it(`${family} renewal stops on ${outcome} even when the response contains a run and credentials`, async () => {

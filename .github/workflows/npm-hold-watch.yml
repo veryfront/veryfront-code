@@ -69,14 +69,27 @@ jobs:
             title="${title_prefix}${version}"
             missing="$(jq -r '.details[] | "- " + .' <<<"$hold")"
             recorded_at="$(jq -er '.recorded_at' <<<"$hold")"
-            body="$(printf '%s\n' \
-              "npm acknowledged the publication of \`${version}\` at ${recorded_at} but has not settled it:" \
-              "" "$missing" "" \
-              "The GitHub release and framework pins use the release assets and do not wait for npm." \
-              "Later RCs stay off npm until npm shows this version; after 48 hours it is treated as abandoned." \
-              "Staging may run this version; production waits until npm shows it." \
-              "If npm reports that it blocked this version, record the block with [Record an npm block](${BLOCK_WORKFLOW_URL}) so pins and production refuse it (see \`scripts/ci/npm-hold.md\`)." \
-              "" "Seen by ${RUN_URL}.")"
+            publication_failed="$(jq -r '.publication_failed // false' <<<"$hold")"
+            run_id="$(jq -er '.run_id' <<<"$hold")"
+            publishing_run_url="${RUN_URL%/*}/${run_id}"
+            if [ "$publication_failed" = true ]; then
+              body="$(printf '%s\n' \
+                "The npm publication of \`${version}\` failed before every package reached npm (recorded ${recorded_at}). This is not an npm hold:" \
+                "" "$missing" "" \
+                "Waiting does not publish these packages. Re-run the failed jobs of [the publishing run](${publishing_run_url}); packages already published for the same commit are skipped (see \`scripts/ci/npm-hold.md\`)." \
+                "Later RCs stay off npm until this version settles; after 48 hours it is treated as abandoned." \
+                "The GitHub release and framework pins use the release assets and do not wait for npm." \
+                "" "Seen by ${RUN_URL}.")"
+            else
+              body="$(printf '%s\n' \
+                "npm acknowledged the publication of \`${version}\` at ${recorded_at} but has not settled it:" \
+                "" "$missing" "" \
+                "The GitHub release and framework pins use the release assets and do not wait for npm." \
+                "Later RCs stay off npm until npm shows this version; after 48 hours it is treated as abandoned." \
+                "Staging may run this version; production waits until npm shows it." \
+                "If npm reports that it blocked this version, record the block with [Record an npm block](${BLOCK_WORKFLOW_URL}) so pins and production refuse it (see \`scripts/ci/npm-hold.md\`)." \
+                "" "Seen by ${RUN_URL}.")"
+            fi
             number="$(jq -r --arg title "$title" '[.[] | select(.title == $title) | .number][0] // empty' <<<"$open_issues")"
             if [ -z "$number" ]; then
               gh issue create --title "$title" --label "$label" --assignee "$ASSIGNEE" --body "$body"

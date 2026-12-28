@@ -99,3 +99,42 @@ describe("pinned SDK schedule contract", () => {
     );
   });
 });
+
+describe("pinned SDK worker snapshots", () => {
+  it("keeps all snapshot aliases optional on numeric and exact claims and renewals", async () => {
+    const kit = JSON.parse(
+      await Deno.readTextFile(
+        new URL("../../../src/api/contract/openapi.sdk.json", import.meta.url),
+      ),
+    );
+    for (
+      const route of ["claim", "claim/exact", "runs/{run_id}/lease", "runs/{run_id}/lease/exact"]
+    ) {
+      const response = kit.paths[`/agent-workers/workers/{worker_id}/${route}`].post.responses[200];
+      const snapshot =
+        response.content["application/json"].schema.properties.run.properties.request_snapshot;
+      assertEquals(snapshot.required, ["messages", "agentSource"]);
+      const legacy = Object.keys(snapshot.properties).filter((key) => /[A-Z]/.test(key));
+      assertEquals(legacy.length, 16);
+      for (const key of legacy) {
+        const alias = key.replace(/[A-Z]/g, (letter) => "_" + letter.toLowerCase());
+        assert(Object.hasOwn(snapshot.properties, alias), `${route} is missing ${alias}`);
+        // openapi-typescript treats a defaulted response property as required.
+        assert(!Object.hasOwn(snapshot.properties[alias], "default"), `${route} defaults ${alias}`);
+        const expected = structuredClone(snapshot.properties[key]);
+        if (key === "integrationConnectionBindings") {
+          assertEquals(expected.default, []);
+          delete expected.default;
+        }
+        if (key === "agentConfig") {
+          // The alias comes from a newer API schema than the pinned camelCase field.
+          const approval = snapshot.properties[alias].properties.toolApproval;
+          assertEquals(approval.type, "array");
+          assertEquals(approval.items.required, ["approvers"]);
+          expected.properties.toolApproval = approval;
+        }
+        assertEquals(snapshot.properties[alias], expected, `${route} schema for ${alias}`);
+      }
+    }
+  });
+});

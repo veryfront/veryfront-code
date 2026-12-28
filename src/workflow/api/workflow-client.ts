@@ -569,18 +569,22 @@ export class WorkflowClient {
     };
   }
 
+  /** The storage backend. For hosts; it can change in a minor release. @beta */
   getBackend(): WorkflowBackend {
     return this.backend;
   }
 
+  /** The executor. For hosts; it can change in a minor release. @beta */
   getExecutor(): WorkflowExecutor {
     return this.executor;
   }
 
+  /** The approval manager. For hosts; it can change in a minor release. @beta */
   getApprovalManager(): ApprovalManager {
     return this.approvalManager;
   }
 
+  /** The event wait manager. For hosts; it can change in a minor release. @beta */
   getEventWaitManager(): EventWaitManager {
     return this.eventWaitManager;
   }

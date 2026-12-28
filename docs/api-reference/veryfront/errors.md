@@ -5,6 +5,8 @@ order: 9
 status: stable
 ---
 
+**Only these names are stable:** `AGENT_CONTEXT_WINDOW_EXCEEDED`, `AGENT_ERROR`, `AGENT_NOT_FOUND`, `AGENT_TIMEOUT`, `ALREADY_EXISTS`, `AUTHENTICATION_REQUIRED`, `COST_LIMIT_EXCEEDED`, `createErrorResponse`, `createProblemResponse`, `defineError`, `ErrorCategory`, `ErrorCreateOptions`, `ErrorDefinition`, `ErrorSlug`, `errorToResponse`, `getErrorMessage`, `INPUT_VALIDATION_FAILED`, `INVALID_ARGUMENT`, `isVeryfrontError`, `NETWORK_ERROR`, `NOT_SUPPORTED`, `PERMISSION_DENIED`, `PROBLEM_JSON_CONTENT_TYPE`, `RegisteredError`, `RESOURCE_NOT_FOUND`, `retryWithBackoff`, `RetryWithBackoffOptions`, `RFC9457Response`, `SERVICE_OVERLOADED`, `TIMEOUT_ERROR`, `UNKNOWN_ERROR`, `VeryfrontError`, `VeryfrontErrorOptions`. Every other name on this page can change or move in a minor release.
+
 ## Import
 
 ```ts

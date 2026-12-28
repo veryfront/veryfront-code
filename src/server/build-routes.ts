@@ -8,7 +8,12 @@ import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { join, relative } from "#veryfront/compat/path/index.ts";
 import type { AppRouteInfo, RouteInfo } from "./build-types.ts";
 import { discoverFiles } from "#veryfront/utils/file-discovery.ts";
-import { isDynamicRoute, isDynamicSegment } from "#veryfront/utils/route-path-utils.ts";
+import { ROUTE_CONFLICT } from "#veryfront/errors/error-registry/route.ts";
+import {
+  isDynamicRoute,
+  isDynamicSegment,
+  isRouteGroup,
+} from "#veryfront/utils/route-path-utils.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 
 const PAGE_EXTENSIONS = [".mdx", ".md", ".tsx", ".jsx", ".ts", ".js"];
@@ -94,6 +99,8 @@ export async function collectPagesRoutes(
   return routes.sort(byPagesRoute);
 }
 
+type AppRouteCandidate = AppRouteInfo & { forceDynamic: boolean };
+
 /**
  * Collect App Router literal routes (static analyzable)
  */
@@ -104,7 +111,7 @@ export async function collectAppRoutes(
   exclude?: string[],
   appDirectory = "app",
 ): Promise<AppRouteInfo[]> {
-  const collected: AppRouteInfo[] = [];
+  const collected: AppRouteCandidate[] = [];
   const appRoot = join(projectDir, appDirectory);
 
   try {
@@ -116,11 +123,31 @@ export async function collectAppRoutes(
 
   await walkAppSSG(adapter, appRoot, [], [appRoot], collected);
 
-  logger.debug(`Found ${collected.length} App Router static routes`);
+  collected.sort(byAppRoute);
+  checkAppRouteConflicts(collected, appRoot);
+  const routes = collected.filter((r) =>
+    !r.forceDynamic && shouldIncludeRoute(r.path, include, exclude)
+  )
+    .map(({ forceDynamic: _forceDynamic, ...route }) => route);
+  logger.debug(`Found ${routes.length} App Router static routes`);
+  return routes;
+}
 
-  return collected
-    .filter((r) => shouldIncludeRoute(r.path, include, exclude))
-    .sort(byAppRoute);
+function checkAppRouteConflicts(routes: AppRouteInfo[], appRoot: string): void {
+  for (const [index, route] of routes.entries()) {
+    const previous = routes[index - 1];
+    if (
+      previous?.path === route.path &&
+      [previous, route].some((item) =>
+        relative(appRoot, item.pageFile).split(/[\\/]/).some(isRouteGroup)
+      )
+    ) {
+      throw ROUTE_CONFLICT.create({
+        detail: `Multiple App Router pages match ${route.path}`,
+        context: { route: route.path },
+      });
+    }
+  }
 }
 
 function isForceDynamic(source: string): boolean {
@@ -136,7 +163,7 @@ async function walkAppSSG(
   dir: string,
   segs: string[],
   segDirs: string[],
-  collected: AppRouteInfo[],
+  collected: AppRouteCandidate[],
 ): Promise<void> {
   const baseName = dir.split("/").pop() ?? "";
   if (isDynamicSegment(baseName)) return;
@@ -152,14 +179,13 @@ async function walkAppSSG(
     if (!isFile) continue;
 
     const src = await adapter.fs.readFile(filePath);
-    if (isForceDynamic(src)) break;
-
     const path = `/${segs.join("/")}`;
     collected.push({
       path: path === "/" ? "/" : path,
       pageFile: filePath,
       segments: [...segs],
       segmentDirs: [...segDirs],
+      forceDynamic: isForceDynamic(src),
     });
     break;
   }
@@ -168,10 +194,11 @@ async function walkAppSSG(
     if (!entry.isDirectory) continue;
 
     const nextDir = join(dir, entry.name);
+    const nextSegments = isRouteGroup(entry.name) ? segs : [...segs, entry.name];
     await walkAppSSG(
       adapter,
       nextDir,
-      entry.name === "app" ? [] : [...segs, entry.name],
+      entry.name === "app" ? [] : nextSegments,
       [...segDirs, nextDir],
       collected,
     );

@@ -1,5 +1,6 @@
 import type { getStdinReader } from "veryfront/internal/platform";
 import type { ParsedArgs } from "#cli/shared/types";
+import { suggestCommand } from "../../shared/suggest.ts";
 import { parseArgsOrThrow } from "#cli/shared/args";
 import { resolveManagementConfigNoModule } from "#cli/shared/config";
 import { projectApiReference } from "#cli/shared/project-resolution";
@@ -8,6 +9,7 @@ import {
   createIntegrationClient,
   createIntegrationErrorContext,
   IntegrationApiError,
+  type IntegrationClientConnection,
   MAX_REMOTE_INTEGRATION_TOOL_NAME_LENGTH,
   parseIntegrationToolIdentity,
 } from "veryfront/integrations";
@@ -22,12 +24,14 @@ import {
 } from "../../shared/json-output.ts";
 import {
   connectCommand,
+  INTEGRATION_SUBCOMMANDS,
   parseIntegrationArgs,
   readIntegrationCallArguments,
   requireIntegrationTarget,
   runIntegrationOperation,
 } from "./command.ts";
 import { connectIntegration, type IntegrationConnectDependencies } from "./connect.ts";
+import { formatIntegrationCallOutput } from "./call-output.ts";
 
 const INTEGRATION_INTERRUPTED = defineError({
   slug: "integration-operation-interrupted",
@@ -44,6 +48,16 @@ export interface IntegrationCommandDependencies extends IntegrationConnectDepend
   registerSignals?: typeof registerTerminationSignals;
   exit?: (code: number) => void;
 }
+function outputConnections(connections: IntegrationClientConnection[], command: string): void {
+  if (connections.length === 0) {
+    console.log(`No connections found. Run ${command} to connect.`);
+    return;
+  }
+  for (const connection of connections) {
+    console.log(`${connection.id}  ${connection.scope}  ${connection.status}`);
+  }
+}
+
 export async function handleIntegrationCommand(
   args: ParsedArgs,
   dependencies: IntegrationCommandDependencies = {},
@@ -51,6 +65,18 @@ export async function handleIntegrationCommand(
   // A local command: trust the shell-exported Veryfront API origin, such as a
   // staging API that resolves to a private address.
   trustOperatorConfiguredVeryfrontApiOrigins();
+  const subcommand = args._[1];
+  if (!INTEGRATION_SUBCOMMANDS.some((command) => command === subcommand)) {
+    const suggestion = typeof subcommand === "string"
+      ? suggestCommand(subcommand, [...INTEGRATION_SUBCOMMANDS])[0]
+      : undefined;
+    throw INVALID_ARGUMENT.create({
+      detail: `${subcommand === undefined ? "Missing" : "Unknown"} integration subcommand. ` +
+        `Valid subcommands: ${INTEGRATION_SUBCOMMANDS.join(", ")}. ` +
+        (suggestion ? `Did you mean ${suggestion}? ` : "") +
+        "See veryfront integration --help.",
+    });
+  }
   const options = parseArgsOrThrow(parseIntegrationArgs, "integration", args);
   if (args._.length > (options.subcommand === "list" ? 2 : 3)) {
     throw INVALID_ARGUMENT.create({
@@ -121,10 +147,10 @@ export async function handleIntegrationCommand(
       { ...env, ...(options.projectReference ? { projectSlug: options.projectReference } : {}) },
     );
     const client = await (dependencies.createClient ?? createIntegrationClient)({
-      apiBaseUrl: config.apiUrl,
+      apiUrl: config.apiUrl,
       authToken: config.apiToken,
       projectReference: options.projectReference ?? projectApiReference(config),
-      abortSignal: controller.signal,
+      signal: controller.signal,
     });
     const result = options.subcommand === "connect"
       ? await connectIntegration(client, options, dependencies, controller.signal)
@@ -158,6 +184,35 @@ export async function handleIntegrationCommand(
       return;
     }
     if (isJsonMode()) await outputJson(createSuccessEnvelope("integration", result));
+    else if (options.subcommand === "connections") {
+      outputConnections(
+        (result as { connections: IntegrationClientConnection[] }).connections,
+        connectCommand(client, requireIntegrationTarget(options)),
+      );
+    } else if (options.subcommand === "list" || options.subcommand === "tools") {
+      const listing = result as {
+        integrations?: { name: string; description: string }[];
+        tools?: { name: string; description: string }[];
+        next_step?: string;
+        connected?: boolean;
+        catalog_tools?: unknown[];
+      };
+      const rows = options.subcommand === "list" ? listing.integrations! : listing.tools!;
+      if (rows.length === 0) {
+        console.log(options.subcommand === "list" ? "No integrations found." : "No tools found.");
+      }
+      for (const row of rows) {
+        const name = row.name.replace(/[\p{Cc}\s]+/gu, " ").trim();
+        const description = row.description.replace(/[\p{Cc}\s]+/gu, " ").trim();
+        console.log(description ? `${name} - ${description}` : name);
+      }
+      if (listing.connected === false && listing.catalog_tools?.length) {
+        console.log(
+          "Catalog tools are available. Use --json to inspect catalog_tools before connecting.",
+        );
+      }
+      if (listing.next_step) console.log(listing.next_step);
+    } else if (options.subcommand === "call") console.log(formatIntegrationCallOutput(result));
     else console.log(JSON.stringify(result, null, 2));
   } catch (error) {
     if (!userInterrupted) throw error;

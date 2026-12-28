@@ -110,10 +110,10 @@ export async function connectGmail(
   // One deadline bounds every request this client makes, including the connect session.
   const deadline = AbortSignal.timeout(5 * 60 * 1000);
   const client = await createIntegrationClient({
-    apiBaseUrl: "<API_BASE_URL>",
+    apiUrl: "<API_BASE_URL>",
     authToken: "<TOKEN>",
     projectReference: "<PROJECT_SLUG>",
-    abortSignal: deadline,
+    signal: deadline,
   });
   const scope = "user";
   const before = identity(await client.getConnectionStatus("gmail", scope));
@@ -156,7 +156,7 @@ returns `connection_observed` with the confirmed row.
 If the callback arrives
 but inventory does not show a new generation within its short confirmation
 window, it returns `integration-connect-unconfirmed`. Inspect
-`veryfront integration connections gmail --project "<PROJECT_SLUG>"` before calling a tool.
+`veryfront integration connections gmail --project "<PROJECT_SLUG>" --json` before calling a tool.
 
 ## The connection expired or was revoked
 

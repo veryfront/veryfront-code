@@ -1,7 +1,9 @@
 import {
+  enclosingToolCall,
   readRegisteredMcpServer,
   registeredToolCall,
 } from "#veryfront/tool/registered-mcp-server.ts";
+import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import { forEachPrivateArray } from "#veryfront/security/private-array.ts";
 import { privateTextTrim } from "#veryfront/security/private-text.ts";
 /**
@@ -139,7 +141,11 @@ interface RemoteIntegrationExecutionContext {
   readonly abortSignal: AbortSignal | undefined;
 }
 
-/** Result of listing the integration tools available to the current run. */
+/**
+ * Result of listing the integration tools available to the current run.
+ *
+ * @beta
+ */
 export type RemoteIntegrationToolDiscoveryResult =
   | { readonly status: "ok"; readonly tools: ToolDefinition[] }
   | { readonly status: "unavailable"; readonly reason: "request_failed" };
@@ -238,13 +244,14 @@ function snapshotToolExecutionContext(
     const runIdBinds = includeCallMetadata
       ? readOwnDataProperty("runIdBindsToolAuthorization")
       : { present: false, value: undefined };
-    const abortSignal = readOwnDataProperty("abortSignal");
-    if (
-      abortSignal.value !== undefined &&
-      !(abortSignal.value instanceof AbortSignal)
-    ) {
-      throw new TypeError("Integration tool execution context abortSignal must be an AbortSignal");
-    }
+    // `abortSignal` is the name used before 0.1.1296; the runtime sets both.
+    const signals = (["signal", "abortSignal"] as const).map((key) => {
+      const { value } = readOwnDataProperty(key);
+      if (value !== undefined && !(value instanceof AbortSignal)) {
+        throw new TypeError(`Integration tool execution context ${key} must be an AbortSignal`);
+      }
+      return value;
+    });
 
     return Object.freeze({
       hasExplicitCredential: authToken.present,
@@ -254,7 +261,9 @@ function snapshotToolExecutionContext(
       projectSlug: projectSlug.value,
       runId: runIdBinds.value === false ? undefined : runId.value,
       agentId: agentId.value,
-      abortSignal: abortSignal.value as AbortSignal | undefined,
+      abortSignal: readSignal({ signal: signals[0], abortSignal: signals[1] } as {
+        signal?: AbortSignal;
+      }),
     });
   } catch (cause) {
     throw new TypeError("Invalid integration tool execution context", { cause });
@@ -1126,6 +1135,7 @@ async function callRemoteTool(
     const resolveRequestUrl = createVeryfrontApiRequestUrlResolver(baseUrl);
     const remoteToolName = `${integration}__${toolId}`;
     const approvedCall = registeredToolCall(remoteToolName);
+    const enclosingCall = enclosingToolCall(remoteToolName);
     const requestUrl = resolveRequestUrl(
       `/integration-tools/${encodeURIComponent(remoteToolName)}/run`,
     );
@@ -1146,6 +1156,7 @@ async function callRemoteTool(
       : await dispatchIntegrationApiRequest({
         ...request,
         ...(approvedCall ? { registeredToolCall: approvedCall } : {}),
+        ...(enclosingCall ? { enclosingToolCall: enclosingCall } : {}),
       });
     // A response proves the request was sent, whatever transport answered it.
     dispatched = true;
@@ -1261,6 +1272,8 @@ async function fenceDispatchedCallFailure(
  * a failed lookup for a project with no integration tools. The agent runtime
  * memoizes both outcomes for the current run. Direct callers inside a
  * Veryfront request receive the same request-scoped behavior.
+ *
+ * @beta
  */
 export function getRemoteIntegrationToolDiscovery(
   context?: ToolExecutionContext,
@@ -1342,6 +1355,8 @@ export async function getRemoteIntegrationToolDiscoveryWithEvidence(
  * This compatibility helper returns an empty array for unavailable catalogs.
  * Use `getRemoteIntegrationToolDiscovery` when the caller must distinguish a
  * successful empty catalog from a discovery failure.
+ *
+ * @beta
  */
 export async function getRemoteIntegrationToolDefinitions(
   context?: ToolExecutionContext,
@@ -1353,6 +1368,8 @@ export async function getRemoteIntegrationToolDefinitions(
 /**
  * Check if a tool name looks like a remote integration tool.
  * Integration tools use "integration__tool_id" format (double underscore separator).
+ *
+ * @beta
  */
 export function isRemoteIntegrationTool(toolName: string): boolean {
   return toolName.length <= MAX_REMOTE_INTEGRATION_TOOL_NAME_LENGTH &&
@@ -1366,6 +1383,8 @@ export function isRemoteIntegrationTool(toolName: string): boolean {
  * its arguments and result; recording never changes the call's outcome.
  * The request, response, and caller-supplied cancellation signal remain
  * bounded for the complete network and response-body lifecycle.
+ *
+ * @beta
  */
 export async function runRemoteIntegrationTool(
   toolName: string,

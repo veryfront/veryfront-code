@@ -3480,6 +3480,108 @@ describe("deployment verification", () => {
     };
   }
 
+  for (
+    const activeDeployment of [
+      null,
+      { id: "old-deployment", releaseId: "old-release", status: "deployed" },
+      { id: deploymentId, releaseId: "old-release", status: "completed" },
+      { id: "old-deployment", releaseId, status: "deployed" },
+    ]
+  ) {
+    it(`waits for the serving deployment despite a matching latest deployment: ${JSON.stringify(activeDeployment)}`, async () => {
+      const sourceDigest = await computeSourceDigest([]);
+      let reads = 0;
+      const controlPlane = helperControlPlane({
+        getDeployment: () => Promise.resolve(canonicalDeployment),
+        getRelease: () => Promise.resolve(canonicalRelease),
+        listReleaseFiles: async function* () {},
+        getEnvironment: () => {
+          reads++;
+          return Promise.resolve({
+            ...environmentPointingAt({ id: deploymentId, releaseId }),
+            activeDeployment: reads === 1 ? activeDeployment : {
+              id: deploymentId,
+              releaseId,
+              status: "completed",
+            },
+          });
+        },
+      });
+      const expected = {
+        projectId,
+        projectSlug: "my-project",
+        environmentId,
+        environmentName: "production",
+        releaseId,
+        deploymentId,
+        commitSha,
+        sourceDigest,
+      };
+      const result = await verifyDeployment(controlPlane, "my-project", expected, {
+        attempts: 2,
+        delayMs: 0,
+      });
+      assertEquals(result.deploymentId, deploymentId);
+      assertEquals(reads, 2);
+    });
+
+    it(`reports the serving deployment on timeout: ${JSON.stringify(activeDeployment)}`, async () => {
+      const sourceDigest = await computeSourceDigest([]);
+      const controlPlane = helperControlPlane({
+        getDeployment: () => Promise.resolve(canonicalDeployment),
+        getRelease: () => Promise.resolve(canonicalRelease),
+        listReleaseFiles: async function* () {},
+        getEnvironment: () =>
+          Promise.resolve({
+            ...environmentPointingAt({ id: deploymentId, releaseId }),
+            activeDeployment,
+          }),
+      });
+      await assertRejects(
+        () =>
+          verifyDeployment(controlPlane, "my-project", {
+            projectId,
+            projectSlug: "my-project",
+            environmentId,
+            environmentName: "production",
+            releaseId,
+            deploymentId,
+            commitSha,
+            sourceDigest,
+          }, { attempts: 1, delayMs: 0 }),
+        Error,
+        `serving deployment ${activeDeployment?.id ?? "none"} / release ${
+          activeDeployment?.releaseId ?? "none"
+        }`,
+      );
+    });
+  }
+
+  it("accepts the matching serving deployment when the latest deployment differs", async () => {
+    const sourceDigest = await computeSourceDigest([]);
+    const controlPlane = helperControlPlane({
+      getDeployment: () => Promise.resolve(canonicalDeployment),
+      getRelease: () => Promise.resolve(canonicalRelease),
+      listReleaseFiles: async function* () {},
+      getEnvironment: () =>
+        Promise.resolve({
+          ...environmentPointingAt({ id: "newer-deployment", releaseId: "newer-release" }),
+          activeDeployment: { id: deploymentId, releaseId, status: "deployed" },
+        }),
+    });
+    const result = await verifyDeployment(controlPlane, "my-project", {
+      projectId,
+      projectSlug: "my-project",
+      environmentId,
+      environmentName: "production",
+      releaseId,
+      deploymentId,
+      commitSha,
+      sourceDigest,
+    }, { attempts: 1, delayMs: 0 });
+    assertEquals(result.deploymentId, deploymentId);
+  });
+
   it("returns evidence only after the environment pointer advances", async () => {
     const sourceDigest = await computeSourceDigest([
       { path: "app.ts", content: "export const value = 1;\n" },

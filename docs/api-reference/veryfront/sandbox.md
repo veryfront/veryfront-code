@@ -187,18 +187,17 @@ Get the sandbox endpoint URL.
 
 Options for creating a sandbox.
 
-| Property            | Type                                 | Description                                                                                              | Source                                                                               |
-| ------------------- | ------------------------------------ | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `apiUrl?`           | `string`                             | Base URL of the Veryfront API. Set apiUrl or VERYFRONT_API_URL outside a scoped Veryfront Cloud context. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts) |
-| `authToken?`        | `string`                             | Explicit Veryfront auth token or API key override.                                                       | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts) |
-| `getAuthToken?`     | <code>() =&gt; string</code>         | Read the current credential before each request when the host renews it.                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts) |
-| `onCreated?`        | <code>(id: string) =&gt; void</code> | Synchronously observe the acknowledged workspace ID before readiness polling.                            | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts) |
-| `signal?`           | `AbortSignal`                        | Cancel sandbox provisioning and readiness polling.                                                       | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts) |
-| `projectReference?` | `string`                             | Project UUID or slug used for billing.                                                                   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts) |
-| `accessScope?`      | `SandboxAccessScope`                 | Project access or creator-only access. Defaults to project.                                              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts) |
-| `ttlMode?`          | `SandboxLifetimeMode`                | Cleanup policy. Defaults to default.                                                                     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts) |
-| `ttlHours?`         | `number`                             | Required only for duration cleanup.                                                                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts) |
-| `environmentId?`    | `string`                             | Environment whose variables are copied once.                                                             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts) |
+| Property            | Type                                         | Description                                                                                                                                | Source                                                                               |
+| ------------------- | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------ |
+| `apiUrl?`           | `string`                                     | Base URL of the Veryfront API. Set apiUrl or VERYFRONT_API_URL outside a scoped Veryfront Cloud context.                                   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts) |
+| `authToken?`        | <code>string &#124; (() =&gt; string)</code> | Explicit Veryfront auth token or API key override, or a function that returns the current one before each request when the host renews it. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts) |
+| `onCreated?`        | <code>(id: string) =&gt; void</code>         | Synchronously observe the acknowledged workspace ID before readiness polling.                                                              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts) |
+| `signal?`           | `AbortSignal`                                | Cancel sandbox provisioning and readiness polling.                                                                                         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts) |
+| `projectReference?` | `string`                                     | Project UUID or slug used for billing.                                                                                                     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts) |
+| `accessScope?`      | `SandboxAccessScope`                         | Project access or creator-only access. Defaults to project.                                                                                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts) |
+| `ttlMode?`          | `SandboxLifetimeMode`                        | Cleanup policy. Defaults to default.                                                                                                       | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts) |
+| `ttlHours?`         | `number`                                     | Required only for duration cleanup.                                                                                                        | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts) |
+| `environmentId?`    | `string`                                     | Environment whose variables are copied once.                                                                                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts) |
 
 ### `CommandResult`
 
@@ -226,17 +225,17 @@ Streaming event emitted during command execution.
 
 ### Functions
 
-| Name                                   | Description                                    | Source                                                                                             |
-| -------------------------------------- | ---------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `createAgentServiceSandboxClient`      | **Beta.** Create agent service sandbox client. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts) |
-| `createAgentServiceSandboxTools`       | **Beta.** Create agent service sandbox tools.  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts) |
-| `createHostedSandboxClient`            | **Beta.** Create hosted sandbox client.        | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts) |
-| `createHostedSandboxTools`             | **Beta.** Create hosted sandbox tools.         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts) |
-| `createSandboxShellTools`              | Create sandbox shell tools.                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/shell-tools.ts)         |
-| `normalizeBashToolSet`                 | Normalizes bash tool set.                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/shell-tools.ts)         |
-| `renameSandboxFileTools`               | Rename sandbox file tools.                     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/shell-tools.ts)         |
-| `resolveDefaultSandboxRuntimeEndpoint` | Resolves default sandbox runtime endpoint.     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/lazy-sandbox.ts)        |
-| `unwrapSandboxWorkingDirectoryCommand` | Unwrap sandbox working directory command.      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts) |
+| Name                                   | Description                                          | Source                                                                                             |
+| -------------------------------------- | ---------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `createAgentServiceSandboxClient`      | **Beta.** Create agent service sandbox client.       | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts) |
+| `createAgentServiceSandboxTools`       | **Beta.** Create agent service sandbox tools.        | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts) |
+| `createHostedSandboxClient`            | **Beta.** Create hosted sandbox client.              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts) |
+| `createHostedSandboxTools`             | **Beta.** Create hosted sandbox tools.               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts) |
+| `createSandboxShellTools`              | Create sandbox shell tools.                          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/shell-tools.ts)         |
+| `normalizeBashToolSet`                 | **Beta.** Normalizes bash tool set.                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/shell-tools.ts)         |
+| `renameSandboxFileTools`               | **Beta.** Rename sandbox file tools.                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/shell-tools.ts)         |
+| `resolveDefaultSandboxRuntimeEndpoint` | **Beta.** Resolves default sandbox runtime endpoint. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/lazy-sandbox.ts)        |
+| `unwrapSandboxWorkingDirectoryCommand` | **Beta.** Unwrap sandbox working directory command.  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts) |
 
 ### Classes
 

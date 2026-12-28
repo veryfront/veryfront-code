@@ -293,7 +293,7 @@ describe("tool/host-tools", () => {
           receivedProjectId = String(context?.projectId);
           receivedUserId = String(context?.userId);
           receivedToolCallId = String(context?.toolCallId);
-          receivedAbortSignal = context?.abortSignal;
+          receivedAbortSignal = context?.signal;
           return { ok: true };
         },
       },
@@ -305,7 +305,7 @@ describe("tool/host-tools", () => {
         projectId: "proj_123",
         userId: "user_123",
         toolCallId: "call_123",
-        abortSignal: abortController.signal,
+        signal: abortController.signal,
       },
     );
 

@@ -59,7 +59,7 @@ describe("integration command primitives", () => {
         calls.push(args);
         return Promise.resolve(result);
       },
-      status: () => {
+      getConnectionStatus: () => {
         throw new Error("must not infer readiness from status");
       },
     } as unknown as IntegrationClient;
@@ -260,6 +260,119 @@ describe("complete CLI collection output", () => {
   }
 });
 
+describe("integration status connect hints", () => {
+  const options = {
+    subcommand: "status" as const,
+    target: "github",
+    scope: "user" as const,
+    noBrowser: false,
+    timeout: 300,
+  };
+  const connection = { id: "selected", scope: "user", status: "expired" };
+
+  function fixture({
+    connected = false,
+    connections = [] as unknown[],
+    mode = "oauth_connection",
+    catalogFails = false,
+  } = {}) {
+    const calls: unknown[] = [];
+    const status = { connected, integration: "github", scope: "user" };
+    const client = {
+      project: { slug: "acme-support" },
+      getConnectionStatus: (...args: unknown[]) => {
+        calls.push(["status", ...args]);
+        return Promise.resolve(status);
+      },
+      listConnections: async function* (target: string) {
+        calls.push(["connections", target]);
+        yield* connections;
+      },
+      getIntegration: (target: string) => {
+        calls.push(["catalog", target]);
+        return catalogFails
+          ? Promise.reject(new Error("catalog unavailable"))
+          : Promise.resolve({ credential_requirement: { mode } });
+      },
+    } as unknown as IntegrationClient;
+    return { client, calls, status, connections };
+  }
+
+  it("adds the resolved project connect command without repeating status or connections", async () => {
+    const { client, calls, status, connections } = fixture();
+    assertEquals(await runIntegrationOperation(options, client), {
+      status,
+      connections,
+      next_step:
+        "Connect github first: run veryfront integration connect github --project acme-support, then run this command again.",
+    });
+    assertEquals(calls, [["status", "github", "user"], ["connections", "github"], [
+      "catalog",
+      "github",
+    ]]);
+  });
+
+  it("preserves project scope in the connect command", async () => {
+    const { client, calls, status, connections } = fixture();
+    assertEquals(await runIntegrationOperation({ ...options, scope: "project" }, client), {
+      status,
+      connections,
+      next_step:
+        "Connect github first: run veryfront integration connect github --project acme-support --scope project, then run this command again.",
+    });
+    assertEquals(calls, [["status", "github", "project"], ["connections", "github"], [
+      "catalog",
+      "github",
+    ]]);
+  });
+
+  it("preserves a selected expired connection and ignores connected rows in another scope", async () => {
+    const { client, status, connections } = fixture({
+      connections: [connection, { id: "other", scope: "project", status: "connected" }],
+    });
+    const result = await runIntegrationOperation({ ...options, connectionId: "selected" }, client);
+    assertEquals(result, {
+      status,
+      connections,
+      selected_connection: connection,
+      next_step:
+        "Connect github first: run veryfront integration connect github --project acme-support, then run this command again.",
+    });
+  });
+
+  for (const connected of [true, false]) {
+    it(`omits the hint and catalog lookup when connected in scope (status=${connected})`, async () => {
+      const { client, calls, status, connections } = fixture({
+        connected,
+        connections: [{ ...connection, status: "connected" }],
+      });
+      assertEquals(await runIntegrationOperation(options, client), { status, connections });
+      assertEquals(calls, [["status", "github", "user"], ["connections", "github"]]);
+    });
+  }
+
+  for (
+    const setup of [{ mode: "project_credentials" }, { mode: "none" }, { mode: "" }, {
+      catalogFails: true,
+    }]
+  ) {
+    it(`preserves successful output when metadata is ${JSON.stringify(setup)}`, async () => {
+      const { client, status, connections } = fixture(setup);
+      assertEquals(await runIntegrationOperation(options, client), { status, connections });
+    });
+  }
+
+  it("keeps invalid selected connections as errors before reading the catalog", async () => {
+    const { client, calls } = fixture();
+    await assertRejects(
+      () => runIntegrationOperation({ ...options, connectionId: "missing" }, client),
+      Error,
+      "not visible in the requested scope",
+    );
+    assertEquals(calls, [["status", "github", "user"], ["connections", "github"]]);
+  });
+});
+
 describe("tools for an unconnected integration", () => {
   const catalogTools = [
     {
@@ -297,7 +410,7 @@ describe("tools for an unconnected integration", () => {
         Promise.resolve({
           name: "slack",
           auth: {},
-          credential_requirement: {},
+          credential_requirement: { mode: "oauth_connection" },
           tools: catalogTools,
         }),
     } as unknown as IntegrationClient;
@@ -319,7 +432,12 @@ describe("tools for an unconnected integration", () => {
       listTools: none,
       listConnections: none,
       getIntegration: () =>
-        Promise.resolve({ name: "slack", auth: {}, credential_requirement: {}, tools: [] }),
+        Promise.resolve({
+          name: "slack",
+          auth: {},
+          credential_requirement: { mode: "oauth_connection" },
+          tools: [],
+        }),
     } as unknown as IntegrationClient;
 
     const result = await runIntegrationOperation(
@@ -349,6 +467,18 @@ describe("tools for an unconnected integration", () => {
     assertEquals(await runIntegrationOperation(options, client), { tools: [] });
   });
 
+  for (const mode of ["none", undefined]) {
+    it(`gives no connect hint for credential mode ${mode}`, async () => {
+      const client = {
+        listTools: none,
+        listConnections: none,
+        getIntegration: () =>
+          Promise.resolve({ credential_requirement: { mode }, tools: catalogTools }),
+      } as unknown as IntegrationClient;
+      assertEquals(await runIntegrationOperation(options, client), { tools: [] });
+    });
+  }
+
   it("filters the catalog tools with --search", async () => {
     const client = {
       listTools: none,
@@ -357,7 +487,7 @@ describe("tools for an unconnected integration", () => {
         Promise.resolve({
           name: "slack",
           auth: {},
-          credential_requirement: {},
+          credential_requirement: { mode: "oauth_connection" },
           tools: catalogTools,
         }),
     } as unknown as IntegrationClient;
@@ -432,7 +562,7 @@ describe("tools for an unconnected integration", () => {
         Promise.resolve({
           name: "slack",
           auth: {},
-          credential_requirement: {},
+          credential_requirement: { mode: "oauth_connection" },
           tools: catalogTools,
         }),
     } as unknown as IntegrationClient;
@@ -459,7 +589,12 @@ describe("tools for an unconnected integration", () => {
         listTools: none,
         listConnections: none,
         getIntegration: () =>
-          Promise.resolve({ name: "slack", auth: {}, credential_requirement: {}, tools: [] }),
+          Promise.resolve({
+            name: "slack",
+            auth: {},
+            credential_requirement: { mode: "oauth_connection" },
+            tools: [],
+          }),
         ...override,
       } as unknown as IntegrationClient;
 
@@ -479,7 +614,7 @@ describe("tools for an unconnected integration", () => {
         Promise.resolve({
           name: "slack",
           auth: {},
-          credential_requirement: {},
+          credential_requirement: { mode: "oauth_connection" },
           tools: [null, "slack__send_message", [catalogTools[1]], ...catalogTools],
         }),
     } as unknown as IntegrationClient;

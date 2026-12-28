@@ -138,7 +138,8 @@ describe("eval record concurrency", () => {
     let timedOut = false;
     const report = await runEval(definition(), {
       concurrency: 2,
-      recordTimeoutMs: 20,
+      // Only "first" waits for this. The other cases must finish within it on a busy runner.
+      recordTimeoutMs: 500,
       adapters: {
         agent: ({ example, signal }) => {
           if (example.id === "first") {

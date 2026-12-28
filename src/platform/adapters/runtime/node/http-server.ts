@@ -1,4 +1,10 @@
 import {
+  createIncomingRequest,
+  createUpgradeId,
+  incomingRequestUrl,
+  NativeAbortController,
+} from "./incoming-request.ts";
+import {
   isWebSocketUpgradeResponse,
   type ServeOptions,
   type Server,
@@ -38,6 +44,8 @@ type OutgoingResponse =
   | import("node:http").ServerResponse
   | import("node:http2").Http2ServerResponse;
 
+const Apply = Reflect.apply;
+const StringToUpperCase = String.prototype.toUpperCase;
 const NodeTransportWithResolvers = Promise.withResolvers.bind(Promise);
 
 const pendingWebSocketUpgrades = new Map<
@@ -49,7 +57,7 @@ const NODE_WEBSOCKET_UPGRADE_TIMEOUT_MS = 30_000;
 function isUnsupportedIncomingMethod(method: string): boolean {
   // Fetch Request cannot represent these methods. Reject them explicitly before
   // construction, rather than reporting a client request as a handler failure.
-  const normalized = method.toUpperCase();
+  const normalized = Apply(StringToUpperCase, method, []);
   return normalized === "TRACE" || normalized === "TRACK" || normalized === "CONNECT";
 }
 
@@ -65,8 +73,7 @@ function isServerNotRunningError(error: Error): boolean {
   return false;
 }
 
-/** Private correlation header injected by Node upgrade transports. */
-export const NODE_WEBSOCKET_UPGRADE_ID_HEADER = "x-veryfront-node-upgrade-id";
+export { NODE_WEBSOCKET_UPGRADE_ID_HEADER } from "./incoming-request.ts";
 
 export class NodeServer implements Server {
   private stopPromise: Promise<void> | undefined;
@@ -477,7 +484,7 @@ export function createNodeRequestListener(
   response: OutgoingResponse,
 ) => Promise<void> {
   return async (_req, _res) => {
-    const requestAbort = new AbortController();
+    const requestAbort = new NativeAbortController();
     let responseReader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     const transportCompleted = NodeTransportWithResolvers<void>();
     const finishTransport = () => {
@@ -505,11 +512,9 @@ export function createNodeRequestListener(
 
     try {
       const http2 = _req.httpVersionMajor === 2;
-      const authority = http2 ? _req.headers[":authority"] : _req.headers.host;
-      const scheme = http2 && _req.headers[":scheme"] === "https" ? "https" : "http";
-      let url: URL;
+      let url: string;
       try {
-        url = new URL(_req.url ?? "/", `${scheme}://${authority ?? fallbackHostname}`);
+        url = incomingRequestUrl(_req, fallbackHostname);
       } catch {
         // Reject malformed transport authority without logging private input or
         // turning a client parse failure into an application handler error.
@@ -523,28 +528,7 @@ export function createNodeRequestListener(
         _res.end("Not Implemented");
         return;
       }
-      const body = method === "GET" || method === "HEAD" ? null : _req;
-      const headers = new Headers();
-      for (const [key, value] of Object.entries(_req.headers)) {
-        if (key.startsWith(":")) continue;
-        if (typeof value === "string") headers.append(key, value);
-        else if (Array.isArray(value)) {
-          for (const entry of value) headers.append(key, entry);
-        }
-      }
-
-      if (http2 && typeof authority === "string") headers.set("host", authority);
-
-      const requestInit: RequestInit & { duplex?: string } = {
-        method,
-        headers,
-        body: body as BodyInit | null,
-        signal: requestAbort.signal,
-      };
-
-      if (body) requestInit.duplex = "half";
-
-      const request = new Request(url.toString(), requestInit);
+      const request = createIncomingRequest(_req, url, method, requestAbort.signal);
       recordRequestTransportLifetime(request, transportCompleted.promise);
       if (typeof _req.socket.remoteAddress === "string") {
         recordRequestPeerFromTransport(request, {
@@ -806,9 +790,9 @@ async function createNodeServerInternal(
   ): void => {
     rawUpgradeSockets.add(socket);
     void (async () => {
-      const requestId = crypto.randomUUID();
+      const requestId = createUpgradeId();
       activeRequestIds.add(requestId);
-      const requestAbort = new AbortController();
+      const requestAbort = new NativeAbortController();
       upgradeAbortControllers.set(requestId, requestAbort);
       let transportSettled = false;
       let webRequest: Request | undefined;
@@ -864,9 +848,9 @@ async function createNodeServerInternal(
 
         // On Node.js, upgrade events bypass the normal request callback. Run a
         // synthetic request through the handler as the authorization boundary.
-        let url: URL;
+        let url: string;
         try {
-          url = new URL(request.url ?? "/", `http://${request.headers.host ?? hostname}`);
+          url = incomingRequestUrl(request, hostname);
         } catch {
           await denyUpgrade(
             new Response("Bad Request", { status: 400 }),
@@ -881,18 +865,13 @@ async function createNodeServerInternal(
           );
           return;
         }
-        const headersRecord: Record<string, string> = {};
-        for (const [key, value] of Object.entries(request.headers)) {
-          if (typeof value === "string") headersRecord[key] = value;
-          else if (Array.isArray(value)) headersRecord[key] = value[0] ?? "";
-        }
-        headersRecord[NODE_WEBSOCKET_UPGRADE_ID_HEADER] = requestId;
-
-        webRequest = new Request(url.toString(), {
-          method: request.method ?? "GET",
-          headers: headersRecord,
-          signal: requestAbort.signal,
-        });
+        webRequest = createIncomingRequest(
+          request,
+          url,
+          request.method ?? "GET",
+          requestAbort.signal,
+          requestId,
+        );
         if (typeof request.socket.remoteAddress === "string") {
           recordRequestPeerFromTransport(webRequest, {
             runtime: "node",

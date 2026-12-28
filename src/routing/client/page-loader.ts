@@ -130,6 +130,8 @@ export class PageLoader {
     let response: Response;
     try {
       const navigationUrl = new URL(path, "http://veryfront.local");
+      // `index.json` is the home page here, so a page named index loads as a document.
+      if (navigationUrl.pathname === "/index") return null;
       const dataPath = navigationUrl.pathname === "/" ? "/index" : navigationUrl.pathname;
       const endpoint = `/_veryfront/data${dataPath}.json${navigationUrl.search}`;
       response = await fetch(endpoint, {
@@ -282,9 +284,7 @@ export class PageLoader {
   ): Promise<SpaPageData> {
     try {
       const navigationUrl = new URL(path, "http://veryfront.local");
-      const normalizedPath = navigationUrl.pathname === "/"
-        ? "index"
-        : navigationUrl.pathname.replace(/^\//, "");
+      const normalizedPath = navigationUrl.pathname.replace(/^\//, "");
       const endpoint = `/_veryfront/page-data/${normalizedPath}.json${navigationUrl.search}`;
 
       logger.debug(`Fetching SPA page data from ${endpoint}`);

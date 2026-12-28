@@ -1,5 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assert, assertEquals } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertMatch } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { computeHash } from "#veryfront/utils";
@@ -15,8 +15,9 @@ const TEST_SOURCE_INTEGRATION_POLICY = { schemaVersion: 1, mode: "unrestricted" 
 // Bundled route output as esbuild leaves it: framework imports stay external.
 const ROUTE_SOURCE = `
 import { UNKNOWN_ERROR } from "veryfront/errors/general";
+import { cors } from "veryfront/middleware";
 export function GET() {
-  return Response.json({ linked: typeof UNKNOWN_ERROR.create });
+  return Response.json({ linked: typeof UNKNOWN_ERROR.create, middleware: typeof cors });
 }
 `;
 
@@ -73,7 +74,7 @@ testSuite("compiled-binary worker linkage", () => {
     if (response.type !== "result") throw new Error("expected result response");
     assertEquals(
       JSON.parse(new TextDecoder().decode(response.response.body ?? new Uint8Array())),
-      { linked: "function" },
+      { linked: "function", middleware: "function" },
     );
   });
 
@@ -82,6 +83,6 @@ testSuite("compiled-binary worker linkage", () => {
 
     assertEquals(response.type, "error");
     if (response.type !== "error") throw new Error("expected error response");
-    assert(response.error.message.includes("_vf_errors_general.mjs"));
+    assertMatch(response.error.message, /_vf_(errors_general|middleware)\.mjs/);
   });
 });
