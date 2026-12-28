@@ -551,6 +551,30 @@ async function fetchSourceModules(
     );
   }
 
+  async function readModuleBytes(response: Response): Promise<Uint8Array<ArrayBuffer>> {
+    try {
+      return await readBoundedResponseBytes(response, received, limits, deadline);
+    } catch (error) {
+      callerSignal?.throwIfAborted();
+      if (
+        error instanceof DependencyArtifactBuildError ||
+        error instanceof DependencyArtifactGraphError
+      ) {
+        throw error;
+      }
+      if (
+        deadline.signal.aborted ||
+        (error instanceof Error && error.name === "AbortError")
+      ) {
+        throw upstreamTimeoutError();
+      }
+      throw new DependencyArtifactBuildError(
+        "upstream_fetch_failed",
+        "Dependency artifact upstream request failed",
+      );
+    }
+  }
+
   async function fetchSourceModule(
     moduleId: string,
   ): Promise<{ module: DependencyArtifactSourceModule; importedIds: string[] }> {
@@ -581,28 +605,7 @@ async function fetchSourceModules(
       );
     }
 
-    let bytes: Uint8Array<ArrayBuffer>;
-    try {
-      bytes = await readBoundedResponseBytes(response, received, limits, deadline);
-    } catch (error) {
-      callerSignal?.throwIfAborted();
-      if (
-        error instanceof DependencyArtifactBuildError ||
-        error instanceof DependencyArtifactGraphError
-      ) {
-        throw error;
-      }
-      if (
-        deadline.signal.aborted ||
-        (error instanceof Error && error.name === "AbortError")
-      ) {
-        throw upstreamTimeoutError();
-      }
-      throw new DependencyArtifactBuildError(
-        "upstream_fetch_failed",
-        "Dependency artifact upstream request failed",
-      );
-    }
+    const bytes = await readModuleBytes(response);
     const code = new TextDecoder().decode(bytes);
     if (looksLikeHtmlContent(code)) {
       throw new DependencyArtifactBuildError(
@@ -634,7 +637,7 @@ async function fetchSourceModules(
   }
 
   async function fetchLevel(moduleIds: readonly string[]): Promise<string[]> {
-    const fetched = new Array<Awaited<ReturnType<typeof fetchSourceModule>>>(moduleIds.length);
+    const fetched: Awaited<ReturnType<typeof fetchSourceModule>>[] = [];
     let nextIndex = 0;
     const work = async (): Promise<void> => {
       while (nextIndex < moduleIds.length) {
@@ -661,7 +664,8 @@ async function fetchSourceModules(
   try {
     let level = [...new Set(entryIds)];
     // One import level at a time, so a module's depth does not depend on timing.
-    for (let depth = 0; level.length > 0; depth++) {
+    let depth = 0;
+    while (level.length > 0) {
       callerSignal?.throwIfAborted();
       if (depth > limits.maxDepth) {
         throw new DependencyArtifactBuildError(
@@ -677,6 +681,7 @@ async function fetchSourceModules(
       }
       const importedIds = await fetchLevel(level);
       level = [...new Set(importedIds)].filter((moduleId) => !modules.has(moduleId));
+      depth++;
     }
     return modules;
   } finally {
