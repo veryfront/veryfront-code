@@ -100,6 +100,25 @@ Other surfaces call the same tools:
   endpoint cannot call integration tools.
 - TypeScript: `createIntegrationClient` from `veryfront/integrations`.
 
+## Disconnect a connection
+
+Run disconnect only when the person asks to remove a connection. Read the
+connection ID and scope (`user` or `project`) from the intended row in
+`integration connections --json`, then pass both explicitly:
+
+```bash
+veryfront integration connections "<NAME>" --project "<PROJECT_SLUG>" --json
+veryfront integration disconnect "<NAME>" --project "<PROJECT_SLUG>" \
+  --connection "<CONNECTION_ID>" --scope "<SCOPE>"
+```
+
+Disconnect requires an explicit `--connection` and removes that connection in the
+selected scope. The result line prints the integration, connection ID, scope,
+and deletion outcome. `Provider revocation unconfirmed. Check access in your
+provider account.` means the provider has not confirmed revocation. Check access
+in your provider account before treating it as revoked. Use `--json` for the
+result envelope, including `providerRevoked`.
+
 ## Recovery
 
 | Signal                                           | Provider effect | Do this                                                                      |

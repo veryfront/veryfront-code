@@ -355,6 +355,9 @@ schedules belong to the platform scheduling API, not to task or workflow
 definitions. Scheduler and runtime-adapter details stay behind the platform API.
 
 Run `veryfront schedule list` or `veryfront schedules` to list local definitions.
+When a definition sets a timezone, the line shows it after the cron expression,
+for example `(30 8 * * 1-5 Europe/Berlin)`. Without a timezone, the line shows
+only the cron expression.
 For a linked project, each line shows the stored schedule status on the main
 branch (`active`, `paused`, or `deleting`) or `[not stored on main]` when no match exists.
 When Cloud reports health and the last run start time, the same line shows
