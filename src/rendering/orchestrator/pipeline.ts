@@ -1,3 +1,8 @@
+import {
+  serverClientBoundaryCacheScope,
+  serverClientBoundaryScope,
+} from "#veryfront/rendering/rsc/server-jsx/config.ts";
+import { isRSCEnabled } from "#veryfront/utils/feature-flags.ts";
 import { getSSRReactRuntimeCacheScope } from "#veryfront/transforms/esm/http-cache-helpers.ts";
 import { isBun, isNode } from "#veryfront/platform/compat/runtime.ts";
 import {
@@ -131,6 +136,8 @@ import {
 } from "#veryfront/transforms/esm/package-registry.ts";
 import {
   type ClientPageIslandPlan,
+  hasUseClientDirective,
+  isAppRouterPath,
   planClientPageIsland,
 } from "#veryfront/rendering/rsc/page-island.ts";
 import { determineClientModuleStrategy } from "#veryfront/rendering/rsc/client-module-strategy.ts";
@@ -487,6 +494,15 @@ export class RenderPipeline {
       config: this.config.config,
       reactPeers,
     });
+  }
+
+  private usesServerClientBoundaries(pageInfo: EntityInfo): boolean {
+    return isRSCEnabled(this.config.config) &&
+      isAppRouterPath(
+        pageInfo.entity.path,
+        this.config.projectDir,
+        this.config.directories?.app ?? this.config.config?.directories?.app ?? "app",
+      ) && !hasUseClientDirective(pageInfo.entity.content ?? "", pageInfo.entity.path);
   }
 
   private planClientPageIsland(
@@ -1319,11 +1335,17 @@ export class RenderPipeline {
       }
       timing.dataFetch = Math.round(performance.now() - dataFetchStart);
 
-      const mergedOptions = mergeRenderDataOptions(
-        renderInputOptions,
-        dataFetchingProps,
-        resolvedParams,
-      );
+      const clientBoundaries = this.usesServerClientBoundaries(pageInfo);
+      const mergedOptions = {
+        ...mergeRenderDataOptions(renderInputOptions, dataFetchingProps, resolvedParams),
+        clientBoundaries,
+        clientBoundaryScope: clientBoundaries
+          ? serverClientBoundaryScope(
+            renderInputOptions.dependencyPinningSource,
+            renderInputOptions.projectId ?? this.config.projectId ?? this.config.projectDir,
+          )
+          : undefined,
+      };
 
       if (isolatedRender) {
         const ssrStart = performance.now();
@@ -1583,9 +1605,12 @@ export class RenderPipeline {
     options = {
       ...options,
       reactPeers,
-      reactRuntimeCacheScope: reactPeers
-        ? await awaitAbortable(getSSRReactRuntimeCacheScope(reactPeers), options?.abortSignal)
-        : undefined,
+      reactRuntimeCacheScope: serverClientBoundaryCacheScope(
+        reactPeers
+          ? await awaitAbortable(getSSRReactRuntimeCacheScope(reactPeers), options?.abortSignal)
+          : undefined,
+        isRSCEnabled(this.config.config),
+      ),
     };
     const pipelineStartTime = performance.now();
     const timing: Record<string, number> = {};
@@ -1856,6 +1881,11 @@ export class RenderPipeline {
       () => this.resolvePageDataCss(slug, options, projectUpdatedAt, dataResolution),
     );
 
+    const requiresFullDocumentNavigation = pageIslandPlan?.serverLayouts.length ||
+        this.usesServerClientBoundaries(pageInfo)
+      ? true
+      : undefined;
+
     resolvePageDataLog.debug("Resolved page data", {
       slug,
       pagePath,
@@ -1864,7 +1894,7 @@ export class RenderPipeline {
       appPath,
       errorPath,
       isolatedClientPage: pageIslandPlan ? true : undefined,
-      requiresFullDocumentNavigation: pageIslandPlan?.serverLayouts.length ? true : undefined,
+      requiresFullDocumentNavigation,
       headingsCount: headings.length,
       hasCss: !!css,
       cssAction,
@@ -1889,7 +1919,7 @@ export class RenderPipeline {
       appPath,
       errorPath,
       isolatedClientPage: pageIslandPlan ? true : undefined,
-      requiresFullDocumentNavigation: pageIslandPlan?.serverLayouts.length ? true : undefined,
+      requiresFullDocumentNavigation,
       releaseId: options?.releaseId,
       releaseAssetModules: buildReleaseAssetModules(options?.releaseAssetManifest),
       headings,

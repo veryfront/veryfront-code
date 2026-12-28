@@ -153,6 +153,7 @@ function pageRenderContext(
       mdxHeadings: pageBundle.headings ?? [],
     },
     ...(input.options.nonce ? { nonce: input.options.nonce } : {}),
+    ...(input.options.clientBoundaries ? { clientBoundaries: true } : {}),
   };
 }
 

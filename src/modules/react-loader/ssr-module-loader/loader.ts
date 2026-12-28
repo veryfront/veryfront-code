@@ -1,4 +1,8 @@
 import {
+  serverClientBoundaryCacheScope,
+  usesServerClientBoundaries,
+} from "#veryfront/rendering/rsc/server-jsx/config.ts";
+import {
   captureSSRReactRuntimeIdentity,
   getSSRReactRuntimeCacheScope,
 } from "#veryfront/transforms/esm/http-cache-helpers.ts";
@@ -233,7 +237,11 @@ function wasRetainedInProgressTransformLeader(
 async function getMdxEsmCacheVariant(
   options: Pick<
     SSRModuleLoaderOptions,
-    "dependencyPinningCacheKey" | "moduleServerOrigin" | "serverExternalPackages" | "dev"
+    | "dependencyPinningCacheKey"
+    | "moduleServerOrigin"
+    | "serverExternalPackages"
+    | "dev"
+    | "dependencyPinningSource"
   >,
   runtimeScope?: string,
 ): Promise<string | undefined> {
@@ -242,7 +250,10 @@ async function getMdxEsmCacheVariant(
     options.moduleServerOrigin,
     options.serverExternalPackages,
     options.dev,
-    runtimeScope ?? await getSSRReactRuntimeCacheScope(),
+    serverClientBoundaryCacheScope(
+      runtimeScope ?? await getSSRReactRuntimeCacheScope(),
+      usesServerClientBoundaries(options.dependencyPinningSource),
+    ),
   );
 }
 

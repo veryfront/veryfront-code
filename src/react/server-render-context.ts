@@ -7,6 +7,7 @@ import * as React from "react";
  */
 export interface ServerRenderContextValue {
   readonly nonce?: string;
+  readonly clientBoundaryScope?: string;
   readonly registerHeadPayload: (payload: string) => string;
 }
 

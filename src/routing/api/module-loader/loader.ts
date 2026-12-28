@@ -1,4 +1,9 @@
 import {
+  registerClientExports,
+  SERVER_JSX_IMPORT_SOURCE,
+} from "#veryfront/rendering/rsc/server-jsx/source.ts";
+import { isRSCEnabled } from "#veryfront/utils/feature-flags.ts";
+import {
   createApiImportRejection,
   isApiImportRejection,
   wrapApiBuildError,
@@ -2532,9 +2537,21 @@ function buildTranspiledModuleSourceUncached(options: {
   const renderLayoutPaths = options.renderLayoutPaths?.map((layoutPath) =>
     pathHelper.resolve(layoutPath)
   );
-  const sourceSnapshot = workerRender
+  const renderClientBoundaries = workerRender && isRSCEnabled(config);
+  const contentSource = workerRender
     ? withCompiledContent(projectSource, projectDir, options.renderContent)
     : projectSource;
+  const read = async (path: string) => {
+    const file = await contentSource.read(path);
+    if (!/\.(?:tsx?|jsx?|mjs)$/.test(file.logicalPath)) return file;
+    return {
+      ...file,
+      contents: await registerClientExports(file.contents, file.logicalPath, projectDir, "worker"),
+    };
+  };
+  const sourceSnapshot = renderClientBoundaries
+    ? { ...contentSource, read, readTextFile: async (path: string) => (await read(path)).contents }
+    : contentSource;
   return withSpan(
     "api.buildTranspiledModuleSource",
     async () => {
@@ -2710,7 +2727,7 @@ function buildTranspiledModuleSourceUncached(options: {
         platform: "neutral",
         target: "es2022",
         jsx: "automatic",
-        jsxImportSource: "react",
+        jsxImportSource: renderClientBoundaries ? SERVER_JSX_IMPORT_SOURCE : "react",
         resolveExtensions: [".ts", ".tsx", ".js", ".jsx", ".mjs"],
         // Injection binds only free identifiers and lets esbuild rename either
         // side of a collision. A raw banner would redeclare a route import such
@@ -3140,6 +3157,7 @@ function buildTranspiledModuleSource(
       reusedBuildKind(options),
       options.allowHostTypeScriptConfigReads ? "host-config" : "snapshot-config",
       suppliedConfigKey(options.config),
+      options.workerRender && isRSCEnabled(options.config) ? "rsc-boundaries" : "plain-render",
       suppliedDependenciesKey(options.renderDependencies),
     ]
     : undefined;

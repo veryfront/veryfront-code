@@ -1,3 +1,5 @@
+import { serverClientBoundaryScope } from "#veryfront/rendering/rsc/server-jsx/config.ts";
+import { isRSCEnabled } from "#veryfront/utils/feature-flags.ts";
 import { isBun, isNode } from "#veryfront/platform/compat/runtime.ts";
 import {
   captureLocalReactPeers,
@@ -30,7 +32,10 @@ import {
   headMetaSingletonKeyFromRecord,
 } from "#veryfront/html/managed-head-protocol.ts";
 import type { ReleaseAssetManifest } from "#veryfront/release-assets/manifest-schema.ts";
-import { getPreviewStylesheetLink } from "#veryfront/html/dev-scripts.ts";
+import {
+  getPreviewStylesheetLink,
+  getProdScripts as getRscProdScripts,
+} from "#veryfront/html/dev-scripts.ts";
 import {
   shouldUnwrapAppRouterDocumentLayout,
   unwrapAppRouterDocumentLayout,
@@ -210,6 +215,8 @@ async function renderAppRouteToHTMLWithInternals(
     dependencyPinningConfiguredVersions: dependencySnapshot.configuredVersions,
   };
   const pageSource = await adapter.fs.readFile(pageFile);
+  const clientPage = hasUseClientDirective(pageSource, pageFile);
+  const clientBoundaries = isRSCEnabled(config) && !clientPage;
   const Page = await internals.componentLoader(
     pageSource,
     pageFile,
@@ -292,7 +299,20 @@ async function renderAppRouteToHTMLWithInternals(
   // built page on the framework's placeholder title.
   const { result: htmlInner, head: requestHead } = await runWithHeadCollector(
     (renderContext) =>
-      renderToStringAdapter(element, { reactVersion, reactPeers, renderContext }, adapter),
+      renderToStringAdapter(
+        element,
+        {
+          reactVersion,
+          reactPeers,
+          renderContext: {
+            ...renderContext,
+            clientBoundaryScope: clientBoundaries
+              ? serverClientBoundaryScope(dependencyPinningSource, projectDir)
+              : undefined,
+          },
+        },
+        adapter,
+      ),
   );
   const committedHead = resolveCommittedHeadFromHTML(htmlInner, requestHead);
   const title = committedHead?.title ?? "Veryfront App";
@@ -311,7 +331,7 @@ async function renderAppRouteToHTMLWithInternals(
     dependencyPinningConfiguredVersions: dependencySnapshot.configuredVersions,
     releaseAssetManifest,
   });
-  const hydrationData = clientPageIsland || hasUseClientDirective(pageSource)
+  const hydrationData = clientPageIsland || clientPage || clientBoundaries
     ? generateHydrationData(
       slug,
       {},
@@ -328,6 +348,7 @@ async function renderAppRouteToHTMLWithInternals(
         forceProductionScripts: true,
         nestedLayouts: clientPageIsland?.clientLayouts ?? layoutDescriptors,
         isolatedClientPage: Boolean(clientPageIsland),
+        clientBoundaries,
         dependencyPinningCacheKey: dependencySnapshot.cacheKey,
       },
       { pretty: false },
@@ -373,7 +394,7 @@ async function renderAppRouteToHTMLWithInternals(
 <body>
 ${hydrationDataScript}
   <div id="root">${htmlInner}</div>
-${hydrationData ? getProdScripts(slug) : ""}
+${clientBoundaries ? getRscProdScripts(slug) : hydrationData ? getProdScripts(slug) : ""}
 </body>
 </html>`;
 }

@@ -1,3 +1,4 @@
+import { appendDependencyPinningVersion } from "#veryfront/html/hydration-script-builder/runtime/module-urls.ts";
 // Experimental client-side hydrator for RSC "use client" boundaries
 // Minimal: hydrate default export without props in dev
 
@@ -6,6 +7,7 @@ import { base64urlEncode } from "#veryfront/utils/base64url.ts";
 import type * as ReactTypes from "react";
 import {
   appendClientModuleDependencyPins,
+  appendClientModuleVersion,
   buildClientModuleUrl,
   buildRSCTransportHeaders,
   type ClientModuleStrategy,
@@ -13,6 +15,7 @@ import {
   getHydrationReactImportSpecifiers,
   readHydrationData,
   resolveClientModuleStrategy,
+  resolveReleaseAssetModuleUrl,
 } from "./client-module-strategy.ts";
 import {
   materializeClientBoundaryChildren,
@@ -93,7 +96,7 @@ export function parseClientRef(ref: string): ParsedClientRef | null {
     return { rel: `/${m[1] || ""}`, exportName: m[2] || "default" };
   }
 
-  const direct = ref.match(/^(\/_veryfront\/[^#]+)#([\w$.-]+)$/);
+  const direct = ref.match(/^(\/(?:_veryfront|_vf_modules)\/[^#]+)#([\w$.-]+)$/);
   if (direct) {
     return { moduleUrl: direct[1], exportName: direct[2] || "default" };
   }
@@ -202,6 +205,13 @@ export function resolveClientBoundaryModuleUrl(
   strategy: ClientModuleStrategy,
   releaseAssetModules?: ClientRuntimeHydrationData["releaseAssetModules"],
 ): string | null {
+  if (reference.moduleUrl?.startsWith("/_vf_modules/")) {
+    return resolveReleaseAssetModuleUrl(releaseAssetModules, reference.moduleUrl) ??
+      appendDependencyPinningVersion(
+        appendClientModuleVersion(reference.moduleUrl, manifest.hash),
+        manifest,
+      );
+  }
   if (reference.moduleUrl) {
     return appendClientModuleDependencyPins(
       reference.moduleUrl,
@@ -237,6 +247,12 @@ export function selectTopLevelClientBoundaries(doc: Document): HTMLElement[] {
   });
 }
 
+function isHydratableComponent(value: unknown): boolean {
+  if (typeof value === "function") return true;
+  const type = value && typeof value === "object" && (value as { $$typeof?: symbol }).$$typeof;
+  return type === Symbol.for("react.memo") || type === Symbol.for("react.forward_ref");
+}
+
 export async function hydrateAllClientBoundaries(doc: Document = document): Promise<void> {
   let manifest: HydrationManifest | null = null;
 
@@ -252,7 +268,6 @@ export async function hydrateAllClientBoundaries(doc: Document = document): Prom
   }
 
   const nodes = selectTopLevelClientBoundaries(doc);
-
   try {
     const lastHash = globalThis.__VF_MANIFEST_HASH;
     const needsHydrate = nodes.some((el) => el.dataset?.hydrated !== "true");
@@ -309,7 +324,7 @@ export async function hydrateAllClientBoundaries(doc: Document = document): Prom
     if (!mod) continue;
 
     const Cmp = mod[parsed.exportName] ?? mod.default;
-    if (typeof Cmp !== "function") continue;
+    if (!isHydratableComponent(Cmp)) continue;
 
     try {
       const root: ReactRoot = createRoot(el);
@@ -330,8 +345,9 @@ export async function hydrateAllClientBoundaries(doc: Document = document): Prom
         async (componentId) => {
           const moduleEntry = manifest.modules.find((entry) => entry.id === componentId);
           const componentUrl = manifest.components?.[componentId];
-          const clientRef = moduleEntry?.clientRef ??
-            (componentUrl ? `${componentUrl}#default` : undefined);
+          const clientRef = componentId.startsWith("/_vf_modules/")
+            ? componentId
+            : moduleEntry?.clientRef ?? (componentUrl ? `${componentUrl}#default` : undefined);
           if (!clientRef) return null;
 
           const childReference = parseClientRef(clientRef);
@@ -344,7 +360,7 @@ export async function hydrateAllClientBoundaries(doc: Document = document): Prom
           );
           if (!childModule) return null;
           const Child = childModule[childReference.exportName] ?? childModule.default;
-          return typeof Child === "function" ? Child : null;
+          return isHydratableComponent(Child) ? Child : null;
         },
       );
       const tree = await wrapWithRouterProvider(

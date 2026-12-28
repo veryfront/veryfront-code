@@ -171,6 +171,8 @@ defineConfig({
 });
 ```
 
+With `experimental.rsc: true`, an App Router server page can render interactive components from modules marked `"use client"`. The server page stays on the server and each client boundary receives its serializable props in the browser. Use serializable values for props, and pass text, HTML elements, or other client components as children of a client boundary. Enable RSC for this pattern. With RSC disabled, a server page does not hydrate its own client boundaries. Use a client page for whole-page interactivity in that mode.
+
 Layout rendering now always uses the secure ESM path. If an existing
 configuration contains `experimental.esmLayouts: false`, remove that setting;
 the `false` value is no longer supported. `experimental.esmLayouts: true` may

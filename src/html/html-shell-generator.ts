@@ -129,7 +129,8 @@ function generateModulePreloadHints(
     isLocalProject: options.isLocalProject,
     environment: options.environment,
   });
-  const serverOwnsAppRouterPage = clientModuleStrategy === "rsc-module" &&
+  const serverOwnsAppRouterPage =
+    (clientModuleStrategy === "rsc-module" || options.clientBoundaries) &&
     options.isolatedClientPage !== true &&
     (relativePagePath === appRouterRoot || relativePagePath.startsWith(`${appRouterRoot}/`));
 
@@ -317,15 +318,21 @@ async function generateHTMLShellPartsImpl(
     });
   }
 
-  const modeScripts = useDevScripts
-    ? getDevScripts(meta.slug || "", options.config, params, props, nonce, {
-      skipDevHMR,
-      skipErrorLogger,
-      // Preview renders user-facing output, so it must not be marked as a
-      // development render even though it serves the dev scripts for HMR.
-      skipDevFlag: isPreviewMode,
-    })
-    : getProdScriptsForPath(prodHydrationModulePath ?? getProdHydrationModulePath(), nonce);
+  const modeScripts =
+    (useDevScripts
+      ? getDevScripts(meta.slug || "", options.config, params, props, nonce, {
+        skipDevHMR,
+        skipErrorLogger,
+        // Preview renders user-facing output, so it must not be marked as a
+        // development render even though it serves the dev scripts for HMR.
+        skipDevFlag: isPreviewMode,
+      })
+      : getProdScriptsForPath(prodHydrationModulePath ?? getProdHydrationModulePath(), nonce)) +
+    (options.clientBoundaries
+      ? `<script type="module" src="/_veryfront/rsc/client.js?hydrate=1"${
+        buildNonceAttribute(nonce)
+      }></script>`
+      : "");
 
   const modeStyles = useDevScripts ? getErrorOverlayStyles(nonce) : "";
 

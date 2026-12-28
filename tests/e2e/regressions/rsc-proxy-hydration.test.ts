@@ -129,6 +129,64 @@ export default function Page() {
   );
 }
 
+async function writeServerCounterApp(
+  projectDir: string,
+  asyncPage: boolean,
+): Promise<void> {
+  await writeClientApp(
+    projectDir,
+    LOCAL_RSC_CONFIG_SOURCE,
+    `import { Counter } from "../components/Counter.tsx";
+import ClientFrame from "../components/ClientFrame.tsx";
+${asyncPage ? 'import { loadMessage } from "../lib/db.ts";' : ""}
+export default ${asyncPage ? "async " : ""}function Page() {
+  const message = ${asyncPage ? "await loadMessage()" : '"Server ready"'};
+  return <main><p id="server-message">{message}</p><Counter initialCount={3}/><ClientFrame><Counter initialCount={7} id="nested-counter" /></ClientFrame></main>;
+}`,
+  );
+  await mkdir(join(projectDir, "components"), { recursive: true });
+  await mkdir(join(projectDir, "lib"), { recursive: true });
+  await writeTextFile(
+    join(projectDir, "lib", "db.ts"),
+    `export async function loadMessage() { return "Server ready"; }`,
+  );
+  await writeTextFile(
+    join(projectDir, "components", "Counter.tsx"),
+    `"use client";
+import { useEffect, useState } from "react";
+type CounterProps = { initialCount: number; id?: string };
+function Counter({ initialCount, id = "counter" }: CounterProps) {
+  const [count, setCount] = useState(initialCount);
+  const [hydrated, setHydrated] = useState(false);
+  useEffect(() => setHydrated(true), []);
+  return <button id={id} data-hydrated={hydrated ? "yes" : "no"} onClick={() => setCount(value => value + 1)}>Count: {count}</button>;
+}
+export { Counter, CounterProps };`,
+  );
+  await writeTextFile(
+    join(projectDir, "components", "ClientFrame.tsx"),
+    `"use client";
+export default ({ children }) => <section>{children}</section>;`,
+  );
+}
+
+async function assertServerCounterHydration(
+  page: import("npm:playwright").Page,
+): Promise<void> {
+  assertEquals(await page.textContent("#server-message"), "Server ready");
+  await page.waitForSelector('#counter[data-hydrated="yes"]', {
+    timeout: 15_000,
+  });
+  assertEquals(await page.textContent("#counter"), "Count: 3");
+  await page.click("#counter");
+  await page.waitForFunction(() => document.querySelector("#counter")?.textContent === "Count: 4");
+  await page.waitForSelector('#nested-counter[data-hydrated="yes"]', { timeout: 15_000 });
+  assertEquals(await page.textContent("#nested-counter"), "Count: 7");
+  await page.click("#nested-counter");
+  await page.waitForFunction(() => document.querySelector("#nested-counter")?.textContent === "Count: 8");
+  assertEquals(await page.textContent("#server-message"), "Server ready");
+}
+
 async function writeSsrCounterApp(projectDir: string): Promise<void> {
   await writeTextFile(
     join(projectDir, "veryfront.config.js"),
@@ -601,6 +659,64 @@ describe(
         await browser.close();
       }
     });
+
+    for (const asyncPage of [false, true]) {
+      for (const environment of ["local", "preview"] as const) {
+        it(`hydrates a client boundary inside a ${asyncPage ? "async" : "sync"} server page (${environment})`, async () => {
+          const browser = await launchChromium();
+          if (!browser) {
+            throw new Error(
+              "Chromium is required for server boundary regression coverage",
+            );
+          }
+          try {
+            await withTestContext("rsc-server-boundary", async (context) => {
+              await writeServerCounterApp(context.projectDir, asyncPage);
+              if (environment === "preview") {
+                await withHostedBrowserPage(
+                  browser,
+                  context,
+                  "dedicated",
+                  getHostedHeaders("preview"),
+                  async (page, diagnostics, response) => {
+                    assertEquals(response.status(), 200);
+                    await assertServerCounterHydration(page);
+                    assertEquals(getBrowserDiagnosticMessages(diagnostics), []);
+                  },
+                );
+                return;
+              }
+              const port = await context.allocatePort();
+              const server = await startProductionServer({
+                projectDir: context.projectDir,
+                port,
+                bindAddress: "127.0.0.1",
+                defaultProjectSlug: context.projectId,
+                defaultProjectId: context.projectId,
+                localProjects: { [context.projectId]: context.projectDir },
+              });
+              context.trackResource(server);
+              await server.ready;
+              await registerTailwindExtension();
+              await waitForReady(port);
+              const browserContext = await browser.newContext();
+              try {
+                const page = await browserContext.newPage();
+                const diagnostics = captureBrowserDiagnostics(page);
+                const response = await page.goto(`http://127.0.0.1:${port}/`);
+                assertEquals(response?.status(), 200);
+                await assertServerCounterHydration(page);
+                assertEquals(getBrowserDiagnosticMessages(diagnostics), []);
+              } finally {
+                await browserContext.close();
+              }
+            });
+          } finally {
+            await browser.close();
+          }
+        });
+      }
+    }
 
     it("server-renders and hydrates an SSR client page without browser errors", async () => {
       const browser = await launchChromium();

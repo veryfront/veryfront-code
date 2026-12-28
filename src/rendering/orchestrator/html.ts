@@ -461,6 +461,7 @@ export class HTMLGenerator {
       pagePath,
       projectDir: this.config.projectDir,
       isClientPage,
+      clientBoundaries: context.options?.clientBoundaries,
       params: context.options?.params,
       environment: context.options?.environment,
       isLocalProject: this.config.isLocalProject === true,
@@ -922,6 +923,7 @@ export class HTMLGenerator {
       // in the same app-router error boundary that rendered error.tsx on the server.
       errorPath: context.options?.errorPath,
       isolatedClientPage: context.options?.clientPageIsland ? true : undefined,
+      clientBoundaries: context.options?.clientBoundaries,
       layoutProps: hydrationLayoutProps,
       pagePath,
       pageType,

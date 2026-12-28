@@ -1,3 +1,5 @@
+import { isRSCEnabled } from "#veryfront/utils/feature-flags.ts";
+import { serverClientBoundaryCacheScope } from "#veryfront/rendering/rsc/server-jsx/config.ts";
 import { captureLocalReactPeers } from "#veryfront/platform/compat/react-paths.ts";
 import { isBun, isNode } from "#veryfront/platform/compat/runtime.ts";
 import { getRuntimeModuleLoader } from "#veryfront/platform/adapters/module-loader.ts";
@@ -425,9 +427,10 @@ export class Renderer {
         const reactPeers = (!isNode && !isBun) || getRuntimeModuleLoader(ctx.adapter)
           ? undefined
           : options?.reactPeers ?? captureLocalReactPeers();
-        const reactRuntimeCacheScope = reactPeers
-          ? await getSSRReactRuntimeCacheScope(reactPeers)
-          : undefined;
+        const reactRuntimeCacheScope = serverClientBoundaryCacheScope(
+          reactPeers ? await getSSRReactRuntimeCacheScope(reactPeers) : undefined,
+          isRSCEnabled(ctx.config),
+        );
         const releaseManifest = await this.resolveReleaseAssetManifest(ctx, options);
         const effectiveCtx = this.withManifestCachePrefix(ctx, releaseManifest);
         const dependencyPinningSource = options?.dependencyPinningSource ??

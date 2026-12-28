@@ -1,3 +1,7 @@
+import {
+  serverClientBoundaryCacheScope,
+  usesServerClientBoundaries,
+} from "#veryfront/rendering/rsc/server-jsx/config.ts";
 import type { LocalReactPeerSnapshot } from "#veryfront/platform/compat/react-paths.ts";
 import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/dependency-snapshot.ts";
 import {
@@ -354,11 +358,14 @@ async function transformModuleWithDepsUnmemoized(
   config = {
     ...config,
     reactPeers: config.reactPeers ?? captured!.peers,
-    runtimeScope: captured
-      ? (config.runtimeScope === undefined
-        ? await captured.scope
-        : `${config.runtimeScope}\0${await captured.scope}`)
-      : config.runtimeScope ?? await getSSRReactRuntimeCacheScope(config.reactPeers),
+    runtimeScope: serverClientBoundaryCacheScope(
+      captured
+        ? (config.runtimeScope === undefined
+          ? await captured.scope
+          : `${config.runtimeScope}\0${await captured.scope}`)
+        : config.runtimeScope ?? await getSSRReactRuntimeCacheScope(config.reactPeers),
+      usesServerClientBoundaries(config.dependencyPinningSource),
+    ),
   };
   const ownsCycleManifest = cycleManifest === undefined;
   let sourceGraph = cycleManifest ? sourceGraphByCycleManifest.get(cycleManifest) : undefined;
@@ -901,11 +908,14 @@ export async function loadModule(
   config = {
     ...config,
     reactPeers: config.reactPeers ?? captured!.peers,
-    runtimeScope: captured
-      ? (config.runtimeScope === undefined
-        ? await captured.scope
-        : `${config.runtimeScope}\0${await captured.scope}`)
-      : config.runtimeScope ?? await getSSRReactRuntimeCacheScope(config.reactPeers),
+    runtimeScope: serverClientBoundaryCacheScope(
+      captured
+        ? (config.runtimeScope === undefined
+          ? await captured.scope
+          : `${config.runtimeScope}\0${await captured.scope}`)
+        : config.runtimeScope ?? await getSSRReactRuntimeCacheScope(config.reactPeers),
+      usesServerClientBoundaries(config.dependencyPinningSource),
+    ),
   };
   const tmpDir = await getModuleCacheDir(config);
   const localAdapter = await getLocalAdapter();

@@ -96,6 +96,39 @@ describe("transforms/pipeline/context", () => {
       assertEquals(ctx.jsxImportSource, "react");
     });
 
+    it("selects the boundary runtime only for RSC-enabled project SSR modules", () => {
+      const enabled = {
+        projectId: "test",
+        ssr: true,
+        dependencyPinningSource: {
+          projectDir: "/project",
+          config: { experimental: { rsc: true } },
+        },
+      };
+      assertEquals(
+        createTransformContextSync("code", "/project/app/page.tsx", "/project", "hash", enabled)
+          .jsxImportSource,
+        "veryfront/head",
+      );
+      assertEquals(
+        createTransformContextSync("code", "/project/app/page.tsx", "/project", "hash", {
+          ...enabled,
+          ssr: false,
+        }).jsxImportSource,
+        "react",
+      );
+      assertEquals(
+        createTransformContextSync("code", "/project/app/page.tsx", "/project", "hash", {
+          ...enabled,
+          dependencyPinningSource: {
+            projectDir: "/project",
+            config: { experimental: { rsc: false } },
+          },
+        }).jsxImportSource,
+        "react",
+      );
+    });
+
     it("preserves the module-loading abort signal", () => {
       const controller = new AbortController();
       const ctx = createTransformContextSync("code", "/file.tsx", "/project", "hash", {

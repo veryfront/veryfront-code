@@ -25,6 +25,7 @@ export interface ClientRuntimeHydrationData {
   /** Production release asset URLs keyed by source module path. */
   releaseAssetModules?: Record<string, string>;
   isolatedClientPage?: boolean;
+  clientBoundaries?: boolean;
   dev?: boolean;
   /** React version used for both server rendering and browser hydration. */
   reactVersion?: string;

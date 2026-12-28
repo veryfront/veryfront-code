@@ -139,7 +139,12 @@ function trimBoundarySlashes(value: string): string {
 export function isServerOwnedAppRouterPage(
   data: Pick<
     PageDataPayload,
-    "appRouterRoot" | "clientModuleStrategy" | "isClientPage" | "isolatedClientPage" | "pagePath"
+    | "appRouterRoot"
+    | "clientModuleStrategy"
+    | "isClientPage"
+    | "isolatedClientPage"
+    | "pagePath"
+    | "clientBoundaries"
   >,
 ): boolean {
   const normalizedAppRouterRoot = trimBoundarySlashes(
@@ -147,7 +152,7 @@ export function isServerOwnedAppRouterPage(
   );
   const appRouterRoot = normalizedAppRouterRoot || "app";
 
-  return data.clientModuleStrategy === "rsc-module" &&
+  return (data.clientModuleStrategy === "rsc-module" || data.clientBoundaries === true) &&
     isAppRouterPath(data.pagePath, appRouterRoot) &&
     data.isolatedClientPage !== true &&
     data.isClientPage !== true;

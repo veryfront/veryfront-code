@@ -512,3 +512,11 @@ export function Head({ children }: { children: React.ReactNode }): React.ReactEl
 }
 
 export { RouterProvider as Router };
+
+// The SSR compiler links these through this existing React runtime module.
+export {
+  Fragment,
+  jsx,
+  jsxs,
+  registerClientComponent,
+} from "#veryfront/rendering/rsc/server-jsx/jsx-runtime.ts";

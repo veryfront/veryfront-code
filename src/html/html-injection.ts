@@ -59,6 +59,7 @@ export interface InjectHTMLContentOptions {
   projectDir?: string;
   /** Whether the page has 'use client' directive */
   isClientPage?: boolean;
+  clientBoundaries?: boolean;
   /**
    * Route params from the initial match, seeded into the 'use client' hydration
    * payload so full-HTML-document client pages hydrate with their params
@@ -187,7 +188,9 @@ export function injectHTMLContent(
   const hasBodyOpen = /<body\b[^>]*>/i.test(html);
   const hasBodyClose = /<\/body>/i.test(html);
 
-  const clientPagePath = options.isClientPage === true ? options.pagePath : undefined;
+  const clientPagePath = options.isClientPage === true || options.clientBoundaries
+    ? options.pagePath
+    : undefined;
   const dependencyPinningCacheKey = options.dependencyPinningCacheKey?.startsWith("on:")
     ? options.dependencyPinningCacheKey
     : undefined;
@@ -205,7 +208,8 @@ export function injectHTMLContent(
         ? {
           pagePath: toProjectRelativePath(clientPagePath, options.projectDir),
           slug: options.slug,
-          isClientPage: true,
+          isClientPage: options.isClientPage === true,
+          ...(options.clientBoundaries ? { clientBoundaries: true } : {}),
           params: options.params ?? {},
           clientModuleStrategy: determineClientModuleStrategy({
             isLocalProject: options.isLocalProject ?? options.mode === "development",
@@ -249,7 +253,9 @@ export function injectHTMLContent(
     html = html.replace(/{{\s*devScripts\s*}}/gi, "");
     html = html.replace(/{{\s*devStyles\s*}}/gi, "");
 
-    const prodScripts = options.prodHydrationModulePath
+    const prodScripts = options.clientBoundaries
+      ? getProdScripts(options.slug, options.nonce)
+      : options.prodHydrationModulePath
       ? getProdScriptsForPath(options.prodHydrationModulePath, options.nonce)
       : getProdScripts(options.slug, options.nonce);
     const hasProdScriptsPlaceholder = /{{\s*prodScripts\s*}}/i.test(html);
