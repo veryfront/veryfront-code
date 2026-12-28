@@ -208,6 +208,19 @@ describe("rendering/app-route-resolver", () => {
       assertEquals(result?.entity.slug, "about");
     });
 
+    it("opens a directory's index file at the directory", async () => {
+      const page = "export default () => null;";
+      const adapter = createMockAdapter(
+        new Map([["/project/app/index.tsx", page], ["/project/app/deep/index.tsx", page]]),
+        new Set(["/project/app", "/project/app/deep"]),
+      );
+
+      for (const slug of ["", "deep"]) {
+        assertExists(await getAppRouteEntity("/project", slug, adapter), slug);
+      }
+      assertEquals(await getAppRouteEntity("/project", "deep/index", adapter), null);
+    });
+
     it("should resolve .tsx page files", async () => {
       const files = new Map([
         ["/project/app/dashboard/page.tsx", `export default function Dashboard() {}`],

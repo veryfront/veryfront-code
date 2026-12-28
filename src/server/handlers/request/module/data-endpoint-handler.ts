@@ -15,7 +15,7 @@ import {
 } from "#veryfront/server/handlers/utils/dependency-snapshot-protocol.ts";
 import { createApplicationRequestHeaders } from "#veryfront/security/http/application-request.ts";
 import { resolveSSRControlOutcome } from "#veryfront/rendering/ssr-outcome.ts";
-import { shouldHideRouteInProduction } from "../route-visibility-policy.ts";
+import { isPageAddress, shouldHideRouteInProduction } from "../route-visibility-policy.ts";
 
 const DATA_ENDPOINT_PREFIX = "/_veryfront/data/";
 
@@ -38,8 +38,8 @@ export function handleDataEndpoint(
 
         // Mirrors the dot-segment rejection the SSR handler applies before
         // rendering the same slug; this endpoint reaches renderPage too.
-        if (shouldHideRouteInProduction(ctx, encSlug)) {
-          serverLogger.warn("[data-endpoint] Dot path blocked in production", { pathname });
+        if (!isPageAddress(encSlug) || shouldHideRouteInProduction(ctx, encSlug)) {
+          serverLogger.warn("[data-endpoint] Not a page address", { pathname });
           const builder = createResponseBuilder(ctx)
             .withCORS(req, ctx.securityConfig?.cors)
             .withSecurity(ctx.securityConfig ?? undefined, req);

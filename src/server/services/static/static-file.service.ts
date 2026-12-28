@@ -236,7 +236,9 @@ export class StaticFileService {
       candidates.push({ path: normalized, source });
     };
 
-    if (!options.isLocalProject) {
+    // A slash at the end names a folder, not a file.
+    const namesFolder = normalizedPath.endsWith("/");
+    if (!options.isLocalProject && !namesFolder) {
       const manifestPath = await this.resolveManifestAsset(normalizedPath, options, fs);
       if (manifestPath) addCandidate(manifestPath, "manifest");
     }
@@ -252,7 +254,7 @@ export class StaticFileService {
         { root: publicRoot, source: "public" },
       ];
 
-    for (const { root, source } of dirs) {
+    for (const { root, source } of namesFolder ? [] : dirs) {
       const absPath = normalizePath(joinPath(root, normalizedPath));
       if (isWithinDirectory(root, absPath)) addCandidate(absPath, source);
     }

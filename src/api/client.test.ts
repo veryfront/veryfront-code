@@ -504,6 +504,53 @@ describe("contract response decoding", () => {
     }
   });
 
+  it("reads masked environment variable metadata and reports missing lookup keys", async () => {
+    const { readVeryfrontApiResponse } = await import(
+      "#veryfront/platform/adapters/veryfront-api-transport.ts"
+    );
+    const { createRuntimeApi } = await import("./runtime.generated.ts");
+    const variable = {
+      id: "33333333-3333-4333-8333-333333333333",
+      key: "DATABASE_URL",
+      value: "********",
+      has_value: true,
+      secret: true,
+      created_at: "2026-01-01T10:00:00.000Z",
+      updated_at: "2026-01-02T10:00:00.000Z",
+    } satisfies ApiResult<"getEnvironmentVariable", false>;
+    const lookup = {
+      data: [variable],
+      missing: ["CACHE_URL"],
+    } satisfies ApiResult<"lookupEnvironmentVariables", false>;
+    const path = {
+      project_reference: "my-project",
+      environment_id: "22222222-2222-4222-8222-222222222222",
+    };
+    const base = `/projects/my-project/environments/${path.environment_id}`;
+    const api = createRuntimeApi({
+      transport: {
+        request(route, init = {}) {
+          assertEquals(init.method, "GET");
+          const single = route === `${base}/variables/DATABASE_URL`;
+          if (!single) assertEquals(route, `${base}/variable-keys?keys=DATABASE_URL%2CCACHE_URL`);
+          return readVeryfrontApiResponse(
+            Response.json(single ? variable : lookup),
+            init,
+            "https://api.veryfront.org" + route,
+          );
+        },
+      },
+    });
+    const found = await api.getEnvironmentVariable({ path: { ...path, key: variable.key } });
+    const result = await api.lookupEnvironmentVariables({
+      path,
+      query: { keys: "DATABASE_URL,CACHE_URL" },
+    });
+    assertEquals(found, variable);
+    assertEquals(result.data, [variable]);
+    assertEquals(result.missing, ["CACHE_URL"]);
+  });
+
   it("preserves both snapshot spellings and native payloads on worker claims and renewals", async () => {
     const timestamps = {
       created_at: "2026-01-01T00:00:00.123Z",
@@ -548,6 +595,77 @@ describe("contract response decoding", () => {
           snapshot === dual ? 60 : undefined,
         );
       }
+    }
+  });
+
+  it("decodes schedule health and keeps nested values alongside the flat fields", async () => {
+    const { readVeryfrontApiResponse } = await import(
+      "#veryfront/platform/adapters/veryfront-api-transport.ts"
+    );
+    const { createExecutionApi } = await import("./execution.generated.ts");
+    // Selected fields from a schedule response with a staleness budget configured.
+    const record = {
+      schedule: "0 6 * * *",
+      cron: "0 6 * * *",
+      runtime_target_kind: "environment",
+      runtime_target_environment_id: "22222222-2222-4222-8222-222222222222",
+      runtime_target_branch_id: null,
+      runtime_target: {
+        kind: "environment",
+        environment_id: "22222222-2222-4222-8222-222222222222",
+        branch_id: null,
+      },
+      concurrency_policy: "Forbid",
+      concurrency: { policy: "Forbid" },
+      health: { max_staleness_seconds: 86400 },
+      health_status: {
+        state: "healthy",
+        evaluated_at: "2026-12-27T13:42:06.732Z",
+        age_seconds: null,
+        last_run_at: "2026-12-27T06:00:24.636244Z",
+      },
+      next_run_at: "2026-12-28T06:00:00.000Z",
+    } as const;
+    let createStatus = 201;
+    const api = createExecutionApi({
+      transport: {
+        request(path, init = {}) {
+          const created = init.method === "POST";
+          const readBody = path.endsWith("/schedules") ? { data: [record] } : record;
+          const body = created ? { schedule: record } : readBody;
+          return readVeryfrontApiResponse(
+            Response.json(body, { status: created ? createStatus : 200 }),
+            init,
+            "https://api.veryfront.org" + path,
+          );
+        },
+      },
+    });
+    const project = { project_reference: "project" };
+    const path = { ...project, schedule_id: "schedule" };
+    const page = await api.listSchedules({ path: project });
+    const found = await api.getSchedule({ path });
+    const updated = await api.updateSchedule({ path, body: { schedule: record.schedule } });
+    const created = await api.createSchedule({
+      path: project,
+      body: { name: "Daily", target: { kind: "task", id: "daily" }, schedule: record.schedule },
+    });
+    createStatus = 200;
+    const reused = await api.createSchedule({
+      path: project,
+      body: { name: "Daily", target: { kind: "task", id: "daily" }, schedule: record.schedule },
+    });
+    assert(page.data[0]);
+    for (const result of [page.data[0], found, updated, created.schedule, reused.schedule]) {
+      assertEquals(result.cron, result.schedule);
+      assertEquals(result.runtime_target.kind, result.runtime_target_kind);
+      assertEquals(result.runtime_target.environment_id, result.runtime_target_environment_id);
+      assertEquals(result.runtime_target.branch_id, result.runtime_target_branch_id);
+      assertEquals(result.concurrency.policy, result.concurrency_policy);
+      assert(result.health);
+      assertEquals(result.health.max_staleness_seconds, 86400);
+      assertEquals(result.health_status, record.health_status);
+      assertEquals(result.next_run_at, record.next_run_at);
     }
   });
 

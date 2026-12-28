@@ -15,6 +15,34 @@ const files = {
 };
 
 describe("App Router route groups", () => {
+  it("resolves the RSC home and index pages before falling back to an alias", async () => {
+    for (
+      const [home, index] of [
+        ["app/page.tsx", "app/(team)/index/page.tsx"],
+        ["app/(home)/page.tsx", "app/index/page.tsx"],
+      ] as const
+    ) {
+      const mixed = {
+        "app/layout.tsx": files["app/layout.tsx"],
+        [home]: files["app/(home)/page.tsx"],
+        [index]: files["app/(team)/index/page.tsx"],
+      };
+      await withStoredSite(
+        { name: "mixed", router: "app", environment: "production", files: mixed },
+        async (request) => {
+          assertStringIncludes(
+            await (await request("/_veryfront/rsc/render/")).text(),
+            "Home page",
+          );
+          assertStringIncludes(
+            await (await request("/_veryfront/rsc/render/index")).text(),
+            "Index page",
+          );
+        },
+      );
+    }
+  });
+
   for (const environment of ["production", "preview"] as const) {
     const site = { name: "route-groups", router: "app", environment, files } as const;
     it(`serves data by public address in ${environment}`, async () => {

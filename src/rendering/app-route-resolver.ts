@@ -17,6 +17,9 @@ import {
 } from "#veryfront/types/entities/getEntityInfo.ts";
 import {
   containsPathControlCharacters,
+  getAppPageStems,
+  isOrganizingDirectory,
+  isPageFileOf,
   isRouteGroup,
   parseRouteParameterSegment,
   type RouteParameterKind,
@@ -102,10 +105,17 @@ export async function findAppRoutePage<T>(
       // Exact probes still work when a listing lags a newly created file.
       // Check the grouped siblings too before accepting an exact hit.
       let exactMatch: T | null = null;
-      if (!normalizedSlug.split("/").some(isRouteGroup)) {
+      if (!normalizedSlug.split("/").some(isOrganizingDirectory)) {
         exactMatch = resolveExact
           ? await session.awaitOperation(resolveExact)
-          : await tryExactMatch(appRoot, normalizedSlug, normalizedAppDir, session, loadPage);
+          : await tryExactMatch(
+            projectDir,
+            appRoot,
+            normalizedSlug,
+            normalizedAppDir,
+            session,
+            loadPage,
+          );
       }
       try {
         return await matchDirectories(
@@ -127,18 +137,20 @@ export async function findAppRoutePage<T>(
 }
 
 async function tryExactMatch<T>(
+  projectDir: string,
   appRoot: string,
   slug: string,
   virtualRoot: string,
   session: EntityResolutionSession,
   loadPage: PageFileLoader<T>,
 ): Promise<T | null> {
-  const base = slug === "" ? appRoot : join(appRoot, slug);
+  const stems = getAppPageStems(slug).map((stem) => join(appRoot, stem));
 
   if (session.hasResolveFile) {
-    for (const basePath of [`${base}/page`, base]) {
+    for (const basePath of stems) {
       const resolvedPath = await session.resolveFile(basePath);
       if (resolvedPath === null) continue;
+      if (!isPageFileOf(resolvedPath, basePath, projectDir)) continue;
 
       const entity = await loadPage(
         resolvedPath,
@@ -152,7 +164,7 @@ async function tryExactMatch<T>(
     return null;
   }
 
-  const candidates = [`${base}/page`, base].flatMap((stem) =>
+  const candidates = stems.flatMap((stem) =>
     APP_PAGE_EXTENSION_PRIORITY.map((extension) => `${stem}${extension}`)
   );
   for (const candidate of candidates) {
@@ -254,7 +266,7 @@ function* matchingDirectories(
 ): Generator<{ kind: DirectoryKind; paths: string[] }> {
   // An actual group name cannot become an alias via a parameter fallback.
   if (
-    segment && isRouteGroup(segment) &&
+    segment && isOrganizingDirectory(segment) &&
     directories.some(({ entries }) =>
       entries.some((entry) => entry.isDirectory && entry.name === segment)
     )
@@ -275,7 +287,7 @@ function matchingPaths(
   segment: string | undefined,
 ): string[] {
   const candidates = entries.filter((entry) => {
-    if (!entry.isDirectory || isRouteGroup(entry.name)) return false;
+    if (!entry.isDirectory || isOrganizingDirectory(entry.name)) return false;
     if (kind === "literal") return entry.name === segment;
     const parameter = parseRouteParameterSegment(entry.name);
     return parameter?.kind === kind && parameter.suffix === "";
