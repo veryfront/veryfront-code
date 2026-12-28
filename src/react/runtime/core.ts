@@ -243,21 +243,26 @@ export function getNavigationStore(): NavigationStore {
   return store;
 }
 
+const WATCHED_QUERY = Symbol.for("veryfront.router.watchedQuery");
+const INSPECT = Symbol.for("nodejs.util.inspect.custom");
+
 interface WatchedQuery {
   query: Record<string, string>;
   onTaken: () => void;
 }
 
-const WATCHED_QUERY = Symbol.for("veryfront.router.watchedQuery");
-const INSPECT = Symbol.for("nodejs.util.inspect.custom");
+interface QueryValue {
+  query: Record<string, string>;
+  [WATCHED_QUERY]?: WatchedQuery;
+}
 
 /** The watched query of a context value, for the framework's own use: not noted. */
-function getWatchedQuery(value: object): WatchedQuery | undefined {
-  return (value as { [WATCHED_QUERY]?: WatchedQuery })[WATCHED_QUERY];
+function getWatchedQuery(value: QueryValue): WatchedQuery | undefined {
+  return value[WATCHED_QUERY];
 }
 
 /** Call `onTaken` when a component takes `query` from the value. The query itself is unchanged. */
-function withWatchedQuery<T extends { query: Record<string, string> }>(
+function withWatchedQuery<T extends QueryValue>(
   value: T,
   onTaken: (() => void) | undefined,
 ): T {
