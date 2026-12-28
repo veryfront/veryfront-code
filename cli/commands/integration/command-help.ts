@@ -4,7 +4,7 @@ import { INTEGRATION_SUBCOMMANDS } from "./subcommands.ts";
 export const integrationHelp: CommandHelp = {
   name: "integration",
   category: "deploy",
-  description: "Discover, connect, inspect, and call project integration tools",
+  description: "Connect or disconnect integrations and inspect or call tools",
   usage: `veryfront integration <${INTEGRATION_SUBCOMMANDS.join("|")}> [name] [options]`,
   subcommands: INTEGRATION_SUBCOMMANDS,
   options: [

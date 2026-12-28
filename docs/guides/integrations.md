@@ -456,7 +456,9 @@ veryfront integration disconnect gmail --project "$VERYFRONT_PROJECT" \
 ```
 
 Disconnect prints the integration, connection ID, scope, and deletion outcome.
-Use `--json` for the result envelope, which also reports `providerRevoked`.
+If the provider does not confirm revocation, the CLI warns you on the same line.
+Check access in your provider account. Use `--json` for the result envelope,
+which reports the provider confirmation in `providerRevoked`.
 
 Without `--json`, a successful `integration call` prints readable fields,
 record rows, and text content. A failed call prints the error message, available

@@ -288,8 +288,13 @@ export async function handleIntegrationCommand(
         connectCommand(client, requireIntegrationTarget(options)),
       );
     } else if (options.subcommand === "disconnect") {
-      const { id, status } = result as ConnectionDeletion;
-      console.log(`${requireIntegrationTarget(options)}  ${id}  ${options.scope}  ${status}`);
+      const { id, status, providerRevoked } = result as ConnectionDeletion;
+      const warning = providerRevoked
+        ? ""
+        : "  Provider revocation unconfirmed. Check access in your provider account.";
+      console.log(
+        `${requireIntegrationTarget(options)}  ${id}  ${options.scope}  ${status}${warning}`,
+      );
     } else if (options.subcommand === "connect") {
       const target = requireIntegrationTarget(options);
       const status = (result as { status: string }).status;
