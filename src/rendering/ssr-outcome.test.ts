@@ -12,6 +12,7 @@ import {
 } from "#veryfront/errors";
 import type { SSRFailureOutcome } from "./ssr-outcome.ts";
 import {
+  errorBoundaryRendered,
   findSSRControlOutcome,
   isMissingProjectSourceError,
   isSSRBuildFailure,
@@ -77,6 +78,24 @@ function assertSSRFailureOutcome(
 }
 
 describe("ssr-outcome.ts", () => {
+  it("reports the original boundary failure instead of the rendered-response signal", () => {
+    const original = new TypeError("page failed");
+    const html = "<!doctype html><html><body>boundary</body></html>";
+    const signal = errorBoundaryRendered(html, "hash", original);
+    assertSSRFailureOutcome(resolveSSRFailure(signal, { isLocalProject: false }), {
+      kind: "app-router-error-boundary",
+      html,
+      error: original,
+    });
+  });
+
+  it("normalizes non-Error page throws without reporting the boundary signal", () => {
+    const signal = errorBoundaryRendered("boundary", "hash", "page failed");
+    const outcome = resolveSSRFailure(signal, { isLocalProject: false });
+    if (outcome.kind !== "app-router-error-boundary") throw new Error("Expected boundary");
+    assertEquals(outcome.error.message, "page failed");
+  });
+
   describe("findSSRControlOutcome", () => {
     it("finds a branded redirect through cause and AggregateError nodes", () => {
       const wrapped = new AggregateError([

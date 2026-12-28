@@ -52,16 +52,18 @@ interface RedirectResultContext {
 
 interface ErrorBoundarySignal {
   errorBoundaryHtml?: unknown;
+  errorBoundaryCause?: unknown;
 }
 
 /**
  * What a render throws once an App Router error component rendered as the
  * response body: the finished document, answered as an uncached 500.
  */
-export function errorBoundaryRendered(html: string, ssrHash: string): Error {
+export function errorBoundaryRendered(html: string, ssrHash: string, cause: unknown): Error {
   return Object.assign(new Error("app-router-error-boundary-rendered"), {
     errorBoundaryHtml: html,
     errorBoundarySsrHash: ssrHash,
+    errorBoundaryCause: cause instanceof Error ? cause : new Error(String(cause)),
   });
 }
 
@@ -146,10 +148,11 @@ export function resolveSSRFailure(
   const errorObj = error instanceof Error ? error : new Error(String(error));
   const errorBoundaryHtml = (error as ErrorBoundarySignal | undefined)?.errorBoundaryHtml;
   if (typeof errorBoundaryHtml === "string") {
+    const cause = (error as ErrorBoundarySignal).errorBoundaryCause;
     return {
       kind: "app-router-error-boundary",
       html: errorBoundaryHtml,
-      error: errorObj,
+      error: cause instanceof Error ? cause : errorObj,
     };
   }
 

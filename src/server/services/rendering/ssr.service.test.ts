@@ -1,6 +1,11 @@
 import "#veryfront/schemas/_test-setup.ts";
 import "../../../transforms/mdx/compiler/__tests__/content-processor-setup.ts";
-import { assertEquals, assertInstanceOf, assertRejects } from "#veryfront/testing/assert.ts";
+import {
+  assertEquals,
+  assertInstanceOf,
+  assertRejects,
+  assertStrictEquals,
+} from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { SSRService } from "./ssr.service.ts";
 import type { RendererProvider, SSRRenderOptions, SSRRenderResult } from "./ssr.service.ts";
@@ -1500,7 +1505,9 @@ describe("server/services/rendering/ssr.service", () => {
           },
           flush: () => Promise.resolve(true),
         });
-        const boundaryError = Object.assign(new Error("App router render failed"), {
+        const pageError = new TypeError("App router render failed");
+        const boundaryError = Object.assign(new Error("app-router-error-boundary-rendered"), {
+          errorBoundaryCause: pageError,
           errorBoundaryHtml: "<!doctype html><html><body>Error boundary</body></html>",
         });
         const renderError = wrapDataResponseMetadataError(
@@ -1527,7 +1534,8 @@ describe("server/services/rendering/ssr.service", () => {
           assertEquals(result.headers, { "x-error-state": "reported" });
           assertEquals(result.cookies, [{ name: "error-seen", value: "1", path: "/" }]);
           assertEquals(captured.length, 1);
-          assertEquals((captured[0]?.error as Error).message, "App router render failed");
+          assertStrictEquals(captured[0]?.error, pageError);
+          assertEquals(result.cacheStrategy, "no-cache");
           assertEquals(captured[0]?.context, {
             boundary: "ssr.app-router-error-boundary",
             method: "GET",
