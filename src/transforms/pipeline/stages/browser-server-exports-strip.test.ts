@@ -581,13 +581,14 @@ export const { getServerData, other } = loaders;`;
 
         const shared = `const { getServerData, Page } = create("server value");
 export { getServerData, Page as default };`;
-        await stripServerOnlyExports(shared, "pages/shared.tsx");
+        await stripServerOnlyExports(shared, "/srv/projects/site/app/shared/page.tsx");
       } finally {
         console.warn = original;
       }
 
       assertEquals(warnings.length, 1);
-      assertStringIncludes(warnings[0] ?? "", "pages/shared.tsx");
+      assertStringIncludes(warnings[0] ?? "", "app/shared/page.tsx");
+      assertNotIncludes(warnings[0] ?? "", "/srv");
       assertNotIncludes(warnings[0] ?? "", "server value");
     });
 
@@ -2770,6 +2771,29 @@ export function hook() {
 
         assertStringIncludes(result, `{ token }`);
         assertStringIncludes(result, `return token`);
+      });
+
+      it("keeps a declaration that a namespace of the same name reads", async () => {
+        for (
+          const [declaration, name, use] of [
+            [`function Widget() { return "client"; }`, "Widget", "Widget"],
+            [`class Widget { text = "client"; }`, "Widget", "Widget"],
+            [`enum Widget { Text = "client" }`, "Widget", "Widget.Text"],
+            [`function Widget() { return "client"; }`, "Widget.Inner", "Widget"],
+          ]
+        ) {
+          const result = await stripServerOnlyExports(
+            [
+              declaration,
+              `namespace ${name} { globalThis.renderWidget = ${use}; }`,
+              `export function getServerData() { return Widget; }`,
+              `export default function Page() { return null; }`,
+            ].join("\n"),
+            "pages/x.tsx",
+          );
+
+          assertStringIncludes(result, `"client"`);
+        }
       });
 
       it("keeps an import that matches a nested namespace segment", async () => {

@@ -999,7 +999,21 @@ function moduleBindingsRead(body: Node[], excluded: WeakSet<Node>): Set<string> 
     });
   }
   for (const name of nested.flatMap(({ id }) => boundNames(id))) read.add(name);
+  // A namespace adds to the function, class or enum of the same name.
+  for (const { id, body: block } of body.flatMap(declarationsIn).filter(isNamespace)) {
+    const name = nodeName(id);
+    // The body of `namespace A.B` is the namespace `B`.
+    const code = [block].filter(isNode)
+      .flatMap((node) => isNamespace(node) ? [node] : nodesOf(node.body));
+    if (name && freeReferencedIdentifiers({ type: "Program", body: code }, excluded).has(name)) {
+      read.add(name);
+    }
+  }
   return read;
+}
+
+function isNamespace({ type }: Node): boolean {
+  return type === "TSModuleDeclaration";
 }
 
 /** The names that functions, classes and blocks of `body` declare for themselves. */
@@ -2554,7 +2568,8 @@ export async function stripServerOnlyExports(
     logger.warn(
       "A server data function shares a value with browser code, so that value is sent to the browser. " +
         "Declare the function on its own to keep it on the server.",
-      { file: filePath },
+      // The end of the path names the file without the folders of the server.
+      { file: filePath?.split(/[\\/]/).slice(-3).join("/") },
     );
   }
 
