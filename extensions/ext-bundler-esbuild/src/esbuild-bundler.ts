@@ -45,15 +45,33 @@ const ObjectPrototypeHasOwnProperty = Object.prototype.hasOwnProperty;
 const ReflectApply = Reflect.apply;
 const ReflectGetOwnPropertyDescriptor = Reflect.getOwnPropertyDescriptor;
 /**
- * Unexpected service-child deaths tolerated before the adapter gives up.
+ * Unexpected service-child deaths tolerated in one burst.
  *
  * The child can be killed by something outside the process (OOM-kill, a
  * container runtime signal). That is recoverable: esbuild respawns the
  * service once its module state is reset, so it must not poison the process
  * the way foreign ownership does. The budget keeps a crash-looping binary
- * from respawning forever.
+ * from respawning forever. A quiet interval replenishes this budget.
  */
 export const MAX_SERVICE_RESTARTS = 3;
+/** A quiet interval restores the burst budget without restarting the adapter. */
+const SERVICE_RESTART_COOLDOWN_MS = 5 * 60_000;
+let lastUnexpectedServiceLoss: number | null = null;
+
+function refreshServiceRestartBudget(): void {
+  if (
+    lastUnexpectedServiceLoss !== null &&
+    performance.now() - lastUnexpectedServiceLoss >= SERVICE_RESTART_COOLDOWN_MS
+  ) {
+    remainingServiceRestarts = MAX_SERVICE_RESTARTS;
+  }
+}
+
+function restartBudgetError(): Error {
+  return new Error(
+    "[ext-bundler-esbuild] esbuild service exited unexpectedly too often; retry after the restart cooldown",
+  );
+}
 /** How often work may run when the service was replaced. */
 const MAX_ATTEMPTS = 4;
 const childProcess = createRequire(import.meta.url)("node:child_process") as {
@@ -415,16 +433,11 @@ function recoverLostService(): Promise<void> {
       uninstallServiceLossSpawnGuard();
       throw error;
     }
-    uninstallServiceLossSpawnGuard();
+    refreshServiceRestartBudget();
     if (!esbuildServiceLostToAnswer && remainingServiceRestarts <= 0) {
-      throw recordOwnershipError(
-        new Error(
-          `esbuild service exited unexpectedly ${
-            MAX_SERVICE_RESTARTS + 1
-          } times (last: ${esbuildServiceLostDetail})`,
-        ),
-      );
+      throw restartBudgetError();
     }
+    uninstallServiceLossSpawnGuard();
     // The budget is for a binary that keeps crashing, not for an answer that nobody can read.
     if (!esbuildServiceLostToAnswer) remainingServiceRestarts -= 1;
     const detail = esbuildServiceLostDetail;
@@ -530,6 +543,8 @@ function recordUnexpectedManagedServiceLoss(
   // permanent ownership error.
   if (service.expectedClose || service.lossRecorded) return;
   service.lossRecorded = true;
+  refreshServiceRestartBudget();
+  lastUnexpectedServiceLoss = performance.now();
   esbuildServiceLost = true;
   esbuildServiceLostToAnswer = service.answerRefused === true;
   esbuildServiceLostDetail = esbuildServiceLostToAnswer
@@ -604,6 +619,7 @@ export function __resetServiceRecoveryForTests(): void {
   esbuildServiceForeignReplacement = null;
   esbuildServiceGeneration = 0;
   remainingServiceRestarts = MAX_SERVICE_RESTARTS;
+  lastUnexpectedServiceLoss = null;
   uninstallServiceLossSpawnGuard();
 }
 
@@ -987,18 +1003,11 @@ export class EsbuildBundler implements Bundler {
         uninstallServiceLossSpawnGuard();
         throw error;
       }
+      refreshServiceRestartBudget();
       if (
         esbuildServiceLost && !esbuildServiceLostToAnswer && remainingServiceRestarts <= 0
       ) {
-        const error = recordOwnershipError(
-          new Error(
-            `esbuild service exited unexpectedly ${
-              MAX_SERVICE_RESTARTS + 1
-            } times (last: ${esbuildServiceLostDetail})`,
-          ),
-        );
-        uninstallServiceLossSpawnGuard();
-        throw error;
+        throw restartBudgetError();
       }
       let chargedLostService = false;
       if (esbuildServiceLost) {
@@ -1015,7 +1024,7 @@ export class EsbuildBundler implements Bundler {
       ) {
         // A dead managed child within the restart budget is a crash, which a
         // stop resets anyway; only an exhausted budget still means giving up.
-        recordOwnershipError();
+        throw restartBudgetError();
       }
       const ownershipError = esbuildOwnershipError;
       const disposalError = pluginDisposalError;
