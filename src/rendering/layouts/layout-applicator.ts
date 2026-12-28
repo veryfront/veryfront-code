@@ -16,11 +16,13 @@ import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { resolve as resolveContract } from "#veryfront/extensions/contracts.ts";
 import type { ContentProcessor } from "#veryfront/extensions/content/index.ts";
 import type { LayoutComponentCache } from "./utils/component-loader.ts";
+import { buildLayoutComponentCacheKey } from "#veryfront/cache/keys.ts";
 import { applyLayoutsESM } from "./utils/applicator.ts";
 import { resolveAppComponentPath } from "./utils/app-resolver.ts";
 import {
   collectAncestorDirs,
   createErrorBoundary,
+  type RESERVED_COMPONENTS,
   tryLoadReservedInDirs,
 } from "../app-reserved.ts";
 import { resolveRouterModeForPage } from "../router-detection.ts";
@@ -46,6 +48,9 @@ import type {
 } from "#veryfront/rendering/context/render-context.ts";
 
 const logger = rendererLogger.component("layout-applicator");
+
+/** Cached marker for "no reserved component exists" (a miss is not a component). */
+const RESERVED_COMPONENT_MISS: BundledReact.ComponentType = () => null;
 
 /** The framework components that wrap every page. */
 export interface FrameworkProviders {
@@ -586,6 +591,70 @@ export class LayoutApplicator {
     );
   }
 
+  /**
+   * Resolve a reserved component, remembering hits and misses for immutable
+   * release content in the layout component cache. That cache is keyed by
+   * project and `contentSourceId` (`release-<id>`, see computeContentSourceId)
+   * and is invalidated through `clearForProject` like layout components.
+   * Development, local projects and mutable preview/branch sources always read
+   * live.
+   */
+  private async loadReservedComponent(
+    searchDirs: string[],
+    which: keyof typeof RESERVED_COMPONENTS,
+    reactVersion: string,
+    reservedDeps: { loadComponentFromSource: typeof loadComponentFromSource },
+  ): Promise<BundledReact.ComponentType<{ error?: Error; reset?: () => void }> | null> {
+    const cacheable = this.mode === "production" && !this.isLocalProject &&
+      this.environment === "production" && this.contentSourceId.startsWith("release-");
+    const cacheKey = cacheable
+      ? buildLayoutComponentCacheKey(
+        this.projectId,
+        `reserved:${which}:${reactVersion}:${this.dependencyPinningCacheKey ?? ""}:${
+          this.requestUrl?.origin ?? ""
+        }:${searchDirs.join("|")}`,
+        "reserved",
+        this.contentSourceId,
+      )
+      : undefined;
+
+    if (cacheKey) {
+      const cached = this.layoutCache.get(cacheKey);
+      if (cached === RESERVED_COMPONENT_MISS) return null;
+      if (cached) {
+        return cached as BundledReact.ComponentType<{ error?: Error; reset?: () => void }>;
+      }
+    }
+
+    const loaded = await tryLoadReservedInDirs(
+      searchDirs,
+      which,
+      this.projectDir,
+      this.renderModes,
+      this.adapter,
+      this.projectId,
+      this.contentSourceId,
+      reactVersion,
+      this.dependencyPinningCacheKey,
+      this.dependencyPinningDependencies,
+      this.dependencyPinningSource,
+      this.requestUrl?.origin,
+      this.config?.build?.serverExternalPackages,
+      this.signal,
+      reservedDeps,
+      this.dependencyPinningConfiguredVersions,
+      this.reactPeers,
+    );
+
+    if (cacheKey) {
+      this.layoutCache.set(
+        cacheKey,
+        (loaded ?? RESERVED_COMPONENT_MISS) as BundledReact.ComponentType,
+      );
+    }
+    return loaded;
+  }
+
   private async wrapWithReservedComponents(
     pageElement: BundledReact.ReactElement,
     pageFilePath: string,
@@ -609,44 +678,8 @@ export class LayoutApplicator {
           const reservedDeps = { loadComponentFromSource: await this.getComponentSourceLoader() };
 
           const [loadingComp, errorComp] = await Promise.all([
-            tryLoadReservedInDirs(
-              searchDirs,
-              "loading",
-              this.projectDir,
-              this.renderModes,
-              this.adapter,
-              this.projectId,
-              this.contentSourceId,
-              reactVersion,
-              this.dependencyPinningCacheKey,
-              this.dependencyPinningDependencies,
-              this.dependencyPinningSource,
-              this.requestUrl?.origin,
-              this.config?.build?.serverExternalPackages,
-              this.signal,
-              reservedDeps,
-              this.dependencyPinningConfiguredVersions,
-              this.reactPeers,
-            ),
-            tryLoadReservedInDirs(
-              searchDirs,
-              "error",
-              this.projectDir,
-              this.renderModes,
-              this.adapter,
-              this.projectId,
-              this.contentSourceId,
-              reactVersion,
-              this.dependencyPinningCacheKey,
-              this.dependencyPinningDependencies,
-              this.dependencyPinningSource,
-              this.requestUrl?.origin,
-              this.config?.build?.serverExternalPackages,
-              this.signal,
-              reservedDeps,
-              this.dependencyPinningConfiguredVersions,
-              this.reactPeers,
-            ),
+            this.loadReservedComponent(searchDirs, "loading", reactVersion, reservedDeps),
+            this.loadReservedComponent(searchDirs, "error", reactVersion, reservedDeps),
           ]);
 
           if (loadingComp) {

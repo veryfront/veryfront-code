@@ -715,4 +715,155 @@ describe("LayoutApplicator helpers", () => {
     assertEquals(error.message, "Reserved component could not be loaded");
     assertStrictEquals(error.cause, failure);
   });
+
+  describe("reserved component caching", () => {
+    type WrapReserved = {
+      wrapWithReservedComponents(
+        element: React.ReactElement,
+        path: string,
+      ): Promise<React.ReactElement>;
+    };
+    type FallbackProps = { children: React.ReactElement<{ fallback: React.ReactElement }> };
+
+    const reservedFiles = {
+      "/project/app/loading.tsx": "export default function Loading() {}",
+      "/project/app/error.tsx": "export default function ErrorPage() {}",
+    };
+
+    /**
+     * Renders reserved components through fresh applicators that share one
+     * layout cache, as consecutive requests of one runtime do, and records
+     * every file read and component load.
+     */
+    function createReservedRenderer(
+      options: Partial<LayoutApplicationOptions>,
+      files: Record<string, string>,
+      loadComponent: (path: string) => Promise<React.ComponentType<Record<string, unknown>>> = (
+        path,
+      ) =>
+        Promise.resolve(
+          (() => React.createElement("p", null, path)) as React.ComponentType<
+            Record<string, unknown>
+          >,
+        ),
+    ) {
+      __setServerModuleLoaderForTests(() => Promise.resolve({ default: React }));
+      const reads: string[] = [];
+      const loads: string[] = [];
+      const fileAdapter = createAdapter(files);
+      const adapter = {
+        ...fileAdapter,
+        fs: {
+          ...fileAdapter.fs,
+          readFile: (path: string) => {
+            reads.push(path);
+            return fileAdapter.fs.readFile(path);
+          },
+        },
+      } as unknown as RuntimeAdapter;
+      const layoutCache = createLayoutComponentCache();
+      const render = () =>
+        (new LayoutApplicator(
+          {
+            projectDir: "/project",
+            projectId: "project",
+            projectSlug: "project",
+            contentSourceId: "release-1",
+            adapter,
+            config: { react: { version: "19.1.1" } } as VeryfrontConfig,
+            layoutCache,
+            mergedComponents: {},
+            mode: "production",
+            environment: "production",
+            reactVersion: "19.1.1",
+            ...options,
+          },
+          {
+            loadComponentFromSource: (_source, path) => {
+              loads.push(path);
+              return loadComponent(path);
+            },
+          },
+        ) as unknown as WrapReserved).wrapWithReservedComponents(
+          React.createElement("main"),
+          "/project/app/blog/page.tsx",
+        );
+      return { render, reads, loads };
+    }
+
+    it("reuses found reserved components for an immutable release", async () => {
+      const { render, reads, loads } = createReservedRenderer({}, reservedFiles);
+
+      const first = await render();
+      const [firstReads, firstLoads] = [reads.length, loads.length];
+      const second = await render();
+
+      assertEquals(firstLoads, 2);
+      assertEquals(reads.length, firstReads, "the second request must not read reserved files");
+      assertEquals(loads.length, firstLoads, "the second request must not load components");
+      assertStrictEquals(
+        (second.props as FallbackProps).children.props.fallback.type,
+        (first.props as FallbackProps).children.props.fallback.type,
+      );
+    });
+
+    it("remembers that a release has no reserved components", async () => {
+      const { render, reads } = createReservedRenderer({}, {});
+
+      await render();
+      const firstReads = reads.length;
+      const second = await render();
+
+      assertEquals(firstReads > 0, true);
+      assertEquals(reads.length, firstReads);
+      assertEquals(second.type, "main");
+    });
+
+    for (
+      const [name, options] of [
+        ["preview content", { contentSourceId: "preview-main", environment: "preview" }],
+        ["development mode", { mode: "development" }],
+        ["a local project", { isLocalProject: true }],
+      ] as const
+    ) {
+      it(`reads reserved components on every request for ${name}`, async () => {
+        const { render, reads, loads } = createReservedRenderer(
+          options as Partial<LayoutApplicationOptions>,
+          reservedFiles,
+        );
+
+        await render();
+        const [firstReads, firstLoads] = [reads.length, loads.length];
+        await render();
+
+        assertEquals(reads.length, firstReads * 2);
+        assertEquals(loads.length, firstLoads * 2);
+      });
+    }
+
+    it("retries a reserved component that failed to load", async () => {
+      let fail = true;
+      const Loading = () => null;
+      const { render, loads } = createReservedRenderer(
+        {},
+        { "/project/app/loading.tsx": "export default function Loading() {}" },
+        () => {
+          if (fail) {
+            fail = false;
+            return Promise.reject(new Error("transient compile failure"));
+          }
+          return Promise.resolve(Loading as React.ComponentType<Record<string, unknown>>);
+        },
+      );
+
+      await assertRejects(() => render());
+      const result = await render();
+
+      assertEquals(loads.length, 2, "a failed load must not be cached");
+      assertStrictEquals(
+        (result.props as { fallback: React.ReactElement }).fallback.type,
+        Loading,
+      );
+    });
+  });
 });
