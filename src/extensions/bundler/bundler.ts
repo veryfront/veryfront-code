@@ -233,6 +233,8 @@ export interface OnLoadArgs {
   path: string;
   namespace: string;
   suffix?: string;
+  /** Attributes of the import that loads the module. */
+  with?: Record<string, string>;
   pluginData?: unknown;
 }
 
