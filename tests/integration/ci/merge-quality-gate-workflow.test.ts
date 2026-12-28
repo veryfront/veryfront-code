@@ -285,14 +285,38 @@ describe("merge quality gate workflow", () => {
     assertStringIncludes(installer, "sha256sum --check --strict -");
     assertEquals(
       asRecord(check.env, "qlty check env").UPSTREAM,
-      "${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.pull_request.base.sha }}",
+      "${{ github.event.merge_group.base_sha }}",
     );
 
     const dir = await makeTempDir();
     try {
       await Deno.writeTextFile(`${dir}/qlty`, '#!/bin/sh\nprintf "%s " "$@"\n');
       await Deno.chmod(`${dir}/qlty`, 0o755);
+      const git = async (...args: string[]): Promise<string> => {
+        // The CI test task may only run bash, so git runs through it.
+        const output = await new Deno.Command("bash", {
+          args: [
+            "-c",
+            'git -c user.name=ci -c user.email=ci@example.com "$@"',
+            "git",
+            ...args,
+          ],
+          cwd: dir,
+        }).output();
+        assert(output.success, new TextDecoder().decode(output.stderr));
+        return new TextDecoder().decode(output.stdout).trim();
+      };
+      const runCheck = (upstream: string): Promise<Deno.CommandOutput> =>
+        new Deno.Command("bash", {
+          args: ["-c", 'PATH="$FIXTURE_BIN_DIR:$PATH"\n' + String(check.run)],
+          cwd: dir,
+          env: { FIXTURE_BIN_DIR: dir, UPSTREAM: upstream },
+          stdout: "piped",
+          stderr: "piped",
+        }).output();
       const sha = "0123456789abcdef0123456789abcdef01234567";
+      await git("init", "--quiet", "--initial-branch=main");
+      await git("commit", "--quiet", "--allow-empty", "-m", "stale base");
       for (
         const [upstream, code, expected] of [
           [sha, 0, `check --upstream ${sha} --no-progress --no-upgrade-check `],
@@ -301,15 +325,25 @@ describe("merge quality gate workflow", () => {
           [`${sha};echo unsafe`, 1, "::error::No base commit to compare against\n"],
         ] as const
       ) {
-        const output = await new Deno.Command("bash", {
-          args: ["-c", 'PATH="$FIXTURE_BIN_DIR:$PATH"\n' + String(check.run)],
-          env: { FIXTURE_BIN_DIR: dir, UPSTREAM: upstream },
-          stdout: "piped",
-          stderr: "piped",
-        }).output();
+        const output = await runCheck(upstream);
         assertEquals(output.code, code, upstream);
         assertEquals(new TextDecoder().decode(output.stdout), expected);
       }
+
+      // A pull request merge commit can sit on a newer main than the event's
+      // base.sha. Its first parent is the main commit the change was merged into.
+      await git("switch", "--quiet", "-c", "change");
+      await git("commit", "--quiet", "--allow-empty", "-m", "change");
+      await git("switch", "--quiet", "main");
+      await git("commit", "--quiet", "--allow-empty", "-m", "newer main");
+      const mergedInto = await git("rev-parse", "HEAD");
+      await git("merge", "--quiet", "--no-ff", "-m", "pull request merge", "change");
+      const merged = await runCheck("");
+      assertEquals(merged.code, 0, new TextDecoder().decode(merged.stderr));
+      assertEquals(
+        new TextDecoder().decode(merged.stdout),
+        `check --upstream ${mergedInto} --no-progress --no-upgrade-check `,
+      );
     } finally {
       await Deno.remove(dir, { recursive: true });
     }
