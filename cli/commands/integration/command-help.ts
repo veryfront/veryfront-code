@@ -41,6 +41,7 @@ export const integrationHelp: CommandHelp = {
         "Read a JSON object from a UTF-8 file or - for stdin. Use only with call, without --args.",
     },
     { flag: "--search <text>", description: "Catalog search or tool-name filter" },
+    { flag: "--category <name>", description: "Filter list results by one catalog category" },
     {
       flag: "--kind <read|write>",
       description:
@@ -62,6 +63,7 @@ export const integrationHelp: CommandHelp = {
   ],
   examples: [
     "veryfront integration list --project my-app",
+    "veryfront integration list --category communication",
     "veryfront integration get github --project my-app --json",
     "veryfront integration connect github",
     "veryfront integration connections github --json",

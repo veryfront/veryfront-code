@@ -6,6 +6,17 @@ versions are listed at
 
 ## Unreleased
 
+### Added: Filter the integration catalog by category
+
+Run `veryfront integration list --category communication` or call
+`client.listIntegrations({ category: "communication" })` to list integrations
+in one category. You can combine the category with a name search.
+
+Affected exports
+
+- `./integrations#IntegrationClient changed` accepts an optional `category`
+  field on `listIntegrations`. Existing calls need no changes.
+
 ### Added: Worker execution fences and rate limit responses
 
 Worker lease renewals and session updates accept an optional `execution_id`.

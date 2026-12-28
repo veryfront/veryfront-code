@@ -506,5 +506,16 @@
       "./api/runtime#createRuntimeApi changed": "67fa692d4005",
       "src/api/contract/api.generated#operations changed": "d09f3e0aeb2a"
     }
+  },
+  {
+    "reason": "IntegrationClient.listIntegrations accepts an optional category filter. Omitting it leaves the catalog query unchanged.",
+    "migration": "None.",
+    "compatible": true,
+    "breaks": [
+      "./integrations#IntegrationClient changed"
+    ],
+    "digests": {
+      "./integrations#IntegrationClient changed": "d3740f710791"
+    }
   }
 ]
