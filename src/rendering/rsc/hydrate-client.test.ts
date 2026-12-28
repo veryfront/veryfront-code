@@ -214,6 +214,30 @@ describe("rendering/rsc/hydrate-client", () => {
     );
   });
 
+  it("resolves project-module boundaries through release assets or the pinned module server", () => {
+    const reference = parseClientRef("/_vf_modules/components/Counter.js#Counter")!;
+    assertEquals(reference, {
+      moduleUrl: "/_vf_modules/components/Counter.js",
+      exportName: "Counter",
+    });
+    const manifest = {
+      version: 1,
+      hash: "abc123",
+      dependencyPinningCacheKey: "on:pins-a",
+      modules: [],
+    };
+    assertEquals(
+      resolveClientBoundaryModuleUrl(manifest, reference, "rsc-module"),
+      "/_vf_modules/_pins/on%3Apins-a/components/Counter.js?v=abc123",
+    );
+    assertEquals(
+      resolveClientBoundaryModuleUrl(manifest, reference, "rsc-module", {
+        "components/Counter.tsx": "/_vf_modules/components/Counter.abc123.js",
+      }),
+      "/_vf_modules/components/Counter.abc123.js",
+    );
+  });
+
   it("prefers release asset module URLs for remote client boundaries", () => {
     const reference = parseClientRef("/app/Counter.tsx#default")!;
     const manifest = {

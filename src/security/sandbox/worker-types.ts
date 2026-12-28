@@ -331,6 +331,7 @@ export interface IsolatedPageRenderContext {
   pageContext: Record<string, unknown>;
   /** Response CSP nonce for React-owned inline scripts. */
   nonce?: string;
+  clientBoundaries?: boolean;
 }
 
 /**
