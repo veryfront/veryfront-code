@@ -625,6 +625,25 @@ export default function Page() { return label; }`,
       assertStringIncludes(result, `load: () => "client"`);
     });
 
+    it("keeps a hook that the rest of its value or the page itself uses", async () => {
+      for (
+        const code of [
+          `const { load, label = load() } = { load: () => "client" };
+export { load as getServerData };
+export default function Page() { return label; }`,
+          `const { load, label } = { load: () => "client", label: () => load() };
+export { load as getServerData };
+export default function Page() { return label(); }`,
+          `const { Page } = { Page: () => "client" };
+export { Page as getServerData, Page as default };`,
+        ]
+      ) {
+        const result = await stripServerOnlyExports(code, "pages/x.jsx");
+        const url = `data:text/javascript,${encodeURIComponent(result)}`;
+        assertEquals((await import(url)).default(), "client");
+      }
+    });
+
     it("keeps the other name of a hook that browser code calls", async () => {
       const result = await stripServerOnlyExports(
         `const { shared } = { shared: () => "client" };
@@ -668,6 +687,7 @@ export default function Page() { return null; }`,
           `export let getServerData; void (getServerData = () => "server value");`,
           `export { getServerData }; { var getServerData = () => "server value"; }`,
           `export function /*! server value */ getServerData() {}`,
+          `export const /*! server value */ getServerData = () => {};`,
           `export let getServerData; if (globalThis.x) getServerData = () => "server value";`,
           `export let getServerData; globalThis.x && (getServerData = () => "server value");`,
           `export let getServerData: any; (getServerData as any) = () => "server value";`,

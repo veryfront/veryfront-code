@@ -596,6 +596,18 @@ function destructuredNames(declaration: Node): string[] {
   );
 }
 
+/** The bindings of `export { Page as default }`, which is the component of a page. */
+function defaultExportLocals(body: Node[]): string[] {
+  return body.flatMap((statement) =>
+    statement.type === "ExportNamedDeclaration" && !isNode(statement.source) &&
+      Array.isArray(statement.specifiers)
+      ? statement.specifiers.filter(isNode)
+        .filter(({ exported }) => exportName(exported) === "default")
+        .map(({ local }) => nodeName(local) ?? "")
+      : []
+  );
+}
+
 /** Whether a property may use the other properties of its object. */
 function readsItsObject(property: Node): boolean {
   let found = property.kind === "get" || property.kind === "set";
@@ -622,8 +634,12 @@ function takeHooksFromLiteral(declarator: Node, isHook: (name: string) => boolea
   const keys = new Set(taken.map((item) => exportName(item.key)));
   if (taken.some((item) => !namesOf(item).every(isHook))) return null;
   if (bound.some((item) => !taken.includes(item) && keys.has(exportName(item.key)))) return null;
-  pattern.properties = bound.filter((item) => !taken.includes(item));
-  value.properties = given.filter((item) => !keys.has(exportName(item.key)));
+  const keptBound = bound.filter((item) => !taken.includes(item));
+  const keptGiven = given.filter((item) => !keys.has(exportName(item.key)));
+  const uses = [...keptBound, ...keptGiven].flatMap((item) => [...freeReferencedIdentifiers(item)]);
+  if (uses.some(isHook)) return null;
+  pattern.properties = keptBound;
+  value.properties = keptGiven;
   return [...taken, ...given.filter((item) => keys.has(exportName(item.key)))];
 }
 
@@ -635,6 +651,7 @@ function takeHooksFromLiteral(declarator: Node, isHook: (name: string) => boolea
 function takeSharedHooks(body: Node[], forwarded: Set<string>): string[] {
   const hooks = new Set(forwarded);
   const read = moduleBindingsRead(body, new WeakSet());
+  for (const name of defaultExportLocals(body)) read.add(name);
   return body.flatMap((statement) => {
     if (statement.type !== "VariableDeclaration" || !Array.isArray(statement.declarations)) {
       return [];
@@ -763,6 +780,7 @@ function stubForwardedHooks(
     statement.type !== "ExportNamedDeclaration" || isNode(statement.declaration)
   );
   for (const name of moduleBindingsRead(code, new WeakSet())) stubOf.delete(name);
+  for (const name of defaultExportLocals(body)) stubOf.delete(name);
   for (const statement of result) {
     if (statement.type !== "ExportNamedDeclaration" || isNode(statement.source)) continue;
     for (const specifier of Array.isArray(statement.specifiers) ? statement.specifiers : []) {
@@ -936,7 +954,7 @@ function emptyServerOnlyHooks(
       if (!isNode(declarator)) continue;
       const name = nodeName(declarator.id);
       if (!name || !targets.has(name)) continue;
-      if (isNode(declarator.id)) keepOnlyJsxPragmas(declarator.id);
+      [declarator, declarator.id].filter(isNode).forEach(keepOnlyJsxPragmas);
       declarator.init = structuredClone(stubs.init);
       changed = true;
     }
