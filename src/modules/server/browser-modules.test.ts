@@ -468,6 +468,30 @@ describe("browser modules", () => {
     );
   });
 
+  it("keeps the paths of server code to its own addresses", async () => {
+    const files = {
+      "app/page.tsx": `import Client from "../components/Client"; import { db } from "../lib/db";
+        const { log } = require("../lib/log");
+        const paths = { a: "widgets/chart.js" }; const other = "lib/other.js";
+        export default ({ name }) => <Client path={db(log)}>
+          <script type="module" src={"/_vf_modules/" + paths[name]} />
+        </Client>;`,
+      "app/about/page.tsx": `import { db } from "../../lib/db"; const path = "lib/text.js";
+        export default () => <p>{db(path)}</p>;`,
+      "components/Client.tsx": `"use client"; const load = (path) => import(path);
+        export default ({ path }) => <p onClick={() => load(path)} />;`,
+      "lib/db.ts": `export const db = (value) => value; export const path = "../lib/secret";`,
+      "lib/log.ts": `export {};`,
+      "lib/secret.ts": `export {};`,
+      "lib/text.ts": `export {};`,
+      "widgets/chart.ts": `export {};`,
+    };
+    assertEquals(
+      await collectPaths(files, {}, true),
+      ["components/Client.tsx", "widgets/chart.ts"],
+    );
+  });
+
   it("follows script texts through several constants", async () => {
     assertEquals(
       await collectPaths({

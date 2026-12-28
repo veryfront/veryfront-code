@@ -545,11 +545,15 @@ function findNamedValues(code: string, scripts: readonly Range[]): Range[] {
   return found;
 }
 
-/** Find the paths that code writes as whole strings, such as `"widgets/chart.js"`. */
-function findWrittenPaths(code: string): string[] {
+/**
+ * Find the paths that code writes as whole strings, such as `"widgets/chart.js"`.
+ * What the code imports is not one of them.
+ */
+function findWrittenPaths(code: string, imported: readonly string[]): string[] {
+  const skipped = new Set(imported);
   const paths = new Set<string>();
   for (const { 2: path } of code.matchAll(WRITTEN_PATH)) {
-    if (path!.length <= MAX_WRITTEN_PATH_LENGTH) paths.add(path!);
+    if (path!.length <= MAX_WRITTEN_PATH_LENGTH && !skipped.has(path!)) paths.add(path!);
     if (paths.size >= MAX_WRITTEN_PATHS) break;
   }
   return [...paths];
@@ -696,7 +700,10 @@ async function parseFileImports(source: string): Promise<FileImports> {
     ...joinAddresses(findModuleAddresses(source), findScriptTextImports(code, statements)),
     prefixes,
     unknown,
-    written: findWrittenPaths(source),
+    written: findWrittenPaths(source, [
+      ...specifiers,
+      ...Array.from(source.matchAll(REQUIRE_CALL), (match) => match[2]!),
+    ]),
   };
 }
 
@@ -1129,7 +1136,8 @@ class BrowserModuleCollector {
   readonly #completions = new Map<string, (path: string) => ResolvedAddress>();
   readonly #written = new Set<string>();
   /** How many of both have been combined. */
-  #combined = { completions: 0, written: 0, pairs: 0 };
+  #combined = { completions: 0, written: 0 };
+  #pairs = 0;
   readonly #fileStems: ReadonlySet<string>;
   readonly #protected = new Map<string, boolean>();
   #queue: Array<{ path: string; audience: Audience; folder: string }> = [];
@@ -1350,15 +1358,13 @@ class BrowserModuleCollector {
     this.#addAddresses(imports);
     if (imports.data) this.#addDataAddresses(imports.data);
     if (audience === "browser") this.#addWritten(imports.written);
+    // The paths in server code complete only the addresses of the same file.
+    else this.#completeOwnAddresses(imports);
     if (audience === "browser" && imports.unknown > 0) {
       this.#addCompletion(
         `${COMPUTED_PART}${address}`,
         (path) => resolveImport(path, address, this.#paths, aliases, "browser"),
       );
-    }
-    // Server code can also name the parts of the addresses that it completes itself.
-    if (audience === "server" && imports.addressPatterns.length > 0) {
-      this.#addWritten(imports.written);
     }
   }
 
@@ -1383,21 +1389,31 @@ class BrowserModuleCollector {
    */
   #completeAddresses(): boolean {
     const { completions, written } = this.#combined;
-    let { pairs } = this.#combined;
     const paths = [...this.#written];
     for (const [index, complete] of [...this.#completions.values()].entries()) {
-      for (const path of index < completions ? paths.slice(written) : paths) {
-        if (++pairs > MAX_COMBINED_ADDRESSES) break;
-        const { files, folder } = complete(path);
-        for (const target of files) {
-          if (IMPORTABLE_FILE.test(target) && !NEVER_BROWSER_FILE.test(target)) {
-            this.#add(target, "browser", folder);
-          }
+      this.#combine(complete, index < completions ? paths.slice(written) : paths);
+    }
+    this.#combined = { completions: this.#completions.size, written: paths.length };
+    return this.#queue.length > 0;
+  }
+
+  #completeOwnAddresses({ addressPatterns, written }: FileImports): void {
+    for (const pattern of new Set(addressPatterns)) {
+      const complete = this.#completePattern(pattern);
+      if (complete) this.#combine(complete, written);
+    }
+  }
+
+  #combine(complete: (path: string) => ResolvedAddress, paths: readonly string[]): void {
+    for (const path of paths) {
+      if (++this.#pairs > MAX_COMBINED_ADDRESSES) return;
+      const { files, folder } = complete(path);
+      for (const target of files) {
+        if (IMPORTABLE_FILE.test(target) && !NEVER_BROWSER_FILE.test(target)) {
+          this.#add(target, "browser", folder);
         }
       }
     }
-    this.#combined = { completions: this.#completions.size, written: paths.length, pairs };
-    return this.#queue.length > 0;
   }
 
   /** The page can only use the addresses themselves, so other files stay unlisted. */
@@ -1429,7 +1445,8 @@ class BrowserModuleCollector {
   }
 
   #addPatternFiles(pattern: string): void {
-    this.#addPatternCompletion(pattern);
+    const complete = this.#completePattern(pattern);
+    if (complete) this.#addCompletion(pattern, complete);
     let split = splitAddressPattern(pattern);
     if (split === null) return;
     // Matching is slow, so a project with very many patterns gets whole folders.
@@ -1442,17 +1459,17 @@ class BrowserModuleCollector {
     }
   }
 
-  #addPatternCompletion(pattern: string): void {
-    if (pattern.length > MAX_SPECIFIER_LENGTH) return;
+  #completePattern(pattern: string): ((path: string) => ResolvedAddress) | null {
+    if (pattern.length > MAX_SPECIFIER_LENGTH) return null;
     const start = fixedStart(pattern);
     const end = pattern.slice(start.length + 1);
     // Only an address with a single missing part can be completed as a whole.
     const isWhole = pattern[start.length] === COMPUTED_PART &&
       !end.includes(COMPUTED_PART) && !end.includes(UNREAD_REST);
-    this.#addCompletion(pattern, (path) => {
+    return (path) => {
       const address = start + path.replace(/^\//, "") + (isWhole ? end : "");
       return resolveAddress(address, this.#paths, "browser");
-    });
+    };
   }
 
   async #readImports(
