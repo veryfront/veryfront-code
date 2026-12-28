@@ -615,7 +615,7 @@ export function createBareExternalPlugin(
           // A prefix import map substitutes bytes, so leaving a project alias
           // bare preserves its authored .ts/.tsx extension. The module server
           // rewrites relative edges to .js: emit that same identity here too.
-          if (mappedSpecifier.startsWith("/_vf_modules/")) {
+          if (args.path.startsWith("@/") && mappedSpecifier.startsWith("/_vf_modules/")) {
             const { path, suffix } = splitSpecifierSuffix(mappedSpecifier);
             const modulePath = path.slice("/_vf_modules/".length);
             const canonical = /\.[^/]+$/.test(modulePath) &&

@@ -227,6 +227,20 @@ describe(
       }
     });
 
+    it("keeps framework import-map specifiers bare for release versioning", async () => {
+      for (const specifier of ["veryfront/chat", "veryfront/ui", "veryfront/router"]) {
+        const output = await bundleWithPlugin(
+          `export { value } from "${specifier}"; export const load = () => import("${specifier}");`,
+          {
+            [specifier]:
+              "/_vf_modules/_veryfront/react/runtime/core.js?vf_release=release&vf_runtime=runtime",
+          },
+        );
+        assertEquals(output.includes(`from "${specifier}"`), true, output);
+        assertEquals(output.includes(`import("${specifier}")`), true, output);
+      }
+    });
+
     it("keeps explicit https imports external for browser execution", async () => {
       const output = await bundleWithPlugin(
         'import React from "https://esm.sh/react@19"; console.log(React);',
