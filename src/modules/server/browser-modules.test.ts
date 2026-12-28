@@ -694,6 +694,20 @@ describe("browser modules", () => {
         [`useState(rows)`, toggle],
         [`useState(rows)`, `(list) => list.filter((row) => row.name !== name)`],
         [`useReducer((list, name) => ${toggle}, rows)`, `name`],
+        [
+          `useReducer((list, action) => {
+            switch (action.type) {
+              case "toggle": { const { name } = action; return ${toggle}; }
+              default: throw new Error(action.type);
+            }
+          }, rows)`,
+          `{ type: "toggle", name }`,
+        ],
+        [
+          `useState(rows)`,
+          `(list) => { if (!name) throw new Error("name"); return ${toggle}; }`,
+        ],
+        [`useState(rows)`, `(list) => { if (name) return ${toggle}; throw new Error("name"); }`],
       ] as const
     ) {
       const page = `import { useReducer, useState } from "react";

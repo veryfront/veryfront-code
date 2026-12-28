@@ -73,6 +73,10 @@ describe("module path values", () => {
     ) {
       assertEquals(await readUsed(code), ["a/b"], code);
     }
+    // A `break` skips the last `return`.
+    const code =
+      `const pick=()=>{switch(value){case 0:break;default:return "a"}};use(pick()??"b")/*end*/`;
+    assertEquals(await readUsed(code), ["a", "b"]);
   });
 
   it("leaves out strings that do not flow into the value", async () => {

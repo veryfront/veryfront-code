@@ -282,13 +282,6 @@ function joinFixedTexts(code: string): string {
   );
 }
 
-/** Whether a statement returns in all cases, as the last one of a function. */
-function isReturn(node: ASTNode | undefined): boolean {
-  if (!isType(node, "SwitchStatement")) return isType(node, "ReturnStatement");
-  const last = children(node, "cases").at(-1);
-  return !!last && !child(last, "test") && isReturn(children(last, "consequent").at(-1));
-}
-
 function isJoin(node: ASTNode | undefined): boolean {
   return isType(node, "TemplateLiteral") ||
     (isType(node, "BinaryExpression") && node.operator === "+");
@@ -410,6 +403,7 @@ export class CodeValues {
   /** Keeps long chains such as `a.b.c` from being walked once per name. */
   readonly #nearest = new Map<ASTNode, Scope>();
   readonly #returns = new Map<ASTNode, (ASTNode | undefined)[]>();
+  readonly #leftSwitches = new Set<ASTNode>();
   readonly #exports = new Map<string, ASTNode>();
   readonly #reexports: { specifier: string; name: string; from: string }[] = [];
   readonly #known = new Map<ASTNode, Map<string, Texts>>();
@@ -1211,6 +1205,7 @@ export class CodeValues {
     } else if (/^(?:Assignment|Update|Unary)Expression$|^For(?:Of|In)Statement$/.test(node.type)) {
       this.#collectChange(node);
     } else if (node.type === "ReturnStatement") this.#collectReturn(node);
+    else if (node.type === "BreakStatement") this.#collectBreak(node);
     else if (/^Export/.test(node.type)) this.#collectExport(node);
   }
 
@@ -1219,6 +1214,14 @@ export class CodeValues {
     if (node.type === "UnaryExpression" && node.operator !== "delete") return;
     const target = child(node, "left") ?? child(node, "argument");
     if (target && target.type !== "VariableDeclaration") this.#changes.push(target);
+  }
+
+  /** Code can go on after each `switch` around a `break`. */
+  #collectBreak(node: ASTNode): void {
+    for (let next = this.#parents.get(node); next; next = this.#parents.get(next)) {
+      if (isFunction(next) || this.#leftSwitches.has(next)) return;
+      if (next.type === "SwitchStatement") this.#leftSwitches.add(next);
+    }
   }
 
   #collectReturn(node: ASTNode): void {
@@ -1989,8 +1992,20 @@ export class CodeValues {
     const body = child(node, "body");
     if (!isType(body, "BlockStatement")) return this.#read(body, path);
     const values = (this.#returns.get(node) ?? []).map((value) => this.#read(value, path));
-    const isDone = isReturn(children(body, "body").at(-1));
+    const isDone = this.#isEnd(body);
     return merge(isDone ? values : [EMPTY, ...values]);
+  }
+
+  /** Whether code never goes on after the last statement of a function. */
+  #isEnd(node: ASTNode | undefined): boolean {
+    if (isType(node, "BlockStatement")) return this.#isEnd(children(node, "body").at(-1));
+    if (isType(node, "IfStatement")) {
+      return this.#isEnd(child(node, "consequent")) && this.#isEnd(child(node, "alternate"));
+    }
+    if (!isType(node, "SwitchStatement")) return isType(node, "ReturnStatement", "ThrowStatement");
+    const last = children(node, "cases").at(-1);
+    return !!last && !child(last, "test") && !this.#leftSwitches.has(node) &&
+      this.#isEnd(children(last, "consequent").at(-1));
   }
 
   #readParameter(owner: ASTNode, index: number, path: Path): Texts {
