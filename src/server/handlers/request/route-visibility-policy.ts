@@ -44,7 +44,7 @@ export function isSnippetFile(path: string, config: HandlerContext["config"]): b
     value.toLowerCase().split(/[\\/]/).filter((name) => !["", ".", "@"].includes(name));
   const names = toNames(decodeFully(path) ?? "");
   const { app = "app", pages = "pages" } = config?.directories ?? {};
-  return /\.snippet\.mdx$/.test(names.at(-1) ?? "") && !names.includes("..") &&
+  return (names.at(-1) ?? "").endsWith(".snippet.mdx") && !names.includes("..") &&
     !["app", "pages", app, pages].some((directory) =>
       toNames(directory).every((name, index) => name === names[index])
     );
