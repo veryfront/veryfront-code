@@ -1,3 +1,4 @@
+import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { guardedEgressFetch } from "#veryfront/security/sandbox/worker-egress-guard.ts";
 import type { ResolveWorkerHost } from "#veryfront/security/sandbox/worker-egress-types.ts";
@@ -220,7 +221,7 @@ async function executeHostedWebFetch(
   const url = parseFetchUrl(input.url);
   const offset = parseCursor(input.cursor);
   const maxContentChars = resolveMaxContentChars(input, options);
-  const abortScope = createFetchAbortScope(context?.abortSignal, options.timeoutMs);
+  const abortScope = createFetchAbortScope(readSignal(context), options.timeoutMs);
   let response: Response;
   let text: string;
 
@@ -340,7 +341,7 @@ export function createApiOwnedHostedWebFetchTool() {
     // Never settles with a result: the API answers the persisted call itself.
     execute: (_input, context) =>
       waitForControlPlaneReplay(
-        context?.abortSignal,
+        readSignal(context),
         "API-owned web_fetch requires execution cancellation",
       ),
   });

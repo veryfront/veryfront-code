@@ -1,3 +1,4 @@
+import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import { readStructuredAgentOutput } from "../output-schema.ts";
 import type { createConnectedLocalPlatformTools } from "../ag-ui/connected-local-platform-tools.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
@@ -373,7 +374,7 @@ export async function runInheritedLocalAgent(
                     detail: "Durable delegation requires a tool call",
                   });
                 }
-                const attemptSignal = invocation.context?.abortSignal;
+                const attemptSignal = readSignal(invocation.context);
                 const delegationSignal = signal && attemptSignal
                   ? AbortSignal.any([signal, attemptSignal])
                   : attemptSignal ?? signal;

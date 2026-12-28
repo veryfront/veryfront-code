@@ -32,7 +32,7 @@ function createSandboxTools(): HostToolSet {
 }
 
 Deno.test("prepareHostedRootSandboxToolSource exposes the sandbox source when bash is selected", async () => {
-  const factoryInputs: Array<{ apiUrl?: string | URL; authToken?: string }> = [];
+  const factoryInputs: Array<{ apiUrl?: string | URL; authToken?: string | (() => string) }> = [];
   let closeCalls = 0;
 
   const source = await prepareHostedRootSandboxToolSource({

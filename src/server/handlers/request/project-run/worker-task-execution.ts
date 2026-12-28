@@ -31,12 +31,7 @@ import {
 } from "#veryfront/task/worker-task-protocol.ts";
 import { serverLogger } from "#veryfront/utils";
 import type { HandlerContext } from "../../types.ts";
-import {
-  getProjectWorkerScope,
-  PRODUCTION_DISCOVERY_ERROR_RETRY_MS,
-  shouldCacheCompletedDiscovery,
-  summarizeDiscoveryFailures,
-} from "../api/project-discovery.ts";
+import { getProjectWorkerScope, summarizeDiscoveryFailures } from "../api/project-discovery.ts";
 import {
   PROJECT_RUN_TIMEOUT_MS,
   requestModuleDescription,
@@ -47,6 +42,7 @@ import {
   isProjectWorkOverload,
 } from "../api/project-worker-discovery.ts";
 import type { ProjectRunExecuteRequest } from "./contract.ts";
+import { createDescribedModuleFinder, type DescribedModules } from "./described-modules.ts";
 import type { executeDiscoveredTaskRun } from "./task-execution.ts";
 import { getProjectRunObservationAbortReason } from "./observation-request.ts";
 import type { HostSchemaCapture } from "./schema-capture.ts";
@@ -61,15 +57,6 @@ class WorkerTask {
   ) {}
 }
 
-interface DiscoveredTasks {
-  tasks: ReadonlyMap<string, WorkerTask>;
-  /** Set when a module failed: describe the modules again from then on. */
-  retryAt?: number;
-}
-
-/** Tasks per discovery, which already stands for one state of the project's source. */
-const discoveredTasks = new WeakMap<DiscoveryResult, Promise<DiscoveredTasks>>();
-
 async function describeTaskModule(run: RunProjectWork): Promise<Record<string, WorkerTask>> {
   const described = getWorkerTaskModuleDescriptionSchema().safeParse(
     await requestModuleDescription(run),
@@ -82,7 +69,7 @@ async function describeTaskModule(run: RunProjectWork): Promise<Record<string, W
   return exports;
 }
 
-async function discoverWorkerTasks(ctx: HandlerContext): Promise<DiscoveredTasks> {
+async function discoverWorkerTasks(ctx: HandlerContext): Promise<DescribedModules<WorkerTask>> {
   const tasks = new Map<string, WorkerTask>();
   const handler: DiscoveryHandler<WorkerTask> = {
     typeName: "task",
@@ -115,37 +102,11 @@ async function discoverWorkerTasks(ctx: HandlerContext): Promise<DiscoveredTasks
       errors: errors.length,
       failures: summarizeDiscoveryFailures(errors, ctx.projectDir),
     });
-    // A release keeps its defects, so it does not pay for them on every run.
-    const keepMs = shouldCacheCompletedDiscovery(ctx) ? PRODUCTION_DISCOVERY_ERROR_RETRY_MS : 0;
-    return { tasks, retryAt: Date.now() + keepMs };
   }
-  return { tasks };
+  return { items: tasks, incomplete: errors.length > 0 };
 }
 
-async function findWorkerTask(
-  ctx: HandlerContext,
-  discovery: DiscoveryResult,
-  taskId: string,
-): Promise<WorkerTask | undefined> {
-  // Runs that start together share one discovery: nothing is awaited between
-  // finding no current entry and setting one.
-  const existing = discoveredTasks.get(discovery);
-  if (existing) {
-    const { tasks, retryAt } = await existing;
-    if (retryAt === undefined || Date.now() < retryAt) return tasks.get(taskId);
-    if (discoveredTasks.get(discovery) !== existing) {
-      return await findWorkerTask(ctx, discovery, taskId);
-    }
-  }
-  const discovered = discoverWorkerTasks(ctx);
-  discoveredTasks.set(discovery, discovered);
-  try {
-    return (await discovered).tasks.get(taskId);
-  } catch (error) {
-    if (discoveredTasks.get(discovery) === discovered) discoveredTasks.delete(discovery);
-    throw error;
-  }
-}
+const findWorkerTask = createDescribedModuleFinder(discoverWorkerTasks);
 
 export interface WorkerTaskRunOptions {
   request: ProjectRunExecuteRequest;

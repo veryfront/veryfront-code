@@ -23,6 +23,7 @@ import {
 import { serverLogger } from "#veryfront/utils";
 import type { HandlerContext } from "../../types.ts";
 import { buildProjectExecutionUnavailableResponse } from "../../utils/project-execution-unavailable.ts";
+import { ensureProjectDiscovery } from "./project-discovery.ts";
 import {
   isProjectWorkOverload,
   isProjectWorkTimeout,
@@ -139,6 +140,31 @@ export function answerProjectUnavailable(
     .withCache("no-store")
     .withHeaders(problem.headers)
     .build(problem.body, problem.status);
+}
+
+/**
+ * Register the project's agents for an API route that handed its request to one.
+ * Returns the reason when this server cannot.
+ */
+export async function prepareAgentHandoff(
+  ctx: HandlerContext,
+  { startsAgent }: { startsAgent: boolean },
+): Promise<string | undefined> {
+  if (resolveProjectExecution(ctx, "agent") !== "runner") {
+    return "This runtime does not run a project's agents for an API route";
+  }
+  if (!startsAgent) return undefined;
+  try {
+    const discovery = await discoverProjectAgents(ctx, ensureProjectDiscovery);
+    assertAgentsListable(discovery);
+    // An agent would run without a tool that is missing here.
+    assertModulesDescribed(discovery, ["tool"]);
+    return undefined;
+  } catch (error) {
+    const reason = readProjectExecutionUnavailable(error);
+    if (reason === undefined) throw error;
+    return reason;
+  }
 }
 
 /** The reason to answer a request with when project code could not run for it, else undefined. */

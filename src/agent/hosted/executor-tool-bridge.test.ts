@@ -990,7 +990,7 @@ describe("executor tool bridge", () => {
       const frames = await collect(f.stream("tool.execute", call));
       assertEquals((frames.at(-1) as { type: string }).type, "failure");
       assert(!frames.some((frame) => (frame as { type: string }).type === "result"));
-      assertEquals(ctx!.abortSignal!.aborted, true);
+      assertEquals(ctx!.signal!.aborted, true);
     }
   });
 
@@ -1207,7 +1207,7 @@ describe("executor tool bridge", () => {
       const started = Promise.withResolvers<void>();
       let signal: AbortSignal | undefined;
       const invoke = (context?: ToolExecutionContext) => {
-        signal = context!.abortSignal;
+        signal = context!.signal;
         started.resolve();
         return done.promise;
       };
@@ -1371,7 +1371,7 @@ describe("executor tool bridge", () => {
     });
     await started.promise;
     await tick();
-    assertEquals(context!.abortSignal!.aborted, true);
+    assertEquals(context!.signal!.aborted, true);
     assertEquals(settled, false);
     assertThrows(() => context!.publishDataEvent!({ type: "progress" }));
     execution.resolve();

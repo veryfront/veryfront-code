@@ -41,7 +41,6 @@ export const getDataContextSchema = defineSchema((v) =>
     signal: v.instanceof(AbortSignal).optional(),
     url: v.instanceof(URL),
     identity: v.custom<ApplicationIdentity | null>(() => true).optional(),
-    applicationIdentity: v.custom<ApplicationIdentity | null>(() => true).optional(),
   })
 );
 

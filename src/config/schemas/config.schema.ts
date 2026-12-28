@@ -275,6 +275,8 @@ const getCsrfSchema = defineSchema((v) =>
           "CSRF exclusion paths exceed their aggregate size limit",
         )
         .optional(),
+      ttlSeconds: v.number().int().positive().max(MAX_CSRF_TTL_SECONDS).optional(),
+      // The name used before 0.1.1296. Deployed projects still set it, so it stays valid.
       ttlSec: v.number().int().positive().max(MAX_CSRF_TTL_SECONDS).optional(),
     }).strict(),
   ])

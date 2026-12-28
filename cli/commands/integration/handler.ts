@@ -136,10 +136,10 @@ export async function handleIntegrationCommand(
       { ...env, ...(options.projectReference ? { projectSlug: options.projectReference } : {}) },
     );
     const client = await (dependencies.createClient ?? createIntegrationClient)({
-      apiBaseUrl: config.apiUrl,
+      apiUrl: config.apiUrl,
       authToken: config.apiToken,
       projectReference: options.projectReference ?? projectApiReference(config),
-      abortSignal: controller.signal,
+      signal: controller.signal,
     });
     const result = options.subcommand === "connect"
       ? await connectIntegration(client, options, dependencies, controller.signal)
@@ -173,7 +173,30 @@ export async function handleIntegrationCommand(
       return;
     }
     if (isJsonMode()) await outputJson(createSuccessEnvelope("integration", result));
-    else if (options.subcommand === "call") console.log(formatIntegrationCallOutput(result));
+    else if (options.subcommand === "list" || options.subcommand === "tools") {
+      const listing = result as {
+        integrations?: { name: string; description: string }[];
+        tools?: { name: string; description: string }[];
+        next_step?: string;
+        connected?: boolean;
+        catalog_tools?: unknown[];
+      };
+      const rows = options.subcommand === "list" ? listing.integrations! : listing.tools!;
+      if (rows.length === 0) {
+        console.log(options.subcommand === "list" ? "No integrations found." : "No tools found.");
+      }
+      for (const row of rows) {
+        const name = row.name.replace(/[\p{Cc}\s]+/gu, " ").trim();
+        const description = row.description.replace(/[\p{Cc}\s]+/gu, " ").trim();
+        console.log(description ? `${name} - ${description}` : name);
+      }
+      if (listing.connected === false && listing.catalog_tools?.length) {
+        console.log(
+          "Catalog tools are available. Use --json to inspect catalog_tools before connecting.",
+        );
+      }
+      if (listing.next_step) console.log(listing.next_step);
+    } else if (options.subcommand === "call") console.log(formatIntegrationCallOutput(result));
     else console.log(JSON.stringify(result, null, 2));
   } catch (error) {
     if (!userInterrupted) throw error;

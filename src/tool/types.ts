@@ -130,12 +130,6 @@ export interface ToolExecutionContext {
   userId?: string;
   /** Project slug/reference for project-local platform API tools */
   projectSlug?: string;
-  /**
-   * Request-scoped Veryfront auth token for project-local platform API tools.
-   * @deprecated Declare `delegatedPlatformTools` on the tool and call
-   * `executePlatformTool` from its execution context instead.
-   */
-  authToken?: string;
   /** Host approval channel for tools declared with `approval`. */
   requestToolApproval?: ToolApprovalGate;
   /**
@@ -170,8 +164,8 @@ export interface ToolExecutionContext {
     references?: readonly string[];
     scripts?: readonly string[];
   };
-  /** Abort signal for cooperative cancellation during long-running tool execution */
-  abortSignal?: AbortSignal;
+  /** Aborts when the run is cancelled. Pass it to `fetch` and other cancellable work. */
+  signal?: AbortSignal;
   /** Progress token for sending progress notifications (MCP 2025-11-25) */
   progressToken?: string | number;
   /**

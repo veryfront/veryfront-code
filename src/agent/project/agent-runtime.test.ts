@@ -165,6 +165,22 @@ Deno.test("project agent runtime resolves code and markdown agent candidates", a
   });
 });
 
+Deno.test("project agent runtime leaves a root-relative avatar out of the hosted definition", async () => {
+  // The ai-agent starter ships `avatarUrl: "/avatar.svg"`, a file on the
+  // project's own host. The hosted definition requires an absolute URL.
+  const starter = agent({
+    id: "assistant",
+    name: "Your Agent",
+    description: "Starter agent",
+    avatarUrl: "/avatar.svg",
+    model: "openai/gpt-5.4",
+    system: "Help.",
+  });
+  const definition = await createRuntimeAgentDefinitionFromAgent(starter);
+  assertEquals("avatarUrl" in definition, false);
+  assertEquals(definition.name, "Your Agent");
+});
+
 Deno.test("project agent runtime keeps factory skill catalogs out of hosted instructions", async () => {
   registerSkill("incident-response", {
     id: "incident-response",

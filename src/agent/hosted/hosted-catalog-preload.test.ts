@@ -142,7 +142,7 @@ describe("hosted catalog preload", () => {
     it(`cancels the pending request on ${reason} before disposal`, async () => {
       const started = Promise.withResolvers<AbortSignal>();
       const { input, controller, releases } = fixture((context) => {
-        const signal = context!.abortSignal!;
+        const signal = context!.signal!;
         started.resolve(signal);
         return rejectOnAbort(signal);
       });

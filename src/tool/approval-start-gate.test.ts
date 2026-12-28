@@ -47,7 +47,11 @@ function inCall<T>(operation: () => T, call = { id: "call-1" }): T {
 async function attempt(
   confirm: ConfirmApprovedToolStart,
   decisions: ToolApprovalDecision[],
-  { timeoutMs, signal }: { timeoutMs?: number; signal?: AbortSignal } = {},
+  { timeoutMs, signal, signalName = "signal" }: {
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    signalName?: string;
+  } = {},
 ) {
   const starts = createApprovedToolStarts(confirm, { timeoutMs });
   await inCall(() =>
@@ -57,7 +61,7 @@ async function attempt(
       }
       await confirmApprovedToolStart({
         ...CALL,
-        context: { ...CALL.context, abortSignal: signal },
+        context: { ...CALL.context, [signalName]: signal },
       });
     })
   );
@@ -136,18 +140,20 @@ describe("createApprovedToolStarts", () => {
     );
   });
 
-  it("ends with the run's own reason when the run is cancelled", async () => {
-    const run = new AbortController();
-    const confirm = () => {
-      run.abort(new Error("cancelled"));
-      return new Promise<never>(() => {});
-    };
-    await assertRejects(
-      () => attempt(confirm, [approval("a")], { signal: run.signal }),
-      Error,
-      "cancelled",
-    );
-  });
+  for (const signalName of ["signal", "abortSignal"]) {
+    it(`ends with the run's own reason when the run is cancelled, read from ${signalName}`, async () => {
+      const run = new AbortController();
+      const confirm = () => {
+        run.abort(new Error("cancelled"));
+        return new Promise<never>(() => {});
+      };
+      await assertRejects(
+        () => attempt(confirm, [approval("a")], { signal: run.signal, signalName }),
+        Error,
+        "cancelled",
+      );
+    });
+  }
 
   it("asks nothing about a call that used no approval", async () => {
     const confirm = () => {

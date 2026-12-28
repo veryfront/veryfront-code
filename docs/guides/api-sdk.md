@@ -18,7 +18,8 @@ permissions, error handling and response decoding. Keep credentials in the host.
 The generated methods construct relative paths and do not read credentials or
 choose an API origin.
 
-Create the configuration in your host with the API origin and a credential callback.
+Create the configuration in your host with the API origin and a credential. Pass
+`authToken` as a string, or as a function that returns the current token.
 `createApiConfig` supplies both JSON and raw response transports. It disables
 automatic retries for every method, because a repeated write can duplicate work
 when the operation has no idempotency key. Custom transports must choose their
@@ -31,8 +32,8 @@ This setup reads a project without storing credentials in generated code:
 import { type ApiConfig, createApiConfig } from "veryfront/api/client";
 import { createProjectsApi } from "veryfront/api/projects";
 
-export function configureApi(baseUrl: string, getToken: () => string): ApiConfig {
-  return createApiConfig({ baseUrl, getToken });
+export function configureApi(apiUrl: string, authToken: () => string): ApiConfig {
+  return createApiConfig({ apiUrl, authToken });
 }
 
 export async function readProject(config: ApiConfig, projectReference: string) {
