@@ -182,6 +182,8 @@ describe("browser modules", () => {
         ["`T${name}`.trim()", false],
         ['name.replace(/\\[/g, "")', false],
         ['name.replace(/}/g, "")', false],
+        ["`${name.replace(/}/g, '')}`", false],
+        ["`${name.replace(/`/g, '')}`", false],
         [unread, false],
       ] as const
     ) {
@@ -224,6 +226,43 @@ describe("browser modules", () => {
         [element, await collectPaths({ ...files, "pages/index.tsx": page })],
         [element, ["pages/index.tsx", listed]],
       );
+    }
+  });
+
+  it("resolves many package imports with many aliases quickly", async () => {
+    const imports = Object.fromEntries(
+      Array.from({ length: 5_000 }, (_, index) => [`alias-${index}`, "https://esm.sh/a"]),
+    );
+    const page = Array.from(
+      { length: 20_000 },
+      (_, index) => `import "https://esm.sh/package-${index}@1.0.0";`,
+    ).join("");
+    const start = performance.now();
+    const paths = await collectPaths(
+      { "pages/index.tsx": `${page} export default () => null;` },
+      { resolve: { importMap: { imports } } } as VeryfrontConfig,
+    );
+    const seconds = (performance.now() - start) / 1000;
+    assertEquals(paths, ["pages/index.tsx"]);
+    assertEquals(seconds < 5 ? "fast" : seconds, "fast");
+  });
+
+  it("resolves many addresses in one string quickly", async () => {
+    const files = { "lib/chart.ts": "export {};", "widgets/map.tsx.src": "export {};" };
+    for (
+      const list of [
+        (index: number) => `/_vf_modules/a${index} `,
+        (index: number) => `/_vf_modules/a${index}/../lib/chart.js `,
+      ]
+    ) {
+      const text = Array.from({ length: 70_000 }, (_, index) => list(index)).join("") +
+        "/_vf_modules/lib/chart.js /_vf_modules/widgets/map.js";
+      const page = `export default () => <p>{${JSON.stringify(text)}}</p>;`;
+      const start = performance.now();
+      const paths = await collectPaths({ ...files, "pages/index.tsx": page });
+      const seconds = (performance.now() - start) / 1000;
+      assertEquals(paths, ["lib/chart.ts", "pages/index.tsx", "widgets/map.tsx.src"]);
+      assertEquals(seconds < 1.2 ? "fast" : seconds, "fast");
     }
   });
 
