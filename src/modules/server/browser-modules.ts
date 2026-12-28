@@ -63,6 +63,8 @@ const logger = serverLogger.component("browser-modules");
 
 /** Plain Markdown is not one: it compiles to a template without project imports. */
 const SCRIPT_FILE = /\.(?:tsx?|jsx?|mjs|mdx)$/;
+/** Server code can also import these, and reach client components through them. */
+const SERVER_SCRIPT_FILE = /\.(?:[cm]?[jt]s|[jt]sx|mdx)$/;
 const IMPORTABLE_FILE = /(?<!\.d)\.(?:tsx?|jsx?|mjs|mdx|json)$/;
 /** Tests, configuration, type declarations and plain Markdown are never browser code. */
 export const NEVER_BROWSER_FILE =
@@ -854,7 +856,7 @@ class BrowserModuleCollector {
       if (this.#serverOnly.has(path) || this.#isProtected(path)) return;
       this.#browser.add(path);
     }
-    if (!SCRIPT_FILE.test(path)) return;
+    if (!(audience === "server" ? SERVER_SCRIPT_FILE : SCRIPT_FILE).test(path)) return;
     this.#enqueue(path, audience, parentFolder(path));
     if (audience === "browser") this.#enqueue(path, audience, folder);
   }

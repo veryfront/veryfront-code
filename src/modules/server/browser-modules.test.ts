@@ -182,6 +182,25 @@ describe("browser modules", () => {
     assertEquals(seconds < 5 ? "fast" : seconds, "fast");
   });
 
+  it("finds client components behind server files of every extension", async () => {
+    for (const ext of ["ts", "mts", "cts", "js", "mjs", "cjs"]) {
+      assertEquals(
+        await collectPaths(
+          {
+            "app/page.tsx": `import { Shell } from "../server/shell.${ext}"; export default Shell;`,
+            [`server/shell.${ext}`]:
+              `import Counter from "../components/Counter.tsx"; export const Shell = () => Counter;`,
+            "components/Counter.tsx": `"use client"; export default () => null;`,
+          },
+          {},
+          true,
+        ),
+        ["components/Counter.tsx"],
+        ext,
+      );
+    }
+  });
+
   it("lists App Router files outside private folders", async () => {
     const files = {
       "app/page.tsx": `import { part } from "./_parts/part"; export default () => part;`,
