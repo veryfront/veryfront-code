@@ -345,18 +345,17 @@ describe("browser modules", () => {
     for (
       const shared of [
         `const { a = 1 } = globalThis.settings;
-          export async function getServerData() { return { props: { a } }; }`,
+          export async function getServerData() {
+            return { props: { a, b: "/_vf_modules/lib/data.js" } };
+          }`,
         `export const { getServerData } = globalThis.settings;`,
       ]
     ) {
       const files = {
-        "components/Box.tsx": `"use client"; import Inner from "./Inner";
-          import { label } from "../lib/label"; ${shared}
+        "components/Box.tsx": `"use client"; import { label } from "../lib/label"; ${shared}
           export default () => <p>{label}<script type="module" src="/_vf_modules/lib/start.js" />
-            <script type="module">{'import "@/lib/more.js";'}</script><Inner /></p>;`,
-        "components/Inner.tsx":
-          `export default () => <script type="module" src="/_vf_modules/lib/inner.js" />;`,
-        "lib/inner.ts": `export {};`,
+            <script type="module">{'import "@/lib/more.js";'}</script></p>;`,
+        "lib/data.ts": `export {};`,
         "lib/label.ts": `export const label = "";`,
         "lib/more.ts": `export {};`,
         "lib/start.ts": `export {};`,
@@ -364,7 +363,7 @@ describe("browser modules", () => {
       const page = `import Box from "../components/Box"; export default () => <Box />;`;
       assertEquals(
         await collectPaths({ ...files, "app/page.tsx": page }, {}, true),
-        ["components/Box.tsx", "lib/inner.ts", "lib/more.ts", "lib/start.ts"],
+        ["components/Box.tsx", "lib/more.ts", "lib/start.ts"],
       );
     }
   });

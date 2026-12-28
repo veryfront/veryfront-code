@@ -42,6 +42,7 @@ import { compileContent } from "#veryfront/transforms/mdx/compiler/index.ts";
 import {
   SERVER_ONLY_EXPORTS,
   stripServerOnlyExports,
+  stripServerOnlyExportsWhereSupported,
 } from "#veryfront/transforms/pipeline/stages/browser-server-exports-strip.ts";
 import {
   isEsbuildSourceDiagnostic,
@@ -185,8 +186,6 @@ interface FileImports {
   prefixes: readonly string[];
   /** Number of computed imports without any fixed start. */
   unknown: number;
-  /** The browser gets this file only in a client bundle, which also holds its imports. */
-  isBundled?: boolean;
 }
 
 type Audience = "browser" | "server";
@@ -671,7 +670,7 @@ async function parseFileImports(source: string): Promise<FileImports> {
 
 /**
  * Take the server data functions out of browser code. Null when that is not possible.
- * Only a client bundle then holds the code, together with everything it imports.
+ * Then the browser can get the code only in a client bundle.
  */
 async function stripForBrowser(code: string, path: string): Promise<string | null> {
   try {
@@ -686,6 +685,14 @@ async function stripForBrowser(code: string, path: string): Promise<string | nul
     }
     throw error;
   }
+}
+
+/** The code of a file as a client bundle holds it. */
+function stripForBundle(code: string, path: string): Promise<string> {
+  return stripServerOnlyExportsWhereSupported(code, path, {
+    preserveUnownedUnusedImports: /\.[cm]?tsx?$/i.test(path),
+    dropServerDestructuring: true,
+  });
 }
 
 async function analyzeFile(
@@ -716,9 +723,13 @@ async function analyzeFile(
     code = compiledCode;
   }
   const stripped = audience === "browser" ? await stripForBrowser(code, path) : code;
-  const compiled = await compileForBrowser(stripped ?? code, path);
+  const compiled = await compileForBrowser(stripped ?? await stripForBundle(code, path), path);
   let imports = await parseFileImports(compiled);
-  if (stripped === null) imports = { ...imports, isBundled: true };
+  if (stripped === null) {
+    // The bundle also holds the imports, so the browser asks only for addresses.
+    const { addresses, addressPatterns } = imports;
+    imports = { ...NO_IMPORTS, addresses, addressPatterns };
+  }
   if (audience === "server") {
     const required = Array.from(compiled.matchAll(REQUIRE_CALL), (match) => match[2]!);
     imports = { ...imports, specifiers: [...imports.specifiers, ...required] };
@@ -1261,9 +1272,7 @@ class BrowserModuleCollector {
     const imports = await this.#readImports(source, path, audience);
     if (!imports) return;
     const name = path.slice(path.lastIndexOf("/") + 1);
-    // The browser asks only for the addresses that bundled code names, as with server code.
-    const importAudience = imports.isBundled ? "server" : audience;
-    this.#addImports(imports, folder ? `${folder}/${name}` : name, importAudience);
+    this.#addImports(imports, folder ? `${folder}/${name}` : name, audience);
   }
 
   #addImports(imports: FileImports, address: string, audience: Audience): void {
