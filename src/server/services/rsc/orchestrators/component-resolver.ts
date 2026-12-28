@@ -69,7 +69,7 @@ async function findFirstExistingPath(
   stems: string[],
   fsAdapter?: FileSystemAdapter,
 ): Promise<string | null> {
-  const normalizedAppDir = appDir.replace(/^\/+|(?<!\/)\/+$/g, "") || "app";
+  const normalizedAppDir = appDir.replace(/^\/+/, "").replace(/(?<!\/)\/+$/, "") || "app";
   const patterns = stems.flatMap((stem) =>
     PAGE_EXTENSIONS.map((extension) => `${normalizedAppDir}/${stem}.${extension}`)
   );
