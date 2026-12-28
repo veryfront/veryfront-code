@@ -12,6 +12,7 @@ import {
   type EntityResolutionDirectoryEntry,
   type EntityResolutionOptions,
   type EntityResolutionSession,
+  isRouteTraversalLimit,
   withEntityResolutionAdmission,
 } from "#veryfront/types/entities/getEntityInfo.ts";
 import {
@@ -22,7 +23,7 @@ import {
 } from "#veryfront/utils/route-path-utils.ts";
 import { MAX_PATH_LENGTH_CHARS, MAX_ROUTE_SEGMENTS } from "#veryfront/utils/constants/limits.ts";
 import { ROUTE_CONFLICT } from "#veryfront/errors/error-registry/route.ts";
-import { isAbsolute, join } from "#veryfront/compat/path";
+import { isAbsolute, join, relative } from "#veryfront/compat/path";
 
 interface RouteDirectory {
   readonly path: string;
@@ -106,14 +107,21 @@ export async function findAppRoutePage<T>(
           ? await session.awaitOperation(resolveExact)
           : await tryExactMatch(appRoot, normalizedSlug, normalizedAppDir, session, loadPage);
       }
-      return await matchDirectories(
-        exactMatch,
-        appRoot,
-        normalizedSlug,
-        normalizedAppDir,
-        session,
-        loadPage,
-      );
+      try {
+        return await matchDirectories(
+          exactMatch,
+          appRoot,
+          normalizedSlug,
+          normalizedAppDir,
+          session,
+          loadPage,
+        );
+      } catch (error) {
+        // Group conflict discovery must not make an already verified exact page
+        // unusable in large projects. Keep the existing traversal bounds.
+        if (exactMatch !== null && isRouteTraversalLimit(error)) return exactMatch;
+        throw error;
+      }
     },
   );
 }
@@ -190,46 +198,60 @@ async function matchDirectories<T>(
     const directories = await expandGroups(paths, session);
     const segment = segments[index];
     if (segment === undefined) {
-      let match = exact;
-      for (const directory of directories) {
-        if (exact && directory.path === directPath) continue;
-        const page = await loadPageFromDirectory(
-          directory,
-          slug,
-          appRoot,
-          virtualRoot,
-          session,
-          loadPage,
-        );
-        if (!page) continue;
-        if (match) {
-          throw ROUTE_CONFLICT.create({
-            detail: "Multiple App Router pages match the same address",
-          });
-        }
-        match = page;
-      }
-      if (match || catchAll) return match;
+      const page = await loadMatchingPage(
+        directories,
+        exact,
+        directPath,
+        (directory) =>
+          loadPageFromDirectory(directory, slug, appRoot, virtualRoot, session, loadPage),
+      );
+      if (page !== null || catchAll) return page;
     }
 
-    for (const next of matchingDirectories(directories, segment)) {
-      if (exact && next.kind !== "literal") break;
+    for (const next of matchingDirectories(directories, segment, exact !== null)) {
       const rest = next.kind === "catch-all" || next.kind === "optional-catch-all";
       const page = await visit(next.paths, rest ? segments.length : index + 1, rest);
-      if (page) return page;
-      // Preserve the single-directory precedence outside route groups.
-      if (directories.length === 1) break;
+      if (page !== null) return page;
+      // A matching ordinary directory retains its existing precedence. A group
+      // elsewhere in the tree does not change how that directory is resolved.
+      if (next.paths.some((path) => !relative(appRoot, path).split(/[\\/]/).some(isRouteGroup))) {
+        break;
+      }
     }
-    return exact;
+    return null;
   }
 
-  return await visit([appRoot], 0);
+  return (await visit([appRoot], 0)) ?? exact;
 }
+
+async function loadMatchingPage<T>(
+  directories: RouteDirectory[],
+  exact: T | null,
+  directPath: string,
+  loadPage: (directory: RouteDirectory) => Promise<T | null>,
+): Promise<T | null> {
+  let match = exact;
+  for (const directory of directories) {
+    if (exact !== null && directory.path === directPath) continue;
+    const page = await loadPage(directory);
+    if (page === null) continue;
+    if (match !== null) {
+      throw ROUTE_CONFLICT.create({
+        detail: "Multiple App Router pages match the same address",
+      });
+    }
+    match = page;
+  }
+  return match;
+}
+
+type DirectoryKind = RouteParameterKind | "literal";
 
 function* matchingDirectories(
   directories: RouteDirectory[],
   segment: string | undefined,
-): Generator<{ kind: RouteParameterKind | "literal"; paths: string[] }> {
+  literalOnly: boolean,
+): Generator<{ kind: DirectoryKind; paths: string[] }> {
   // An actual group name cannot become an alias via a parameter fallback.
   if (
     segment && isRouteGroup(segment) &&
@@ -238,30 +260,35 @@ function* matchingDirectories(
     )
   ) return;
 
-  const kinds = segment === undefined
-    ? ["optional-catch-all"] as const
-    : ["literal", "dynamic", "catch-all", "optional-catch-all"] as const;
+  let kinds: DirectoryKind[] = ["literal", "dynamic", "catch-all", "optional-catch-all"];
+  if (literalOnly) kinds = ["literal"];
+  else if (segment === undefined) kinds = ["optional-catch-all"];
   for (const kind of kinds) {
-    const paths: string[] = [];
-    for (const { path, entries } of directories) {
-      const candidates = entries.filter((entry) => {
-        if (!entry.isDirectory || isRouteGroup(entry.name)) return false;
-        if (kind === "literal") return entry.name === segment;
-        const parameter = parseRouteParameterSegment(entry.name);
-        return parameter?.kind === kind && parameter.suffix === "";
-      });
-      if (candidates.length > 1) {
-        throw ROUTE_CONFLICT.create({
-          detail: segment === undefined
-            ? "Multiple optional catch-all App Router directories match the same route"
-            : `Multiple ${kind} App Router directories match the same route segment`,
-          context: { candidateCount: candidates.length },
-        });
-      }
-      for (const candidate of candidates) paths.push(join(path, candidate.name));
-    }
+    const paths = directories.flatMap((directory) => matchingPaths(directory, kind, segment));
     if (paths.length) yield { paths, kind };
   }
+}
+
+function matchingPaths(
+  { path, entries }: RouteDirectory,
+  kind: DirectoryKind,
+  segment: string | undefined,
+): string[] {
+  const candidates = entries.filter((entry) => {
+    if (!entry.isDirectory || isRouteGroup(entry.name)) return false;
+    if (kind === "literal") return entry.name === segment;
+    const parameter = parseRouteParameterSegment(entry.name);
+    return parameter?.kind === kind && parameter.suffix === "";
+  });
+  if (candidates.length > 1) {
+    throw ROUTE_CONFLICT.create({
+      detail: segment === undefined
+        ? "Multiple optional catch-all App Router directories match the same route"
+        : `Multiple ${kind} App Router directories match the same route segment`,
+      context: { candidateCount: candidates.length },
+    });
+  }
+  return candidates.map((candidate) => join(path, candidate.name));
 }
 
 async function readDirectoryOrNull(

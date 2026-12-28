@@ -50,7 +50,7 @@ Run `veryfront dev` and open [http://localhost:3000](http://localhost:3000). The
 
 ## Route groups
 
-In the app router, wrap a folder name in parentheses to share a layout without adding a URL segment.
+For App Router pages, wrap a folder name in parentheses to share a layout without adding a URL segment. API route handlers do not support route groups.
 
 ```text
 app/
@@ -65,7 +65,7 @@ All three pages use the team layout. The literal page at `/plan` takes priority 
 The address `/(team)/plan` returns 404. Static builds write the plan page to `plan/index.html`.
 
 Give each page a distinct address. For example, `app/(sales)/plan/page.tsx` conflicts with
-`app/(team)/plan/page.tsx` because both define `/plan`.
+`app/(team)/plan/page.tsx` because both define `/plan`. Static builds check literal page conflicts before filtering which pages to generate. Runtime conflict discovery uses bounded directory traversal. If that limit is reached, a directly resolved page remains available.
 
 ## Layouts
 

@@ -1,7 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertExists, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { getAppRouteEntity } from "./app-route-resolver.ts";
+import { appRouteExists, getAppRouteEntity } from "./app-route-resolver.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 
 function createMockAdapter(
@@ -158,6 +158,31 @@ describe("rendering/app-route-resolver", () => {
         (await getAppRouteEntity("/project", "help/faq", adapter))?.entity.content,
         "# FAQ",
       );
+    });
+
+    it("preserves exact pages when conflict discovery reaches a directory limit", async () => {
+      const page = "/project/app/blog/p5/page.mdx";
+      const adapter = createMockAdapter(
+        new Map([[page, "# Exact"]]),
+        new Set(Array.from({ length: 2100 }, (_, i) => `/project/app/blog/p${i}`)),
+      );
+      assertEquals((await getAppRouteEntity("/project", "blog/p5", adapter))?.entity.path, page);
+      assertEquals(await appRouteExists("/project", "blog/p5", adapter), true);
+      await assertRejects(
+        () => getAppRouteEntity("/project", "blog/missing", adapter),
+        Error,
+        "Route directory entries exceed",
+      );
+    });
+
+    it("preserves ordinary directory precedence when an unrelated group exists", async () => {
+      const files = new Map([
+        ["/project/app/plan/settings/page.mdx", "# Settings"],
+        ["/project/app/[id]/page.mdx", "# Member"],
+      ]);
+      assertEquals(await getAppRouteEntity("/project", "plan", createMockAdapter(files)), null);
+      files.set("/project/app/(marketing)/about/page.mdx", "# About");
+      assertEquals(await getAppRouteEntity("/project", "plan", createMockAdapter(files)), null);
     });
 
     it("should resolve an exact page.mdx match", async () => {

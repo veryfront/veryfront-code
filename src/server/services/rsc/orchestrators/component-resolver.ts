@@ -19,7 +19,7 @@ export function resolveRenderComponent(
   const cleanPath = cleanPathname(pathname);
   return findAppRoutePage(
     projectDir,
-    cleanPath === "index" ? "" : cleanPath,
+    cleanPath,
     adapter,
     appDir,
     { signal },
@@ -40,9 +40,8 @@ export async function resolveComponentPath(
   const normalizedAppDir = appDir.replace(/^\/+|(?<!\/)\/+$/g, "") || "app";
   const rootPatterns = PAGE_EXTENSIONS.map((extension) => `${normalizedAppDir}/page.${extension}`);
 
-  if (cleanPath === "index") {
-    const rootMatch = await findFirstExistingPath(projectDir, rootPatterns, fsAdapter);
-    if (rootMatch) return rootMatch;
+  if (cleanPath === "") {
+    return findFirstExistingPath(projectDir, rootPatterns, fsAdapter);
   }
 
   const patterns = [
@@ -53,8 +52,7 @@ export async function resolveComponentPath(
 }
 
 function cleanPathname(pathname: string): string {
-  const cleaned = pathname.replace(/^\//, "").replace(/^_veryfront\/rsc\/render\//, "");
-  return cleaned || "index";
+  return pathname.replace(/^\//, "").replace(/^_veryfront\/rsc\/render\//, "");
 }
 
 async function findFirstExistingPath(

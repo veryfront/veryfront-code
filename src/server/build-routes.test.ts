@@ -619,6 +619,24 @@ describe("server/build-routes", () => {
       );
     });
 
+    it("checks conflicts before filtering dynamic or excluded static pages", async () => {
+      const adapter = createMockAdapter({
+        "/project/app/(team)/plan/page.tsx": 'export const dynamic = "force-dynamic";',
+        "/project/app/(other)/plan/page.tsx": "export default function Other() {}",
+      });
+      for (
+        const [include, exclude] of [[undefined, undefined], [["/other"], undefined], [undefined, [
+          "/plan",
+        ]]]
+      ) {
+        await assertRejects(
+          () => collectAppRoutes(adapter, "/project", include, exclude),
+          Error,
+          "Multiple App Router pages",
+        );
+      }
+    });
+
     it("records segmentDirs correctly", async () => {
       const adapter = createMockAdapter({
         "/project/app/blog/page.tsx": "export default function Blog() {}",

@@ -7,6 +7,8 @@ const files = {
   "app/layout.tsx": "export default ({ children }) => <html><body>{children}</body></html>;",
   "app/(team)/layout.tsx":
     "export default ({ children }) => <section>Team layout{children}</section>;",
+  "app/(home)/page.tsx": "export default () => <p>Home page</p>;",
+  "app/(team)/index/page.tsx": "export default () => <p>Index page</p>;",
   "app/(team)/plan/page.tsx": "export default () => <p>Team plan</p>;",
   "app/(team)/[id]/page.tsx": "export default ({ params }) => <p>{'Member ' + params.id}</p>;",
   "app/(team)/plan/(details)/notes/page.tsx": "export default () => <p>Plan notes</p>;",
@@ -34,6 +36,9 @@ describe("App Router route groups", () => {
       await withStoredSite(site, async (request) => {
         for (
           const [address, content] of [
+            ["render/", "Home page"],
+            ["render/index", "Index page"],
+            ["stream/index", "Index page"],
             ["render/plan", "Team plan"],
             ["render/7", "Member 7"],
             ["stream/plan/notes", "Plan notes"],

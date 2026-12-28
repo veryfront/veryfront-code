@@ -34,6 +34,7 @@ import {
   INVALID_ROUTE_FILE,
   ROUTE_CONFLICT,
 } from "#veryfront/errors/error-registry/route.ts";
+import { snapshotVeryfrontError } from "#veryfront/errors/types.ts";
 import { SERVICE_OVERLOADED } from "#veryfront/errors/error-registry/server.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 
@@ -45,6 +46,7 @@ const MAX_DIRECTORY_ENTRIES = 2_048;
 const MAX_DYNAMIC_DIRECTORIES = 256;
 const MAX_DYNAMIC_ENTRIES = 8_192;
 const MAX_MATCHING_ROUTE_CANDIDATES = 32;
+const ROUTE_TRAVERSAL_LIMIT = "route-traversal-limit";
 const MAX_PROTOTYPE_DEPTH = 64;
 const strictTextDecoder = new TextDecoder("utf-8", { fatal: true });
 const DEFAULT_ENTITY_RESOLUTION_TIMEOUT_MS = 30_000;
@@ -1190,6 +1192,12 @@ async function findDynamicPageEntity(
   );
 }
 
+/** @internal True only for the bounded directory discovery limits. */
+export function isRouteTraversalLimit(error: unknown): boolean {
+  const snapshot = snapshotVeryfrontError(error);
+  return snapshot?.slug === DYNAMIC_ROUTE_ERROR.slug && snapshot.context === ROUTE_TRAVERSAL_LIMIT;
+}
+
 async function readRouteDirectory(
   directoryPath: string,
   context: ResolutionContext,
@@ -1200,6 +1208,7 @@ async function readRouteDirectory(
     throw DYNAMIC_ROUTE_ERROR.create({
       detail:
         `Dynamic route directory traversal exceeds the ${MAX_DYNAMIC_DIRECTORIES}-directory limit`,
+      context: ROUTE_TRAVERSAL_LIMIT,
     });
   }
   const rawEntries = await readDirectoryEntries(directoryPath, context);
@@ -1207,6 +1216,7 @@ async function readRouteDirectory(
   if (budget.entriesInspected > MAX_DYNAMIC_ENTRIES) {
     throw DYNAMIC_ROUTE_ERROR.create({
       detail: `Dynamic route traversal exceeds the ${MAX_DYNAMIC_ENTRIES}-entry limit`,
+      context: ROUTE_TRAVERSAL_LIMIT,
     });
   }
   return rawEntries.filter((entry) => isSafeDirectoryEntryName(entry.name));
@@ -1473,6 +1483,7 @@ async function readDirectoryEntries(
       if (entries.length >= MAX_DIRECTORY_ENTRIES) {
         throw DYNAMIC_ROUTE_ERROR.create({
           detail: `Route directory entries exceed the ${MAX_DIRECTORY_ENTRIES}-entry limit`,
+          context: ROUTE_TRAVERSAL_LIMIT,
         });
       }
       entries.push(snapshotDirectoryEntry(entry));
