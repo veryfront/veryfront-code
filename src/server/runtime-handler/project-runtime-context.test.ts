@@ -334,6 +334,63 @@ describe("prepareProjectRequest", () => {
     }
   });
 
+  it("keeps direct project metadata available for local development", async () => {
+    const { req, url } = makeRuntimeContextInput();
+    req.headers.set("x-environment", "production");
+    Deno.env.set("VERYFRONT_TRUST_FORWARDED_HEADERS", "1");
+    const prepared = await prepareProjectRequest({ req, url, isProxyMode: false });
+    assertEquals(prepared.headers.projectId, "proj-remote");
+    assertEquals(prepared.headers.environmentId, "env-remote");
+    assertEquals(prepared.headers.defaultBranchName, "trunk");
+    assertEquals(prepared.headers.environment, undefined);
+  });
+
+  it("keeps standalone production settings independent of forwarding", async () => {
+    const req = new Request("http://runtime.internal/page", {
+      headers: {
+        "x-forwarded-host": "demo--topic.preview.localhost",
+        "x-project-slug": "other",
+        "x-release-id": "rel-other",
+        "x-content-source-id": "source-other",
+        "x-project-path": "/other",
+        "x-environment": "preview",
+        "x-project-id": "project-id",
+        "x-branch-id": "branch-id",
+        "x-branch-name": "topic",
+        "x-default-branch-name": "main",
+        "x-environment-id": "env-id",
+        "x-environment-name": "Preview",
+      },
+    });
+    for (const forwarding of ["0", "1"]) {
+      Deno.env.set("VERYFRONT_TRUST_FORWARDED_HEADERS", forwarding);
+      const prepared = await prepareProjectRequest({
+        req,
+        url: new URL(req.url),
+        isProxyMode: false,
+        defaultEnvironment: "production",
+      });
+      assertEquals(prepared.requestContext.mode, "production");
+      assertEquals(prepared.requestContext.branch, null);
+      assertEquals(prepared.headers.releaseId, undefined);
+      assertEquals(prepared.headers.contentSourceId, undefined);
+      assertEquals(prepared.headers.projectPath, undefined);
+      assertEquals(prepared.headers.projectSlug === "other", false);
+      assertEquals(prepared.requestContext.slug, prepared.headers.projectSlug ?? "");
+      assertEquals(prepared.headers.environment, undefined);
+      assertEquals(prepared.headers.projectId, undefined);
+      assertEquals(prepared.headers.branchId, undefined);
+      assertEquals(prepared.headers.branchName, undefined);
+      assertEquals(prepared.headers.defaultBranchName, undefined);
+      assertEquals(prepared.headers.environmentId, undefined);
+      assertEquals(prepared.headers.environmentName, undefined);
+      assertEquals(
+        prepared.loggerFacts.domain,
+        forwarding === "1" ? "demo--topic.preview.localhost" : "runtime.internal",
+      );
+    }
+  });
+
   it("uses configured standalone proxy trust consistently for routing, logs, and traces", async () => {
     const req = new Request("http://runtime.internal/page", {
       headers: { "x-forwarded-host": "demo.preview.localhost", "x-project-slug": "demo" },

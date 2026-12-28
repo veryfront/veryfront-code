@@ -1,3 +1,4 @@
+import { publishLocalModule } from "./cache/local-fs.ts";
 import { getSSRReactRuntimeCacheScope } from "#veryfront/transforms/esm/http-cache-helpers.ts";
 import type { LocalReactPeerSnapshot } from "#veryfront/platform/compat/react-paths.ts";
 import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/dependency-snapshot.ts";
@@ -770,7 +771,7 @@ export async function transformJsxImports(
           withJsxArtifactLock(transformedPath, async (assertArtifactLeaseOwned) => {
             await assertCapacityLeaseOwned();
             await assertArtifactLeaseOwned();
-            await getLocalFs().writeTextFile(transformedPath, transformed);
+            await publishLocalModule(transformedPath, transformed);
             markJsxArtifactServed(transformedPath);
           }),
       );

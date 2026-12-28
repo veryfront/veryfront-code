@@ -109,27 +109,33 @@ describe("server/runtime-handler/project-resolution", () => {
       assertEquals(headers.defaultBranchName, undefined);
     });
 
-    it("extracts environment from header when proxy headers are trusted", () => {
+    it("keeps forwarded host resolution separate from proxy metadata", () => {
       Deno.env.set("VERYFRONT_TRUST_FORWARDED_HEADERS", "1");
       try {
         const req = new Request("http://localhost/", {
-          headers: { "x-environment": "production" },
+          headers: {
+            "x-forwarded-host": "demo.production.localhost",
+            "x-environment": "production",
+            "x-project-id": "proj-1",
+          },
         });
         const headers = extractRequestHeaders(req, new URL(req.url));
-        assertEquals(headers.environment, "production");
+        assertEquals(headers.projectSlug, "demo");
+        assertEquals(headers.environment, undefined);
+        assertEquals(headers.projectId, undefined);
+        assertEquals(extractRequestHeaders(req, new URL(req.url), true).environment, "production");
       } finally {
         Deno.env.delete("VERYFRONT_TRUST_FORWARDED_HEADERS");
       }
     });
 
-    it("extracts environment from query parameter when proxy headers are trusted", () => {
-      Deno.env.set("VERYFRONT_TRUST_FORWARDED_HEADERS", "1");
-      try {
-        const req = new Request("http://localhost/?x-environment=staging");
-        const headers = extractRequestHeaders(req, new URL(req.url));
-        assertEquals(headers.environment, "staging");
-      } finally {
-        Deno.env.delete("VERYFRONT_TRUST_FORWARDED_HEADERS");
+    it("uses only the resolved proxy header for HTTP and WebSocket environments", () => {
+      for (const path of ["/", "/_ws"]) {
+        const url = new URL(`http://localhost${path}?x-environment=preview`);
+        const req = new Request(url);
+        assertEquals(extractRequestHeaders(req, url, true).environment, undefined);
+        req.headers.set("x-environment", "production");
+        assertEquals(extractRequestHeaders(req, url, true).environment, "production");
       }
     });
 

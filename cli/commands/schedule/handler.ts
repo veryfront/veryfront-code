@@ -40,6 +40,7 @@ import {
 } from "veryfront/trigger";
 import { handleSchedulesCommand, listStoredSchedules } from "../schedules/handler.ts";
 import { outputTriggerRun, readJsonFile } from "../trigger-utils.ts";
+import { deleteStoredSchedule } from "./delete.ts";
 import { SCHEDULE_SUBCOMMANDS } from "./subcommands.ts";
 
 const REMOTE_SCHEDULE_POLL_INTERVAL_MS = 1_000;
@@ -500,8 +501,9 @@ const getScheduleId = defineSchema((v) => v.string().uuid());
 
 async function changeScheduleStatus(
   projectDir: string,
-  action: "pause" | "resume",
+  action: "pause" | "resume" | "delete",
   id: string,
+  yes: boolean,
 ): Promise<void> {
   const config = await resolveConfigWithAuthNoModule(projectDir);
   const client = createApiClient(config, createVeryfrontApiOriginBoundOutboundFetch(config.apiUrl));
@@ -531,9 +533,18 @@ async function changeScheduleStatus(
   const parsedId = getScheduleId().safeParse(stored.id);
   if (!parsedId.success) throw unreadable();
   const scheduleId = parsedId.data;
+  const schedulePath = `${path}/${scheduleId}`;
+  if (action === "delete") {
+    return await deleteStoredSchedule(client, schedulePath, {
+      projectSlug: config.projectSlug,
+      scheduleId,
+      sourceTriggerId: id,
+      yes,
+    });
+  }
   const status = action === "pause" ? "paused" : "active";
   const updated = await client.patch<{ id: string; status: string }>(
-    `${path}/${scheduleId}`,
+    schedulePath,
     { status },
     { retryPolicy: "none" },
   );
@@ -586,8 +597,13 @@ export async function handleScheduleCommand(args: ParsedArgs): Promise<void> {
   if (!isTriggerId(opts.id)) {
     throw INVALID_ARGUMENT.create({ detail: `Invalid schedule id: "${opts.id}".` });
   }
-  if (opts.action === "pause" || opts.action === "resume") {
-    return await changeScheduleStatus(projectDir, opts.action, opts.id);
+  if (opts.action !== "run") {
+    return await changeScheduleStatus(
+      projectDir,
+      opts.action,
+      opts.id,
+      args.yes === true || args.y === true,
+    );
   }
 
   if (opts.remote && opts.input !== undefined) {

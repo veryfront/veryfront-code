@@ -1,8 +1,8 @@
+import { publishLocalModule } from "../cache/local-fs.ts";
 import { join, toFileUrl } from "#veryfront/compat/path";
 import type { ModuleSourceCapture } from "#veryfront/transforms/esm/module-source-capture.ts";
 import { getErrorCollector } from "#veryfront/observability/error-collector.ts";
 import { rendererLogger as logger } from "#veryfront/utils";
-import { getLocalFs } from "../cache/index.ts";
 import { LOG_PREFIX_MDX_LOADER } from "../constants.ts";
 import { hashString } from "./hash.ts";
 
@@ -125,7 +125,7 @@ export async function createStubModule(
   }
 
   try {
-    await getLocalFs().writeTextFile(stubPath, stubCode);
+    await publishLocalModule(stubPath, stubCode);
 
     if (!options.failOnImport) {
       const errorMessage = namedImports.length

@@ -39,7 +39,11 @@ import {
   type DependencyPinningSourceInput,
   resolveProjectReactVersion,
 } from "#veryfront/transforms/esm/package-registry.ts";
-import { CLIENT_PAGE_ISLAND_ID } from "#veryfront/rendering/rsc/page-island.ts";
+import {
+  CLIENT_PAGE_ISLAND_ID,
+  getLocalIslandTag,
+  hasUseClientDirective,
+} from "#veryfront/rendering/rsc/page-island.ts";
 import { isDotPath } from "../orchestrator/path-helpers.ts";
 import type {
   RenderEnvironment,
@@ -47,6 +51,44 @@ import type {
 } from "#veryfront/rendering/context/render-context.ts";
 
 const logger = rendererLogger.component("layout-applicator");
+
+/**
+ * The layout elements form a chain before SSR. Mark the children of the
+ * innermost async layout, which cannot run in browser React. Only the HTML
+ * generator knows whether this render will actually use a document island.
+ */
+function markServerLayoutBoundary(
+  React: typeof BundledReact,
+  tree: BundledReact.ReactElement,
+  layouts: LayoutItem[],
+): BundledReact.ReactElement {
+  const chain: BundledReact.ReactElement[] = [];
+  let element = tree;
+  let start = 0;
+  for (const layout of layouts) {
+    const child = (element.props as { children?: unknown }).children;
+    if (!React.isValidElement(child)) break;
+    chain.push(element);
+    if (
+      layout.kind === "mdx" ||
+      Object.prototype.toString.call(element.type) === "[object AsyncFunction]"
+    ) {
+      start = chain.length;
+    }
+    element = child;
+  }
+  if (!start) return tree;
+  const inner = chain[start] ?? element;
+  let result: BundledReact.ReactElement = React.createElement(
+    getLocalIslandTag(),
+    { "data-start": start },
+    inner,
+  );
+  for (let i = start - 1; i >= 0; i--) {
+    result = React.cloneElement(chain[i]!, undefined, result);
+  }
+  return result;
+}
 
 /** The framework components that wrap every page. */
 export interface FrameworkProviders {
@@ -254,6 +296,17 @@ export class LayoutApplicator {
         });
 
         if (routerMode === "app") {
+          if (
+            this.isLocalProject && this.mode === "development" && !clientPageIsland &&
+            !layoutBundle && nestedLayouts.length &&
+            hasUseClientDirective(pageInfo.entity.content ?? "", pageFilePath)
+          ) {
+            const React = await awaitAbortable(
+              getProjectReact(reactVersion, this.adapter, this.reactPeers),
+              this.signal,
+            );
+            wrappedElement = markServerLayoutBoundary(React, wrappedElement, nestedLayouts);
+          }
           wrappedElement = await this.wrapWithReservedComponents(wrappedElement, pageFilePath);
         } else if (dotPath) {
           logger.debug("Skipping wrapWithAppComponent - dot-prefixed path");

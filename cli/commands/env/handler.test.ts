@@ -7,6 +7,8 @@ import {
   assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { parseCliArgs } from "#cli/shared/args";
+import type { ResolvedConfig } from "#cli/shared/config";
 import type { ParsedArgs } from "#cli/shared/types";
 import { setJsonMode } from "../../shared/json-output.ts";
 import type { EnvironmentTokenDependencies } from "./command.ts";
@@ -95,15 +97,143 @@ describe("handleEnvCommand", () => {
     );
 
     assertStringIncludes(String(error), "Unknown env subcommand: tokens");
+    assertStringIncludes(
+      String(error),
+      "Usage: veryfront env list | veryfront env token --env <name>",
+    );
     assertEquals((error as { exitCode?: number }).exitCode, 2);
   });
 
-  it("requires the token subcommand", async () => {
+  it("requires a subcommand", async () => {
     const error = await assertRejects(() =>
       handleEnvCommand({ _: ["env"] } as ParsedArgs, dependencies)
     );
 
     assertStringIncludes(String(error), "Environment subcommand is required");
+    assertStringIncludes(
+      String(error),
+      "Usage: veryfront env list | veryfront env token --env <name>",
+    );
     assertEquals((error as { exitCode?: number }).exitCode, 2);
+  });
+});
+
+describe("veryfront env list", () => {
+  const environments = [
+    {
+      id: "env-1",
+      name: "production",
+      protected: false,
+      hostname: "app.example.test",
+      active_deployment: { id: "deployment-1", release_id: "release-1", status: "deployed" },
+      deployment: { id: "deployment-2", release: { id: "release-2", name: "pending" } },
+      domains: ["app.example.test"],
+    },
+    { id: "env-2", name: "staging", protected: true, hostname: null, active_deployment: null },
+  ];
+
+  function mockList(records: typeof environments) {
+    const calls: unknown[] = [];
+    const listDependencies = {
+      resolveConfig: (dir?: string) => {
+        calls.push({ dir });
+        return Promise.resolve({
+          apiUrl: "https://control.example.test/api",
+          apiToken: "test-api-key",
+          projectSlug: "linked-project",
+          projectId: "linked-id",
+        });
+      },
+      createListClient: (config: ResolvedConfig) => {
+        calls.push({ projectSlug: config.projectSlug, projectId: config.projectId });
+        return {
+          get<T>(path: string, params?: Record<string, string>): Promise<T> {
+            calls.push({ path, params });
+            const page = params?.cursor ? { data: records.slice(1), page_info: { next: null } } : {
+              data: records.slice(0, 1),
+              page_info: { next: records.length > 1 ? "env-1" : null },
+            };
+            return Promise.resolve(page as T);
+          },
+        };
+      },
+    };
+    return { calls, listDependencies };
+  }
+
+  it("prints names, hostnames and active release IDs across both pages", async () => {
+    setJsonMode(false);
+    const { calls, listDependencies } = mockList(environments);
+    const output = await captureConsole(() =>
+      handleEnvCommand(
+        parseCliArgs(["env", "list", "--project", "selected-project", "--dir", "app"]),
+        listDependencies,
+      )
+    );
+    assertEquals(output, {
+      stdout: [
+        "production  app.example.test  release release-1",
+        "staging  no active deployment",
+      ],
+      stderr: [],
+    });
+    assertEquals(calls, [
+      { dir: "app" },
+      { projectSlug: "selected-project", projectId: undefined },
+      { path: "/projects/selected-project/environments", params: { limit: "100" } },
+      {
+        path: "/projects/selected-project/environments",
+        params: { limit: "100", cursor: "env-1" },
+      },
+    ]);
+  });
+
+  it("preserves every API record in the JSON envelope", async () => {
+    const { calls, listDependencies } = mockList(environments);
+    setJsonMode(true);
+    try {
+      const output = await captureConsole(() =>
+        handleEnvCommand(parseCliArgs(["env", "list", "--json"]), listDependencies)
+      );
+      assertEquals(output.stderr, []);
+      assertEquals(output.stdout.length, 1);
+      assertEquals(JSON.parse(output.stdout[0]!), {
+        success: true,
+        command: "env",
+        data: { environments },
+      });
+      assertEquals(calls, [
+        { dir: undefined },
+        { projectSlug: "linked-project", projectId: "linked-id" },
+        { path: "/projects/linked-id/environments", params: { limit: "100" } },
+        { path: "/projects/linked-id/environments", params: { limit: "100", cursor: "env-1" } },
+      ]);
+    } finally {
+      setJsonMode(false);
+    }
+  });
+
+  it("prints a clear empty result in both modes", async () => {
+    const { listDependencies } = mockList([]);
+    setJsonMode(false);
+    const human = await captureConsole(() =>
+      handleEnvCommand(parseCliArgs(["env", "list"]), listDependencies)
+    );
+    assertEquals(human, { stdout: ["No environments."], stderr: [] });
+    setJsonMode(true);
+    try {
+      const json = await captureConsole(() =>
+        handleEnvCommand(parseCliArgs(["env", "list", "--json"]), listDependencies)
+      );
+      assertEquals(json.stderr, []);
+      assertEquals(json.stdout.length, 1);
+      assertEquals(JSON.parse(json.stdout[0]!), {
+        success: true,
+        command: "env",
+        data: { environments: [] },
+      });
+    } finally {
+      setJsonMode(false);
+    }
   });
 });

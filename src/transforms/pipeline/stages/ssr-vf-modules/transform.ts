@@ -18,6 +18,7 @@ import { ESBUILD_SUPPORTED_FEATURES } from "#veryfront/transforms/esm/transform-
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
 import { dirname, fromFileUrl, join, relative, toFileUrl } from "#veryfront/compat/path/index.ts";
 import { isWithinDirectory } from "#veryfront/utils/path-utils.ts";
+import { publishCacheFile } from "#veryfront/utils/cache-file-ops.ts";
 import { rendererLogger as logger } from "#veryfront/utils";
 import { IMPORT_RESOLUTION_ERROR } from "#veryfront/errors";
 import { parseImports, replaceSpecifiers } from "../../../esm/lexer.ts";
@@ -165,7 +166,7 @@ export async function cacheTransformedCode(
       return cachePath;
     }
 
-    await fs.writeTextFile(cachePath, transformed);
+    await publishCacheFile(fs, cachePath, transformed);
     logger.debug(`${LOG_PREFIX} Wrote framework module to cache`, { cachePath });
 
     return cachePath;

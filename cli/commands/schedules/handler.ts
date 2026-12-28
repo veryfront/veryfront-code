@@ -18,6 +18,7 @@ const getStoredPage = defineSchema((v) =>
       id: v.string().min(1),
       status: v.enum(["active", "paused", "deleting"] as const),
       health_status: v.unknown().optional(),
+      next_run_at: v.unknown().optional(),
       definition_source: v.enum(["manual", "source"] as const),
       source_trigger_id: v.string().nullable(),
       runtime_target_kind: v.enum(["main_branch", "environment", "preview_branch"] as const),
@@ -33,9 +34,12 @@ const getStoredHealth = defineSchema((v) =>
   })
 );
 
+const getNextRunAt = defineSchema((v) => v.string().nullable());
+
 type StoredPage = InferSchema<ReturnType<typeof getStoredPage>>;
 type StoredSchedule = Pick<StoredPage["data"][number], "id" | "status"> & {
   health_status?: InferSchema<ReturnType<typeof getStoredHealth>>;
+  next_run_at?: string | null;
 };
 type ListedSchedule = ScheduleDefinition & { storedSchedule?: StoredSchedule | null };
 
@@ -66,12 +70,14 @@ function indexSourceSchedules(
     if (row.definition_source !== "source" || row.runtime_target_kind !== "main_branch") continue;
     if (!id) return false;
     if (row.status !== "deleting" || !stored.has(id)) {
-      // Optional health must not invalidate stored status or other rows in the page.
+      // Optional fields must not invalidate stored status or other rows in the page.
       const health = getStoredHealth().safeParse(row.health_status);
+      const nextRunAt = getNextRunAt().safeParse(row.next_run_at);
       stored.set(id, {
         id: row.id,
         status: row.status,
         ...(health.success ? { health_status: health.data } : {}),
+        ...(nextRunAt.success ? { next_run_at: nextRunAt.data } : {}),
       });
     }
   }
@@ -114,7 +120,10 @@ function formatSchedule(schedule: ListedSchedule): string {
   const lastRun = lastRunAt === undefined
     ? ""
     : `, last run: ${sanitizeLogText(lastRunAt ?? "never")}`;
-  return `${local} [stored: ${stored.status}${health}${lastRun}]`;
+  const nextRun = stored.next_run_at === undefined
+    ? ""
+    : `, next run: ${sanitizeLogText(stored.next_run_at ?? "none")}`;
+  return `${local} [stored: ${stored.status}${health}${lastRun}${nextRun}]`;
 }
 
 export async function handleSchedulesCommand(
