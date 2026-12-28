@@ -1807,19 +1807,20 @@ export function getDevModuleContentType(modulePath: string): string {
 const PRODUCTION_MODULE_ERROR = "Module transformation failed";
 
 function getClientModuleError(dev: boolean, error: unknown, errorMessage: string): string {
-  if (dev) return errorMessage;
   const slug = snapshotVeryfrontError(error)?.slug;
   // Only fixed framework diagnostics are public. Error detail, title, context
   // and message can contain project or adapter data and stay redacted.
   switch (slug) {
     case MDX_SOURCE_LIMIT.slug:
-      return MDX_SOURCE_LIMIT.title;
-    case MDX_DOCUMENT_LIMIT.slug:
-      return MDX_DOCUMENT_LIMIT.title;
+    case MDX_DOCUMENT_LIMIT.slug: {
+      const limit = slug === MDX_SOURCE_LIMIT.slug ? MDX_SOURCE_LIMIT : MDX_DOCUMENT_LIMIT;
+      if (dev && errorMessage !== limit.title) return errorMessage;
+      return `${limit.title}. ${limit.suggestion}.`;
+    }
     case IMPORT_SPECIFIER_LIMIT.slug:
-      return IMPORT_SPECIFIER_LIMIT.title;
+      return dev ? errorMessage : IMPORT_SPECIFIER_LIMIT.title;
     default:
-      return PRODUCTION_MODULE_ERROR;
+      return dev ? errorMessage : PRODUCTION_MODULE_ERROR;
   }
 }
 

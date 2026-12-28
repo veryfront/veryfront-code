@@ -67,21 +67,23 @@ export const LOCKFILE_READ_ERROR = defineError({
 export const MDX_SOURCE_LIMIT = defineError({
   slug: "mdx-source-limit",
   category: "MODULE",
-  status: 413,
-  title: "MDX source exceeds 262144 characters. Split the content into smaller documents.",
+  status: 500,
+  title: "MDX source exceeds 262144 characters",
+  suggestion: "Split the content into smaller documents",
 });
 
 export const MDX_DOCUMENT_LIMIT = defineError({
   slug: "mdx-document-limit",
   category: "MODULE",
-  status: 413,
-  title: "MDX document exceeds 25000 nodes. Split the content into smaller documents.",
+  status: 500,
+  title: "MDX document exceeds 25000 nodes",
+  suggestion: "Split the content into smaller documents",
 });
 
 export const IMPORT_SPECIFIER_LIMIT = defineError({
   slug: "import-specifier-limit",
   category: "MODULE",
-  status: 413,
+  status: 500,
   title: "Import specifier exceeds 8192 characters",
 });
 

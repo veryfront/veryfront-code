@@ -1,4 +1,9 @@
-import { defineError } from "#veryfront/errors";
+import {
+  defineError,
+  IMPORT_SPECIFIER_LIMIT,
+  MDX_DOCUMENT_LIMIT,
+  MDX_SOURCE_LIMIT,
+} from "#veryfront/errors";
 import { hashDependencyPins } from "#veryfront/transforms/esm/dependency-snapshot.ts";
 import "#veryfront/schemas/_test-setup.ts";
 /**
@@ -301,16 +306,18 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
     const { serveModule } = await import("./module-server.ts");
     const limits = [
       [
-        "mdx-source-limit",
+        MDX_SOURCE_LIMIT,
         "MDX source exceeds 262144 characters. Split the content into smaller documents.",
       ],
       [
-        "mdx-document-limit",
+        MDX_DOCUMENT_LIMIT,
         "MDX document exceeds 25000 nodes. Split the content into smaller documents.",
       ],
-      ["import-specifier-limit", "Import specifier exceeds 8192 characters"],
-    ];
-    for (const [slug, message] of limits) {
+      [IMPORT_SPECIFIER_LIMIT, "Import specifier exceeds 8192 characters"],
+    ] as const;
+    for (const [definition, message] of limits) {
+      const { slug } = definition;
+      assertEquals(definition.status, 500);
       const projectDir = `/module-admission-${slug}`;
       const adapter = createMockAdapter();
       adapter.fs.files.set(`${projectDir}/page.ts`, "export const page = true;");
