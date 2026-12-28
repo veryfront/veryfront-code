@@ -23,7 +23,7 @@ import { DEFAULT_DASHBOARD_PORT, rendererLogger } from "#veryfront/utils";
 import { injectElementSelectors } from "#veryfront/studio/element-selector-injector.ts";
 import { computeSourceHash } from "#veryfront/studio/hash-utils.ts";
 import { extractRelativePath } from "#veryfront/utils/route-path-utils.ts";
-import { hasUseClientDirective } from "#veryfront/rendering/rsc/page-island.ts";
+import { hasUseClientDirective, isAppRouterPath } from "#veryfront/rendering/rsc/page-island.ts";
 import type { RenderEnvironment } from "#veryfront/rendering/context/render-context.ts";
 import { getReadyManifestForRenderAsync } from "#veryfront/release-assets/manifest-cache.ts";
 import type { ReleaseAssetManifest } from "#veryfront/release-assets/manifest-schema.ts";
@@ -443,6 +443,18 @@ export class HTMLGenerator {
       releaseAssetManifest,
     });
 
+    // Only the rendered HTML tells us whether a local layout owns the document.
+    // Keep the entire layout tree in the local island, as in a framework shell,
+    // so providers in the root layout share the page's React tree.
+    const localDocumentIsland = !hasPageIsland && this.config.mode === "development" &&
+      this.config.isLocalProject === true && isClientPage && context.nestedLayouts.length > 0 &&
+      isAppRouterPath(
+        pagePath,
+        this.config.projectDir,
+        this.config.config.directories?.app ?? "app",
+      );
+    const hydrateIsland = hasPageIsland || localDocumentIsland;
+
     const themedHtml = injectThemePersistenceScript(
       applyExplicitThemeToDocument(
         context.html,
@@ -475,13 +487,14 @@ export class HTMLGenerator {
       dependencyPinningCacheKey: context.options?.dependencyPinningCacheKey,
       releaseAssetManifest,
       prodHydrationModulePath: htmlOptions.prodHydrationModulePath ??
-        (hasPageIsland ? PROD_HYDRATION_MODULE_PATH : undefined),
-      hydrationData: hasPageIsland
+        (hydrateIsland ? PROD_HYDRATION_MODULE_PATH : undefined),
+      wrapBodyInPageIsland: localDocumentIsland,
+      hydrationData: hydrateIsland
         ? generateHydrationData(
           context.slug,
           context.options?.params ?? {},
           context.options?.props ?? {},
-          { ...htmlOptions, releaseAssetManifest },
+          { ...htmlOptions, isolatedClientPage: true, releaseAssetManifest },
           { pretty: false },
         )
         : undefined,

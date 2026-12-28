@@ -178,7 +178,7 @@ function isPathInside(path: string, directory: string): boolean {
     !isAbsolute(relativePath);
 }
 
-function isAppRouterPath(pagePath: string, projectDir: string, appDir: string): boolean {
+export function isAppRouterPath(pagePath: string, projectDir: string, appDir: string): boolean {
   const projectRoot = normalize(projectDir);
   const appRoot = normalize(isAbsolute(appDir) ? appDir : join(projectRoot, appDir));
   const pageFile = normalize(isAbsolute(pagePath) ? pagePath : join(projectRoot, pagePath));

@@ -69,6 +69,7 @@ interface RouterHarness {
 interface HarnessOptions {
   pathname?: string;
   search?: string;
+  hydrationData?: PageDataPayload;
   hydrationParams?: Record<string, string | string[]>;
   hydrationDependencyPinningCacheKey?: string;
   fetchImpl?: (url: string, options: RuntimeFetchInit) => Promise<RuntimeResponse>;
@@ -162,6 +163,7 @@ function makeElement(tagName = "div"): TestRuntimeElement {
 
 function createRouterHarness(options: HarnessOptions = {}): RouterHarness {
   const hydrationJson = JSON.stringify({
+    ...options.hydrationData,
     params: options.hydrationParams ?? {},
     ...(options.hydrationDependencyPinningCacheKey
       ? { dependencyPinningCacheKey: options.hydrationDependencyPinningCacheKey }
@@ -994,6 +996,17 @@ describe("hydration-script-builder/runtime/router", () => {
       assertEquals(harness.window.location.href, "https://veryfront.test/still-safe");
       assertEquals(harness.reloads(), 0);
     });
+  });
+
+  it("keeps document navigation for local islands without a framework shell", async () => {
+    const harness = createRouterHarness({
+      hydrationData: { clientModuleStrategy: "fs", isolatedClientPage: true },
+    });
+    harness.window.__veryfrontHydrationComplete?.();
+    harness.router.prefetch("/next");
+    await harness.runtime.navigateSPA("/next", "replace");
+    assertEquals(harness.fetchCalls, []);
+    assertEquals(harness.replacedHrefs(), ["https://veryfront.test/next"]);
   });
 
   describe("server-layout routes", () => {

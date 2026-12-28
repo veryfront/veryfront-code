@@ -19,7 +19,7 @@ import { normalizeRouteParams } from "./shared.ts";
 import type { ComponentLoader } from "./component-loader.ts";
 import type { SnapshotModuleImporter } from "./snapshot-modules.ts";
 import { appendDependencyPinningVersion, buildPinnedRscModuleUrl } from "./module-urls.ts";
-import { findServerHydrationDataElement } from "./hydration-data.ts";
+import { findServerHydrationDataElement, isLocalDocumentIsland } from "./hydration-data.ts";
 
 /**
  * True when a dynamic import failed because the module could not be fetched
@@ -341,7 +341,8 @@ export function createHydrationRenderer(deps: HydrationRendererDeps): HydrationR
           );
           if (LayoutComponent) {
             const WrappedLayoutComponent =
-              shouldRenderRscClientPage && isRootAppLayoutPath(layout.path, normalizedAppRouterRoot)
+              (shouldRenderRscClientPage || isLocalDocumentIsland(data)) &&
+                isRootAppLayoutPath(layout.path, normalizedAppRouterRoot)
                 ? unwrapAppRouterDocumentLayout(LayoutComponent, React)
                 : LayoutComponent;
             const layoutProps = data.layoutProps?.[layout.path] || {};

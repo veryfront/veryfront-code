@@ -1,5 +1,6 @@
 import type { HTMLMetadata } from "#veryfront/transforms/mdx/types.ts";
 import { resolveRelativePath } from "#veryfront/modules/react-loader/path-resolver.ts";
+import { CLIENT_PAGE_ISLAND_ID } from "#veryfront/rendering/rsc/page-island.ts";
 import { determineClientModuleStrategy } from "#veryfront/rendering/rsc/client-module-strategy.ts";
 import {
   generateLinkTags,
@@ -94,6 +95,8 @@ export interface InjectHTMLContentOptions {
   prodHydrationModulePath?: string;
   /** Serialized hydration data of a page island, safe for an inline script */
   hydrationData?: string;
+  /** Mount a local document's layout tree separately from the injected scripts. */
+  wrapBodyInPageIsland?: boolean;
   /** Configured route directories used to map physical page paths to route keys */
   directories?: ConfiguredRouteDirectories;
 }
@@ -230,6 +233,11 @@ export function injectHTMLContent(
     const nonceAttr = buildNonceAttribute(options.nonce);
     hydrationScript =
       `<script id="veryfront-hydration-data" type="application/json"${nonceAttr}>${hydrationData}</script>`;
+  }
+
+  if (options.wrapBodyInPageIsland && hasBodyOpen && hasBodyClose) {
+    html = html.replace(/<body\b[^>]*>/i, (body) => `${body}<div id="${CLIENT_PAGE_ISLAND_ID}">`)
+      .replace(/<\/body>/i, "</div></body>");
   }
 
   if (options.mode === "development") {

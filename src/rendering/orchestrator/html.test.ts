@@ -423,6 +423,38 @@ describe("HTMLGenerator helpers", () => {
       assertEquals(html.includes(getProdHydrationModulePath()), false);
     });
 
+    it("hydrates a local document with its layout providers and page data inside the body", async () => {
+      const layout = "/project/app/layout.tsx";
+      const html = await createHTMLGenerator({
+        mode: "development",
+        isLocalProject: true,
+        readFile: async (path) => path.endsWith("/app/page.tsx") ? "'use client';" : "",
+      }).generateFullHTML(createHTMLContext({
+        html:
+          '<!DOCTYPE html><html lang="de"><head></head><body class="own"><main>Hello</main></body></html>',
+        nestedLayouts: [{ kind: "tsx", path: layout, componentPath: layout }],
+        options: {
+          props: { greeting: "hello" },
+          layoutProps: { "app/layout.tsx": { theme: "docs" } },
+        },
+      }));
+
+      assertStringIncludes(html, '<body class="own"><script id="veryfront-hydration-data"');
+      assertStringIncludes(html, '<div id="veryfront-page-island"><main>Hello</main></div>');
+      const payload = html.match(
+        /<script id="veryfront-hydration-data"[^>]*>([\s\S]*?)<\/script>/,
+      )?.[1];
+      assertExists(payload);
+      const data = JSON.parse(payload);
+      assertEquals(data.clientModuleStrategy, "fs");
+      assertEquals(data.isolatedClientPage, true);
+      assertEquals(data.props, { greeting: "hello" });
+      assertEquals(data.layouts, [{ kind: "tsx", path: "app/layout.tsx" }]);
+      assertEquals(data.layoutProps, { "app/layout.tsx": { theme: "docs" } });
+      assertStringIncludes(html, 'src="/_veryfront/hmr.js"');
+      assertEquals(html.includes("/_veryfront/rsc/client.js"), false);
+    });
+
     it("starts a page island in a full document with the hydration runtime", async () => {
       for (const mode of ["production", "development"] as const) {
         const html = await createHTMLGenerator({

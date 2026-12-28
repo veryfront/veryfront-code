@@ -15,6 +15,11 @@ import {
 
 export { findServerHydrationDataElement, HYDRATION_DATA_ELEMENT_ID };
 
+/** Local islands own the body contents of an authored document, without a shell root. */
+export function isLocalDocumentIsland(data: PageDataPayload): boolean {
+  return data.isolatedClientPage === true && data.clientModuleStrategy === "fs";
+}
+
 /**
  * Never throws: a missing or malformed payload degrades to an empty object so
  * the runtime can still boot and fall back to Pages Router resolution.
