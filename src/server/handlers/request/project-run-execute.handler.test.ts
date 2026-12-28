@@ -12767,7 +12767,11 @@ describe("project run inference credential header", () => {
             }
             if (finish) finishKeys.push(new Headers(init?.headers).get("idempotency-key"));
             if (finish && outcome === "end500") {
-              return Promise.resolve(new Response(null, { status: 500 }));
+              return Promise.resolve(
+                Response.json({ code: "RUN_STORE_UNAVAILABLE", message: "private detail" }, {
+                  status: 500,
+                }),
+              );
             }
             if (
               finish && (outcome === "end520exhausted" ||
@@ -12805,7 +12809,11 @@ describe("project run inference credential header", () => {
       if (outcome === "end500") {
         assertEquals(entered, true);
         // Mandatory evidence failure takes precedence over the business error it could not persist.
-        assertStringIncludes(responseBody.error, "Project run observation append failed (500)");
+        assertStringIncludes(
+          responseBody.error,
+          "Project run observation append failed (500): RUN_STORE_UNAVAILABLE",
+        );
+        assertEquals(String(responseBody.error).includes("private detail"), false);
         assertEquals(String(responseBody.error).includes("Failed after 2 lines"), false);
         assertEquals(finishKeys.length, 1); // not a transient status: never retried
         return;
