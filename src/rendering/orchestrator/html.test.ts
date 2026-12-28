@@ -42,6 +42,7 @@ import {
 } from "#veryfront/modules/react-loader/css-import-collector.ts";
 import { StreamTimeoutError } from "../utils/stream-utils.ts";
 import { getProdHydrationModulePath } from "#veryfront/html/hydration-script-builder/prod-scripts.ts";
+import { isProdHydrationModulePath } from "#veryfront/html/hydration-script-builder/prod-path.ts";
 import {
   createHTMLContext,
   createHTMLGenerator,
@@ -420,6 +421,39 @@ describe("HTMLGenerator helpers", () => {
 
       assertStringIncludes(html, 'src="/_veryfront/rsc/client.js"');
       assertEquals(html.includes(getProdHydrationModulePath()), false);
+    });
+
+    it("starts a page island in a full document with the hydration runtime", async () => {
+      for (const mode of ["production", "development"] as const) {
+        const html = await createHTMLGenerator({
+          mode,
+          readFile: async (path) => path.endsWith("/app/page.tsx") ? "'use client';" : "",
+        }).generateFullHTML(createHTMLContext({
+          options: {
+            environment: mode === "production" ? "production" : "preview",
+            params: { id: "7" },
+            props: { greeting: "hello", script: "</script><b>" },
+            clientPageIsland: { clientLayoutPaths: [], hasServerLayouts: true },
+          },
+        }));
+
+        const data = html.match(
+          /<script id="veryfront-hydration-data" type="application\/json"[^>]*>([\s\S]*?)<\/script>/,
+        );
+        assertExists(data?.[1]);
+        const hydrationData = JSON.parse(data[1]);
+        assertEquals(hydrationData.isolatedClientPage, true);
+        assertEquals(hydrationData.params, { id: "7" });
+        assertEquals(hydrationData.props.greeting, "hello");
+        assertEquals(hydrationData.props.script, "</script><b>");
+        const scripts = Array.from(
+          html.matchAll(/<script type="module" src="([^"]+)"/g),
+          (m) => m[1]!,
+        );
+        assertEquals(scripts.filter(isProdHydrationModulePath).length, 1);
+        assertEquals(html.includes("/_veryfront/rsc/client.js"), false);
+        assertEquals(html.match(/<html/g)?.length, 1);
+      }
     });
 
     it("fails closed when a full-document component also declares React Head", async () => {
