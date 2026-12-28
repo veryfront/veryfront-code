@@ -9,7 +9,7 @@
 import { COMMANDS } from "../../help/command-definitions.ts";
 import type { CommandOption } from "../../help/types.ts";
 
-/** Escape a string for use in shell single-quoted contexts */
+/** Escape a string for Fish single quotes or Zsh ANSI-C quotes. */
 export function shellEscape(s: string): string {
   return s.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
 }
@@ -58,9 +58,8 @@ export function generateBashCompletions(): string {
   const cmdNames = commands.map((c) => c.name).join(" ");
 
   let script = `# Veryfront CLI bash completions\n_veryfront_completions() {\n`;
-  script += `  local cur prev commands\n`;
+  script += `  local cur commands subcommands=""\n`;
   script += `  cur="\${COMP_WORDS[COMP_CWORD]}"\n`;
-  script += `  prev="\${COMP_WORDS[COMP_CWORD-1]}"\n`;
   script += `  commands="${cmdNames}"\n\n`;
   script += `  if [[ \${COMP_CWORD} -eq 1 ]]; then\n`;
   script += `    COMPREPLY=( $(compgen -W "\${commands}" -- "\${cur}") )\n`;
@@ -72,7 +71,15 @@ export function generateBashCompletions(): string {
     const flags = extractLongFlags(cmd.options ?? [])
       .concat(GLOBAL_FLAGS)
       .join(" ");
-    script += `    ${cmd.name}) COMPREPLY=( $(compgen -W "${flags}" -- "\${cur}") ) ;;\n`;
+    if (cmd.subcommands?.length) {
+      script += `    ${cmd.name})\n`;
+      script += `      if [[ $COMP_CWORD -eq 2 ]]; then\n`;
+      script += `        subcommands="${cmd.subcommands.join(" ")}"\n`;
+      script += `      fi\n`;
+      script += `      COMPREPLY=( $(compgen -W "$subcommands ${flags}" -- "\${cur}") ) ;;\n`;
+    } else {
+      script += `    ${cmd.name}) COMPREPLY=( $(compgen -W "${flags}" -- "\${cur}") ) ;;\n`;
+    }
   }
 
   script += `    *) COMPREPLY=( $(compgen -W "${GLOBAL_FLAGS.join(" ")}" -- "\${cur}") ) ;;\n`;
@@ -91,7 +98,7 @@ export function generateZshCompletions(): string {
 
   for (const cmd of commands) {
     const desc = shellEscape(cmd.description);
-    script += `    '${cmd.name}:${desc}'\n`;
+    script += `    $'${cmd.name}:${desc}'\n`;
   }
 
   script += `  )\n\n`;
@@ -109,14 +116,24 @@ export function generateZshCompletions(): string {
     const flags = extractLongFlags(cmd.options ?? []).concat(GLOBAL_FLAGS);
     if (flags.length > 0) {
       const zshFlags = flags.map((f) =>
-        `'${f}[${
+        `$'${f}[${
           shellEscape(
             (cmd.options ?? []).find((o) => o.flag.includes(f))?.description ??
               "",
           )
         }]'`
       ).join(" ");
-      script += `        ${cmd.name}) _arguments ${zshFlags} ;;\n`;
+      if (cmd.subcommands?.length) {
+        // The outer _arguments shifts words so the command itself is word 1.
+        script += `        ${cmd.name})\n`;
+        script += `          local subcommands=""\n`;
+        script += `          if (( CURRENT == 2 )); then\n`;
+        script += `            subcommands="${cmd.subcommands.join(" ")}"\n`;
+        script += `          fi\n`;
+        script += `          _arguments "1:subcommand:($subcommands)" '*:arg:()' ${zshFlags} ;;\n`;
+      } else {
+        script += `        ${cmd.name}) _arguments ${zshFlags} ;;\n`;
+      }
     }
   }
 
@@ -140,6 +157,11 @@ export function generateFishCompletions(): string {
   script += `\n`;
 
   for (const cmd of commands) {
+    if (cmd.subcommands?.length) {
+      const condition =
+        `__fish_seen_subcommand_from ${cmd.name}; and test (count (commandline -opc)) -eq 2`;
+      script += `complete -c veryfront -n '${condition}' -a '${cmd.subcommands.join(" ")}'\n`;
+    }
     const flags = extractFishFlags(cmd.options ?? []);
     for (const flag of flags) {
       if (flag.long) {

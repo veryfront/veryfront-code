@@ -20,6 +20,8 @@ export interface CommandHelp {
   category: CommandCategory;
   description: string;
   usage: string;
+  /** Literal choices for completion immediately after the command name. */
+  subcommands?: readonly string[];
   options?: CommandOption[];
   examples?: string[];
   notes?: string[];

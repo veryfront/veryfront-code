@@ -10,16 +10,9 @@ import {
   MAX_REMOTE_INTEGRATION_TOOL_NAME_LENGTH,
   parseIntegrationToolIdentity,
 } from "veryfront/integrations";
+import { INTEGRATION_SUBCOMMANDS } from "./subcommands.ts";
 
-export const INTEGRATION_SUBCOMMANDS = [
-  "list",
-  "get",
-  "connections",
-  "tools",
-  "status",
-  "connect",
-  "call",
-] as const;
+export { INTEGRATION_SUBCOMMANDS };
 
 const schema = defineSchema((v) =>
   v.object({
