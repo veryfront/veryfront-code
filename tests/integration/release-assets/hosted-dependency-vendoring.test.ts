@@ -290,7 +290,6 @@ describe("hosted release asset build (integration)", () => {
       ["denied redirect", () => Response.redirect("https://denied.example/mod.js")],
       ["denied child", () => javascript('import "https://denied.example/mod.js";')],
       ["missing child", () => javascript('import "./missing.js";')],
-      ["cycle", () => javascript(`import "${DEPENDENCY_URL}";`)],
       ["unknown dynamic import", () => javascript("export const load = (id) => import(id);")],
       ["oversized response", () =>
         new Response("export default 1;", {
@@ -317,6 +316,46 @@ describe("hosted release asset build (integration)", () => {
       await assertPublishedLikeGateOff(rec);
     });
   }
+
+  it("gate on: a cycle publishes deterministic immutable assets without fallback", async () => {
+    const builds: Recorded[] = [];
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const rec = newRecord();
+      const metrics: MetricInput[] = [];
+      const result = await buildWithHostedVendor(
+        rec,
+        (url) =>
+          url === DEPENDENCY_URL
+            ? javascript(`import "${DEPENDENCY_URL}"; export default 1;`)
+            : javascript("export default 1;"),
+        (metric) => metrics.push(metric),
+      );
+      assertEquals(result.success, true, result.error);
+      const manifest = parseReleaseAssetManifest(rec.manifest);
+      assertExists(manifest);
+      assertEquals(manifest.dependencyMode, "immutable");
+      const dependency = manifest.dependencies[DEPENDENCY_URL];
+      assertExists(dependency);
+      const upload = rec.uploads.find((entry) => entry.hash === dependency.contentHash);
+      assertExists(upload);
+      assert(!upload.text.includes("https://"));
+      const module = await import(`data:text/javascript,${encodeURIComponent(upload.text)}`);
+      assertEquals(module.default, 1);
+      const page = rec.uploads.find((entry) =>
+        entry.hash === manifest.modules["pages/index.tsx"]?.contentHash
+      );
+      assertExists(page);
+      assertStringIncludes(page.text, `/_vf/assets/${dependency.contentHash}.js`);
+      assert(!page.text.includes(DEPENDENCY_URL));
+      assertEquals(metrics.length, 1);
+      assertEquals(metrics[0]!.dependencyMode, "immutable");
+      assertEquals(metrics[0]!.outcome, "success");
+      assertEquals(metrics[0]!.failureCode, undefined);
+      assertEquals(rec.states, []);
+      builds.push(rec);
+    }
+    assertEquals(builds[0]!.uploads, builds[1]!.uploads);
+  });
 
   it("gate on without a vendor: fails typed and leaves no build output", async () => {
     const rec = newRecord();
