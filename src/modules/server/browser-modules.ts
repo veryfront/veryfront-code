@@ -117,8 +117,6 @@ const SCRIPT_LIST = /\bscripts["']?\s*:\s*/g;
 /** A string, up to the end of the text when its quote is not closed, so no part is read twice. */
 const STRING_LITERAL = /"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)/gs;
 const IDENTIFIER = /[A-Za-z_$][\w$]*/g;
-/** The names in `export { text }` and `export default text`. */
-const EXPORT_CLAUSE = /\bexport\s*(?:\{[^{}]*\}|default\s+[\w$]+)/g;
 const CLAUSE_WORD = /^(?:import|export|from|as|default)$/;
 const ASSIGNMENT = /(?<![\w$.])([A-Za-z_$][\w$]*)\s*=(?![=>])\s*/g;
 /** How much is searched for imports when the end of such a text is not found. */
@@ -209,8 +207,6 @@ interface FileImports {
   data?: Addresses & Pick<FileImports, "written">;
   /** Imports whose values are used as the text of a script. */
   textSources: readonly string[];
-  /** Files that this file exports from. */
-  exportSources: readonly string[];
   /** What script texts anywhere in the file import. It counts when a script uses the file. */
   texts: Addresses;
 }
@@ -226,7 +222,6 @@ const NO_IMPORTS: FileImports = Object.freeze({
   unknown: 0,
   written: [],
   textSources: [],
-  exportSources: [],
   texts: { addresses: [], addressPatterns: [] },
 });
 const fileImportsCache = new LRUCache<string, FileImports>({ maxEntries: MAX_CACHED_FILES });
@@ -754,10 +749,6 @@ async function parseFileImports(source: string): Promise<FileImports> {
   const statements: Range[] = [];
   const { scripts, names } = findScripts(code);
   const textSources: string[] = [];
-  const exportSources: string[] = [];
-  const exported = new Set(
-    Array.from(code.matchAll(EXPORT_CLAUSE), (match) => match[0].match(IDENTIFIER) ?? []).flat(),
-  );
   let unknown = 0;
   const addComputed = (start: string) => {
     if (start) prefixes.push(start);
@@ -776,9 +767,6 @@ async function parseFileImports(source: string): Promise<FileImports> {
       specifiers.push(specifier);
       const clause = entry.d === -1 ? code.slice(entry.ss, entry.s) : "";
       const imported = clause.match(IDENTIFIER)?.filter((name) => !CLAUSE_WORD.test(name)) ?? [];
-      if (clause.startsWith("export") || imported.some((name) => exported.has(name))) {
-        exportSources.push(specifier);
-      }
       if (imported.some((name) => names.has(name))) textSources.push(specifier);
       continue;
     }
@@ -791,7 +779,6 @@ async function parseFileImports(source: string): Promise<FileImports> {
     prefixes,
     unknown,
     textSources,
-    exportSources,
     texts: findTextImports(code, statements, [[0, code.length]]),
     written: findWrittenPaths(source, [
       ...specifiers,
@@ -1414,13 +1401,16 @@ class BrowserModuleCollector {
     const imports = await this.#readImports(source, path, audience);
     if (!imports) return;
     this.#addAddresses(imports.texts);
-    this.#addTextSources([...imports.textSources, ...imports.exportSources], path, audience);
+    // Any import can be a part of the text.
+    this.#addTextSources(imports.specifiers, path, audience);
   }
 
   #addTextSources(specifiers: readonly string[], address: string, audience: Audience): void {
     for (const specifier of specifiers) {
-      const { files } = resolveImport(specifier, address, this.#paths, this.#aliases, audience);
-      for (const target of files) this.#addText(target, audience);
+      for (const lookup of this.#lookups(specifier)) {
+        const { files } = resolveImport(specifier, address, this.#paths, lookup, audience);
+        for (const target of files) this.#addText(target, audience);
+      }
     }
   }
 
@@ -1473,6 +1463,11 @@ class BrowserModuleCollector {
     logger.warn(message, { path, error: error instanceof Error ? error.message : String(error) });
   }
 
+  /** The browser loads `@/` paths as they are, also when a project alias names another file. */
+  #lookups(path: string): ReadonlyMap<string, string>[] {
+    return path.startsWith("@/") ? [this.#aliases, NO_ALIASES] : [this.#aliases];
+  }
+
   /** Add the files that one file imports. */
   async #follow(path: string, audience: Audience, folder: string): Promise<void> {
     const source = await this.#read(path);
@@ -1500,11 +1495,8 @@ class BrowserModuleCollector {
   }
 
   #addImports(imports: FileImports, address: string, audience: Audience): void {
-    const aliases = this.#aliases;
-    // The browser loads `@/` paths as they are, also when a project alias names another file.
-    const lookups = (path: string) => path.startsWith("@/") ? [aliases, NO_ALIASES] : [aliases];
     for (const specifier of [...imports.specifiers, ...imports.named]) {
-      for (const lookup of lookups(specifier)) {
+      for (const lookup of this.#lookups(specifier)) {
         const { files, folder } = resolveImport(specifier, address, this.#paths, lookup, audience);
         for (const target of files) this.#add(target, audience, folder);
       }
@@ -1512,7 +1504,7 @@ class BrowserModuleCollector {
     this.#addTextSources(imports.textSources, address, audience);
     let hasComputedImport = imports.unknown > 0;
     for (const prefix of new Set(imports.prefixes)) {
-      for (const lookup of lookups(prefix)) {
+      for (const lookup of this.#lookups(prefix)) {
         const start = resolvePrefix(prefix, address, lookup);
         if (start === null) continue;
         hasComputedImport = true;
@@ -1529,7 +1521,7 @@ class BrowserModuleCollector {
       this.#addCompletion(
         `${COMPUTED_PART}${address}`,
         (path) =>
-          lookups(path).map((lookup) =>
+          this.#lookups(path).map((lookup) =>
             resolveImport(path, address, this.#paths, lookup, "browser")
           ),
       );

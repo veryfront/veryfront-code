@@ -624,6 +624,19 @@ describe("browser modules", () => {
             `import { a } from "./a"; export const text = "<script>" + a + "</script>";`,
           "lib/a.ts": `export const a = '${text}';`,
         }, true],
+        [`import { text } from "../lib/text"; ${element("text")}`, {
+          "lib/text.ts": `import { base } from "./a"; export const text = base;`,
+          "lib/a.ts": `export const base = '${text}';`,
+        }, true],
+        [`import { text } from "../lib/text"; ${element("text()")}`, {
+          "lib/text.ts": `import { base } from "./a"; export function text() { return base; }`,
+          "lib/a.ts": `export const base = '${text}';`,
+        }, true],
+        [`import { text } from "@/lib/text"; ${element("text")}`, {
+          "deno.json": JSON.stringify({ imports: { "@/lib/text": "/_vf_modules/lib/alias.js" } }),
+          "lib/alias.ts": `export const text = "";`,
+          "lib/text.ts": `export const text = '${text}';`,
+        }, true],
         [`import scripts from "../lib/text"; ${metadata.replace("SCRIPTS", "scripts")}`, {
           "lib/text.ts": `export default ${list};`,
         }, true],
