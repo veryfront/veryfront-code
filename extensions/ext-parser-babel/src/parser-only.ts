@@ -103,6 +103,9 @@ export class BabelParseOnlyParser implements BabelParseOnlyParserContract {
       sourceType: "unambiguous",
       allowReturnOutsideFunction: options.allowReturnOutsideFunction === true ||
         /\.(?:cjs|js)$/.test(filePath),
+      // The MDX compiler has checked these names. With the TypeScript plugin, Babel
+      // also rejects an export clause that comes before the import of its name.
+      allowUndeclaredExports: /\.mdx?$/i.test(options.filePath ?? ""),
       plugins: pickPlugins(filePath, syntax),
     };
     const ast = (() => {
