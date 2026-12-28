@@ -148,12 +148,13 @@ describe("module-fetcher/distributed-cache", () => {
           readCache(cache, "module-b", projectDir, log),
         ]);
         assertEquals(results.map((result) => result?.code), [null, null]);
-        assertEquals(cache.batches, [["module-a", "module-b"]]);
+        assertEquals(cache.batches, [["module-a", "module-a:bm", "module-b", "module-b:bm"]]);
         assertEquals(cache.getCalls, []);
         cache.values.set("module-a", "export const value = 1;");
         const later = await readCache(cache, "module-a", projectDir, log);
         assertEquals(later?.code, "export const value = 1;");
-        assertEquals(cache.getCalls, ["module-a", "module-a:bm"]);
+        assertEquals(cache.batches.at(-1), ["module-a", "module-a:bm"]);
+        assertEquals(cache.getCalls, []);
       });
     });
   });
@@ -177,11 +178,41 @@ describe("module-fetcher/distributed-cache", () => {
             null,
           ]);
           assertEquals(cache.batches, [
-            ["module-a", "module-b"],
-            ["module-a:bm", "module-b:bm"],
+            ["module-a", "module-a:bm", "module-b", "module-b:bm"],
           ]);
           assertEquals(cache.getCalls, []);
         });
+      });
+    });
+  });
+
+  it("reads a module and its companion manifest in one batch", async () => {
+    await withTempDir(async (projectDir) => {
+      const cache = new BatchedDistributedCache();
+      const { log } = createCapturingLogger();
+      cache.values.set("module-single", "export const value = 1;");
+      await runCacheRequest(async () => {
+        const result = await readCache(cache, "module-single", projectDir, log);
+        assertEquals(result?.code, "export const value = 1;");
+        assertEquals(cache.batches, [["module-single", "module-single:bm"]]);
+        assertEquals(cache.getCalls, []);
+      });
+    });
+  });
+
+  it("batches hashed module and companion identities together", async () => {
+    await withTempDir(async (projectDir) => {
+      const cache = new BatchedDistributedCache();
+      const { log } = createCapturingLogger();
+      const key = `module:${"x".repeat(1000)}`;
+      const codeKey = await resolveMdxDistributedTransformCacheKey(key);
+      const manifestKey = await resolveMdxDistributedTransformCacheKey(`${key}:bm`);
+      cache.values.set(codeKey, "export const value = 1;");
+      await runCacheRequest(async () => {
+        const result = await readCache(cache, key, projectDir, log);
+        assertEquals(result?.code, "export const value = 1;");
+        assertEquals(cache.batches, [[codeKey, manifestKey]]);
+        assertEquals(cache.getCalls, []);
       });
     });
   });
@@ -357,6 +388,27 @@ describe("module-fetcher/distributed-cache", () => {
             "recovered cached code must survive the missing-dependency check",
           );
         })
+      );
+    });
+  });
+
+  it("falls back to code validation when the companion manifest read fails", async () => {
+    await withTempDir(async (projectDir) => {
+      const cache = new FakeDistributedCache();
+      const { log, entries } = createCapturingLogger();
+      cache.values.set("transform:manifest-failure", "export const value = 1;");
+      cache.failingGetKeys.add("transform:manifest-failure:bm");
+
+      const result = await readCache(cache, "transform:manifest-failure", projectDir, log);
+
+      assertEquals(result?.code, "export const value = 1;");
+      assertStrictEquals(result?.distributedCache, cache);
+      assertEquals(
+        entries.some((entry) =>
+          entry.level === "warn" &&
+          entry.message.includes("Distributed cache get failed for bundle manifest key")
+        ),
+        true,
       );
     });
   });
