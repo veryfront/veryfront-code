@@ -1,6 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { JSDOM } from "npm:jsdom@28.0.0";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
   descriptorFromHeadProps,
@@ -390,28 +391,25 @@ describe("routing/client/page-loader", () => {
     });
 
     it("asks for the home page and a page named index at different addresses", async () => {
-      const originalFetch = globalThis.fetch;
       const requested: string[] = [];
-      globalThis.fetch = (input: URL | RequestInfo) => {
+      const answer = (input: URL | RequestInfo) => {
         requested.push(String(input));
         return Promise.resolve(Response.json(makeSpaPageData()));
       };
 
-      try {
+      await withMockFetch(answer, async () => {
         const loader = new PageLoader();
         for (const path of ["/", "/index"]) {
           await loader.fetchPageData(path).catch(() => {});
           await loader.fetchSpaPageData(path);
         }
-        assertEquals(requested, [
-          "/_veryfront/data/index.json",
-          "/_veryfront/page-data/.json",
-          "/index",
-          "/_veryfront/page-data/index.json",
-        ]);
-      } finally {
-        globalThis.fetch = originalFetch;
-      }
+      });
+      assertEquals(requested, [
+        "/_veryfront/data/index.json",
+        "/_veryfront/page-data/.json",
+        "/index",
+        "/_veryfront/page-data/index.json",
+      ]);
     });
 
     it("pins requests to immutable A and rejects an HTML fallback identified as B", async () => {
