@@ -1370,6 +1370,22 @@ export default function Page() { return null; }`,
       await assertUnsafeServerDestructuring(code);
     });
 
+    it("drops a destructuring default whose name the page uses for its own value", async () => {
+      const hook = `export function getServerData() { return { props: { rows } }; }`;
+      for (
+        const page of [
+          `export default function Page({ rows }) { return rows.join(", "); }`,
+          `export default (props) => { const { rows } = props; return rows; };`,
+          `export default function Page(props) { try { return props; } catch (rows) { return rows; } }`,
+        ]
+      ) {
+        const code = `const { rows = ["fallback"] } = {};\n${hook}\n${page}`;
+        const result = await stripServerOnlyExports(code, "page.tsx");
+        assertNotIncludes(result, "fallback");
+        assertStringIncludes(result, "rows");
+      }
+    });
+
     it("removes one destructuring declarator without dropping its client sibling", async () => {
       const code = [
         `import { getEnv } from "veryfront";`,

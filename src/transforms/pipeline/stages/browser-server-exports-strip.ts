@@ -1012,6 +1012,27 @@ function moduleBindingsRead(body: Node[], excluded: WeakSet<Node>): Set<string> 
   return read;
 }
 
+/** The names that functions, classes and blocks of `body` declare for themselves. */
+function localNames(body: Node[]): Set<string> {
+  const topLevel = body.flatMap((statement) => [statement, ...declarationsIn(statement)]);
+  const own = new Set<unknown>(
+    topLevel.flatMap((node) => [
+      node,
+      ...(Array.isArray(node.declarations) ? node.declarations : []),
+    ]),
+  );
+  const patterns: unknown[] = [];
+  for (const statement of body) {
+    walk(statement, (node) => {
+      if (Array.isArray(node.params)) patterns.push(...node.params);
+      if (node.type === "CatchClause") patterns.push(node.param);
+      const declares = /^(VariableDeclarator|(Function|Class)(Declaration|Expression))$/;
+      if (!own.has(node) && declares.test(node.type)) patterns.push(node.id);
+    });
+  }
+  return new Set(patterns.filter(isNode).flatMap(patternBoundNames));
+}
+
 /** A top-level declaration and the binding names / binding-id nodes it owns. */
 interface ModuleScopeDecl {
   statement: Node;
@@ -2053,6 +2074,7 @@ function moduleScopeDestructuringDecisions(
   pinned: Set<string>,
   filePath: string | undefined,
   mayDrop: (names: string[]) => boolean,
+  locals: Set<string>,
 ): Map<Node, DestructuringDisposition> {
   const destructuringDecisions = new Map<Node, DestructuringDisposition>();
   for (const decl of destructured) {
@@ -2065,7 +2087,8 @@ function moduleScopeDestructuringDecisions(
         trustedBindings,
       ),
       pinned,
-      dropUnread: mayDrop([...decl.analysis.possibleNames]),
+      dropUnread: mayDrop([...decl.analysis.possibleNames]) ||
+        [...decl.analysis.possibleNames].some((name) => locals.has(name)),
     });
     if (disposition === "reject-initializer" || disposition === "reject-pattern") {
       throwUnsafeServerDestructuring(
@@ -2208,6 +2231,7 @@ function dropUnusedModuleScopeBindings(
       pinned,
       filePath,
       mayDrop,
+      localNames(current),
     );
 
     const { removableStatements, removableDeclarators, removedDecls } = planModuleScopeRemovals(
