@@ -16,6 +16,7 @@ import { rscLogger } from "../../client/browser-logger.ts";
 export { Fragment } from "react/jsx-runtime";
 
 type ElementType = React.ReactElement["type"];
+type ComponentType = Exclude<ElementType, string>;
 
 const references = new WeakMap<object, Map<string, string>>();
 const wrappers = new WeakMap<object, React.ComponentType<Record<string, unknown>>>();
@@ -37,7 +38,7 @@ const restrictedHosts = new Set([
 ]);
 const hostWrappers = new Map<string, React.ComponentType<Record<string, unknown>>>();
 
-function isComponent(value: unknown): value is ElementType & object {
+function isComponent(value: unknown): value is ComponentType {
   if (typeof value === "function") return true;
   if (typeof value !== "object" || !value) return false;
   const type = (value as { $$typeof?: symbol }).$$typeof;
@@ -77,7 +78,7 @@ function originalType(type: ElementType): ElementType {
   return isComponent(type) ? wrappedComponents.get(type) ?? type : type;
 }
 
-function clientReference(type: object, scope: string): string | undefined {
+function clientReference(type: ComponentType, scope: string): string | undefined {
   const original = wrappedComponents.get(type);
   return references.get(isComponent(original) ? original : type)?.get(scope);
 }
