@@ -259,8 +259,11 @@ export function handlePageDataEndpoint(
             ctx.applicationIdentity ?? null,
             repeatsFailure,
           );
+        let sharedFailed = false;
         const resolveOwn = () =>
-          resolveUncachedPageData(() => resolveFor(applicationRequest, url, req.signal));
+          resolveUncachedPageData(() =>
+            resolveFor(applicationRequest, url, req.signal, sharedFailed)
+          );
         const resolveShared = (key: string) =>
           waitForSharedPromise(
             resolveCachedPageData(
@@ -280,6 +283,7 @@ export function handlePageDataEndpoint(
 
         let shared = cacheKey === null ? null : await resolveShared(cacheKey).catch((error) => {
           if (!sharedAddress || isCapacityError(error) || req.signal.aborted) throw error;
+          sharedFailed = true;
           return null;
         });
         if (

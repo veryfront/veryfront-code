@@ -286,7 +286,12 @@ export default ({ top }) => <p className={"pt-[" + top + "]"}>Hello</p>;`,
       });
     }
 
-    for (const address of ["/list", "/_veryfront/page-data/list.json"]) {
+    for (
+      const address of ["/list", "/_veryfront/page-data/list.json"].flatMap((path) => [
+        path,
+        `${path}?utm_source=a`,
+      ])
+    ) {
       it(`counts a failure of simultaneous visits once: ${address}, ${environment}`, async () => {
         const files = {
           ...LAYOUT,

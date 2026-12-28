@@ -503,8 +503,8 @@ export class Renderer {
             rerenderFollower,
           );
         // No other request may get this result, so the response isn't cacheable either.
-        const renderOwn = async (): Promise<RenderResult> => ({
-          ...await render(effectiveOptions, null),
+        const renderOwn = async (repeatsFailure = false): Promise<RenderResult> => ({
+          ...await render({ ...effectiveOptions, repeatsFailure }, null),
           serverData: true,
         });
 
@@ -534,9 +534,9 @@ export class Renderer {
             () => render(sharedOptions, cacheKey, false),
             callerSignal,
           );
-          if (result === null) {
+          if (result === "dependent" || result === "failed") {
             ownRenderPages.set(ownPageKey, true);
-            return await renderOwn();
+            return await renderOwn(result === "failed");
           }
           this.scheduleProductionRenderPrewarm(slug, effectiveCtx, sharedOptions, cacheKey);
           return result;
@@ -580,20 +580,20 @@ export class Renderer {
     return this.buildCacheKey(slug, ctx, sharedOptions) === null ? null : sharedOptions;
   }
 
-  /** Run a shared render. Returns null when its outcome can depend on the request. */
+  /** Run a shared render, or say why its outcome can depend on the request. */
   private async renderShared(
     render: () => Promise<RenderResult>,
     callerSignal: AbortSignal | undefined,
-  ): Promise<RenderResult | null> {
+  ): Promise<RenderResult | "dependent" | "failed"> {
     try {
       const result = await render();
       const isOwn = !result.ignoresLeftOutParams || result.serverData ||
         (result.cookies?.length ?? 0) > 0 ||
         Object.keys(result.headers ?? {}).length > 0;
-      return isOwn ? null : result;
+      return isOwn ? "dependent" : result;
     } catch (error) {
       if (isCapacityError(error) || callerSignal?.aborted) throw error;
-      return null;
+      return "failed";
     }
   }
 
