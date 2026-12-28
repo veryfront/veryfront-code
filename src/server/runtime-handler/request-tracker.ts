@@ -5,7 +5,6 @@
  * Helps identify when the event loop is blocked or requests are hanging.
  */
 
-import { AsyncLocalStorage } from "node:async_hooks";
 import { serverLogger } from "#veryfront/utils";
 import { requestContextStore } from "#veryfront/utils/logger/request-context.ts";
 import { unrefTimer } from "#veryfront/compat/process.ts";
@@ -15,9 +14,6 @@ import { getEnv } from "#veryfront/platform/compat/process.ts";
 import { isProduction } from "#veryfront/platform/environment.ts";
 
 const logger = serverLogger.component("request-tracker");
-
-/** Runs work of the whole server outside the request that starts it or loads this module. */
-const runOutsideRequests = requestContextStore.exit(() => AsyncLocalStorage.snapshot());
 
 interface TrackedRequest {
   requestId: string;
@@ -131,7 +127,8 @@ class RequestTracker {
   private startStatusLogging(): void {
     if (this.statusInterval) return;
 
-    this.statusInterval = runOutsideRequests(() =>
+    // The line is about the whole server, not about the request that starts the timer.
+    this.statusInterval = requestContextStore.exit(() =>
       setInterval(() => this.logStatus(), STATUS_LOG_INTERVAL_MS)
     );
 
