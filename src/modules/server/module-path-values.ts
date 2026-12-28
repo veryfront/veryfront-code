@@ -18,6 +18,8 @@ const UNKNOWN = "\0";
 export const ANY = "\x01any";
 /** Stands for any item of a list, not for a property of an object. */
 const ITEM = "\x01item";
+/** Stands for any value of a list or a `Map`. The items of a `Map` are pairs. */
+const VALUE = "\x01value";
 
 const MAX_CODE_LENGTH = 1_000_000;
 const MAX_TEXTS = 1_000;
@@ -27,6 +29,8 @@ const MAX_DEPTH = 100;
 const MAX_ADDRESSES = 10_000;
 const MAX_JOINED_LENGTH = 20_000_000;
 const MAX_WRAPPERS = 5;
+/** How many calls inside each other are told apart. */
+const MAX_CALL_DEPTH = 5;
 
 const ADDRESS = /\/_vf_modules\/[^\s"'`$\\<>?#]+/g;
 const FUNCTION_TYPE = /^(?:Arrow)?Function(?:Expression|Declaration)?$|Method$/;
@@ -48,7 +52,7 @@ const LIST_METHODS = new Set([
   "toSorted",
   "values",
 ]);
-const ITEM_METHODS = new Set(["find", "at", "pop", "shift", "get"]);
+const ITEM_METHODS = new Set(["find", "at", "pop", "shift"]);
 
 /** An imported value. The path starts with the name of the export. */
 export interface TextSource {
@@ -95,7 +99,26 @@ interface ValueSource {
   omitted?: readonly string[];
 }
 
+/** The call that a function is read for, so that the values of other calls stay out. */
+interface CallContext {
+  id: number;
+  depth: number;
+  owner: ASTNode;
+  parent: CallContext | null;
+  read(index: number, path: Path): Texts;
+}
+
+/** The parts of an object or a list. */
+interface Items {
+  all: readonly ASTNode[];
+  named: ReadonlyMap<string, readonly ASTNode[]>;
+  /** Parts that can have any name. */
+  unnamed: readonly ASTNode[];
+}
+
 interface Binding {
+  /** Declared outside of all functions and blocks. */
+  isShared: boolean;
   sources: ValueSource[];
   references: ASTNode[];
   imported?: { specifier: string; name: string };
@@ -171,9 +194,13 @@ function matchesKey(wanted: string, name: string): boolean {
   return wanted === ANY || name === ANY || wanted === name;
 }
 
+function isAnyItem(key: string | undefined): boolean {
+  return key === ANY || key === ITEM || key === VALUE;
+}
+
 /** Whether a key can name an item of a list, unlike `length`. */
 function isItemKey(key: string | undefined): key is string {
-  return key !== undefined && (key === ANY || key === ITEM || /^\d+$/.test(key));
+  return key !== undefined && (isAnyItem(key) || /^\d+$/.test(key));
 }
 
 function merge(values: readonly Texts[]): Texts {
@@ -206,6 +233,9 @@ export class CodeValues {
   readonly #joins: ASTNode[] = [];
   readonly #calls: ASTNode[] = [];
   readonly #assignments: ASTNode[] = [];
+  readonly #items = new Map<ASTNode, Items>();
+  readonly #contexts = new Map<string, CallContext>();
+  #context: CallContext | null = null;
   #steps = 0;
   #joinedLength = 0;
   /** Counts values that were left out because they use themselves. */
@@ -346,7 +376,7 @@ export class CodeValues {
   #addBinding(scope: Scope | null, name: string): Binding {
     const known = scope?.bindings.get(name);
     if (known) return known;
-    const binding: Binding = { sources: [], references: [] };
+    const binding: Binding = { isShared: scope?.parent === null, sources: [], references: [] };
     scope?.bindings.set(name, binding);
     return binding;
   }
@@ -492,7 +522,8 @@ export class CodeValues {
     return this.#readOnce(node, `value ${path.join("\0")}`, () => this.#readNode(node, path));
   }
 
-  #readOnce(node: ASTNode, key: string, read: () => Texts): Texts {
+  #readOnce(node: ASTNode, name: string, read: () => Texts): Texts {
+    const key = `${this.#context?.id ?? 0} ${name}`;
     let known = this.#known.get(node);
     if (!known) this.#known.set(node, known = new Map());
     const found = known.get(key);
@@ -569,6 +600,10 @@ export class CodeValues {
   }
 
   #join(parts: readonly Texts[]): Texts {
+    // Values that belong together are not known, so their mix could name another file.
+    if (parts.filter((part) => part.texts.size > 1).length > 1) {
+      return { ...NOT_KNOWN, sources: merge(parts).sources };
+    }
     let texts: string[] = [""];
     for (const part of parts) {
       const next: string[] = [];
@@ -620,6 +655,13 @@ export class CodeValues {
       const from = name === ANY ? path : [name, ...path];
       return { ...NOT_KNOWN, sources: from.length > 0 ? [{ specifier, path: from }] : [] };
     }
+    return this.#readIn(
+      binding.isShared ? null : this.#context,
+      () => this.#readBinding(binding, path),
+    );
+  }
+
+  #readBinding(binding: Binding, path: Path): Texts {
     return merge(binding.sources.map((source) => {
       if (source.omitted && !this.#isInRest(source.omitted, path[0])) return NOT_KNOWN;
       const wanted = [...source.path, ...path];
@@ -635,30 +677,52 @@ export class CodeValues {
   }
 
   #readObject(node: ASTNode, [key, ...path]: Path): Texts {
-    if (key === undefined || key === ITEM) return NOT_KNOWN;
+    if (key === undefined || key === ITEM || key === VALUE) return NOT_KNOWN;
     return merge(
-      children(node, "properties").map((item) => {
-        if (isType(item, "SpreadElement")) {
-          return this.#read(child(item, "argument"), [key, ...path]);
-        }
-        if (!isType(item, "ObjectProperty") || !matchesKey(key, readKey(item, "key"))) return NONE;
-        return this.#read(child(item, "value"), path);
-      }),
+      this.#findItems(node, key).map((item) =>
+        isType(item, "SpreadElement")
+          ? this.#read(child(item, "argument"), [key, ...path])
+          : this.#read(child(item, "value"), path)
+      ),
     );
+  }
+
+  /** Find the parts of an object or a list that a key can name. */
+  #findItems(node: ASTNode, key: string): readonly ASTNode[] {
+    const { all, named, unnamed } = this.#listItems(node);
+    return isAnyItem(key) ? all : [...named.get(key) ?? [], ...unnamed];
+  }
+
+  #listItems(node: ASTNode): Items {
+    const known = this.#items.get(node);
+    if (known) return known;
+    const isList = isType(node, "ArrayExpression");
+    const parts = children(node, isList ? "elements" : "properties");
+    const isMoved = isList && parts.some((part) => isType(part, "SpreadElement"));
+    const all: ASTNode[] = [];
+    const named = new Map<string, ASTNode[]>();
+    const unnamed: ASTNode[] = [];
+    parts.forEach((part, index) => {
+      if (!part || isType(part, "ObjectMethod")) return;
+      all.push(part);
+      const name = isList ? String(index) : readKey(part, "key");
+      if (isMoved || name === ANY) unnamed.push(part);
+      else if (!named.get(name)?.push(part)) named.set(name, [part]);
+    });
+    const items = { all, named, unnamed };
+    this.#items.set(node, items);
+    return items;
   }
 
   #readList(node: ASTNode, [key, ...path]: Path): Texts {
     if (!isItemKey(key)) return NOT_KNOWN;
-    const items = children(node, "elements");
-    const hasSpread = items.some((item) => isType(item, "SpreadElement"));
-    return merge(items.map((item, index) => {
-      if (isType(item, "SpreadElement")) {
-        return this.#read(child(item, "argument"), [ITEM, ...path]);
-      }
-      return hasSpread || key === ITEM || matchesKey(key, String(index))
-        ? this.#read(item, path)
-        : NONE;
-    }));
+    return merge(
+      this.#findItems(node, key).map((item) =>
+        isType(item, "SpreadElement")
+          ? this.#read(child(item, "argument"), [ITEM, ...path])
+          : this.#read(item, path)
+      ),
+    );
   }
 
   #readNew(node: ASTNode, path: Path): Texts {
@@ -666,7 +730,8 @@ export class CodeValues {
     const [list] = children(node, "arguments");
     if (!isItemKey(path[0])) return NOT_KNOWN;
     if (name === "Set") return this.#read(list, path);
-    return name === "Map" ? this.#read(list, [ITEM, "1", ...path.slice(1)]) : NOT_KNOWN;
+    if (name !== "Map") return NOT_KNOWN;
+    return this.#read(list, path[0] === VALUE ? [ITEM, "1", ...path.slice(1)] : path);
   }
 
   /** The name of the called function: that of a global or an import, or of their method. */
@@ -683,25 +748,32 @@ export class CodeValues {
   #readCall(node: ASTNode, path: Path): Texts {
     const callee = child(node, "callee");
     const called = this.#findFunction(callee);
-    if (called) return this.#readReturned(called, path);
     const values = children(node, "arguments");
+    if (called) {
+      return this.#readCallOf(called, node, path, (index, rest) => {
+        const value = values[index];
+        return value ? this.#read(value, rest) : NOT_KNOWN;
+      });
+    }
     const object = isMember(callee) ? child(callee, "object") : undefined;
     if (object) {
       const method = readKey(callee!, "property");
       const found = isType(object, "Identifier") && !this.#find(object)
         ? this.#readStatic(`${object.name}.${method}`, values, path)
-        : this.#readMethod(method, object, values, path);
+        : this.#readMethod(node, method, object, values, path);
       if (found) return found;
     }
     return this.#readHook(node, values, path);
   }
 
   #readMethod(
+    call: ASTNode,
     name: string,
     object: ASTNode,
     values: readonly (ASTNode | undefined)[],
     path: Path,
   ): Texts | null {
+    if (name === "get") return this.#read(object, [VALUE, ...path]);
     if (ITEM_METHODS.has(name)) return this.#read(object, [ITEM, ...path]);
     const isMap = name === "map" || name === "flatMap";
     if (!isMap && !LIST_METHODS.has(name)) return null;
@@ -713,12 +785,19 @@ export class CodeValues {
       const added = name === "concat"
         ? values.flatMap((value) => [this.#read(value, item), this.#read(value, rest)])
         : [];
-      return merge([this.#read(object, item), ...added]);
+      return merge([this.#read(object, name === "values" ? [VALUE, ...rest] : item), ...added]);
     }
     const callback = this.#findFunction(values[0]);
     if (!callback) return NOT_KNOWN;
-    const returned = this.#readReturned(callback, rest);
-    return name === "map" ? returned : merge([returned, this.#readReturned(callback, item)]);
+    const readItem = (wanted: Path) =>
+      this.#readCallOf(
+        callback,
+        call,
+        wanted,
+        (index, part) => index === 0 ? this.#read(object, [ITEM, ...part]) : NOT_KNOWN,
+      );
+    const returned = readItem(rest);
+    return name === "map" ? returned : merge([returned, readItem(item)]);
   }
 
   /** Read what a function of the language returns, such as `Object.values(…)`. */
@@ -758,12 +837,8 @@ export class CodeValues {
         []
       : [node];
     const names = objects.flatMap((object) =>
-      isType(object, "ObjectExpression")
-        ? children(object, "properties").flatMap((item) =>
-          isType(item, "ObjectProperty") ? [readKey(item, "key")] : []
-        )
-        : []
-    ).filter((name) => name !== ANY);
+      isType(object, "ObjectExpression") ? [...this.#listItems(object).named.keys()] : []
+    );
     return names.length > 0
       ? { texts: new Set(names.slice(0, MAX_TEXTS)), sources: [] }
       : NOT_KNOWN;
@@ -842,6 +917,30 @@ export class CodeValues {
     return source?.path.length === 0 && !other ? source.value : undefined;
   }
 
+  #readIn(context: CallContext | null, read: () => Texts): Texts {
+    const outer = this.#context;
+    this.#context = context;
+    try {
+      return read();
+    } finally {
+      this.#context = outer;
+    }
+  }
+
+  /** Read what a function returns for one call. `read` gives the arguments of that call. */
+  #readCallOf(owner: ASTNode, call: ASTNode, path: Path, read: CallContext["read"]): Texts {
+    const parent = this.#context;
+    const depth = (parent?.depth ?? 0) + 1;
+    if (depth > MAX_CALL_DEPTH) return NOT_KNOWN;
+    const key = `${this.#ids.get(owner)} ${this.#ids.get(call)} ${parent?.id ?? 0}`;
+    let context = this.#contexts.get(key);
+    if (!context) {
+      context = { id: this.#contexts.size + 1, depth, owner, parent, read };
+      this.#contexts.set(key, context);
+    }
+    return this.#readIn(context, () => this.#readReturned(owner, path));
+  }
+
   #readReturned(node: ASTNode, path: Path): Texts {
     const body = child(node, "body");
     if (!isType(body, "BlockStatement")) return this.#read(body, path);
@@ -849,6 +948,16 @@ export class CodeValues {
   }
 
   #readParameter(owner: ASTNode, index: number, path: Path): Texts {
+    let context = this.#context;
+    while (context && context.owner !== owner) context = context.parent;
+    const found = context;
+    return found
+      ? this.#readIn(found.parent, () => found.read(index, path))
+      : this.#readIn(null, () => this.#readAllPassed(owner, index, path));
+  }
+
+  /** Read what all uses of a function pass to one of its parameters. */
+  #readAllPassed(owner: ASTNode, index: number, path: Path): Texts {
     return this.#readOnce(owner, `parameter ${index} ${path.join("\0")}`, () => {
       let value = owner;
       let parent = this.#parents.get(value);
@@ -885,8 +994,10 @@ export class CodeValues {
     if (index !== 0 || values[0] !== use) return NONE;
     if (ELEMENT_FACTORIES.has(this.#readCalled(parent) ?? "")) return this.#read(values[1], path);
     const callee = child(parent, "callee");
-    return isMember(callee) && ITEM_CALLBACKS.has(readKey(callee, "property"))
-      ? this.#read(child(callee, "object"), [ITEM, ...path])
+    if (!isMember(callee)) return NONE;
+    const method = readKey(callee, "property");
+    return ITEM_CALLBACKS.has(method)
+      ? this.#read(child(callee, "object"), [method === "forEach" ? VALUE : ITEM, ...path])
       : NONE;
   }
 
@@ -929,7 +1040,7 @@ export class CodeValues {
     return [
       html,
       this.#read(props, ["children"]),
-      this.#read(props, ["children", ANY]),
+      this.#read(props, ["children", ITEM]),
       ...items.map((item) => this.#read(item, [])),
     ].map((text) => this.#toScript(text));
   }
@@ -965,7 +1076,7 @@ export function readJsonTexts(source: string, path: Path): string[] {
   for (const key of path[0] === "default" ? path.slice(1) : path) {
     values = values.flatMap((value) => {
       if (value === null || typeof value !== "object") return [];
-      if (key === ITEM) return Array.isArray(value) ? value : [];
+      if (key === ITEM || key === VALUE) return Array.isArray(value) ? value : [];
       if (key === ANY) return Object.values(value);
       return Object.hasOwn(value, key) ? [(value as Record<string, unknown>)[key]] : [];
     });

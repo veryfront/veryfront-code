@@ -59,6 +59,10 @@ describe("module path values", () => {
         `use(["a/b"].flatMap(name=>[other,name])[1])/*end*/`,
         `use([other].concat("a/b")[1])/*end*/`,
         `use(Object.values({x:"a/b"})[0])/*end*/`,
+        `const add=(dir,name)=>dir+"/"+name;read(add("x","y"));use(add("a","b"))/*end*/`,
+        `const add=name=>"a/"+name;const list=["b"].map(name=>add(name));use(list[index])/*end*/`,
+        `const map=new Map([["x","a/b"]]);map.forEach(name=>use(name)/*end*/)`,
+        `const map=new Map([["a/b",["other"]]]);[...map].map(([name])=>use(name)/*end*/)`,
         `list?.map(name=>use(name)/*end*/);const list=["a/b"]`,
         `const [name,setName]=useState(null);use(name)/*end*/;setName("a/b")`,
         `const [name,setName]=React.useState();use(name)/*end*/;setName(()=>"a/b")`,
@@ -87,6 +91,10 @@ describe("module path values", () => {
         `use(value.get?.("other"))/*end*/`,
         `use(tag\`other\`)/*end*/`,
         `const code="const path='other'";use(path)/*end*/`,
+        `const add=(dir,name)=>dir+"/"+name;use(add(globalThis.a,"b"))/*end*/;add("x","other")`,
+        `const load=(dir,name)=>use(dir+"/"+name)/*end*/;load("a","other");load("other","b")`,
+        `use(list[index].dir+"/"+list[index].name)/*end*/;
+         const list=[{dir:"a",name:"other"},{dir:"other",name:"b"}]`,
         `const cache={file:"other",get(key){return names[key]}};use(cache.get(name))/*end*/`,
         `const load=run(path=>use(path)/*end*/,"job");load("other")`,
         `function Widget({name}){return use(name)/*end*/}const doc={createElement};
@@ -162,12 +170,16 @@ describe("module path values", () => {
     const many = `const n=[${
       Array.from({ length: 4_000 }, (_, index) => `"p${index}"`)
     }];use(n)/*end*/`;
+    const keys = Array.from({ length: 4_000 }, (_, index) => `k${index}`);
+    const object = `const n={${keys.map((key) => `${key}:"${key}"`)}};use(n.k1)/*end*/;` +
+      keys.map((key) => `load("/_vf_modules/"+n.${key})`).join(";");
     const list = Array.from({ length: 1_000 }, (_, index) => `"p${index}"`);
     const addresses = Array.from({ length: 4_000 }, (_, index) => `"/_vf_modules/${index}/"+n[i]`);
     const product = `const n=[${list}],all=[${addresses}];use(n[i])/*end*/`;
     for (
       const code of [
         product,
+        object,
         nested,
         `const ${chain};use(x0)/*end*/`,
         many,
