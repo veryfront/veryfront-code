@@ -1077,6 +1077,33 @@ describe("integration connect output", () => {
 });
 
 describe("integration connection status filter", () => {
+  it("explains when no connections match the status filter", async () => {
+    const output: string[] = [];
+    const prior = console.log;
+    console.log = (value) => output.push(String(value));
+    try {
+      await handleIntegrationCommand(
+        parseCliArgs(["integration", "connections", "github", "--status", "expired"]),
+        {
+          resolveConfig: () =>
+            Promise.resolve({
+              apiUrl: "https://api.example.test",
+              apiToken: "synthetic-token",
+              projectSlug: "explicit",
+            }),
+          createClient: () =>
+            Promise.resolve({
+              project: { slug: "explicit" },
+              listConnections: async function* () {},
+            } as unknown as IntegrationClient),
+          registerSignals: () => () => {},
+        },
+      );
+      assertEquals(output, ["No connections match --status expired."]);
+    } finally {
+      console.log = prior;
+    }
+  });
   for (const json of [false, true]) {
     it(`forwards the status list and prints the returned rows (json=${json})`, async () => {
       const output: string[] = [];
