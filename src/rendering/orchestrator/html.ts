@@ -53,7 +53,6 @@ import {
   buildManagedHeadPayload,
   mergeCollectedHeadWithShell,
   mergeFrontmatter as mergeCollectedFrontmatter,
-  moveHeadMarkersIntoBody,
   resolveCommittedHeadFromHTML,
 } from "./html-head.ts";
 import { mergeImportedCSS as mergeImportedProjectCss } from "./html-imported-css.ts";
@@ -416,7 +415,6 @@ export class HTMLGenerator {
       metadata.title ?? DEFAULT_DOCUMENT_TITLE,
       emissionHead,
     );
-    const template = moveHeadMarkersIntoBody(context.html);
 
     const pagePath = context.pageInfo.entity.path;
     const [isClientPage, releaseAssetManifest] = await Promise.all([
@@ -438,7 +436,7 @@ export class HTMLGenerator {
 
     const themedHtml = injectThemePersistenceScript(
       applyExplicitThemeToDocument(
-        template,
+        context.html,
         context.options?.colorScheme,
         context.options?.colorSchemeFromParam,
       ),
@@ -481,7 +479,7 @@ export class HTMLGenerator {
       directories: this.config.config.directories,
     });
     const fullDocument = applyHeadToDocument(injectedHtml, {
-      template,
+      template: context.html,
       metadata,
       head: emissionHead,
       nonce: context.options?.nonce,

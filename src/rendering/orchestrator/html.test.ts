@@ -607,6 +607,23 @@ describe("HTMLGenerator helpers", () => {
       assertStringIncludes(await generate({}), "<title>Layout</title>");
     });
 
+    it("keeps the head open when a placeholder stands before a Head entry", async () => {
+      const marker = '<div data-veryfront-head="1" style="display:none"></div>';
+      for (const name of ["meta", "links", "styles", "scripts"]) {
+        const html = await createHTMLGenerator().generateFullHTML(createHTMLContext({
+          html: documentWithHead(`{{${name}}}${marker}<link rel="canonical" href="/layout">`),
+          collectedMetadata: {
+            description: "About",
+            links: [{ rel: "canonical", href: "/page" }],
+          },
+        }));
+
+        assertEquals(headOf(html).includes("data-veryfront-head"), false, name);
+        assertStringIncludes(html, `<body>${marker}<main>Page</main>`);
+        assertEquals(headOf(html).includes('href="/layout"'), name === "links", name);
+      }
+    });
+
     it("does not repeat metadata that a placeholder shows", async () => {
       const html = await createHTMLGenerator().generateFullHTML(createHTMLContext({
         html: documentWithHead("<title>{{title}}</title>{{meta}}{{links}}{{styles}}{{scripts}}"),

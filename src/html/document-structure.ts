@@ -289,3 +289,25 @@ export function insertAtHeadEnd(html: string, markup: string): string {
   if (!hasHead || headEnd === undefined) return html;
   return `${html.slice(0, headEnd)}${markup}\n${html.slice(headEnd)}`;
 }
+
+const HEAD_MARKER_PATTERN = /<div\b[^>]*\sdata-veryfront-head="1"[^>]*><\/div>/y;
+
+/**
+ * A `<Head>` leaves an empty marker where it was rendered. Within the head of a
+ * document a browser would end the head there, so move it into the body.
+ */
+export function moveHeadMarkersIntoBody(html: string): string {
+  let markers = "";
+  let rest = html;
+  for (;;) {
+    const { headEnd, bodyStart } = readDocumentStructure(rest);
+    if (bodyStart === undefined) return html;
+    // The body has its own opening tag, so the next marker is already inside it.
+    if (bodyStart !== headEnd) return rest.slice(0, bodyStart) + markers + rest.slice(bodyStart);
+    HEAD_MARKER_PATTERN.lastIndex = bodyStart;
+    const marker = HEAD_MARKER_PATTERN.exec(rest)?.[0];
+    if (!marker) return rest.slice(0, bodyStart) + markers + rest.slice(bodyStart);
+    markers += marker;
+    rest = rest.slice(0, bodyStart) + rest.slice(bodyStart + marker.length);
+  }
+}

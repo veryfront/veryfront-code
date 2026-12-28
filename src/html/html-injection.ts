@@ -7,7 +7,7 @@ import {
   generateScriptTags,
   generateStyleTags,
 } from "./tag-generators.ts";
-import { readDocumentStructure } from "./document-structure.ts";
+import { moveHeadMarkersIntoBody, readDocumentStructure } from "./document-structure.ts";
 import { buildNonceAttribute, escapeHTML } from "./html-escape.ts";
 import {
   escapeInlineJsonText,
@@ -189,6 +189,9 @@ export function injectHTMLContent(
   if (/{{\s*styles\s*}}/i.test(html)) {
     html = html.replace(/{{\s*styles\s*}}/gi, () => generateStyleTags(metadata));
   }
+
+  // A placeholder reads as text, which ends the head, until it is replaced.
+  html = moveHeadMarkersIntoBody(html);
 
   // Added once every placeholder is replaced, at positions that ignore tags in
   // scripts, styles, comments and attributes.
