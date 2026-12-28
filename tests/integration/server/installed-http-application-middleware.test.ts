@@ -69,13 +69,17 @@ describe("installed HTTP application middleware", () => {
         return next();
       }`,
     );
-    runtime = await withEnv({ PROXY_MODE: "0" }, () =>
-      createExecutorHttpApplicationRuntime({
-        installation,
-        configuration,
-        projectDir,
-        signal: new AbortController().signal,
-      }));
+    // This fixture has one page. Background route probes can outlive its temporary directory.
+    runtime = await withEnv(
+      { PROXY_MODE: "0", VERYFRONT_RENDER_PREWARM_MAX_ROUTES: "0" },
+      () =>
+        createExecutorHttpApplicationRuntime({
+          installation,
+          configuration,
+          projectDir,
+          signal: new AbortController().signal,
+        }),
+    );
   });
 
   afterAll(async () => {
