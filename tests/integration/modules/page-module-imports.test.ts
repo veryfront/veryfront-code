@@ -255,6 +255,43 @@ describe("modules that pages import", () => {
     }
   });
 
+  it("serves the file that an .mjs import is answered with", async () => {
+    const files: Record<string, string> = {
+      "pages/index.tsx": `import { a } from "../lib/a.mjs"; export default () => a;`,
+      "lib/a/index.ts": `export const a = "MARK_TS";`,
+      "lib/a/index.mjs": `export const a = "MARK_MJS";`,
+    };
+    const dir = await Deno.realPath(await makeTempDir({ prefix: "vf-page-imports-" }));
+    try {
+      for (const [path, content] of Object.entries(files)) {
+        await Deno.mkdir(`${dir}/${path}`.replace(/\/[^/]+$/, ""), { recursive: true });
+        await Deno.writeTextFile(`${dir}/${path}`, content);
+      }
+      const request = async (address: string) => {
+        const response = await serveModule(new Request(`http://localhost${address}`), {
+          projectId: "mjs-import",
+          projectDir: dir,
+          adapter: denoAdapter,
+          dev: false,
+          mode: "preview",
+          isLocalProject: false,
+          isProxyMode: true,
+          config: {} as VeryfrontConfig,
+        });
+        return { status: response.status, code: await response.text() };
+      };
+      const page = await request("/_vf_modules/pages/index.js");
+      const address = /["']([^"']*lib\/a[^"']*)["']/.exec(page.code)![1]!;
+      const { status, code } = await request(
+        new URL(address, "http://localhost/_vf_modules/pages/index.js").pathname,
+      );
+      assertEquals([address.replace(/\?.*$/, "").endsWith(".mjs"), status], [true, 200]);
+      assertStringIncludes(code, "MARK_MJS");
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
+  });
+
   it("checks a stored response of a standalone server again", async () => {
     const files: Record<string, string> = {
       "pages/index.tsx": `import { a } from "../lib/a"; export default () => a;`,

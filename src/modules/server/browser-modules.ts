@@ -328,20 +328,21 @@ async function readFileImports(
 
 /** Files one address may be answered with: the named file and the lookup's choice. */
 function resolveAddress(address: string, paths: ReadonlySet<string>): string[] {
-  const path = normalizeLogicalPath(
-    address.replace(/[?#].*$/s, "").replace(/^\/?_vf_modules\//, "").replace(/^\/+/, ""),
-  );
+  const name = address.replace(/[?#].*$/s, "").replace(/^\/?_vf_modules\//, "")
+    .replace(/^\/+/, "");
+  // A name that ends in a slash is a folder, even next to a file with the same name.
+  const path = normalizeLogicalPath(/[^/]\/$/.test(name) ? `${name}index` : name);
   if (!path || path.startsWith("_veryfront/") || path.startsWith("_cross/")) return [];
 
   const found = new Set<string>();
   if (paths.has(path)) found.add(path);
 
-  // Browsers ask for scripts by their `.js` name.
-  const requested = path.endsWith(".json")
+  // Browsers ask for scripts by their `.js` name, except for `.mjs` imports.
+  const requested = /\.(?:json|mjs)$/.test(path)
     ? path
-    : `${path.replace(/\.(?:tsx?|jsx?|mjs|mdx)$/, "")}.js`;
+    : `${path.replace(/\.(?:tsx?|jsx?|mdx)$/, "")}.js`;
   const { exactPath, groups } = listModuleSourceCandidates(
-    requested.replace(/\.js$/, ""),
+    requested.replace(/\.m?js$/, ""),
     requested,
   );
   const match = exactPath !== null && paths.has(exactPath)

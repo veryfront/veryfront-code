@@ -86,6 +86,16 @@ describe("browser modules", () => {
     }
   });
 
+  it("tells a folder from a file with the same name", async () => {
+    const files = { "ui/b.tsx": `export {};`, "ui/b/index.ts": `export {};` };
+    for (const [name, file] of [["ui/b/", "ui/b/index.ts"], ["ui/b", "ui/b.tsx"]] as const) {
+      assertEquals(
+        await collectPaths({ ...files, "pages/index.tsx": `import "../${name}";` }),
+        ["pages/index.tsx", file],
+      );
+    }
+  });
+
   it("ignores addresses that name no file", async () => {
     assertEquals(
       await collectPaths({
