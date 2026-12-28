@@ -36,11 +36,11 @@ function toProjectNames(path: string): string[] {
 
 /**
  * Whether a project file is a snippet: a `*.snippet.mdx` file outside the page
- * directories. The path is compared as it is read, without decoding it. Case is
- * ignored, because some disks ignore it.
+ * directories. An encoded character is refused, so that the name compared here is
+ * the name that is read. Case is ignored, because some disks ignore it.
  */
 export function isSnippetFile(path: string, config: HandlerContext["config"]): boolean {
-  if (/%(?:25)*(?:2e|2f|5c)/i.test(path) || path.split(/[\\/]/).includes("..")) return false;
+  if (/%[0-9a-f]{2}/i.test(path) || path.split(/[\\/]/).includes("..")) return false;
   const names = toProjectNames(path);
   if (!names.at(-1)?.endsWith(".snippet.mdx")) return false;
   if (names.some((name) => name.startsWith("."))) return false;

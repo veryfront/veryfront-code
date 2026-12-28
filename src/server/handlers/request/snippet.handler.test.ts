@@ -264,6 +264,8 @@ describe("SnippetHandler host-execution capability", () => {
     const refused = [
       "docs/plan%2esnippet%2emdx",
       "docs/%61pp/card.snippet.mdx",
+      "%61pp/card.snippet.mdx",
+      "%70ages/card.snippet.mdx",
       ".well-known/card.snippet.mdx",
     ];
     for (const file of [...refused, "components/100%-width.snippet.mdx"]) {
