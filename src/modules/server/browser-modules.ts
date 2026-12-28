@@ -68,7 +68,7 @@ const NEW_URL_START = /\bnew URL\(\s*(["'`])([^"'`$\\]{1,1000})\1\s*,\s*$/;
 const MODULE_ADDRESS = /\/_vf_modules\/[^\s"'`$\\<>?#]+/g;
 /** An import in the text of a script element. The import map of a page has `@/`. */
 const SCRIPT_TEXT_IMPORT =
-  /\b(?:from|import)\s*\(?\s*\\?(["'`])@\/([^\s"'`$\\<>?#]+)(?:[?#][^\s"'`$\\]*)?\\?\1/g;
+  /\b(?:from|import)\s*(?:\(\s*)?\\?(["'`])@\/([^\s"'`$\\<>?#]+)(?:[?#][^\s"'`$\\]*)?\\?\1/g;
 /** A script element in HTML text, up to its end tag. */
 const HTML_SCRIPT = /<script\b/gi;
 const HTML_SCRIPT_END = /<\\?\/script/gi;
@@ -228,13 +228,13 @@ type Range = readonly [start: number, end: number];
 function findObjectEnd(code: string, start: number): number {
   let depth = 0;
   let quote = "";
-  for (let index = start; index < code.length; index++) {
-    const char = code[index]!;
-    if (char === "\\") index++;
-    else if (quote) quote = char === quote ? "" : quote;
-    else if (/["'`]/.test(char)) quote = char;
-    else if (char === "{") depth++;
-    else if (char === "}" && --depth === 0) return index;
+  // Escaped characters match as a pair, so an escaped quote is skipped.
+  for (const { 0: token, index } of code.slice(start).matchAll(/\\.|["'`{}]/gs)) {
+    if (quote) {
+      if (token === quote) quote = "";
+    } else if (/["'`]/.test(token)) quote = token;
+    else if (token === "{") depth++;
+    else if (token === "}" && --depth === 0) return start + index;
   }
   return start;
 }
@@ -242,26 +242,52 @@ function findObjectEnd(code: string, start: number): number {
 /** Find the text of script elements, both in HTML strings and compiled from JSX. */
 function findScripts(code: string): Range[] {
   const scripts: Range[] = [];
+  // Each part of the code is searched once: an element without an end is the last one.
+  let searched = 0;
   for (const { index } of code.matchAll(HTML_SCRIPT)) {
+    if (index < searched) continue;
     HTML_SCRIPT_END.lastIndex = index;
     const end = HTML_SCRIPT_END.exec(code)?.index;
-    if (end !== undefined) scripts.push([index, end]);
+    if (end === undefined) break;
+    scripts.push([index, end]);
+    searched = end;
   }
+  searched = 0;
   for (const { 0: match, index } of code.matchAll(JSX_SCRIPT)) {
+    if (index < searched) continue;
     const start = index + match.length;
-    scripts.push([start, findObjectEnd(code, start)]);
+    const end = findObjectEnd(code, start);
+    if (end === start) break;
+    scripts.push([start, end]);
+    searched = end;
   }
   return scripts;
+}
+
+/** Check positions against ranges. Positions must be given in increasing order. */
+function createRangeCheck(ranges: readonly Range[]): (index: number) => boolean {
+  const sorted = [...ranges].sort((a, b) => a[0] - b[0]);
+  let next = 0;
+  let reach = -1;
+  return (index) => {
+    while (next < sorted.length && sorted[next]![0] <= index) {
+      reach = Math.max(reach, sorted[next++]![1]);
+    }
+    return index < reach;
+  };
 }
 
 /** Find `import "@/lib/start.js"` in script elements, where the browser resolves it. */
 function findScriptTextImports(code: string, statements: readonly Range[]): string[] {
   const scripts = findScripts(code);
   if (scripts.length === 0) return [];
-  const isIn = (ranges: readonly Range[], index: number) =>
-    ranges.some(([start, end]) => index >= start && index < end);
+  const isInScript = createRangeCheck(scripts);
+  const isInStatement = createRangeCheck(statements);
   return [...code.matchAll(SCRIPT_TEXT_IMPORT)]
-    .filter(({ index }) => isIn(scripts, index) && !isIn(statements, index))
+    .filter(({ index }) => {
+      const isStatement = isInStatement(index);
+      return isInScript(index) && !isStatement;
+    })
     .map((match) => `/_vf_modules/${match[2]}`);
 }
 

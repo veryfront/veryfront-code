@@ -135,6 +135,31 @@ describe("browser modules", () => {
     );
   });
 
+  it("reads large pages quickly", async () => {
+    const size = 400_000;
+    const script = `<script src="/theme.js" />`;
+    for (
+      const text of [
+        `"script",{`,
+        `<script `,
+        `from ${" ".repeat(size)}`,
+        `import( ${" ".repeat(size)}`,
+        `<script></script> from "@/lib/a" `,
+        `/_vf_modules/`,
+        `new URL(`,
+      ]
+    ) {
+      const content = JSON.stringify(text.repeat(Math.ceil(size / text.length)));
+      const start = performance.now();
+      const paths = await collectPaths({
+        "pages/index.tsx": `export default () => <main title={${content}}>${script}</main>;`,
+      });
+      assertEquals(paths, ["pages/index.tsx"]);
+      const seconds = (performance.now() - start) / 1000;
+      assertEquals([text.trim(), seconds < 5 ? "fast" : seconds], [text.trim(), "fast"]);
+    }
+  });
+
   it("reads the layout of a page as the renderer does", async () => {
     for (
       const [layout, isListed] of [
