@@ -69,6 +69,18 @@ describe("command-help", () => {
       }
     });
 
+    it("renders a parseable disconnect example and lists disconnect in usage", () => {
+      const output = captureConsoleLog(() => showCommandHelp("integration"));
+      const connection = "11111111-1111-4111-8111-111111111111";
+      const example = `veryfront integration disconnect github --connection ${connection}`;
+      assertStringIncludes(output, "|disconnect");
+      assertStringIncludes(output, example);
+      const parsed = parseIntegrationArgs(parseCliArgs(example.split(" ").slice(1)));
+      assert(parsed.success);
+      assertEquals(parsed.data.subcommand, "disconnect");
+      assertEquals(parsed.data.connectionId, connection);
+    });
+
     it("renders knowledge help", () => {
       const output = captureConsoleLog(() => showCommandHelp("knowledge"));
       assertStringIncludes(output, "veryfront knowledge ingest <source...> [options]");

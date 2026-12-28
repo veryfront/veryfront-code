@@ -9,6 +9,7 @@ import {
   getSSRAdapterDeadlineRuntime,
   getSSRAdapterTimeoutMs,
   getSSRBufferLimitBytes,
+  SSRTimeoutError,
 } from "./timeout.ts";
 import { awaitAbortable, createAbortError, throwIfAborted } from "#veryfront/utils/abort.ts";
 import type { SSROptions } from "./types.ts";
@@ -26,7 +27,9 @@ interface RenderDeadline {
 function createRenderDeadline(timeoutMs: number, abortSignal?: AbortSignal): RenderDeadline {
   const runtime = getSSRAdapterDeadlineRuntime();
   const controller = new AbortController();
-  let error = new Error(`SSR timeout: buffered React render exceeded ${timeoutMs}ms`);
+  let error: Error = new SSRTimeoutError(
+    `SSR timeout: buffered React render exceeded ${timeoutMs}ms`,
+  );
   const expiresAt = runtime.now() + timeoutMs;
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
   let expired = false;
@@ -153,6 +156,88 @@ function notifyErrorObserver(observer: SSROptions["onError"], error: unknown): v
   }
 }
 
+/** Whether a component waits for data, which `renderToString` cannot do. */
+function isSuspendedRenderError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  return /\bReact error #426\b|suspended while responding to synchronous input/.test(error.message);
+}
+
+/**
+ * `renderToString` reports a Suspense boundary it could not finish, whether
+ * its content waits for data or throws, as a client-rendered fallback marker
+ * (`<!--$!-->`) and no error. Production React leaves nothing else to tell
+ * the two apart, so the streaming renderer decides.
+ */
+function hasClientRenderedBoundary(html: string): boolean {
+  return html.includes("<!--$!-->");
+}
+
+async function renderReadableStreamToString(
+  renderElement: React.ReactNode,
+  options: SSROptions,
+  server: Awaited<ReturnType<typeof resolveSSRRuntime>>["server"],
+  maxBufferedBytes: number,
+): Promise<string> {
+  const timeoutMs = getSSRAdapterTimeoutMs();
+  const deadline = createRenderDeadline(timeoutMs, options.signal);
+  const reportedErrors = new Set<unknown>();
+  const renderErrors = createSSRRenderErrorState();
+  try {
+    const setupPromise = withSpan(
+      SpanNames.SSR_REACT_RENDER_TO_STREAM,
+      () =>
+        server.renderToReadableStream!(renderElement, {
+          bootstrapModules: options.bootstrapModules,
+          bootstrapScripts: options.bootstrapScripts,
+          identifierPrefix: options.identifierPrefix,
+          namespaceURI: options.namespaceURI,
+          nonce: options.nonce,
+          onError: (error: unknown) => {
+            if (deadline.signal.aborted) return;
+            renderErrors.fail(error);
+            reportedErrors.add(error);
+            logger.error("SSR renderToReadableStream error", error);
+            notifyErrorObserver(options.onError, error);
+          },
+          progressiveChunkSize: options.progressiveChunkSize,
+          signal: deadline.signal,
+        }),
+      { "ssr.method": "renderToReadableStream" },
+    ) as Promise<ReadableStream<Uint8Array>>;
+
+    // A renderer that ignores AbortSignal may resolve after our deadline.
+    // Cancel that late stream instead of leaving its work detached.
+    setupPromise.then(
+      async (lateStream) => {
+        if (!deadline.signal.aborted) return;
+        try {
+          await lateStream.cancel(deadline.signal.reason);
+        } catch {
+          /* expected: a late stream may already be closed, or fail to cancel */
+        }
+      },
+      () => {
+        /* the awaited race below owns setup failures */
+      },
+    );
+
+    const stream = await Promise.race([setupPromise, deadline.promise]);
+
+    return await Promise.race([
+      streamToString(renderErrors.wrap(stream), deadline, maxBufferedBytes),
+      deadline.promise,
+    ]);
+  } catch (error) {
+    // A cancelled render is not an application failure.
+    throwIfAborted(options.signal);
+    logger.error("SSR renderToReadableStream failed", error);
+    if (!reportedErrors.has(error)) notifyErrorObserver(options.onError, error);
+    throw error;
+  } finally {
+    deadline.dispose();
+  }
+}
+
 export async function renderToStringAdapter(
   element: React.ReactNode,
   options: SSROptions = {},
@@ -171,67 +256,7 @@ export async function renderToStringAdapter(
   const canUseReadableStream = server.renderToReadableStream && !isCompiledBinary();
 
   if (canUseReadableStream) {
-    const timeoutMs = getSSRAdapterTimeoutMs();
-    const deadline = createRenderDeadline(timeoutMs, options.signal);
-    const reportedErrors = new Set<unknown>();
-    const renderErrors = createSSRRenderErrorState();
-    try {
-      const setupPromise = withSpan(
-        SpanNames.SSR_REACT_RENDER_TO_STREAM,
-        () =>
-          server.renderToReadableStream!(renderElement, {
-            bootstrapModules: options.bootstrapModules,
-            bootstrapScripts: options.bootstrapScripts,
-            identifierPrefix: options.identifierPrefix,
-            namespaceURI: options.namespaceURI,
-            nonce: options.nonce,
-            onError: (error: unknown) => {
-              if (deadline.signal.aborted) return;
-              renderErrors.fail(error);
-              reportedErrors.add(error);
-              logger.error("SSR renderToReadableStream error", error);
-              notifyErrorObserver(options.onError, error);
-            },
-            progressiveChunkSize: options.progressiveChunkSize,
-            signal: deadline.signal,
-          }),
-        { "ssr.method": "renderToReadableStream" },
-      ) as Promise<ReadableStream<Uint8Array>>;
-
-      // A renderer that ignores AbortSignal may resolve after our deadline.
-      // Cancel that late stream instead of leaving its work detached.
-      setupPromise.then(
-        (lateStream) => {
-          if (deadline.signal.aborted) {
-            try {
-              lateStream.cancel(deadline.signal.reason).catch(() => {
-                /* expected: a late stream may already be closed */
-              });
-            } catch {
-              /* expected: a non-conforming stream may throw during cancellation */
-            }
-          }
-        },
-        () => {
-          /* the awaited race below owns setup failures */
-        },
-      );
-
-      const stream = await Promise.race([setupPromise, deadline.promise]);
-
-      return await Promise.race([
-        streamToString(renderErrors.wrap(stream), deadline, maxBufferedBytes),
-        deadline.promise,
-      ]);
-    } catch (error) {
-      // A cancelled render is not an application failure.
-      throwIfAborted(options.signal);
-      logger.error("SSR renderToReadableStream failed", error);
-      if (!reportedErrors.has(error)) notifyErrorObserver(options.onError, error);
-      throw error;
-    } finally {
-      deadline.dispose();
-    }
+    return await renderReadableStreamToString(renderElement, options, server, maxBufferedBytes);
   }
 
   if (server.renderToPipeableStream) {
@@ -271,14 +296,21 @@ export async function renderToStringAdapter(
       { "ssr.method": "renderToString" },
     )) as string;
     throwIfAborted(options.signal);
-    assertBufferedOutputWithinLimit(html, maxBufferedBytes);
-    return html;
+    if (!server.renderToReadableStream || !hasClientRenderedBoundary(html)) {
+      assertBufferedOutputWithinLimit(html, maxBufferedBytes);
+      return html;
+    }
   } catch (error) {
     throwIfAborted(options.signal);
+    if (server.renderToReadableStream && isSuspendedRenderError(error)) {
+      return await renderReadableStreamToString(renderElement, options, server, maxBufferedBytes);
+    }
     logger.error("SSR renderToString failed", error);
     notifyErrorObserver(options.onError, error);
     throw error;
   }
+
+  return await renderReadableStreamToString(renderElement, options, server, maxBufferedBytes);
 }
 
 export async function renderToStaticMarkupAdapter(

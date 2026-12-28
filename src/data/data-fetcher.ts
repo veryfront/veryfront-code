@@ -33,6 +33,8 @@ export interface FetchDataOptions {
   workerScope?: string;
   /** Immutable release or source-snapshot identity for reusable workers. */
   sourceGeneration?: string;
+  /** The failure that this fetch may repeat is counted already. */
+  repeatsFailure?: boolean;
 }
 
 /**
@@ -110,6 +112,7 @@ export class DataFetcher {
         allowHostProjectCodeExecution: options.allowHostProjectCodeExecution,
         workerScope: options.workerScope,
         sourceGeneration: options.sourceGeneration,
+        repeatsFailure: options.repeatsFailure,
       }
       : undefined;
 

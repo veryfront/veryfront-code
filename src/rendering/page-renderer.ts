@@ -1,3 +1,4 @@
+import type { QueryReads } from "./query-reads.ts";
 import type { LocalReactPeerSnapshot } from "#veryfront/platform/compat/react-paths.ts";
 import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/dependency-snapshot.ts";
 import * as React from "react";
@@ -28,6 +29,8 @@ import type { DependencyPinningSourceInput } from "#veryfront/transforms/esm/pac
 import type { RenderEnvironment } from "#veryfront/rendering/context/render-context.ts";
 
 interface PageRenderOptions {
+  /** Notes the query params that the page reads while it renders. */
+  queryReads?: QueryReads;
   reactPeers?: LocalReactPeerSnapshot;
   params?: Record<string, string | string[]>;
   url?: URL;
@@ -413,6 +416,7 @@ export class PageRenderer {
               {
                 params: options?.params,
                 url: options?.url,
+                queryReads: options?.queryReads,
                 precompiledModule: cachedModule?.type === "mdx" ? cachedModule.code : undefined,
                 projectId: options?.projectId,
                 studioEmbed: options?.studioEmbed,

@@ -66,7 +66,11 @@ export interface DeployReleaseAssetManifestReadOptions {
 export interface DeployControlPlane {
   readonly controlPlane: string;
   getProject(reference: string): Promise<DeployProjectRecord>;
-  getEnvironment(reference: string, name: string): Promise<DeployEnvironment | null>;
+  getEnvironment(
+    reference: string,
+    name: string,
+    signal?: AbortSignal,
+  ): Promise<DeployEnvironment | null>;
   createRelease(
     reference: string,
     input: { name?: string; branch: string },
@@ -352,18 +356,20 @@ export function createHttpDeployControlPlane(
       return normalizeProject(await getProjectTarget(client, reference));
     },
 
-    async getEnvironment(reference, name) {
+    async getEnvironment(reference, name, signal) {
       let cursor: string | undefined;
       let match: WireEnvironment | undefined;
       let count = 0;
 
       do {
+        signal?.throwIfAborted();
         const params: Record<string, string> = { limit: "100", name };
         if (cursor) params.cursor = cursor;
 
         const response = await client.get<ListEnvironmentsResponse>(
           `/projects/${reference}/environments`,
           params,
+          signal ? { signal, retryPolicy: "none" } : undefined,
         );
 
         // Older APIs can ignore the filter. Check every page before choosing a target.

@@ -1,3 +1,4 @@
+import type { QueryReads } from "../query-reads.ts";
 import { contentSourceDiagnostic } from "#veryfront/transforms/mdx/compiler/mdx-compiler.ts";
 import type { LocalReactPeerSnapshot } from "#veryfront/platform/compat/react-paths.ts";
 import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/dependency-snapshot.ts";
@@ -451,6 +452,7 @@ export class LayoutOrchestrator {
     dependencyPinningConfiguredVersions?: CapturedDependencyConfiguration,
     reactPeers?: LocalReactPeerSnapshot,
     frameworkProviders?: FrameworkProviders,
+    queryReads?: QueryReads,
   ): Promise<React.ReactElement> {
     return withSpan(
       "layout.applyLayoutsAndWrappers",
@@ -517,6 +519,7 @@ export class LayoutOrchestrator {
           isLocalProject: this.config.isLocalProject === true,
           signal,
           frameworkProviders,
+          queryReads,
         });
 
         const pageType = pageElement.type;

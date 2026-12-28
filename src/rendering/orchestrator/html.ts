@@ -34,6 +34,8 @@ import {
   hasImmutableReleaseHydrationRuntime,
   resolveProdHydrationModulePath,
 } from "#veryfront/html/hydration-script-builder/prod-runtime-selection.ts";
+import { generateHydrationData } from "#veryfront/html/hydration-script-builder/hydration-data-generator.ts";
+import { PROD_HYDRATION_MODULE_PATH } from "#veryfront/html/hydration-script-builder/prod-path.ts";
 import { resolveAppComponentPath } from "../layouts/utils/app-resolver.ts";
 import { awaitAbortable, throwIfAborted } from "#veryfront/utils/abort.ts";
 import { StreamTimeoutError, streamToString } from "../utils/stream-utils.ts";
@@ -408,9 +410,12 @@ export class HTMLGenerator {
     const hasReleaseIdentity = hasImmutableReleaseHydrationRuntime(
       resolveReleaseId(context.options),
     );
+    // The server keeps the document and its layouts. The hydration runtime starts
+    // only the page island, with the same data as in a framework shell.
+    const hasPageIsland = context.options?.clientPageIsland !== undefined;
     const htmlOptions = await profilePhase(
       "html.build_options",
-      () => this.buildHTMLOptions(context, mergedFrontmatter, hasReleaseIdentity),
+      () => this.buildHTMLOptions(context, mergedFrontmatter, hasReleaseIdentity || hasPageIsland),
     );
     const projectCSSPromise = startProjectCSSPreparation(context, htmlOptions);
     const metadata = extractHTMLMetadata(
@@ -475,7 +480,17 @@ export class HTMLGenerator {
       projectStylesheetHref,
       dependencyPinningCacheKey: context.options?.dependencyPinningCacheKey,
       releaseAssetManifest,
-      prodHydrationModulePath: htmlOptions.prodHydrationModulePath,
+      prodHydrationModulePath: htmlOptions.prodHydrationModulePath ??
+        (hasPageIsland ? PROD_HYDRATION_MODULE_PATH : undefined),
+      hydrationData: hasPageIsland
+        ? generateHydrationData(
+          context.slug,
+          context.options?.params ?? {},
+          context.options?.props ?? {},
+          { ...htmlOptions, releaseAssetManifest },
+          { pretty: false },
+        )
+        : undefined,
       directories: this.config.config.directories,
     });
 
