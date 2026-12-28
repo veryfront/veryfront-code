@@ -1,5 +1,5 @@
 import type { HandlerContext, HandlerResult } from "../../types.ts";
-import { isPageAddress } from "../route-visibility-policy.ts";
+import { isPageAddress, shouldHideRoute } from "../route-visibility-policy.ts";
 import { computeEtag, hasMatchingEtag } from "../../utils/etag.ts";
 import { ResponseBuilder } from "#veryfront/security/index.ts";
 import { getBrowserPageCode, isServerRenderedPage } from "../../../shared/page-module-source.ts";
@@ -41,6 +41,16 @@ export function handlePageModule(
 
         // Only the page's own address names it here.
         if (!isPageAddress(name)) {
+          return respond(
+            ResponseBuilder.error(404, "Module not found", req, {
+              securityConfig: ctx.securityConfig,
+              corsConfig: ctx.securityConfig?.cors,
+            }),
+          );
+        }
+
+        // Mirrors the SSR handler, which does not render the same slug.
+        if (shouldHideRoute(ctx, slug)) {
           return respond(
             ResponseBuilder.error(404, "Module not found", req, {
               securityConfig: ctx.securityConfig,

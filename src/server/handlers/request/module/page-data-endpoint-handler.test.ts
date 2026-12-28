@@ -1469,6 +1469,34 @@ describe("server/handlers/request/module/page-data-endpoint-handler", () => {
     });
   });
 
+  it("answers 404 for a dot-segment slug outside local development", async () => {
+    const statuses: Record<string, number> = {};
+    let resolved = 0;
+    setRendererInitializer(createInitializer(() => {
+      resolved++;
+      return Promise.reject(new Error("resolved"));
+    }));
+    for (
+      const [name, overrides] of Object.entries(
+        {
+          production: { resolvedEnvironment: "production" },
+          preview: { resolvedEnvironment: "preview" },
+          local: { resolvedEnvironment: "preview", isLocalProject: true },
+        } satisfies Record<string, Partial<HandlerContext>>,
+      )
+    ) {
+      const response = await callPageDataEndpoint(
+        new Request("http://localhost/_veryfront/page-data/.veryfront/notes.json"),
+        { ...makeCtx(), ...overrides },
+      );
+      await response.body?.cancel();
+      __clearPageDataEndpointCacheForTests();
+      statuses[name] = response.status;
+    }
+    assertEquals(statuses, { production: 404, preview: 404, local: 500 });
+    assertEquals(resolved, 1, "only local development resolves the page");
+  });
+
   describe("404-vs-500 classification", () => {
     async function statusForRejection(error: unknown): Promise<number> {
       setRendererInitializer(createInitializer(() => Promise.reject(error)));
