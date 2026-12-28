@@ -473,6 +473,7 @@ describe("browser modules", () => {
       "widgets/a/chart.public.ts": `export {};`,
       "widgets/b/keys.ts": `export {};`,
       "widgets/tabs/main.ts": `export {};`,
+      "widgets/tabs/nested/more/a.ts": `export {};`,
     };
     const load = `const load = (name) => fetch("/_vf_modules/widgets/" + name + ".js");`;
     for (
@@ -484,6 +485,19 @@ describe("browser modules", () => {
           "widgets/tabs/main.ts",
         ]],
         [`${load} const quote = /["'\`]/; const path = "tabs/main";`, ["widgets/tabs/main.ts"]],
+        [`${load} const quote = () => /["'\`]/; const path = "tabs/main";`, [
+          "widgets/tabs/main.ts",
+        ]],
+        [
+          `const path = "/tabs/main";
+           const load = (names) => fetch("/_vf_modules/widgets" + names[0] + ".js");`,
+          ["widgets/tabs/main.ts"],
+        ],
+        [
+          `const path = "widgets/tabs";
+           const load = (names) => fetch("/_vf_modules/" + names[0] + "/nested/more/a.js");`,
+          ["widgets/tabs/nested/more/a.ts"],
+        ],
         [
           `const path = "b/keys.js"; const other = "a/chart";
            const load = (a, b) => fetch(\`/_vf_modules/widgets/\${a}/\${b}.public.js\`);`,

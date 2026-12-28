@@ -104,7 +104,7 @@ const SCRIPT_TEXT = /\b(?:content|textContent|innerHTML)["']?\s*[:=]\s*/g;
 const WRITTEN_PATH = /^[\w@~.-]*\/[\w@~./-]*$/;
 /** Strings, regular expressions and what opens or closes a template or a block in compiled code. */
 const CODE_TOKEN =
-  /"[^"\\]*(?:\\.[^"\\]*)*"|'[^'\\]*(?:\\.[^'\\]*)*'|(?<=[=(,:;!&|?{}[+\n]|\breturn)\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\[\n])+\/|[`{}]/gs;
+  /"[^"\\]*(?:\\.[^"\\]*)*"|'[^'\\]*(?:\\.[^'\\]*)*'|(?<=[=(,:;!&|?{}[+\n]|=>|\breturn)\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\[\n])+\/|[`{}]/gs;
 const TEMPLATE_TOKEN = /\\.|`|\$\{/gs;
 const MAX_WRITTEN_PATHS = 1_000;
 const MAX_WRITTEN_PATH_LENGTH = 200;
@@ -1194,8 +1194,7 @@ class BrowserModuleCollector {
     this.#paths = input.sources.paths;
     this.#sortedPaths = [...this.#paths].sort(compareCodeUnits);
     this.#fileStems = new Set(this.#sortedPaths.flatMap((path) => {
-      const names = path.split("/").slice(-2);
-      return names.map((name) => name.replace(/\..*$/, ""));
+      return path.split("/").map((name) => name.replace(/\..*$/, ""));
     }));
   }
 
@@ -1509,7 +1508,7 @@ class BrowserModuleCollector {
     // A path can only stand for a single missing part.
     if (end.includes(COMPUTED_PART) || end.includes(UNREAD_REST)) return null;
     return (path) => {
-      const address = start + path.replace(/^\//, "") + end;
+      const address = start + (start.endsWith("/") ? path.replace(/^\//, "") : path) + end;
       return resolveAddress(address, this.#paths, "browser");
     };
   }
