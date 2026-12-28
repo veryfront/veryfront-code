@@ -261,21 +261,25 @@ const JOINED_TEXT =
 function findValueEnd(code: string): number | null {
   let depth = 0;
   let quote = "";
-  const tokens = /\\.|["'`()[\]{}+,;:<>=|&]|\?(?!\.)|\n(?!\s*[+.?])/gs;
+  const tokens = /\\.|["'`()[\]{}+,;:<>=|&/]|\?(?!\.)|\n(?!\s*[+.?])/gs;
   for (const { 0: token, index } of code.matchAll(tokens)) {
+    if (token.startsWith("\\")) continue;
     if (quote) {
       if (token === quote) quote = "";
-    } else if (/["'`]/.test(token)) quote = token;
+    } else if (token === "/") return null; // It can start a regular expression.
+    else if (/["'`]/.test(token)) quote = token;
     else if (/[([{]/.test(token)) depth++;
-    else if (depth === 0) {
-      if (token.length === 1) return index;
-    } else if (/[)\]}]/.test(token)) depth--;
+    else if (depth === 0) return index;
+    else if (/[)\]}]/.test(token)) depth--;
   }
   return null;
 }
 
-/** Read what a template adds to an address, such as `${name}.js`. */
-function readTemplateEnd(code: string): string {
+/**
+ * Read what a template adds to an address, such as `${name}.js`. Null when a method
+ * changes the template.
+ */
+function readTemplateEnd(code: string): string | null {
   let end = "";
   let rest = code;
   while (rest.startsWith("${")) {
@@ -285,6 +289,7 @@ function readTemplateEnd(code: string): string {
     end += COMPUTED_PART + text;
     rest = rest.slice(close + 1 + text.length);
   }
+  if (/^`\s{0,20}(?:\?\.|[.[])/.test(rest)) return null;
   if (rest.startsWith("`")) end += readJoinedEnd(rest.slice(1));
   return end || COMPUTED_PART;
 }
@@ -297,10 +302,14 @@ function readJoinedEnd(code: string): string {
     rest = rest.slice(join[0].length);
     const text = JOINED_TEXT.exec(rest);
     if (text) {
-      end += text[2];
       rest = rest.slice(text[0].length);
-      // The path ends at a query. Anything else that is not read can add to it.
-      if (!text[3]) return /^[?#]/.test(rest) ? end : end + COMPUTED_PART;
+      if (!text[3]) {
+        const template = rest.startsWith("${") ? readTemplateEnd(rest) : "";
+        if (template === null) return end + UNREAD_REST;
+        // An address ends at a query, a space, a quote or a tag.
+        return end + text[2] + (template || (/^[?#\s"'`<>]/.test(rest) ? "" : UNREAD_REST));
+      }
+      end += text[2];
     } else {
       const valueEnd = findValueEnd(rest);
       if (valueEnd === null) return end + UNREAD_REST;
@@ -328,7 +337,7 @@ function sortAddresses(
       const rest = code.slice(end, end + MAX_JOINED_LENGTH).replace(/\\(["'`$])/g, "$1") +
         (isWhole ? ";" : "");
       const added = rest.startsWith("$") ? readTemplateEnd(rest) : readJoinedEnd(rest.slice(1));
-      addressPatterns.push(address + added);
+      addressPatterns.push(address + (added ?? UNREAD_REST));
     } else if (address.endsWith("/")) {
       // Code completes it in a way that is not read, so it can be any file.
       addressPatterns.push(MODULE_ROOT + COMPUTED_PART);
@@ -643,16 +652,15 @@ function findImportable(sorted: readonly string[], start: string): string[] {
 }
 
 /**
- * Files below the fixed folder of a computed import. Null when the import loads
- * from another site or a package.
+ * The start of every path that a computed import can name. Null when the import loads
+ * from another site or a package, and empty when it names no project folder.
  */
 function resolvePrefix(
   prefix: string,
   importer: string,
-  sorted: readonly string[],
   aliases: ReadonlyMap<string, string>,
-): string[] | null {
-  if (prefix.length > MAX_SPECIFIER_LENGTH) return [];
+): string | null {
+  if (prefix.length > MAX_SPECIFIER_LENGTH) return "";
   const folderEnd = prefix.lastIndexOf("/");
   const specifier = prefix.slice(0, folderEnd + 1);
   let mapped: string | null = null;
@@ -663,10 +671,9 @@ function resolvePrefix(
   const address: string | null = alias.matched
     ? mapped
     : normalizeProjectSpecifier(specifier, importer);
-  if (address === null) return isExternalSpecifier(specifier) ? null : [];
+  if (address === null) return isExternalSpecifier(specifier) ? null : "";
   const folder = normalizeLogicalPath(address.replace(/^\/_vf_modules\//, "").replace(/^\/+/, ""));
-  if (!folder) return [];
-  return findImportable(sorted, `${folder}/${prefix.slice(folderEnd + 1)}`);
+  return folder ? `${folder}/${prefix.slice(folderEnd + 1)}` : "";
 }
 
 /** Check one path segment against the fixed texts of a pattern, which a value separates. */
@@ -720,7 +727,8 @@ function resolveAddressPattern(
   { folder, name }: { folder: string; name: string },
   sorted: readonly string[],
 ): string[] {
-  const files = findImportable(sorted, folder + fixedStart(name));
+  // `ui/a.js` can name `ui/a.ts`.
+  const files = findImportable(sorted, folder + fixedStart(name).replace(/\.[^.]*$/, ""));
   if (name.endsWith(UNREAD_REST)) return files;
   const matches = createPathMatcher(folder + name);
   return files.filter((path) => browserNames(path).some(matches));
@@ -775,6 +783,8 @@ class BrowserModuleCollector {
   #aliases: ReadonlyMap<string, string> = new Map();
   readonly #sortedPaths: readonly string[];
   readonly #addressPatterns = new Set<string>();
+  readonly #computedStarts = new Set<string>();
+  readonly #protected = new Map<string, boolean>();
   #queue: Array<{ path: string; audience: Audience; folder: string }> = [];
   readonly #followed = new Set<string>();
   #complete = true;
@@ -887,8 +897,14 @@ class BrowserModuleCollector {
   }
 
   #isProtected(path: string): boolean {
-    const { config, rscEnabled } = this.#input;
-    return classifyBrowserModuleSourcePath(path, { config, rscEnabled }).protectionReason !== null;
+    let isProtected = this.#protected.get(path);
+    if (isProtected === undefined) {
+      const { config, rscEnabled } = this.#input;
+      isProtected =
+        classifyBrowserModuleSourcePath(path, { config, rscEnabled }).protectionReason !== null;
+      this.#protected.set(path, isProtected);
+    }
+    return isProtected;
   }
 
   #read(path: string): Promise<string | null> {
@@ -950,9 +966,13 @@ class BrowserModuleCollector {
     }
     let hasComputedImport = imports.unknown > 0;
     for (const prefix of new Set(imports.prefixes)) {
-      const files = resolvePrefix(prefix, address, this.#sortedPaths, aliases);
-      if (files !== null) hasComputedImport = true;
-      for (const target of files ?? []) this.#add(target, audience);
+      const start = resolvePrefix(prefix, address, aliases);
+      if (start === null) continue;
+      hasComputedImport = true;
+      const key = `${audience}\0${start}`;
+      if (start === "" || this.#computedStarts.has(key)) continue;
+      this.#computedStarts.add(key);
+      for (const target of findImportable(this.#sortedPaths, start)) this.#add(target, audience);
     }
     if (hasComputedImport && audience === "browser") this.#hasComputedImport = true;
     this.#addAddresses(imports);

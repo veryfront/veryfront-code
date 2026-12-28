@@ -176,6 +176,10 @@ describe("browser modules", () => {
         ['"TABS".toLowerCase()', true],
         ["(name ? `a` : 'b')", true],
         ["`${name}`", true],
+        ["`T${name}`", true],
+        ["`T${name}`.trim()", false],
+        ['name.replace(/\\[/g, "")', false],
+        ['name.replace(/}/g, "")', false],
         [unread, false],
       ] as const
     ) {
@@ -189,6 +193,50 @@ describe("browser modules", () => {
         : Object.keys(files).filter((path) => path.startsWith("widgets/"));
       assertEquals([value, [...paths].sort()], [value, ["pages/index.tsx", ...listed].sort()]);
     }
+  });
+
+  it("reads module addresses that are joined from fixed parts", async () => {
+    const files = {
+      "widgets/Tabs/main.ts": `export {};`,
+      "widgets/Map.ts": `export {};`,
+      "widgets/Chart/index.ts": `export {};`,
+    };
+    const script = (text: string) => `<script>{${JSON.stringify(text)}}</script>`;
+    for (
+      const [element, listed] of [
+        [script('import("/_vf_modules/widgets/" + "Tabs" + "/main.js")'), "widgets/Tabs/main.ts"],
+        [script('import("/_vf_modules/widgets/M" + "ap.js?v=" + v)'), "widgets/Map.ts"],
+        [script('import("/_vf_modules/widgets/Map" + ".js?v=" + v)'), "widgets/Map.ts"],
+        [script('import("@/widgets/" + "Map.js")'), "widgets/Map.ts"],
+        [script('import("/_vf_modules/widgets/" + `${n}/main.js`)'), "widgets/Tabs/main.ts"],
+        ['<script src={"/_vf_modules/widgets/Map." + ext} />', "widgets/Map.ts"],
+        ['<script src={"/_vf_modules/widgets/Chart." + ext} />', "widgets/Chart/index.ts"],
+        [
+          `<p>{'<script src="/_vf_modules/widgets/' + n + '/main.js"></script>'}</p>`,
+          "widgets/Tabs/main.ts",
+        ],
+      ] as const
+    ) {
+      const page = `export default ({ n, ext }) => <main>${element}</main>;`;
+      assertEquals(
+        [element, await collectPaths({ ...files, "pages/index.tsx": page })],
+        [element, ["pages/index.tsx", listed]],
+      );
+    }
+  });
+
+  it("limits the work for many spellings of a computed import", async () => {
+    const files: Record<string, string> = {};
+    for (let index = 0; index < 3_000; index++) files[`data/f${index}.ts`] = "export {};";
+    const imports = Array.from(
+      { length: 6_000 },
+      (_, index) => `import("../data/x${index}/../" + n)`,
+    );
+    files["pages/index.tsx"] = `export default (n) => [${imports.join()}];`;
+    const start = performance.now();
+    assertEquals((await collectPaths(files)).length, 3_001);
+    const seconds = (performance.now() - start) / 1000;
+    assertEquals(seconds < 5 ? "fast" : seconds, "fast");
   });
 
   it("limits the work for many completed addresses", async () => {
