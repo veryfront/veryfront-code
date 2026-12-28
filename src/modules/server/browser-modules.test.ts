@@ -309,6 +309,24 @@ describe("browser modules", () => {
     ]);
   });
 
+  it("follows CommonJS imports in server code only", async () => {
+    const files = {
+      "server/helper.js": `const { Chart } = require("../ui/Chart"); module.exports = { Chart };`,
+      "ui/Chart.tsx": `"use client"; export const Chart = () => null;`,
+    };
+    const page = `import { Chart } from "../server/helper"; export default () => <Chart />;`;
+    assertEquals(await collectPaths({ ...files, "app/page.tsx": page }, {}, true), [
+      "ui/Chart.tsx",
+    ]);
+    assertEquals(
+      await collectPaths({
+        ...files,
+        "pages/index.tsx": `export default () => <pre>{'require("../ui/Chart")'}</pre>;`,
+      }),
+      ["pages/index.tsx"],
+    );
+  });
+
   it("follows inline scripts in page metadata", async () => {
     const script = `{ type: "module", content: 'const a = [1]; import "@/lib/start.js";' }`;
     const text = `'import "@/lib/start.js"'`;
@@ -345,19 +363,41 @@ describe("browser modules", () => {
     }
   });
 
-  it("counts an address without a folder as a computed import", async () => {
+  it("follows addresses that start with a stored value", async () => {
+    const files = {
+      "lib/a.ts": `export {};`,
+      "lib/b.ts": `export {};`,
+      "lib/deep/c.ts": `export {};`,
+      "data/d.ts": `export {};`,
+      "pages/api/load.ts": `export {};`,
+    };
+    const lib = ["lib/a.ts", "lib/b.ts"];
+    const root = `const root = "/_vf_modules"; `;
+    const base = `const base = "/_vf_modules/"; `;
     for (
-      const [code, expected] of [
-        [`const root = "/_vf_modules"; export default ({ a }) => a(root) + root + "/a.js";`, true],
-        ["export default ({ path }) => `/_vf_modules${path}`;", true],
-        [`export default () => "Files under /_vf_modules are modules";`, false],
+      const [code, listed, hasComputedImport] of [
+        [`${root}export default ({ a }) => a(root) + root + "/lib/a.js";`, ["lib/a.ts"], true],
+        [root + "export default ({ a }) => a(root) + `${root}/lib/a.js?v=1`;", ["lib/a.ts"], true],
+        [
+          `${root}export default ({ a }) => a(root) + root + "/lib/" + a + ".js";`,
+          lib.slice(0, 2),
+          true,
+        ],
+        [`${base}export default ({ a }) => a(base) + base + "lib/a.js";`, ["lib/a.ts"], true],
+        [`const lib = "/_vf_modules/lib/"; export default ({ a }) => a(lib) + lib + a;`, [], true],
+        [`${root}export default ({ a }) => a(root) + root + "/" + a;`, [], true],
+        [`${root}export default ({ a }) => a(root) + root + "/pages/api/load.js";`, [], true],
+        ["export default ({ path }) => `/_vf_modules${path}`;", [], true],
+        [`export default () => "Files under /_vf_modules are modules";`, [], false],
       ] as const
     ) {
-      const { paths, hasComputedImport } = await collect({
-        "pages/index.ts": code,
-        "lib/start.ts": `export {};`,
-      });
-      assertEquals([code, [...paths], hasComputedImport], [code, ["pages/index.ts"], expected]);
+      const modules = await collect({ ...files, "pages/index.ts": code });
+      const paths = [...modules.paths].filter((path) => path !== "pages/index.ts").sort();
+      assertEquals([code, paths, modules.hasComputedImport], [
+        code,
+        [...listed],
+        hasComputedImport,
+      ]);
     }
   });
 

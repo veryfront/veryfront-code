@@ -105,9 +105,17 @@ const ASSIGNMENT = /(?<![\w$.])([A-Za-z_$][\w$]*)\s*=(?![=>])\s*/g;
 /** How much is searched for imports when the end of such a text is not found. */
 const MAX_UNREAD_SCRIPT_LENGTH = 10_000;
 /** The start of a module address without a folder, as in `const root = "/_vf_modules"`. */
-const MODULE_ROOT_TEXT = /["'`]\/_vf_modules(?:["'`]|\\?\$\{)/;
+const MODULE_ROOT_TEXT = /["'`]\/_vf_modules\/?(?:["'`]|\\?\$\{)/;
+const STORED_MODULE_ROOT =
+  /(?<![\w$])([A-Za-z_$][\w$]*)\s{0,20}=\s{0,20}["'`]\/_vf_modules\/?["'`]/g;
+const MAX_ROOTED_PATHS = 1_000;
+/** What starts with a stored root, as in `root + "/lib/a.js"` or `${root}/lib/a.js`. */
+const ROOTED_PATH =
+  /(?:(?<![\w$.])([A-Za-z_$][\w$]*)\s{0,20}\+\s{0,20}["'`]|`\$\{([A-Za-z_$][\w$]*)\})\/?([^\s"'`$\\<>?#]+)/g;
 /** The MDX compiler refuses these files, so the browser cannot load them either. */
 const MDX_LIMIT_ERROR = /\bMDX (?:source|document) exceeds \d+ (?:characters|nodes)\b/;
+/** A CommonJS import in compiled server code. */
+const REQUIRE_CALL = /\brequire\(\s*(["'`])([^"'`$\\]{1,1000})\1\s*\)/g;
 /** The fixed start of `import(`../widgets/${name}.js`)` or `import("../widgets/" + name)`. */
 const COMPUTED_IMPORT_START = /^\s*(?:`([^`$\\]*)\$\{|"([^"\\]*)"\s*\+)/;
 /** `import(`, `import.meta` or either with a comment or space in between. */
@@ -406,9 +414,19 @@ function sortAddresses(
 function findModuleAddresses(text: string): Addresses {
   const found = [...text.matchAll(MODULE_ADDRESS)]
     .map(({ 0: address, index }) => [address, index + address.length] as const);
+  if (!MODULE_ROOT_TEXT.test(text)) return sortAddresses(text, found);
+  const roots = new Set(Array.from(text.matchAll(STORED_MODULE_ROOT), (match) => match[1]));
+  if (roots.size > 0) {
+    let count = 0;
+    for (const match of text.matchAll(ROOTED_PATH)) {
+      if (!roots.has(match[1] ?? match[2])) continue;
+      if (++count > MAX_ROOTED_PATHS) break;
+      found.push([MODULE_ROOT + match[3], match.index + match[0].length]);
+    }
+  }
   const addresses = sortAddresses(text, found);
-  // Code adds the rest of the address, so it can be any file.
-  if (MODULE_ROOT_TEXT.test(text)) addresses.addressPatterns.push(MODULE_ROOT + COMPUTED_PART);
+  // Code can also add a path that is not read, so it can be any file.
+  addresses.addressPatterns.push(MODULE_ROOT + COMPUTED_PART);
   return addresses;
 }
 
@@ -631,7 +649,7 @@ async function analyzeFile(
 
   let code = source;
   if (path.endsWith(".mdx")) {
-    const compiled = await compileContent(
+    const { compiledCode } = await compileContent(
       "production",
       MDX_PROJECT_DIR,
       source,
@@ -639,7 +657,7 @@ async function analyzeFile(
       `${MDX_PROJECT_DIR}/${path}`,
       "browser",
     );
-    code = compiled.compiledCode;
+    code = compiledCode;
   }
   if (audience === "browser") {
     code = await stripServerOnlyExports(code, path, {
@@ -647,7 +665,12 @@ async function analyzeFile(
       preserveUnownedUnusedImports: /\.tsx?$/.test(path),
     });
   }
-  const imports = await parseFileImports(await compileForBrowser(code, path));
+  const compiled = await compileForBrowser(code, path);
+  let imports = await parseFileImports(compiled);
+  if (audience === "server") {
+    const required = Array.from(compiled.matchAll(REQUIRE_CALL), (match) => match[2]!);
+    imports = { ...imports, specifiers: [...imports.specifiers, ...required] };
+  }
   if (!path.endsWith(".mdx")) return imports;
   // The MDX compiler also turns imports in code blocks into addresses.
   const text = removeMdxCodeBlocks(source);
