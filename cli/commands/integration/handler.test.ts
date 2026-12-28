@@ -1,6 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertInstanceOf, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { observeFetchRequestInit, withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { VeryfrontError } from "veryfront/errors";
 import {
   IntegrationApiError,
@@ -9,6 +10,7 @@ import {
   type IntegrationSelectedReadiness,
 } from "veryfront/integrations";
 import { setJsonMode } from "../../shared/json-output.ts";
+import { parseCliArgs } from "#cli/shared/args";
 import { handleIntegrationCommand } from "./handler.ts";
 
 describe("integration CLI envelopes", () => {
@@ -320,7 +322,7 @@ describe("integration subcommand usage", () => {
       assertEquals(error.slug, "invalid-argument");
       assertEquals(error.exitCode, 2);
       assertEquals(
-        error.message.includes("list, get, connections, tools, status, connect, call"),
+        error.message.includes("list, get, connections, tools, status, connect, call, disconnect"),
         true,
       );
       assertEquals(error.message.includes("veryfront integration --help"), true);
@@ -355,6 +357,121 @@ describe("integration subcommand usage", () => {
       assertEquals(resolutions, 1);
     });
   }
+});
+
+describe("integration disconnect", () => {
+  const project = { id: "11111111-1111-4111-8111-111111111111", slug: "explicit" };
+  const connection = "22222222-2222-4222-8222-222222222222";
+  const deletionPath = `/v1/projects/${project.id}/integrations/github/connections/${connection}`;
+  for (
+    const { json, scope, refused } of [
+      { json: false, scope: undefined, refused: false },
+      { json: true, scope: "project", refused: false },
+      { json: false, scope: "project", refused: true },
+    ] as const
+  ) {
+    it(`deletes only the selected connection (scope=${scope ?? "user"}, json=${json}, refused=${refused})`, async () => {
+      const requests: string[] = [];
+      const output: string[] = [];
+      const prior = console.log;
+      console.log = (value) => output.push(String(value));
+      setJsonMode(json);
+      try {
+        await withMockFetch((input, init) => {
+          const url = new URL(String(input));
+          const { method = "GET" } = observeFetchRequestInit(init);
+          requests.push(`${method} ${url.pathname}${url.search}`);
+          if (url.pathname === `/v1/projects/${project.slug}`) {
+            return Promise.resolve(Response.json(project));
+          }
+          if (url.pathname === "/v1/integration-tools") {
+            return Promise.resolve(
+              Response.json({ tools: [] }, { headers: { "x-veryfront-project-id": project.id } }),
+            );
+          }
+          if (url.pathname !== deletionPath) throw new Error("Unexpected request");
+          return Promise.resolve(
+            refused
+              ? Response.json({}, { status: 403 })
+              : Response.json({ ok: true, provider_revoked: false }),
+          );
+        }, async () => {
+          const run = () =>
+            handleIntegrationCommand(
+              parseCliArgs([
+                "integration",
+                "disconnect",
+                "github",
+                "--connection",
+                connection,
+                "--project",
+                project.slug,
+                ...(scope ? ["--scope", scope] : []),
+                ...(json ? ["--json"] : []),
+              ]),
+              {
+                resolveConfig: (_dir, env) => {
+                  assertEquals(env?.projectSlug, project.slug);
+                  return Promise.resolve({
+                    apiUrl: "https://api.example.test/v1",
+                    apiToken: "synthetic-token",
+                    projectSlug: project.slug,
+                  });
+                },
+                registerSignals: () => () => {},
+              },
+            );
+          if (refused) {
+            const error = await assertRejects(run, IntegrationApiError, "403");
+            assertInstanceOf(error, IntegrationApiError);
+            assertEquals(error.httpStatus, 403);
+            assertEquals(error.exitCode ?? 1, 1);
+            assertEquals(output, []);
+          } else {
+            await run();
+            assertEquals(output, [
+              json
+                ? JSON.stringify(
+                  {
+                    success: true,
+                    command: "integration",
+                    data: { id: connection, status: "deleted", providerRevoked: false },
+                  },
+                  null,
+                  2,
+                )
+                : `github  ${connection}  ${scope ?? "user"}  deleted`,
+            ]);
+          }
+        });
+        assertEquals(requests, [
+          `GET /v1/projects/${project.slug}`,
+          "GET /v1/integration-tools?limit=1",
+          `DELETE ${deletionPath}?scope=${scope ?? "user"}`,
+        ]);
+      } finally {
+        console.log = prior;
+        setJsonMode(false);
+      }
+    });
+  }
+  it("requires --connection before resolving configuration or creating a client", async () => {
+    let resolutions = 0;
+    const error = await assertRejects(
+      () =>
+        handleIntegrationCommand(parseCliArgs(["integration", "disconnect", "github"]), {
+          resolveConfig: () => {
+            resolutions++;
+            throw new Error("Unexpected configuration resolution");
+          },
+        }),
+      VeryfrontError,
+      "--connection",
+    );
+    assertInstanceOf(error, VeryfrontError);
+    assertEquals(error.exitCode, 2);
+    assertEquals(resolutions, 0);
+  });
 });
 
 describe("integration status output", () => {

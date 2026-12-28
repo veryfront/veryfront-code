@@ -6,6 +6,7 @@ import { resolveManagementConfigNoModule } from "#cli/shared/config";
 import { projectApiReference } from "#cli/shared/project-resolution";
 import { getEnvironmentConfig } from "veryfront/config";
 import {
+  type ConnectionDeletion,
   type ConnectionStatus,
   createIntegrationClient,
   createIntegrationErrorContext,
@@ -30,6 +31,7 @@ import {
   INTEGRATION_SUBCOMMANDS,
   parseIntegrationArgs,
   readIntegrationCallArguments,
+  requireDisconnectConnectionId,
   requireIntegrationTarget,
   runIntegrationOperation,
 } from "./command.ts";
@@ -192,7 +194,7 @@ export async function handleIntegrationCommand(
       });
     }
   };
-  allowed(options.connectionId !== undefined, ["call", "status"], "--connection");
+  allowed(options.connectionId !== undefined, ["call", "status", "disconnect"], "--connection");
   allowed(options.toolName !== undefined, ["status"], "--tool");
   allowed(
     options.expectedConnectionGenerationId !== undefined,
@@ -224,7 +226,8 @@ export async function handleIntegrationCommand(
   allowed(options.noBrowser || options.redirectUri !== undefined || args.timeout !== undefined, [
     "connect",
   ], "Connect options");
-  allowed(args.scope !== undefined, ["connect", "status"], "--scope");
+  allowed(args.scope !== undefined, ["connect", "status", "disconnect"], "--scope");
+  if (options.subcommand === "disconnect") requireDisconnectConnectionId(options);
   // Validate local input before resolving credentials or contacting the project API.
   const callArguments = options.subcommand === "call"
     ? await readIntegrationCallArguments(options, dependencies.getStdinReader)
@@ -284,6 +287,9 @@ export async function handleIntegrationCommand(
         (result as { connections: IntegrationClientConnection[] }).connections,
         connectCommand(client, requireIntegrationTarget(options)),
       );
+    } else if (options.subcommand === "disconnect") {
+      const { id, status } = result as ConnectionDeletion;
+      console.log(`${requireIntegrationTarget(options)}  ${id}  ${options.scope}  ${status}`);
     } else if (options.subcommand === "connect") {
       const target = requireIntegrationTarget(options);
       const status = (result as { status: string }).status;

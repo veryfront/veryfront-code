@@ -18,13 +18,16 @@ export const integrationHelp: CommandHelp = {
     },
     {
       flag: "--scope <user|project>",
-      description: "Connect/status ownership scope (default: user)",
+      description: "Connect/disconnect/status ownership scope (default: user)",
     },
     {
       flag: "--tool <integration__tool_id>",
       description: "Inspect selected-tool readiness with status; metadata only, no provider call",
     },
-    { flag: "--connection <uuid>", description: "Exact visible connection for call or status" },
+    {
+      flag: "--connection <uuid>",
+      description: "Exact visible connection for call, status, or disconnect",
+    },
     {
       flag: "--expected-generation <uuid>",
       description:
@@ -56,6 +59,7 @@ export const integrationHelp: CommandHelp = {
     "veryfront integration get github --project my-app --json",
     "veryfront integration connect github",
     "veryfront integration connections github --json",
+    "veryfront integration disconnect github --connection 11111111-1111-4111-8111-111111111111",
     "veryfront integration tools github",
     "veryfront integration status github",
     "veryfront integration status github --project my-app --tool github__get_current_user --json",
@@ -69,6 +73,7 @@ export const integrationHelp: CommandHelp = {
     "Requires an existing platform login or trusted API credential; this command does not launch a second platform login.",
     "Calls run once. No automatic tool replay or execution after connect.",
     "Connections print one line per ID, scope and status. Use --json for the complete connection rows.",
+    "Disconnect requires an explicit --connection ID from connections and removes that connection in the selected scope. Use --json for the result envelope.",
     "Successful call results use readable text by default. Use --json for the full result envelope.",
     "Status without --tool shows connectivity for the requested scope and one line per connection. Use --json for the full result.",
     "Status with --tool shows the selection, account, local eligibility, blockers and pending checks. It does not contact the provider.",

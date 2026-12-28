@@ -448,6 +448,16 @@ with its ID, scope (`user` or `project`), and status (`connected`, `expired`, or
 `disconnected`). An empty list points you to `veryfront integration connect`.
 Use `--json` for the complete connection rows, including connection generation IDs.
 
+To remove one connection, use the ID and scope from `integration connections`.
+
+```bash
+veryfront integration disconnect gmail --project "$VERYFRONT_PROJECT" \
+  --connection "$CONNECTION_ID" --scope user
+```
+
+Disconnect prints the integration, connection ID, scope, and deletion outcome.
+Use `--json` for the result envelope, which also reports `providerRevoked`.
+
 Without `--json`, a successful `integration call` prints readable fields,
 record rows, and text content. A failed call prints the error message, available
 condition details, tool error content, and a recovery command when one is available. Use `--json` to
