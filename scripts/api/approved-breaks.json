@@ -1,5 +1,25 @@
 [
   {
+    "reason": "Environment responses expose the required serving deployment, hostname and domain metadata returned by the API. The shared type graph also changes the hashes of declarations already approved on main.",
+    "migration": "Include active_deployment, hostname and domain_metadata when constructing typed Environment response fixtures. For no serving deployment, hostname or domains, use null, null and [] respectively.",
+    "breaks": [
+      "./api/agents#createAgentsApi changed",
+      "./api/execution#createExecutionApi changed",
+      "./api/identity-access#createIdentityAccessApi changed",
+      "./api/runtime#createRuntimeApi changed",
+      "src/api/contract/api.generated#components changed",
+      "src/api/contract/api.generated#operations changed"
+    ],
+    "digests": {
+      "./api/agents#createAgentsApi changed": "b89e4a5f5020",
+      "./api/execution#createExecutionApi changed": "40d5bf54ce9b",
+      "./api/identity-access#createIdentityAccessApi changed": "ec47ba2657f0",
+      "./api/runtime#createRuntimeApi changed": "95be9c65b2ce",
+      "src/api/contract/api.generated#components changed": "76b5c12c3888",
+      "src/api/contract/api.generated#operations changed": "1cf3604560a7"
+    }
+  },
+  {
     "reason": "ActivatedSourceSchedule adds an optional created flag based on the stored schedule ID in the source list.",
     "migration": "No change is required. Treat an absent created flag as unknown.",
     "compatible": true,
@@ -321,26 +341,6 @@
       ".#APIContext changed": "66ce4b33de09",
       "src/config/schemas/config.schema#getVeryfrontConfigSchema changed": "170114b5be0e",
       "src/data/schemas/data.schema#getDataContextSchema changed": "8add634db848"
-    }
-  },
-  {
-    "reason": "Environment responses expose the required serving deployment, hostname and domain metadata returned by the API. The shared type graph also changes the hashes of declarations already approved on main.",
-    "migration": "Include active_deployment, hostname and domain_metadata when constructing typed Environment response fixtures. For no serving deployment, hostname or domains, use null, null and [] respectively.",
-    "breaks": [
-      "./api/agents#createAgentsApi changed",
-      "./api/execution#createExecutionApi changed",
-      "./api/identity-access#createIdentityAccessApi changed",
-      "./api/runtime#createRuntimeApi changed",
-      "src/api/contract/api.generated#components changed",
-      "src/api/contract/api.generated#operations changed"
-    ],
-    "digests": {
-      "./api/agents#createAgentsApi changed": "b89e4a5f5020",
-      "./api/execution#createExecutionApi changed": "40d5bf54ce9b",
-      "./api/identity-access#createIdentityAccessApi changed": "ec47ba2657f0",
-      "./api/runtime#createRuntimeApi changed": "95be9c65b2ce",
-      "src/api/contract/api.generated#components changed": "76b5c12c3888",
-      "src/api/contract/api.generated#operations changed": "1cf3604560a7"
     }
   }
 ]
