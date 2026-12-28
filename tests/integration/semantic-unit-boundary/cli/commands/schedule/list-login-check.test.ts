@@ -204,6 +204,44 @@ describe("schedule and webhook listings skip the linked-login check", () => {
       ]);
     });
 
+    it(`${command} shows the next run time or none and preserves null in JSON`, async () => {
+      const dir = await linkedProject(["daily", "invalid", "weekly", "yearly"]);
+      const daily = { ...stored("daily", "active"), next_run_at: "2026-12-29T08:00:00.000Z" };
+      const weekly = { ...stored("weekly", "paused"), next_run_at: null };
+      const yearly = { ...stored("yearly", "active"), next_run_at: "2027-01-01\n08:00:00Z" };
+      const invalid = { ...stored("invalid", "active"), next_run_at: 123 };
+      const health_status = { state: "healthy", last_run_at: null };
+      installMockFetch(
+        (() =>
+          Promise.resolve(Response.json({
+            data: [{ ...daily, health_status }, weekly, yearly, invalid],
+            page_info: { next: null },
+          }))) as typeof fetch,
+      );
+
+      const lines: string[] = [];
+      cliLogger.info = (line) => lines.push(String(line));
+      await list(dir);
+      assertEquals(lines, [
+        "daily -> task:digest (0 8 * * *) [stored: active, health: healthy, last run: never, next run: 2026-12-29T08:00:00.000Z]",
+        "invalid -> task:digest (0 8 * * *) [stored: active]",
+        "weekly -> task:digest (0 8 * * *) [stored: paused, next run: none]",
+        "yearly -> task:digest (0 8 * * *) [stored: active, next run: 2027-01-01 08:00:00Z]",
+      ]);
+
+      const output: string[] = [];
+      setJsonMode(true);
+      console.log = (line) => output.push(line);
+      await list(dir);
+      const { data } = JSON.parse(output[0]!);
+      assertEquals(data.items.map((item: { storedSchedule: unknown }) => item.storedSchedule), [
+        { id: daily.id, status: "active", health_status, next_run_at: daily.next_run_at },
+        { id: invalid.id, status: "active" },
+        { id: weekly.id, status: "paused", next_run_at: null },
+        { id: yearly.id, status: "active", next_run_at: yearly.next_run_at },
+      ]);
+    });
+
     for (const health_status of [null, { state: "degraded" }, "invalid", { last_run_at: 123 }]) {
       it(`${command} keeps stored status when optional health is ${JSON.stringify(health_status)}`, async () => {
         const dir = await linkedProject(["daily", "weekly"]);

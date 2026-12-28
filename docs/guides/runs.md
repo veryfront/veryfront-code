@@ -360,12 +360,17 @@ branch (`active`, `paused`, or `deleting`) or `[not stored on main]` when no mat
 When Cloud reports health and the last run start time, the same line shows
 `[stored: active, health: stale, last run: 2026-12-01T08:00:00.000Z]`.
 If Cloud reports a null start time, the line shows `last run: never`.
+When Cloud reports the next fire time in UTC, the line adds
+`next run: 2026-12-29T08:00:00.000Z`, or `next run: none` if Cloud reports none.
 The CLI matches by source trigger ID, so a match does not confirm that you
 pushed your latest edits.
 
 With `--json`, each item includes `storedSchedule` with `id` and `status`, or
 `null` for no match. When available, `storedSchedule.health_status` includes
 `state` and `last_run_at`. The last run start is `null` if no start was recorded.
+When available, `storedSchedule.next_run_at` holds the next fire time. It is `null`
+for a paused, deleting or completed schedule, when the run limit is reached, or
+when no next fire can be calculated.
 If Cloud is unavailable or your login has expired, the CLI
 still lists local definitions and omits the status and `storedSchedule`.
 

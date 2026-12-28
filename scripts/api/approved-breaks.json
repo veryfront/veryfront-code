@@ -467,6 +467,17 @@
     }
   },
   {
+    "reason": "Project config adds an optional middleware.normalizeUrl boolean. It is off by default, and root middleware then gets the same address as before.",
+    "migration": "None.",
+    "compatible": true,
+    "breaks": [
+      "src/config/schemas/config.schema#getVeryfrontConfigSchema changed"
+    ],
+    "digests": {
+      "src/config/schemas/config.schema#getVeryfrontConfigSchema changed": "0340471253bd"
+    }
+  },
+  {
     "reason": "Register fixed MDX source, MDX document and import specifier admission diagnostics without changing existing registry entries.",
     "migration": "None. Existing registry keys and lookup behavior are preserved; the three admission slugs are additive.",
     "compatible": true,

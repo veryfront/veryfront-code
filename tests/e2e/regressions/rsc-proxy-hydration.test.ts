@@ -20,7 +20,7 @@ import { withEnv } from "#veryfront/testing";
 
 const ROOT_LAYOUT_SOURCE =
   `export default function RootLayout({ children }: { children: React.ReactNode }) {
-            return <html><body>{children}</body></html>;
+            return <html><body><header id="root-header">Header</header>{children}<footer id="root-footer">Footer</footer></body></html>;
           }`;
 
 const FRAGMENT_LAYOUT_SOURCE =
@@ -107,7 +107,7 @@ export function getServerData() {
   return { props: { message: prefix + "server function" + loadMessage() } };
 }
 
-export default function Page() {
+export default function Page({ message }: { message: string }) {
   const [count, setCount] = useState(0);
   const [hydrated, setHydrated] = useState(false);
 
@@ -115,7 +115,8 @@ export default function Page() {
     setHydrated(true);
   }, []);
 
-  return (
+  return <>
+    <output id="server-message">{message}</output>
     <button
       id="counter"
       data-hydrated={hydrated ? "yes" : "no"}
@@ -123,7 +124,7 @@ export default function Page() {
     >
       Count: {count}
     </button>
-  );
+  </>;
 }
 `,
   );
@@ -589,8 +590,15 @@ describe(
 
             await assertCounterHydration(page, diagnostics, {
               expectedStrategy: "fs",
-              expectedModulePath: "/_veryfront/fs/",
+              expectedModulePath: "/_vf_modules/app/page.js",
             });
+
+            assertEquals(await page.textContent("#root-header"), "Header");
+            assertEquals(await page.textContent("#root-footer"), "Footer");
+            assertEquals(
+              await page.textContent("#server-message"),
+              "server constantserver functionserver library",
+            );
 
             assertEquals(getBrowserDiagnosticMessages(diagnostics), []);
           } finally {

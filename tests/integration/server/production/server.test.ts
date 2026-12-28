@@ -405,7 +405,7 @@ describe(
       });
     });
 
-    it("renders the nearest app not-found.tsx with request-scoped node positions", async () => {
+    it("renders the nearest app not-found.tsx with configured node positions", async () => {
       await withTestContext("production-server-app-not-found", async (context: TestContext) => {
         try {
           await remove(join(context.projectDir, "app"), { recursive: true });
@@ -424,48 +424,48 @@ describe(
           `export default function NotFound(){ return <p id="deep-not-found">Missing B</p>; }`,
         );
 
-        const port = await context.allocatePort();
-        const controller = new AbortController();
-        const server = await startServer(
-          context,
-          port,
-          controller.signal,
-          undefined,
-          "production",
-        );
-
-        // Both requests compile through one production server. The trusted
-        // Host-derived request environment is the only varying input, matching
-        // hosted routing and exercising cross-environment cache isolation.
+        // Compile Preview first, then production, to check that shared rendering
+        // caches retain the explicitly configured standalone environment.
         for (
           const scenario of [
             { name: "preview", expectNodePositions: true },
             { name: "production", expectNodePositions: false },
           ] as const
         ) {
-          const host = `${context.projectId}.${scenario.name}.localhost`;
-          const res = await fetchViaLoopbackWithHost({
+          const port = await context.allocatePort();
+          const controller = new AbortController();
+          const server = await startServer(
+            context,
             port,
-            host,
-            path: "/a/b/missing",
-          });
-          assertEquals(res.status, 404);
-          assertMatch(res.headers.get("content-type") ?? "", /text\/html/i);
-          const html = await res.text();
-          // The id attribute only survives a real SSR render:
-          // extractNotFoundText rebuilds the text as a bare <p>, so this
-          // pins the assertions below to the render path.
-          assertStringIncludes(html, 'id="deep-not-found"');
-          assertStringIncludes(html, "Missing B");
-          assertEquals(
-            html.includes('data-node-file="app/a/b/not-found.tsx"'),
-            scenario.expectNodePositions,
+            controller.signal,
+            undefined,
+            scenario.name,
           );
-          assertEquals(html.includes("Root Missing"), false);
+          try {
+            const host = `${context.projectId}.${scenario.name}.localhost`;
+            const res = await fetchViaLoopbackWithHost({
+              port,
+              host,
+              path: "/a/b/missing",
+            });
+            assertEquals(res.status, 404);
+            assertMatch(res.headers.get("content-type") ?? "", /text\/html/i);
+            const html = await res.text();
+            // The id attribute only survives a real SSR render:
+            // extractNotFoundText rebuilds the text as a bare <p>, so this
+            // pins the assertions below to the render path.
+            assertStringIncludes(html, 'id="deep-not-found"');
+            assertStringIncludes(html, "Missing B");
+            assertEquals(
+              html.includes('data-node-file="app/a/b/not-found.tsx"'),
+              scenario.expectNodePositions,
+            );
+            assertEquals(html.includes("Root Missing"), false);
+          } finally {
+            controller.abort();
+            await server.stop();
+          }
         }
-
-        controller.abort();
-        await server.stop();
       });
     });
 
