@@ -344,6 +344,7 @@ function decodeMdxImport(specifier: string): string {
 }
 
 const MODULE_ROOT = "/_vf_modules/";
+const LAST_EXTENSION = /\.[^./]+$/;
 const COMPLETE_ADDRESS = /\.(?:m?js|jsx|tsx?|mdx?|json|css)$/;
 /** Stands for a part of an address that is only known when the code runs. */
 const COMPUTED_PART = "\0";
@@ -1258,6 +1259,8 @@ class BrowserModuleCollector {
   #reachedLimit = false;
   /** The names of all folders, files and import aliases, without file extensions. */
   readonly #names: Set<string>;
+  /** All files and `index` folders without an extension, with and without their top folder. */
+  readonly #stems: ReadonlySet<string>;
   readonly #protected = new Map<string, boolean>();
   #queue: Array<{ path: string; audience: Audience; folder: string; isText?: boolean }> = [];
   readonly #followed = new Set<string>();
@@ -1271,6 +1274,11 @@ class BrowserModuleCollector {
     this.#sortedPaths = [...this.#paths].sort(compareCodeUnits);
     this.#names = new Set(this.#sortedPaths.flatMap((path) => {
       return path.split("/").map((name) => name.replace(/\..*$/, ""));
+    }));
+    this.#stems = new Set(this.#sortedPaths.flatMap((path) => {
+      const stem = path.replace(LAST_EXTENSION, "");
+      const stems = [path, stem, stem.replace(/\/index$/, "")];
+      return [...stems, ...stems.map((name) => name.slice(name.indexOf("/") + 1))];
     }));
   }
 
@@ -1646,12 +1654,18 @@ class BrowserModuleCollector {
     if (end.includes(COMPUTED_PART) || end.includes(UNREAD_REST)) return null;
     return (path) => {
       const address = start + (start.endsWith("/") ? path.replace(/^\//, "") : path) + end;
-      // Most combinations name nothing, which their last name tells much faster.
-      const name = address.slice(address.lastIndexOf("/") + 1);
-      const stem = name.slice(0, (name + ".").indexOf("."));
-      if (stem !== "" && !this.#names.has(stem)) return [];
-      return [resolveAddress(address, this.#paths, "browser")];
+      return this.#namesNoFile(address) ? [] : [resolveAddress(address, this.#paths, "browser")];
     };
+  }
+
+  /** Most completed addresses name nothing, which this tells much faster than a lookup. */
+  #namesNoFile(address: string): boolean {
+    const path = normalizeLogicalPath(address.slice(MODULE_ROOT.length).replace(/[?#].*$/s, ""));
+    if (path === null) return true;
+    const stem = path.replace(LAST_EXTENSION, "");
+    // The module server also looks in and outside a few top folders.
+    const inner = stem.slice(stem.indexOf("/") + 1);
+    return ![path, stem, inner].some((name) => this.#stems.has(name));
   }
 
   async #readImports(

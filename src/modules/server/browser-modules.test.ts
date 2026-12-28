@@ -539,12 +539,17 @@ describe("browser modules", () => {
     const files = Object.fromEntries(
       numbers.map((index) => [`widgets/w${index}/tabs/main.ts`, `export {};`]),
     );
-    const paths = Array.from({ length: 800 }, (_, index) => `"tabs/other${index}"`);
+    const others = Array.from({ length: 900 }, (_, index) => `tabs/other${index}`);
+    const paths = others.map((name) => `"${name}"`);
     const page = `const paths = [${paths.join()}, "tabs/main"]; const load = (name) => [
         ${numbers.map((index) => `fetch("/_vf_modules/widgets/w${index}/" + name + ".js")`).join()}
       ]; export default ({ index }) => <p>{load(paths[index])}</p>;`;
     assertEquals(
-      await collectPaths({ ...files, "pages/index.tsx": page }),
+      await collectPaths({
+        ...files,
+        ...Object.fromEntries(others.map((name) => [`lib/more/${name}.ts`, `export {};`])),
+        "pages/index.tsx": page,
+      }),
       ["pages/index.tsx", ...Object.keys(files)].sort(),
     );
   });
