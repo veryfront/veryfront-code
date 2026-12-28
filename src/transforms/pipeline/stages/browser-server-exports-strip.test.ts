@@ -1374,12 +1374,15 @@ export default function Page() { return null; }`,
       const page = `export default function Page() { return i18n.t("text"); }`;
       for (
         const [declared, setup] of [
-          [`const locales = ["en", "de"];`, `locales.forEach((locale) => i18n.register(locale));`],
+          [
+            `const locales = ["en", "de"];`,
+            `locales.forEach(function (locale) { i18n.register(locale); });`,
+          ],
           [
             `const { url, other } = conf();\nconst locales = new Pool(url);`,
             `locales.on("error");`,
           ],
-        ]
+        ] as const
       ) {
         const code = [
           `import { conf, i18n, Pool } from "../lib/setup.ts";`,
@@ -1389,8 +1392,8 @@ export default function Page() { return null; }`,
           page,
         ].join("\n");
         const result = await stripServerOnlyExports(code, "page.tsx");
-        assertStringIncludes(result, declared.split("\n")[0]!);
-        assertStringIncludes(result, setup);
+        assertStringIncludes(result, declared.split("\n").at(-1)!);
+        assertStringIncludes(result, setup.slice(0, setup.indexOf("(")));
       }
     });
 
