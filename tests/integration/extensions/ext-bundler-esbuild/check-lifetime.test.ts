@@ -4,7 +4,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import process from "node:process";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import { spawn } from "node:child_process";
-import { runCheckSupervisor } from "../../../../extensions/ext-bundler-esbuild/src/check-supervisor.js";
+import { runCheckSupervisor } from "../../../../extensions/ext-bundler-esbuild/src/check-supervisor.mjs";
 import { runCheck } from "../../../../extensions/ext-bundler-esbuild/src/source-check.ts";
 
 async function until(check: () => boolean | Promise<boolean>): Promise<boolean> {
@@ -153,6 +153,32 @@ describe("source check lifetime", () => {
     } finally {
       await Deno.remove(dir, { recursive: true });
     }
+  });
+
+  it("loads source checks in Node without module syntax detection", async () => {
+    const module = new URL(
+      "../../../../extensions/ext-bundler-esbuild/src/source-check.ts",
+      import.meta.url,
+    ).href;
+    const source = `import { runCheck } from ${JSON.stringify(module)};
+      console.log(await runCheck({
+        command: [process.execPath, "--eval", "console.log('done')", "--"],
+        args: [], size: 0, output: true
+      }));`;
+    const result = await new Deno.Command("node", {
+      args: [
+        "--no-experimental-detect-module",
+        "--import",
+        "./tests/node/resolver.mjs",
+        "--input-type=module",
+        "--eval",
+        source,
+      ],
+      stdout: "piped",
+      stderr: "piped",
+    }).output();
+    assert(result.success, new TextDecoder().decode(result.stderr));
+    assertEquals(new TextDecoder().decode(result.stdout), "done\n\n");
   });
 
   it("lets a Node supervisor exit while its caller keeps the control pipe open", async () => {

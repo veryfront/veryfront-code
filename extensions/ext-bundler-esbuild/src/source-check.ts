@@ -11,7 +11,7 @@ import { Buffer } from "node:buffer";
 import { type ChildProcess, spawn } from "node:child_process";
 import process from "node:process";
 import type { Duplex } from "node:stream";
-import { runCheckSupervisor } from "./check-supervisor.js";
+import { runCheckSupervisor } from "./check-supervisor.mjs";
 import { isDeno, isDenoCompiled } from "./runtime.ts";
 
 /** The most that the messages of one unchecked file may take. */
