@@ -1,0 +1,34 @@
+/** Run one check and stop it when its caller closes the control pipe. */
+/** @param {readonly string[]} command */
+export async function runCheckSupervisor(command) {
+  const { spawn } = await import("node:child_process");
+  const { createReadStream, writeSync } = await import("node:fs");
+  const { default: process } = await import("node:process");
+  // Node's fs streams use a blocking read for this descriptor, which can keep
+  // process.exit waiting. A socket uses the event loop instead of the fs pool.
+  const control = process.versions.deno
+    ? createReadStream(null, { fd: 3, autoClose: true })
+    : new (await import("node:net")).Socket({ fd: 3, readable: true, writable: true });
+  const child = spawn(command[0], command.slice(1), {
+    stdio: [0, 1, 2],
+    windowsHide: true,
+  });
+  const stop = () => child.kill("SIGKILL");
+  child.once("spawn", () => {
+    try {
+      if (process.versions.deno) writeSync(3, new Uint8Array([1]));
+      else control.write(new Uint8Array([1]));
+    } catch {
+      // The caller can disappear before the ready byte is sent.
+      stop();
+    }
+  });
+  // Only the caller holds the other end. This also closes after SIGKILL.
+  control.on("end", stop);
+  control.on("error", stop);
+  control.resume();
+  process.on("SIGTERM", stop);
+  process.on("SIGINT", stop);
+  child.on("error", () => process.exit(1));
+  child.on("exit", (code) => process.exit(code ?? 1));
+}

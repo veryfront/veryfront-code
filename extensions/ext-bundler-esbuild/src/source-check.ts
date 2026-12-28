@@ -9,6 +9,10 @@
 
 import { Buffer } from "node:buffer";
 import { type ChildProcess, spawn } from "node:child_process";
+import process from "node:process";
+import type { Duplex } from "node:stream";
+import { runCheckSupervisor } from "./check-supervisor.js";
+import { isDeno, isDenoCompiled } from "./runtime.ts";
 
 /** The most that the messages of one unchecked file may take. */
 const MAX_MESSAGE_SIZE = 64 * 1024 * 1024;
@@ -198,6 +202,19 @@ export interface CheckRun {
   output?: boolean;
 }
 
+/** The compiled CLI routes this before loading its command tree. */
+export const CHECK_SUPERVISOR_ARGUMENT = "__veryfront_internal_check_supervisor";
+
+function supervisorCommand(command: readonly string[]): string[] {
+  const argument = JSON.stringify(command);
+  if (isDenoCompiled) return [process.execPath, CHECK_SUPERVISOR_ARGUMENT, argument];
+  const source =
+    `import process from "node:process"; await (${runCheckSupervisor.toString()})(JSON.parse(typeof Deno !== "undefined" ? Deno.args[0] : process.argv[1]));`;
+  return isDeno
+    ? [process.execPath, "eval", source, argument]
+    : [process.execPath, "--input-type=module", "--eval", source, argument];
+}
+
 /** Run esbuild for one file in a process of its own. */
 export async function runCheck(run: CheckRun): Promise<string> {
   const { command: [executable, ...prefix], file, signal } = run;
@@ -209,6 +226,7 @@ export async function runCheck(run: CheckRun): Promise<string> {
   let timeout: ReturnType<typeof setTimeout> | undefined;
   let child: ChildProcess | undefined;
   let abort: (() => void) | undefined;
+  let closed: Promise<void> | undefined;
   try {
     signal?.throwIfAborted();
     const printed = await new Promise<string | undefined>((resolve, reject) => {
@@ -216,25 +234,43 @@ export async function runCheck(run: CheckRun): Promise<string> {
       let message = "";
       const tooSlow = () =>
         reject(new SourceCheckError("The file takes too long to compile.", file));
-      child = spawn(
+      const [supervisor, ...args] = supervisorCommand([
         executable!,
-        [...prefix, "--log-level=error", "--log-limit=1", "--color=false", ...run.args],
+        ...prefix,
+        "--log-level=error",
+        "--log-limit=1",
+        "--color=false",
+        ...run.args,
+      ]);
+      child = spawn(
+        supervisor!,
+        args,
         {
           cwd: run.cwd,
           windowsHide: true,
-          stdio: ["pipe", run.output ? "pipe" : "ignore", "pipe"],
+          stdio: ["pipe", run.output ? "pipe" : "ignore", "pipe", "pipe"],
         },
       );
-      slowTimer = setTimeout(() => {
-        if (slowChecks >= MAX_SLOW_CHECKS) return;
-        slowChecks += 1;
-        isSlow = true;
-        hasPlace = false;
-        leavePlace();
-      }, SLOW_CHECK_MS);
-      timeout = setTimeout(() => {
-        timeout = setTimeout(tooSlow, LATE_RESULT_MS);
-      }, CHECK_TIMEOUT_MS + run.size / CHARACTERS_PER_MS);
+      closed = new Promise<void>((done) => {
+        child!.once("close", () => done());
+      });
+      const startClock = () => {
+        clearTimeout(slowTimer);
+        clearTimeout(timeout);
+        slowTimer = setTimeout(() => {
+          if (isSlow || !hasPlace || slowChecks >= MAX_SLOW_CHECKS) return;
+          slowChecks += 1;
+          isSlow = true;
+          hasPlace = false;
+          leavePlace();
+        }, SLOW_CHECK_MS);
+        timeout = setTimeout(() => {
+          timeout = setTimeout(tooSlow, LATE_RESULT_MS);
+        }, CHECK_TIMEOUT_MS + run.size / CHARACTERS_PER_MS);
+      };
+      // Startup is bounded separately. The ready byte starts the compiler's clock.
+      startClock();
+      (child.stdio[3] as Duplex).once("data", startClock);
       abort = () => resolve(undefined);
       signal?.addEventListener("abort", abort, { once: true });
       child.once("error", reject);
@@ -267,9 +303,16 @@ export async function runCheck(run: CheckRun): Promise<string> {
     clearTimeout(slowTimer);
     clearTimeout(timeout);
     if (abort) signal?.removeEventListener("abort", abort);
-    if (child && child.exitCode === null) child.kill("SIGKILL");
-    if (isSlow) slowChecks -= 1;
-    if (hasPlace) leavePlace();
+    // Closing the control pipe asks the supervisor to kill and reap the check.
+    // Killing the supervisor directly would leave its compiler behind.
+    (child?.stdio[3] as Duplex | undefined)?.destroy();
+    const release = () => {
+      if (isSlow) slowChecks -= 1;
+      if (hasPlace) leavePlace();
+    };
+    // Cancellation settles promptly, but admission waits for the child to be reaped.
+    if (closed) void closed.then(release);
+    else release();
   }
 }
 

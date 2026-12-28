@@ -21,6 +21,15 @@ if (Deno.args[0] === "__veryfront_internal_scaffold_writer") {
   await exitSecureScaffoldWriterProcess();
 }
 
+if (Deno.args[0] === "__veryfront_internal_check_supervisor") {
+  const { runCheckSupervisor } = await import(
+    "../extensions/ext-bundler-esbuild/src/check-supervisor.js"
+  );
+  await runCheckSupervisor(JSON.parse(Deno.args[1]!));
+  // The supervisor exits with its check, without loading the CLI.
+  await new Promise(() => {});
+}
+
 // Set the CLI logger preset before importing modules that may log during initialization.
 const { setLoggerPreset, setLoggerStderrOnly } = await import("#cli/logger-config");
 setLoggerPreset("cli");
