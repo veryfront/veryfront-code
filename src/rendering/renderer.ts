@@ -90,6 +90,7 @@ import { createLayoutComponentCache } from "./layouts/utils/component-loader.ts"
 import type { PageDataResponse, RenderOptions, RenderResult } from "./orchestrator/types.ts";
 import type { HandlerContext } from "#veryfront/types";
 import type { EntityResolutionOptions } from "#veryfront/types/entities/getEntityInfo.ts";
+import { isCapacityError } from "./capacity-error.ts";
 import { TimeoutError, withTimeoutThrow } from "./utils/stream-utils.ts";
 import {
   Singleflight,
@@ -470,7 +471,8 @@ export class Renderer {
           dependencyPinningConfiguredVersions: dependencyPinningSnapshot.configuredVersions,
           dependencyPinningSource,
         };
-        const sharedOptions = this.getSharedRenderOptions(slug, effectiveCtx, effectiveOptions);
+        const shared = this.getSharedRenderOptions(slug, effectiveCtx, effectiveOptions);
+        const sharedOptions = shared === "own" ? null : shared;
         // The entry and every render that fills it belong to the address without the
         // params that the key leaves out.
         const entryOptions = sharedOptions ?? effectiveOptions;
@@ -502,7 +504,7 @@ export class Renderer {
         }
 
         const callerSignal = effectiveOptions.abortSignal ?? effectiveOptions.request?.signal;
-        const render = (options: RenderOptions, key: string | null) =>
+        const render = (options: RenderOptions, key: string | null, rerenderFollower = true) =>
           this.doRenderPage(
             slug,
             effectiveCtx,
@@ -511,18 +513,26 @@ export class Renderer {
             key,
             callerSignal,
             admission,
+            true,
+            rerenderFollower,
           );
+        // No other request may get this result, so the response isn't cacheable either.
+        const renderOwn = async (): Promise<RenderResult> => ({
+          ...await render(effectiveOptions, null),
+          serverData: true,
+        });
+        if (shared === "own") return await renderOwn();
         if (sharedOptions !== null && cacheKey !== null) {
-          const shared = await this.renderShared(
-            () => render(sharedOptions, cacheKey),
+          const result = await this.renderShared(
+            () => render(sharedOptions, cacheKey, false),
             callerSignal,
           );
-          if (shared === null) {
+          if (result === null) {
             ownRenderPages.set(this.getSingleflightKey(cacheKey, effectiveCtx), true);
-            return await render(effectiveOptions, null);
+            return await renderOwn();
           }
           this.scheduleProductionRenderPrewarm(slug, effectiveCtx, sharedOptions, cacheKey);
-          return shared;
+          return result;
         }
         const result = await render(effectiveOptions, cacheKey);
         this.scheduleProductionRenderPrewarm(slug, effectiveCtx, effectiveOptions, cacheKey);
@@ -538,13 +548,14 @@ export class Renderer {
 
   /**
    * Options for the address that the cache entry of this request stands for, or null when
-   * the request is for that address itself or needs a render of its own.
+   * the request is for that address itself or has no entry. "own" means that a shared
+   * render of this page depended on the request a moment ago.
    */
   private getSharedRenderOptions(
     slug: string,
     ctx: RenderContext,
     options: RenderOptions,
-  ): RenderOptions | null {
+  ): RenderOptions | "own" | null {
     const url = options.url ?? (options.request ? new URL(options.request.url) : undefined);
     // The key names the color scheme, but not that a param chose it.
     if (!url || options.cacheKey || options.studioEmbed || options.colorSchemeFromParam) {
@@ -562,7 +573,7 @@ export class Renderer {
     const sharedOptions = { ...options, ...shared };
     const cacheKey = this.buildCacheKey(slug, ctx, sharedOptions);
     if (cacheKey === null) return null;
-    return ownRenderPages.has(this.getSingleflightKey(cacheKey, ctx)) ? null : sharedOptions;
+    return ownRenderPages.has(this.getSingleflightKey(cacheKey, ctx)) ? "own" : sharedOptions;
   }
 
   /** Run a shared render. Returns null when its outcome can depend on the request. */
@@ -576,9 +587,7 @@ export class Renderer {
         Object.keys(result.headers ?? {}).length > 0;
       return isOwn ? null : result;
     } catch (error) {
-      const isCapacity = error instanceof TimeoutError ||
-        (error instanceof VeryfrontError && error.slug === "service-overloaded");
-      if (isCapacity || callerSignal?.aborted) throw error;
+      if (isCapacityError(error) || callerSignal?.aborted) throw error;
       return null;
     }
   }
@@ -974,6 +983,8 @@ export class Renderer {
     callerSignal: AbortSignal | undefined,
     admission: RenderAdmission,
     retryBackgroundOverload = true,
+    // False when the caller handles a request-specific outcome of a joined render itself.
+    rerenderFollower = true,
   ): Promise<RenderResult> {
     const effectiveKey = cacheKey ?? crypto.randomUUID();
     const flightKey = this.getSingleflightKey(effectiveKey, ctx, options?.colorScheme);
@@ -1047,7 +1058,7 @@ export class Renderer {
       const attachedHeaders = attachedMetadata.headers;
       const controlHeaders = controlOutcome?.headers;
       if (
-        isFollower &&
+        isFollower && rerenderFollower &&
         ((attachedCookies?.length ?? 0) > 0 ||
           (controlCookies?.length ?? 0) > 0 ||
           Object.keys(attachedHeaders ?? {}).length > 0 ||
@@ -1088,13 +1099,14 @@ export class Renderer {
           callerSignal,
           admission,
           false,
+          rerenderFollower,
         );
       }
       throw error;
     }
 
     if (
-      isFollower &&
+      isFollower && rerenderFollower &&
       (cachedData.cookies?.length || Object.keys(cachedData.headers ?? {}).length > 0 ||
         cachedData.serverData)
     ) {

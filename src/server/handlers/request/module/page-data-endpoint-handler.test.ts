@@ -987,6 +987,33 @@ describe("server/handlers/request/module/page-data-endpoint-handler", () => {
     });
   }
 
+  for (
+    const [outcome, attempts] of [["server data", 7], ["a full server", 1]] as const
+  ) {
+    it(`tries the shared address once for visits that arrive together (${outcome})`, async () => {
+      const resolved: string[] = [];
+      setRendererInitializer(createInitializer(async (slug, _ctx, options) => {
+        resolved.push(options?.url?.search ?? "");
+        await Promise.resolve();
+        if (outcome === "a full server") {
+          throw new WorkerPoolLimitError("project_queue_full", "full");
+        }
+        return { ...createPageData(slug, 1), serverData: true };
+      }));
+      const ctx = makeCtx();
+      const address = `http://localhost/_veryfront/page-data/together-${attempts}.json`;
+      const responses = await Promise.all(
+        Array.from(
+          { length: 6 },
+          (_, index) => callPageDataEndpoint(new Request(`${address}?utm_source=${index}`), ctx),
+        ),
+      );
+      assertEquals(new Set(responses.map(({ status }) => status)).size, 1);
+      assertEquals(resolved.filter((query) => query === ""), [""]);
+      assertEquals(resolved.length, attempts);
+    });
+  }
+
   it("keeps distinct page-data cache entries for meaningful query params", async () => {
     let calls = 0;
     setRendererInitializer(

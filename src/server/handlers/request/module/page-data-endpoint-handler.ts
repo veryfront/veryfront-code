@@ -3,6 +3,7 @@ import { isPageAddress, shouldHideRoute } from "../route-visibility-policy.ts";
 import { computeEtag, hasMatchingEtag } from "../../utils/etag.ts";
 import { ResponseBuilder } from "#veryfront/security/index.ts";
 import { getRendererForProject, type RendererAdapter } from "../../../shared/renderer-factory.ts";
+import { isCapacityError } from "#veryfront/rendering/capacity-error.ts";
 import { TimeoutError, withTimeoutThrow } from "#veryfront/rendering/utils/stream-utils.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { markRequestProfilePhase } from "#veryfront/observability";
@@ -254,12 +255,13 @@ export function handlePageDataEndpoint(
                   undefined,
                 ),
               cachePolicy!,
+              sharedAddress === null,
             ),
             req.signal,
           );
 
         let shared = cacheKey === null ? null : await resolveShared(cacheKey).catch((error) => {
-          if (!sharedAddress || error instanceof TimeoutError || req.signal.aborted) throw error;
+          if (!sharedAddress || isCapacityError(error) || req.signal.aborted) throw error;
           return null;
         });
         if (cacheKey !== null && sharedAddress && !shared?.cacheable) {
@@ -443,6 +445,8 @@ async function resolveCachedPageData(
   cacheKey: string,
   resolve: () => Promise<PageDataResponse>,
   cachePolicy: PageDataCachePolicy,
+  // False when the caller handles a request-specific payload of a joined flight itself.
+  resolveFollower: boolean,
 ): Promise<PageDataCacheEntry> {
   const cached = getCachedPageData(cacheKey);
   if (cached?.state === "fresh") {
@@ -477,7 +481,7 @@ async function resolveCachedPageData(
   });
   // A getServerData payload belongs to the request that produced it; a
   // request that joined that flight resolves its own.
-  if (isFollower && !shared.cacheable) {
+  if (isFollower && resolveFollower && !shared.cacheable) {
     return await resolveUncachedPageData(resolve, cachePolicy);
   }
   return shared;

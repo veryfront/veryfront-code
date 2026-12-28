@@ -11,6 +11,8 @@ import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { buildDependencyPinnedRenderCacheKey } from "#veryfront/cache/keys/dependency-pinning.ts";
 import { buildRenderCachePrefix } from "#veryfront/cache/keys.ts";
 import { SERVICE_OVERLOADED } from "#veryfront/errors";
+import { WorkerPoolLimitError } from "#veryfront/security/sandbox/worker-pool.ts";
+import { TimeoutError } from "./utils/stream-utils.ts";
 import { DEPENDENCY_PINNING_ENV_FLAG } from "#veryfront/release-assets/constants.ts";
 import {
   clearReleaseAssetManifestCache,
@@ -342,6 +344,7 @@ describe("Renderer requests with params that the cache key leaves out", () => {
     });
     const ctx = { ...makeRenderContext(), cachePrefix: crypto.randomUUID() };
     const seen: string[] = [];
+    const serverData: unknown[] = [];
     for (const group of groups) {
       const results = await Promise.all(group.map((query) => {
         const url = new URL(`https://example.test/search${query}`);
@@ -355,14 +358,23 @@ describe("Renderer requests with params that the cache key leaves out", () => {
         });
       }));
       seen.push(...results.map((result) => result.html));
+      serverData.push(...results.map((result) => result.serverData));
     }
     await renderer.destroy();
-    return { seen, rendered };
+    return { seen, rendered, serverData };
+  }
+
+  async function assertVisit(
+    args: Parameters<typeof visit>,
+    expected: { seen: string[]; rendered: string[] },
+  ) {
+    const { seen, rendered } = await visit(...args);
+    assertEquals({ seen, rendered }, expected);
   }
 
   for (const groups of [[["?utm_source=a"], [""]], [[""], ["?utm_source=a"]]]) {
     it(`share the page of the address without them (${groups.join(", then ")})`, async () => {
-      assertEquals(await visit(groups), { seen: ["plain", "plain"], rendered: ["plain"] });
+      await assertVisit([groups], { seen: ["plain", "plain"], rendered: ["plain"] });
     });
   }
 
@@ -374,7 +386,7 @@ describe("Renderer requests with params that the cache key leaves out", () => {
   });
 
   it("keep the params that the key holds", async () => {
-    assertEquals(await visit([["?q=1&utm_source=a"], ["?q=2&utm_source=a"]]), {
+    await assertVisit([[["?q=1&utm_source=a"], ["?q=2&utm_source=a"]]], {
       seen: ["?q=1", "?q=2"],
       rendered: ["?q=1", "?q=2"],
     });
@@ -391,34 +403,59 @@ describe("Renderer requests with params that the cache key leaves out", () => {
   ];
   for (const [name, render] of own) {
     it(`get a render of their own on a page with ${name}`, async () => {
-      assertEquals(await visit([["?utm_source=a"], ["?utm_source=b"]], render), {
+      await assertVisit([[["?utm_source=a"], ["?utm_source=b"]], render], {
         seen: ["?utm_source=a", "?utm_source=b"],
         rendered: ["plain", "?utm_source=a", "?utm_source=b"],
       });
     });
   }
 
+  it("mark a render of their own as not cacheable", async () => {
+    const render: Render = ({ url }) => {
+      if (!url?.search) throw new Error("no source");
+      return {};
+    };
+    const { serverData } = await visit([["?utm_source=a"], ["?utm_source=b"]], render);
+    assertEquals(serverData, [true, true]);
+  });
+
+  it("try the shared render once when they arrive together on a page with server data", async () => {
+    const queries = Array.from({ length: 6 }, (_, index) => `?utm_source=${index}`);
+    const { seen, rendered } = await visit([queries], () => ({ serverData: true }));
+    assertEquals(seen, queries);
+    assertEquals(rendered.toSorted(), ["plain", ...queries].toSorted());
+  });
+
   it("get a render of their own when a param chose the color scheme", async () => {
     const options = { colorScheme: "dark", colorSchemeFromParam: true } as const;
-    assertEquals(await visit([["?utm_source=a"]], undefined, options), {
+    await assertVisit([[["?utm_source=a"]], undefined, options], {
       seen: ["?utm_source=a"],
       rendered: ["?utm_source=a"],
     });
   });
 
-  it("are not rendered again when the server has no capacity", async () => {
-    const overloaded = () => {
-      throw SERVICE_OVERLOADED.create({ detail: "full" });
-    };
-    let count = 0;
-    await assertRejects(() =>
-      visit([["?utm_source=a"]], () => {
-        count++;
-        return overloaded();
-      })
-    );
-    assertEquals(count, 1);
-  });
+  const capacityErrors: Array<[string, () => Error]> = [
+    ["the server is full", () => SERVICE_OVERLOADED.create({ detail: "full" })],
+    ["the project's process is full", () => new WorkerPoolLimitError("project_queue_full", "full")],
+    ["the page took too long", () => new TimeoutError("late", 1)],
+  ];
+  for (const [name, create] of capacityErrors) {
+    for (const wrapped of [false, true]) {
+      it(`are not rendered again when ${name}${wrapped ? " after setting headers" : ""}`, async () => {
+        let count = 0;
+        await assertRejects(() =>
+          visit([["?utm_source=a", "?utm_source=b", "?utm_source=c"]], () => {
+            count++;
+            const error = create();
+            throw wrapped
+              ? wrapDataResponseMetadataError(error, { headers: { "x-a": "b" } })
+              : error;
+          })
+        );
+        assertEquals(count, 1);
+      });
+    }
+  }
 });
 
 describe("Renderer response metadata", () => {
