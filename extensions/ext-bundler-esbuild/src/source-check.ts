@@ -61,7 +61,8 @@ export class SourceCheckError extends Error {
   readonly warnings: [] = [];
 
   constructor(text: string, file = "<stdin>", place?: { line: number; column: number }) {
-    super(`${file}:${place ? `${place.line}:${place.column}:` : ""} ERROR: ${text}`);
+    const position = place ? `${place.line}:${place.column}:` : "";
+    super(`${file}:${position} ERROR: ${text}`);
     this.name = "SourceCheckError";
     this.errors = [{ text, location: place ? { file, ...place, lineText: "" } : null, notes: [] }];
   }
@@ -249,15 +250,14 @@ export async function runCheck(run: CheckRun): Promise<string> {
         // The command line adds the id of the message, such as "[assign-to-constant]".
         const text = /\[ERROR\] ([^\n]{1,300})/.exec(message)?.[1]?.replace(/ \[[\w@.-]+\]$/, "");
         const place = /\n {4}[^\n]*:(\d+):(\d+):\n/.exec(message);
-        reject(
-          text
-            ? new SourceCheckError(
-              text,
-              file,
-              place ? { line: Number(place[1]), column: Number(place[2]) } : undefined,
-            )
-            : new Error(`[ext-bundler-esbuild] Source check ended with ${exitCode ?? signalName}`),
-        );
+        if (!text) {
+          reject(
+            new Error(`[ext-bundler-esbuild] Source check ended with ${exitCode ?? signalName}`),
+          );
+          return;
+        }
+        const position = place && { line: Number(place[1]), column: Number(place[2]) };
+        reject(new SourceCheckError(text, file, position ?? undefined));
       });
       child.stdin!.end(run.code ?? "");
     });
