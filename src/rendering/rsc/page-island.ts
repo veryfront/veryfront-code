@@ -9,7 +9,8 @@ export const CLIENT_PAGE_ISLAND_ID = "veryfront-page-island";
 // the result is a document or a fragment. Keep authored markup distinct.
 let localIslandTag: string | undefined;
 export function getLocalIslandTag(): string {
-  return localIslandTag ??= "vf-local-island-" + crypto.randomUUID();
+  localIslandTag ??= "vf-local-island-" + crypto.randomUUID();
+  return localIslandTag;
 }
 
 export interface ClientPageIslandLayout {

@@ -57,9 +57,7 @@ async function checkLayout(documentLayout: boolean, asyncLayout = false) {
   const layout = documentLayout
     ? `<html lang="de"><body>${contents}</body></html>`
     : `<div>${contents}</div>`;
-  await write(
-    "app/layout.tsx",
-    asyncLayout
+  const rootLayout = asyncLayout
       ? `
       export default async function Layout({ children }) {
         return <html><body><header>Header</header>{children}<footer>Footer</footer></body></html>;
@@ -68,8 +66,8 @@ async function checkLayout(documentLayout: boolean, asyncLayout = false) {
     import { Label } from "./label.ts";
     export default function Layout({ children }) {
       return ${layout};
-    }`,
-  );
+    }`;
+  await write("app/layout.tsx", rootLayout);
   await write(
     "app/item/layout.tsx",
     "export default function Nested({ children }) { return <main>{children}</main>; }",
@@ -111,7 +109,7 @@ async function checkLayout(documentLayout: boolean, asyncLayout = false) {
     capture: true,
   });
   const origin = `http://127.0.0.1:${port}`;
-  async function checkPage(path: string, version: string) {
+  async function checkPage(path: string, version: string, data = "from-server") {
     await browser("wait", 'button[data-ready="true"]');
     await browser("click", "button");
     await browser(
@@ -130,7 +128,7 @@ async function checkLayout(documentLayout: boolean, asyncLayout = false) {
     const id = path === "/item/42" ? "42" : "";
     assertCondition(
       result ===
-        JSON.stringify(`Header|${version}/from-server/${id}/${label}/1|Footer`),
+        JSON.stringify(`Header|${version}/${data}/${id}/${label}/1|Footer`),
       "Expected both layouts, server data, route params, context and a working counter",
     );
   }
@@ -178,6 +176,22 @@ async function checkLayout(documentLayout: boolean, asyncLayout = false) {
     );
     await browser("wait", "--text", "edited");
     await checkPage("/item/42", "edited");
+    if (documentLayout) {
+      await write(pageFile, page.replace('"initial"', '"edited"').replace('"from-server"', '"fresh-data"'));
+      await browser("wait", "--text", "fresh-data");
+      await checkPage("/item/42", "edited", "fresh-data");
+    }
+    // A server-owned layout is absent from the client module tree. Its edit
+    // must fetch a new document rather than re-render the old server payload.
+    await write("app/layout.tsx", rootLayout.replaceAll("Header", "Updated header"));
+    await browser("wait", "--text", "Updated header");
+    assertCondition(
+      await browser("get", "text", "header") === "Updated header",
+      "Layout edit left stale server markup",
+    );
+    await browser("wait", 'button[data-ready="true"]');
+    await browser("click", "button");
+    await browser("wait", "--fn", 'document.querySelector("button")?.textContent.endsWith("/1")');
   } finally {
     controller.abort();
     await server;

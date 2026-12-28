@@ -276,7 +276,8 @@ When you run `veryfront dev` with an App Router layout that returns `<html>`,
 the browser loads synchronous layouts with the client page so they can share
 React context. Use an async layout for server-only imports. The server renders
 that layout and its ancestors. Put any context provider the page needs in a
-client layout below the async layout.
+client layout below the async layout. File edits reload authored documents to
+refresh server-rendered layouts and data.
 
 With [React Server Components](./configuration.md#experimental-features) turned
 on, App Router components stay on the server unless their file starts with

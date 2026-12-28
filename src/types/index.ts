@@ -202,11 +202,17 @@ export interface RenderResult {
   /** Distinct cookies serialized as separate Set-Cookie response fields. */
   cookies?: ResponseCookie[];
   /**
-   * True when page or layout data came from `getServerData`. Such a render
-   * reflects one request, so it is never stored in or served from the render
-   * cache, and its response is not marked cacheable.
+   * True when page or layout data came from `getServerData`, or when the page
+   * needs query params that the cache key leaves out. Such a render reflects one
+   * request, so it is never stored in or served from the render cache, and its
+   * response is not marked cacheable.
    */
   serverData?: boolean;
+  /**
+   * True when the page is the same whatever the query params are that the cache
+   * key leaves out. Absent means that it may depend on them.
+   */
+  ignoresLeftOutParams?: boolean;
 }
 
 export type {

@@ -459,6 +459,50 @@ describe("hydration-script-builder/runtime/renderer", () => {
   });
 
   describe("createHydrationRenderer", () => {
+    it("reloads local document HMR to refresh server layouts and data", async () => {
+      let reloads = 0;
+      const script = {
+        tagName: "SCRIPT",
+        textContent: JSON.stringify({
+          clientModuleStrategy: "fs",
+          isolatedClientPage: true,
+        }),
+        getAttribute: () => "application/json",
+      };
+      const window = {
+        location: {
+          origin: "https://veryfront.test",
+          pathname: "/item/42",
+          search: "",
+          reload: () => {
+            reloads++;
+          },
+        },
+      } as unknown as RuntimeWindow;
+      const renderer = createHydrationRenderer({
+        env: {
+          window,
+          document: {
+            body: { firstElementChild: script },
+            querySelectorAll: () => [script],
+            getElementById: () => null,
+          },
+        } as unknown as HydrationRuntimeEnv,
+        logging: { log: () => {}, logError: () => {} } as unknown as RuntimeLogging,
+        componentLoader: {} as ComponentLoader,
+        snapshotModules: {
+          importSnapshotBoundModule: () => Promise.resolve({}),
+          recoverFromSnapshotBoundModuleFailure: () => Promise.resolve(false),
+        },
+        moduleServerUrl: "/_vf_modules",
+        router: {} as ClientRouter,
+      });
+      renderer.start();
+      assertEquals(reloads, 0, "initial boot must hydrate without reloading");
+      await window.__veryfrontRenderPage!("/item/42");
+      assertEquals(reloads, 1, "HMR must refresh server-owned markup and props");
+    });
+
     it("hydrates the body through providers in a route group document", async () => {
       const Pass = ({ children }: { children: React.ReactNode }) => children;
       const label = React.createContext("missing");

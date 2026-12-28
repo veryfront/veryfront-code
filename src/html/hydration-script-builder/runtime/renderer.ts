@@ -19,7 +19,11 @@ import { normalizeRouteParams } from "./shared.ts";
 import type { ComponentLoader } from "./component-loader.ts";
 import type { SnapshotModuleImporter } from "./snapshot-modules.ts";
 import { appendDependencyPinningVersion, buildPinnedRscModuleUrl } from "./module-urls.ts";
-import { findServerHydrationDataElement, isLocalDocumentIsland } from "./hydration-data.ts";
+import {
+  findServerHydrationDataElement,
+  isLocalDocumentIsland,
+  readInitialHydrationData,
+} from "./hydration-data.ts";
 
 /**
  * True when a dynamic import failed because the module could not be fetched
@@ -171,7 +175,7 @@ function findBodyContents(children: unknown, React: ReactLike): { children: unkn
     if (type === "body") return { children: props.children };
     if (typeof type === "string") continue;
     const body = findBodyContents(props.children, React);
-    if (body) return { children: React.createElement(type, { ...props, children: body.children }) };
+    if (body) return { children: React.createElement(type, props, body.children) };
   }
   return undefined;
 }
@@ -476,8 +480,13 @@ export function createHydrationRenderer(deps: HydrationRendererDeps): HydrationR
   }
 
   function start(): void {
-    // Expose renderPage for HMR to trigger re-render after module updates
-    window.__veryfrontRenderPage = renderPage;
+    // Document islands retain server-owned layouts and props outside React.
+    // HMR must request a new document so these inputs are refreshed too.
+    window.__veryfrontRenderPage = isLocalDocumentIsland(readInitialHydrationData(document))
+      ? async () => {
+        window.location.reload();
+      }
+      : renderPage;
 
     void renderPage(window.location.pathname);
 
