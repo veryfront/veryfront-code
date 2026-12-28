@@ -26,6 +26,7 @@ export interface ClientRuntimeHydrationData {
   releaseAssetModules?: Record<string, string>;
   isolatedClientPage?: boolean;
   clientBoundaries?: boolean;
+  headings?: Array<{ id: string; text: string; level: number }>;
   dev?: boolean;
   /** React version used for both server rendering and browser hydration. */
   reactVersion?: string;

@@ -768,6 +768,56 @@ describe(
       }
     }
 
+    it("hydrates a client error fallback without importing the failed server page", async () => {
+      const browser = await launchChromium();
+      if (!browser) throw new Error("Chromium is required for error boundary coverage");
+      try {
+        await withTestContext("rsc-client-error", async (context) => {
+          await writeClientApp(
+            context.projectDir,
+            LOCAL_RSC_CONFIG_SOURCE,
+            `export default function Page() { throw new Error("server render failed"); }`,
+          );
+          await writeTextFile(
+            join(context.projectDir, "app", "error.tsx"),
+            `"use client";
+import { useState } from "react";
+export default function Fallback({ error, reset }) {
+  const [count, setCount] = useState(0);
+  return <button id="fallback" onClick={() => setCount(count + 1)}>{error.name}:{typeof reset}:{count}</button>;
+}`,
+          );
+          const port = await context.allocatePort();
+          const server = await startProductionServer({
+            projectDir: context.projectDir,
+            port,
+            bindAddress: "127.0.0.1",
+            defaultProjectSlug: context.projectId,
+            defaultProjectId: context.projectId,
+            localProjects: { [context.projectId]: context.projectDir },
+          });
+          context.trackResource(server);
+          await server.ready;
+          await registerTailwindExtension();
+          await waitForReady(port);
+          const page = await browser.newPage();
+          const requests: string[] = [];
+          page.on("request", (request) => requests.push(request.url()));
+          const response = await page.goto(`http://127.0.0.1:${port}/`);
+          assertEquals(response?.status(), 500);
+          assertEquals(await page.textContent("#fallback"), "Error:function:0");
+          await page.waitForSelector('[data-hydrated="true"] #fallback', { timeout: 15_000 });
+          await page.click("#fallback");
+          await page.waitForFunction(() =>
+            document.querySelector("#fallback")?.textContent === "Error:function:1"
+          );
+          assertEquals(requests.some((url) => url.includes("/_vf_modules/app/page.js")), false);
+        });
+      } finally {
+        await browser.close();
+      }
+    });
+
     it("preserves local whole-page hydration beneath a client layout", async () => {
       const browser = await launchChromium();
       if (!browser) throw new Error("Chromium is required for client layout coverage");

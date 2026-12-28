@@ -8596,6 +8596,42 @@ export default config as const;
       }, TypeError);
     });
 
+    it("refuses hosted config with an invalid middleware.normalizeUrl", async () => {
+      const sourceContext = { productionMode: false, branch: "main" } as const;
+      const preparedContext = await prepareDeclarativeConfigContext({
+        environmentName: "preview",
+        environment: {},
+      });
+      const load = (value: string) => {
+        clearConfigCache();
+        const adapter = setup();
+        Object.assign(adapter.fs, {
+          getUnderlyingAdapter: () => adapter.fs,
+          isMultiProjectMode: () => true,
+          isVeryfrontAdapter: () => true,
+          exists: async (path: string) => path === "/veryfront.config.ts",
+          readFile: async (path: string) => {
+            if (path !== "/veryfront.config.ts") throw configCandidateNotFound(path);
+            return `export default { middleware: { normalizeUrl: ${value} } };`;
+          },
+        });
+        return runWithRequestContext(
+          { projectSlug: "demo", projectId: "project-1", token: "token", branch: "main" },
+          () =>
+            getHostedConfig("/hosted-normalize-url", adapter, {
+              cacheKey: "project-1",
+              sourceContext,
+              preparedContext,
+            }),
+        );
+      };
+
+      assertEquals((await load("true")).middleware?.normalizeUrl, true);
+      for (const value of [`"true"`, "1", "null"]) {
+        await assertRejects(() => load(value), Error, "middleware.normalizeUrl");
+      }
+    });
+
     it("gives a hosted project without a config file one defaults object across loads", async () => {
       clearConfigCache();
       const adapter = setup();

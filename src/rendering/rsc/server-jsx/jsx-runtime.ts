@@ -68,6 +68,26 @@ export function registerClientComponent(value: unknown, reference: string, scope
   references.set(value, scoped);
 }
 
+// Forwarded bindings can still be in the temporal dead zone when a barrel
+// evaluates. Resolve them at JSX use, after the importing graph initializes.
+const pendingReExports = new Set<() => void>();
+
+export function deferClientReExports(register: () => void): void {
+  pendingReExports.add(register);
+}
+
+function registerPendingReExports(): void {
+  for (const register of pendingReExports) {
+    try {
+      register();
+      pendingReExports.delete(register);
+    } catch (error) {
+      // Top-level JSX in a cycle can run before another binding initializes.
+      if (!(error instanceof ReferenceError)) throw error;
+    }
+  }
+}
+
 /** Register only unambiguous runtime names of export-star declarations. */
 export function registerClientStarExports(
   namespaces: Record<string, unknown>[],
@@ -257,7 +277,9 @@ function boundaryAttributes(type: ElementType, props: Record<string, unknown>, s
 }
 
 function boundaryType(type: ElementType): ElementType {
-  if (!isComponent(type) || !references.has(type)) return type;
+  if (!isComponent(type)) return type;
+  if (pendingReExports.size) registerPendingReExports();
+  if (!references.has(type)) return type;
   const existing = wrappers.get(type);
   if (existing) return existing;
   const component = type;
@@ -304,6 +326,11 @@ function restrictedHostType(tag: string): ElementType {
     const child = props.children;
     const scope = context?.clientBoundaryScope;
     if (!scope || context.clientBoundaryBlockedReason) return React.createElement(tag, props);
+    // A fragment root would replace the options without mounting the select
+    // that owns their selection, including options inside an optgroup.
+    if (tag === "select" || tag === "optgroup") {
+      return React.createElement(tag, props, withoutBoundaries(context, child as React.ReactNode));
+    }
     const nodes = childrenPayload(child, scope);
     if (nodes && containsClientNode(nodes)) {
       return React.createElement(tag, {

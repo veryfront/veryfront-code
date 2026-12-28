@@ -463,12 +463,13 @@ async function writeModuleESM(
     if (usesServerClientBoundaries(dependencyPinningSource)) {
       rewritten = await rewriteMdxBoundaryImports(rewritten, projectDir, !sourceCapture);
     }
+    const effectiveReactVersion = effectiveContext.reactVersion ??
+      effectiveContext.reactPeers?.versions.react ?? resolveInstalledReactRange() ??
+      REACT_DEFAULT_VERSION;
     rewritten = await rewriteMdxRootDependencyImports(rewritten, importMap, {
       projectDir,
       projectId: effectiveContext.projectId,
-      reactVersion: effectiveContext.reactVersion ?? effectiveContext.reactPeers?.versions.react ??
-        resolveInstalledReactRange() ??
-        REACT_DEFAULT_VERSION,
+      reactVersion: effectiveReactVersion,
       dependencyPinningCacheKey: dependencySnapshot.cacheKey,
       dependencyPinningDependencies: dependencySnapshot.dependencies,
       dependencyPinningConfiguredVersions: dependencySnapshot.configuredVersions,
@@ -513,6 +514,7 @@ async function writeModuleESM(
             esmCacheDir,
             projectDir,
             effectiveContext.reactPeers,
+            effectiveReactVersion,
           ),
         { "mdx.project_slug": projectSlug },
       );
@@ -557,9 +559,6 @@ async function writeModuleESM(
     }
     logger.debug(`${LOG_PREFIX_MDX_LOADER} Step: transformReactToLocalPaths DONE`, { projectSlug });
 
-    const effectiveReactVersion = effectiveContext.reactVersion ??
-      effectiveContext.reactPeers?.versions.react ?? resolveInstalledReactRange() ??
-      REACT_DEFAULT_VERSION;
     const cacheIdentity = await buildMdxModuleCacheIdentity(
       esmCacheDir,
       effectiveContext.projectId,
@@ -774,9 +773,7 @@ async function writeModuleESM(
           projectDir,
           target: "ssr" as const,
           reactPeers: effectiveContext.reactPeers,
-          reactVersion: effectiveContext.reactVersion ??
-            effectiveContext.reactPeers?.versions.react ?? resolveInstalledReactRange() ??
-            REACT_DEFAULT_VERSION,
+          reactVersion: effectiveReactVersion,
         } as Parameters<typeof ssrVfModulesPlugin.transform>[0];
 
         rewritten = await ssrVfModulesPlugin.transform(transformCtx);

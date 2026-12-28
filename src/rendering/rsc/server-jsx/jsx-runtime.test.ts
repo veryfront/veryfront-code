@@ -87,6 +87,21 @@ it("keeps table row boundaries inside the authored table body", () => {
   assertStringIncludes(html, "<tr><td>Row</td></tr></tbody>");
 });
 
+it("keeps the selected option when a server select owns client options", () => {
+  function Option({ value }: { value: string }) {
+    return React.createElement("option", { value }, value);
+  }
+  registerClientComponent(Option, "/_vf_modules/option.js#Option", "regression");
+  for (const props of [{ defaultValue: "b" }, { value: "b", onChange: () => {} }]) {
+    const options = ["a", "b"].map((value) => jsx(Option, { value }, value));
+    for (const children of [options, jsx("optgroup", { label: "Letters", children: options })]) {
+      const html = renderBoundary(jsx("select", { ...props, children }));
+      assertStringIncludes(html, '<option value="b" selected="">b</option>');
+      assertEquals(html.includes("data-client-ref"), false);
+    }
+  }
+});
+
 it("retains server-owned context without creating a root that cannot reproduce it", () => {
   const Theme = React.createContext<string | null>(null);
   function Consumer() {

@@ -169,9 +169,11 @@ export async function importClientModule(
     options.releaseAssetModules,
   );
   if (!moduleUrl) return null;
+  // Legacy direct RSC URLs carry the snapshot but may omit the manifest version.
+  const cacheKey = `${moduleUrl}#${manifest.hash ?? ""}`;
 
   try {
-    const cached = globalThis.__VF_CLIENT_MOD_CACHE?.get(moduleUrl);
+    const cached = globalThis.__VF_CLIENT_MOD_CACHE?.get(cacheKey);
     if (cached) return cached;
   } catch (e) {
     rscLogger.debug("hydrate: cache get failed", e);
@@ -183,7 +185,7 @@ export async function importClientModule(
     );
 
     try {
-      setClientModCache(moduleUrl, mod);
+      setClientModCache(cacheKey, mod);
     } catch (e) {
       rscLogger.debug("hydrate: cache set failed", e);
     }
@@ -317,7 +319,12 @@ async function hydrateBoundary(
   if (!Cmp) return;
 
   try {
-    const props = readClientBoundaryProps(el);
+    const props = el.dataset.rscError === "true"
+      ? {
+        error: new Error("The server could not render this page."),
+        reset: () => doc.location.reload(),
+      }
+      : readClientBoundaryProps(el);
     const childNodes = readClientBoundaryChildren(el);
     if (el.dataset.rscChildren && childNodes.length === 0) {
       throw new Error("Invalid client boundary children payload");

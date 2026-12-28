@@ -51,6 +51,7 @@ import {
   firstIsolatedRenderBlocker,
   type IsolatedRenderSupportInput,
 } from "./isolated-render-blockers/index.ts";
+import { clientErrorBoundaryProps } from "../rsc/page-island.ts";
 import { findAppRouterComponents } from "./isolated-app-router.ts";
 import { errorBoundaryRendered, isSSRControlOutcome, resolveSSRFailure } from "../ssr-outcome.ts";
 import type { SSROrchestrator, SSRRenderingResult } from "./ssr-orchestrator.ts";
@@ -316,7 +317,17 @@ export function renderPageInProjectWorker(
     const renderErrorComponent = async (path: string, error: ProjectRenderError) => {
       try {
         const component = await build(path);
-        const shown = { name: error.name, message: error.message, boundary: true };
+        const marker = input.options.clientBoundaries
+          ? await budget.within(
+            clientErrorBoundaryProps(path, input.projectDir, input.adapter.fs, signal),
+          )
+          : undefined;
+        const shown = {
+          name: error.name,
+          message: error.message,
+          boundary: true,
+          ...(marker ? { marker } : {}),
+        };
         const output = await render(path, component, { [ISOLATED_ERROR_KEY]: shown }, new Map());
         return { ...output, stylesheets: [...prepared.stylesheets, ...component.stylesheets] };
       } catch (failure) {

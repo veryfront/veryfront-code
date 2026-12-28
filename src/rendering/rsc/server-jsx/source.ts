@@ -191,6 +191,7 @@ export async function registerClientExports(
   const registerStar = unique();
   const namespaces = new Map<string, string>();
   const starNamespaces: string[] = [];
+  const forwardedExports = new Set<string>();
   const importedBindings = new Map<string, { source: string; exported: string }>();
   function namespaceFor(specifier: string): string {
     const existing = namespaces.get(specifier);
@@ -230,12 +231,16 @@ export async function registerClientExports(
         const exported = name(specifier.exported);
         if (!local || !exported) continue;
         if (source) {
+          forwardedExports.add(exported);
           exports.set(exported, importedValue(source, local));
         } else if (runtimeBindings.has(local)) {
           exports.set(exported, local);
         } else {
           const imported = importedBindings.get(local);
-          if (imported) exports.set(exported, importedValue(imported.source, imported.exported));
+          if (imported) {
+            forwardedExports.add(exported);
+            exports.set(exported, importedValue(imported.source, imported.exported));
+          }
         }
       }
     },
@@ -277,18 +282,25 @@ export async function registerClientExports(
   const imports = [...namespaces].map(([specifier, alias]) =>
     `import * as ${alias} from ${JSON.stringify(specifier)};`
   );
-  const calls = [...exports].map(([exported, local]) => {
+  const calls: string[] = [];
+  const forwarded: string[] = [];
+  for (const [exported, local] of exports) {
     const ref = JSON.stringify(`${moduleUrl}#${exported}`);
-    return `${register}(${local}, ${ref}, ${JSON.stringify(scope)});`;
-  });
+    const target = forwardedExports.has(exported) ? forwarded : calls;
+    target.push(`${register}(${local}, ${ref}, ${JSON.stringify(scope)});`);
+  }
   if (starNamespaces.length) {
-    calls.push(
+    forwarded.push(
       `${registerStar}([${starNamespaces.join(", ")}], ${JSON.stringify([...exports.keys()])}, ${
         JSON.stringify(moduleUrl)
       }, ${JSON.stringify(scope)});`,
     );
   }
-  return `${edited}\nimport { registerClientComponent as ${register}, registerClientStarExports as ${registerStar} } from ${
+  const defer = unique();
+  if (forwarded.length) {
+    calls.push(`${defer}(() => {\n${forwarded.join("\n")}\n});`);
+  }
+  return `${edited}\nimport { registerClientComponent as ${register}, registerClientStarExports as ${registerStar}, deferClientReExports as ${defer} } from ${
     JSON.stringify(SERVER_JSX_IMPORT_SOURCE)
   };\n${imports.join("\n")}\n${calls.join("\n")}\n`;
 }

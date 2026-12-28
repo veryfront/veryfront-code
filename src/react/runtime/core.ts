@@ -380,6 +380,8 @@ export function RouterProvider(
 
 /** Options for {@link wrapForHydration}. */
 export interface HydrationWrapOptions {
+  /** Headings extracted from the server-rendered MDX page. */
+  headings?: MdxHeading[];
   /** Route params from the initial match. */
   params?: Record<string, string>;
   /** Page frontmatter, exposed reactively through `usePageContext()`. */
@@ -425,6 +427,7 @@ export function wrapForHydration(
   };
   // `PageContextProvider` derives its live location from the router above; only
   // the page-authored bits (frontmatter/slug) are seeded here.
+  const headings = options.headings ?? [];
   const pageContext: PageContextValue = {
     ...defaultPageContext,
     slug: pathname,
@@ -433,6 +436,8 @@ export function wrapForHydration(
     query,
     frontmatter: options.frontmatter ?? {},
     data: options.data ?? {},
+    headings,
+    mdxHeadings: headings,
   };
   return React.createElement(RouterProvider, {
     router,
@@ -585,6 +590,7 @@ export { RouterProvider as Router };
 // The SSR compiler links these through this existing React runtime module.
 export {
   createBoundaryElement,
+  deferClientReExports,
   Fragment,
   jsx,
   jsxs,

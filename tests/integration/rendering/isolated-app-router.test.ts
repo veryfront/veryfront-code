@@ -254,6 +254,27 @@ export default function Page() {
     });
   });
 
+  it("marks only the client error fallback after a server page throws", async () => {
+    await inProject({
+      "veryfront.config.js": `export default { experimental: { rsc: true } };`,
+      "app/layout.tsx": ROOT_LAYOUT,
+      "app/error.tsx": `"use client";
+export default function Fallback() { return <button>Retry</button>; }`,
+      "app/page.tsx": `export default function Page() { throw new Error("internal detail"); }`,
+    }, async (projectDir) => {
+      for (const isolated of [false, true]) {
+        const outcome = resolveSSRFailure(await thrownBy(projectDir, "", isolated), {
+          isLocalProject: false,
+        });
+        if (outcome.kind !== "app-router-error-boundary") throw new Error(outcome.kind);
+        const html = mainOf(outcome.html);
+        assertStringIncludes(html, 'data-client-ref="/_vf_modules/app/error.js#default"');
+        assertStringIncludes(html, "<button>Retry</button>");
+        assertEquals(html.includes("internal detail"), false);
+      }
+    });
+  });
+
   it("keeps the page's error when its error component fails or is missing", async () => {
     await inProject({
       "app/layout.tsx": ROOT_LAYOUT,

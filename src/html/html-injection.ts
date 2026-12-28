@@ -62,6 +62,7 @@ export interface InjectHTMLContentOptions {
   /** Whether the page has 'use client' directive */
   isClientPage?: boolean;
   clientBoundaries?: boolean;
+  headings?: Array<{ id: string; text: string; level: number }>;
   /**
    * Route params from the initial match, seeded into the 'use client' hydration
    * payload so full-HTML-document client pages hydrate with their params
@@ -250,7 +251,9 @@ export function injectHTMLContent(
           pagePath: toProjectRelativePath(clientPagePath, options.projectDir),
           slug: options.slug,
           isClientPage: options.isClientPage === true,
-          ...(options.clientBoundaries ? { clientBoundaries: true } : {}),
+          ...(options.clientBoundaries
+            ? { clientBoundaries: true, headings: options.headings }
+            : {}),
           params: options.params ?? {},
           clientModuleStrategy: determineClientModuleStrategy({
             isLocalProject: options.isLocalProject ?? options.mode === "development",

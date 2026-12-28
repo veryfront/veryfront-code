@@ -113,6 +113,9 @@ export default function VeryfrontIsolatedPage(props) {
     else pageProps.err = shown;
   }
   let element = createElement(Page, pageProps);
+  if (error?.boundary && error.marker) {
+    element = createElement("veryfront-client-boundary", error.marker, element);
+  }
   const Loading = loading ? layouts.at(-1) : undefined;
   const count = Loading ? layouts.length - 1 : layouts.length;
   for (let index = 0; index <= count; index++) {

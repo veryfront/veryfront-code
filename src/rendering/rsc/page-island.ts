@@ -219,6 +219,29 @@ function projectRelativePath(path: string, projectDir: string): string {
     : normalized;
 }
 
+/** An error fallback replaces the failed page. Only its client module can
+ * run in the browser, and the original exception stays on the server. */
+export async function clientErrorBoundaryProps(
+  path: string,
+  projectDir: string,
+  fs: FileSystemAdapter,
+  signal?: AbortSignal,
+) {
+  if (!isPathInside(path, projectDir)) return;
+  try {
+    if (!hasUseClientDirective(await fs.readFile(path, { signal }), path)) return;
+  } catch {
+    // When the directive cannot be established, retain the server fallback.
+    return;
+  }
+  const modulePath = projectRelativePath(path, projectDir).replace(SCRIPT_EXTENSION_PATTERN, ".js");
+  return {
+    "data-client-ref": `/_vf_modules/${modulePath}#default`,
+    "data-rsc-error": "true",
+    style: { display: "contents" },
+  };
+}
+
 /**
  * Split App Router layouts around the single legal server-to-client boundary.
  * Read failures remain on the server side so an uncertain layout is never
