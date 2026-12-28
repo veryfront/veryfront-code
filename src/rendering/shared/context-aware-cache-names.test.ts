@@ -3,6 +3,7 @@ import { register, unregister } from "#veryfront/extensions/contracts.ts";
 import type { RedisClient, RedisRuntimeProvider } from "#veryfront/extensions/distributed";
 import { RedisRuntimeProviderName } from "#veryfront/extensions/distributed";
 import { buildQueryAwareCacheKey, buildRenderCachePrefix } from "#veryfront/cache/keys.ts";
+import { VERSION } from "#veryfront/utils/version.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { MemoryCacheStore, RedisCacheStore } from "../cache/stores/index.ts";
@@ -24,8 +25,9 @@ function makeContexts(): RenderContext[] {
     buildRenderCachePrefix(project, environment, source, "production")
   );
   // A source may itself look like the key of another page.
+  const afterMain = prefixes[2]!.slice("project-a:preview:".length);
   prefixes.push(
-    buildRenderCachePrefix("project-a", "preview", `${prefixes[2]}:page:a`, "production"),
+    buildRenderCachePrefix("project-a", "preview", `${afterMain}:page:a`, "production"),
     buildRenderCachePrefix("project-a", "preview", "main:page:a", "production"),
   );
   return prefixes.map((cachePrefix) => ({ cachePrefix }) as RenderContext);
@@ -91,6 +93,8 @@ async function assertEveryPageIsItsOwn(store: CacheStore): Promise<void> {
     "*",
     "../a",
     ...prefixes.flatMap((prefix) => [`${prefix}:page:a`, `a:${prefix}:page:a`, `page:${prefix}`]),
+    ...prefixes.map((prefix) => `a:${prefix.split(":").slice(2).join(":")}:page:a`),
+    `a:${VERSION}:cprod:page:a`,
     ...SOURCES.map((parts) => `${parts.join(":")}:page:a`),
   ];
   const queries = [

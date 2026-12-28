@@ -4,6 +4,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { scaleMs } from "#veryfront/testing/timing.ts";
 import { MAX_CACHE_TTL_MILLISECONDS } from "#veryfront/cache/backends/ttl.ts";
 import { buildQueryAwareCacheKey } from "#veryfront/cache/keys.ts";
+import { VERSION } from "#veryfront/utils/version.ts";
 import type { RenderResult } from "../orchestrator/types.ts";
 import { withTimeoutThrow } from "../utils/stream-utils.ts";
 import { CacheCoordinator } from "./cache-coordinator.ts";
@@ -165,7 +166,7 @@ describe("CacheCoordinator", () => {
 
     assertEquals(lookup.cacheStatus, "miss");
     assertEquals(lookup.cachedResult, undefined);
-    assertEquals(deletedKey, "project:draft:malformed");
+    assertEquals(deletedKey, `project:draft:${VERSION}:malformed`);
   });
 
   it("treats malformed store values as misses when eviction fails", async () => {
@@ -724,7 +725,7 @@ describe("CacheCoordinator", () => {
 
     assertEquals(
       deletedPrefixes,
-      ["project-a:main:"],
+      [`project-a:main:${VERSION}:`],
       "clearForProject must delete only the current project prefix",
     );
     assertEquals(

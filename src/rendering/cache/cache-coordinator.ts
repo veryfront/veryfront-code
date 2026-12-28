@@ -13,6 +13,7 @@ import { cloneCachePayload, parseCachePayload } from "./cache-payload.ts";
 import { MAX_CACHE_TTL_MILLISECONDS } from "#veryfront/cache/backends/ttl.ts";
 import { getErrorMessage } from "#veryfront/errors";
 import { getPageCacheName } from "#veryfront/cache/keys.ts";
+import { VERSION } from "#veryfront/utils/version.ts";
 
 /** Default TTL for cache entries (5 minutes) */
 const DEFAULT_CACHE_TTL_MS = 5 * 60 * 1_000;
@@ -84,10 +85,11 @@ export class CacheCoordinator {
     this.contentSourceId = options.contentSourceId;
 
     // Build cache prefix for tenant isolation
-    // Format: projectId:contentSourceId: (or empty if no projectId)
+    // Format: projectId:contentSourceId:version: (or only the version if no projectId).
+    // The version keeps entries stored under another naming scheme from being read.
     this.cachePrefix = this.projectId
-      ? `${this.projectId}:${this.contentSourceId ?? "draft"}:`
-      : "";
+      ? `${this.projectId}:${this.contentSourceId ?? "draft"}:${VERSION}:`
+      : `${VERSION}:`;
 
     if (!this.projectId) {
       logger.warn(
