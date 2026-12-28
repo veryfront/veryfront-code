@@ -352,7 +352,7 @@ export class ProjectMiddlewareRuntime {
           denyHeaders: ctx.applicationIdentityHeaderNames,
           url: isRequested ? undefined : url,
         });
-        if (!isRequested) normalizeReferer(applicationRequest.headers, url);
+        if (!isRequested) normalizeReferer(applicationRequest.headers);
         const middlewareContext = new MiddlewareContext(
           applicationRequest,
           getProjectEnvSnapshot() ?? {},

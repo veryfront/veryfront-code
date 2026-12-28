@@ -41,30 +41,36 @@ export function getPageAddress(requestUrl: string): string {
 
 /**
  * Write a `Referer` as its page's own address. Middleware that sends a visitor back
- * then compares two addresses that are written the same way.
+ * then compares two addresses that are written the same way. Browsers send a full
+ * address, so anything else is left out.
  */
-export function normalizeReferer(headers: Headers, requestUrl: string): void {
+export function normalizeReferer(headers: Headers): void {
   const referer = headers.get("referer");
-  if (!referer || !URL.canParse(referer, requestUrl)) return;
-  headers.set("referer", getPageAddress(new URL(referer, requestUrl).href));
+  if (!referer) return;
+  if (URL.canParse(referer)) headers.set("referer", getPageAddress(referer));
+  else headers.delete("referer");
 }
 
-/** Whether the query names an address, for example of the page to go back to. */
-function hasAddressInQuery(url: URL): boolean {
-  for (const value of url.searchParams.values()) {
-    if (value.includes("/") || value.includes("\\")) return true;
+/** Whether the query names an address or a part of the path, for example a page to go back to. */
+function isAddressInQuery(url: URL): boolean {
+  // Decodes a segment the way the query is decoded, which never throws.
+  const query = url.pathname.replace(/[&=+]/g, encodeURIComponent).replace(/\/+/g, "&");
+  const segments = new URLSearchParams(query);
+  for (const text of [...url.searchParams].flat()) {
+    if (text.includes("/") || text.includes("\\") || segments.has(text)) return true;
   }
   return false;
 }
 
 /**
  * Whether middleware wants the page at the address that was requested, for example
- * with a slash. It then names that address in full or from the root. The scheme can
- * differ behind a proxy, and middleware may leave out a query without addresses.
+ * with a slash. The redirect starts from the address that middleware saw. The scheme can
+ * differ behind a proxy, and middleware may leave out a query that names no address.
  */
 function asksForRequestedAddress(
   response: Response | undefined,
   request: Request,
+  pageAddress: string,
 ): response is Response {
   const location = response?.headers.get("location");
   if (!response || !location || !REDIRECT_STATUSES.has(response.status)) return false;
@@ -72,12 +78,11 @@ function asksForRequestedAddress(
   if (response.status === 303 && request.method !== "GET" && request.method !== "HEAD") {
     return false;
   }
-  if (!location.startsWith("/") && !URL.canParse(location)) return false;
-  if (!URL.canParse(location, request.url)) return false;
-  const target = new URL(location, request.url);
+  if (!URL.canParse(location, pageAddress)) return false;
+  const target = new URL(location, pageAddress);
   const requested = new URL(request.url);
   const isSameQuery = target.search === requested.search ||
-    (target.search === "" && !hasAddressInQuery(requested));
+    (target.search === "" && !isAddressInQuery(requested));
   return target.host === requested.host && target.pathname === requested.pathname &&
     isSameQuery &&
     target.username === "" && target.password === "";
@@ -102,7 +107,7 @@ export async function askForPageAddress(
     return next();
   });
   // The request must not reach its handler twice.
-  if (continued || !asksForRequestedAddress(answer, request)) return answer;
+  if (continued || !asksForRequestedAddress(answer, request, pageAddress)) return answer;
   // Not awaited: a copy of a response can wait for whoever holds the other copy.
   answer.body?.cancel().catch(() => {});
   return await ask(request.url, next);

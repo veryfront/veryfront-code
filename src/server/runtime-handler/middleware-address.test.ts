@@ -182,7 +182,7 @@ for (const [place, run] of [["the server", inServer], ["the project worker", inW
         return (await run(sendBack, request))?.headers.get("location");
       };
       assertEquals(await openFrom(`${SITE}/admin/`), `${SITE}/admin`);
-      assertEquals(await openFrom("/admin/"), `${SITE}/admin`);
+      assertEquals(await openFrom("/admin/"), "/login");
       assertEquals(await openFrom("https://other.example/a/"), "https://other.example/a");
     });
 
@@ -196,6 +196,24 @@ for (const [place, run] of [["the server", inServer], ["the project worker", inW
         const [status] = await open(goTo, `/admin/?next=${target}`);
         assertEquals(status, 302, target);
       }
+
+      const toLanguage: MiddlewareHandler = (c, next) => {
+        const { pathname, searchParams } = new URL(c.request.url);
+        const [name, value] = [...searchParams][0] ?? [];
+        return pathname === "/admin" ? c.redirect(`/${value || name}/`) : next();
+      };
+      for (const query of ["lang=admin", "lang=%61dmin", "admin", "/admin"]) {
+        const [status] = await open(toLanguage, `/admin/?${query}`);
+        assertEquals(status, 302, query);
+      }
+      const toTopic: MiddlewareHandler = (c, next) => {
+        const { pathname, searchParams } = new URL(c.request.url);
+        return pathname.endsWith("/") ? next() : c.redirect(`/${searchParams.get("topic")}/`);
+      };
+      for (const topic of ["a=b", "a+b", "a&b"]) {
+        const [status] = await open(toTopic, `/${topic}/?topic=${encodeURIComponent(topic)}`);
+        assertEquals(status, 302, topic);
+      }
     });
 
     it("is the requested one when middleware adds the slash without the query", async () => {
@@ -204,6 +222,14 @@ for (const [place, run] of [["the server", inServer], ["the project worker", inW
         return path.endsWith("/") ? next() : c.redirect(`${path}/`, 308);
       };
       assertEquals(await open(dropQuery, "/search/?q=x"), [200, "page /search/"]);
+    });
+
+    it("is the requested one when middleware adds the slash to the last segment", async () => {
+      const addToSegment: MiddlewareHandler = (c, next) => {
+        const path = pathOf(c.request.url);
+        return path.endsWith("/") ? next() : c.redirect(`${path.split("/").pop()}/`, 308);
+      };
+      assertEquals(await open(addToSegment, "/docs/guide/"), [200, "page /docs/guide/"]);
     });
 
     it("keeps an answer that continues with another request", async () => {

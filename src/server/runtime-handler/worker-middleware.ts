@@ -311,7 +311,7 @@ export async function runMiddlewareInWorker(
   const state = new MiddlewareRequest(options, clock);
   const url = options.url ?? request.url;
   const headers = createApplicationRequestHeaders(request.headers, { denyHeaders });
-  if (url !== request.url) normalizeReferer(headers, url);
+  if (url !== request.url) normalizeReferer(headers);
   const input: WorkerMiddlewareInput = {
     sourceFile,
     url,

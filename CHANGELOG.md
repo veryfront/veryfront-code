@@ -23,11 +23,13 @@ Check your root `middleware.ts` if it does one of these:
   addresses that start with `/en/`.
 - It verifies a signature over the full address, for example of a webhook. Use
   `c.get("originalUrl")`.
-- It uses up a one-time token and then redirects `/guide` to `/guide/`. Put the
-  redirect first, because middleware runs twice for `/guide/`.
+- It uses up a one-time token or handles a form, and then redirects `/guide` to
+  `/guide/`. Put the redirect first, because middleware runs twice for `/guide/`.
+- It redirects `/guide` to `/guide/` with a fixed host name. Build the redirect from
+  `c.request.url`.
 
-Other middleware that redirects `/guide` to `/guide/` keeps working. API routes
-still get the requested address.
+Other redirects from `/guide` to `/guide/` keep working. API routes still get
+the requested address.
 
 ### Changed: Child runs and release manifests no longer need a setting
 

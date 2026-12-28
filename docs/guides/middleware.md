@@ -260,11 +260,11 @@ const removeTrailingSlash: MiddlewareHandler = (c, next) => {
 export default removeTrailingSlash;
 ```
 
-To add the slash instead, redirect addresses that don't end with one. When middleware redirects to the address that was requested, Veryfront runs it a second time with that address, so the visitor gets the page. Put this redirect before other checks, such as a one-time token, so that they run once. The checks that follow it then see addresses with a slash.
+To add the slash instead, redirect addresses that don't end with one. Build the redirect from `c.request.url`. When middleware redirects to the address that was requested, Veryfront runs it a second time with that address, so the visitor gets the page. Put this redirect before other checks, such as a one-time token, and before code that handles a form, so that they run once. The checks that follow it then see addresses with a slash.
 
 - Compare addresses without a trailing slash: `/admin`, not `/admin/`. To cover a page and everything below it, check for `/admin` and for addresses that start with `/admin/`.
 - API routes still get the address as it was requested.
-- Route params are decoded. Check a param in the route itself before you use it, for example to open a file.
+- API route params are decoded, and page params are as the visitor wrote them. Check a param in the route itself before you use it, for example to open a file.
 - To send a visitor back to the same page, redirect to `c.request.url`.
 
 Production middleware is cached by project, environment, and immutable release or preview branch. Preview cache invalidation reloads the file after source changes, and the cache has a fixed entry limit. A missing file passes through normally.
