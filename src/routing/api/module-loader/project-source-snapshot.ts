@@ -4,6 +4,7 @@ import { realPath } from "#veryfront/platform/compat/fs.ts";
 import { isWithinDirectory } from "#veryfront/security/path-validation.ts";
 import { captureBoundedTextReader } from "#veryfront/platform/adapters/bounded-text-reader.ts";
 import { isNotFoundError } from "#veryfront/platform/compat/not-found-error.ts";
+import { isExtendedFSAdapter } from "#veryfront/platform/adapters/fs/wrapper.ts";
 import { READ_OPERATION_EXTENSION_PRIORITY } from "#veryfront/platform/adapters/fs/veryfront/extension-priority.ts";
 import { stripKnownExtension } from "#veryfront/platform/adapters/fs/veryfront/stat-operations-helpers.ts";
 import { wrapWithCurrentContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
@@ -54,6 +55,8 @@ function isDirectoryError(error: unknown): boolean {
 
 /** What a file system answers for a path that no file can be read from, now or later. */
 const UNREADABLE_PATH_CODES = new Set<unknown>(["EACCES", "EPERM", "ELOOP", "ENODATA"]);
+/** Deno's names for the same answers. Its errors can come without a code. */
+const UNREADABLE_PATH_NAMES = new Set(["PermissionDenied", "FilesystemLoop"]);
 
 /**
  * Whether an import goes on to its next candidate path after this error. A
@@ -64,7 +67,8 @@ function isUnusablePathError(error: unknown): boolean {
   let current = error;
   for (let depth = 0; depth < 8 && current instanceof Error; depth++) {
     const { status, code } = current as { status?: unknown; code?: unknown };
-    if (status === 404 || UNREADABLE_PATH_CODES.has(code)) return true;
+    const isUnreadable = UNREADABLE_PATH_CODES.has(code) || UNREADABLE_PATH_NAMES.has(current.name);
+    if (status === 404 || isUnreadable) return true;
     current = current.cause;
   }
   return false;
@@ -99,14 +103,17 @@ export function rethrowProjectBoundaryViolation(error: unknown): void {
 /** The order in which the server renderer looks for a module's file and a folder's index file. */
 const MODULE_EXTENSIONS = [".tsx", ".ts", ".jsx", ".js"];
 
+/** The endings of a file that a hosted project reads for a path without an ending. */
+const HOSTED_FILE_EXTENSIONS = [...FILE_EXTENSIONS, ...READ_OPERATION_EXTENSION_PRIORITY];
+
 /** The first ending with which the folder's listing has a file of this path's name. */
 function findExtension(
-  names: ReadonlySet<string>,
+  names: ReadonlySet<string> | null,
   path: string,
   extensions: readonly string[],
 ): string | undefined {
   const name = pathHelper.basename(path);
-  return extensions.find((extension) => names.has(name + extension));
+  return extensions.find((extension) => names?.has(name + extension));
 }
 
 async function canonicalPathIfPresent(path: string): Promise<string | null> {
@@ -194,7 +201,7 @@ export async function createProjectSourceSnapshot(
   const roots = await resolveProjectRoots(projectDir);
   const snapshots = new Map<string, Promise<string>>();
   const files = new Map<string, Promise<ProjectSourceFile>>();
-  const listings = new Map<string, Promise<ReadonlySet<string>>>();
+  const listings = new Map<string, Promise<ReadonlySet<string> | null>>();
   let failedRead = false;
 
   /**
@@ -257,11 +264,11 @@ export async function createProjectSourceSnapshot(
     return null;
   }
 
-  /** The names of the files in a folder, or none when it cannot be listed. */
-  async function listFilesUncached(folder: string): Promise<ReadonlySet<string>> {
+  /** The names of the files in a folder, or null when it cannot be listed. */
+  async function listFilesUncached(folder: string): Promise<ReadonlySet<string> | null> {
     const names = new Set<string>();
     const { fs } = adapter;
-    if (typeof fs.readDir !== "function") return names;
+    if (typeof fs.readDir !== "function") return null;
     try {
       const readPath = await resolveAuthorizedReadPath(folder, roots);
       await recordFailure(async () => {
@@ -273,11 +280,12 @@ export async function createProjectSourceSnapshot(
       const hasNoListing = isUnusablePathError(error) || isNotSupportedError(error) ||
         error instanceof ProjectBoundaryViolationError;
       if (!hasNoListing) throw error;
+      return null;
     }
     return names;
   }
 
-  function listFiles(folder: string): Promise<ReadonlySet<string>> {
+  function listFiles(folder: string): Promise<ReadonlySet<string> | null> {
     let names = listings.get(folder);
     if (!names) {
       names = listFilesUncached(folder);
@@ -307,7 +315,7 @@ export async function createProjectSourceSnapshot(
     const names = await listFiles(pathHelper.dirname(path));
     // A file system can also ignore the case of a name.
     const written = pathHelper.basename(path).toLowerCase();
-    if ([...names].some((name) => name.toLowerCase() === written)) return path;
+    if ([...names ?? []].some((name) => name.toLowerCase() === written)) return path;
     const extension = findExtension(names, stem, READ_OPERATION_EXTENSION_PRIORITY);
     return extension === undefined ? path : await sameFile(path, stem + extension);
   }
@@ -315,7 +323,11 @@ export async function createProjectSourceSnapshot(
   /** The index file of a folder, unless a file has the folder's name and only its read failed. */
   async function folderIndex(path: string): Promise<string | null> {
     const siblings = await listFiles(pathHelper.dirname(path));
-    if (findExtension(siblings, path, FILE_EXTENSIONS) !== undefined) return null;
+    if (!siblings) return null;
+    const { fs } = adapter;
+    const isHosted = isExtendedFSAdapter(fs) && fs.isVeryfrontAdapter();
+    const taken = isHosted ? HOSTED_FILE_EXTENSIONS : FILE_EXTENSIONS;
+    if (findExtension(siblings, path, taken) !== undefined) return null;
     const index = pathHelper.join(path, "index");
     const extension = findExtension(await listFiles(path), index, MODULE_EXTENSIONS);
     return extension === undefined ? null : index + extension;
@@ -325,7 +337,7 @@ export async function createProjectSourceSnapshot(
   async function typedFile(path: string): Promise<string | null> {
     if (!/\.jsx?$/.test(path)) return null;
     const names = await listFiles(pathHelper.dirname(path));
-    if (names.has(pathHelper.basename(path))) return null;
+    if (names?.has(pathHelper.basename(path))) return null;
     const stem = stripKnownExtension(path, READ_OPERATION_EXTENSION_PRIORITY);
     const extension = findExtension(names, stem, MODULE_EXTENSIONS);
     return extension === undefined ? null : stem + extension;

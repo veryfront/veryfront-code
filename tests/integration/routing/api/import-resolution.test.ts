@@ -237,6 +237,7 @@ export function GET() { return new Response(String(same.n)); }`,
     const [name, missing] of [
       ["the API's 404", () => Object.assign(new Error("API request failed"), { status: 404 })],
       ["an unreadable path", () => Object.assign(new Error("Denied"), { code: "EACCES" })],
+      ["Deno's unreadable path", () => new Deno.errors.PermissionDenied("Denied")],
     ] as const
   ) {
     it(`goes on to the next file after ${name}`, async () => {
@@ -287,6 +288,26 @@ export function GET() { return new Response(String(same.n)); }`,
     }
   });
 
+  it("takes no folder while the folder around it cannot be listed", async () => {
+    const project = await hostedProject({
+      [ROUTE]: routeFor("@/lib/x"),
+      "lib/x.ts": PLAIN("file"),
+      "lib/x/index.ts": PLAIN("folder"),
+    });
+    const { fs } = project.adapter;
+    const { readFile, readDir } = fs;
+    const missing = () => Object.assign(new Error("API request failed"), { status: 404 });
+    fs.readFile = (path) =>
+      /lib\/x(\.\w+)?$/.test(path) ? Promise.reject(missing()) : readFile(path);
+    fs.readDir = (path) => {
+      if (path.endsWith("/lib")) throw missing();
+      return readDir(path);
+    };
+    await assertRejects(() => answer(project), Error, "lib/x");
+    Object.assign(fs, { readFile, readDir });
+    assertEquals(await answer(project), "file");
+  });
+
   it("loads a folder beside a stylesheet and a text of the same name", async () => {
     const files = {
       [ROUTE]: routeFor("@/lib/x"),
@@ -330,6 +351,21 @@ export function GET() { return new Response(String(same.n)); }`,
     const snapshot = await createProjectSourceSnapshot(projectDir, adapter);
     const written = join(projectDir, "lib/X.js");
     assertEquals(await snapshot.locate(written), written);
+  });
+
+  it("takes no folder while a hosted content file of its name cannot be found", async () => {
+    const files = { "lib/x.mdx": "export const value = 1;", "lib/x/index.ts": PLAIN("folder") };
+    for (const [isHosted, expected] of [[true, null], [false, "lib/x/index.ts"]] as const) {
+      const { projectDir, adapter } = await hostedProject(files, { exactReads: true });
+      Object.assign(adapter.fs, {
+        isVeryfrontAdapter: () => isHosted,
+        getUnderlyingAdapter: () => adapter.fs,
+        isMultiProjectMode: () => false,
+      });
+      const snapshot = await createProjectSourceSnapshot(projectDir, adapter);
+      const located = await snapshot.locate(join(projectDir, "lib/x"));
+      assertEquals(located, expected && join(projectDir, expected));
+    }
   });
 
   it("lists a folder once for all its files", async () => {
