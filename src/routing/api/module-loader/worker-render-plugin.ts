@@ -42,6 +42,7 @@ import {
   type ProjectSourceSnapshot,
   rethrowProjectBoundaryViolation,
 } from "./project-source-snapshot.ts";
+import { UNSUPPORTED_RENDER_PREFIX } from "./isolated-page-entry.ts";
 import { wrapWithCurrentContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 import { resolveFrameworkSourcePath } from "#veryfront/platform/compat/framework-source-resolver.ts";
 import {
@@ -58,9 +59,6 @@ export const WORKER_RENDER_REACT_KEY = "veryfront.isolated-ssr.react.v1";
 
 /** Global key the renderer publishes its `react-dom` under, beside its React. */
 export const WORKER_RENDER_REACT_DOM_KEY = "veryfront.isolated-ssr.react-dom.v1";
-
-/** Prefix of the build error for an import isolated rendering cannot link yet. */
-export const UNSUPPORTED_RENDER_IMPORT_PREFIX = "Isolated page rendering does not support";
 
 const REACT_NAMESPACE = "vf-worker-render-react";
 const FRAMEWORK_NAMESPACE = "vf-worker-render-framework";
@@ -103,7 +101,7 @@ const REACT_MODULE_SOURCES: ReadonlyMap<string, string> = new Map([
 ]);
 
 function unsupportedMessage(what: string): string {
-  return `${UNSUPPORTED_RENDER_IMPORT_PREFIX} ${what} yet`;
+  return `${UNSUPPORTED_RENDER_PREFIX} ${what} yet`;
 }
 
 function unsupported(what: string): { errors: Array<{ text: string }> } {
@@ -471,6 +469,13 @@ export function createWorkerRenderPlugin(
           return { contents: stylesheetModuleSource(moduleKey), loader: "js" as const };
         }),
       );
+      // Content is linked as the component it compiles to, never as text.
+      build.onLoad({ filter: /\.mdx?$/ }, (args) => {
+        const asked = args.with?.type ?? args.suffix;
+        return asked
+          ? unsupported(`"${asked}" on the import of ${pathHelper.basename(args.path)}`)
+          : undefined;
+      });
       build.onResolve({ filter: /^react(?:\/index(?:\.js)?)?$/ }, () => ({
         path: "react",
         namespace: REACT_NAMESPACE,

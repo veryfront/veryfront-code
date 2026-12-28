@@ -32,7 +32,12 @@ import {
   withMissingProjectSelectorHint,
 } from "./http-error.ts";
 import { LazySandbox, type LazySandboxOptions } from "./lazy-sandbox.ts";
-import { fetchSandboxUrl, resolveSandboxApiUrl, resolveSandboxAuthToken } from "./config.ts";
+import {
+  fetchSandboxUrl,
+  readSandboxAuthTokenRenewal,
+  resolveSandboxApiUrl,
+  resolveSandboxAuthToken,
+} from "./config.ts";
 import {
   currentSandboxCleanupPolicy,
   readSandboxFileContent,
@@ -158,6 +163,7 @@ export class Sandbox {
   static async create(options: SandboxOptions = {}): Promise<Sandbox> {
     const apiUrl = resolveSandboxApiUrl(options);
     const authToken = resolveSandboxAuthToken(options);
+    const renewAuthToken = readSandboxAuthTokenRenewal(options);
 
     const res = await fetchSandboxUrl(`${apiUrl}/sandboxes`, {
       method: "POST",
@@ -185,7 +191,7 @@ export class Sandbox {
         apiUrl,
         id,
         authToken,
-        options.getAuthToken,
+        renewAuthToken,
         options.signal,
       );
     } catch (error) {
@@ -195,7 +201,7 @@ export class Sandbox {
             method: "DELETE",
             signal,
             headers: {
-              Authorization: `Bearer ${options.getAuthToken?.() ?? authToken}`,
+              Authorization: `Bearer ${renewAuthToken?.() ?? authToken}`,
             },
           });
         });
@@ -210,7 +216,7 @@ export class Sandbox {
       apiUrl,
       options.ttlMode !== "always_on" && hasTemporarySandboxPolicy(session),
       true,
-      options.getAuthToken,
+      renewAuthToken,
     );
   }
 
@@ -228,14 +234,30 @@ export class Sandbox {
     }
 
     const { endpoint } = await res.json();
-    return new Sandbox(endpoint, id, authToken, apiUrl, false);
+    return new Sandbox(
+      endpoint,
+      id,
+      authToken,
+      apiUrl,
+      false,
+      false,
+      readSandboxAuthTokenRenewal(options),
+    );
   }
 
   /** Attach to an existing sandbox. Closing detaches; use delete() to remove it. */
   static attach(attachment: SandboxAttachment): Sandbox {
     const apiUrl = resolveSandboxApiUrl(attachment);
     const authToken = resolveSandboxAuthToken(attachment);
-    return new Sandbox(attachment.endpoint, attachment.id, authToken, apiUrl, false);
+    return new Sandbox(
+      attachment.endpoint,
+      attachment.id,
+      authToken,
+      apiUrl,
+      false,
+      false,
+      readSandboxAuthTokenRenewal(attachment),
+    );
   }
 
   /** Get platform features or selected-project creation eligibility. Creation rechecks capacity. */

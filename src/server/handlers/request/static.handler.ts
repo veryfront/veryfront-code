@@ -67,6 +67,9 @@ export class StaticHandler extends BaseHandler {
       return Promise.resolve(this.continue());
     }
 
+    // Documents redirect a doubled slash to the file's own address.
+    if (pathname.includes("//")) return Promise.resolve(this.continue());
+
     return this.withProxyContext(ctx, async () => {
       const response = await this.tryServeStatic(req, pathname, ctx);
       return response ? this.respond(response) : this.continue();

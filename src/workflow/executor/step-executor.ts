@@ -1,3 +1,4 @@
+import { signalFields } from "#veryfront/utils/legacy-signal.ts";
 import { readStructuredAgentOutput } from "#veryfront/agent/output-schema.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Agent, AgentResponse } from "#veryfront/agent/types.ts";
@@ -614,7 +615,7 @@ export class StepExecutor {
     const response: AgentResponse = await callProjectFunction(
       resolvedAgent.generate,
       resolvedAgent,
-      [{ input: agentInput, context, abortSignal }],
+      [{ input: agentInput, context, ...signalFields(abortSignal) }],
       { signal: abortSignal },
     );
     abortSignal?.throwIfAborted();
@@ -658,7 +659,7 @@ export class StepExecutor {
           environmentName: tenant.environmentName,
         }
         : {}),
-      abortSignal,
+      ...signalFields(abortSignal),
     };
     // A refused integration call then throws with the reason instead of returning
     // an error result that a step would read as empty output.

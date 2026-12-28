@@ -5,7 +5,7 @@
  */
 
 import { appComponentBlocker } from "./app-component.ts";
-import { contentLayoutBlocker, contentPageBlocker, frontmatterLayoutBlocker } from "./content.ts";
+import { frontmatterLayoutBlocker, layoutFileBlocker, pageTypeBlocker } from "./content.ts";
 import { dependencyBlocker } from "./dependencies.ts";
 import { scriptPageBlocker } from "./script.ts";
 import type { IsolatedRenderBlockerCheck, IsolatedRenderSupportInput } from "./types.ts";
@@ -15,9 +15,9 @@ export type { IsolatedRenderSupportInput } from "./types.ts";
 /** Checked in this order; a refused page names the first one that applies. */
 const CHECKS: readonly IsolatedRenderBlockerCheck[] = [
   scriptPageBlocker,
-  contentPageBlocker,
+  pageTypeBlocker,
   frontmatterLayoutBlocker,
-  contentLayoutBlocker,
+  layoutFileBlocker,
   dependencyBlocker,
   appComponentBlocker,
 ];

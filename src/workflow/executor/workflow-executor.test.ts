@@ -1960,7 +1960,7 @@ describe("workflow/executor/workflow-executor", () => {
       description: "Wait until the test releases the operation",
       inputSchema: defineSchema((v) => v.object({}).passthrough())(),
       execute: async (_input, context) => {
-        receivedSignal = context?.abortSignal;
+        receivedSignal = context?.signal;
         started.resolve();
         await finishOperation.promise;
         return { ok: true };
@@ -2005,7 +2005,7 @@ describe("workflow/executor/workflow-executor", () => {
       description: "Wait until the test releases the operation",
       inputSchema: defineSchema((v) => v.object({}).passthrough())(),
       execute: async (_input, context) => {
-        receivedSignal = context?.abortSignal;
+        receivedSignal = context?.signal;
         started.resolve();
         await finishOperation.promise;
         return { ok: true };
@@ -2138,7 +2138,7 @@ describe("workflow/executor/workflow-executor", () => {
       description: "Wait until the test releases the tool",
       inputSchema: defineSchema((v) => v.object({}).passthrough())(),
       execute: async (_input, context) => {
-        receivedSignal = context?.abortSignal;
+        receivedSignal = context?.signal;
         started.resolve();
         await release.promise;
         return { ok: true };
@@ -2490,7 +2490,7 @@ describe("workflow/executor/workflow-executor", () => {
       execute: (_input, context) => {
         started.resolve();
         return new Promise((_resolve, reject) => {
-          const signal = context?.abortSignal;
+          const signal = context?.signal;
           signal?.addEventListener("abort", () => {
             abortObserved.resolve();
             reject(signal.reason);
@@ -2650,7 +2650,7 @@ describe("workflow/executor/workflow-executor", () => {
       description: "Settles after the workflow timeout",
       inputSchema: defineSchema((v) => v.object({}).passthrough())(),
       execute: async (_input, context) => {
-        receivedSignal = context?.abortSignal;
+        receivedSignal = context?.signal;
         slowStarted.resolve();
         await new Promise((resolve) => setTimeout(resolve, 20));
         return { ok: true };

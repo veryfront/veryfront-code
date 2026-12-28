@@ -228,8 +228,8 @@ export async function createProjectRunsSdk(args: ParsedArgs, projectDir: string)
     terminalPath = `/runs/${encodeURIComponent(runId)}/${args._[2]}`;
   }
   const transport = createRunsApiTransport({
-    baseUrl: apiUrl,
-    getToken: () => token,
+    apiUrl,
+    authToken: token,
     retry: { maxRetries: 0, initialDelay: 0, maxDelay: 0 },
     authMode: mode,
   });

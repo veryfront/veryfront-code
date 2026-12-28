@@ -7,7 +7,7 @@ export function composeMiddleware(
 ): MiddlewareHandler {
   return (context: Context, finalNext: Next): Promise<Response | undefined> => {
     let index = -1;
-    const pathname = new URL(context.req.url).pathname;
+    const pathname = new URL(context.request.url).pathname;
 
     const chain: MiddlewareHandler[] = [...globalMiddlewares];
     for (const { pattern, use } of registry) {

@@ -21,6 +21,7 @@ export {
   type OkfDocumentInspection,
 } from "./okf-document.ts";
 
+import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import { validateBoundedFrameworkInput } from "./bounded-framework-input.ts";
 import { restrictExcerpts } from "./scoped-excerpts.ts";
 import { type ContentPassage, matchContent } from "./content-passages.ts";
@@ -1786,7 +1787,7 @@ export function createSearchKnowledgeTool(
         return hosted(
           { ...lookup, lookup_target: target },
           hostedScope,
-          context?.abortSignal,
+          readSignal(context),
         );
       }
       if (hosted === null) {

@@ -6694,7 +6694,7 @@ export default tool({
             });
             if (firstCall && text === "one") {
               assertExists(context?.abortSignal);
-              return firstCall(context.abortSignal);
+              return firstCall(context.signal!);
             }
             if (oversized === "error" && text === "one") {
               throw new Error("\n".repeat(524_288));
@@ -17730,7 +17730,7 @@ describe("server/handlers/request/project-run-execute.handler cancellation", () 
             description: "Hold the actual workflow operation through the HTTP timeout",
             inputSchema: defineSchema((v) => v.object({}).passthrough())(),
             execute: async (_input, context) => {
-              context?.abortSignal?.addEventListener("abort", () => {
+              context?.signal?.addEventListener("abort", () => {
                 cancellations++;
                 cancelled.resolve();
               }, { once: true });
@@ -24813,7 +24813,7 @@ describe("project run tool target", () => {
         inputSchema: defineSchema((v) => v.object({}))(),
         execute: async (_input, ctx) => {
           controller.abort(new Error("Run cancelled"));
-          assertEquals(ctx?.abortSignal?.aborted, true);
+          assertEquals(ctx?.signal?.aborted, true);
           order.push("settled");
         },
       }),

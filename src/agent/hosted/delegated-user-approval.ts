@@ -12,6 +12,7 @@
  * @module agent/hosted/delegated-user-approval
  */
 
+import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import type { ToolExecutionContext } from "#veryfront/tool";
 import { createToolApprovalRefusal, type ToolApprovalRefusal } from "#veryfront/tool/approval.ts";
 import { DELEGATED_APPROVAL_PARK_DATA_EVENT_NAME } from "#veryfront/agent/ag-ui/native-run-events.ts";
@@ -545,7 +546,7 @@ export async function callWithApproval<Executed>(
   call: DelegatedApprovalCall,
 ): Promise<Executed | ToolApprovalRefusal> {
   const { context, clock, toolName } = call;
-  const abortSignal = context?.abortSignal;
+  const abortSignal = readSignal(context);
   const toolCallId = context?.toolCallId;
   // One Idempotency-Key per tool call and request, kept across the 401 retry and
   // sent again when the same tool call runs again, so the API replays the card it

@@ -188,7 +188,7 @@ describe("approval function", () => {
     assertEquals(seen[0]!.userId, "joe");
     assertEquals(seen[0]!.agentId, "payments");
     assertEquals(seen[0]!.environmentName, "preview");
-    assertEquals(seen[0]!.abortSignal, controller.signal);
+    assertEquals(seen[0]!.signal, controller.signal);
   });
 
   it("does not run a call it lets through once the run is cancelled", async () => {

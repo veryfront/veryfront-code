@@ -58,14 +58,14 @@ describe("isolated render readiness census", () => {
   });
 
   it("names the feature isolated rendering would refuse, once per page", async () => {
-    await noteIsolatedRenderReadiness(input("pages/docs.mdx"));
-    await noteIsolatedRenderReadiness(input("pages/docs.mdx"));
+    await noteIsolatedRenderReadiness(input("pages/docs.unknown"));
+    await noteIsolatedRenderReadiness(input("pages/docs.unknown"));
     assertEquals(logged, [{
       message: "Isolated render readiness",
       context: {
         isolatedRenderReady: false,
-        isolatedRenderBlocker: "MDX and Markdown pages",
-        isolatedRenderBlockers: ["MDX and Markdown pages"],
+        isolatedRenderBlocker: "this page's file type",
+        isolatedRenderBlockers: ["this page's file type"],
       },
     }]);
   });
@@ -73,7 +73,7 @@ describe("isolated render readiness census", () => {
   it("names every unsupported feature of one page, the first one first", async () => {
     await noteIsolatedRenderReadiness(input("app/page.tsx", {
       layoutBundle: {} as IsolatedRenderSupportInput["layoutBundle"],
-      nestedLayouts: [{ kind: "mdx", path: "app/layout.mdx" }] as unknown as LayoutItem[],
+      nestedLayouts: [{ kind: "mdx" }] as unknown as LayoutItem[],
       options: {
         dependencyPinningCacheKey: "on:1",
         dependencyPinningDependencies: { react: "18.3.1" },
@@ -84,7 +84,7 @@ describe("isolated render readiness census", () => {
       isolatedRenderBlocker: "frontmatter layouts",
       isolatedRenderBlockers: [
         "frontmatter layouts",
-        "MDX layouts",
+        "layouts without a file",
         REACT_18,
       ],
     });
@@ -92,10 +92,10 @@ describe("isolated render readiness census", () => {
 
   it("keeps the features found before a check that fails", async () => {
     await noteIsolatedRenderReadiness(input("app/page.tsx", {
-      nestedLayouts: [{ kind: "mdx", path: "app/layout.mdx" }] as unknown as LayoutItem[],
+      nestedLayouts: [{ kind: "mdx" }] as unknown as LayoutItem[],
       adapter: failingAdapter(() => {}),
     }));
-    assertEquals(logged[0]?.context?.isolatedRenderBlockers, ["MDX layouts"]);
+    assertEquals(logged[0]?.context?.isolatedRenderBlockers, ["layouts without a file"]);
   });
 
   it("notes a supported page as ready", async () => {
@@ -136,10 +136,9 @@ describe("isolated render readiness census", () => {
 describe("the first isolated render blocker", () => {
   const cases: Array<[string, string, Partial<IsolatedRenderSupportInput>]> = [
     ["script pages", "pages/index.ts", {}],
-    ["MDX and Markdown pages", "pages/index.md", {}],
-    ["MDX and Markdown pages", "pages/index.unknown", {}],
-    ["MDX layouts", "pages/index.tsx", {
-      nestedLayouts: [{ kind: "mdx", path: "pages/layout.mdx" }] as unknown as LayoutItem[],
+    ["this page's file type", "pages/index.unknown", {}],
+    ["layouts without a file", "pages/index.mdx", {
+      nestedLayouts: [{ kind: "mdx" }] as unknown as LayoutItem[],
     }],
     [REACT_18, "pages/index.tsx", {
       options: {
@@ -153,6 +152,13 @@ describe("the first isolated render blocker", () => {
       assertEquals(await firstIsolatedRenderBlocker(input(path, overrides)), feature);
     });
   }
+
+  it("accepts Markdown and MDX pages and layouts", async () => {
+    const nestedLayouts = [{ kind: "mdx", path: "pages/layout.mdx" }] as unknown as LayoutItem[];
+    for (const path of ["pages/index.md", "pages/index.mdx", "pages/index.tsx"]) {
+      assertEquals(await firstIsolatedRenderBlocker(input(path, { nestedLayouts })), undefined);
+    }
+  });
 
   it("accepts a dependency snapshot that selects the renderer's React", async () => {
     const snapshots: Record<string, string>[] = [{}, { react: REACT_DEFAULT_VERSION }];
@@ -205,7 +211,7 @@ describe("the first isolated render blocker", () => {
   it("stops at the first feature, without running the later checks", async () => {
     let lookups = 0;
     const adapter = failingAdapter(() => lookups++);
-    await firstIsolatedRenderBlocker(input("app/page.mdx", { adapter }));
+    await firstIsolatedRenderBlocker(input("app/page.unknown", { adapter }));
     assertEquals(lookups, 0);
   });
 });

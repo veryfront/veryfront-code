@@ -1,3 +1,4 @@
+import { signalFields } from "#veryfront/utils/legacy-signal.ts";
 import { BaseHandler } from "../response/base.ts";
 import type { HandlerContext, HandlerMetadata, HandlerPriority, HandlerResult } from "../types.ts";
 import {
@@ -164,7 +165,7 @@ export class ProjectToolRunHandler extends BaseHandler {
             projectSlug: ctx.projectSlug,
             userId: payload.userId,
             branch: ctx.requestContext?.branch,
-            abortSignal: signal,
+            ...signalFields(signal),
           });
           if (stopped()) return failed();
           return sendResult(formatToolOutput(output));

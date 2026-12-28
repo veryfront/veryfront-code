@@ -375,6 +375,7 @@ describe("executor project tools", () => {
           "publishDataEvent",
           "runId",
           "runIdBindsToolAuthorization",
+          "signal",
           "toolCallId",
         ],
         ...fixed,
@@ -1110,7 +1111,7 @@ describe("executor project tools", () => {
     let executions = 0;
     const f = fixture(async (_args, context) => {
       executions++;
-      context!.abortSignal!.addEventListener("abort", () => aborted.resolve(), { once: true });
+      context!.signal!.addEventListener("abort", () => aborted.resolve(), { once: true });
       started.resolve();
       await finish.promise;
       return "late";

@@ -16,6 +16,7 @@ const FILES: Record<"app" | "pages", Record<string, string>> = {
     "app/@side/page.tsx": page("side"),
     "app/_parts/page.tsx": page("parts"),
     "app/items/[id]/page.tsx": page("item"),
+    "app/text/page.mdx": "# Page text",
   },
   pages: {
     "pages/index.tsx": page("home"),
@@ -23,7 +24,13 @@ const FILES: Record<"app" | "pages", Record<string, string>> = {
     "pages/docs/index.tsx": page("docs"),
     "pages/_parts.tsx": page("parts"),
     "pages/items/[id].tsx": page("item"),
+    "pages/text.mdx": "# Page text",
   },
+};
+const OTHER_FILES = {
+  "components/card.snippet.mdx": "# Page snippet",
+  "lib/data.ts": 'export const name = "Page data";',
+  "public/files/note.txt": "Page note",
 };
 
 const OTHER_NAMES = {
@@ -65,7 +72,12 @@ describe("a page opens only at its own address", () => {
   for (const router of ["app", "pages"] as const) {
     for (const environment of ["production", "preview"] as const) {
       it(`${router} router, ${environment}`, async () => {
-        const site = { name: "own-address", router, environment, files: FILES[router] };
+        const site = {
+          name: "own-address",
+          router,
+          environment,
+          files: { ...FILES[router], ...OTHER_FILES },
+        };
         await withStoredSite(site, async (request) => {
           const opens = async (address: string) => {
             const response = await request(address);
@@ -92,12 +104,24 @@ describe("a page opens only at its own address", () => {
               ["/items//7", "/items/7"],
               ["/guide//", "/guide/"],
               ["/index", "/"],
+              ["/index/", "/"],
+              ["//index?a=1", "/?a=1"],
+              ["/files//note.txt", "/files/note.txt"],
             ] as const
           ) {
             const response = await request(address);
             assertEquals([response.status, response.headers.get("location")], [308, location]);
             assertEquals((await request(address, "POST")).ok, false, address);
           }
+
+          for (const file of [...Object.keys(FILES[router]), "lib/data.ts"]) {
+            for (const path of [file, `/${file}`, `./${file}`, file.replace("p", "%70")]) {
+              assertEquals(await opens(`/@/${path}`), false, path);
+            }
+          }
+          assertEquals(await opens("/@/components/card.snippet.mdx"), "Page snippet");
+          assertEquals(await opens("/@components/card"), "Page snippet");
+          assertEquals(await opens("/files/note.txt"), "Page note");
 
           assertEquals(await opens("/"), "Page home");
           assertEquals(await opens("/_veryfront/data/index.json"), "Page home");

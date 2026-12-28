@@ -63,7 +63,7 @@ function slowTool(id: string): Tool {
     inputSchema: defineSchema((v) => v.object({}).passthrough())(),
     execute: (_input, context) =>
       new Promise((resolve, reject) => {
-        const signal = context?.abortSignal;
+        const signal = context?.signal;
         const timeoutId = setTimeout(() => {
           signal?.removeEventListener("abort", abort);
           resolve({ ok: true });

@@ -4,6 +4,7 @@
  *
  * @module agent/runtime/account-rules-policy
  */
+import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import { readOwnProperty } from "#veryfront/security/own-data-property.ts";
 import { pushPrivateArray } from "#veryfront/security/private-array.ts";
 import { createPrivateSet } from "#veryfront/security/private-set.ts";
@@ -137,9 +138,9 @@ export function uncoveredByWrapperApproval(
  * it: the approval, if any, was given for that other call.
  */
 export async function accountRulesAllowFallback(
-  context: { requestToolApproval?: unknown; abortSignal?: AbortSignal } | undefined,
+  context: { requestToolApproval?: unknown; signal?: AbortSignal } | undefined,
   toolName: string,
 ): Promise<boolean> {
-  const rules = await readAccountApprovalRules(context?.requestToolApproval, context?.abortSignal);
+  const rules = await readAccountApprovalRules(context?.requestToolApproval, readSignal(context));
   return accountRulesPolicy(rules, [toolName], undefined, true) === undefined;
 }

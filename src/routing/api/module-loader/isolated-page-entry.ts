@@ -9,6 +9,16 @@ import {
   selectComponentExport,
 } from "#veryfront/modules/react-loader/extract-component.ts";
 import { CLIENT_PAGE_ISLAND_ID } from "#veryfront/rendering/rsc/page-island.ts";
+import { getExtensionName } from "#veryfront/utils/path-utils.ts";
+
+/** The start of every message that refuses what a worker cannot render yet. */
+export const UNSUPPORTED_RENDER_PREFIX = "Isolated page rendering does not support";
+
+/** Whether a module is Markdown or MDX, which compiles to a component. */
+export function isContentModulePath(path: string): boolean {
+  const extension = getExtensionName(path);
+  return extension === "md" || extension === "mdx";
+}
 
 /** Page prop carrying each layout's data props, innermost layout first. */
 export const ISOLATED_LAYOUT_PROPS_KEY = "__veryfrontIsolatedLayoutProps";
@@ -38,6 +48,8 @@ export const ISOLATED_ERROR_KEY = "__veryfrontIsolatedError";
  * export renders the page wrapped in its layouts (innermost first), and all of
  * that in a Suspense boundary when the last one is the route's `loading`
  * component. The element around a client page is the only markup it adds.
+ * A Markdown or MDX module exports its component under the names the host reads
+ * and receives `components` instead of page props.
  * Specifiers are relative to the page's directory.
  */
 export function createIsolatedPageEntrySource(
@@ -48,9 +60,11 @@ export function createIsolatedPageEntrySource(
   const imports = specifiers.map((specifier, index) =>
     `import * as Module${index} from ${JSON.stringify(specifier)};`
   );
-  const components = specifiers.map((specifier, index) =>
-    `component(Module${index}, ${JSON.stringify(specifier)})`
-  );
+  const components = specifiers.map((specifier, index) => {
+    const chooseContent = index === 0 ? "contentPage" : "contentLayout";
+    const choose = isContentModulePath(specifier) ? chooseContent : "component";
+    return `${choose}(Module${index}, ${JSON.stringify(specifier)})`;
+  });
   const key = JSON.stringify(ISOLATED_LAYOUT_PROPS_KEY);
   const errorKey = JSON.stringify(ISOLATED_ERROR_KEY);
   const loadingKey = JSON.stringify(ISOLATED_LOADING_KEY);
@@ -66,6 +80,22 @@ function component(namespace, specifier) {
   const found = selectComponentExport(namespace.default, named);
   if (!found) throw new Error("No component exported from " + specifier);
   return found;
+}
+function contentPage(namespace, specifier) {
+  const { metadata, generateMetadata } = namespace;
+  if ((metadata && typeof metadata === "object") || typeof generateMetadata === "function") {
+    throw new Error(${
+    JSON.stringify(`${UNSUPPORTED_RENDER_PREFIX} metadata exported by an MDX page yet`)
+  });
+  }
+  const Content = namespace.MDXContent || namespace.default;
+  if (!Content) throw new Error("No content exported from " + specifier);
+  return () => createElement(Content, { components: {} });
+}
+function contentLayout(namespace) {
+  const Layout = namespace.MDXLayout || namespace.MainLayout || namespace.default;
+  return ({ children }) =>
+    Layout ? createElement(Layout, { components: {} }, children) : children;
 }
 const [Page, ...layouts] = [${components.join(", ")}];
 export default function VeryfrontIsolatedPage(props) {
