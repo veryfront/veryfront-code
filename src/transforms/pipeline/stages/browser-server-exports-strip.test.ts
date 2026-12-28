@@ -611,6 +611,32 @@ export { load as getServerData };`,
       assertStringIncludes(result, "as getServerData");
     });
 
+    it("keeps a value whose other parts use the hook", async () => {
+      const result = await stripServerOnlyExports(
+        `const { load, label } = {
+  load: () => "client",
+  get label() { return this.load(); },
+};
+export { load as getServerData };
+export default function Page() { return label; }`,
+        "pages/x.jsx",
+      );
+
+      assertStringIncludes(result, `load: () => "client"`);
+    });
+
+    it("keeps the other name of a hook that browser code calls", async () => {
+      const result = await stripServerOnlyExports(
+        `const { shared } = { shared: () => "client" };
+export { shared as getServerData, shared as renderLabel };
+export default function Page() { return shared(); }`,
+        "pages/x.jsx",
+      );
+
+      assertStringIncludes(result, "shared as renderLabel");
+      assertNotIncludes(result, "shared as getServerData");
+    });
+
     it("keeps an assigned value that browser code uses too", async () => {
       const result = await stripServerOnlyExports(
         `export let getServerData;
@@ -639,6 +665,9 @@ export default function Page() { return null; }`,
         const value of [
           `export let getServerData; ({ getServerData } = { getServerData: () => "server value" });`,
           `export let getServerData; ({ getServerData = () => "server value" } = {});`,
+          `export let getServerData; void (getServerData = () => "server value");`,
+          `export { getServerData }; { var getServerData = () => "server value"; }`,
+          `export function /*! server value */ getServerData() {}`,
           `export let getServerData; if (globalThis.x) getServerData = () => "server value";`,
           `export let getServerData; globalThis.x && (getServerData = () => "server value");`,
           `export let getServerData: any; (getServerData as any) = () => "server value";`,

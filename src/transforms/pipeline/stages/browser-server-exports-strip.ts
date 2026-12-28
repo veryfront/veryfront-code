@@ -596,6 +596,15 @@ function destructuredNames(declaration: Node): string[] {
   );
 }
 
+/** Whether a property may use the other properties of its object. */
+function readsItsObject(property: Node): boolean {
+  let found = property.kind === "get" || property.kind === "set";
+  walk(property, (node) => {
+    found ||= node.type === "ThisExpression" || node.type === "Super";
+  });
+  return found;
+}
+
 /**
  * Remove the hooks from `const { getServerData, other } = { getServerData: …, other: … }`.
  * Returns the removed code, or null when the value cannot be taken apart.
@@ -607,6 +616,7 @@ function takeHooksFromLiteral(declarator: Node, isHook: (name: string) => boolea
   const bound = Array.isArray(pattern.properties) ? pattern.properties.filter(isNode) : [];
   const given = Array.isArray(value.properties) ? value.properties.filter(isNode) : [];
   if ([...bound, ...given].some((item) => !isNode(item.key) || item.computed === true)) return null;
+  if (given.some(readsItsObject)) return null;
   const namesOf = (item: Node) => isNode(item.value) ? patternBoundNames(item.value) : [];
   const taken = bound.filter((item) => namesOf(item).some(isHook));
   const keys = new Set(taken.map((item) => exportName(item.key)));
@@ -678,7 +688,7 @@ function stubForwardedHooks(
   source: Node[],
   stub: Node,
   forwarded: Set<string>,
-  code: string,
+  text: string,
 ): Node[] {
   const hookLocals = new Set([
     ...SERVER_ONLY_EXPORTS,
@@ -694,7 +704,7 @@ function stubForwardedHooks(
   const destructured = new Set(body.flatMap(destructuredNames));
   const stubOf = new Map<string, Node>();
   let prefix = "__vfServerOnly_";
-  while (code.includes(prefix)) prefix = `_${prefix}`;
+  while (text.includes(prefix)) prefix = `_${prefix}`;
   const bodiless = new Set(
     body.flatMap((statement) =>
       statement.type === "ImportDeclaration" && statement.importKind !== "type"
@@ -747,7 +757,12 @@ function stubForwardedHooks(
     return stubs;
   });
 
-  // The same hook can also be exported under another name.
+  // The same hook can also be exported under another name. One that this module
+  // calls itself is browser code too, and stays.
+  const code = body.filter((statement) =>
+    statement.type !== "ExportNamedDeclaration" || isNode(statement.declaration)
+  );
+  for (const name of moduleBindingsRead(code, new WeakSet())) stubOf.delete(name);
   for (const statement of result) {
     if (statement.type !== "ExportNamedDeclaration" || isNode(statement.source)) continue;
     for (const specifier of Array.isArray(statement.specifiers) ? statement.specifiers : []) {
@@ -830,6 +845,8 @@ function unreadAssignments(expression: unknown): Node[] {
   switch (expression.type) {
     case "AssignmentExpression":
       return [expression];
+    case "UnaryExpression":
+      return expression.operator === "void" ? unreadAssignments(expression.argument) : [];
     case "LogicalExpression":
       return unreadAssignments(expression.right);
     case "ConditionalExpression":
@@ -905,6 +922,7 @@ function emptyServerOnlyHooks(
       const name = nodeName(declaration.id);
       if (!name || !targets.has(name)) return;
       declaration.params = [];
+      if (isNode(declaration.id)) dropComments(declaration.id);
       declaration.body = structuredClone(stubs.body);
       changed = true;
       return;
@@ -918,6 +936,7 @@ function emptyServerOnlyHooks(
       if (!isNode(declarator)) continue;
       const name = nodeName(declarator.id);
       if (!name || !targets.has(name)) continue;
+      if (isNode(declarator.id)) keepOnlyJsxPragmas(declarator.id);
       declarator.init = structuredClone(stubs.init);
       changed = true;
     }
@@ -938,6 +957,7 @@ function emptyServerOnlyHooks(
       node[target] = { type: "Identifier", name: patternBoundNames(pattern)[0] };
     }
     node[value] = structuredClone(stubs.init);
+    changed = true;
   }
 
   return changed;
