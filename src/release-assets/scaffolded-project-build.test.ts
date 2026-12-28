@@ -60,7 +60,7 @@ import { getTemplate } from "../../templates/index.ts";
 import { STARTER_TEMPLATE_NAMES } from "../../templates/types.ts";
 import { createCompileProjectCss } from "./css-compile.ts";
 import { type ReleaseAssetBuildClient, runReleaseAssetBuild } from "./build-executor.ts";
-import { parseReleaseAssetManifest } from "./manifest-schema.ts";
+import { parseReleaseAssetManifest, type ReleaseAssetEntry } from "./manifest-schema.ts";
 
 const noopLogger = {
   debug: () => {},
@@ -795,9 +795,11 @@ describe("release assets: scaffolded project build", () => {
     for (const [name, specifier] of Object.entries(imports)) {
       const path = `pages/${name}.mdx`;
       assertEquals(manifest.routes[`/${name}`]?.modules, [path, "lib/counter.tsx"], specifier);
-      const page = manifest.modules[path];
+      const page: ReleaseAssetEntry | undefined = manifest.modules[path];
       assertExists(page, specifier);
-      const asset = rec.uploads.find((upload) => upload.hash === page.contentHash);
+      const asset: Recorded["uploads"][number] | undefined = rec.uploads.find((upload) =>
+        upload.hash === page.contentHash
+      );
       assertExists(asset, specifier);
       assertStringIncludes(
         new TextDecoder().decode(asset.bytes),
