@@ -149,57 +149,66 @@ describe("path validation fast path", () => {
     setPathValidationFastPathMismatchReporter(undefined);
   });
 
+  type Policy = (typeof POLICIES)[number];
+  interface Case {
+    label: string;
+    baseDir: string;
+    policy: Policy;
+    path: string;
+  }
+
+  function allCases(): Case[] {
+    const bases = [
+      { label: "base", baseDir: fixture.base },
+      { label: "linked", baseDir: fixture.linkedBase },
+      { label: "missing", baseDir: `${fixture.root}/missing-project` },
+    ];
+    return bases.flatMap(({ label, baseDir }) =>
+      POLICIES.flatMap((policy) => RELATIVE_PATHS.map((path) => ({ label, baseDir, policy, path })))
+    );
+  }
+
+  /** Whether the fast path itself answers this case rather than deferring. */
+  async function fastPathAnswers({ baseDir, policy, path }: Case): Promise<boolean> {
+    const level = policy.level ?? "normal";
+    if (!isFastPathEligible(adapter, level, policy.followSymlinks ?? false)) return false;
+    const answer = await tryFastPhysicalValidation(
+      `${baseDir}/${path}`,
+      baseDir,
+      policy.allowedDirs,
+      policy.checkExists ?? false,
+      adapter,
+    ).catch(() => undefined);
+    return answer !== undefined;
+  }
+
+  /** The general and fast outcomes for one case, described when they differ. */
+  async function describeDifference(testCase: Case): Promise<string | undefined> {
+    const options = { ...testCase.policy, baseDir: testCase.baseDir, adapter } as ValidationOptions;
+    __setPathValidationFastPathModeForTests("off");
+    const general = JSON.stringify(await outcomeOf(() => validatePath(testCase.path, options)));
+    __setPathValidationFastPathModeForTests("on");
+    const fast = JSON.stringify(await outcomeOf(() => validatePath(testCase.path, options)));
+    if (general === fast) return undefined;
+    const policy = JSON.stringify(testCase.policy);
+    return `${testCase.label} ${policy} ${testCase.path}: general=${general} fast=${fast}`;
+  }
+
   it("returns exactly what the general path returns for every path and policy", {
     ignore: isWindows,
   }, async () => {
-    const bases = [fixture.base, fixture.linkedBase, `${fixture.root}/missing-project`];
-    let compared = 0;
-    let answeredByFastPath = 0;
+    const cases = allCases();
     const differences: string[] = [];
+    let answeredByFastPath = 0;
 
-    for (const baseDir of bases) {
-      for (const policy of POLICIES) {
-        for (const path of RELATIVE_PATHS) {
-          const options = { ...policy, baseDir, adapter } as ValidationOptions;
-
-          __setPathValidationFastPathModeForTests("off");
-          const general = await outcomeOf(() => validatePath(path, options));
-          __setPathValidationFastPathModeForTests("on");
-          const fast = await outcomeOf(() => validatePath(path, options));
-          compared++;
-
-          if (
-            isFastPathEligible(adapter, policy.level ?? "normal", policy.followSymlinks ?? false)
-          ) {
-            const answer = await tryFastPhysicalValidation(
-              `${baseDir}/${path}`,
-              baseDir,
-              policy.allowedDirs,
-              policy.checkExists ?? false,
-              adapter,
-            ).catch(() => undefined);
-            if (answer !== undefined) answeredByFastPath++;
-          }
-
-          if (JSON.stringify(general) !== JSON.stringify(fast)) {
-            differences.push(
-              `${
-                baseDir === fixture.base
-                  ? "base"
-                  : baseDir === fixture.linkedBase
-                  ? "linked"
-                  : "missing"
-              } ${JSON.stringify(policy)} ${path}: general=${JSON.stringify(general)} fast=${
-                JSON.stringify(fast)
-              }`,
-            );
-          }
-        }
-      }
+    for (const testCase of cases) {
+      const difference = await describeDifference(testCase);
+      if (difference !== undefined) differences.push(difference);
+      if (await fastPathAnswers(testCase)) answeredByFastPath++;
     }
 
     assertEquals(differences, []);
-    assertEquals(compared, 3 * POLICIES.length * RELATIVE_PATHS.length);
+    assertEquals(cases.length, 3 * POLICIES.length * RELATIVE_PATHS.length);
     // Guard against a vacuous comparison: the fast path must answer often.
     assertEquals(answeredByFastPath > 200, true, `fast path answered ${answeredByFastPath}`);
   });

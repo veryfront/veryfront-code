@@ -169,6 +169,90 @@ function isCanonicalForm(path: string): boolean {
   return path.length > 0 && !path.includes("\\") && resolvePathSegments(path) === path;
 }
 
+type PathResolverFs = RuntimeAdapter["fs"] & {
+  lstat: NonNullable<RuntimeAdapter["fs"]["lstat"]>;
+  realPath: NonNullable<RuntimeAdapter["fs"]["realPath"]>;
+};
+
+/** Where the lstat walk ended: the deepest existing path and the first missing segment. */
+interface WalkResult {
+  existingPath: string;
+  missingIndex: number;
+}
+
+/**
+ * The segments of `targetPath` below `baseDir`, or undefined unless both are
+ * plain absolute paths with the target strictly inside the base. `.`/`..`,
+ * repeated or trailing separators and backslashes take the general path,
+ * which resolves them physically.
+ */
+function segmentsBelowBase(
+  targetPath: string,
+  baseDir: string,
+): { normalizedBase: string; segments: string[] } | undefined {
+  if (!isCanonicalForm(targetPath) || !targetPath.startsWith("/")) return undefined;
+  const normalizedBase = resolvePathSegments(normalizeSeparators(baseDir));
+  if (!normalizedBase.startsWith("/")) return undefined;
+  if (normalizedBase === targetPath || !isWithinDirectory(normalizedBase, targetPath)) {
+    return undefined;
+  }
+  const prefix = normalizedBase === "/" ? "/" : `${normalizedBase}/`;
+  if (!targetPath.startsWith(prefix)) return undefined;
+  return { normalizedBase, segments: targetPath.slice(prefix.length).split("/") };
+}
+
+/**
+ * Walk below the base exactly like pathTraversesSymlink. The first missing
+ * segment ends the walk; a symlink or an unexpected error returns undefined,
+ * so the general path reports it with its own ordering.
+ */
+async function walkBelowBase(
+  fs: PathResolverFs,
+  normalizedBase: string,
+  segments: readonly string[],
+): Promise<WalkResult | undefined> {
+  let existingPath = normalizedBase;
+  for (let index = 0; index < segments.length; index++) {
+    const candidate = join(existingPath, segments[index]!);
+    try {
+      if ((await fs.lstat(candidate)).isSymlink) return undefined;
+    } catch (error) {
+      return isNotFoundError(error) ? { existingPath, missingIndex: index } : undefined;
+    }
+    existingPath = candidate;
+  }
+  return { existingPath, missingIndex: -1 };
+}
+
+/**
+ * Canonical target and base: realPath of the deepest existing path plus the
+ * missing suffix (what resolveThroughExistingAncestor computes after its
+ * failing realPath calls on the missing components), and realPath of the
+ * base. Undefined on a missing base or an unexpected error.
+ */
+async function canonicalize(
+  fs: PathResolverFs,
+  walk: WalkResult,
+  segments: readonly string[],
+  baseDir: string,
+): Promise<{ canonicalPath: string; canonicalBaseDir: string } | undefined> {
+  try {
+    const canonicalExisting = normalizeSeparators(await fs.realPath(walk.existingPath));
+    const suffix = walk.missingIndex === -1 ? "" : segments.slice(walk.missingIndex).join("/");
+    const canonicalPath = resolvePathSegments(
+      suffix ? join(canonicalExisting, suffix) : canonicalExisting,
+    );
+    const canonicalBaseDir = normalizeSeparators(await fs.realPath(baseDir));
+    return { canonicalPath, canonicalBaseDir };
+  } catch {
+    return undefined;
+  }
+}
+
+function hasPathResolvers(fs: RuntimeAdapter["fs"]): fs is PathResolverFs {
+  return typeof fs.lstat === "function" && typeof fs.realPath === "function";
+}
+
 /**
  * Validate a no-follow physical path with the minimum filesystem calls, or
  * return undefined to defer to the general implementation.
@@ -181,70 +265,24 @@ export async function tryFastPhysicalValidation(
   adapter: RuntimeAdapter,
 ): Promise<ValidationResult | undefined> {
   const fs = adapter.fs;
-  const lstat = fs.lstat;
-  const realPath = fs.realPath;
-  if (typeof lstat !== "function" || typeof realPath !== "function") return undefined;
+  if (!hasPathResolvers(fs)) return undefined;
+  const below = segmentsBelowBase(targetPath, baseDir);
+  if (below === undefined) return undefined;
+  const walk = await walkBelowBase(fs, below.normalizedBase, below.segments);
+  if (walk === undefined) return undefined;
+  const canonical = await canonicalize(fs, walk, below.segments, baseDir);
+  if (canonical === undefined) return undefined;
 
-  // Only plain absolute paths: `.`/`..`, repeated or trailing separators and
-  // backslashes all take the general path, which resolves them physically.
-  if (!isCanonicalForm(targetPath) || !targetPath.startsWith("/")) return undefined;
-  const normalizedBase = resolvePathSegments(normalizeSeparators(baseDir));
-  if (!normalizedBase.startsWith("/")) return undefined;
-  if (normalizedBase === targetPath || !isWithinDirectory(normalizedBase, targetPath)) {
-    return undefined;
-  }
-
-  const prefix = normalizedBase === "/" ? "/" : `${normalizedBase}/`;
-  if (!targetPath.startsWith(prefix)) return undefined;
-  const segments = targetPath.slice(prefix.length).split("/");
-
-  // Walk below the base exactly like pathTraversesSymlink. The first missing
-  // segment ends the walk; a symlink defers to the general path, which
-  // reports SYMLINK_DETECTED with its own ordering.
-  let existingPath = normalizedBase;
-  let missingIndex = -1;
-  for (let index = 0; index < segments.length; index++) {
-    const candidate = join(existingPath, segments[index]!);
-    try {
-      if ((await lstat.call(fs, candidate)).isSymlink) return undefined;
-    } catch (error) {
-      if (isNotFoundError(error)) {
-        missingIndex = index;
-        break;
-      }
-      return undefined;
-    }
-    existingPath = candidate;
-  }
-
-  // Canonical target: realPath of the deepest existing path plus the missing
-  // suffix, which is what resolveThroughExistingAncestor computes after its
-  // failing realPath calls on the missing components.
-  let canonicalPath: string;
-  try {
-    const canonicalExisting = normalizeSeparators(await realPath.call(fs, existingPath));
-    const suffix = missingIndex === -1 ? "" : segments.slice(missingIndex).join("/");
-    canonicalPath = resolvePathSegments(
-      suffix ? join(canonicalExisting, suffix) : canonicalExisting,
-    );
-  } catch {
-    // A missing base or an unexpected error: the general path decides.
-    return undefined;
-  }
-
-  let canonicalBaseDir: string;
-  try {
-    canonicalBaseDir = normalizeSeparators(await realPath.call(fs, baseDir));
-  } catch {
-    return undefined;
-  }
-
-  const allowResult = validateAllowedDirs(canonicalPath, canonicalBaseDir, allowedDirs);
+  const allowResult = validateAllowedDirs(
+    canonical.canonicalPath,
+    canonical.canonicalBaseDir,
+    allowedDirs,
+  );
   if (!allowResult.valid) return answered(allowResult);
 
   // No symlink below the base was found. An existing target's terminal lstat
   // was not a symlink, so it exists for stat as well.
-  if (checkExists && missingIndex !== -1) {
+  if (checkExists && walk.missingIndex !== -1) {
     return answered({
       valid: false,
       error: "Path does not exist",
@@ -252,7 +290,7 @@ export async function tryFastPhysicalValidation(
     });
   }
 
-  return answered({ valid: true, canonicalPath });
+  return answered({ valid: true, canonicalPath: canonical.canonicalPath });
 }
 
 function summarize(result: ValidationResult): { valid: boolean; code?: string } {
