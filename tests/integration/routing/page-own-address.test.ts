@@ -35,6 +35,7 @@ const FILES: Record<"app" | "pages", Record<string, string>> = {
 const OTHER_FILES = {
   "components/card.snippet.mdx": "# Page snippet",
   ".veryfront/chat.mdx": "# Page chat",
+  ".veryfront/help/index.mdx": "# Page help",
   "lib/data.ts": 'export const name = "Page data";',
   "public/files/note.txt": "Page note",
 };
@@ -75,9 +76,17 @@ const dataAddresses = (name: string) => [
 ];
 
 describe("a page opens only at its own address", () => {
-  it("opens a dynamic page for the name index", async () => {
-    for (const [name, segment] of [["one", "[id]"], ["all", "[[...id]]"]] as const) {
-      const files = { ...LAYOUT, [`app/${segment}/page.tsx`]: page("item") };
+  it("opens a page of its own for the name index", async () => {
+    const home = { "app/page.tsx": page("home") };
+    for (
+      const [name, segment, others] of [
+        ["one", "[id]", {}],
+        ["all", "[[...id]]", {}],
+        ["one-home", "[id]", home],
+        ["own-home", "index", home],
+      ] as const
+    ) {
+      const files = { ...LAYOUT, ...others, [`app/${segment}/page.tsx`]: page("item") };
       const site = { name, router: "app", environment: "production", files } as const;
       await withStoredSite(site, async (request) => {
         const response = await request("/index");
@@ -153,6 +162,8 @@ describe("a page opens only at its own address", () => {
           }
           if (router === "pages" && environment === "preview") {
             assertEquals(await opens("/.veryfront/chat"), "Page chat");
+            assertEquals(await opens("/.veryfront/help"), "Page help");
+            assertEquals(await opens("/.veryfront/help/index"), false);
             assertEquals(await opens("/.veryfront/chat.js"), false);
             assertEquals(await opens("/.veryfront/chat.mdx"), false);
           }

@@ -157,7 +157,8 @@ export class MarkdownPreviewHandler extends BaseHandler {
 
       // An adapter may answer with a page, which has an address of its own.
       const isOtherFile = resolvedPath !== null &&
-        !isPageFileOf(resolvedPath, filePath.replace(/\.md$/, ""), ctx.projectDir);
+        !(resolvedPath.endsWith(".md") &&
+          isPageFileOf(resolvedPath, filePath.replace(/\.md$/, ""), ctx.projectDir));
       const hidden = isOtherFile || isHiddenPath(filePath) || isHiddenPath(admittedPath);
 
       let content: string | undefined;

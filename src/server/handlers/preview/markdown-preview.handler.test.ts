@@ -120,6 +120,8 @@ it("MarkdownPreviewHandler does not read a hidden file the resolver returns", as
     return await result.response?.text() ?? "";
   };
   assertStringIncludes(await request("docs/notes.md"), "Shown</h1>");
+  adapter.fs.files.set("/project/docs/notes.mdx", "# Component");
+  assertEquals((await request("docs/notes.mdx")).includes("Component"), false);
   // A page has an address of its own.
   assertEquals((await request("pages/docs/notes.md")).includes("Page"), false);
   assertEquals((await request("docs/.notes.md")).includes("Hidden"), false);

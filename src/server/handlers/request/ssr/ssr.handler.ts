@@ -202,12 +202,18 @@ export class SSRHandler extends BaseHandler {
     });
   }
 
-  /** Whether the project has a page for `/` itself, not a dynamic page that takes any name. */
-  private async hasHomePage(req: Request, ctx: HandlerContext): Promise<boolean> {
+  /** Whether `/index` names the home page, not a page or a dynamic value of its own. */
+  private async isHomePageIndex(req: Request, ctx: HandlerContext): Promise<boolean> {
     const resolver = this.pageResolver(ctx);
     const options = { signal: req.signal };
-    if (!await resolver.pageExists("", options)) return false;
-    return !(await resolver.resolvePage("", options)).entity.path.includes("[");
+    const fileOf = async (slug: string) =>
+      await resolver.pageExists(slug, options)
+        ? (await resolver.resolvePage(slug, options)).entity.path
+        : null;
+    const home = await fileOf("");
+    if (home === null || home.includes("[")) return false;
+    const index = await fileOf("index");
+    return index === null || index === home;
   }
 
   private setupContextAndRender(
@@ -367,8 +373,7 @@ export class SSRHandler extends BaseHandler {
         );
         if (reclassified) return reclassified;
 
-        // Where a dynamic page takes any name, `index` can be one of them.
-        if (slug === "index" && await this.hasHomePage(req, ctx)) {
+        if (slug === "index" && await this.isHomePageIndex(req, ctx)) {
           endRequest(requestId);
           return this.redirectToAddress(req, ctx, `/${url.search}`);
         }

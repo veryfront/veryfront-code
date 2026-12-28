@@ -840,12 +840,12 @@ export async function getEntityBySlug(
             let directCandidateCount = 0;
 
             if (isVeryfrontRoute) {
-              basePaths.unshift({
-                path: pathHelper.join(projectDir, normalizedSlug),
+              basePaths.unshift(...pageStems.map((stem) => ({
+                path: pathHelper.join(projectDir, stem),
                 root: projectDir,
                 virtualRoot: ".veryfront",
-              });
-              directCandidateCount = 1;
+              })));
+              directCandidateCount = pageStems.length;
             }
             logger.debug("Resolving adapter page candidates", {
               candidateCount: basePaths.length,
