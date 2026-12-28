@@ -420,6 +420,8 @@ export interface WorkerSSRWireError {
   token: string;
   sequence: number;
   error: SerializedError;
+  /** Branded render control, reduced to data before structured cloning. */
+  controlResult?: SerializedDataResult;
 }
 
 export type WorkerResponse =
