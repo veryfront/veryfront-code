@@ -34,6 +34,7 @@ import { serveModule } from "#veryfront/modules/server/module-server.ts";
 import { parseImports } from "#veryfront/transforms/esm/lexer.ts";
 import { compileContent } from "#veryfront/transforms/mdx/compiler/index.ts";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
+import { handleScriptPage } from "#veryfront/rendering/script-page-handling.ts";
 import { VERSION } from "#veryfront/utils/version.ts";
 import { FakeTime } from "#std/testing/time";
 import {
@@ -338,11 +339,45 @@ describe("modules that pages import", () => {
         Object.keys(forPage!.modules).sort(),
         Object.keys(release.manifest.modules).sort(),
       );
-      const withoutSources = await getReleaseManifestForPage(earlier.releaseId, {});
+      const withoutSources = await getReleaseManifestForPage(earlier.releaseId, {
+        adapter: denoAdapter,
+        projectDir: earlier.dir,
+        projectId: undefined,
+      });
       assertEquals(withoutSources!.modules, {});
       assertEquals(withoutSources!.css, manifest.css);
     } finally {
       setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, previous ?? "");
+    }
+  });
+
+  it("names the release's files in a script page", async () => {
+    const pagePath = `${release.dir}/pages/script.ts`;
+    await Deno.writeTextFile(pagePath, `export default () => "<p>Script</p>";`);
+    await Deno.mkdir(`${release.dir}/dist/_veryfront`, { recursive: true });
+    const previous = getHostEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG);
+    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
+    try {
+      const { html } = await handleScriptPage(
+        { entity: { path: pagePath, frontmatter: {} } } as unknown as Parameters<
+          typeof handleScriptPage
+        >[0],
+        "script",
+        {
+          mode: "production",
+          config: release.project.config,
+          projectDir: release.dir,
+          projectId: release.projectId,
+          adapter: denoAdapter,
+          releaseId: release.releaseId,
+        },
+      );
+      const { contentHash } = release.manifest.modules["components/Button.tsx"]!;
+      assertStringIncludes(html, contentHash);
+    } finally {
+      setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, previous ?? "");
+      await Deno.remove(pagePath);
+      await Deno.remove(`${release.dir}/dist`, { recursive: true });
     }
   });
 

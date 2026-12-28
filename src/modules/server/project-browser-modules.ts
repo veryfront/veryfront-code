@@ -253,7 +253,9 @@ async function limitManifestToBrowserModules(
 /** Get the release manifest that a page may describe to the browser. */
 export async function getReleaseManifestForPage(
   releaseId: string | null | undefined,
-  scope: Partial<Omit<BrowserModuleScope, "releaseId">>,
+  scope:
+    & { [key in "adapter" | "projectDir" | "projectId"]: BrowserModuleScope[key] | undefined }
+    & Partial<Omit<BrowserModuleScope, "releaseId">>,
 ): Promise<ReleaseAssetManifest | null> {
   const manifest = await getReadyManifestForRenderAsync(releaseId);
   if (!manifest) return null;

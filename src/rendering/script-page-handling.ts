@@ -56,6 +56,8 @@ interface ScriptPageOptions {
   reactPeers?: LocalReactPeerSnapshot;
   config: VeryfrontConfig;
   projectDir: string;
+  /** Without it, the page names no files of its release. */
+  projectId: string | undefined;
   adapter: RuntimeAdapter;
   params?: Record<string, string | string[]>;
   url?: URL;

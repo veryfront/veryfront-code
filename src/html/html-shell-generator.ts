@@ -286,7 +286,13 @@ async function generateHTMLShellPartsImpl(
     releaseManifest = explicitReleaseManifest === undefined
       ? await profilePhase(
         "html.release_asset_manifest",
-        () => getReleaseManifestForPage(options.releaseId, options),
+        () =>
+          getReleaseManifestForPage(options.releaseId, {
+            adapter: options.adapter,
+            projectDir: options.projectDir,
+            projectId: options.projectId,
+            config: options.config,
+          }),
       )
       : explicitReleaseManifest;
   }

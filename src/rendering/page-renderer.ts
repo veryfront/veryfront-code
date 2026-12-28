@@ -322,6 +322,7 @@ export class PageRenderer {
                     reactPeers: options?.reactPeers,
                     config: this.config,
                     projectDir: this.projectDir,
+                    projectId: options?.projectId,
                     adapter: this.adapter,
                     params: options?.params,
                     url: options?.url,

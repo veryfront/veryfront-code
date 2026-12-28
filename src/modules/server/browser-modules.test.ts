@@ -165,6 +165,21 @@ describe("browser modules", () => {
       }
     });
 
+    it("loads files from a folder that a constant names", async () => {
+      const files = {
+        "pages/index.tsx": [
+          `export default ({ n }) => {`,
+          `  const base = "../components/w/";`,
+          `  return <i onClick={() => import(base + n + ".js")} />;`,
+          `};`,
+        ].join("\n"),
+        "components/w/x.tsx": `export default () => null;`,
+        "components/w/db.ts": `export const db = 1;`,
+        "tools/find.ts": `import { db } from "../components/w/db"; export default db;`,
+      };
+      assertEquals(await collectPaths(files), ["components/w/x.tsx", "pages/index.tsx"]);
+    });
+
     it("follows every import of a loose file", async () => {
       const paths = await collectPaths({
         ...project,
