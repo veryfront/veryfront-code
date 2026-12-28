@@ -545,6 +545,19 @@ Affected exports
 
 ### Changed
 
+#### a runner process is checked against its memory budget every 50 ms
+
+With workers in runner processes (`WORKER_ISOLATION_PROCESS`), the pool now
+compares each runner with `WORKER_MEMORY_BUDGET_BYTES` every 50 ms instead of
+every 250 ms. On Linux it reads the runner's resident memory from the system
+instead of waiting for the runner's report, which comes once a second. A runner
+that allocates quickly is stopped closer to its budget. The budget itself, its
+default and the error a request gets are unchanged.
+
+Where the memory cannot be read directly, the runner's reports stay the
+measure, and a runner that stops reporting is still replaced. Set
+`WORKER_RUNNER_MEMORY_SAMPLE_INTERVAL_MS` to use another interval.
+
 #### Worker claim and lease results include an outcome
 
 When you construct typed SDK responses for `claimAgentWorkerRun`, include

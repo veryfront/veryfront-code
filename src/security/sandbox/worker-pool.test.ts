@@ -3477,6 +3477,7 @@ describe("Feature flag caching", () => {
       const [name, value] of [
         ["WORKER_MAX_POOL_SIZE", "0"],
         ["WORKER_REQUEST_TIMEOUT_MS", "Infinity"],
+        ["WORKER_RUNNER_MEMORY_SAMPLE_INTERVAL_MS", "0"],
       ] as const
     ) {
       await __resetPoolForTests();
