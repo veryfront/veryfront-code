@@ -6,4 +6,5 @@ export const INTEGRATION_SUBCOMMANDS = [
   "status",
   "connect",
   "call",
+  "disconnect",
 ] as const;
