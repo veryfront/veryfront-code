@@ -201,7 +201,7 @@ export default function Page() {
     for (const [name, header] of VISITORS) {
       it(`gives each visitor their own page: ${name}, ${environment}`, async () => {
         const files = { "pages/list.tsx": VISITOR_PAGE };
-        const site = { name: "visitor", router: "pages", environment, files } as const;
+        const site = { name: "visitor-page", router: "pages", environment, files } as const;
         await withStoredSite(site, async (request) => {
           for (const address of ["/_veryfront/page-data/list.json", "/list"]) {
             const visit = async (visitor: string, query: string) => {
