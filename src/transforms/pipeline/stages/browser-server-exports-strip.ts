@@ -3030,9 +3030,10 @@ function unreadHooks(hooks: HookText[], read: Set<string>): HookText[] {
 function sourceMapComments(ast: ASTNode): Array<{ start: number; end: number; text: string }> {
   return nodesOf((ast as { comments?: unknown }).comments).flatMap((comment) => {
     const range = rangeOf(comment);
-    const isMap = typeof comment.value === "string" &&
-      /^[#@][\t ]*sourceMappingURL=/.test(comment.value);
-    return range && isMap ? [{ ...range, text: " " }] : [];
+    const value = typeof comment.value === "string" ? comment.value : "";
+    if (!range || !/^[#@][\t ]*sourceMappingURL=/.test(value)) return [];
+    // A line break in a comment can end a statement.
+    return [{ ...range, text: /[\n\r\u2028\u2029]/.test(value) ? "\n" : " " }];
   });
 }
 

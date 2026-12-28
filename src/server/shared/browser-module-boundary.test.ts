@@ -298,6 +298,11 @@ export default function Page() { return new Shop().open(); }`;
       assertEquals(code.includes("sourceMappingURL"), false, map);
       assertEquals(await stripServerFunctions(source + map, "/project/app/page.tsx"), source + map);
     }
+    const code = await stripServerFunctions(
+      `${source}\n${hook}\nexport const a = 1/*${line.slice(2)}\n*/export const b = 2;`,
+      "/project/app/page.tsx",
+    );
+    assertEquals(code.endsWith("export const a = 1\nexport const b = 2;"), true);
     // Text that only looks like such a comment stays.
     for (const text of [`/*\n${line}*/`, `export const text = <p>\n${line}</p>;`]) {
       const code = await stripServerFunctions(
