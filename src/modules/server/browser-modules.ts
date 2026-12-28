@@ -60,7 +60,7 @@ import { classifyBrowserModuleSourcePath } from "./browser-module-admission.ts";
 import { MAX_SERVABLE_MODULE_SOURCE_BYTES } from "./module-limits.ts";
 import {
   CodeValues,
-  type ModulePathValues,
+  NO_MODULE_PATHS,
   readJsonTexts,
   type TextSource,
   toScript,
@@ -338,14 +338,11 @@ const LAST_EXTENSION = /\.[^./]+$/;
 const IMPORT_PATH = /^(?:\.{1,2}|@|\/_vf_modules)\//;
 /** How many completed addresses of a project are looked up. */
 const MAX_COMPLETED_ADDRESSES = 50_000;
+/** How many imported texts of a project are followed, and how deep in their values. */
+const MAX_TEXT_SOURCES = 1_000;
+const MAX_TEXT_PATH = 20;
 /** Code that puts addresses or scripts together. */
 const USES_VALUES = /_vf_modules|["'`<]script\b|\bscripts\b/;
-const NO_PATH_VALUES: ModulePathValues = {
-  completed: [],
-  importPaths: [],
-  scripts: [],
-  textSources: [],
-};
 const COMPLETE_ADDRESS = /\.(?:m?js|jsx|tsx?|mdx?|json|css)$/;
 /** Stands for a part of an address that is only known when the code runs. */
 const COMPUTED_PART = "\0";
@@ -697,7 +694,7 @@ async function parseFileImports(source: string): Promise<FileImports> {
     findScriptTextImports(code, statements),
   );
   const values = unknown > 0 || USES_VALUES.test(source) ? await CodeValues.parse(source) : null;
-  const { scripts, ...paths } = values?.readModulePaths() ?? NO_PATH_VALUES;
+  const { scripts, ...paths } = values?.readModulePaths() ?? NO_MODULE_PATHS;
   return {
     specifiers,
     named,
@@ -1139,6 +1136,7 @@ class BrowserModuleCollector {
     { path: string; audience: Audience; folder: string; textPath?: readonly string[] }
   > = [];
   #completed = 0;
+  #textSources = 0;
   readonly #textFiles = new Map<string, Promise<CodeValues | null>>();
   readonly #followed = new Set<string>();
   #complete = true;
@@ -1335,6 +1333,7 @@ class BrowserModuleCollector {
 
   #addTextSources(sources: readonly TextSource[], address: string, audience: Audience): void {
     for (const { specifier, path } of sources) {
+      if (path.length > MAX_TEXT_PATH || ++this.#textSources > MAX_TEXT_SOURCES) continue;
       for (const lookup of this.#lookups(specifier)) {
         const { files } = resolveImport(specifier, address, this.#paths, lookup, audience);
         for (const target of files) {

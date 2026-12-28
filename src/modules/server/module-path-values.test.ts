@@ -2,7 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { ensureDefaultParserContracts } from "#veryfront/extensions/parser/defaults.ts";
-import { CodeValues, readJsonTexts } from "./module-path-values.ts";
+import { ANY, CodeValues, readJsonTexts } from "./module-path-values.ts";
 
 async function parse(code: string): Promise<CodeValues> {
   await ensureDefaultParserContracts();
@@ -34,7 +34,8 @@ describe("module path values", () => {
         `const list=[{src:"a/b",href:"/other"}];list.map(item=>use(item.src)/*end*/)`,
         `const load=path=>use(path)/*end*/;load("a/b")`,
         `const load=(id,path)=>use(path)/*end*/;load("other","a/b")`,
-        `const load=__name(path=>use(path)/*end*/,"load");load("a/b")`,
+        `var d=Object.defineProperty;var n=(o,b)=>d(o,"name",{value:b});
+         const load=n(path=>use(path)/*end*/,"load");load("a/b")`,
         `function load(path){use(path)/*end*/}load("a/b")`,
         `const load=path=>use(path)/*end*/;["a/b"].forEach(name=>load(name))`,
         `function Widget({name}){return use(name)/*end*/}jsx(Widget,{name:"a/b",href:"/other"})`,
@@ -53,6 +54,16 @@ describe("module path values", () => {
         `export default function Page({name}){return use(name)/*end*/}
          export async function getServerData(){return {props:{name:"a/b",href:"/other"}}}`,
         `const map=new Map([["a","a/b"]]);use(map.get(name))/*end*/`,
+        `use([other,"a/b"].slice(1)[0])/*end*/`,
+        `use(["a/b"].flatMap(name=>name)[0])/*end*/`,
+        `use(["a/b"].flatMap(name=>[other,name])[1])/*end*/`,
+        `use([other].concat("a/b")[1])/*end*/`,
+        `use(Object.values({x:"a/b"})[0])/*end*/`,
+        `list?.map(name=>use(name)/*end*/);const list=["a/b"]`,
+        `const [name,setName]=useState(null);use(name)/*end*/;setName("a/b")`,
+        `const [name,setName]=React.useState();use(name)/*end*/;setName(()=>"a/b")`,
+        `function Widget({href,...rest}){return use(rest.name)/*end*/}
+         jsx(Widget,{name:"a/b",href:"/other"})`,
       ]
     ) {
       assertEquals(await readUsed(code), ["a/b"], code);
@@ -76,6 +87,17 @@ describe("module path values", () => {
         `use(value.get?.("other"))/*end*/`,
         `use(tag\`other\`)/*end*/`,
         `const code="const path='other'";use(path)/*end*/`,
+        `const cache={file:"other",get(key){return names[key]}};use(cache.get(name))/*end*/`,
+        `const load=run(path=>use(path)/*end*/,"job");load("other")`,
+        `function Widget({name}){return use(name)/*end*/}const doc={createElement};
+         doc.createElement(Widget,{name:"other"})`,
+        `const {id,...rest}={id:"other"};use(rest[key])/*end*/`,
+        `const {id,...rest}={id:"other"};use(rest.id)/*end*/`,
+        `const [id,...rest]=["other"];use(rest[0])/*end*/`,
+        `use("other".slice(0,2))/*end*/`,
+        `use(["other"].slice(1).length)/*end*/`,
+        `use([...["other"]].length)/*end*/`,
+        `const [name,setName]=useState();use(name)/*end*/;store.setName("other")`,
       ]
     ) {
       assertEquals(await readUsed(code), [], code);
@@ -130,7 +152,7 @@ describe("module path values", () => {
     ]]);
     const json = JSON.stringify({ id: "id", posts: [{ content: "help" }] });
     assertEquals(readJsonTexts(json, ["default", "id"]), ["id"]);
-    assertEquals(readJsonTexts(json, ["posts", "*", "content"]), ["help"]);
+    assertEquals(readJsonTexts(json, ["posts", ANY, "content"]), ["help"]);
     assertEquals(readJsonTexts("{", ["id"]), []);
   });
 
@@ -149,6 +171,8 @@ describe("module path values", () => {
         nested,
         `const ${chain};use(x0)/*end*/`,
         many,
+        `use(a${".b".repeat(20_000)})/*end*/`,
+        `import{q}from"./q";use(\`${"${q}".repeat(20_000)}\`)/*end*/`,
         `use("${"(".repeat(4_000)}")/*end*/`,
       ]
     ) {

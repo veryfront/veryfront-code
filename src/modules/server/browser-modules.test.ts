@@ -752,6 +752,18 @@ describe("browser modules", () => {
     );
   });
 
+  it("ends for script texts that import each other", async () => {
+    assertEquals(
+      await collectPaths({
+        "pages/index.tsx": `import { x } from "../lib/a";
+          export default () => <script type="module">{x}</script>;`,
+        "lib/a.ts": `import { y } from "./b"; export const x = y.k;`,
+        "lib/b.ts": `import { x } from "./a"; export const y = x.k;`,
+      }),
+      ["lib/a.ts", "lib/b.ts", "pages/index.tsx"],
+    );
+  });
+
   it("lists the other files when the browser cannot load a page", async () => {
     const loader = `export async function getServerData() { return { props: { a } }; }
       export default () => null;`;

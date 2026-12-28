@@ -194,6 +194,8 @@ When a page completes a module address in code, such as
 `"/_vf_modules/widgets/" + name + ".js"`, the matching files in that folder are
 public. Do not put server code in it. On published sites, `name` can contain a `/`
 only if the code of the page writes it as a whole string, such as `"tabs/main"`.
+Every file that such a list of strings names is public, also when the page shows only
+some of them.
 
 ## Generated directories
 
