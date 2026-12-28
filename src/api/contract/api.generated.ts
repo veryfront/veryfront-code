@@ -16765,6 +16765,75 @@ export interface components {
       } | null;
       created_at?: string;
       updated_at?: string;
+      /** @description Newest deployment serving a release in the deployed or completed state, or null when none is served or the caller lacks project.releases.read. */
+      active_deployment: {
+        /**
+         * Format: uuid
+         * @description Persistent UUID of the deployment attempt.
+         */
+        id: string;
+        /**
+         * Format: uuid
+         * @description UUID of the environment targeted by this deployment.
+         */
+        environment_id: string;
+        /**
+         * Format: uuid
+         * @description UUID of the release targeted by this deployment.
+         */
+        release_id: string;
+        /**
+         * Format: date-time
+         * @description When the deployment attempt was created, if recorded.
+         * @example 2026-01-01T00:00:00.123Z
+         */
+        created_at?: string;
+        /**
+         * Format: date-time
+         * @description When the deployment attempt last changed, if recorded.
+         * @example 2026-01-01T00:00:00.123Z
+         */
+        updated_at?: string;
+        /**
+         * @description Outcome of the deployment attempt, independent of the release phases.
+         * @enum {string}
+         */
+        status: "deployed";
+      } | null;
+      /** @description Stored platform hostname for the environment, or null if unassigned. */
+      hostname: string | null;
+      /** @description Stored domain assignments in the same order as domains. */
+      domain_metadata: {
+        /**
+         * Format: uuid
+         * @description Persistent UUID of the domain assignment.
+         */
+        id: string;
+        /** @description Hostname assigned to the environment. */
+        domain: string;
+        /**
+         * Format: uuid
+         * @description UUID of the environment the domain is assigned to.
+         */
+        environment_id: string;
+        /**
+         * Format: uuid
+         * @description UUID of the project that owns the environment.
+         */
+        project_id: string;
+        /**
+         * Format: date-time
+         * @description When the domain assignment was created, or null if unrecorded.
+         * @example 2026-01-01T00:00:00.123Z
+         */
+        created_at: string | null;
+        /**
+         * Format: date-time
+         * @description When the domain assignment last changed, or null if unrecorded.
+         * @example 2026-01-01T00:00:00.123Z
+         */
+        updated_at: string | null;
+      }[];
     };
     ProjectConnectionList: components["schemas"]["ConnectionList"] & {
       /** @description Interactive users see their own private project-user connections and shared project connections in the selected project. Noninteractive callers see only shared project connections. An integration filter restricts both connection scopes. */
@@ -47711,6 +47780,49 @@ export interface operations {
               }[];
               created_at: string;
               updated_at: string;
+              /** @description The same expression as schedule. */
+              cron: string;
+              /** @description The runtime target and its environment or preview branch, if any. */
+              runtime_target: {
+                /** @enum {string} */
+                kind: "main_branch" | "environment" | "preview_branch";
+                /** Format: uuid */
+                environment_id: string | null;
+                /** Format: uuid */
+                branch_id: string | null;
+              };
+              /** @description The same overlap policy as concurrency_policy. */
+              concurrency: {
+                policy: string;
+              };
+              /**
+               * Format: date-time
+               * @description Next fire time in UTC, calculated from the cron expression and timezone. Null for paused, deleting or completed schedules, when the run limit is reached, or when no next fire can be calculated.
+               * @example 2026-01-01T00:00:00.123Z
+               */
+              next_run_at: string | null;
+              /** @description Evaluated schedule health, separate from the configured staleness budget. */
+              health_status: {
+                /**
+                 * @description Current schedule health. A fire skipped pending owner action is unknown.
+                 * @enum {string}
+                 */
+                state: "healthy" | "stale" | "failed" | "ignored" | "unknown";
+                /**
+                 * Format: date-time
+                 * @description UTC time when the API evaluated schedule health.
+                 * @example 2026-01-01T00:00:00.123Z
+                 */
+                evaluated_at: string;
+                /** @description Seconds since the health baseline when the classifier reports a stale age, otherwise null. */
+                age_seconds: number | null;
+                /**
+                 * Format: date-time
+                 * @description Latest persisted run start in UTC. Null when no start is recorded, even after a scheduled fire.
+                 * @example 2026-01-01T00:00:00.123Z
+                 */
+                last_run_at: string | null;
+              };
             }[];
             page_info: components["schemas"]["PageInfo"] & unknown;
           };
@@ -47947,6 +48059,49 @@ export interface operations {
               }[];
               created_at: string;
               updated_at: string;
+              /** @description The same expression as schedule. */
+              cron: string;
+              /** @description The runtime target and its environment or preview branch, if any. */
+              runtime_target: {
+                /** @enum {string} */
+                kind: "main_branch" | "environment" | "preview_branch";
+                /** Format: uuid */
+                environment_id: string | null;
+                /** Format: uuid */
+                branch_id: string | null;
+              };
+              /** @description The same overlap policy as concurrency_policy. */
+              concurrency: {
+                policy: string;
+              };
+              /**
+               * Format: date-time
+               * @description Next fire time in UTC, calculated from the cron expression and timezone. Null for paused, deleting or completed schedules, when the run limit is reached, or when no next fire can be calculated.
+               * @example 2026-01-01T00:00:00.123Z
+               */
+              next_run_at: string | null;
+              /** @description Evaluated schedule health, separate from the configured staleness budget. */
+              health_status: {
+                /**
+                 * @description Current schedule health. A fire skipped pending owner action is unknown.
+                 * @enum {string}
+                 */
+                state: "healthy" | "stale" | "failed" | "ignored" | "unknown";
+                /**
+                 * Format: date-time
+                 * @description UTC time when the API evaluated schedule health.
+                 * @example 2026-01-01T00:00:00.123Z
+                 */
+                evaluated_at: string;
+                /** @description Seconds since the health baseline when the classifier reports a stale age, otherwise null. */
+                age_seconds: number | null;
+                /**
+                 * Format: date-time
+                 * @description Latest persisted run start in UTC. Null when no start is recorded, even after a scheduled fire.
+                 * @example 2026-01-01T00:00:00.123Z
+                 */
+                last_run_at: string | null;
+              };
             };
           };
         };
@@ -48036,6 +48191,49 @@ export interface operations {
               }[];
               created_at: string;
               updated_at: string;
+              /** @description The same expression as schedule. */
+              cron: string;
+              /** @description The runtime target and its environment or preview branch, if any. */
+              runtime_target: {
+                /** @enum {string} */
+                kind: "main_branch" | "environment" | "preview_branch";
+                /** Format: uuid */
+                environment_id: string | null;
+                /** Format: uuid */
+                branch_id: string | null;
+              };
+              /** @description The same overlap policy as concurrency_policy. */
+              concurrency: {
+                policy: string;
+              };
+              /**
+               * Format: date-time
+               * @description Next fire time in UTC, calculated from the cron expression and timezone. Null for paused, deleting or completed schedules, when the run limit is reached, or when no next fire can be calculated.
+               * @example 2026-01-01T00:00:00.123Z
+               */
+              next_run_at: string | null;
+              /** @description Evaluated schedule health, separate from the configured staleness budget. */
+              health_status: {
+                /**
+                 * @description Current schedule health. A fire skipped pending owner action is unknown.
+                 * @enum {string}
+                 */
+                state: "healthy" | "stale" | "failed" | "ignored" | "unknown";
+                /**
+                 * Format: date-time
+                 * @description UTC time when the API evaluated schedule health.
+                 * @example 2026-01-01T00:00:00.123Z
+                 */
+                evaluated_at: string;
+                /** @description Seconds since the health baseline when the classifier reports a stale age, otherwise null. */
+                age_seconds: number | null;
+                /**
+                 * Format: date-time
+                 * @description Latest persisted run start in UTC. Null when no start is recorded, even after a scheduled fire.
+                 * @example 2026-01-01T00:00:00.123Z
+                 */
+                last_run_at: string | null;
+              };
             };
           };
         };
@@ -48446,6 +48644,49 @@ export interface operations {
             created_at: string;
             /** @description Last update timestamp. */
             updated_at: string;
+            /** @description The same expression as schedule. */
+            cron: string;
+            /** @description The runtime target and its environment or preview branch, if any. */
+            runtime_target: {
+              /** @enum {string} */
+              kind: "main_branch" | "environment" | "preview_branch";
+              /** Format: uuid */
+              environment_id: string | null;
+              /** Format: uuid */
+              branch_id: string | null;
+            };
+            /** @description The same overlap policy as concurrency_policy. */
+            concurrency: {
+              policy: string;
+            };
+            /**
+             * Format: date-time
+             * @description Next fire time in UTC, calculated from the cron expression and timezone. Null for paused, deleting or completed schedules, when the run limit is reached, or when no next fire can be calculated.
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            next_run_at: string | null;
+            /** @description Evaluated schedule health, separate from the configured staleness budget. */
+            health_status: {
+              /**
+               * @description Current schedule health. A fire skipped pending owner action is unknown.
+               * @enum {string}
+               */
+              state: "healthy" | "stale" | "failed" | "ignored" | "unknown";
+              /**
+               * Format: date-time
+               * @description UTC time when the API evaluated schedule health.
+               * @example 2026-01-01T00:00:00.123Z
+               */
+              evaluated_at: string;
+              /** @description Seconds since the health baseline when the classifier reports a stale age, otherwise null. */
+              age_seconds: number | null;
+              /**
+               * Format: date-time
+               * @description Latest persisted run start in UTC. Null when no start is recorded, even after a scheduled fire.
+               * @example 2026-01-01T00:00:00.123Z
+               */
+              last_run_at: string | null;
+            };
           };
         };
       };
@@ -48808,6 +49049,49 @@ export interface operations {
             created_at: string;
             /** @description Last update timestamp. */
             updated_at: string;
+            /** @description The same expression as schedule. */
+            cron: string;
+            /** @description The runtime target and its environment or preview branch, if any. */
+            runtime_target: {
+              /** @enum {string} */
+              kind: "main_branch" | "environment" | "preview_branch";
+              /** Format: uuid */
+              environment_id: string | null;
+              /** Format: uuid */
+              branch_id: string | null;
+            };
+            /** @description The same overlap policy as concurrency_policy. */
+            concurrency: {
+              policy: string;
+            };
+            /**
+             * Format: date-time
+             * @description Next fire time in UTC, calculated from the cron expression and timezone. Null for paused, deleting or completed schedules, when the run limit is reached, or when no next fire can be calculated.
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            next_run_at: string | null;
+            /** @description Evaluated schedule health, separate from the configured staleness budget. */
+            health_status: {
+              /**
+               * @description Current schedule health. A fire skipped pending owner action is unknown.
+               * @enum {string}
+               */
+              state: "healthy" | "stale" | "failed" | "ignored" | "unknown";
+              /**
+               * Format: date-time
+               * @description UTC time when the API evaluated schedule health.
+               * @example 2026-01-01T00:00:00.123Z
+               */
+              evaluated_at: string;
+              /** @description Seconds since the health baseline when the classifier reports a stale age, otherwise null. */
+              age_seconds: number | null;
+              /**
+               * Format: date-time
+               * @description Latest persisted run start in UTC. Null when no start is recorded, even after a scheduled fire.
+               * @example 2026-01-01T00:00:00.123Z
+               */
+              last_run_at: string | null;
+            };
           };
         };
       };

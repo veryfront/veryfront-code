@@ -2,7 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertInstanceOf, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { VeryfrontError } from "veryfront/errors";
-import type { IntegrationClient } from "veryfront/integrations";
+import type { IntegrationClient, IntegrationClientConnection } from "veryfront/integrations";
 import { setJsonMode } from "../../shared/json-output.ts";
 import { handleIntegrationCommand } from "./handler.ts";
 
@@ -278,6 +278,91 @@ describe("integration subcommand usage", () => {
       );
       assertEquals(resolutions, 1);
     });
+  }
+});
+
+describe("integration connection inventory output", () => {
+  const connections: IntegrationClientConnection[] = [
+    {
+      id: "connection-a",
+      integration: "github",
+      connection_generation_id: "generation-a",
+      scope: "user",
+      status: "connected",
+    },
+    {
+      id: "connection-b",
+      integration: "github",
+      connection_generation_id: "generation-b",
+      scope: "project",
+      status: "expired",
+    },
+    {
+      id: "connection-c",
+      integration: "github",
+      connection_generation_id: "generation-c",
+      scope: "user",
+      status: "disconnected",
+    },
+  ];
+  for (const json of [false, true]) {
+    for (const rows of [connections, []]) {
+      it(`prints ${rows.length} connections (json=${json}) without extra requests or exits`, async () => {
+        const output: string[] = [];
+        const prior = console.log;
+        let calls = 0, disposed = 0;
+        console.log = (value) => output.push(String(value));
+        setJsonMode(json);
+        try {
+          await handleIntegrationCommand({ _: ["integration", "connections", "github"], json }, {
+            resolveConfig: () =>
+              Promise.resolve({
+                apiUrl: "https://api.example.test",
+                apiToken: "synthetic-token",
+                projectSlug: "explicit",
+              }),
+            createClient: () =>
+              Promise.resolve({
+                project: { slug: "explicit" },
+                listConnections: async function* (target: string) {
+                  assertEquals(target, "github");
+                  calls++;
+                  yield* rows;
+                },
+              } as unknown as IntegrationClient),
+            registerSignals: () => () => {
+              disposed++;
+            },
+            exit: () => {
+              throw new Error("unexpected exit");
+            },
+          });
+          let expected: string[];
+          if (json) {
+            expected = [JSON.stringify(
+              { success: true, command: "integration", data: { connections: rows } },
+              null,
+              2,
+            )];
+          } else if (rows.length) {
+            expected = [
+              "connection-a  user  connected",
+              "connection-b  project  expired",
+              "connection-c  user  disconnected",
+            ];
+          } else {
+            expected = [
+              "No connections found. Run veryfront integration connect github --project explicit to connect.",
+            ];
+          }
+          assertEquals(output, expected);
+          assertEquals([calls, disposed], [1, 1]);
+        } finally {
+          console.log = prior;
+          setJsonMode(false);
+        }
+      });
+    }
   }
 });
 

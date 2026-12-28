@@ -737,6 +737,9 @@ function childCatalogErrorReason(failure?: { status?: number }): string {
   return "could not be read";
 }
 
+/** The diagnostic lists project tools and belongs in the server log only. */
+export class UnknownConfiguredToolsError extends Error {}
+
 function throwUnknownConfiguredToolsError(
   unknownToolNames: string[],
   availableLocalToolNames: Iterable<string>,
@@ -760,6 +763,7 @@ function throwUnknownConfiguredToolsError(
           registeredMcpServerToolCatalog,
         ),
     }),
+    UnknownConfiguredToolsError,
   );
 }
 

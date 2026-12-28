@@ -2,7 +2,7 @@
   "repository": "veryfront/veryfront-api",
   "commit": "fb5d835c1059cc9ca35b17a4e55328abd457e182",
   "path": "src/api/contracts/generated/openapi.sdk.json",
-  "sha256": "9987669d82117704838c96fd5e607a04dd1547659f9501344cc2bd6cfdf398f7",
+  "sha256": "3d382ce81c32ce9e0ff46627184b1ca4eb96b9aa8d89fdb6ae5af071948243c1",
   "baseSha256": "60519b7bbd35c57f0b8c1781643581162db007a6d7b5c96e302c46a2efc67d32",
   "toolTargets": {
     "repository": "veryfront/veryfront-api",
@@ -83,5 +83,21 @@
     "path": "src/api/contracts/generated/openapi.sdk.json",
     "sourceSha256": "cce14425b009125ddb837781b8723ab4bbb8c1ed7543882b681599d1d3f9ac66",
     "change": "Add the 16 optional request_snapshot aliases to numeric and exact worker claims and lease renewals. Omit the integration_connection_bindings default so the generated alias stays optional. The source includes toolApproval under both config spellings. Only agent_config gains it here because the older agentConfig schema stays pinned."
+  },
+  "scheduleResponses": {
+    "repository": "veryfront/veryfront-api",
+    "pullRequest": 10374,
+    "commit": "3587464e615bd6da70e35f6546625c04b67ca2e2",
+    "path": "src/api/contracts/generated/openapi.sdk.json",
+    "sourceSha256": "e0db6eb05a6a753aa12c2b4966326b7e6d674247b467fa2a51a5a99028ac7b01",
+    "change": "Add cron, runtime_target, concurrency, next_run_at and health_status to list, get, update and create schedule responses; retain health.max_staleness_seconds and keep the already pinned 200 reuse schema equal to 201."
+  },
+  "environmentServingMetadata": {
+    "repository": "veryfront/veryfront-api",
+    "pullRequest": 10462,
+    "commit": "53392da55fbcc39bc34912c4e1a71a551e7e08af",
+    "path": "src/api/contracts/generated/openapi.sdk.json",
+    "sourceSha256": "e56d82d2714d0586164bda5a01390382e91fb4c3b2a08fe25eeec0857d73a24e",
+    "change": "Apply only active_deployment, hostname and domain_metadata, including their required entries, on Environment. All four environment response operations reference this schema."
   }
 }

@@ -25,7 +25,7 @@ import {
 } from "../runtime/application-inference-admission.ts";
 import { AgentRuntime, RunResumeSessionManager } from "../index.ts";
 import { createEphemeralAgent } from "../factory.ts";
-import { tool } from "#veryfront/tool";
+import { tool, toolRegistry } from "#veryfront/tool";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { registerSkill, skillRegistryInternal } from "#veryfront/skill/registry.ts";
 import { getEffectiveAgentSystem } from "../runtime/effective-agent-system.ts";
@@ -1835,6 +1835,37 @@ describe("agent/ag-ui-handler", () => {
     const searchFirst = { type: "tool", toolName: "veryfront__search_knowledge" };
     assertEquals(toolChoices, [searchFirst, undefined]);
     assertEquals(captured, [searchFirst, undefined]);
+  });
+
+  it("keeps configured and available tool names out of a public run error", async () => {
+    const calls: unknown[] = [];
+    toolRegistry.register(
+      "project-lookup",
+      tool({
+        id: "project-lookup",
+        description: "Look up a project",
+        inputSchema: defineSchema((v) => v.object({}))(),
+        execute: () => ({}),
+      }),
+    );
+    try {
+      const agent = createEphemeralAgent({
+        id: "ag-ui-unknown-tool",
+        system: "Help.",
+        tools: { projectLookup: true },
+        resolveModelTransport: () =>
+          Promise.resolve({ model: createKnowledgeSearchProbeModel(calls, ["answer"]) }),
+      });
+      const response = await createAgUiHandler({ agent })(agUiRequest());
+      const body = await response.text();
+      const error = parseSseFrames(body).find((frame) => frame.event === "RunError");
+      assertEquals(error?.payload.message, "An agent tool is not configured correctly.");
+      assertEquals(body.includes("project-lookup"), false);
+      assertEquals(body.includes("projectLookup"), false);
+      assertEquals(calls, []);
+    } finally {
+      toolRegistry.delete("project-lookup");
+    }
   });
 
   it("fails a deployed run whose agent names platform tools it cannot load", async () => {

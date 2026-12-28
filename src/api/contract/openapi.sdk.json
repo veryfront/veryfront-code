@@ -17091,6 +17091,116 @@
           },
           "updated_at": {
             "type": "string"
+          },
+          "active_deployment": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "description": "Persistent UUID of the deployment attempt."
+              },
+              "environment_id": {
+                "type": "string",
+                "format": "uuid",
+                "description": "UUID of the environment targeted by this deployment."
+              },
+              "release_id": {
+                "type": "string",
+                "format": "uuid",
+                "description": "UUID of the release targeted by this deployment."
+              },
+              "created_at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "When the deployment attempt was created, if recorded.",
+                "example": "2026-01-01T00:00:00.123Z"
+              },
+              "updated_at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "When the deployment attempt last changed, if recorded.",
+                "example": "2026-01-01T00:00:00.123Z"
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "deployed"
+                ],
+                "description": "Outcome of the deployment attempt, independent of the release phases."
+              }
+            },
+            "required": [
+              "id",
+              "environment_id",
+              "release_id",
+              "status"
+            ],
+            "description": "Newest deployment serving a release in the deployed or completed state, or null when none is served or the caller lacks project.releases.read."
+          },
+          "hostname": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Stored platform hostname for the environment, or null if unassigned."
+          },
+          "domain_metadata": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "description": "Persistent UUID of the domain assignment."
+                },
+                "domain": {
+                  "type": "string",
+                  "description": "Hostname assigned to the environment."
+                },
+                "environment_id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "description": "UUID of the environment the domain is assigned to."
+                },
+                "project_id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "description": "UUID of the project that owns the environment."
+                },
+                "created_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time",
+                  "description": "When the domain assignment was created, or null if unrecorded.",
+                  "example": "2026-01-01T00:00:00.123Z"
+                },
+                "updated_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time",
+                  "description": "When the domain assignment last changed, or null if unrecorded.",
+                  "example": "2026-01-01T00:00:00.123Z"
+                }
+              },
+              "required": [
+                "id",
+                "domain",
+                "environment_id",
+                "project_id",
+                "created_at",
+                "updated_at"
+              ]
+            },
+            "description": "Stored domain assignments in the same order as domains."
           }
         },
         "required": [
@@ -17099,7 +17209,10 @@
           "project_id",
           "protected",
           "domains",
-          "environment_variables"
+          "environment_variables",
+          "active_deployment",
+          "hostname",
+          "domain_metadata"
         ]
       },
       "ProjectConnectionList": {
@@ -100738,6 +100851,113 @@
                           },
                           "updated_at": {
                             "type": "string"
+                          },
+                          "cron": {
+                            "type": "string",
+                            "description": "The same expression as schedule."
+                          },
+                          "runtime_target": {
+                            "type": "object",
+                            "properties": {
+                              "kind": {
+                                "type": "string",
+                                "enum": [
+                                  "main_branch",
+                                  "environment",
+                                  "preview_branch"
+                                ]
+                              },
+                              "environment_id": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ],
+                                "format": "uuid"
+                              },
+                              "branch_id": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ],
+                                "format": "uuid"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "environment_id",
+                              "branch_id"
+                            ],
+                            "additionalProperties": false,
+                            "description": "The runtime target and its environment or preview branch, if any."
+                          },
+                          "concurrency": {
+                            "type": "object",
+                            "properties": {
+                              "policy": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "policy"
+                            ],
+                            "additionalProperties": false,
+                            "description": "The same overlap policy as concurrency_policy."
+                          },
+                          "next_run_at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time",
+                            "description": "Next fire time in UTC, calculated from the cron expression and timezone. Null for paused, deleting or completed schedules, when the run limit is reached, or when no next fire can be calculated.",
+                            "example": "2026-01-01T00:00:00.123Z"
+                          },
+                          "health_status": {
+                            "type": "object",
+                            "properties": {
+                              "state": {
+                                "type": "string",
+                                "enum": [
+                                  "healthy",
+                                  "stale",
+                                  "failed",
+                                  "ignored",
+                                  "unknown"
+                                ],
+                                "description": "Current schedule health. A fire skipped pending owner action is unknown."
+                              },
+                              "evaluated_at": {
+                                "type": "string",
+                                "format": "date-time",
+                                "description": "UTC time when the API evaluated schedule health.",
+                                "example": "2026-01-01T00:00:00.123Z"
+                              },
+                              "age_seconds": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ],
+                                "minimum": 0,
+                                "description": "Seconds since the health baseline when the classifier reports a stale age, otherwise null."
+                              },
+                              "last_run_at": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ],
+                                "format": "date-time",
+                                "description": "Latest persisted run start in UTC. Null when no start is recorded, even after a scheduled fire.",
+                                "example": "2026-01-01T00:00:00.123Z"
+                              }
+                            },
+                            "required": [
+                              "state",
+                              "evaluated_at",
+                              "age_seconds",
+                              "last_run_at"
+                            ],
+                            "additionalProperties": false,
+                            "description": "Evaluated schedule health, separate from the configured staleness budget."
                           }
                         },
                         "required": [
@@ -100773,7 +100993,12 @@
                           "last_failure_run_id",
                           "created_by",
                           "created_at",
-                          "updated_at"
+                          "updated_at",
+                          "cron",
+                          "runtime_target",
+                          "concurrency",
+                          "next_run_at",
+                          "health_status"
                         ],
                         "additionalProperties": false
                       },
@@ -101409,6 +101634,113 @@
                         },
                         "updated_at": {
                           "type": "string"
+                        },
+                        "cron": {
+                          "type": "string",
+                          "description": "The same expression as schedule."
+                        },
+                        "runtime_target": {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "enum": [
+                                "main_branch",
+                                "environment",
+                                "preview_branch"
+                              ]
+                            },
+                            "environment_id": {
+                              "type": [
+                                "string",
+                                "null"
+                              ],
+                              "format": "uuid"
+                            },
+                            "branch_id": {
+                              "type": [
+                                "string",
+                                "null"
+                              ],
+                              "format": "uuid"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "environment_id",
+                            "branch_id"
+                          ],
+                          "additionalProperties": false,
+                          "description": "The runtime target and its environment or preview branch, if any."
+                        },
+                        "concurrency": {
+                          "type": "object",
+                          "properties": {
+                            "policy": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "policy"
+                          ],
+                          "additionalProperties": false,
+                          "description": "The same overlap policy as concurrency_policy."
+                        },
+                        "next_run_at": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time",
+                          "description": "Next fire time in UTC, calculated from the cron expression and timezone. Null for paused, deleting or completed schedules, when the run limit is reached, or when no next fire can be calculated.",
+                          "example": "2026-01-01T00:00:00.123Z"
+                        },
+                        "health_status": {
+                          "type": "object",
+                          "properties": {
+                            "state": {
+                              "type": "string",
+                              "enum": [
+                                "healthy",
+                                "stale",
+                                "failed",
+                                "ignored",
+                                "unknown"
+                              ],
+                              "description": "Current schedule health. A fire skipped pending owner action is unknown."
+                            },
+                            "evaluated_at": {
+                              "type": "string",
+                              "format": "date-time",
+                              "description": "UTC time when the API evaluated schedule health.",
+                              "example": "2026-01-01T00:00:00.123Z"
+                            },
+                            "age_seconds": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ],
+                              "minimum": 0,
+                              "description": "Seconds since the health baseline when the classifier reports a stale age, otherwise null."
+                            },
+                            "last_run_at": {
+                              "type": [
+                                "string",
+                                "null"
+                              ],
+                              "format": "date-time",
+                              "description": "Latest persisted run start in UTC. Null when no start is recorded, even after a scheduled fire.",
+                              "example": "2026-01-01T00:00:00.123Z"
+                            }
+                          },
+                          "required": [
+                            "state",
+                            "evaluated_at",
+                            "age_seconds",
+                            "last_run_at"
+                          ],
+                          "additionalProperties": false,
+                          "description": "Evaluated schedule health, separate from the configured staleness budget."
                         }
                       },
                       "required": [
@@ -101444,7 +101776,12 @@
                         "last_failure_run_id",
                         "created_by",
                         "created_at",
-                        "updated_at"
+                        "updated_at",
+                        "cron",
+                        "runtime_target",
+                        "concurrency",
+                        "next_run_at",
+                        "health_status"
                       ],
                       "additionalProperties": false,
                       "description": "The created schedule. New schedules are active by default."
@@ -101844,6 +102181,113 @@
                         },
                         "updated_at": {
                           "type": "string"
+                        },
+                        "cron": {
+                          "type": "string",
+                          "description": "The same expression as schedule."
+                        },
+                        "runtime_target": {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "enum": [
+                                "main_branch",
+                                "environment",
+                                "preview_branch"
+                              ]
+                            },
+                            "environment_id": {
+                              "type": [
+                                "string",
+                                "null"
+                              ],
+                              "format": "uuid"
+                            },
+                            "branch_id": {
+                              "type": [
+                                "string",
+                                "null"
+                              ],
+                              "format": "uuid"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "environment_id",
+                            "branch_id"
+                          ],
+                          "additionalProperties": false,
+                          "description": "The runtime target and its environment or preview branch, if any."
+                        },
+                        "concurrency": {
+                          "type": "object",
+                          "properties": {
+                            "policy": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "policy"
+                          ],
+                          "additionalProperties": false,
+                          "description": "The same overlap policy as concurrency_policy."
+                        },
+                        "next_run_at": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time",
+                          "description": "Next fire time in UTC, calculated from the cron expression and timezone. Null for paused, deleting or completed schedules, when the run limit is reached, or when no next fire can be calculated.",
+                          "example": "2026-01-01T00:00:00.123Z"
+                        },
+                        "health_status": {
+                          "type": "object",
+                          "properties": {
+                            "state": {
+                              "type": "string",
+                              "enum": [
+                                "healthy",
+                                "stale",
+                                "failed",
+                                "ignored",
+                                "unknown"
+                              ],
+                              "description": "Current schedule health. A fire skipped pending owner action is unknown."
+                            },
+                            "evaluated_at": {
+                              "type": "string",
+                              "format": "date-time",
+                              "description": "UTC time when the API evaluated schedule health.",
+                              "example": "2026-01-01T00:00:00.123Z"
+                            },
+                            "age_seconds": {
+                              "type": [
+                                "integer",
+                                "null"
+                              ],
+                              "minimum": 0,
+                              "description": "Seconds since the health baseline when the classifier reports a stale age, otherwise null."
+                            },
+                            "last_run_at": {
+                              "type": [
+                                "string",
+                                "null"
+                              ],
+                              "format": "date-time",
+                              "description": "Latest persisted run start in UTC. Null when no start is recorded, even after a scheduled fire.",
+                              "example": "2026-01-01T00:00:00.123Z"
+                            }
+                          },
+                          "required": [
+                            "state",
+                            "evaluated_at",
+                            "age_seconds",
+                            "last_run_at"
+                          ],
+                          "additionalProperties": false,
+                          "description": "Evaluated schedule health, separate from the configured staleness budget."
                         }
                       },
                       "required": [
@@ -101879,7 +102323,12 @@
                         "last_failure_run_id",
                         "created_by",
                         "created_at",
-                        "updated_at"
+                        "updated_at",
+                        "cron",
+                        "runtime_target",
+                        "concurrency",
+                        "next_run_at",
+                        "health_status"
                       ],
                       "additionalProperties": false,
                       "description": "The created schedule. New schedules are active by default."
@@ -102799,6 +103248,113 @@
                     "updated_at": {
                       "type": "string",
                       "description": "Last update timestamp."
+                    },
+                    "cron": {
+                      "type": "string",
+                      "description": "The same expression as schedule."
+                    },
+                    "runtime_target": {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "main_branch",
+                            "environment",
+                            "preview_branch"
+                          ]
+                        },
+                        "environment_id": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "uuid"
+                        },
+                        "branch_id": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "uuid"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "environment_id",
+                        "branch_id"
+                      ],
+                      "additionalProperties": false,
+                      "description": "The runtime target and its environment or preview branch, if any."
+                    },
+                    "concurrency": {
+                      "type": "object",
+                      "properties": {
+                        "policy": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "policy"
+                      ],
+                      "additionalProperties": false,
+                      "description": "The same overlap policy as concurrency_policy."
+                    },
+                    "next_run_at": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "format": "date-time",
+                      "description": "Next fire time in UTC, calculated from the cron expression and timezone. Null for paused, deleting or completed schedules, when the run limit is reached, or when no next fire can be calculated.",
+                      "example": "2026-01-01T00:00:00.123Z"
+                    },
+                    "health_status": {
+                      "type": "object",
+                      "properties": {
+                        "state": {
+                          "type": "string",
+                          "enum": [
+                            "healthy",
+                            "stale",
+                            "failed",
+                            "ignored",
+                            "unknown"
+                          ],
+                          "description": "Current schedule health. A fire skipped pending owner action is unknown."
+                        },
+                        "evaluated_at": {
+                          "type": "string",
+                          "format": "date-time",
+                          "description": "UTC time when the API evaluated schedule health.",
+                          "example": "2026-01-01T00:00:00.123Z"
+                        },
+                        "age_seconds": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ],
+                          "minimum": 0,
+                          "description": "Seconds since the health baseline when the classifier reports a stale age, otherwise null."
+                        },
+                        "last_run_at": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time",
+                          "description": "Latest persisted run start in UTC. Null when no start is recorded, even after a scheduled fire.",
+                          "example": "2026-01-01T00:00:00.123Z"
+                        }
+                      },
+                      "required": [
+                        "state",
+                        "evaluated_at",
+                        "age_seconds",
+                        "last_run_at"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Evaluated schedule health, separate from the configured staleness budget."
                     }
                   },
                   "required": [
@@ -102834,7 +103390,12 @@
                     "completed_at",
                     "created_by",
                     "created_at",
-                    "updated_at"
+                    "updated_at",
+                    "cron",
+                    "runtime_target",
+                    "concurrency",
+                    "next_run_at",
+                    "health_status"
                   ],
                   "additionalProperties": false,
                   "description": "Recurring project schedule."
@@ -103478,6 +104039,113 @@
                     "updated_at": {
                       "type": "string",
                       "description": "Last update timestamp."
+                    },
+                    "cron": {
+                      "type": "string",
+                      "description": "The same expression as schedule."
+                    },
+                    "runtime_target": {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "main_branch",
+                            "environment",
+                            "preview_branch"
+                          ]
+                        },
+                        "environment_id": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "uuid"
+                        },
+                        "branch_id": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "uuid"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "environment_id",
+                        "branch_id"
+                      ],
+                      "additionalProperties": false,
+                      "description": "The runtime target and its environment or preview branch, if any."
+                    },
+                    "concurrency": {
+                      "type": "object",
+                      "properties": {
+                        "policy": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "policy"
+                      ],
+                      "additionalProperties": false,
+                      "description": "The same overlap policy as concurrency_policy."
+                    },
+                    "next_run_at": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "format": "date-time",
+                      "description": "Next fire time in UTC, calculated from the cron expression and timezone. Null for paused, deleting or completed schedules, when the run limit is reached, or when no next fire can be calculated.",
+                      "example": "2026-01-01T00:00:00.123Z"
+                    },
+                    "health_status": {
+                      "type": "object",
+                      "properties": {
+                        "state": {
+                          "type": "string",
+                          "enum": [
+                            "healthy",
+                            "stale",
+                            "failed",
+                            "ignored",
+                            "unknown"
+                          ],
+                          "description": "Current schedule health. A fire skipped pending owner action is unknown."
+                        },
+                        "evaluated_at": {
+                          "type": "string",
+                          "format": "date-time",
+                          "description": "UTC time when the API evaluated schedule health.",
+                          "example": "2026-01-01T00:00:00.123Z"
+                        },
+                        "age_seconds": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ],
+                          "minimum": 0,
+                          "description": "Seconds since the health baseline when the classifier reports a stale age, otherwise null."
+                        },
+                        "last_run_at": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time",
+                          "description": "Latest persisted run start in UTC. Null when no start is recorded, even after a scheduled fire.",
+                          "example": "2026-01-01T00:00:00.123Z"
+                        }
+                      },
+                      "required": [
+                        "state",
+                        "evaluated_at",
+                        "age_seconds",
+                        "last_run_at"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Evaluated schedule health, separate from the configured staleness budget."
                     }
                   },
                   "required": [
@@ -103513,7 +104181,12 @@
                     "completed_at",
                     "created_by",
                     "created_at",
-                    "updated_at"
+                    "updated_at",
+                    "cron",
+                    "runtime_target",
+                    "concurrency",
+                    "next_run_at",
+                    "health_status"
                   ],
                   "additionalProperties": false,
                   "description": "Recurring project schedule."
