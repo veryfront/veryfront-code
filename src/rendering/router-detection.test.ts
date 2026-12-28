@@ -364,7 +364,10 @@ describe("router detection cache", () => {
       ...failingAdapter,
       fs: {
         ...failingAdapter.fs,
-        getSourceSnapshotIdentity: () => state.source,
+        getSourceSnapshotIdentity: () => {
+          if (state.source === "failing") throw new Error("no source");
+          return state.source;
+        },
         readDir: async function* (path: string) {
           state.reads += 1;
           if (path === "/project") {
@@ -410,10 +413,12 @@ describe("router detection cache", () => {
   });
 
   it("stores nothing when the source has no name or changes meanwhile", async () => {
-    const unnamed = createSourceAdapter(undefined, "pages");
-    assertEquals(await unnamed.detect("unnamed"), false);
-    unnamed.state.directory = "app";
-    assertEquals(await unnamed.detect("unnamed"), true);
+    for (const source of [undefined, "", "failing"]) {
+      const unnamed = createSourceAdapter(source, "pages");
+      assertEquals(await unnamed.detect("unnamed"), false);
+      unnamed.state.directory = "app";
+      assertEquals(await unnamed.detect("unnamed"), true);
+    }
 
     const changing = createSourceAdapter("branch:main", "pages");
     const pending = changing.detect("changing");
@@ -422,5 +427,15 @@ describe("router detection cache", () => {
     assertEquals(await pending, false);
     Object.assign(changing.state, { source: "branch:main", directory: "app" });
     assertEquals(await changing.detect("changing"), true);
+  });
+
+  it("stores nothing when the project is cleared meanwhile", async () => {
+    const { state, detect } = createSourceAdapter("branch:main", "pages");
+    const pending = detect("edited");
+    while (state.reads === 0) await Promise.resolve();
+    clearRouterDetectionCacheForProject("edited");
+    assertEquals(await pending, false);
+    state.directory = "app";
+    assertEquals(await detect("edited"), true);
   });
 });

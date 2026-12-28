@@ -29,6 +29,9 @@ const routerDetectionCache = new LRUCache<string, boolean>({
   ttlMs: ROUTER_DETECTION_CACHE_TTL_MS,
 });
 
+/** Counts clearings, so that a detection that ran during one is not stored. */
+let clearCount = 0;
+
 let warnedMissingProjectId = false;
 
 /**
@@ -36,6 +39,7 @@ let warnedMissingProjectId = false;
  * @deprecated Use clearRouterDetectionCacheForProject for multi-tenant deployments
  */
 export function clearRouterDetectionCache(): void {
+  clearCount += 1;
   routerDetectionCache.clear();
 }
 
@@ -46,6 +50,7 @@ export function clearRouterDetectionCache(): void {
  * @param projectId - The project ID used as cache key. Falls back to projectDir for local dev.
  */
 export function clearRouterDetectionCacheForProject(projectId: string): void {
+  clearCount += 1;
   for (const key of [...routerDetectionCache.keys()]) {
     if (JSON.parse(key)[0] === projectId) routerDetectionCache.delete(key);
   }
@@ -60,8 +65,13 @@ async function getRouterDetectionCacheKey(
   adapter: RuntimeAdapter,
 ): Promise<string | null> {
   if (!adapter.fs.getSourceSnapshotIdentity) return JSON.stringify([projectKey]);
-  const source = await adapter.fs.getSourceSnapshotIdentity();
-  return source === undefined ? null : JSON.stringify([projectKey, source]);
+  try {
+    const source = await adapter.fs.getSourceSnapshotIdentity();
+    return source ? JSON.stringify([projectKey, source]) : null;
+  } catch {
+    // Reading the files reports an adapter failure.
+    return null;
+  }
 }
 
 export interface DetectAppRouterOptions {
@@ -156,9 +166,14 @@ export async function detectAppRouter(
   return await withSpan(
     SpanNames.ROUTER_DETECT_APP,
     async () => {
+      const clearCountAtStart = clearCount;
       const result = await detectAppRouterImpl(projectDir, config, adapter);
-      // The adapter can switch to another source while its files are read.
-      if (cacheKey !== null && await getRouterDetectionCacheKey(projectKey, adapter) === cacheKey) {
+      // The files or the adapter's source can change while they are read.
+      if (
+        cacheKey !== null &&
+        await getRouterDetectionCacheKey(projectKey, adapter) === cacheKey &&
+        clearCount === clearCountAtStart
+      ) {
         routerDetectionCache.set(cacheKey, result);
       }
       return result;
