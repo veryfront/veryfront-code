@@ -64,13 +64,14 @@ describe("request route visibility policy", () => {
     const preview = createContext({ requestContext: previewRequestContext });
 
     for (const ctx of [production, preview]) {
-      for (const slug of [".veryfront/notes", "docs/.draft/page", ".notes", "docs/%2edraft"]) {
+      for (const slug of [".veryfront/notes", "docs/.draft/page", ".notes"]) {
         assertEquals(shouldHideRoute(ctx, slug), true, slug);
       }
-      for (const slug of ["", "docs/public", "items/record.v2"]) {
+      for (const slug of ["", "docs/public", "items/record.v2", "files/src%2F.github"]) {
         assertEquals(shouldHideRoute(ctx, slug), false, slug);
       }
     }
+    assertEquals(shouldHideRoute(production, ".well-known/security"), true);
     assertEquals(shouldHideRoute(preview, ".well-known/security"), false);
   });
 

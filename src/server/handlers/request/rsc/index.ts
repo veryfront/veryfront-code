@@ -13,6 +13,7 @@ import type {
 } from "../../types.ts";
 import { isRSCEnabled } from "#veryfront/utils";
 import { handleRSCEndpoint } from "../../../services/rsc/endpoints/index.ts";
+import { shouldHideRoute } from "../route-visibility-policy.ts";
 import { applySecurityHeadersWithNonce } from "../api/security-headers.ts";
 import { applyCORSHeaders } from "#veryfront/security";
 import { HTTP_NOT_FOUND, PRIORITY_MEDIUM } from "#veryfront/utils/constants/index.ts";
@@ -26,6 +27,13 @@ import {
 } from "#veryfront/server/handlers/utils/dependency-pinning-source.ts";
 import { isHostProjectCodeExecutionAllowed } from "#veryfront/security/project-locality.ts";
 
+/** The page an RSC transport names, or undefined for the other endpoints. */
+function requestedPage(endpoint: string, searchParams: URLSearchParams): string | undefined {
+  const [, transport, page] = endpoint.match(/^(render|page|stream)\/(.*)$/) ?? [];
+  // A stream renders its `page` parameter when it has one.
+  return transport === "stream" ? searchParams.get("page") ?? page : page;
+}
+
 export class RSCHandler extends BaseHandler {
   metadata: HandlerMetadata = {
     name: "RSCHandler",
@@ -34,7 +42,7 @@ export class RSCHandler extends BaseHandler {
   };
 
   handle(req: Request, ctx: HandlerContext): Promise<HandlerResult> {
-    const { pathname } = new URL(req.url);
+    const { pathname, searchParams } = new URL(req.url);
 
     if (!pathname.startsWith("/_veryfront/rsc/")) {
       return Promise.resolve(this.continue());
@@ -55,6 +63,11 @@ export class RSCHandler extends BaseHandler {
           !isClientModuleEndpoint &&
           !isDeprecatedEndpoint
         ) {
+          return this.respond(new Response("Not Found", { status: HTTP_NOT_FOUND }));
+        }
+
+        // Mirrors the SSR handler, which does not render the same page.
+        if (shouldHideRoute(ctx, requestedPage(endpoint, searchParams) ?? "")) {
           return this.respond(new Response("Not Found", { status: HTTP_NOT_FOUND }));
         }
 

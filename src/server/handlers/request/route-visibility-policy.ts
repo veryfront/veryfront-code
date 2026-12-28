@@ -6,12 +6,17 @@ export function isProductionMode(ctx: HandlerContext): boolean {
   return (ctx.resolvedEnvironment ?? ctx.requestContext?.mode) === "production";
 }
 
-/** Keep dot-prefixed route segments out of released sites and hosted Previews. */
+/**
+ * Keep dot-prefixed route segments out of released sites and hosted Previews.
+ * Page names are matched without decoding, so an encoded dynamic value is not
+ * a dot segment. Previews serve `.well-known` pages.
+ */
 export function shouldHideRoute(ctx: HandlerContext, slug: string): boolean {
-  if (isProductionMode(ctx)) {
-    return isHiddenPath(slug) || slug.split("/").some((segment) => segment.startsWith("."));
-  }
-  return ctx.isLocalProject !== true && isHiddenPath(slug);
+  const released = isProductionMode(ctx);
+  if (!released && ctx.isLocalProject === true) return false;
+  return slug.split("/").some((segment) =>
+    segment.startsWith(".") && (released || segment !== ".well-known")
+  );
 }
 
 /**
