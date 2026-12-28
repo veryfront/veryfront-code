@@ -8,7 +8,7 @@ import {
   getLoaderFromPath,
   isGeneratedContentOutput,
 } from "../../esm/transform-utils.ts";
-import { isEsbuildSourceDiagnostic } from "../../shared/source-diagnostics.ts";
+import { isEsbuildSourceDiagnostic, isSourceCheckError } from "../../shared/source-diagnostics.ts";
 import { type TransformContext, type TransformPlugin, TransformStage } from "../types.ts";
 
 const logger = rendererLogger.component("esm-transform");
@@ -85,7 +85,7 @@ export const compilePlugin: TransformPlugin = {
         cause: err,
         context: {
           tenantBuildFailure: !isGeneratedContentOutput(ctx.filePath) &&
-            isEsbuildSourceDiagnostic(err),
+            (isEsbuildSourceDiagnostic(err) || isSourceCheckError(err)),
         },
       });
     }
