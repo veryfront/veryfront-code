@@ -13,10 +13,11 @@ import {
   isClientDisconnectedError,
 } from "#veryfront/platform/compat/http/client-disconnect.ts";
 import { WorkerPoolLimitError } from "#veryfront/security/sandbox/worker-pool.ts";
+import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
 import { Singleflight, waitForSharedPromise } from "#veryfront/utils/singleflight.ts";
 import {
+  getSharedCacheRequest,
   requestHasCacheSensitiveState,
-  urlHasUnkeyedQueryParams,
 } from "#veryfront/cache/request-cacheability.ts";
 import {
   getPageCacheName,
@@ -75,6 +76,8 @@ interface PageDataCacheEntry {
 
 const pageDataCache = new Map<string, PageDataCacheEntry>();
 const pageDataFlight = new Singleflight<PageDataCacheEntry>();
+/** Pages whose shared data was no use lately: their requests resolve their own. */
+const ownDataPages = new LRUCache<string, true>({ maxEntries: 1_000, ttlMs: 60_000 });
 
 const RELEASE_PAGE_DATA_CACHE_POLICY: PageDataCachePolicy = {
   ttlMs: PAGE_DATA_CACHE_TTL_MS,
@@ -208,48 +211,63 @@ export function handlePageDataEndpoint(
         const hasApplicationIdentity = ctx.applicationIdentity != null;
         const canUsePageDataCache = isPageDataCacheEnabled() &&
           !requestHasCacheSensitiveState(applicationRequest) && !isSpeculativePrefetch &&
-          !hasApplicationIdentity &&
-          !urlHasUnkeyedQueryParams(
+          !hasApplicationIdentity;
+        // An entry holds the data of the address without the params that its key leaves out.
+        const sharedAddress = canUsePageDataCache
+          ? getSharedCacheRequest(
+            applicationRequest,
             url,
             ctx.config?.cache?.queryParams as QueryParamCacheOptions | undefined,
-          );
-        const cacheKey = canUsePageDataCache
-          ? buildPageDataCacheKey(ctx, slug, url, resolvedDependencySnapshot.cacheKey)
+          )
           : null;
+        const entryKey = canUsePageDataCache
+          ? buildPageDataCacheKey(
+            ctx,
+            slug,
+            sharedAddress?.url ?? url,
+            resolvedDependencySnapshot.cacheKey,
+          )
+          : null;
+        const cacheKey = entryKey && sharedAddress && ownDataPages.has(entryKey) ? null : entryKey;
         const cachePolicy = cacheKey ? getPageDataCachePolicy(ctx) : null;
-
-        const payload = cacheKey
-          ? await waitForSharedPromise(
+        const resolveFor = (request: Request, address: URL, signal: AbortSignal | undefined) =>
+          resolvePageDataWithinDeadline(
+            renderer,
+            slug,
+            request,
+            address,
+            signal,
+            resolvedDependencySnapshot,
+            dependencySource,
+            ctx.applicationIdentity ?? null,
+          );
+        const resolveOwn = () =>
+          resolveUncachedPageData(() => resolveFor(applicationRequest, url, req.signal));
+        const resolveShared = (key: string) =>
+          waitForSharedPromise(
             resolveCachedPageData(
-              cacheKey,
+              key,
               () =>
-                resolvePageDataWithinDeadline(
-                  renderer,
-                  slug,
-                  applicationRequest,
-                  url,
+                resolveFor(
+                  sharedAddress?.request ?? applicationRequest,
+                  sharedAddress?.url ?? url,
                   undefined,
-                  resolvedDependencySnapshot,
-                  dependencySource,
-                  ctx.applicationIdentity ?? null,
                 ),
               cachePolicy!,
             ),
             req.signal,
-          )
-          : await resolveUncachedPageData(() =>
-            resolvePageDataWithinDeadline(
-              renderer,
-              slug,
-              applicationRequest,
-              url,
-              req.signal,
-              resolvedDependencySnapshot,
-              dependencySource,
-              ctx.applicationIdentity ?? null,
-            )
           );
-        const cacheStrategy = cacheKey && payload.cacheable &&
+
+        let shared = cacheKey === null ? null : await resolveShared(cacheKey).catch((error) => {
+          if (!sharedAddress || error instanceof TimeoutError || req.signal.aborted) throw error;
+          return null;
+        });
+        if (cacheKey !== null && sharedAddress && !shared?.cacheable) {
+          ownDataPages.set(cacheKey, true);
+          shared = null;
+        }
+        const payload = shared ?? await resolveOwn();
+        const cacheStrategy = shared?.cacheable &&
             resolvedDependencySnapshot.cacheKey === "off"
           ? {
             maxAge: cachePolicy!.maxAgeSeconds,

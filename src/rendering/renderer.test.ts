@@ -10,6 +10,7 @@ import {
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { buildDependencyPinnedRenderCacheKey } from "#veryfront/cache/keys/dependency-pinning.ts";
 import { buildRenderCachePrefix } from "#veryfront/cache/keys.ts";
+import { SERVICE_OVERLOADED } from "#veryfront/errors";
 import { DEPENDENCY_PINNING_ENV_FLAG } from "#veryfront/release-assets/constants.ts";
 import {
   clearReleaseAssetManifestCache,
@@ -305,52 +306,119 @@ describe("Renderer helpers", () => {
   });
 });
 
-describe("Renderer omitted query inputs", () => {
-  for (const trackedFirst of [true, false]) {
-    it(`keeps request URLs independent (tracked first: ${trackedFirst})`, async () => {
-      const store = createInMemoryStore();
-      const renderer = new Renderer({ cache: { store } });
-      const internals = renderer as unknown as {
-        initialized: boolean;
-        createServicesForContext: () => {
-          pipeline: { renderPage: (slug: string, options: RenderOptions) => Promise<RenderResult> };
-        };
+describe("Renderer requests with params that the cache key leaves out", () => {
+  type Render = (options: RenderOptions) => Partial<RenderResult> | Promise<Partial<RenderResult>>;
+
+  /** Render `/search` for each group of queries, one group after the other. */
+  async function visit(
+    groups: string[][],
+    render: Render = () => ({}),
+    options: Partial<RenderOptions> = {},
+  ) {
+    const renderer = new Renderer({ cache: { store: createInMemoryStore() } });
+    const internals = renderer as unknown as {
+      initialized: boolean;
+      createServicesForContext: () => {
+        pipeline: { renderPage: (slug: string, options: RenderOptions) => Promise<RenderResult> };
       };
-      internals.initialized = true;
-      let calls = 0;
-      internals.createServicesForContext = () => ({
-        pipeline: {
-          renderPage: (_slug, options) => {
-            calls++;
-            return Promise.resolve({
-              html: options.url?.search || "plain",
-              frontmatter: {},
-              stream: null,
-            });
-          },
+    };
+    internals.initialized = true;
+    const rendered: string[] = [];
+    internals.createServicesForContext = () => ({
+      pipeline: {
+        renderPage: async (_slug, options) => {
+          const search = options.url?.search || "plain";
+          assertEquals(options.request && new URL(options.request.url).search, options.url?.search);
+          rendered.push(search);
+          await Promise.resolve();
+          return {
+            html: search,
+            frontmatter: {},
+            stream: null,
+            ...await render(options),
+          } as RenderResult;
         },
-      });
-      const plain = "https://example.test/search";
-      const tracked = `${plain}?utm_source=example`;
-      for (
-        const address of trackedFirst
-          ? [tracked, plain, tracked, plain]
-          : [plain, tracked, plain, tracked]
-      ) {
-        const url = new URL(address);
-        const result = await renderer.renderPage("search", makeRenderContext(), {
+      },
+    });
+    const ctx = { ...makeRenderContext(), cachePrefix: crypto.randomUUID() };
+    const seen: string[] = [];
+    for (const group of groups) {
+      const results = await Promise.all(group.map((query) => {
+        const url = new URL(`https://example.test/search${query}`);
+        return renderer.renderPage("search", ctx, {
           url,
           request: new Request(url),
           environment: "production",
           releaseId: "rel-1",
           releaseAssetManifest: null,
+          ...options,
         });
-        assertEquals(result.html, url.search || "plain");
-      }
-      assertEquals(calls, 3);
-      await renderer.destroy();
+      }));
+      seen.push(...results.map((result) => result.html));
+    }
+    await renderer.destroy();
+    return { seen, rendered };
+  }
+
+  for (const groups of [[["?utm_source=a"], [""]], [[""], ["?utm_source=a"]]]) {
+    it(`share the page of the address without them (${groups.join(", then ")})`, async () => {
+      assertEquals(await visit(groups), { seen: ["plain", "plain"], rendered: ["plain"] });
     });
   }
+
+  it("share one render when they arrive together", async () => {
+    const queries = Array.from({ length: 12 }, (_, index) => `?utm_source=${index}`);
+    const { seen, rendered } = await visit([queries]);
+    assertEquals(new Set(seen), new Set(["plain"]));
+    assertEquals(rendered, ["plain"]);
+  });
+
+  it("keep the params that the key holds", async () => {
+    assertEquals(await visit([["?q=1&utm_source=a"], ["?q=2&utm_source=a"]]), {
+      seen: ["?q=1", "?q=2"],
+      rendered: ["?q=1", "?q=2"],
+    });
+  });
+
+  const own: Array<[string, Render]> = [
+    ["server data", () => ({ serverData: true })],
+    ["cookies", () => ({ cookies: ["a=b"] })],
+    ["response headers", () => ({ headers: { "x-a": "b" } })],
+    ["an error without the param", ({ url }) => {
+      if (!url?.search) throw new Error("no source");
+      return {};
+    }],
+  ];
+  for (const [name, render] of own) {
+    it(`get a render of their own on a page with ${name}`, async () => {
+      assertEquals(await visit([["?utm_source=a"], ["?utm_source=b"]], render), {
+        seen: ["?utm_source=a", "?utm_source=b"],
+        rendered: ["plain", "?utm_source=a", "?utm_source=b"],
+      });
+    });
+  }
+
+  it("get a render of their own when a param chose the color scheme", async () => {
+    const options = { colorScheme: "dark", colorSchemeFromParam: true } as const;
+    assertEquals(await visit([["?utm_source=a"]], undefined, options), {
+      seen: ["?utm_source=a"],
+      rendered: ["?utm_source=a"],
+    });
+  });
+
+  it("are not rendered again when the server has no capacity", async () => {
+    const overloaded = () => {
+      throw SERVICE_OVERLOADED.create({ detail: "full" });
+    };
+    let count = 0;
+    await assertRejects(() =>
+      visit([["?utm_source=a"]], () => {
+        count++;
+        return overloaded();
+      })
+    );
+    assertEquals(count, 1);
+  });
 });
 
 describe("Renderer response metadata", () => {

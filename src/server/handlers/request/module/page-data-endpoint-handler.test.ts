@@ -939,34 +939,51 @@ describe("server/handlers/request/module/page-data-endpoint-handler", () => {
   });
 
   for (const trackedFirst of [true, false]) {
-    it(`bypasses page-data sharing for omitted query inputs (tracked first: ${trackedFirst})`, async () => {
-      let calls = 0;
+    it(`shares the page data of the address without params that the key leaves out (tracked first: ${trackedFirst})`, async () => {
+      const resolved: string[] = [];
       setRendererInitializer(createInitializer((slug, _ctx, options) => {
-        calls++;
-        return Promise.resolve({
-          ...createPageData(slug, calls),
-          frontmatter: { query: options?.url?.search },
-        });
+        const query = options?.url?.search ?? "";
+        resolved.push(query);
+        return Promise.resolve({ ...createPageData(slug, 1), frontmatter: { query } });
       }));
       const ctx = makeCtx();
       const plain = "http://localhost/_veryfront/page-data/index.json?page=1";
       const tracked = `${plain}&utm_source=example&cb=abc`;
-      for (
-        const url of trackedFirst
-          ? [tracked, plain, tracked, plain]
-          : [plain, tracked, plain, tracked]
-      ) {
+      for (const url of trackedFirst ? [tracked, plain] : [plain, tracked]) {
         const response = await callPageDataEndpoint(new Request(url), ctx);
         assertEquals(response.status, 200);
-        assertEquals((await response.json()).frontmatter.query, new URL(url).search);
-        if (url === tracked) {
-          assertEquals(
-            response.headers.get("cache-control"),
-            "no-cache, no-store, must-revalidate",
-          );
-        }
+        assertEquals((await response.json()).frontmatter.query, "?page=1");
       }
-      assertEquals(calls, 3);
+      assertEquals(resolved, ["?page=1"]);
+    });
+  }
+
+  for (
+    const [page, kind] of [["own-data", "server data"], ["own-error", "an error without the param"]]
+  ) {
+    it(`resolves the full address of a page with ${kind}`, async () => {
+      const resolved: string[] = [];
+      setRendererInitializer(createInitializer((slug, _ctx, options) => {
+        const query = options?.url?.search ?? "";
+        resolved.push(query);
+        if (kind !== "server data" && !query) throw new Error("no source");
+        return Promise.resolve({
+          ...createPageData(slug, 1),
+          frontmatter: { query },
+          ...(kind === "server data" ? { serverData: true } : {}),
+        });
+      }));
+      const ctx = makeCtx();
+      const address = `http://localhost/_veryfront/page-data/${page}.json`;
+      for (const query of ["?utm_source=a", "?utm_source=b"]) {
+        const response = await callPageDataEndpoint(new Request(address + query), ctx);
+        assertEquals((await response.json()).frontmatter.query, query);
+        assertEquals(
+          response.headers.get("cache-control"),
+          "no-cache, no-store, must-revalidate",
+        );
+      }
+      assertEquals(resolved, ["", "?utm_source=a", "?utm_source=b"]);
     });
   }
 

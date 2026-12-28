@@ -48,10 +48,12 @@ import {
   type RenderCacheKeyComposition,
 } from "#veryfront/cache/keys/dependency-pinning.ts";
 import {
+  getSharedCacheRequest,
   requestHasCacheSensitiveState,
   urlHasUnkeyedQueryParams,
 } from "#veryfront/cache/request-cacheability.ts";
 import { getEnvNumber } from "#veryfront/compat/process.ts";
+import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
 import { getReadyManifestForRenderAsync } from "#veryfront/release-assets/manifest-cache.ts";
 import {
   createRenderContext,
@@ -134,6 +136,9 @@ const DEFAULT_RENDER_PREWARM_MAX_ROUTES = 12;
 const DEFAULT_RENDER_PREWARM_CONCURRENCY = 1;
 /** Bound remembered release contexts so multi-tenant processes cannot grow without limit. */
 const RENDER_PREWARM_CONTEXT_MAX_ENTRIES = 500;
+
+/** Pages whose shared render was no use lately: their requests render on their own. */
+const ownRenderPages = new LRUCache<string, true>({ maxEntries: 1_000, ttlMs: 60_000 });
 /** Total time allowed for one background prewarm resolver probe batch. */
 const RENDER_PREWARM_PROBE_BUDGET_MS = 5_000;
 /**
@@ -465,7 +470,11 @@ export class Renderer {
           dependencyPinningConfiguredVersions: dependencyPinningSnapshot.configuredVersions,
           dependencyPinningSource,
         };
-        const cacheKey = this.buildCacheKey(slug, effectiveCtx, effectiveOptions);
+        const sharedOptions = this.getSharedRenderOptions(slug, effectiveCtx, effectiveOptions);
+        // The entry and every render that fills it belong to the address without the
+        // params that the key leaves out.
+        const entryOptions = sharedOptions ?? effectiveOptions;
+        const cacheKey = this.buildCacheKey(slug, effectiveCtx, entryOptions);
         const cacheResult = cacheKey !== null
           ? await this.cache.checkCache(
             slug,
@@ -485,22 +494,37 @@ export class Renderer {
             duration: `${(performance.now() - startTime).toFixed(2)}ms`,
           });
           if (cacheResult.status === "stale") {
-            this.scheduleProductionRenderRefresh(slug, effectiveCtx, effectiveOptions, cacheKey);
+            this.scheduleProductionRenderRefresh(slug, effectiveCtx, entryOptions, cacheKey);
           } else {
-            this.scheduleProductionRenderPrewarm(slug, effectiveCtx, effectiveOptions, cacheKey);
+            this.scheduleProductionRenderPrewarm(slug, effectiveCtx, entryOptions, cacheKey);
           }
           return cacheResult.cachedResult;
         }
 
-        const result = await this.doRenderPage(
-          slug,
-          effectiveCtx,
-          effectiveOptions,
-          startTime,
-          cacheKey,
-          effectiveOptions.abortSignal ?? effectiveOptions.request?.signal,
-          admission,
-        );
+        const callerSignal = effectiveOptions.abortSignal ?? effectiveOptions.request?.signal;
+        const render = (options: RenderOptions, key: string | null) =>
+          this.doRenderPage(
+            slug,
+            effectiveCtx,
+            options,
+            startTime,
+            key,
+            callerSignal,
+            admission,
+          );
+        if (sharedOptions !== null && cacheKey !== null) {
+          const shared = await this.renderShared(
+            () => render(sharedOptions, cacheKey),
+            callerSignal,
+          );
+          if (shared === null) {
+            ownRenderPages.set(this.getSingleflightKey(cacheKey, effectiveCtx), true);
+            return await render(effectiveOptions, null);
+          }
+          this.scheduleProductionRenderPrewarm(slug, effectiveCtx, sharedOptions, cacheKey);
+          return shared;
+        }
+        const result = await render(effectiveOptions, cacheKey);
         this.scheduleProductionRenderPrewarm(slug, effectiveCtx, effectiveOptions, cacheKey);
         return result;
       },
@@ -510,6 +534,53 @@ export class Renderer {
         "renderer.environment": ctx.environment,
       },
     );
+  }
+
+  /**
+   * Options for the address that the cache entry of this request stands for, or null when
+   * the request is for that address itself or needs a render of its own.
+   */
+  private getSharedRenderOptions(
+    slug: string,
+    ctx: RenderContext,
+    options: RenderOptions,
+  ): RenderOptions | null {
+    const url = options.url ?? (options.request ? new URL(options.request.url) : undefined);
+    // The key names the color scheme, but not that a param chose it.
+    if (!url || options.cacheKey || options.studioEmbed || options.colorSchemeFromParam) {
+      return null;
+    }
+    if (options.params || options.props) return null;
+    const method = options.request?.method ?? "GET";
+    if (method !== "GET" && method !== "HEAD") return null;
+    const shared = getSharedCacheRequest(
+      options.request,
+      url,
+      ctx.config?.cache?.queryParams as QueryParamCacheOptions | undefined,
+    );
+    if (!shared) return null;
+    const sharedOptions = { ...options, ...shared };
+    const cacheKey = this.buildCacheKey(slug, ctx, sharedOptions);
+    if (cacheKey === null) return null;
+    return ownRenderPages.has(this.getSingleflightKey(cacheKey, ctx)) ? null : sharedOptions;
+  }
+
+  /** Run a shared render. Returns null when its outcome can depend on the request. */
+  private async renderShared(
+    render: () => Promise<RenderResult>,
+    callerSignal: AbortSignal | undefined,
+  ): Promise<RenderResult | null> {
+    try {
+      const result = await render();
+      const isOwn = result.serverData || (result.cookies?.length ?? 0) > 0 ||
+        Object.keys(result.headers ?? {}).length > 0;
+      return isOwn ? null : result;
+    } catch (error) {
+      const isCapacity = error instanceof TimeoutError ||
+        (error instanceof VeryfrontError && error.slug === "service-overloaded");
+      if (isCapacity || callerSignal?.aborted) throw error;
+      return null;
+    }
   }
 
   private async resolveReleaseAssetManifest(

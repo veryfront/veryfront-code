@@ -98,9 +98,13 @@ cache. The TTL remains a recovery path when immediate fan-out cannot converge.
 Release-backed production page-data requests use a fresh cache window plus a
 bounded stale-while-revalidate window. The cache key includes the project,
 environment, release content source, slug, and canonical query. The canonical
-query uses the same `config.cache.queryParams` policy as HTML rendering, so
-requests containing parameters omitted by that policy bypass shared HTML,
-page-data and page CSS caches. Hooks still receive the full request URL.
+query uses the same `config.cache.queryParams` policy as HTML rendering. A cached
+page, its data and its CSS always belong to the address without the parameters
+that the policy leaves out, such as tracking parameters. Requests with such
+parameters share that entry, and simultaneous misses share one render. A page
+with request-specific output, such as `getServerData`, cookies or response
+headers, is rendered for the full address and not stored, and so is a page that
+fails without the parameters or gets its color scheme from one.
 Requests with cache-sensitive state are not cached. Preview branch page data
 keeps the fresh TTL cache but does not serve stale responses after expiry.
 
