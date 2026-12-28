@@ -333,6 +333,21 @@ export function doesProjectAgentRuntimeAgentMatchSource(
   return source === "markdown" ? markdownAgent : !markdownAgent;
 }
 
+/**
+ * The hosted definition carries only an absolute avatar URL. A root-relative
+ * one such as the starter's `/avatar.svg` names a file on the project's own
+ * host: the project's chat UI reads it from the agent, but the hosted schema
+ * and the services that read the definition need a full URL, so it is left out
+ * there rather than failing discovery.
+ */
+function withAbsoluteAvatarUrl(
+  definition: RuntimeAgentMarkdownDefinition,
+): RuntimeAgentMarkdownDefinition {
+  if (definition.avatarUrl === undefined || URL.canParse(definition.avatarUrl)) return definition;
+  const { avatarUrl: _relative, ...rest } = definition;
+  return rest;
+}
+
 /** Create runtime agent definition from agent. */
 export async function createRuntimeAgentDefinitionFromAgent(
   runtimeAgent: Agent,
@@ -349,7 +364,7 @@ export async function createRuntimeAgentDefinitionFromAgent(
   const system = await resolveAgentSystem(config.system);
   const skills = snapshotSerializableSkillSelector(config.skills);
 
-  return {
+  return withAbsoluteAvatarUrl({
     id: runtimeAgent.id,
     name: config.name ?? runtimeAgent.id,
     description: config.description ?? "",
@@ -390,7 +405,7 @@ export async function createRuntimeAgentDefinitionFromAgent(
     ...(config.actsForPeople === undefined
       ? {}
       : { actsForPeople: copyActsForPeopleDeclaration(config.actsForPeople) }),
-  };
+  });
 }
 
 export { hasDiscoverySelectorDrift } from "#veryfront/discovery/discovery-engine.ts";
