@@ -9,13 +9,17 @@ import { resolveProjectExecution } from "#veryfront/security/project-execution.t
 import type { HandlerContext } from "../../types.ts";
 
 /**
- * Throws unless the project's tasks and evals may run in a project worker: a
+ * Throws unless the project's code may run in a project worker for this run: a
  * server that may not run project code itself needs a runner process for it.
  */
-export function assertProjectRunHasProcess(ctx: HandlerContext): void {
-  if (resolveProjectExecution(ctx, "project-run") !== "refuse") return;
+export function assertProjectRunHasProcess(
+  ctx: HandlerContext,
+  surface: "project-run" | "workflow-run" = "project-run",
+): void {
+  if (resolveProjectExecution(ctx, surface) !== "refuse") return;
+  const runs = surface === "workflow-run" ? "workflows" : "tasks and evals";
   throw PROJECT_EXECUTION_UNAVAILABLE.create({
-    detail: "This server runs a project's tasks and evals only in a runner process. " +
+    detail: `This server runs a project's ${runs} only in a runner process. ` +
       "Set WORKER_ISOLATION_PROCESS and WORKER_ISOLATION_PROCESS_LAUNCHER",
   });
 }

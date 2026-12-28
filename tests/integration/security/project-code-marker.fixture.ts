@@ -115,9 +115,8 @@ Object.assign(adapter.fs, {
 // Run from source, project code also reads the framework from disk. A compiled
 // server embeds it. The process a worker runs in stays the pool's decision.
 // `node_modules` can hold links into `npm/node_modules`.
-const frameworkPaths = ["src", "extensions", "node_modules", "npm/node_modules"].map((dir) =>
-  fromFileUrl(new URL(`../../../${dir}`, import.meta.url))
-);
+const frameworkPaths = ["src", "react", "extensions", "node_modules", "npm/node_modules"]
+  .map((dir) => fromFileUrl(new URL(`../../../${dir}`, import.meta.url)));
 __setWorkerPoolForTests(
   new WorkerPool({}, {
     createWorker: (options) => {
@@ -127,6 +126,8 @@ __setWorkerPoolForTests(
         permissions: {
           ...options.permissions,
           read: [...(Array.isArray(read) ? read : []), ...frameworkPaths],
+          // The framework imports React from here, also for its workflow module.
+          import: ["esm.sh:443"],
         },
       });
     },
