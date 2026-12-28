@@ -41,7 +41,11 @@ import {
   snapshotRunEgressReply,
 } from "./project-run-cancellation-observer.ts";
 import type { JsonSchema, Schema } from "#veryfront/extensions/schema/index.ts";
+import { isInterruptedProjectCall } from "#veryfront/workflow/executor/project-callback.ts";
 import { captureWorkflowDefinition } from "#veryfront/workflow/executor/workflow-definition-snapshot.ts";
+import { DiscoveryUnavailableError } from "#veryfront/discovery/types.ts";
+import { isWorkflowIsolationEnabled } from "#veryfront/security/sandbox/worker-pool.ts";
+import { assertProjectRunHasProcess } from "./project-run/project-process.ts";
 import type {
   StepExecutorConfig,
   StepLifecycleInfo,
@@ -89,6 +93,7 @@ import {
   getErrorMessage,
   INPUT_VALIDATION_FAILED,
   INVALID_ARGUMENT,
+  ORCHESTRATION_ERROR,
   RESOURCE_NOT_FOUND,
   TIMEOUT_ERROR,
   VeryfrontError,
@@ -1771,6 +1776,14 @@ async function applyResumeSignal(
       await decide.call(client, runId, approval.id, resume.approver, resume.comment, resume.data);
     }
   } catch (error) {
+    if (isInterruptedProjectCall(error)) {
+      const run = await client.getRun(runId);
+      const pending = run ? (await readPendingWaits(client, runId, run)).approvals : [];
+      if (!pending.some(({ id }) => id === approval.id)) throw error;
+      // Nothing checked the answer, so it was not applied: the approver can send it again.
+      await recordRefusedApprovalAnswer(runId, resume.node_id, "not_checked", []);
+      return { released: false };
+    }
     const reason = approvalDataMismatchReason(error);
     if (reason === undefined) throw error;
     // A bad answer does not end the run (veryfront-issue-inbox#5586): nothing was applied, so the
@@ -2166,6 +2179,58 @@ function isTerminalWorkflowStatus(status: string): boolean {
   return status === "completed" || status === "failed" || status === "cancelled";
 }
 
+/** Load the run's workflow, or describe it in the project worker. */
+async function findRunWorkflow(
+  workflowId: string,
+  request: ProjectRunExecuteRequest,
+  ctx: HandlerContext,
+  signal: AbortSignal,
+  deps: ProjectRunExecuteHandlerDeps,
+): Promise<DiscoveredWorkflow | null> {
+  // A run with a captured configuration keeps its own modules, which no project worker has.
+  if (!isWorkflowIsolationEnabled() || request.runtimeConfiguration) {
+    assertProjectModulesRunHere("Workflows");
+    await deps.ensureProjectDiscovery(ctx);
+    return await deps.findWorkflowById(workflowId, {
+      projectDir: ctx.projectDir,
+      adapter: ctx.adapter,
+      config: ctx.config,
+      debug: ctx.debug,
+      allowHostProjectCodeExecution: ctx.allowHostProjectCodeExecution,
+    });
+  }
+  assertProjectRunHasProcess(ctx, "workflow-run");
+  const { findWorkerWorkflow } = await import("./project-run/worker-workflow-execution.ts");
+  try {
+    return await findWorkerWorkflow(ctx, workflowId, {
+      projectId: request.projectId,
+      signal,
+      keepsWaiting: request.resume !== undefined,
+      discover: () => deps.ensureProjectDiscovery(ctx),
+    });
+  } catch (error) {
+    if (!request.resume || !isAbortSignalAborted(signal)) throw error;
+    // Cancelling the stored run does not need its steps.
+    return {
+      id: workflowId,
+      filePath: "",
+      exportName: "",
+      definition: {
+        id: workflowId,
+        steps: () => {
+          throw ORCHESTRATION_ERROR.create({ detail: "The workflow run was cancelled" });
+        },
+      },
+    };
+  }
+}
+
+async function wasInputCheckNeverStarted(error: unknown): Promise<boolean> {
+  if (!isInterruptedProjectCall(error)) return false;
+  const { wasCallNeverStarted } = await import("./project-run/worker-workflow-execution.ts");
+  return wasCallNeverStarted((error as Error).cause);
+}
+
 async function executeWorkflowRun(
   request: ProjectRunExecuteRequest,
   ctx: HandlerContext,
@@ -2185,15 +2250,15 @@ async function executeWorkflowRun(
   try {
     const startedAt = deps.now();
     const workflowId = stripTargetPrefix(request.target, "workflow:");
-    assertProjectModulesRunHere("Workflows");
-    await deps.ensureProjectDiscovery(ctx);
-    const workflow = await deps.findWorkflowById(workflowId, {
-      projectDir: ctx.projectDir,
-      adapter: ctx.adapter,
-      config: ctx.config,
-      debug: ctx.debug,
-      allowHostProjectCodeExecution: ctx.allowHostProjectCodeExecution,
-    });
+    let workflow: DiscoveredWorkflow | null;
+    try {
+      workflow = await findRunWorkflow(workflowId, request, ctx, signal, deps);
+    } catch (error) {
+      if (!(error instanceof DiscoveryUnavailableError)) throw error;
+      const failure = createExecutionFailure(error, Math.max(0, deps.now() - startedAt));
+      // Nothing of a new run has started. A resumed run must not start again.
+      return request.resume ? failure : { ...failure, retryable: true };
+    }
 
     if (!workflow) {
       // An initial dispatch has no execution to stop; a resume may still run elsewhere.
@@ -2248,6 +2313,8 @@ async function executeWorkflowRun(
     } catch (error) {
       // A failure after discovery still ran against the declared schemas; keep their identity.
       response = createExecutionFailure(error, Math.max(0, deps.now() - startedAt));
+      // The check of the input comes before the run is stored, so nothing of it has started.
+      if (!request.resume && await wasInputCheckNeverStarted(error)) response.retryable = true;
     }
     return {
       ...response,

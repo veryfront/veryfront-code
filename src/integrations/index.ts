@@ -117,7 +117,6 @@ export type {
   IntegrationClientConnection,
   IntegrationClientContext,
   IntegrationClientTool,
-  IntegrationConnectionStatus,
   IntegrationConnectionWaitOptions,
   IntegrationConnectionWaitOutcome,
   IntegrationConnectOptions,

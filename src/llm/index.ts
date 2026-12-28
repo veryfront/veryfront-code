@@ -65,7 +65,8 @@ export interface GenerateInput<
   outputSchema?: TOutputSchema;
   maxOutputTokens?: number;
   temperature?: number;
-  abortSignal?: AbortSignal;
+  /** Cancels the call when it aborts. */
+  signal?: AbortSignal;
   /**
    * Set to false to disable the default security middleware (prompt-injection
    * blocking and PII output filtering), as an agent's `security` does.

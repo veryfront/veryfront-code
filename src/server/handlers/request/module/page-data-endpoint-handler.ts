@@ -19,6 +19,8 @@ import {
   sanitizeQueryParamsForCacheKey,
 } from "#veryfront/cache/keys.ts";
 import type { PageDataResponse, RenderOptions } from "#veryfront/rendering/orchestrator/types.ts";
+import { projectExecutionUnavailableDetail } from "#veryfront/rendering/ssr-isolation-gate.ts";
+import { PROJECT_EXECUTION_UNAVAILABLE } from "#veryfront/errors";
 import { resolveSSRControlOutcome } from "#veryfront/rendering/ssr-outcome.ts";
 import { isRedirectDestinationAllowed } from "#veryfront/utils/redirect-policy.ts";
 import { getEnv } from "#veryfront/platform/compat/process.ts";
@@ -282,6 +284,27 @@ export function handlePageDataEndpoint(
               },
             ),
           );
+        }
+
+        // The page itself is refused with the same detail.
+        const refusal = projectExecutionUnavailableDetail(e);
+        if (refusal !== undefined) {
+          serverLogger.warn("[page-data] Page data refused", { pathname, detail: refusal });
+          const refused = ResponseBuilder.json(
+            {
+              error: PROJECT_EXECUTION_UNAVAILABLE.title,
+              detail: refusal,
+              status: PROJECT_EXECUTION_UNAVAILABLE.status,
+            },
+            req,
+            {
+              securityConfig: ctx.securityConfig,
+              corsConfig: ctx.securityConfig?.cors,
+              status: PROJECT_EXECUTION_UNAVAILABLE.status,
+            },
+          );
+          refused.headers.set("cache-control", "no-store");
+          return respondPageData(refused);
         }
 
         // The project's own code went past an execution limit: answer with

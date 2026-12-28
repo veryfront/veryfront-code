@@ -59,6 +59,7 @@ export const integrationHelp: CommandHelp = {
     "veryfront integration connect github --no-browser --redirect-uri veryfront:callback --json",
   ],
   notes: [
+    "List and tools print one line per result. Use --json for the complete structured response.",
     "Requires an existing platform login or trusted API credential; this command does not launch a second platform login.",
     "Calls run once. No automatic tool replay or execution after connect.",
     "Successful call results use readable text by default. Use --json for the full result envelope.",

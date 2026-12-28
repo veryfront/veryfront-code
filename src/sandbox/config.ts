@@ -74,7 +74,8 @@ export function enableHostSandboxApi(send: SendHostSandboxRequest): void {
 
 /** A client that names an API or a credential of its own does not use the server's. */
 function usesHostSandboxApi(options: SandboxClientOptions): boolean {
-  return sendHostSandboxRequest !== undefined && !options.apiUrl && !trimString(options.authToken);
+  return sendHostSandboxRequest !== undefined && !options.apiUrl &&
+    typeof options.authToken !== "function" && !trimString(options.authToken);
 }
 
 async function fetchThroughHost(
@@ -215,8 +216,30 @@ export function resolveSandboxAuthToken(options: SandboxClientOptions = {}): str
   return token;
 }
 
+/**
+ * The credential the caller chose, if any. A function that returns nothing is refused, so a
+ * client never falls back to another credential than the one its caller renews.
+ */
+export function readExplicitSandboxAuthToken(options: SandboxClientOptions): string | undefined {
+  if (typeof options.authToken !== "function") return trimString(options.authToken);
+  const token = trimString(applyIntrinsic(options.authToken, undefined, []) as string);
+  if (token) return token;
+  throw CONFIG_INVALID.create({ detail: "The sandbox authToken function returned no credential." });
+}
+
+/**
+ * Reads the current credential before each request, when the caller renews it. Also reads
+ * `getAuthToken`, the name used before 0.1.1296, which deployed projects still pass.
+ */
+export function readSandboxAuthTokenRenewal(
+  options: SandboxClientOptions,
+): (() => string) | undefined {
+  if (typeof options.authToken === "function") return options.authToken;
+  return (options as { getAuthToken?: () => string }).getAuthToken;
+}
+
 function resolveSandboxAuthTokenCandidate(options: SandboxClientOptions): string {
-  const explicitToken = trimString(options.authToken);
+  const explicitToken = readExplicitSandboxAuthToken(options);
   if (explicitToken) return explicitToken;
 
   // Caller-selected origins form a separate credential domain. Ambient

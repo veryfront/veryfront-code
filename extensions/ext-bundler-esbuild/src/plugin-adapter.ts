@@ -62,6 +62,7 @@ export function toEsbuildPlugin(
                 path: args.path,
                 namespace: args.namespace,
                 suffix: args.suffix,
+                with: args.with,
                 pluginData: args.pluginData,
               };
               const result = await callback(loadArgs);

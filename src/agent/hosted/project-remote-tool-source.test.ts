@@ -408,7 +408,7 @@ describe("hosted project remote tool catalog resilience", () => {
           listCalls++;
           if (listCalls === 1) {
             await new Promise<void>((resolve) => releaseFirst = resolve);
-            context?.abortSignal?.throwIfAborted();
+            context?.signal?.throwIfAborted();
           }
           return [projectFileTool("update_file")];
         },
@@ -420,7 +420,7 @@ describe("hosted project remote tool catalog resilience", () => {
     });
 
     const controller = new AbortController();
-    const cancelled = source.listTools({ abortSignal: controller.signal });
+    const cancelled = source.listTools({ signal: controller.signal });
     const waiting = source.listTools();
     controller.abort(new Error("step cancelled"));
     releaseFirst();

@@ -23,7 +23,7 @@ export function cors(config?: boolean | CORSConfig): MiddlewareHandler {
     c: Context,
     next: () => Promise<Response | undefined> | Response,
   ): Promise<Response | undefined> => {
-    const request = c.req;
+    const request = c.request;
 
     if (isPreflightRequest(request)) {
       return handleCORSPreflight({ request, config: corsConfig });

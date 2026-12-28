@@ -1,3 +1,4 @@
+import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import { readOwnProperty } from "#veryfront/security/own-data-property.ts";
 import { remoteMcpHttpStatus } from "#veryfront/tool/remote-mcp.ts";
 import {
@@ -252,7 +253,7 @@ async function executeLocalWrapper(
     input = args;
   }
   const mapping = context ? getActivePlatformToolDependencies(context) : undefined;
-  const abortSignal = context?.abortSignal;
+  const abortSignal = readSignal(context);
   const declared = createPrivateSet(localTool.delegatedPlatformTools ?? []);
   const allowed = createPrivateSet<string>();
   // Do not consult tenant-mutable Array prototypes when selecting authority.
@@ -1216,7 +1217,7 @@ async function executeConfiguredToolImplementation(
   // be read throw here, so the call does not run with them left out.
   const reading = readAccountApprovalRules(
     context?.requestToolApproval,
-    context?.abortSignal,
+    readSignal(context),
   );
   const accountRules = reading ? await reading : undefined;
   const rules = options?.toolApprovalRules;

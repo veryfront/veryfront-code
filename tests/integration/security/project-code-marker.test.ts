@@ -73,8 +73,8 @@ const PROJECT_CODE: Record<string, ProjectCodeCase> = {
   },
   workflow: {
     project: "app-router",
-    runs: "refused",
-    answer: "Workflows cannot run",
+    runs: "own process",
+    answer: "workflow output",
     answerWithoutIsolation: REFUSED_DISCOVERY,
   },
   eval: {
@@ -173,6 +173,7 @@ const PROJECT_PROCESSES = {
   WORKER_ISOLATION_SSR: "1",
   WORKER_ISOLATION_AGENTS: "1",
   WORKER_ISOLATION_MIDDLEWARE: "1",
+  WORKER_ISOLATION_WORKFLOWS: "1",
   WORKER_ISOLATION_PROCESS: "1",
   // Any program that runs its arguments is a launcher.
   WORKER_ISOLATION_PROCESS_LAUNCHER: "/usr/bin/env",
@@ -362,14 +363,14 @@ describe("where project code runs", () => {
     assertRefuses(run, "pages-api-route", REFUSED_ROUTE);
   });
 
-  it("refuses tasks, evals and agent lists when no launcher starts the project process", {
+  it("refuses runs and agent lists when no launcher starts the project process", {
     ignore: !isDeno,
   }, async () => {
     const run = await runServer("app-router", {
       ...PROJECT_PROCESSES,
       WORKER_ISOLATION_PROCESS_LAUNCHER: "",
     });
-    for (const kind of ["task", "eval"]) {
+    for (const kind of ["task", "eval", "workflow"]) {
       assertEquals(phasesOf(run, kind), [], run.log);
       assertRefuses(run, kind, "WORKER_ISOLATION_PROCESS_LAUNCHER");
     }

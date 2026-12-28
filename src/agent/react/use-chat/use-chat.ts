@@ -151,7 +151,6 @@ export function useChatWithSessionReset(
 }
 
 function useChatState(options: UseChatOptions): ResettableUseChatResult {
-  const api = options.api ?? DEFAULT_CHAT_API;
   const [messages, setMessages] = useState<ChatMessage[]>(options.initialMessages ?? []);
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
@@ -170,9 +169,19 @@ function useChatState(options: UseChatOptions): ResettableUseChatResult {
   // Branch tracking: keyed by the message ID at the edit point
   const branchMapRef = useRef<Map<string, BranchState>>(new Map());
   const branchKeyByMessageIdRef = useRef<Map<string, string>>(new Map());
+  // Bumped whenever the branch maps change, so `getBranches` gets a new
+  // identity then (and only then) and memoized readers recompute branch info.
+  const [branchRevision, setBranchRevision] = useState(0);
+  const bumpBranchRevision = useCallback(() => setBranchRevision((n) => n + 1), []);
 
   // Track pending tool outputs for addToolOutput
   const pendingToolOutputsRef = useRef<Map<string, ToolOutput>>(new Map());
+
+  // Callers often pass a new options object on every render. Reading it from a
+  // ref keeps `sendMessage`, and the `reload` and `editMessage` built on it,
+  // stable across renders, so memoized consumers (chat rows) don't re-render.
+  const optionsRef = useRef(options);
+  optionsRef.current = options;
 
   const invalidateActiveRequest = useCallback(() => {
     requestIdRef.current++;
@@ -228,6 +237,8 @@ function useChatState(options: UseChatOptions): ResettableUseChatResult {
         userMessageId?: string;
       },
     ) => {
+      const options = optionsRef.current;
+      const api = options.api ?? DEFAULT_CHAT_API;
       // Abort any in-flight request before starting a new one
       abortControllerRef.current?.abort();
       abortControllerRef.current = null;
@@ -503,7 +514,7 @@ function useChatState(options: UseChatOptions): ResettableUseChatResult {
         }
       }
     },
-    [model, options],
+    [model],
   );
 
   /**
@@ -554,6 +565,7 @@ function useChatState(options: UseChatOptions): ResettableUseChatResult {
     messagesRef.current = nextMessages;
     branchMapRef.current.clear();
     branchKeyByMessageIdRef.current.clear();
+    bumpBranchRevision();
     pendingToolOutputsRef.current.clear();
     setMessages(nextMessages);
     setInput("");
@@ -565,7 +577,7 @@ function useChatState(options: UseChatOptions): ResettableUseChatResult {
     setModel(options.model);
     setInferenceMode("cloud");
     setActiveModel(undefined);
-  }, [invalidateActiveRequest, options.model]);
+  }, [invalidateActiveRequest, bumpBranchRevision, options.model]);
 
   /**
    * Edit a previous user message and resubmit.
@@ -598,6 +610,7 @@ function useChatState(options: UseChatOptions): ResettableUseChatResult {
           baseMessages: current.slice(0, idx),
         };
         branchMapRef.current.set(branchKey, state);
+        bumpBranchRevision();
       }
 
       const newUserMessageId = generateClientId("msg");
@@ -619,9 +632,10 @@ function useChatState(options: UseChatOptions): ResettableUseChatResult {
             branchKeyByMessageIdRef.current.set(firstMessageId, branchKey);
           }
         }
+        bumpBranchRevision();
       }
     },
-    [sendMessage],
+    [sendMessage, bumpBranchRevision],
   );
 
   /**
@@ -638,7 +652,8 @@ function useChatState(options: UseChatOptions): ResettableUseChatResult {
     const state = branchMapRef.current.get(branchKey);
     if (!state) return { current: 1, total: 1 };
     return { current: state.currentIndex + 1, total: state.branches.length };
-  }, []);
+    // branchRevision is the invalidation signal; the maps are read from refs.
+  }, [branchRevision]);
 
   /**
    * Switch to a different branch at a given message.
@@ -677,7 +692,8 @@ function useChatState(options: UseChatOptions): ResettableUseChatResult {
 
     // Rebuild from stable prefix captured at edit point.
     setMessages([...state.baseMessages, ...branch.messages]);
-  }, []);
+    bumpBranchRevision();
+  }, [bumpBranchRevision]);
 
   /**
    * Handle input change

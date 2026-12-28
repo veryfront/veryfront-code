@@ -1,3 +1,4 @@
+import { signalFields } from "#veryfront/utils/legacy-signal.ts";
 import type {
   RemoteMCPToolSourceConfig,
   RemoteToolSource,
@@ -59,7 +60,12 @@ export function preloadHostedCatalog(input: {
   async function fetchCatalog() {
     return await input.trace(
       "chat.preloadRemoteCatalog",
-      () => source.listTools({ ...scope, runIdBindsToolAuthorization: true, abortSignal: signal }),
+      () =>
+        source.listTools({
+          ...scope,
+          runIdBindsToolAuthorization: true,
+          ...signalFields(signal),
+        }),
     );
   }
   let pending: ReturnType<typeof fetchCatalog> | undefined = fetchCatalog();

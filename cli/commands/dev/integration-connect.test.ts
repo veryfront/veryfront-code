@@ -49,10 +49,10 @@ describe("local integration consent", () => {
     auth = { ...auth, apiToken: "fixture-current-token", projectSlug: "current-project" };
     assertEquals(await connect("salesforce", "project", signal), false);
     assertEquals(contexts[0], {
-      apiBaseUrl: "https://api.veryfront.org",
+      apiUrl: "https://api.veryfront.org",
       authToken: "fixture-current-token",
       projectReference: "current-project",
-      abortSignal: signal,
+      signal,
     });
     assertEquals(calls[0], {
       options: {

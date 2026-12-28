@@ -1,3 +1,4 @@
+import { definedSignals, readSignal } from "#veryfront/utils/legacy-signal.ts";
 import { registeredToolCall } from "#veryfront/tool/registered-mcp-server.ts";
 import { EXECUTOR_PROJECT_TOOL_SOURCE_ID } from "./executor-runtime-install-schema.ts";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
@@ -81,7 +82,7 @@ export async function createExecutorRemoteToolSources(options: {
       const signal = AbortSignal.any([
         lifetime,
         channel.signal,
-        ...(context?.abortSignal ? [context.abortSignal] : []),
+        ...definedSignals(readSignal(context)),
       ]);
       signal.throwIfAborted();
       iterator = channel.stream(operation, input, { signal });

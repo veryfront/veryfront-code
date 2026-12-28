@@ -227,16 +227,8 @@ export interface AgentConfig<TOutput = any> {
   name?: string;
   /** Absolute avatar URL for registry, Studio, and chat identity surfaces. */
   avatarUrl?: string;
-  /** @deprecated Use `avatarUrl`. Serialized wire payloads use `avatar_url`. */
-  avatar_url?: string;
   /** Optional summary shown in registry and control-plane listings. */
   description?: string;
-  /**
-   * Deprecated and ignored. Use the account publication API to publish or
-   * withdraw an agent. Deploys preserve that choice.
-   * @deprecated Use the account publication API.
-   */
-  visibility?: "account" | "project";
   /**
    * Set `false` for a sub-agent that people do not pick directly. It stays
    * callable as a delegate. Defaults to `true`.
@@ -292,8 +284,6 @@ export interface AgentConfig<TOutput = any> {
    * runtime startup defaults.
    */
   eagerTools?: string[];
-  /** Legacy name for `eagerTools`. Prefer `eagerTools`. Setting both to different lists is rejected. */
-  bootstrapTools?: string[];
   /**
    * Best-effort initial schemas for up to 16 exact tool names. Only tools in the
    * final authorized, provider-visible catalog are exposed; missing or denied
@@ -301,11 +291,6 @@ export interface AgentConfig<TOutput = any> {
    * schemas when the model's tool limit is reached. Root runs only.
    */
   optionalEagerTools?: string[];
-  /**
-   * Legacy name for `optionalEagerTools`. Prefer `optionalEagerTools`. Setting both to different
-   * lists is rejected.
-   */
-  optionalBootstrapTools?: string[];
   /**
    * Return references for oversized model-facing tool results, with bounded
    * veryfront__get_tool_result reads. Raw results remain available to events and callbacks.
@@ -446,8 +431,6 @@ export interface AgentConfig<TOutput = any> {
    * Omit or pass an empty list to start without a preloaded skill.
    */
   eagerSkills?: string[];
-  /** Legacy name for `eagerSkills`. Prefer `eagerSkills`. Setting both to different skills is rejected. */
-  bootstrapSkill?: string;
   /**
    * Prompt starters shown on an empty chat.
    *
@@ -646,8 +629,8 @@ export interface AgentGenerateInput<
    * response type follows this override schema.
    */
   outputSchema?: TOutputSchema;
-  /** Abort signal for cooperative cancellation. */
-  abortSignal?: AbortSignal;
+  /** Cancels the run when it aborts. */
+  signal?: AbortSignal;
 }
 
 /** Request payload accepted by `Agent.stream`. */
@@ -673,7 +656,8 @@ export interface AgentStreamInput {
    * Omit to apply the configured schema, when there is one.
    */
   outputSchema?: AgentOutputSchema;
-  abortSignal?: AbortSignal;
+  /** Cancels the run when it aborts. */
+  signal?: AbortSignal;
 }
 
 /** Public API contract for agent. */
