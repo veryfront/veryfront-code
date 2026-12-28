@@ -48,9 +48,9 @@ export interface IntegrationCommandDependencies extends IntegrationConnectDepend
   registerSignals?: typeof registerTerminationSignals;
   exit?: (code: number) => void;
 }
-function outputConnections(connections: IntegrationClientConnection[], target: string): void {
+function outputConnections(connections: IntegrationClientConnection[], command: string): void {
   if (connections.length === 0) {
-    console.log(`No connections found. Run veryfront integration connect ${target} to connect.`);
+    console.log(`No connections found. Run ${command} to connect.`);
     return;
   }
   for (const connection of connections) {
@@ -187,7 +187,7 @@ export async function handleIntegrationCommand(
     else if (options.subcommand === "connections") {
       outputConnections(
         (result as { connections: IntegrationClientConnection[] }).connections,
-        requireIntegrationTarget(options),
+        connectCommand(client, requireIntegrationTarget(options)),
       );
     } else if (options.subcommand === "list" || options.subcommand === "tools") {
       const listing = result as {
