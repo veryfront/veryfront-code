@@ -56,7 +56,7 @@ function isDirectoryError(error: unknown): boolean {
 /** What a file system answers for a path that no file can be read from, now or later. */
 const UNREADABLE_PATH_CODES = new Set<unknown>(["EACCES", "EPERM", "ELOOP", "ENODATA"]);
 /** Deno's names for the same answers. Its errors can come without a code. */
-const UNREADABLE_PATH_NAMES = new Set(["PermissionDenied", "FilesystemLoop"]);
+const UNREADABLE_PATH_NAMES = new Set(["PermissionDenied", "NotCapable", "FilesystemLoop"]);
 
 /**
  * Whether an import goes on to its next candidate path after this error. A

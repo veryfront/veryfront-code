@@ -238,6 +238,7 @@ export function GET() { return new Response(String(same.n)); }`,
       ["the API's 404", () => Object.assign(new Error("API request failed"), { status: 404 })],
       ["an unreadable path", () => Object.assign(new Error("Denied"), { code: "EACCES" })],
       ["Deno's unreadable path", () => new Deno.errors.PermissionDenied("Denied")],
+      ["a path Deno may not read", () => new Deno.errors.NotCapable("Denied")],
     ] as const
   ) {
     it(`goes on to the next file after ${name}`, async () => {
