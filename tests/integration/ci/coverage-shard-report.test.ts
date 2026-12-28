@@ -125,30 +125,29 @@ describe("coverage shard collection", () => {
 
 describe("coverage shard stall diagnostics", () => {
   it("names a stuck file after partial results while excluding files that finished", async () => {
-    const fixture = await Deno.makeTempDir();
-    const passed = join(fixture, "a-passed.test.ts");
-    const empty = join(fixture, "b-empty.test.ts");
-    const stalled = join(fixture, "z-stalled.test.ts");
-    const ready = join(fixture, "stalled.ready");
-    await Deno.writeTextFile(passed, 'Deno.test("passes", () => {});');
-    await Deno.writeTextFile(empty, "export {};");
-    await Deno.writeTextFile(
-      stalled,
-      `
-      Deno.test("passes first", () => {});
-      Deno.test("stalls", async () => {
-        Deno.writeTextFileSync(new URL("./stalled.ready", import.meta.url), "");
-        await new Promise<void>(() => setInterval(() => {}, 1_000));
-      });
-    `,
-    );
-    let child: Deno.ChildProcess | undefined;
-    let diagnostic: string | undefined;
-    let lastDiagnostic: string | undefined;
-    let childStderr = "";
-    let progressDir: string | undefined;
-    let runs = 0;
-    try {
+    await withTempDir(async (fixture) => {
+      const passed = join(fixture, "a-passed.test.ts");
+      const empty = join(fixture, "b-empty.test.ts");
+      const stalled = join(fixture, "z-stalled.test.ts");
+      const ready = join(fixture, "stalled.ready");
+      await Deno.writeTextFile(passed, 'Deno.test("passes", () => {});');
+      await Deno.writeTextFile(empty, "export {};");
+      await Deno.writeTextFile(
+        stalled,
+        `
+        Deno.test("passes first", () => {});
+        Deno.test("stalls", async () => {
+          Deno.writeTextFileSync(new URL("./stalled.ready", import.meta.url), "");
+          await new Promise<void>(() => setInterval(() => {}, 1_000));
+        });
+      `,
+      );
+      let child: Deno.ChildProcess | undefined;
+      let diagnostic: string | undefined;
+      let lastDiagnostic: string | undefined;
+      let childStderr = "";
+      let progressDir: string | undefined;
+      let runs = 0;
       await assertRejects(
         () =>
           runShardBatches(
@@ -227,8 +226,6 @@ describe("coverage shard stall diagnostics", () => {
       assertEquals(runs, 1);
       assert(progressDir);
       await assertRejects(() => Deno.stat(progressDir!), Deno.errors.NotFound);
-    } finally {
-      await Deno.remove(fixture, { recursive: true });
-    }
+    });
   });
 });
