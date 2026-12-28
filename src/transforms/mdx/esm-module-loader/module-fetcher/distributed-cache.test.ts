@@ -4,6 +4,7 @@ import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { withTempDir } from "#veryfront/testing/deno-compat.ts";
 import { basename, join } from "#veryfront/compat/path/index.ts";
 import {
+  getCacheBaseDir,
   getHttpBundleCacheDir,
   getMdxEsmCacheDir,
   runWithCacheDir,
@@ -24,7 +25,6 @@ import { computeHash } from "#veryfront/utils/hash-utils.ts";
 import { runWithCacheBatching } from "#veryfront/cache/request-cache-batcher.ts";
 import { runWithRuntimeRequestContext } from "#veryfront/platform/runtime-request-context.ts";
 import { CACHE_DIR_TOKEN } from "#veryfront/cache/paths.ts";
-import { getCacheBaseDir } from "#veryfront/utils/cache-dir.ts";
 
 interface LogEntry {
   level: "debug" | "warn" | "info" | "error";
