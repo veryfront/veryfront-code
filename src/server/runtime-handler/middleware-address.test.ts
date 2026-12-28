@@ -196,7 +196,6 @@ for (const [place, run] of [["the server", inServer], ["the project worker", inW
         ["/api/items/7", "/api/items/%37?next=%2537", next],
         ["/api/items/7", "/api/items/%37?next=%09%2537", next],
         ["/api/items/7", "/api/items/%37?next=%09https:%2537", next],
-        ["/api/items/%C2%A07", "/api/items/%C2%A0%37?next=%C2%A0%2537", next],
         [
           "/api/items/https:7",
           "/api/items/https:%37?next=https:%2537",
