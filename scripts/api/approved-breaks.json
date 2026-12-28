@@ -1,5 +1,25 @@
 [
   {
+    "reason": "Environment responses expose the required serving deployment, hostname and domain metadata returned by the API. The shared type graph also changes the hashes of declarations already approved on main.",
+    "migration": "Include active_deployment, hostname and domain_metadata when constructing typed Environment response fixtures. For no serving deployment, hostname or domains, use null, null and [] respectively.",
+    "breaks": [
+      "./api/agents#createAgentsApi changed",
+      "./api/execution#createExecutionApi changed",
+      "./api/identity-access#createIdentityAccessApi changed",
+      "./api/runtime#createRuntimeApi changed",
+      "src/api/contract/api.generated#components changed",
+      "src/api/contract/api.generated#operations changed"
+    ],
+    "digests": {
+      "./api/agents#createAgentsApi changed": "3f3b41cbd4f2",
+      "./api/execution#createExecutionApi changed": "76319a4db683",
+      "./api/identity-access#createIdentityAccessApi changed": "3c6f4c36e659",
+      "./api/runtime#createRuntimeApi changed": "641dbadcdf68",
+      "src/api/contract/api.generated#components changed": "76b5c12c3888",
+      "src/api/contract/api.generated#operations changed": "44fb77a35681"
+    }
+  },
+  {
     "reason": "ActivatedSourceSchedule adds an optional created flag based on the stored schedule ID in the source list.",
     "migration": "No change is required. Treat an absent created flag as unknown.",
     "compatible": true,
