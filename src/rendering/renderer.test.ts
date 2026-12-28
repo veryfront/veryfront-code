@@ -1961,6 +1961,21 @@ describe("Renderer release asset cache isolation", () => {
       assertEquals(prewarm?.request?.headers.has("cookie"), false);
       assertEquals(prewarm?.request?.headers.has("x-preview-context"), false);
     }
+
+    // A different port needs its own HTML, but shares the release's prewarm budget.
+    const otherUrl = new URL("https://preview.example.test:8443/?page=smoke");
+    await renderer.renderPage("/", ctx, {
+      environment: "production",
+      releaseId: "rel-1",
+      releaseAssetManifest: null,
+      nonce: "nonce-123",
+      request: new Request(otherUrl),
+      url: otherUrl,
+    });
+    await waitForProductionPrewarm(renderer);
+    assertEquals(renderedSlugs.filter((slug) => slug === "/").length, 2);
+    assertEquals(renderedSlugs.filter((slug) => slug === "/about").length, 1);
+    assertEquals(await cached("/about", otherUrl.origin), false);
   });
 
   it("bounds remembered prewarm contexts", async () => {

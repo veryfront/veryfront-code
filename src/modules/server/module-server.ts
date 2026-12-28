@@ -757,9 +757,11 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
             }
           }
           const crossProjectModuleServerUrl = `/_vf_modules/_cross/${projectRef}/@`;
-          const browserCrossProjectModuleServerUrl = dependencyPinningCacheKey.startsWith("on:")
-            ? pathPin.found ? undefined : `/_vf_modules/_cross/${projectRef}/@`
-            : `http://${url.host}`;
+          let moduleServerUrl: string | undefined = crossProjectModuleServerUrl;
+          if (!isSSR) {
+            if (!dependencyPinningCacheKey.startsWith("on:")) moduleServerUrl = url.origin;
+            else if (pathPin.found) moduleServerUrl = undefined;
+          }
 
           const code = await transformModuleToServable({
             source,
@@ -770,9 +772,7 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
               projectId: effectiveProjectId,
               dev,
               ssr: isSSR,
-              moduleServerUrl: isSSR
-                ? crossProjectModuleServerUrl
-                : browserCrossProjectModuleServerUrl,
+              moduleServerUrl,
               moduleServerOrigin: url.origin,
               reactVersion,
               reactPeers,

@@ -1476,18 +1476,19 @@ export function createVeryfrontHandler(
             if (origin === null) {
               return Promise.resolve(new Response("Invalid request origin", { status: 400 }));
             }
-            // The timeout manager detaches its parent listener when headers
-            // arrive. Hosted executor streams still own the inbound abort.
-            const requestSignal = hostedHttp ? AbortSignal.any([req.signal, signal]) : signal;
-            const timeoutRequest = keepNativeRequest ? req : inheritIngressCredentials(
-              req,
-              inheritRequestPeerProvenance(
+            let timeoutRequest = req;
+            if (!keepNativeRequest) {
+              // The timeout manager detaches its parent listener when headers
+              // arrive. Hosted executor streams still own the inbound abort.
+              const requestSignal = hostedHttp ? AbortSignal.any([req.signal, signal]) : signal;
+              const request = origin
+                ? requestAtOrigin(req, origin, requestSignal)
+                : new Request(req, { signal: requestSignal });
+              timeoutRequest = inheritIngressCredentials(
                 req,
-                origin
-                  ? requestAtOrigin(req, origin, requestSignal)
-                  : new Request(req, { signal: requestSignal }),
-              ),
-            );
+                inheritRequestPeerProvenance(req, request),
+              );
+            }
             return runWithRequestProfiling(
               {
                 category: profileCategory,

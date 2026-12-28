@@ -9,6 +9,23 @@ import {
 const CANONICAL_PIN_KEY = "on:z7bg3qnfgtcb";
 
 describe("dependency pinning cache variant", () => {
+  it("isolates request origins in readable and hashed keys without duplicating pins", () => {
+    const origin = "https://site.example.test";
+    const other = "https://site.example.test:8443";
+    const key = (slug: string, requestOrigin: string, pins = "off") =>
+      buildDependencyPinnedRenderCacheKey(slug, pins, origin, { requestOrigin });
+    assertMatch(key("/about", origin), /^\/about:origin:[A-Za-z0-9_-]+$/);
+    for (const slug of ["/about", "page:/" + "a".repeat(500)]) {
+      assertNotEquals(key(slug, origin), key(slug, other));
+      assertEquals(
+        key(slug, origin, CANONICAL_PIN_KEY),
+        buildDependencyPinnedRenderCacheKey(slug, CANONICAL_PIN_KEY, origin),
+      );
+      assertNotEquals(key(slug, origin, CANONICAL_PIN_KEY), key(slug, other, CANONICAL_PIN_KEY));
+    }
+    assertMatch(key("page:/" + "a".repeat(500), origin), /^page:render-identity:hash-/);
+  });
+
   it("keeps distinct module server origins isolated when their short hashes collide", () => {
     const first = buildDependencyPinningCacheVariant(
       CANONICAL_PIN_KEY,

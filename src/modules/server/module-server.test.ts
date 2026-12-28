@@ -3112,20 +3112,17 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
       );
 
       setEnv(DEPENDENCY_PINNING_ENV_FLAG, "0");
-      const flagOffResponse = await serve(
-        new Request(
-          "http://localhost:3000/_vf_modules/_cross/remote@1.0.0/@/components/Parent.js",
-        ),
-        projectDir,
-      );
-      assertEquals(flagOffResponse.status, 200);
-      const flagOffCode = await flagOffResponse.text();
-      assertStringIncludes(
-        flagOffCode,
-        "http://localhost:3000/components/Child.js",
-      );
-      assertStringIncludes(flagOffCode, "import(childPath)");
-      assertEquals(flagOffCode.includes("/_pins/"), false);
+      for (const origin of ["http://localhost:3000", "https://site.example.test:8443"]) {
+        const flagOffResponse = await serve(
+          new Request(`${origin}/_vf_modules/_cross/remote@1.0.0/@/components/Parent.js`),
+          projectDir,
+        );
+        assertEquals(flagOffResponse.status, 200);
+        const flagOffCode = await flagOffResponse.text();
+        assertStringIncludes(flagOffCode, `${origin}/components/Child.js`);
+        assertStringIncludes(flagOffCode, "import(childPath)");
+        assertEquals(flagOffCode.includes("/_pins/"), false);
+      }
     } finally {
       globalThis.fetch = originalFetch;
       clearReactVersionCache();

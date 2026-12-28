@@ -688,14 +688,13 @@ export class Renderer {
     ctx: RenderContext,
     options?: RenderOptions,
   ): string {
+    // Share one prewarm batch per release and runtime across all request
+    // origins. Each rendered page still uses its own origin in buildCacheKey.
     return this.withDependencyPinningCacheKey(
       `${ctx.cachePrefix}:canonical`,
       options?.dependencyPinningCacheKey,
-      options?.url?.origin,
-      {
-        reactRuntimeScope: options?.reactRuntimeCacheScope,
-        requestOrigin: options?.url?.origin,
-      },
+      undefined,
+      { reactRuntimeScope: options?.reactRuntimeCacheScope },
     );
   }
 
