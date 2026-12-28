@@ -39,6 +39,7 @@ function createMockFs(overrides: Partial<FileSystem> = {}): FileSystem {
     readFile: () => Promise.resolve(new Uint8Array()),
     writeTextFile: () => Promise.resolve(),
     writeFile: () => Promise.resolve(),
+    rename: () => Promise.resolve(),
     exists: () => Promise.resolve(true),
     stat: () => Promise.resolve(FILE_STAT),
     mkdir: () => Promise.resolve(),
@@ -52,6 +53,42 @@ function createMockFs(overrides: Partial<FileSystem> = {}): FileSystem {
 
 describe("cache-file-ops", () => {
   describe("writeCacheFile", () => {
+    it("keeps core exports visible during concurrent writes to the same SSR artifact", async () => {
+      const target = "/cache/core.ts.v0-1-1296-rc.54f2c6b7.mjs";
+      const code =
+        "export const useRouter = () => null; export const PageContextProvider = () => null;";
+      const files = new Map([[target, code]]);
+      const observed: string[] = [];
+      const fs = createMockFs({
+        writeTextFile: async (path, content) => {
+          files.set(path, "");
+          // Imports don't acquire writer locks: observe each truncate boundary.
+          observed.push(files.get(target)!);
+          await Promise.resolve();
+          files.set(path, content);
+        },
+        rename: (from, to) => {
+          files.set(to, files.get(from)!);
+          files.delete(from);
+          return Promise.resolve();
+        },
+        remove: (path) => {
+          files.delete(path);
+          return Promise.resolve();
+        },
+      });
+      const results = await Promise.all(
+        Array.from({ length: 8 }, () => writeCacheFile(fs, target, code)),
+      );
+      assertEquals(results, Array(8).fill(true));
+      assertEquals(
+        observed,
+        Array(8).fill(code),
+        "readers must retain every export during concurrent publication",
+      );
+      assertEquals([...files], [[target, code]], "no staged artifacts remain after publication");
+    });
+
     it("creates parent directory, writes file, and verifies", async () => {
       const calls: string[] = [];
       const fs = createMockFs({
@@ -63,6 +100,10 @@ describe("cache-file-ops", () => {
           calls.push(`write:${path}`);
           return Promise.resolve();
         },
+        rename: (from, to) => {
+          calls.push(`rename:${from}:${to}`);
+          return Promise.resolve();
+        },
         stat: (path) => {
           calls.push(`stat:${path}`);
           return Promise.resolve(FILE_STAT);
@@ -72,8 +113,10 @@ describe("cache-file-ops", () => {
       const result = await writeCacheFile(fs, "/cache/dir/file.js", "content", "TEST");
       assertEquals(result, true);
       assertEquals(calls[0], 'mkdir:/cache/dir:{"recursive":true}');
-      assertEquals(calls[1], "write:/cache/dir/file.js");
-      assertEquals(calls[2], "stat:/cache/dir/file.js");
+      const stagedPath = calls[1]!.slice("write:".length);
+      assertEquals(stagedPath.startsWith("/cache/dir/file.js.pending-"), true);
+      assertEquals(calls[2], `rename:${stagedPath}:/cache/dir/file.js`);
+      assertEquals(calls[3], "stat:/cache/dir/file.js");
     });
 
     it("throws when mkdir fails", async () => {

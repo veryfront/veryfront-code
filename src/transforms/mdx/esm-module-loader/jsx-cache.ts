@@ -41,6 +41,7 @@ import {
   MDX_JSX_CACHE_ROOT_PREFIX,
 } from "#veryfront/transforms/mdx/esm-module-loader/cache-format.ts";
 import { LOG_PREFIX_MDX_LOADER } from "./constants.ts";
+import { publishLocalModule } from "./cache/local-fs.ts";
 import { getLocalFs } from "./cache/index.ts";
 import { rewriteDntImports } from "./module-fetcher/index.ts";
 import { MAX_MDX_MODULE_IMPORTS_PER_FILE } from "#veryfront/transforms/mdx/esm-module-loader/module-fetcher/limits.ts";
@@ -245,7 +246,7 @@ export async function ensureCachedJsxModulePatched(
     }
 
     await assertLeaseOwned?.();
-    await fs.writeTextFile(transformedPath, rewritten);
+    await publishLocalModule(transformedPath, rewritten);
     logger.debug(`${LOG_PREFIX_MDX_LOADER} Rewrote cached JSX dnt imports`, {
       sourceFilePath,
       transformedPath,
