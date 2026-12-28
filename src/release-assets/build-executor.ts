@@ -3707,7 +3707,7 @@ async function runBuildInner(
   // what pages load stays. App Router entries can stay on the server, but their
   // imports lead to the client components that a page loads.
   const reachedModules = collectReachable(
-    browserSeeds.filter((logicalPath) =>
+    [...browserSeeds, ...transformedModules.keys()].filter((logicalPath) =>
       browserModules.paths.has(logicalPath) ||
       isConfiguredAppRouterBrowserEntry(logicalPath, routeDirectories)
     ),

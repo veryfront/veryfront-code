@@ -5188,6 +5188,34 @@ describe("release asset build executor", () => {
     });
   }
 
+  it("publishes listed files that only an unlisted file imports", async () => {
+    const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
+    const files = [
+      {
+        path: "pages/board.tsx",
+        content: `export default function Board({ names }) {
+            return names.map((name) =>
+              <script type="module" src={"/_vf_modules/widgets/" + name + ".js"} />);
+          }`,
+      },
+      {
+        path: "lib/registry.ts",
+        content: `import * as chart from "../widgets/chart.ts"; export const widgets = { chart };`,
+      },
+      { path: "widgets/chart.ts", content: "export {};" },
+    ];
+
+    const result = await runReleaseAssetBuild(
+      baseInput(makeClient(files, rec), (source) => Promise.resolve(source)),
+      await tmp(),
+    );
+
+    assertEquals(result.success, true, result.error);
+    const manifest = parseReleaseAssetManifest(rec.manifest);
+    assertExists(manifest);
+    assertEquals(Object.keys(manifest.modules).sort(), ["pages/board.tsx", "widgets/chart.ts"]);
+  });
+
   it("builds the other pages when the browser cannot load one", async () => {
     const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
     const files = [
