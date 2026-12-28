@@ -16,6 +16,10 @@ When constructing typed schedule response fixtures, include the new fields.
 
 Affected exports
 
+- `./api/agents#createAgentsApi changed`
+- `./api/execution#createExecutionApi changed`
+- `./api/identity-access#createIdentityAccessApi changed`
+- `./api/runtime#createRuntimeApi changed`
 - `src/api/contract/api.generated#operations changed`
 
 ### Breaking: One name for each setting

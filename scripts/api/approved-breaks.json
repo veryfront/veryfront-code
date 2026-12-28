@@ -322,5 +322,55 @@
       "src/config/schemas/config.schema#getVeryfrontConfigSchema changed": "170114b5be0e",
       "src/data/schemas/data.schema#getDataContextSchema changed": "8add634db848"
     }
+  },
+  {
+    "reason": "Schedule responses add evaluated health, next run and nested cron, runtime target and concurrency fields alongside canonical flat fields. The declaration graph also preserves the reviewed REST SDK removals already on main.",
+    "migration": "Include health_status, next_run_at, cron, runtime_target and concurrency when constructing typed schedule response fixtures, including create reuse. Keep health.max_staleness_seconds. Apply the existing REST SDK removed-name migration described in the changelog.",
+    "breaks": [
+      "./api/agents#createAgentsApi changed"
+    ],
+    "digests": {
+      "./api/agents#createAgentsApi changed": "a68e4b0de188"
+    }
+  },
+  {
+    "reason": "Schedule responses add evaluated health, next run and nested cron, runtime target and concurrency fields alongside canonical flat fields. The declaration graph also preserves the reviewed REST SDK removals already on main.",
+    "migration": "Include health_status, next_run_at, cron, runtime_target and concurrency when constructing typed schedule response fixtures, including create reuse. Keep health.max_staleness_seconds. Apply the existing REST SDK removed-name migration described in the changelog.",
+    "breaks": [
+      "./api/execution#createExecutionApi changed"
+    ],
+    "digests": {
+      "./api/execution#createExecutionApi changed": "7b794dcb58c4"
+    }
+  },
+  {
+    "reason": "Schedule responses add evaluated health, next run and nested cron, runtime target and concurrency fields alongside canonical flat fields. The declaration graph also preserves the reviewed REST SDK removals already on main.",
+    "migration": "Include health_status, next_run_at, cron, runtime_target and concurrency when constructing typed schedule response fixtures, including create reuse. Keep health.max_staleness_seconds. Apply the existing REST SDK removed-name migration described in the changelog.",
+    "breaks": [
+      "./api/identity-access#createIdentityAccessApi changed"
+    ],
+    "digests": {
+      "./api/identity-access#createIdentityAccessApi changed": "84556a72e8a7"
+    }
+  },
+  {
+    "reason": "Schedule responses add evaluated health, next run and nested cron, runtime target and concurrency fields alongside canonical flat fields. The declaration graph also preserves the reviewed REST SDK removals already on main.",
+    "migration": "Include health_status, next_run_at, cron, runtime_target and concurrency when constructing typed schedule response fixtures, including create reuse. Keep health.max_staleness_seconds. Apply the existing REST SDK removed-name migration described in the changelog.",
+    "breaks": [
+      "./api/runtime#createRuntimeApi changed"
+    ],
+    "digests": {
+      "./api/runtime#createRuntimeApi changed": "555faa57f72b"
+    }
+  },
+  {
+    "reason": "Schedule responses add evaluated health, next run and nested cron, runtime target and concurrency fields alongside canonical flat fields. The declaration graph also preserves the reviewed REST SDK removals already on main.",
+    "migration": "Include health_status, next_run_at, cron, runtime_target and concurrency when constructing typed schedule response fixtures, including create reuse. Keep health.max_staleness_seconds. Apply the existing REST SDK removed-name migration described in the changelog.",
+    "breaks": [
+      "src/api/contract/api.generated#operations changed"
+    ],
+    "digests": {
+      "src/api/contract/api.generated#operations changed": "c70f95d0bc5f"
+    }
   }
 ]
