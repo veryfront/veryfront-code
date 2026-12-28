@@ -223,7 +223,10 @@ describe("veryfront env list", () => {
       handleEnvCommand(parseCliArgs(args), listDependencies)
     );
     assertEquals(calls.at(-1), request);
-    assertEquals(human, { stdout: ["preview  app.example.test  release release-1"], stderr: [] });
+    assertEquals(human, {
+      stdout: ["preview  env-1  app.example.test  release release-1"],
+      stderr: [],
+    });
 
     setJsonMode(true);
     try {
@@ -255,7 +258,10 @@ describe("veryfront env list", () => {
       handleEnvCommand(parseCliArgs(args), listDependencies)
     );
     assertEquals(human, {
-      stdout: ["preview  app.example.test  release release-1", "preview  no active deployment"],
+      stdout: [
+        "preview  env-1  app.example.test  release release-1",
+        "preview  env-2  no active deployment",
+      ],
       stderr: [],
     });
     assertEquals(calls.at(-1), {
@@ -288,7 +294,7 @@ describe("veryfront env list", () => {
     const human = await captureConsole(() =>
       handleEnvCommand(parseCliArgs(["env", "list", "--name", "preview"]), listDependencies)
     );
-    assertEquals(human, { stdout: ["preview  no active deployment"], stderr: [] });
+    assertEquals(human, { stdout: ["preview  env-2  no active deployment"], stderr: [] });
     assertEquals(calls.at(-1), {
       path: "/projects/linked-id/environments",
       params: { limit: "100", name: "preview", cursor: "env-1" },
