@@ -500,7 +500,6 @@ function collectExportedHookSpecifier(
 function collectExportedHookDeclarator(
   declarator: unknown,
   locals: Set<string>,
-  unhandled: string[],
   isHook: (name: string | null | undefined) => name is string,
 ): void {
   if (!isNode(declarator)) return;
@@ -508,22 +507,12 @@ function collectExportedHookDeclarator(
   if (!isNode(id)) return;
 
   const name = nodeName(id);
-  if (name) {
-    if (isHook(name)) locals.add(name);
-    return;
-  }
-
-  // `export const { getServerData } = loaders`: the initialiser is a value
-  // this pass cannot take apart.
-  if (patternBoundNames(id).some(isHook)) {
-    unhandled.push("export const { … } = …");
-  }
+  if (isHook(name)) locals.add(name);
 }
 
 function collectDirectExportedHookBindings(
   declaration: unknown,
   locals: Set<string>,
-  unhandled: string[],
   isHook: (name: string | null | undefined) => name is string,
 ): void {
   if (!isNode(declaration)) return;
@@ -534,7 +523,7 @@ function collectDirectExportedHookBindings(
   for (
     const declarator of Array.isArray(declaration.declarations) ? declaration.declarations : []
   ) {
-    collectExportedHookDeclarator(declarator, locals, unhandled, isHook);
+    collectExportedHookDeclarator(declarator, locals, isHook);
   }
 }
 
@@ -576,7 +565,7 @@ function exportedHookBindings(body: Node[]): { locals: Set<string>; unhandled: s
       collectExportedHookSpecifier(specifier, statement, locals, unhandled, isHook);
     }
 
-    collectDirectExportedHookBindings(statement.declaration, locals, unhandled, isHook);
+    collectDirectExportedHookBindings(statement.declaration, locals, isHook);
   }
 
   for (const statement of body) {
@@ -586,25 +575,60 @@ function exportedHookBindings(body: Node[]): { locals: Set<string>; unhandled: s
   return { locals, unhandled };
 }
 
+/** Names that a declaration binds by taking a value apart. */
+function destructuredNames(declaration: Node): string[] {
+  if (declaration.type !== "VariableDeclaration" || !Array.isArray(declaration.declarations)) {
+    return [];
+  }
+  return declaration.declarations.flatMap((declarator) =>
+    isNode(declarator) && isNode(declarator.id) && declarator.id.type !== "Identifier"
+      ? patternBoundNames(declarator.id)
+      : []
+  );
+}
+
+/** Write `export const { getServerData, other } = …` as a declaration and an export clause. */
+function separateDestructuredHooks(statement: Node): Node[] {
+  const declaration = statement.declaration;
+  if (statement.type !== "ExportNamedDeclaration" || !isNode(declaration)) return [statement];
+  if (!destructuredNames(declaration).some((name) => SERVER_ONLY_EXPORTS.includes(name))) {
+    return [statement];
+  }
+  const declarators = Array.isArray(declaration.declarations) ? declaration.declarations : [];
+  const names = declarators.flatMap((declarator) =>
+    isNode(declarator) && isNode(declarator.id) ? patternBoundNames(declarator.id) : []
+  );
+  return [declaration, {
+    type: "ExportNamedDeclaration",
+    declaration: null,
+    source: null,
+    specifiers: names.map((name) => ({
+      type: "ExportSpecifier",
+      local: { type: "Identifier", name },
+      exported: { type: "Identifier", name },
+    })),
+  }];
+}
+
 /**
- * Export a stub for each hook this module takes from another module, in
- * `export { load as getServerData } from "./loader"` and in the import and
- * export spelling of the same. There is no body here to empty, and the other
- * module must not be pulled into the graph. Adds the imported names to
- * `forwarded`, so that imports nothing else reads are dropped.
+ * Export a stub for each hook that has no body here to empty: one from another
+ * module, in `export { load as getServerData } from "./loader"` and in the
+ * import and export spelling of the same, or one taken out of a value. Adds the
+ * local names to `forwarded`, so that what nothing else reads is dropped.
  */
-function stubForwardedHooks(body: Node[], stub: Node, forwarded: Set<string>): Node[] {
-  const imported = new Set(
+function stubForwardedHooks(source: Node[], stub: Node, forwarded: Set<string>): Node[] {
+  const body = source.flatMap(separateDestructuredHooks);
+  const bodiless = new Set(
     body.flatMap((statement) =>
       statement.type === "ImportDeclaration" && statement.importKind !== "type"
         ? importedBindings(statement)
-        : []
+        : destructuredNames(statement)
     ),
   );
   const isForwarded = (statement: Node, specifier: Node): boolean =>
     specifier.exportKind !== "type" &&
     SERVER_ONLY_EXPORTS.includes(exportName(specifier.exported) ?? "") &&
-    (isNode(statement.source) || imported.has(nodeName(specifier.local) ?? ""));
+    (isNode(statement.source) || bodiless.has(nodeName(specifier.local) ?? ""));
 
   return body.flatMap((statement) => {
     if (statement.type !== "ExportNamedDeclaration" || statement.exportKind === "type") {
@@ -643,12 +667,17 @@ function stubForwardedHooks(body: Node[], stub: Node, forwarded: Set<string>): N
   });
 }
 
+/** Whether a node has a scope of its own for `var` and assignments. */
+function isOwnScope(node: Node): boolean {
+  return /Function|Method|^Class/.test(node.type);
+}
+
 /** Module-scope assignments to a hook: `export let getServerData; getServerData = …`. */
 function hookAssignments(body: Node[], targets: Set<string>): Node[] {
   const found: Node[] = [];
   for (const statement of body) {
     walk(statement, (node) => {
-      if (/Function|Method|^Class/.test(node.type)) return false;
+      if (isOwnScope(node)) return false;
       if (node.type !== "AssignmentExpression" || !isNode(node.left)) return;
       if (targets.has(nodeName(node.left) ?? "")) found.push(node);
     });
@@ -720,11 +749,24 @@ function moduleBindingsRead(body: Node[], excluded: WeakSet<Node>): Set<string> 
       ? statement.declarations.map((declarator) => ({ ...statement, declarations: [declarator] }))
       : [statement]
   );
-  return new Set(
+  const read = new Set(
     parts.flatMap((part) => [
       ...freeReferencedIdentifiers({ type: "Program", body: [part] }, excluded),
     ]),
   );
+  // A `var` in a nested block is the module's own binding, not a local.
+  for (const statement of body) {
+    walk(statement, (node) => {
+      if (isOwnScope(node)) return false;
+      if (node === statement || node.type !== "VariableDeclaration" || node.kind !== "var") return;
+      if (statement.type === "ExportNamedDeclaration") return;
+      for (const declarator of Array.isArray(node.declarations) ? node.declarations : []) {
+        if (!isNode(declarator) || !isNode(declarator.id)) continue;
+        for (const name of patternBoundNames(declarator.id)) read.add(name);
+      }
+    });
+  }
+  return read;
 }
 
 /** A top-level declaration and the binding names / binding-id nodes it owns. */
@@ -757,7 +799,6 @@ function analyzeModuleScopeDeclarator(
   statement: Node,
   variableDecls: ModuleScopeDecl[],
   destructured: DestructuredModuleScopeDecl[],
-  includeEvaluated: boolean,
 ): void {
   if (!isNode(declarator)) return;
   const id = declarator.id;
@@ -770,7 +811,6 @@ function analyzeModuleScopeDeclarator(
       analysis,
     });
   }
-  if (analysis.hazards.size > 0 && !includeEvaluated) return;
   if (analysis.hazards.has("unknown-syntax")) return;
   const bindingIds = analysis.bindingIds;
   const names = bindingIds.map(nodeName).filter((name): name is string => Boolean(name));
@@ -783,13 +823,11 @@ function analyzeModuleScopeDeclarator(
  * whose bindings we could safely drop if nothing references them. Exported
  * declarations are part of the module's contract and are never candidates.
  * Patterns with defaults or computed keys are classified separately so an
- * unsafe hook-related declaration can fail closed, unless `includeEvaluated`
- * asks for them too. In supported patterns,
+ * unsafe hook-related declaration can fail closed. In supported patterns,
  * only binding positions are excluded from liveness analysis.
  */
 function analyzeModuleScopeDeclarations(
   body: Node[],
-  includeEvaluated: boolean,
 ): ModuleScopeDeclarationAnalysis {
   const decls: ModuleScopeDecl[] = [];
   const destructured: DestructuredModuleScopeDecl[] = [];
@@ -819,7 +857,6 @@ function analyzeModuleScopeDeclarations(
           statement,
           variableDecls,
           destructured,
-          includeEvaluated,
         );
       }
 
@@ -1767,7 +1804,7 @@ function moduleScopeDestructuringDecisions(
   trustedBindings: Set<string>,
   pinned: Set<string>,
   filePath: string | undefined,
-  dropUnread: boolean,
+  mayDrop: (names: string[]) => boolean,
 ): Map<Node, DestructuringDisposition> {
   const destructuringDecisions = new Map<Node, DestructuringDisposition>();
   for (const decl of destructured) {
@@ -1780,7 +1817,7 @@ function moduleScopeDestructuringDecisions(
         trustedBindings,
       ),
       pinned,
-      dropUnread,
+      dropUnread: mayDrop([...decl.analysis.possibleNames]),
     });
     if (disposition === "reject-initializer" || disposition === "reject-pattern") {
       throwUnsafeServerDestructuring(
@@ -1895,16 +1932,13 @@ function dropUnusedModuleScopeBindings(
   hookClosure: Set<string>,
   filePath: string | undefined,
   pinned: Set<string>,
-  dropUnread: boolean,
+  mayDrop: (names: string[]) => boolean,
 ): Node[] {
   let current = body;
   const trustedBindings = knownServerImportBindings(body);
 
   for (;;) {
-    const { declarations: decls, destructured } = analyzeModuleScopeDeclarations(
-      current,
-      dropUnread,
-    );
+    const { declarations: decls, destructured } = analyzeModuleScopeDeclarations(current);
     if (decls.length === 0 && destructured.length === 0) return current;
     failOnAmbiguousCompilerNameHelperDuplicates(current, hookClosure, filePath);
 
@@ -1925,7 +1959,7 @@ function dropUnusedModuleScopeBindings(
       trustedBindings,
       pinned,
       filePath,
-      dropUnread,
+      mayDrop,
     );
 
     const { removableStatements, removableDeclarators, removedDecls } = planModuleScopeRemovals(
@@ -2217,7 +2251,8 @@ export async function stripServerOnlyExports(
       hookClosure,
       filePath,
       pinned,
-      options.dropServerDestructuring === true,
+      (names) =>
+        options.dropServerDestructuring === true || names.some((name) => forwarded.has(name)),
     )
       .map((statement) => exports.get(statement) ?? statement),
   );

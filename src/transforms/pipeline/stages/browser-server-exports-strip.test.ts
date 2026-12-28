@@ -525,13 +525,38 @@ export default function Page() { return null; }`;
       assertStringIncludes(used, "settings()");
     });
 
-    it("fails the build when a hook is exported from a destructuring pattern", async () => {
-      const code = [
-        `import { loaders } from "./loaders.ts";`,
-        `export const { getServerData } = loaders;`,
-      ].join("\n");
+    it("exports a stub for a hook that is taken out of a value", async () => {
+      for (
+        const hook of [
+          `export const { getServerData } = create("server value");`,
+          `export const { getServerData, other } = create("server value");`,
+          `const { getServerData } = create("server value"); export { getServerData };`,
+          `const { load, unused } = create("server value"); export { load as getServerData };`,
+          `const [load] = create("server value"); export { load as getServerData };`,
+        ]
+      ) {
+        const result = await stripServerOnlyExports(
+          `import { create } from "./loaders.ts";\n${hook}\nexport default function Page() {}`,
+          "pages/x.tsx",
+        );
 
-      await assertRejects(() => stripServerOnlyExports(code, "pages/x.tsx"));
+        assertStringIncludes(result, "as getServerData");
+        // The initializer stays only where browser code can read a value of it.
+        assertEquals(result.includes("server value"), hook.includes("other"), hook);
+        assertEquals(result.includes("./loaders.ts"), hook.includes("other"), hook);
+      }
+    });
+
+    it("keeps a `var` that a nested block declares again", async () => {
+      const result = await stripServerOnlyExports(
+        `var table = start();
+export function getServerData() { return table; }
+if (globalThis.ready) { var table = table.concat("more"); show(table); }
+export default function Page() { return null; }`,
+        "pages/x.jsx",
+      );
+
+      assertStringIncludes(result, "table = start()");
     });
 
     // The pre-check runs before anything else, so a module with no hook at all
