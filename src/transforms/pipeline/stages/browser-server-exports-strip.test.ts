@@ -570,10 +570,77 @@ export default function Page() { return title; }`,
       assertStringIncludes(result, "as getServerData");
     });
 
+    it("keeps the siblings of a hook in a nested value and rejects what it cannot take apart", async () => {
+      const nested =
+        `const { pair: { load, title } } = { pair: { load: () => "server value", title: "client" } };
+export { load as getServerData };
+export default function Page() { return title; }`;
+      assertStringIncludes(await stripServerOnlyExports(nested, "pages/x.jsx"), "title");
+
+      for (
+        const code of [
+          `export const { ["getServerData"]: getServerData, title } = { getServerData: () => 1, title: "client" };`,
+          `export const { getServerData, ...title } = { getServerData: () => 1, more: "client" };`,
+        ]
+      ) {
+        await assertRejects(() => stripServerOnlyExports(code, "pages/x.jsx"));
+      }
+    });
+
+    it("drops what the default of a hook uses", async () => {
+      const result = await stripServerOnlyExports(
+        `import { load } from "./loader.js";
+export const { getServerData = () => load(), title } = { title: "client" };
+export default function Page() { return title; }`,
+        "pages/x.jsx",
+      );
+
+      assertNotIncludes(result, "./loader.js");
+      assertStringIncludes(result, `title: "client"`);
+    });
+
+    it("stubs every name of a hook that is taken out of a value", async () => {
+      const result = await stripServerOnlyExports(
+        `export const { load } = { load: () => "server value" };
+export { load as getServerData };`,
+        "pages/x.jsx",
+      );
+
+      assertNotIncludes(result, "server value");
+      assertStringIncludes(result, "as load");
+      assertStringIncludes(result, "as getServerData");
+    });
+
+    it("keeps an assigned value that browser code uses too", async () => {
+      const result = await stripServerOnlyExports(
+        `export let getServerData;
+const Page = (getServerData = function Shared() { return "client"; });
+export default Page;`,
+        "pages/x.jsx",
+      );
+
+      assertStringIncludes(result, `"client"`);
+    });
+
+    it("keeps the comment of the next statement", async () => {
+      const result = await stripServerOnlyExports(
+        `export function getServerData() {} /*! server value */
+/* About the page */
+export default function Page() { return null; }`,
+        "pages/x.jsx",
+      );
+
+      assertNotIncludes(result, "server value");
+      assertStringIncludes(result, "About the page");
+    });
+
     it("empties the other ways to give a hook its value", async () => {
       for (
         const value of [
           `export let getServerData; ({ getServerData } = { getServerData: () => "server value" });`,
+          `export let getServerData; ({ getServerData = () => "server value" } = {});`,
+          `export let getServerData; if (globalThis.x) getServerData = () => "server value";`,
+          `export let getServerData; globalThis.x && (getServerData = () => "server value");`,
           `export let getServerData: any; (getServerData as any) = () => "server value";`,
           `export var getServerData; { var getServerData = () => "server value"; }`,
           `/*! server value */ export function getServerData() {}`,
@@ -589,6 +656,7 @@ export default function Page() { return title; }`,
         `export const getServerData = () => "server value";
 let value;
 { let getServerData; getServerData = () => "block"; value = getServerData(); }
+switch (1) { case 1: let getServerData; getServerData = () => "case"; value = getServerData; }
 try { value(); } catch (getServerData) { getServerData = "caught"; }
 export default function Page() { return value; }`,
         "pages/x.jsx",
@@ -597,6 +665,7 @@ export default function Page() { return value; }`,
       assertNotIncludes(result, "server value");
       assertStringIncludes(result, `"block"`);
       assertStringIncludes(result, `"caught"`);
+      assertStringIncludes(result, `"case"`);
     });
 
     it("keeps a binding that a private method shadows", async () => {
