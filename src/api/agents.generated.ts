@@ -935,7 +935,7 @@ export function createAgentsApi(config: ApiConfig) {
             { "name": "publication_id", "in": "path", "required": true },
             { "name": "limit", "in": "query", "required": false },
             { "name": "cursor", "in": "query", "required": false },
-            { "name": "q", "in": "query", "required": false },
+            { "name": "search", "in": "query", "required": false },
           ],
           "bodyRequired": false,
           "media": [],
@@ -1005,24 +1005,6 @@ export function createAgentsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
-    /** @deprecated No caller lists labels across an account; it is removed once usage logs show no calls. Use List agent labels (`listAgentLabels`) instead. */
-    listAccountAgentLabels: (
-      ...args: ApiArgs<"listAccountAgentLabels">
-    ): Promise<ApiResult<"listAccountAgentLabels", false>> =>
-      callOperation<"listAccountAgentLabels", false>(
-        config,
-        {
-          "route": "/agent-labels",
-          "method": "GET",
-          "parameters": [{ "name": "account_id", "in": "query", "required": true }],
-          "bodyRequired": false,
-          "media": [],
-          "raw": false,
-          "emptyStatuses": [],
-        },
-        args[0],
-        args[1],
-      ),
     listAccountAgentPublications: (
       ...args: ApiArgs<"listAccountAgentPublications">
     ): Promise<ApiResult<"listAccountAgentPublications", false>> =>
@@ -1079,30 +1061,6 @@ export function createAgentsApi(config: ApiConfig) {
             "in": "query",
             "required": false,
           }],
-          "bodyRequired": false,
-          "media": [],
-          "raw": false,
-          "emptyStatuses": [],
-        },
-        args[0],
-        args[1],
-      ),
-    /** @deprecated The same list as listAgents under a second path. Use List agents (`listAgents`) instead. */
-    listAgentCards: (
-      ...args: ApiArgs<"listAgentCards">
-    ): Promise<ApiResult<"listAgentCards", false>> =>
-      callOperation<"listAgentCards", false>(
-        config,
-        {
-          "route": "/projects/{project_reference}/agent-cards",
-          "method": "GET",
-          "parameters": [
-            { "name": "project_reference", "in": "path", "required": true },
-            { "name": "runtime_target_kind", "in": "query", "required": false },
-            { "name": "target_environment_id", "in": "query", "required": false },
-            { "name": "target_branch_id", "in": "query", "required": false },
-            { "name": "source_target_kind", "in": "query", "required": false },
-          ],
           "bodyRequired": false,
           "media": [],
           "raw": false,
@@ -1180,32 +1138,6 @@ export function createAgentsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
-    /** @deprecated Renamed by the agents domain contract. Use List assignable tools (`listAssignableTools`) instead. */
-    listAgentToolReferences: (
-      ...args: ApiArgs<"listAgentToolReferences">
-    ): Promise<ApiResult<"listAgentToolReferences", false>> =>
-      callOperation<"listAgentToolReferences", false>(
-        config,
-        {
-          "route": "/projects/{project_reference}/agent-tool-references",
-          "method": "GET",
-          "parameters": [
-            { "name": "project_reference", "in": "path", "required": true },
-            { "name": "source_target_kind", "in": "query", "required": false },
-            { "name": "target_branch_id", "in": "query", "required": false },
-            { "name": "cursor", "in": "query", "required": false },
-            { "name": "limit", "in": "query", "required": false },
-            { "name": "query", "in": "query", "required": false },
-            { "name": "names", "in": "query", "required": false },
-          ],
-          "bodyRequired": false,
-          "media": [],
-          "raw": false,
-          "emptyStatuses": [],
-        },
-        args[0],
-        args[1],
-      ),
     listAssignableTools: (
       ...args: ApiArgs<"listAssignableTools">
     ): Promise<ApiResult<"listAssignableTools", false>> =>
@@ -1231,32 +1163,6 @@ export function createAgentsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
-    /** @deprecated Marketplace agents are the agent templates of kind installable_agent. Use List agent templates (`listAgentTemplates`) instead. */
-    listMarketplaceAgents: (
-      ...args: ApiArgs<"listMarketplaceAgents">
-    ): Promise<ApiResult<"listMarketplaceAgents", false>> =>
-      callOperation<"listMarketplaceAgents", false>(
-        config,
-        {
-          "route": "/marketplace-agents",
-          "method": "GET",
-          "parameters": [
-            { "name": "cursor", "in": "query", "required": false },
-            { "name": "limit", "in": "query", "required": false },
-            { "name": "search", "in": "query", "required": false },
-            { "name": "category", "in": "query", "required": false },
-            { "name": "origin", "in": "query", "required": false },
-            { "name": "sort_by", "in": "query", "required": false },
-            { "name": "sort_order", "in": "query", "required": false },
-          ],
-          "bodyRequired": false,
-          "media": [],
-          "raw": false,
-          "emptyStatuses": [],
-        },
-        args[0],
-        args[1],
-      ),
     listMyAccountAgents: (
       ...args: ApiArgs<"listMyAccountAgents">
     ): Promise<ApiResult<"listMyAccountAgents", false>> =>
@@ -1269,7 +1175,7 @@ export function createAgentsApi(config: ApiConfig) {
             { "name": "account_id", "in": "path", "required": true },
             { "name": "limit", "in": "query", "required": false },
             { "name": "cursor", "in": "query", "required": false },
-            { "name": "q", "in": "query", "required": false },
+            { "name": "search", "in": "query", "required": false },
           ],
           "bodyRequired": false,
           "media": [],
@@ -1379,10 +1285,9 @@ export function createAgentsApi(config: ApiConfig) {
             { "name": "account_id", "in": "path", "required": true },
             { "name": "limit", "in": "query", "required": false },
             { "name": "cursor", "in": "query", "required": false },
-            { "name": "q", "in": "query", "required": false },
+            { "name": "search", "in": "query", "required": false },
             { "name": "sort_by", "in": "query", "required": false },
             { "name": "sort_order", "in": "query", "required": false },
-            { "name": "sort", "in": "query", "required": false },
           ],
           "bodyRequired": false,
           "media": [],

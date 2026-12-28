@@ -21,7 +21,6 @@ import type {
 import type { DataWorkerAdmission } from "#veryfront/data/server-data-fetcher.ts";
 import type { PreparedRenderModule } from "#veryfront/routing/api/module-loader/loader.ts";
 import { UNSUPPORTED_RENDER_PREFIX } from "#veryfront/routing/api/module-loader/isolated-page-entry.ts";
-import { readIsolatedControlResult } from "./isolated-control-result.ts";
 import { TimeoutError, withTimeoutThrow } from "./utils/stream-utils.ts";
 
 /** How the worker reports router or page context values it cannot receive. */
@@ -170,7 +169,7 @@ export class ProjectRenderError extends Error {
 /**
  * Render a prepared module in its project worker and return its markup.
  * Rejects with a {@link ProjectRenderError} when a component throws, and with
- * the control result when it throws `notFound()` or `redirect()`.
+ * an error caused by the control result when it throws `notFound()` or `redirect()`.
  */
 export async function renderPreparedModuleInWorker(
   input: WorkerRenderInput,
@@ -249,7 +248,5 @@ export async function renderPreparedModuleInWorker(
   if (response.type !== "ssr-result") {
     throw new Error(`Unexpected worker response type: ${response.type}`);
   }
-  const control = readIsolatedControlResult(response.html);
-  if (control !== undefined) throw control;
   return { html: response.html, head: response.head ?? [] };
 }

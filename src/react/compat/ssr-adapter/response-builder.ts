@@ -139,7 +139,8 @@ export async function createSSRResponseFromResult(
   const wrapOptions = createWrapOptions(options);
 
   if (result.stream || result.pipe) {
-    const componentStream = result.stream ?? await pipeableToReadableStream(result);
+    const source = result.stream ?? await pipeableToReadableStream(result);
+    const componentStream = result.stream ? source : (result.guardStream?.(source) ?? source);
     const body = wrapReadableStreamInHTML(componentStream, wrapOptions);
     return new Response(body, { status: 200, headers });
   }

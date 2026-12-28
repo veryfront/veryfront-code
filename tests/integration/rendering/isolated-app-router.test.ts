@@ -163,7 +163,7 @@ export default function Page() {
     });
   });
 
-  it("shows the nearest loading component where the page throws while loading", async () => {
+  it("fails a page that throws while loading as the host does", async () => {
     const layout =
       `export default function Layout({ children }) { return <main>{children}</main>; }`;
     await inProject({
@@ -178,11 +178,11 @@ export default function Page() {
 }
 `,
     }, async (projectDir) => {
-      const host = await render(projectDir, "slow", false);
-      const isolated = await render(projectDir, "slow", true);
-      assertEquals(isolated, host);
-      assertStringIncludes(isolated, "Inner");
-      assertEquals(isolated.includes("Outer"), false);
+      for (const isolated of [true, false]) {
+        const error = await thrownBy(projectDir, "slow", isolated);
+        assertStringIncludes(String(error), "late");
+        assertEquals(resolveSSRFailure(error, { isLocalProject: false }).kind, "server-error");
+      }
     });
   });
 
@@ -265,16 +265,18 @@ export default function Page() { throw new Error("wrapped", { cause: notFound() 
     });
   });
 
-  it("shows the loading component for a control result thrown inside it, as the host does", async () => {
+  it("answers a control result thrown inside a loading component as the host does", async () => {
     await inProject({
       "app/loading.tsx": `export default function Loading() { return <p>Loading</p>; }`,
       "app/moved/page.tsx": `import { redirect } from "veryfront";
 export default function Page() { throw redirect("/new"); }
 `,
     }, async (projectDir) => {
-      const host = await render(projectDir, "moved", false);
-      assertStringIncludes(host, "<p>Loading</p>");
-      assertEquals(await render(projectDir, "moved", true), host);
+      const outcome = async (isolated: boolean) =>
+        resolveSSRFailure(await thrownBy(projectDir, "moved", isolated), { isLocalProject: false });
+      const moved = await outcome(true);
+      assertEquals(moved.kind === "redirect" && moved.location, "/new");
+      assertEquals(moved, await outcome(false));
     });
   });
 
