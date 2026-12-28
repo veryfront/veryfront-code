@@ -121,7 +121,7 @@ export const runWorkerMiddleware: ProjectWorkHandler = async (
     undefined,
     (work.identity ?? null) as ApplicationIdentity | null,
   );
-  context.set(ORIGINAL_URL_KEY, work.originalUrl);
+  if (work.originalUrl !== undefined) context.set(ORIGINAL_URL_KEY, work.originalUrl);
   const response = await pipeline.compose()(context, next);
   if (response === undefined) return null;
   if (!(response instanceof Response)) {

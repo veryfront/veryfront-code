@@ -32,7 +32,6 @@ import { runWithRetainedPreviewDocumentSourceSnapshot } from "../handlers/reques
 import type { RunProjectWork } from "../handlers/request/api/project-work-runner.ts";
 import {
   askForPageAddress,
-  type AskMiddleware,
   normalizeReferer,
   type SlashRedirectChange,
 } from "./middleware-address.ts";
@@ -299,15 +298,27 @@ export class ProjectMiddlewareRuntime {
     const environment = resolvedEnvironment(ctx);
     const branch = resolvedBranch(ctx);
     const allowHostProjectCodeExecution = isHostProjectCodeExecutionAllowed(ctx);
-    const warnAboutRedirect = (path: string, changes: SlashRedirectChange[]) =>
-      this.#warnAboutRedirect(ctx, path, changes);
+    /** Runs middleware for the requested address, or for the page's own if the project says so. */
+    const askMiddleware = (
+      ask: (url: string | undefined, next: () => Promise<Response | undefined>) => Promise<
+        Response | undefined
+      >,
+    ): Promise<Response | undefined> => {
+      if (ctx.config?.middleware?.normalizeUrl !== true) return ask(undefined, next);
+      return askForPageAddress(
+        request,
+        ask,
+        next,
+        (path, changes) => this.#warnAboutRedirect(ctx, path, changes),
+      );
+    };
     const executeWorkerMiddleware = async (): Promise<Response | undefined> => {
       try {
         const sourceFile = await this.#findWorkerFile(ctx, environment, branch, isSharedProxy);
         if (sourceFile === undefined) return await next();
         const run = await this.#prepareWorkerMiddleware(ctx, sourceFile);
         onMiddlewareStart?.();
-        const ask: AskMiddleware = (url, next) =>
+        return await askMiddleware((url, next) =>
           runMiddlewareInWorker({
             run,
             sourceFile,
@@ -316,8 +327,8 @@ export class ProjectMiddlewareRuntime {
             denyHeaders: ctx.applicationIdentityHeaderNames,
             identity: ctx.applicationIdentity ?? null,
             next,
-          });
-        return await askForPageAddress(request, ask, next, warnAboutRedirect);
+          })
+        );
       } catch (error) {
         if (!(error instanceof ProjectMiddlewareUnavailableError)) throw error;
         // Middleware may decide who can see a page, so no answer never means "continue".
@@ -360,8 +371,8 @@ export class ProjectMiddlewareRuntime {
       for (const handler of middleware) pipeline.use(handler);
 
       const composed = pipeline.compose();
-      const ask: AskMiddleware = async (url, next) => {
-        const isRequested = url === request.url;
+      return await askMiddleware(async (url, next) => {
+        const isRequested = url === undefined || url === request.url;
         const applicationRequest = createApplicationRequest(request, {
           denyHeaders: ctx.applicationIdentityHeaderNames,
           url: isRequested ? undefined : url,
@@ -373,10 +384,9 @@ export class ProjectMiddlewareRuntime {
           undefined,
           ctx.applicationIdentity ?? null,
         );
-        middlewareContext.set(ORIGINAL_URL_KEY, request.url);
+        if (url !== undefined) middlewareContext.set(ORIGINAL_URL_KEY, request.url);
         return await composed(middlewareContext, next);
-      };
-      return await askForPageAddress(request, ask, next, warnAboutRedirect);
+      });
     };
     const executeWithPreparedSnapshot = () =>
       runWithRetainedPreviewDocumentSourceSnapshot(ctx, executeMiddleware, {

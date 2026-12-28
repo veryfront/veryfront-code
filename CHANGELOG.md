@@ -6,35 +6,14 @@ versions are listed at
 
 ## Unreleased
 
-### Changed: Root middleware gets one address for each page
+### Added: One address for each page in root middleware
 
-`c.request.url` in root middleware no longer has a trailing slash, doubled
-slashes or characters that are encoded without need. `/guide/`, `//guide` and
-`/%67uide` are all `/guide`. For such a request, the address in the `Referer`
-header that middleware reads is written the same way. The requested address is
-in `c.get("originalUrl")`.
-
-Check your root `middleware.ts` if it does one of these:
-
-- It redirects `/guide/` to `/guide`. Read `c.get("originalUrl")` to find the
-  slash. Until you do, the page opens at both addresses.
-- It looks for an address with a trailing slash, such as `/admin/`, or for a
-  prefix such as `/en/`. The page `/en/` is now `/en`, so check for `/en` and for
-  addresses that start with `/en/`.
-- It verifies a signature over the full address, for example of a webhook. Use
-  `c.get("originalUrl")`.
-- It uses up a one-time token or handles a form, and then redirects `/guide` to
-  `/guide/`. Put the redirect first, because middleware runs twice for `/guide/`.
-- It redirects `/guide` to `/guide/` without the query, with a fixed origin or with
-  a path that it encodes again. The redirect must keep all of these, so build it
-  from `c.request.url`. On your own server behind a proxy, a fixed origin works
-  if the server knows its public address. Set
-  `VERYFRONT_TRUST_FORWARDED_HEADERS=1`, but only if your proxy sets
-  `X-Forwarded-Host` and `X-Forwarded-Proto` itself and visitors can't reach the
-  server without it.
-
-Relative redirects start from `c.request.url`. Other redirects from `/guide` to
-`/guide/` keep working. API routes still get the requested address.
+Set `middleware.normalizeUrl` to `true` in `veryfront.config.ts` to give root
+middleware the normal form of an address. `/guide/`, `//guide` and `/%67uide` are
+then all `/guide` in `c.request.url`, and the requested address is in
+`c.get("originalUrl")`. The setting is off by default, and middleware then gets
+the address as before. The middleware guide lists what to check before you turn
+it on.
 
 ### Changed: Child runs and release manifests no longer need a setting
 

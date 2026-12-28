@@ -2,7 +2,7 @@ import type { Context, ExecutionContext } from "./types.ts";
 import { HTTP_REDIRECT_FOUND } from "#veryfront/utils";
 import type { ApplicationIdentity } from "#veryfront/security/application-auth/types.ts";
 
-/** Where root middleware finds the address the visitor requested: `c.get("originalUrl")`. */
+/** Where root middleware finds the requested address if `normalizeUrl` is on: `c.get("originalUrl")`. */
 export const ORIGINAL_URL_KEY = "originalUrl";
 
 /** Context for middleware. */

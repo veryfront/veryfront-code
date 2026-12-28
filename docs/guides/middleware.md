@@ -241,31 +241,53 @@ Root middleware has the same ordering and short-circuit contract in local develo
 
 On hosted sites, `c.request.url` uses the public scheme and host, including your custom domain or Preview address. Use `new URL("/about", c.request.url)` to build a redirect that stays on the same site. API routes and page data functions receive the same public origin.
 
-### The address that middleware checks
+### Check a path with and without the final slash
 
-Root middleware sees the normal form of an address, however the visitor wrote it. `c.request.url` has no trailing slash, no doubled slashes and no encoded characters that need no encoding. A check on `/admin` also covers `/admin/`.
-
-The address the visitor requested is in `c.get("originalUrl")`. Use it to verify a signature over the full address, or for a redirect that removes the slash:
+A page opens at `/admin` and at `/admin/`, and middleware gets the address as the visitor wrote it. A check on a path should cover both, and everything below the path if that belongs to it:
 
 ```ts
 // middleware.ts
 import type { MiddlewareHandler } from "veryfront/middleware";
 
-const removeTrailingSlash: MiddlewareHandler = (c, next) => {
-  const requested = new URL(String(c.get("originalUrl")));
-  if (requested.pathname === "/" || !requested.pathname.endsWith("/")) return next();
-  return c.redirect(c.request.url, 308);
+const protectAdmin: MiddlewareHandler = (c, next) => {
+  const { pathname } = new URL(c.request.url);
+  const isAdmin = pathname === "/admin" || pathname.startsWith("/admin/");
+  if (isAdmin && !c.request.headers.has("authorization")) {
+    return new Response("Unauthorized", { status: 401 });
+  }
+  return next();
 };
 
-export default removeTrailingSlash;
+export default protectAdmin;
 ```
 
-To add the slash instead, redirect addresses that don't end with one. The redirect must keep the query, so build it from `c.request.url`. When middleware redirects to the address that was requested, Veryfront runs it a second time with that address, so the visitor gets the page. Put this redirect before other checks, such as a one-time token, and before code that handles a form, so that they run once. The checks that follow it then see addresses with a slash.
+API route params are decoded, and page params are as the visitor wrote them. Check a param in the route itself before you use it, for example to open a file.
 
-- Compare addresses without a trailing slash: `/admin`, not `/admin/`. To cover a page and everything below it, check for `/admin` and for addresses that start with `/admin/`.
+### Get one address for each page
+
+An address can also have doubled slashes, or characters that are encoded without need. With `middleware.normalizeUrl`, root middleware gets the normal form of an address, however the visitor wrote it:
+
+```ts
+// veryfront.config.ts
+import { defineConfig } from "veryfront/config";
+
+export default defineConfig({
+  middleware: { normalizeUrl: true },
+});
+```
+
+The setting is off by default. When it is on, `/admin/`, `//admin` and `/%61dmin` are all `/admin` in `c.request.url`. For such a request, the address in the `Referer` header that middleware reads is written the same way.
+
+Before you turn it on, check your root middleware:
+
+- Compare addresses without a trailing slash: `/admin`, not `/admin/`. For a prefix such as `/en/`, also check for `/en`.
+- The address the visitor requested is in `c.get("originalUrl")`. Use it to verify a signature over the full address.
+- To redirect `/guide/` to `/guide`, look for the slash in `c.get("originalUrl")` and redirect to `c.request.url`.
+- To redirect `/guide` to `/guide/`, build the address from `c.request.url` and keep the origin, the path and the query. When middleware redirects to the address that was requested, Veryfront runs it a second time with that address, so the visitor gets the page. Put this redirect before other checks, such as a one-time token, and before code that handles a form, so that they run once. The checks that follow it then see addresses with a slash.
+- Relative redirects start from `c.request.url`.
 - API routes still get the address as it was requested.
-- API route params are decoded, and page params are as the visitor wrote them. Check a param in the route itself before you use it, for example to open a file.
-- To send a visitor back to the same page, redirect to `c.request.url`.
+
+On your own server behind a proxy, a redirect with a fixed origin works if the server knows its public address. Set `VERYFRONT_TRUST_FORWARDED_HEADERS=1`, but only if your proxy sets `X-Forwarded-Host` and `X-Forwarded-Proto` itself and visitors can't reach the server without it.
 
 Production middleware is cached by project, environment, and immutable release or preview branch. Preview cache invalidation reloads the file after source changes, and the cache has a fixed entry limit. A missing file passes through normally.
 

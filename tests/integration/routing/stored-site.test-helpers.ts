@@ -33,6 +33,8 @@ export interface StoredSite {
   project?: string;
   /** The project's root middleware. */
   middleware?: MiddlewareHandler;
+  /** Whether root middleware gets one address for each page. */
+  normalizeUrl?: boolean;
 }
 
 export type SiteRequest = (
@@ -43,8 +45,18 @@ export type SiteRequest = (
 
 /** Serve a project stored in the API through the request handlers that open pages. */
 export async function withStoredSite(
-  { name, router, environment, files, rsc = true, directories, source, project, middleware }:
-    StoredSite,
+  {
+    name,
+    router,
+    environment,
+    files,
+    rsc = true,
+    directories,
+    source,
+    project,
+    middleware,
+    normalizeUrl,
+  }: StoredSite,
   run: (request: SiteRequest) => Promise<void>,
 ): Promise<void> {
   const projectSlug = project ?? `${name}-${router}-${environment}`;
@@ -106,7 +118,7 @@ export async function withStoredSite(
     projectId: projectSlug,
     adapter: { ...await runtime.get(), fs: wrapFSAdapter(adapter) },
     securityConfig: null,
-    config: { router, directories, experimental: { rsc } },
+    config: { router, directories, experimental: { rsc }, middleware: { normalizeUrl } },
     isLocalProject: false,
     allowHostProjectCodeExecution: true,
     resolvedEnvironment: environment,

@@ -52,7 +52,7 @@ export interface WorkerMiddlewareOptions {
   run: RunProjectWork;
   sourceFile: string;
   request: Request;
-  /** Address the middleware checks. The request's own by default. */
+  /** Address the middleware checks if the project normalizes addresses. */
   url?: string;
   denyHeaders?: readonly string[];
   identity: ApplicationIdentity | null;
@@ -315,7 +315,7 @@ export async function runMiddlewareInWorker(
   const input: WorkerMiddlewareInput = {
     sourceFile,
     url,
-    originalUrl: request.url,
+    ...(options.url === undefined ? {} : { originalUrl: request.url }),
     method: request.method,
     headers: [...headers] as [string, string][],
     hasBody: request.body !== null,

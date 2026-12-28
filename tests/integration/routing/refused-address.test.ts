@@ -126,20 +126,23 @@ describe("a refused address", () => {
     for (const environment of ["production", "preview"] as const) {
       it(`stays refused in every spelling: ${router}, ${environment}`, async () => {
         const site = { name: "refused", router, environment, files: SITES[router] };
-        await withStoredSite({ ...site, middleware: refuse }, async (request) => {
-          for (const method of ["GET", "POST"]) {
-            assertEquals(await shown(request, method), []);
-            // Now the pages are stored, under whatever address shows them.
-            const allowed = await shown(request, method, VISIT);
-            const own = method === "GET"
-              ? REFUSED
-              : REFUSED.filter((path) => path.startsWith("/api/"));
-            for (const address of own) {
-              assertStringIncludes(allowed.join(" "), address);
+        await withStoredSite(
+          { ...site, normalizeUrl: true, middleware: refuse },
+          async (request) => {
+            for (const method of ["GET", "POST"]) {
+              assertEquals(await shown(request, method), []);
+              // Now the pages are stored, under whatever address shows them.
+              const allowed = await shown(request, method, VISIT);
+              const own = method === "GET"
+                ? REFUSED
+                : REFUSED.filter((path) => path.startsWith("/api/"));
+              for (const address of own) {
+                assertStringIncludes(allowed.join(" "), address);
+              }
+              assertEquals(await shown(request, method), []);
             }
-            assertEquals(await shown(request, method), []);
-          }
-        });
+          },
+        );
       });
     }
   }
@@ -166,7 +169,7 @@ describe("an address with a param", () => {
         seen = c.request.url;
         return next();
       };
-      await withStoredSite({ ...site, middleware }, async (request) => {
+      await withStoredSite({ ...site, normalizeUrl: true, middleware }, async (request) => {
         const addressOf = new Map<string, string>();
         for (const param of PIECES.flatMap((a) => PIECES.map((b) => a + b))) {
           const response = await request(`/api/items/${param}`);

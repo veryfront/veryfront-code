@@ -68,7 +68,7 @@ async function withSite(
   const projectDir = "/public-origin";
   const server = createVeryfrontHandler(projectDir, createMockAdapter(), {
     projectDir,
-    config: { middleware: { custom: [middleware] } },
+    config: { middleware: { custom: [middleware], normalizeUrl: true } },
     allowHostProjectCodeExecution: true,
   });
   try {

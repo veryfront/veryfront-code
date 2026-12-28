@@ -1,5 +1,6 @@
 /**
- * The address that a project's middleware checks: the page's own address.
+ * The address that a project's middleware checks with `middleware.normalizeUrl`:
+ * the page's own address.
  *
  * A route also opens with one trailing slash, with characters encoded that need no
  * encoding and, if it takes several segments, with doubled slashes. Middleware is
