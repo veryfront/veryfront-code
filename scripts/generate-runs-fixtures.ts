@@ -254,7 +254,7 @@ export function extractRunsResponseSchemas(
     pending.push(...references);
   }
   return Object.fromEntries(
-    [...selected].sort().map((name) => [name, withoutDocumentation(schemas[name])]),
+    [...selected].sort((a, b) => a.localeCompare(b, "en")).map((name) => [name, withoutDocumentation(schemas[name])]),
   );
 }
 

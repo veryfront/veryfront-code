@@ -2,11 +2,11 @@ import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { type RunsResponseIssue, validateRunsResponse } from "./validate.ts";
 
-const PROJECT_ID = "27714e62-7b05-466e-809e-0d8f1cdf1e62";
-const RUN_ID = "29fd3834-b839-4ec0-92e9-b64dea048fc9";
-const USER_ID = "90cde1c6-c4ec-4f6d-9de9-419150075827";
+const PROJECT_ID = "00000000-0000-4000-8000-000000000001";
+const RUN_ID = "00000000-0000-4000-8000-000000000002";
+const USER_ID = "00000000-0000-4000-8000-000000000003";
 
-/** A completed run as staging served it on 2026-12-28, including its runtime completion time. */
+/** A completed run with representative staging response fields, including its runtime completion time. */
 function stagingRun(): Record<string, unknown> {
   return {
     id: RUN_ID,
@@ -16,21 +16,21 @@ function stagingRun(): Record<string, unknown> {
     target: {
       type: "agent",
       agent_kind: "project",
-      name: "API rollout probe",
-      id: "rollout-probe",
+      name: "Example agent",
+      id: "example-agent",
     },
-    input: { message: "Reply only STARTUP VERIFIED." },
-    output: { text: "STARTUP VERIFIED" },
+    input: { message: "Example input." },
+    output: { text: "Example output" },
     created_at: "2026-12-28T03:14:29.594Z",
     updated_at: "2026-12-28T03:14:41.378Z",
     started_at: "2026-12-28T03:14:32.463Z",
     finished_at: "2026-12-28T03:14:41.295Z",
     runtime_completed_at: "2026-12-28T03:14:40.974Z",
     execution: {
-      id: "863fc45e-88f6-4e80-b01b-1717f954846f",
+      id: "00000000-0000-4000-8000-000000000004",
       runtime_instance: {
-        id: "e64eef5e-546d-4965-8be8-78348e17b76f",
-        name: "veryfront-server-5ff7659dc9-5jh8j",
+        id: "00000000-0000-4000-8000-000000000005",
+        name: "example-runtime",
         mode: "service",
       },
       runtime: { type: "main_branch" },
@@ -58,12 +58,12 @@ function stagingRun(): Record<string, unknown> {
   };
 }
 
-/** A tool approval as staging served it, with the server's `can_respond`. */
+/** A tool approval with representative staging response fields, with the server's `can_respond`. */
 function stagingApproval(): Record<string, unknown> {
   return {
-    input_request_id: "c5b33ba2-5392-4568-bc99-abbcadd6cde8",
+    input_request_id: "00000000-0000-4000-8000-000000000006",
     project_id: PROJECT_ID,
-    run_id: "00a19c4f-5003-437c-98c6-9afdb4c2b4af",
+    run_id: "00000000-0000-4000-8000-000000000007",
     kind: "form",
     responder_rules: {
       exclude_run_starters: true,
@@ -94,7 +94,7 @@ function stagingApproval(): Record<string, unknown> {
 
 function answer(): Record<string, unknown> {
   return {
-    response_id: "6c1f9d0e-8f1b-4a43-9a51-3c1a0d2f4e5b",
+    response_id: "00000000-0000-4000-8000-000000000008",
     values: { decision: "approve" },
     actor: { type: "user", id: USER_ID },
     created_at: "2026-12-08T04:38:00.000Z",
@@ -146,7 +146,7 @@ describe("validateRunsResponse", () => {
         at: "2026-12-08T04:39:00.000Z",
         message: "amount must be at most 100",
         errors: [{ path: ["amount"], message: "must be at most 100" }],
-        superseded_by: "3f0f7a52-2a4c-4c1b-9b7e-1b9cfa5f1c2d",
+        superseded_by: "00000000-0000-4000-8000-000000000009",
       },
       delegated_action: {
         capability: "agents.create",
@@ -205,7 +205,7 @@ describe("validateRunsResponse", () => {
 
   it("accepts a staging stream frame with its span and origin fields", () => {
     const frame = {
-      event_id: 23836531,
+      event_id: 123,
       event_type: "AGENT_RUN_REPLAYED_UPLOADS_SEALED",
       payload: { type: "AGENT_RUN_REPLAYED_UPLOADS_SEALED", uploadIds: [] },
       is_error: false,
@@ -239,6 +239,27 @@ describe("validateRunsResponse", () => {
       paths(issuesOf("InputResponse", { ...response, actor: { type: "unavailable" } })),
       ["/actor"],
     );
+  });
+
+  it("rejects inherited schema properties and impossible timestamps", () => {
+    assertEquals(
+      issuesOf("InputResponse", { ...answer(), values: JSON.parse('{"__proto__":{}}') }).length > 0,
+      true,
+    );
+    for (const resume_at of ["2026-02-30T00:00:00Z", "2026-01-01T24:00:00Z"]) {
+      assertEquals(issuesOf("RunWait", { reason: "timer", resume_at }).length > 0, true);
+    }
+  });
+
+  it("materializes the default required flag for input fields", () => {
+    const request = { ...stagingApproval(), fields: [{ name: "answer", type: "text" }] };
+    const result = validateRunsResponse("InputRequest", request);
+    assertEquals(result.ok && result.value.fields[0]?.required, false);
+    const page = validateRunsResponse("ListInputRequestsResponse", {
+      data: [request],
+      page_info: { next: null },
+    });
+    assertEquals(page.ok && page.value.data[0]?.fields[0]?.required, false);
   });
 
   it("refuses a schema the contract does not define", () => {

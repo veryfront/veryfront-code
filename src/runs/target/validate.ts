@@ -79,9 +79,16 @@ function resolve(schema: Schema): Schema {
   return target;
 }
 
+function validDateTime(value: string): boolean {
+  if (!DATE_TIME.test(value) || Number.isNaN(Date.parse(value))) return false;
+  const date = value.slice(0, 10);
+  const calendar = new Date(`${date}T00:00:00Z`);
+  return calendar.toISOString().slice(0, 10) === date && Number(value.slice(11, 13)) < 24;
+}
+
 function checkFormat(format: unknown, value: string): boolean {
   if (format === "uuid") return UUID.test(value);
-  if (format === "date-time") return DATE_TIME.test(value) && !Number.isNaN(Date.parse(value));
+  if (format === "date-time") return validDateTime(value);
   return true;
 }
 
@@ -131,30 +138,48 @@ function checkArray(schema: Schema, value: unknown[], path: string, issues: Runs
   }
 }
 
+function checkRequired(
+  schema: Schema,
+  value: Record<string, unknown>,
+  path: string,
+  issues: RunsResponseIssue[],
+) {
+  if (Array.isArray(schema.required)) {
+    for (const key of schema.required) {
+      if (typeof key === "string" && !Object.hasOwn(value, key)) {
+        issues.push({ path: pointer(path, key), message: "is required" });
+      }
+    }
+  }
+  checkDependentRequired(schema, value, path, issues);
+}
+
+function checkDependentRequired(
+  schema: Schema,
+  value: Record<string, unknown>,
+  path: string,
+  issues: RunsResponseIssue[],
+) {
+  if (isRecord(schema.dependentRequired)) {
+    for (const [key, needed] of Object.entries(schema.dependentRequired)) {
+      if (!Object.hasOwn(value, key) || !Array.isArray(needed)) continue;
+      for (const other of needed) {
+        if (typeof other === "string" && !Object.hasOwn(value, other)) {
+          issues.push({ path: pointer(path, other), message: `is required with ${key}` });
+        }
+      }
+    }
+  }
+}
+
 function checkObject(
   schema: Schema,
   value: Record<string, unknown>,
   path: string,
   issues: RunsResponseIssue[],
 ) {
+  checkRequired(schema, value, path, issues);
   const properties = isRecord(schema.properties) ? schema.properties : {};
-  if (Array.isArray(schema.required)) {
-    for (const key of schema.required) {
-      if (typeof key === "string" && !(key in value)) {
-        issues.push({ path: pointer(path, key), message: "is required" });
-      }
-    }
-  }
-  if (isRecord(schema.dependentRequired)) {
-    for (const [key, needed] of Object.entries(schema.dependentRequired)) {
-      if (!(key in value) || !Array.isArray(needed)) continue;
-      for (const other of needed) {
-        if (typeof other === "string" && !(other in value)) {
-          issues.push({ path: pointer(path, other), message: `is required with ${key}` });
-        }
-      }
-    }
-  }
   const keys = Object.keys(value);
   if (typeof schema.maxProperties === "number" && keys.length > schema.maxProperties) {
     issues.push({ path, message: `must have at most ${schema.maxProperties} properties` });
@@ -162,7 +187,7 @@ function checkObject(
   for (const key of keys) {
     const child = pointer(path, key);
     if (isRecord(schema.propertyNames)) check(schema.propertyNames, key, child, issues);
-    const property = properties[key];
+    const property = Object.hasOwn(properties, key) ? properties[key] : undefined;
     if (isRecord(property)) check(property, value[key], child, issues);
     else if (schema.additionalProperties === false) {
       issues.push({ path: child, message: "is not allowed" });
@@ -197,6 +222,15 @@ function checkCombinators(
       issues.push({ path, message: "must match exactly one of the contract's variants" });
     }
   }
+  checkConditional(schema, value, path, issues);
+}
+
+function checkConditional(
+  schema: Schema,
+  value: unknown,
+  path: string,
+  issues: RunsResponseIssue[],
+) {
   if (isRecord(schema.not) && passes(schema.not, value, path)) {
     issues.push({ path, message: "must not match the excluded shape" });
   }
@@ -230,6 +264,24 @@ function check(raw: Schema, value: unknown, path: string, issues: RunsResponseIs
   checkCombinators(schema, value, path, issues);
 }
 
+function defaultRequestFields(request: components["schemas"]["InputRequest"]) {
+  return {
+    ...request,
+    fields: request.fields.map((field) => ({ ...field, required: field.required ?? false })),
+  };
+}
+
+function responseWithDefaults(name: RunsResponseSchemaName, value: unknown): unknown {
+  if (name === "InputRequest") {
+    return defaultRequestFields(value as components["schemas"]["InputRequest"]);
+  }
+  if (name === "ListInputRequestsResponse") {
+    const page = value as components["schemas"]["ListInputRequestsResponse"];
+    return { ...page, data: page.data.map(defaultRequestFields) };
+  }
+  return value;
+}
+
 /**
  * Check a Runs API response body against the pinned contract component `name`.
  *
@@ -250,6 +302,6 @@ export function validateRunsResponse<N extends RunsResponseSchemaName>(
   const issues: RunsResponseIssue[] = [];
   check(schema, value, "", issues);
   return issues.length === 0
-    ? { ok: true, value: value as RunsResponseOf<N> }
+    ? { ok: true, value: responseWithDefaults(name, value) as RunsResponseOf<N> }
     : { ok: false, issues };
 }
