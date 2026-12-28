@@ -11,7 +11,7 @@ import type { ApplicationIdentity } from "#veryfront/security/application-auth/t
 import type { ProjectWorkHandler } from "#veryfront/security/sandbox/project-work-handler.ts";
 import { callWorkerHost } from "#veryfront/security/sandbox/worker-host-call.ts";
 import { getProjectEnvSnapshot } from "#veryfront/server/project-env/storage.ts";
-import { MiddlewareContext } from "./core/context.ts";
+import { MiddlewareContext, ORIGINAL_URL_KEY } from "./core/context.ts";
 import { MiddlewarePipeline } from "./core/pipeline/index.ts";
 import { normalizeMiddlewareExport } from "./module-export.ts";
 import {
@@ -115,15 +115,14 @@ export const runWorkerMiddleware: ProjectWorkHandler = async (
     return new Response(nextBody?.stream ?? null, init);
   };
 
-  const response = await pipeline.compose()(
-    new MiddlewareContext(
-      createRequest(work, signal),
-      getProjectEnvSnapshot() ?? {},
-      undefined,
-      (work.identity ?? null) as ApplicationIdentity | null,
-    ),
-    next,
+  const context = new MiddlewareContext(
+    createRequest(work, signal),
+    getProjectEnvSnapshot() ?? {},
+    undefined,
+    (work.identity ?? null) as ApplicationIdentity | null,
   );
+  context.set(ORIGINAL_URL_KEY, work.originalUrl);
+  const response = await pipeline.compose()(context, next);
   if (response === undefined) return null;
   if (!(response instanceof Response)) {
     throw new TypeError("Middleware must return a Response or nothing");

@@ -6,7 +6,7 @@ import {
   isSignedChannelDispatch,
   isSignedControlPlaneDispatch,
 } from "#veryfront/channels/control-plane.ts";
-import { MiddlewareContext } from "#veryfront/middleware/core/context.ts";
+import { MiddlewareContext, ORIGINAL_URL_KEY } from "#veryfront/middleware/core/context.ts";
 import { MiddlewarePipeline } from "#veryfront/middleware/core/pipeline/index.ts";
 import { getProjectEnvSnapshot } from "#veryfront/server/project-env";
 import {
@@ -30,6 +30,7 @@ import { createApplicationRequest } from "#veryfront/security/http/application-r
 import { runWithRetainedPreviewDocumentSourceSnapshot } from "../handlers/request/source-snapshot-freshness.ts";
 
 import type { RunProjectWork } from "../handlers/request/api/project-work-runner.ts";
+import { askForPageAddress, type AskMiddleware } from "./middleware-address.ts";
 import { ProjectMiddlewareUnavailableError, runMiddlewareInWorker } from "./worker-middleware.ts";
 
 const DEFAULT_MAX_ENTRIES = 100;
@@ -292,14 +293,17 @@ export class ProjectMiddlewareRuntime {
         if (sourceFile === undefined) return await next();
         const run = await this.#prepareWorkerMiddleware(ctx, sourceFile);
         onMiddlewareStart?.();
-        return await runMiddlewareInWorker({
-          run,
-          sourceFile,
-          request,
-          denyHeaders: ctx.applicationIdentityHeaderNames,
-          identity: ctx.applicationIdentity ?? null,
-          next,
-        });
+        const ask: AskMiddleware = (url, next) =>
+          runMiddlewareInWorker({
+            run,
+            sourceFile,
+            request,
+            url,
+            denyHeaders: ctx.applicationIdentityHeaderNames,
+            identity: ctx.applicationIdentity ?? null,
+            next,
+          });
+        return await askForPageAddress(request.url, ask, next);
       } catch (error) {
         if (!(error instanceof ProjectMiddlewareUnavailableError)) throw error;
         // Middleware may decide who can see a page, so no answer never means "continue".
@@ -342,15 +346,20 @@ export class ProjectMiddlewareRuntime {
       for (const handler of middleware) pipeline.use(handler);
 
       const composed = pipeline.compose();
-      const middlewareContext = new MiddlewareContext(
-        createApplicationRequest(request, {
-          denyHeaders: ctx.applicationIdentityHeaderNames,
-        }),
-        getProjectEnvSnapshot() ?? {},
-        undefined,
-        ctx.applicationIdentity ?? null,
-      );
-      return await composed(middlewareContext, next);
+      const ask: AskMiddleware = async (url, next) => {
+        const middlewareContext = new MiddlewareContext(
+          createApplicationRequest(request, {
+            denyHeaders: ctx.applicationIdentityHeaderNames,
+            url: url === request.url ? undefined : url,
+          }),
+          getProjectEnvSnapshot() ?? {},
+          undefined,
+          ctx.applicationIdentity ?? null,
+        );
+        middlewareContext.set(ORIGINAL_URL_KEY, request.url);
+        return await composed(middlewareContext, next);
+      };
+      return await askForPageAddress(request.url, ask, next);
     };
     const executeWithPreparedSnapshot = () =>
       runWithRetainedPreviewDocumentSourceSnapshot(ctx, executeMiddleware, {

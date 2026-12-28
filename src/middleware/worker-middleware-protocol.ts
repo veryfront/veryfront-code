@@ -30,7 +30,10 @@ export const getWorkerMiddlewareInputSchema = defineSchema((v) =>
   v.object({
     /** File name for messages about the module's exports. */
     sourceFile: v.string().min(1).max(1024),
+    /** The page's own address, which the middleware checks. */
     url: v.string(),
+    /** The address the visitor requested. */
+    originalUrl: v.string(),
     method: v.string(),
     headers: getHeadersSchema(),
     hasBody: v.boolean(),
