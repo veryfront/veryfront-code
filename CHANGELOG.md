@@ -31,15 +31,22 @@ If you call `createDefaultHostedInvokeAgentTool` yourself, remove
 
 ### Changed: Runs responses expose runtime timing and approval authority
 
-Runs responses include runtime completion time, runtime instance details,
-redaction metadata, and the server's input-request approval authority.
-Existing client methods continue to work. Handle string arrays alongside scalar
-input response values and choice-field defaults for multiple selections.
+The shared Runs contract now follows the maintained API source. Runs expose
+runtime completion time, runtime instance details, redaction metadata, and the
+server's input-request approval authority. Include the public `run_id` in typed
+Run fixtures. Handle string arrays alongside scalar input response values and
+choice-field defaults for multiple selections. History can contain type-only
+redacted events and events with omitted payload fields. Existing native SDK
+methods and canonical-v1 parsers continue to work. Use `RunsContractOperations`
+for the complete API declaration.
 
 Affected exports
 
 - `./runs#VeryfrontRunsClient changed`
 - `src/runs/contract/runs-api.generated#components changed`
+- `src/runs/contract/runs-api.generated#operations changed`
+- `src/runs/target/client#RunsOperationId changed`
+- `src/runs/target/client#RunsOutput changed`
 
 ### Breaking: Type exact worker claim and lease outcomes
 

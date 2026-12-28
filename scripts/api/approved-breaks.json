@@ -449,23 +449,21 @@
     }
   },
   {
-    "reason": "The Runs target contract exposes the runtime completion and input-request response fields already served by the API; the stable client type reaches these shared declarations.",
-    "migration": "Existing client methods continue to work. When reading input responses, handle string arrays as well as scalar values; when reading choice-field defaults, handle arrays for fields with multiple selections.",
+    "reason": "Re-pin the shared Runs declarations to the maintained API source, including runtime completion, approval authority, redacted and alternate event representations, and current operation parameters. The existing native SDK and canonical-v1 facade retain their behavior.",
+    "migration": "Include the public run_id in typed Run fixtures. Handle string array input values and defaults for multiple-choice fields, and allow type-only redacted event payloads and omitted fields in history. Existing SDK operation IDs are unchanged; use RunsContractOperations for the complete current API contract.",
     "breaks": [
-      "./runs#VeryfrontRunsClient changed"
+      "./runs#VeryfrontRunsClient changed",
+      "src/runs/contract/runs-api.generated#components changed",
+      "src/runs/contract/runs-api.generated#operations changed",
+      "src/runs/target/client#RunsOperationId changed",
+      "src/runs/target/client#RunsOutput changed"
     ],
     "digests": {
-      "./runs#VeryfrontRunsClient changed": "332766739887"
-    }
-  },
-  {
-    "reason": "The maintained Runs API contract adds runtime instance, completion timing, redaction and approval authority fields, current input field variants and stream envelope fields.",
-    "migration": "Existing payloads and methods remain supported. Handle string array input values and defaults for multiple-choice fields alongside existing scalar values.",
-    "breaks": [
-      "src/runs/contract/runs-api.generated#components changed"
-    ],
-    "digests": {
-      "src/runs/contract/runs-api.generated#components changed": "e0c77d8f5a1c"
+      "./runs#VeryfrontRunsClient changed": "5138d9b37d4c",
+      "src/runs/contract/runs-api.generated#components changed": "d467dd8ae78d",
+      "src/runs/contract/runs-api.generated#operations changed": "3963166fb69b",
+      "src/runs/target/client#RunsOperationId changed": "3f081527d23e",
+      "src/runs/target/client#RunsOutput changed": "6d0fdd10b107"
     }
   }
 ]
