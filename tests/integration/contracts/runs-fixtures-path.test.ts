@@ -1,3 +1,4 @@
+import { RUNS_OPERATIONS } from "../../../src/runs/target/operations.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { withTempDir } from "#veryfront/testing/deno-compat.ts";
@@ -30,7 +31,10 @@ describe("Runs fixture formatter paths", () => {
       const document = JSON.parse(
         await Deno.readTextFile(new URL("openapi.target.json", directory)),
       );
-      assertEquals(generated.RUNS_OPERATION_FIXTURES, extractRunsFixtures(document));
+      assertEquals(
+        generated.RUNS_OPERATION_FIXTURES,
+        extractRunsFixtures(document, new Set(Object.keys(RUNS_OPERATIONS))),
+      );
       assertEquals(pin.fixturesGeneratedBy, "deno task contracts:runs:fixtures");
     });
   });

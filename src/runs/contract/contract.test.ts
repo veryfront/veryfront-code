@@ -33,7 +33,7 @@ const NON_APPENDABLE_EVENT_TYPES = [
 
 // Compile-time checks: `deno test` type-checks this file.
 export type RunsContractTypeChecks = [
-  Expect<Lacks<Schemas["Run"], "run_id">>,
+  Expect<Equal<Schemas["Run"]["run_id"], string>>,
   Expect<Lacks<Schemas["Run"], "source">>,
   Expect<
     Equal<
@@ -44,7 +44,12 @@ export type RunsContractTypeChecks = [
   >,
   // A missing event would make the payload `never`, which every type extends.
   Expect<NotNever<PayloadOf<"MODEL_CALL_COMPLETED">>>,
-  Expect<Equal<PayloadOf<"MODEL_CALL_COMPLETED">, Schemas["ModelCallCompletedPayload"]>>,
+  Expect<
+    Equal<
+      PayloadOf<"MODEL_CALL_COMPLETED">,
+      Schemas["ModelCallCompletedPayload"] | { type: "MODEL_CALL_COMPLETED" }
+    >
+  >,
   // Exact request preservation is optional for legacy compaction events.
   Expect<
     Equal<Schemas["AgentRunContextCompactedPayload"]["preservedMessageIds"], string[] | undefined>

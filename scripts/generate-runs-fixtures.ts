@@ -1,5 +1,6 @@
 /** Generate the SDK fixtures from the vendored, pinned Runs OpenAPI examples. */
 import { fromFileUrl } from "#std/path";
+import { RUNS_OPERATIONS } from "../src/runs/target/operations.ts";
 interface Schema {
   $ref?: string;
   default?: unknown;
@@ -7,6 +8,12 @@ interface Schema {
   properties?: Record<string, Schema>;
   items?: Schema;
   anyOf?: Schema[];
+  allOf?: Schema[];
+  if?: Schema;
+  then?: Schema;
+  not?: Schema;
+  required?: string[];
+  const?: unknown;
 }
 interface ExampleMedia {
   schema?: Schema;
@@ -108,6 +115,7 @@ function withDefaults(
 /** Preserve the first named request and success example of each contract operation. */
 export function extractRunsFixtures(
   document: RunsExampleDocument,
+  operationIds?: ReadonlySet<string>,
 ): Record<string, Fixture> {
   const fixtures: Record<string, Fixture> = {};
   for (const [path, pathItem] of Object.entries(document.paths)) {
@@ -115,6 +123,7 @@ export function extractRunsFixtures(
       const operation = pathItem[method];
       if (!operation) continue;
       const id = operation.operationId;
+      if (operationIds && !operationIds.has(id)) continue;
       const input: Record<string, unknown> = {};
       let url = path;
       const query = new URLSearchParams();
@@ -181,7 +190,7 @@ export function extractRunsFixtures(
 
 /** Emit typed TypeScript so incompatible contract examples still fail typechecking. */
 export function renderRunsFixtures(document: RunsExampleDocument): string {
-  const entries = Object.entries(extractRunsFixtures(document)).map((
+  const entries = Object.entries(extractRunsFixtures(document, new Set(Object.keys(RUNS_OPERATIONS)))).map((
     [id, fixture],
   ) =>
     `${JSON.stringify(id)}: { input: ${
@@ -202,6 +211,9 @@ export const RUNS_RESPONSE_SCHEMA_ROOTS = [
   "Run",
   "ListRunsResponse",
   "RunStreamFrame",
+  "RunEvent",
+  "ListRunEventsResponse",
+  "TargetRunEventsResponse",
   "RunWait",
   "InputRequest",
   "ListInputRequestsResponse",
@@ -215,7 +227,7 @@ function withoutDocumentation(node: unknown, inProperties = false): unknown {
   if (node === null || typeof node !== "object") return node;
   return Object.fromEntries(
     Object.entries(node)
-      .filter(([key]) => inProperties || !DOCUMENTATION_KEYWORDS.has(key))
+      .filter(([key]) => inProperties || (!DOCUMENTATION_KEYWORDS.has(key) && !key.startsWith("x-")))
       .map(([key, value]) => [
         key,
         withoutDocumentation(value, !inProperties && (key === "properties" || key === "patternProperties")),
@@ -236,6 +248,20 @@ function collectReferences(node: unknown, names: Set<string>): void {
   }
 }
 
+// The source describes metadata-only runs as omitting failure details, but its
+// failed-run condition still requires error. Remove this reconciliation when
+// veryfront/veryfront-issue-inbox#6963 lands in the maintained source.
+function responseSchema(name: string, schema: Schema): unknown {
+  const copy = structuredClone(schema);
+  if (name === "Run") {
+    const condition = copy.allOf?.find((member) => member.then?.required?.includes("error"));
+    if (condition?.if && !condition.if.not) {
+      condition.if.not = { required: ["content_redacted"], properties: { content_redacted: { const: true } } };
+    }
+  }
+  return withoutDocumentation(copy);
+}
+
 /** The response schemas the SDK validates, and every component they reference, without documentation. */
 export function extractRunsResponseSchemas(
   document: RunsExampleDocument,
@@ -250,11 +276,11 @@ export function extractRunsResponseSchemas(
     if (schema === undefined) throw new Error(`Missing contract schema ${name}`);
     selected.add(name);
     const references = new Set<string>();
-    collectReferences(schema, references);
+    collectReferences(responseSchema(name, schema), references);
     pending.push(...references);
   }
   return Object.fromEntries(
-    [...selected].sort((a, b) => a.localeCompare(b, "en")).map((name) => [name, withoutDocumentation(schemas[name])]),
+    [...selected].sort((a, b) => a.localeCompare(b, "en")).map((name) => [name, responseSchema(name, schemas[name])]),
   );
 }
 

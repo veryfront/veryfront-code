@@ -1,9 +1,10 @@
 /**
  * The vendored Runs target contract types retain their
- * pinned base and maintained event revision, with every artifact hash verified.
+ * maintained API source, with every artifact hash verified.
  */
 import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import type { components } from "../../../src/runs/contract/runs-api.generated.ts";
+import { RUNS_OPERATIONS } from "../../../src/runs/target/operations.ts";
 import { RUNS_OPERATION_FIXTURES } from "../../../src/runs/contract/runs-fixtures.generated.ts";
 import { RUNS_RESPONSE_SCHEMAS } from "../../../src/runs/contract/runs-response-schemas.generated.ts";
 import {
@@ -65,6 +66,21 @@ describe("Runs target contract types", () => {
     assertEquals(missing, "Missing contract schema InputRequestDelegatedAction");
   });
 
+  it("covers native and canonical event representations in the maintained contract", async () => {
+    const document = JSON.parse(
+      await Deno.readTextFile(new URL("openapi.target.json", contractDir)),
+    );
+    for (const route of ["/runs/{run_id}/events", "/runs/{run_id}/stream"]) {
+      const parameters = document.paths[route].get.parameters;
+      assertEquals(
+        parameters.some((parameter: { name: string }) => parameter.name === "event_representation"),
+        true,
+      );
+    }
+    assertEquals(Object.hasOwn(RUNS_RESPONSE_SCHEMAS, "ListRunEventsResponse"), true);
+    assertEquals(Object.hasOwn(RUNS_RESPONSE_SCHEMAS, "TargetRunEventsResponse"), true);
+  });
+
   it("keeps contract examples out of the handwritten SDK helper", async () => {
     const helper = await Deno.readTextFile(
       new URL("../../../src/runs/target/client.test-helpers.ts", import.meta.url),
@@ -75,10 +91,13 @@ describe("Runs target contract types", () => {
     const document = JSON.parse(
       await Deno.readTextFile(new URL("openapi.target.json", contractDir)),
     );
-    assertEquals<unknown>(extractRunsFixtures(document), RUNS_OPERATION_FIXTURES);
+    assertEquals<unknown>(
+      extractRunsFixtures(document, new Set(Object.keys(RUNS_OPERATIONS))),
+      RUNS_OPERATION_FIXTURES,
+    );
     document.paths["/runs/{run_id}"].get.responses["200"].content["application/json"]
       .examples.example.value.title = "Updated contract example";
-    const regenerated = extractRunsFixtures(document);
+    const regenerated = extractRunsFixtures(document, new Set(Object.keys(RUNS_OPERATIONS)));
     assertEquals(
       (regenerated.getRun!.response.body as { title: string }).title,
       "Updated contract example",
@@ -150,12 +169,19 @@ describe("Runs target contract types", () => {
     assertEquals(offenders, []);
   });
 
-  it("are the pinned 0.8.9 base plus maintained task-input artifacts, byte for byte", async () => {
+  it("matches the maintained API source and generated artifact hashes, byte for byte", async () => {
     const pin = JSON.parse(await Deno.readTextFile(new URL("pin.json", contractDir))) as {
       contract: string;
+      source: { commit: string; sourceSha256: string; typesSha256: string };
       files: Record<string, string>;
     };
-    assertEquals(pin.contract, "0.8.9");
+    const document = JSON.parse(
+      await Deno.readTextFile(new URL("openapi.target.json", contractDir)),
+    );
+    assertEquals(pin.contract, document.info.version);
+    assertEquals(/^[0-9a-f]{40}$/.test(pin.source.commit), true);
+    assertEquals(pin.source.sourceSha256, await sha256("openapi.target.json"));
+    assertEquals(pin.source.typesSha256, await sha256("runs-api.generated.ts"));
     assertEquals(Object.keys(pin.files), [
       "runs-api.generated.ts",
       "openapi.target.json",

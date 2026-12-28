@@ -128,6 +128,24 @@ describe("validateRunsResponse", () => {
     ]);
   });
 
+  it("allows metadata-only failed runs without failure details", () => {
+    const run = {
+      ...stagingRun(),
+      status: "failed",
+      input: null,
+      output: null,
+      content_redacted: true,
+    };
+    assertEquals(issuesOf("Run", run), []);
+    assertEquals(issuesOf("ListRunsResponse", { data: [run], page_info: { next: null } }), []);
+    const { content_redacted: _, ...complete } = run;
+    assertEquals(paths(issuesOf("Run", complete)), ["/error"]);
+    assertEquals(
+      issuesOf("Run", { ...complete, error: { code: "example", message: "Example failure" } }),
+      [],
+    );
+  });
+
   it("accepts an approval with the server's can_respond and rejects a non-boolean one", () => {
     const result = validateRunsResponse("InputRequest", stagingApproval());
     assertEquals(result.ok && result.value.can_respond, true);
@@ -282,6 +300,43 @@ describe("validateRunsResponse", () => {
         artifacts: [{ ...artifact, href: "https://example.com/artifact" }],
       }),
       [],
+    );
+  });
+
+  it("accepts native history pages with redacted and omitted fields", () => {
+    const event = {
+      event_id: 1,
+      event_type: "MODEL_CALL_COMPLETED",
+      payload: { type: "MODEL_CALL_COMPLETED" },
+      is_error: false,
+      created_at: "2026-12-28T03:14:32Z",
+      run_id: RUN_ID,
+      event_class: "fact",
+      span_id: `run:${RUN_ID}`,
+      parent_span_id: null,
+      turn_id: null,
+      origin_event_type: "MODEL_CALL_COMPLETED",
+      origin_custom_name: null,
+      unrecoverable_fields: [],
+    };
+    assertEquals(issuesOf("RunEvent", event), []);
+    const page = {
+      data: [event, { ...event, omitted_fields: ["input"] }],
+      page_info: { next: null },
+    };
+    assertEquals(issuesOf("ListRunEventsResponse", page), []);
+    assertEquals(
+      issuesOf("ListRunEventsResponse", { ...page, data: [{ ...event, event_id: -1 }] }).length > 0,
+      true,
+    );
+  });
+
+  it("accepts the target history pagination envelope", () => {
+    const page = { data: [], page_info: { has_more: false, next_cursor: null } };
+    assertEquals(issuesOf("TargetRunEventsResponse", page), []);
+    assertEquals(
+      issuesOf("TargetRunEventsResponse", { ...page, page_info: { next: null } }).length > 0,
+      true,
     );
   });
 
