@@ -4,9 +4,9 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { VeryfrontFSAdapter } from "./adapter.ts";
 import { createAdapter } from "./adapter.test-helpers.ts";
 import { MultiProjectFSAdapter } from "./multi-project-adapter.ts";
-import type { ProxyFSAdapterManager } from "./proxy-manager.ts";
-import { hasSingleUseCredential, runWithRequestContext } from "./request-context.ts";
-import type { ResolvedContentContext } from "./types.ts";
+import { ProxyFSAdapterManager } from "./proxy-manager.ts";
+import { runWithRequestContext } from "./request-context.ts";
+import type { FSAdapterConfig, ResolvedContentContext } from "./types.ts";
 
 const FILES = [
   { id: "id:config", path: "veryfront.config.ts", content: "export default {};" },
@@ -159,22 +159,47 @@ describe("file listing of a project run", () => {
     }
   });
 
-  it("carries the marker from the request into the filesystem context", async () => {
-    const manager = {
-      getAdapter: () => Promise.resolve({}),
-      dispose: () => {},
-      getStats: () => ({}),
-    } as unknown as ProxyFSAdapterManager;
-    const fs = new MultiProjectFSAdapter({ type: "veryfront-api" }, manager);
-    const marker = (singleUseCredential?: boolean) =>
-      fs.runWithContext(
-        "test-project",
-        "credential-a",
-        () => Promise.resolve(hasSingleUseCredential()),
-        "project-123",
-        { productionMode: true, releaseId: "release-1", singleUseCredential },
-      );
-    assertEquals(await marker(true), true);
-    assertEquals(await marker(), false);
+  it("stays in memory when the adapter manager loads it for the request", async () => {
+    for (const singleUseCredential of [true, false]) {
+      const hosted = createHostedAdapter(RELEASE);
+      const config: FSAdapterConfig = {
+        type: "veryfront-api",
+        veryfront: {
+          apiBaseUrl: "https://api.example.com",
+          apiToken: "server-token",
+          projectSlug: "",
+          proxyMode: true,
+          cache: { enabled: true },
+        },
+      };
+      const manager = new ProxyFSAdapterManager({
+        baseConfig: config,
+        adapterFactory: () => hosted.adapter,
+      });
+      const fs = new MultiProjectFSAdapter(config, manager);
+      try {
+        await fs.runWithContext(
+          "test-project",
+          "credential-a",
+          async () => {
+            assertEquals(await fs.readFile("tasks/report.ts"), FILES[1]!.content);
+          },
+          "project-123",
+          {
+            productionMode: true,
+            releaseId: "release-1",
+            environmentName: "production",
+            singleUseCredential,
+          },
+        );
+        assertEquals(hosted.counts, {
+          downloads: 1,
+          fileReads: 0,
+          uploads: singleUseCredential ? 0 : 1,
+        });
+      } finally {
+        manager.dispose();
+      }
+    }
   });
 });

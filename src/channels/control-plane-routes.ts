@@ -33,8 +33,8 @@ export function controlPlaneRunIdFromPath(method: string, pathname: string): str
   return route?.exec(pathname)?.[1];
 }
 
-/** Matches the route that executes one project run with its own credential. */
-const CONTROL_PLANE_RUN_EXECUTE_PATH = /^\/api\/control-plane\/runs\/[^/]+\/execute$/u;
+/** Matches the route that executes one project run. Group 1 is the run id. */
+export const CONTROL_PLANE_RUN_EXECUTE_PATH = /^\/api\/control-plane\/runs\/([^/]+)\/execute$/u;
 
 /**
  * True for the route that executes one project run. The control plane issues a
