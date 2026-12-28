@@ -24,9 +24,9 @@ describe("direct AgentRuntime construction with tools: false", () => {
         maxSteps: 1,
         tools: false,
         skills: ["support"],
-        bootstrapSkill: "support",
-        bootstrapTools: ["load_skill"],
-        optionalBootstrapTools: ["tool_search"],
+        eagerSkills: ["support"],
+        eagerTools: ["load_skill"],
+        optionalEagerTools: ["tool_search"],
         toolResultContext: true,
         knowledge: true,
       }, { resolveModelRuntime: () => model });

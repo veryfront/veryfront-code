@@ -1,3 +1,4 @@
+import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import { inheritTerminalRunControl } from "../runtime/terminal-run-control.ts";
 import { prepareDuringRemoteMcpRequest } from "#veryfront/tool/remote-mcp-dispatch.ts";
 import { platformMcpLegacyName } from "../platform-mcp-tool-source.ts";
@@ -386,7 +387,7 @@ export function createCachedVeryfrontApiToolVisibility(trace?: HostToolTraceRunn
     input: ProfileRequest,
     scope: VeryfrontApiToolAccessProfileScope,
   ): NonNullable<typeof inFlight> {
-    const entry: NonNullable<typeof inFlight> = { scope, signal: input.context?.abortSignal };
+    const entry: NonNullable<typeof inFlight> = { scope, signal: readSignal(input.context) };
     inFlight = entry;
     entry.promise = (async () => {
       try {
@@ -415,7 +416,7 @@ export function createCachedVeryfrontApiToolVisibility(trace?: HostToolTraceRunn
     input: ProfileRequest,
     scope: VeryfrontApiToolAccessProfileScope,
   ): Promise<VeryfrontApiToolAccessProfile | null> {
-    const signal = input.context?.abortSignal;
+    const signal = readSignal(input.context);
     for (let attempt = 0; attempt < 2; attempt++) {
       const entry = inFlight && isSameVeryfrontApiToolAccessProfileScope(inFlight.scope, scope)
         ? inFlight

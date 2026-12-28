@@ -1311,8 +1311,8 @@ await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 try {
   const runs = createRunsSdk({
     transport: createRunsApiTransport({
-      baseUrl: 'http://127.0.0.1:' + server.address().port,
-      getToken: () => 'consumer-token',
+      apiUrl: 'http://127.0.0.1:' + server.address().port,
+      authToken: 'consumer-token',
       retry: { maxRetries: 0, initialDelay: 0, maxDelay: 0 },
     }),
   });

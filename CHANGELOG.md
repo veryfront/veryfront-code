@@ -6,6 +6,134 @@ versions are listed at
 
 ## Unreleased
 
+### Breaking: One name for each setting
+
+Some settings had two names, and some modules named the same thing differently.
+The types now declare one name for each. **Deployed projects keep working**: the
+runtime still reads the earlier names. You see the change as type errors when you
+upgrade, and the table says what to write instead.
+
+| Where | Earlier name | Use |
+| --- | --- | --- |
+| Tool context, `agent.generate()`, `agent.stream()`, `generate()`, prompt and approval functions | `abortSignal` | `signal` |
+| `createIntegrationClient()` | `apiBaseUrl`, `abortSignal` | `apiUrl`, `signal` |
+| `createApiConfig()`, `createConversationsApiTransport()`, `createRunsApiTransport()` | `baseUrl`, `getToken` | `apiUrl`, `authToken` (a string or a function) |
+| `Sandbox`, `LazySandbox` | `getAuthToken` | `authToken` with a function |
+| Integration client | `status()`, `discover()`, `readiness()`, `call()` | `getConnectionStatus()`, `listIntegrations()`, `checkReadiness()`, `runTool()` |
+| Integration client | type `IntegrationConnectionStatus` | `ConnectionStatus`, with `connectionId` and `connectionGenerationId` |
+| `agent()` | `avatar_url` | `avatarUrl` |
+| `agent()` | `bootstrapSkill`, `bootstrapTools`, `optionalBootstrapTools` | `eagerSkills`, `eagerTools`, `optionalEagerTools` |
+| `agent()` | `visibility` | Remove it. Publish an agent through the account publication API. |
+| Runs client | `get()` | `getRun()`, which groups execution details under `execution` |
+| Runs client | `events({ afterEventId })` | `events({ cursor })` with `page_info.next` |
+| Runs client | `createEvalRun({ startMode })` | Remove it. It had no effect. |
+| `webhook()` | `agentMessage.conversationMode`, `agentMessage.conversationId` | The same fields on `target` |
+| API route, page data and middleware context | `req`, `applicationIdentity` | `request`, `identity` |
+| CSRF options | `ttlSec` | `ttlSeconds` |
+| OAuth callback handlers | `skipStateValidation`, `getUserId` | Remove them. State is always validated. |
+| `parseJsonBody()` | `sanitize` | Escape when you render |
+| Workflow backends | `defaultTtl`, `runTtl` | Remove them. They had no effect. |
+| Custom workflow backends | `publishEvent()`, `subscribeEvents()` | Remove them. The runtime does not call them. |
+| Tool context | `authToken` | `delegatedPlatformTools` with `context.executePlatformTool()` |
+
+When you test a tool, pass `signal` in its context. If the tool also runs on an
+earlier release, read `context?.signal ?? context?.abortSignal`.
+
+Don't use `signal` for application data in an agent's context: the run's
+cancellation signal replaces it before tools run. If you put an `AbortSignal`
+there, it cancels the tools together with the run's own.
+
+Affected exports
+
+- `./agent#AgentConfig changed`
+- `./agent#AgentGenerateInput changed`
+- `./agent#AgentStreamInput changed`
+- `./api#createApiConfig changed`
+- `./conversations#ConversationsApiTransportOptions changed`
+- `./integrations#ConnectionRequestOptions changed`
+- `./integrations#CreateConnectSessionOptions changed`
+- `./integrations#IntegrationClient changed`
+- `./integrations#IntegrationClientContext changed`
+- `./integrations#IntegrationConnectionStatus export-removed`
+- `./integrations#IntegrationConnectionWaitOptions changed`
+- `./integrations#IntegrationConnectionWaitOutcome changed`
+- `./integrations#IntegrationConnectOptions changed`
+- `./integrations#IntegrationSelectionOptions changed`
+- `./llm#GenerateInput changed`
+- `./middleware#Context changed`
+- `./oauth#OAuthCallbackHandlerOptions changed`
+- `./prompt#PromptRenderContext changed`
+- `./runs#CreateEvalRunInput changed`
+- `./runs#ListRunEventsOptions changed`
+- `./runs#VeryfrontRunsClient changed`
+- `./sandbox#LazySandboxOptions changed`
+- `./sandbox#SandboxClientOptions changed`
+- `./sandbox#SandboxOptions changed`
+- `./security#CsrfConfig changed`
+- `./security#CsrfTokenOptions changed`
+- `./security#ParseJsonOptions changed`
+- `./tool#ToolApprovalContext changed`
+- `./tool#ToolExecutionContext changed`
+- `./webhook#WebhookAgentMessageMapping changed`
+- `./workflow#BackendConfig changed`
+- `./workflow#RedisBackendConfig changed`
+- `./workflow#WorkflowBackend changed`
+- `.#APIContext changed`
+- `src/config/schemas/config.schema#getVeryfrontConfigSchema changed`
+- `src/data/schemas/data.schema#getDataContextSchema changed`
+
+### Breaking: ChatContextProvider is a typed component
+
+`ChatContextProvider` from `veryfront/chat` is now a component that takes
+`value` (a `ChatContextValue`) and `children`. Before, it was typed `any`. It
+also hides an outer `Chat.Root`'s transcript row context, so messages under a
+nested provider read the nearest chat. Pass a complete `ChatContextValue`;
+other props are no longer accepted.
+
+Affected exports
+
+- `./chat#ChatContextProvider changed`
+
+### Breaking: The REST SDK drops the names the API removed
+
+The Veryfront API no longer accepts or returns its old second names, so
+`veryfront/api` no longer describes them. Each value keeps one name.
+
+| Operation                                                          | Removed                                          | Use                                                   |
+| ------------------------------------------------------------------ | ------------------------------------------------ | ----------------------------------------------------- |
+| `listMarketplaceAgents`                                            | operation                                        | `listAgentTemplates` with `kind: "installable_agent"` |
+| `listAccountAgentLabels`                                           | operation                                        | `listAgentLabels`                                     |
+| `listAgentCards`                                                   | operation                                        | `listAgents`                                          |
+| `listAgentToolReferences`                                          | operation                                        | `listAssignableTools`                                 |
+| `listConnectedAgents`                                              | operation                                        | `listAgentRuntimes`                                   |
+| `createEnvironmentServer`                                          | operation                                        | `createServer` with `environment_id`                  |
+| `createProject`                                                    | `templateSlug`, `templateProjectId`, `accountId` | `template_slug`, `template_project_id`, `account_id`  |
+| label lists, `listProjectTraces`                                   | `labels`, `traces` in the response               | `data`                                                |
+| agent, member and inbox searches                                   | `q`                                              | `search`                                              |
+| `searchBranchFiles`, `searchFileText`                              | `max_results`, `maxResults`                      | `limit`                                               |
+| `createUpload`                                                     | `file_path`, `size`                              | `path`, `size_bytes`                                  |
+| `createUploadFolder`, `moveUpload`                                 | `path`, `new_path`                               | `folder_path`, `destination_path`                     |
+| upload download URLs                                               | `ttl`                                            | `ttl_seconds`                                         |
+| conversations                                                      | `project_id`, `type` in requests                 | `project_reference`                                   |
+| schedules                                                          | `health.maxStalenessSeconds`                     | `health.max_staleness_seconds`                        |
+| `listPublicModelCatalog`, `listPublicMcpTools`, `getPublicMcpTool` | camelCase response names                         | the same names in snake_case                          |
+| agents                                                             | `visibility`                                     | no replacement                                        |
+| `commit`                                                           | `file_ids`                                       | `file_references`                                     |
+| `writeFile`                                                        | `file_id` in the response                        | `id`                                                  |
+| `installAgentForProjects`                                          | `selected_project_ids`                           | `selected_project_references`                         |
+| `listSharedAccountAgents`                                          | `sort`                                           | `sort_by` with `sort_order`                           |
+| `listEvals`                                                        | `errors` in the response                         | `diagnostics`                                         |
+| project `config`                                                   | camelCase names such as `disableMetaRobots`      | the same names in snake_case                          |
+
+Affected exports
+
+- `./api/agents#createAgentsApi changed`
+- `./api/execution#createExecutionApi changed`
+- `./api/identity-access#createIdentityAccessApi changed`
+- `./api/runtime#createRuntimeApi changed`
+- `src/api/contract/api.generated#components changed`
+- `src/api/contract/api.generated#operations changed`
+
 ### Changed: Fewer exports are covered by the stability promise
 
 Your imports keep working. These entry points now list the exports that follow
@@ -143,6 +271,27 @@ and `health.max_staleness_seconds`.
 
 Affected exports
 
+- `src/api/contract/api.generated#operations changed`
+
+### Added: Worker request snapshot aliases
+
+Numeric and exact worker claims and lease renewals now type the optional
+snake_case fields in `request_snapshot`. Existing code can keep using camelCase.
+When reading older leases, use `snapshot.agent_source ?? snapshot.agentSource`.
+Keys inside messages, tools and context keep their original spelling.
+Read approval rules from `snapshot.agent_config?.toolApproval`. The older
+`agentConfig` type does not declare this field.
+
+Four clients reference the shared operations type. The guidance above for
+removed REST names and API key replay still applies. No additional migration
+is needed.
+
+Affected exports
+
+- `./api/agents#createAgentsApi changed`
+- `./api/execution#createExecutionApi changed`
+- `./api/identity-access#createIdentityAccessApi changed`
+- `./api/runtime#createRuntimeApi changed`
 - `src/api/contract/api.generated#operations changed`
 
 ### Breaking: Worker claim and lease renewal timestamps

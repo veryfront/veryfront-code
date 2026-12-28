@@ -37,16 +37,23 @@ export interface CsrfConfig {
   cookieName?: string;
   headerName?: string;
   excludePaths?: string[];
-  ttlSec?: number;
+  /** How long the token stays valid, in seconds. Defaults to 24 hours. */
+  ttlSeconds?: number;
 }
 
 export interface CsrfTokenOptions {
   cookieName?: string;
-  ttlSec?: number;
+  /** How long the token stays valid, in seconds. Defaults to 24 hours. */
+  ttlSeconds?: number;
   /** When false, omits HttpOnly so client JS can read the cookie (double-submit pattern). Default: true */
   httpOnly?: boolean;
   /** When true, adds the Secure flag (cookie only sent over HTTPS). Default: true */
   secure?: boolean;
+}
+
+/** Also reads `ttlSec`, the name used before 0.1.1296, from a deployed project's options. */
+function readCsrfTtl(options: { ttlSeconds?: number } | undefined): number | undefined {
+  return options?.ttlSeconds ?? (options as { ttlSec?: number } | undefined)?.ttlSec;
 }
 
 function requireCsrfTtl(value: unknown): number {
@@ -56,7 +63,7 @@ function requireCsrfTtl(value: unknown): number {
     value < 1 ||
     value > MAX_CSRF_TTL_SECONDS
   ) {
-    throw new RangeError("CSRF token ttlSec must be a positive safe integer");
+    throw new RangeError("CSRF token ttlSeconds must be a positive safe integer");
   }
   return value;
 }
@@ -79,7 +86,7 @@ export function generateCsrfToken(options?: CsrfTokenOptions): {
       "CSRF cookieName",
     ),
   );
-  const maxAge = requireCsrfTtl(options?.ttlSec ?? CSRF_DEFAULT_TTL_SEC);
+  const maxAge = requireCsrfTtl(readCsrfTtl(options) ?? CSRF_DEFAULT_TTL_SEC);
   const httpOnly = options?.httpOnly === undefined
     ? true
     : requireBooleanOption(options.httpOnly, "CSRF token httpOnly");
@@ -216,7 +223,7 @@ export function applyCsrfCookie(
     config.headerName ?? DEFAULT_CSRF_HEADER_NAME,
     "CSRF headerName",
   );
-  const ttlSec = requireCsrfTtl(config.ttlSec ?? CSRF_DEFAULT_TTL_SEC);
+  const ttlSeconds = requireCsrfTtl(readCsrfTtl(config) ?? CSRF_DEFAULT_TTL_SEC);
 
   // Skip if cookie already present in request
   let cookies: Record<string, string>;
@@ -266,7 +273,7 @@ export function applyCsrfCookie(
       advertisementCookieName,
       advertisement,
       cookies,
-      ttlSec,
+      ttlSeconds,
       secureAdvertisement,
       true,
     );
@@ -281,13 +288,13 @@ export function applyCsrfCookie(
         advertisementCookieName,
         cookieName,
         cookies,
-        ttlSec,
+        ttlSeconds,
       );
       appendExistingCsrfTokenCookie(
         responseHeaders,
         cookieName,
         existingToken,
-        ttlSec,
+        ttlSeconds,
         secureToken,
       );
     }
@@ -296,7 +303,7 @@ export function applyCsrfCookie(
 
   const { setCookie } = generateCsrfTokenCookie(
     cookieName,
-    ttlSec,
+    ttlSeconds,
     false, // Client JS must read cookie for double-submit header
     secureToken,
   );
@@ -307,7 +314,7 @@ export function applyCsrfCookie(
     advertisementCookieName,
     advertisement,
     cookies,
-    ttlSec,
+    ttlSeconds,
     secureAdvertisement,
     true,
   );
@@ -348,7 +355,7 @@ function appendSiblingCsrfNamesCookies(
   currentAdvertisementCookieName: string,
   tokenCookieName: string,
   cookies: Record<string, string>,
-  ttlSec: number,
+  ttlSeconds: number,
 ): void {
   for (const [cookieName, value] of Object.entries(cookies)) {
     if (cookieName === currentAdvertisementCookieName) continue;
@@ -366,7 +373,7 @@ function appendSiblingCsrfNamesCookies(
       cookieName,
       value,
       cookies,
-      ttlSec,
+      ttlSeconds,
       new URL(origin).protocol === "https:",
       true,
     );
@@ -409,13 +416,13 @@ function appendExistingCsrfTokenCookie(
   responseHeaders: Headers,
   cookieName: string,
   token: string,
-  ttlSec: number,
+  ttlSeconds: number,
   secure: boolean,
 ): void {
   const parts = [
     `${cookieName}=${encodeURIComponent(token)}`,
     "Path=/",
-    `Max-Age=${ttlSec}`,
+    `Max-Age=${ttlSeconds}`,
     "SameSite=Lax",
   ];
   if (secure) parts.push("Secure");
@@ -454,7 +461,7 @@ function appendCsrfNamesCookie(
   advertisementCookieName: string,
   advertisement: string | null,
   cookies: Record<string, string>,
-  ttlSec: number,
+  ttlSeconds: number,
   secure: boolean,
   forceRefresh: boolean,
 ): void {
@@ -467,7 +474,7 @@ function appendCsrfNamesCookie(
   const parts = [
     `${advertisementCookieName}=${advertisement === null ? "" : encodeURIComponent(advertisement)}`,
     "Path=/",
-    `Max-Age=${advertisement === null ? 0 : ttlSec}`,
+    `Max-Age=${advertisement === null ? 0 : ttlSeconds}`,
     "SameSite=Lax",
   ];
   // Deliberately not HttpOnly: the browser helper must read it. It carries no

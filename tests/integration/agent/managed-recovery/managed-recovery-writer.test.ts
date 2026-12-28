@@ -731,7 +731,7 @@ it("actual managed startup skill obtains original occurrence admission before lo
       model: "veryfront-cloud/openai/gpt-5.4",
       system: "Synthetic",
       maxSteps: 1,
-      bootstrapSkill: "recovery-plan",
+      eagerSkills: ["recovery-plan"],
       skills: ["recovery-plan"],
       tools: { load_skill: createLoadSkillTool() },
     }, { resolveModelRuntime: () => model, persistRecoveryBoundary: writer.persistBoundary });

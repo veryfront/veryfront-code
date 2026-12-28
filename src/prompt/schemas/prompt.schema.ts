@@ -8,7 +8,7 @@ import type { InferSchema } from "#veryfront/extensions/schema/index.ts";
  */
 export interface PromptRenderContext {
   /** Cooperative cancellation signal for generator work. */
-  readonly abortSignal?: AbortSignal;
+  readonly signal?: AbortSignal;
   /** Absolute Unix timestamp in milliseconds after which rendering is cancelled. */
   readonly deadline?: number;
 }

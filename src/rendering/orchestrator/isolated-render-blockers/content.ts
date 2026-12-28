@@ -1,21 +1,31 @@
 import { getExtensionName } from "#veryfront/utils/path-utils.ts";
 import type { IsolatedRenderSupportInput } from "./types.ts";
 
-const CODE_EXTENSIONS: ReadonlySet<string> = new Set(["tsx", "jsx", "ts", "js"]);
+const PAGE_EXTENSIONS: ReadonlySet<string> = new Set([
+  "tsx",
+  "jsx",
+  "ts",
+  "js",
+  "md",
+  "mdx",
+]);
 
-/** Any page that is not a code module, so an unknown extension is refused too. */
-export function contentPageBlocker(input: IsolatedRenderSupportInput): string | undefined {
-  return CODE_EXTENSIONS.has(getExtensionName(input.pageInfo.entity.path))
+/** Any page that is neither a code module nor Markdown or MDX. */
+export function pageTypeBlocker(input: IsolatedRenderSupportInput): string | undefined {
+  return PAGE_EXTENSIONS.has(getExtensionName(input.pageInfo.entity.path))
     ? undefined
-    : "MDX and Markdown pages";
+    : "this page's file type";
 }
 
 export function frontmatterLayoutBlocker(input: IsolatedRenderSupportInput): string | undefined {
   return input.layoutBundle ? "frontmatter layouts" : undefined;
 }
 
-export function contentLayoutBlocker(input: IsolatedRenderSupportInput): string | undefined {
-  return input.nestedLayouts.some((layout) => layout.kind !== "tsx" || !layout.componentPath)
-    ? "MDX layouts"
-    : undefined;
+/** The host compiles a layout's file, so one without a file is refused. */
+export function layoutFileBlocker(input: IsolatedRenderSupportInput): string | undefined {
+  return input.nestedLayouts.every((layout) =>
+      layout.kind === "tsx" ? layout.componentPath : layout.path
+    )
+    ? undefined
+    : "layouts without a file";
 }

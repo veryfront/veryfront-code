@@ -13,6 +13,8 @@
  * @module agent/hosted/worker-agent-stand-ins
  */
 
+import { readSignal } from "#veryfront/utils/legacy-signal.ts";
+import type { RuntimeAgentConfig } from "#veryfront/agent/runtime-agent-config.ts";
 import { INVALID_ARGUMENT, NOT_SUPPORTED, PERMISSION_DENIED } from "#veryfront/errors";
 import { agent as createAgent } from "#veryfront/agent/factory.ts";
 import { getAgent } from "#veryfront/agent/composition/index.ts";
@@ -20,6 +22,7 @@ import { resolveVisibleRegistryTool } from "#veryfront/agent/runtime/tool-helper
 import type { Agent, AgentConfig, AgentSystem } from "#veryfront/agent/types.ts";
 import type { Prompt } from "#veryfront/prompt";
 import type { WorkerHostServices } from "#veryfront/security/sandbox/worker-types.ts";
+import { markWorkerAgentRefusal, setAgentStartCheck } from "./worker-agent-refusal.ts";
 import { confirmToolStart } from "#veryfront/tool/approval-start-gate.ts";
 import { isToolVisibleTo } from "#veryfront/tool/executor.ts";
 import { dynamicTool, type DynamicToolConfig } from "#veryfront/tool/factory.ts";
@@ -93,7 +96,7 @@ const SUPPORTED_AGENT_SETTINGS: ReadonlySet<string> = new Set(
     // Only shown in listings.
     "suggestions",
     "version",
-  ] satisfies (keyof AgentConfig | "version")[],
+  ] satisfies (keyof RuntimeAgentConfig | "version")[],
 );
 
 function readUnsupported(value: Agent | Tool): readonly string[] {
@@ -181,7 +184,7 @@ function createToolStandIn(
           input: input as never,
           approved,
           context: toToolContext(context),
-        }, { signal: context?.abortSignal, hostServices: createToolHostServices(context) });
+        }, { signal: readSignal(context), hostServices: createToolHostServices(context) });
         return (output as { result?: unknown }).result;
       },
     } as DynamicToolConfig),
@@ -276,6 +279,7 @@ function createAgentStandIn(description: AgentDescription, run: RunWorkerAgentWo
  * gets the same refusal as a hosted run.
  */
 export function checkAgentWhenStarted(agent: Agent): void {
+  setAgentStartCheck(agent, () => assertWorkerAgentSupported(agent));
   const { generate, stream, respond } = agent;
   const checked = <Input, Output>(start: (input: Input) => Promise<Output>) =>
   async (
@@ -322,7 +326,9 @@ export async function loadWorkerAgentModule(
 
 /** A client error, so its detail reaches whoever started the run. */
 function createRefusal(agentName: string, settings: readonly string[]): Error {
-  return INVALID_ARGUMENT.create({ detail: `Agent "${agentName}" ${cannotRun(settings)}` });
+  return markWorkerAgentRefusal(
+    INVALID_ARGUMENT.create({ detail: `Agent "${agentName}" ${cannotRun(settings)}` }),
+  );
 }
 
 function cannotRun(settings: readonly string[]): string {

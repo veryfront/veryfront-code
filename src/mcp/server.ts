@@ -1,3 +1,4 @@
+import { readSignal, signalFields } from "#veryfront/utils/legacy-signal.ts";
 import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
 import { getMCPRegistry } from "./registry.ts";
 import { executeTool } from "#veryfront/tool";
@@ -592,7 +593,7 @@ export class MCPServer {
       const ttl = Math.max(MIN_TTL, Math.min(MAX_TTL, rawTtl));
       const task = this.taskStore.create(ttl);
       const abortController = new AbortController();
-      const outerAbortSignal = toolContext?.abortSignal;
+      const outerAbortSignal = readSignal(toolContext);
       const abortFromOuterSignal = () => abortController.abort();
       if (outerAbortSignal?.aborted) {
         abortController.abort();
@@ -601,7 +602,7 @@ export class MCPServer {
       }
       const taskToolContext: ToolExecutionContext = {
         ...toolContext,
-        abortSignal: abortController.signal,
+        ...signalFields(abortController.signal),
       };
 
       // Run tool in background, update task on completion
@@ -638,7 +639,7 @@ export class MCPServer {
       "mcp.callTool",
       async () => {
         const abortController = requestId === undefined ? undefined : new AbortController();
-        const outerAbortSignal = toolContext?.abortSignal;
+        const outerAbortSignal = readSignal(toolContext);
         const abortFromOuterSignal = () => abortController?.abort();
         if (abortController) {
           if (outerAbortSignal?.aborted) {
@@ -652,7 +653,7 @@ export class MCPServer {
           );
         }
         const foregroundToolContext: ToolExecutionContext | undefined = abortController
-          ? { ...toolContext, abortSignal: abortController.signal }
+          ? { ...toolContext, ...signalFields(abortController.signal) }
           : toolContext;
 
         try {

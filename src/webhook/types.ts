@@ -37,26 +37,10 @@ export interface WebhookEventFilter {
 /** Hosted conversation behavior for an agent-target webhook. */
 export type WebhookAgentConversationMode = AgentConversationMode;
 
-/** Prompt and optional hosted conversation mapping for an agent target. */
+/** Prompt for an agent target. Set `conversationMode` and `conversationId` on the target. */
 export interface WebhookAgentMessageMapping {
   /** Agent prompt supporting `{{payload}}` and `{{payload.dot.path}}` placeholders. */
   promptTemplate: string;
-  /**
-   * Hosted conversation behavior; defaults to `none`.
-   *
-   * @deprecated Set `conversationMode` on the target instead. Matching values
-   * in both locations are accepted during the upgrade period. Different values
-   * are rejected, and this field is removed in the next major.
-   */
-  conversationMode?: WebhookAgentConversationMode;
-  /**
-   * Existing conversation UUID, required only with `conversationMode: "existing"`.
-   *
-   * @deprecated Set `conversationId` on the target instead. Matching values in
-   * both locations are accepted during the upgrade period. Different values are
-   * rejected, and this field is removed in the next major.
-   */
-  conversationId?: string | null;
 }
 
 /** Validated source definition for one webhook trigger. */

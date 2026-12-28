@@ -170,14 +170,14 @@ describe("middleware in a project worker", () => {
     const request = post("hello");
     let seen = "";
     const response = await runMiddleware(async (c, next) => {
-      seen = await c.req.text();
+      seen = await c.request.text();
       return next();
     }, { request, next: async () => new Response(await request.text()) });
     assertEquals([seen, await response?.text()], ["hello", "hello"]);
   });
 
   it("hides the headers of the platform", async () => {
-    const response = await runMiddleware((c) => c.json([...c.req.headers.keys()]), {
+    const response = await runMiddleware((c) => c.json([...c.request.headers.keys()]), {
       request: new Request(URL_UNDER_TEST, {
         headers: { "x-token": "secret", "x-identity": "a", "x-own": "b" },
       }),

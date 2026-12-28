@@ -12,7 +12,11 @@ import { afterEach, describe, it as bddIt } from "#veryfront/testing/bdd.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import type { HandlerContext } from "#veryfront/types";
 import { __injectDepsForTests, APIRouteHandler } from "#veryfront/routing/api/handler.ts";
-import { __snapshotAgentHandoffForTests } from "#veryfront/routing/api/route-executor.ts";
+import {
+  __snapshotAgentHandoffForTests,
+  executeAppRoute,
+  executePagesRoute,
+} from "#veryfront/routing/api/route-executor.ts";
 import type { WorkerAgentHandoffResponse } from "#veryfront/security/sandbox/worker-types.ts";
 import {
   __resetPoolForTests,
@@ -376,6 +380,47 @@ describe("agent-backed API routes in project workers", () => {
       assertEquals(response?.headers.get("cache-control"), "no-store");
       assertStringIncludes(await response?.text() ?? "", "project-execution-unavailable");
       assertEquals(fake.contexts, []);
+    });
+  }
+
+  for (const allowed of [true, false]) {
+    it(`${allowed ? "runs" : "refuses"} a handed-back agent of a route executed directly`, async () => {
+      registerIn("project-a", createFakeAgent("assistant", "hello from project a").agent);
+      await enableApiIsolation();
+      const preparedModule = await prepareSource(appRouteSource(`createAgUiHandler("assistant")`));
+      const match = {
+        route: { pattern: "/api/ag-ui", page: "app/api/ag-ui/route.ts" },
+        params: {},
+      } as unknown as Parameters<typeof executeAppRoute>[2];
+      const options = {
+        modulePath: `${PROJECT_DIR}/app/api/ag-ui/route.ts`,
+        projectDir: PROJECT_DIR,
+        preparedModule,
+        executionScopeId: `direct-${allowed}`,
+        allowHostProjectCodeExecution: allowed,
+      };
+      const adapter = createMockAdapter();
+      const path = "/api/ag-ui";
+      for (
+        const execute of [
+          () => executeAppRoute({}, agUiRequest(), match, path, adapter, options),
+          () => executePagesRoute({}, agUiRequest(), match, path, adapter, undefined, options),
+        ]
+      ) {
+        const response = await runWithCacheKeyContext(
+          projectScope("project-a"),
+          () =>
+            runWithExactSourceIntegrationPolicy(
+              normalizeSourceIntegrationPolicy({ allow: {} }),
+              execute,
+            ),
+        );
+        assertEquals(response.status, allowed ? 200 : 503);
+        assertStringIncludes(
+          await response.text(),
+          allowed ? "hello from project a" : "project-execution-unavailable",
+        );
+      }
     });
   }
 

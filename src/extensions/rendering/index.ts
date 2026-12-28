@@ -1,5 +1,7 @@
 /** Contracts for extension-owned rendering implementations. */
 
+export { createSSRRenderErrorState } from "#veryfront/react/compat/ssr-adapter/render-errors.ts";
+
 export {
   createIsolatedSsrRendererProvider,
   type IsolatedSsrRenderer,

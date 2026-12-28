@@ -37,6 +37,19 @@ acknowledged a version it still does not show, it opens an `npm-hold` issue assi
 to `NPM_HOLD_ASSIGNEE`, and closes it once npm shows the version or the publication
 record expires. Nothing else is needed while npm reviews a version.
 
+## Failed publication
+
+When the `npm RC publication` job itself failed partway (for example npm's token
+exchange answered 5xx for one package), the hold issue says so and links the
+publishing run instead of describing an npm hold. Waiting does not publish the
+remaining packages: re-run the failed jobs of that run. The publish script skips
+packages already published for the same commit, and the tested npm artifact stays
+available for the run's retention period. A 5xx token exchange followed by npm's
+bare `E404` is retried within the existing attempt limit; a `404` with no 5xx
+exchange in npm's debug log (a missing package or trusted publisher) fails at
+once and needs a check of the trusted publisher on npmjs.com. Later RCs stay off
+npm until the failed version settles or is abandoned after 48 hours.
+
 ## Block
 
 If npm reports that it blocked a version, run the `Record an npm block` workflow

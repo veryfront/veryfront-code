@@ -1286,7 +1286,7 @@ describe("integration credentials guide GraphQL reference", () => {
   ${field}(projectReference: $projectReference, integration: $integration) {
     tools { name description ${property} }
     total
-    pageInfo { next }
+    pageInfo { endCursor }
   }
 }`;
     assertEquals(validateGraphqlOperation(query, snapshot), []);

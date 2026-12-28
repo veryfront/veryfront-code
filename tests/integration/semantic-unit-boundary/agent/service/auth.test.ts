@@ -23,6 +23,16 @@ import {
   assertStrictEquals,
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import {
+  apiTokenBinding,
+  boundBearer,
+  boundJwtHeader,
+  encodedBoundJwtHeader,
+  RUN_BINDING,
+  RUN_EVENTS_BINDING,
+  type TokenBinding,
+  withBindingAudience,
+} from "#veryfront/agent/service/token-binding.test-helpers.ts";
 import apiRunEventWriterContract from "../../../../fixtures/contracts/api-run-event-writer-jwt-payload.json" with {
   type: "json",
 };
@@ -137,9 +147,14 @@ function createUnsignedJwt(payload: Record<string, unknown>): string {
   ].join(".");
 }
 
+/**
+ * Sign `payload` with RS256. Like veryfront-api, stamp the audience and type
+ * its `tokenUse` is bound to, unless `binding` names another (or `null`, none).
+ */
 async function createRs256JwtFixture(
   payload: Record<string, unknown>,
   suppliedKeyPair?: CryptoKeyPair,
+  binding: TokenBinding | null = apiTokenBinding(payload.tokenUse) ?? null,
 ): Promise<JwtFixture> {
   const keyPair = suppliedKeyPair ?? await crypto.subtle.generateKey(
     {
@@ -152,9 +167,13 @@ async function createRs256JwtFixture(
     ["sign", "verify"],
   );
   const issuedAt = Math.floor(Date.now() / 1000);
-  const claims = { ...payload, iat: issuedAt, exp: issuedAt + 3600 };
+  const claims = {
+    ...(binding ? withBindingAudience(payload, binding) : payload),
+    iat: issuedAt,
+    exp: issuedAt + 3600,
+  };
   const signingInput = [
-    encodeJsonBase64Url({ alg: "RS256", typ: "JWT" }),
+    encodeJsonBase64Url(binding ? boundJwtHeader(binding) : { alg: "RS256", typ: "JWT" }),
     encodeJsonBase64Url(claims),
   ].join(".");
   const signature = await crypto.subtle.sign(
@@ -654,6 +673,23 @@ describe("agent/agent-service-auth", () => {
     assertEquals(wrongRun.verified, false);
     // A rejected token must not leak a grant to the caller either.
     assertEquals(wrongRun.integrationTools, undefined);
+    // The same payload signed without the run events binding, as the API
+    // signed it before stamping one, and signed for another purpose.
+    for (const binding of [null, RUN_BINDING]) {
+      const unbound = await createRs256JwtFixture(
+        apiRunEventWriterContract.payload,
+        fixture.keyPair,
+        binding,
+      );
+      assertEquals(
+        (await auth.verifyRunEventAppendToken({
+          token: unbound.token,
+          projectId: "11111111-1111-4111-8111-111111111111",
+          runId: "run_1",
+        })).verified,
+        false,
+      );
+    }
   });
 
   it("reads the replay digest only from own signed data without invoking accessors", async () => {
@@ -661,7 +697,7 @@ describe("agent/agent-service-auth", () => {
       let getterCalled = false;
       const writerClaims = {
         sub: apiRunEventWriterContract.payload.userId,
-        ...apiRunEventWriterContract.payload,
+        ...withBindingAudience(apiRunEventWriterContract.payload, RUN_EVENTS_BINDING),
       };
       const payload: typeof writerClaims = ownAccessor ? { ...writerClaims } : Object.create(
         { resumeToolCallSha256: "a".repeat(64) },
@@ -687,7 +723,7 @@ describe("agent/agent-service-auth", () => {
       });
       assertEquals(
         await auth.verifyRunEventAppendToken({
-          token: "verified-writer",
+          token: boundBearer(RUN_EVENTS_BINDING, "verified-writer"),
           projectId: "11111111-1111-4111-8111-111111111111",
           runId: "run_1",
         }),
@@ -836,7 +872,7 @@ describe("agent/agent-service-auth", () => {
     const rewritingAuth = createHostedServiceAuth({
       authProvider: {
         verifyWithPublicKey: async () => ({
-          ...apiRunEventWriterContract.payload,
+          ...withBindingAudience(apiRunEventWriterContract.payload, RUN_EVENTS_BINDING),
           sub: apiRunEventWriterContract.payload.serviceAccountId,
           ...harness.childScope,
           platformToolDependencies: [{
@@ -945,11 +981,11 @@ describe("agent/agent-service-auth", () => {
       dependencies,
       serviceAccountId: apiRunEventWriterContract.payload.serviceAccountId,
       scope,
-      payload: {
+      payload: withBindingAudience({
         ...apiRunEventWriterContract.payload,
         ...scope,
         platformToolDependencies: dependencies,
-      },
+      }, RUN_EVENTS_BINDING),
     })));
     await writer.close();
     const result = await child.output();
@@ -2966,9 +3002,11 @@ it("verifies terminal evidence with captured scope and routing intrinsics", asyn
     dispatchNonce: "nonce-fixture",
     exp: Math.floor(Date.now() / 1000) + 3600,
     scopes,
+    aud: RUN_EVENTS_BINDING.audience,
   });
-  const token = `header.${btoa(JSON.stringify(claims()))}.signature`;
-  const invalidToken = `header.${
+  const header = encodedBoundJwtHeader(RUN_EVENTS_BINDING);
+  const token = `${header}.${btoa(JSON.stringify(claims()))}.signature`;
+  const invalidToken = `${header}.${
     btoa(JSON.stringify({ ...claims(), canonicalRunId: "invalid" }))
   }.signature`;
   const auth = createHostedServiceAuth({

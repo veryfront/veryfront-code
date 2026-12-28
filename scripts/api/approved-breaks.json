@@ -22,6 +22,25 @@
     }
   },
   {
+    "reason": "Worker claims and lease renewals add optional snake_case snapshot aliases. Four client declarations also reference the shared operations type.",
+    "migration": "No additional changes. Existing leases remain valid. Follow the existing guidance for removed REST names and API key replay.",
+    "compatible": true,
+    "breaks": [
+      "./api/agents#createAgentsApi changed",
+      "./api/execution#createExecutionApi changed",
+      "./api/identity-access#createIdentityAccessApi changed",
+      "./api/runtime#createRuntimeApi changed",
+      "src/api/contract/api.generated#operations changed"
+    ],
+    "digests": {
+      "./api/agents#createAgentsApi changed": "4f234fef5355",
+      "./api/execution#createExecutionApi changed": "9480bf746be6",
+      "./api/identity-access#createIdentityAccessApi changed": "7ce08e4e419f",
+      "./api/runtime#createRuntimeApi changed": "a6364ccfbff6",
+      "src/api/contract/api.generated#operations changed": "a05201f13620"
+    }
+  },
+  {
     "reason": "Worker claim and lease renewal runs expose the stored timestamps returned by the API.",
     "migration": "Include created_at, claimed_at, last_heartbeat_at and finished_at when constructing typed worker claim or lease renewal responses. Only created_at cannot be null.",
     "breaks": [
@@ -211,6 +230,116 @@
       "./sandbox#unwrapSandboxWorkingDirectoryCommand no-longer-stable": "removed",
       "./knowledge no-longer-stable": "87ee8ad08884",
       "./testing no-longer-stable": "429e04997c61"
+    }
+  },
+  {
+    "reason": "The REST SDK no longer describes operations and second names that the Veryfront API has removed.",
+    "migration": "Use the current name listed for each operation in the changelog. The API refuses the old request names and no longer returns the old response names.",
+    "breaks": [
+      "./api/agents#createAgentsApi changed",
+      "./api/execution#createExecutionApi changed",
+      "./api/identity-access#createIdentityAccessApi changed",
+      "./api/runtime#createRuntimeApi changed",
+      "src/api/contract/api.generated#components changed",
+      "src/api/contract/api.generated#operations changed"
+    ],
+    "digests": {
+      "./api/agents#createAgentsApi changed": "51775377f9d9",
+      "./api/execution#createExecutionApi changed": "5133e52e4d46",
+      "./api/identity-access#createIdentityAccessApi changed": "740ca46e079b",
+      "./api/runtime#createRuntimeApi changed": "e87925e6a251",
+      "src/api/contract/api.generated#components changed": "a64052ec9f3c",
+      "src/api/contract/api.generated#operations changed": "5a820c15d4b7"
+    }
+  },
+  {
+    "reason": "ChatContextProvider is a component that also clears an outer Chat.Root's row context, so transcript rows under a nested provider read the nearest chat.",
+    "migration": "Pass a value typed as ChatContextValue and children; the provider no longer accepts arbitrary props.",
+    "breaks": [
+      "./chat#ChatContextProvider changed"
+    ],
+    "digests": {
+      "./chat#ChatContextProvider changed": "2c84127c01ed"
+    }
+  },
+  {
+    "reason": "One name for each setting: the types drop the earlier names, and the runtime still reads them.",
+    "migration": "Use the name in the changelog table: signal, apiUrl, authToken, avatarUrl, eagerSkills, getRun and the others.",
+    "breaks": [
+      "./agent#AgentConfig changed",
+      "./agent#AgentGenerateInput changed",
+      "./agent#AgentStreamInput changed",
+      "./api#createApiConfig changed",
+      "./conversations#ConversationsApiTransportOptions changed",
+      "./integrations#ConnectionRequestOptions changed",
+      "./integrations#CreateConnectSessionOptions changed",
+      "./integrations#IntegrationClient changed",
+      "./integrations#IntegrationClientContext changed",
+      "./integrations#IntegrationConnectionStatus export-removed",
+      "./integrations#IntegrationConnectionWaitOptions changed",
+      "./integrations#IntegrationConnectionWaitOutcome changed",
+      "./integrations#IntegrationConnectOptions changed",
+      "./integrations#IntegrationSelectionOptions changed",
+      "./llm#GenerateInput changed",
+      "./middleware#Context changed",
+      "./oauth#OAuthCallbackHandlerOptions changed",
+      "./prompt#PromptRenderContext changed",
+      "./runs#CreateEvalRunInput changed",
+      "./runs#ListRunEventsOptions changed",
+      "./runs#VeryfrontRunsClient changed",
+      "./sandbox#LazySandboxOptions changed",
+      "./sandbox#SandboxClientOptions changed",
+      "./sandbox#SandboxOptions changed",
+      "./security#CsrfConfig changed",
+      "./security#CsrfTokenOptions changed",
+      "./security#ParseJsonOptions changed",
+      "./tool#ToolApprovalContext changed",
+      "./tool#ToolExecutionContext changed",
+      "./webhook#WebhookAgentMessageMapping changed",
+      "./workflow#BackendConfig changed",
+      "./workflow#RedisBackendConfig changed",
+      "./workflow#WorkflowBackend changed",
+      ".#APIContext changed",
+      "src/config/schemas/config.schema#getVeryfrontConfigSchema changed",
+      "src/data/schemas/data.schema#getDataContextSchema changed"
+    ],
+    "digests": {
+      "./agent#AgentConfig changed": "b90878ff3ef7",
+      "./agent#AgentGenerateInput changed": "6cebe8acb571",
+      "./agent#AgentStreamInput changed": "5b12a7a4fa53",
+      "./api#createApiConfig changed": "634d6ee5c682",
+      "./conversations#ConversationsApiTransportOptions changed": "44e9f4880124",
+      "./integrations#ConnectionRequestOptions changed": "3f0e29b40cce",
+      "./integrations#CreateConnectSessionOptions changed": "9008ffa9ca18",
+      "./integrations#IntegrationClient changed": "74c10d29b20c",
+      "./integrations#IntegrationClientContext changed": "e2ec23e06334",
+      "./integrations#IntegrationConnectionStatus export-removed": "removed",
+      "./integrations#IntegrationConnectionWaitOptions changed": "2ffb14febfd5",
+      "./integrations#IntegrationConnectionWaitOutcome changed": "4cb20ac5735c",
+      "./integrations#IntegrationConnectOptions changed": "9a968c0b1486",
+      "./integrations#IntegrationSelectionOptions changed": "5a321a73be35",
+      "./llm#GenerateInput changed": "4fcbca2facbc",
+      "./middleware#Context changed": "a36d725f08c8",
+      "./oauth#OAuthCallbackHandlerOptions changed": "98bd36d93194",
+      "./prompt#PromptRenderContext changed": "6e5beef75ba3",
+      "./runs#CreateEvalRunInput changed": "937a4d9be68b",
+      "./runs#ListRunEventsOptions changed": "342845038678",
+      "./runs#VeryfrontRunsClient changed": "589f0698fdc3",
+      "./sandbox#LazySandboxOptions changed": "7a4a9b50a644",
+      "./sandbox#SandboxClientOptions changed": "2885ee431fa2",
+      "./sandbox#SandboxOptions changed": "d6c2be4f909c",
+      "./security#CsrfConfig changed": "51d675d2268b",
+      "./security#CsrfTokenOptions changed": "e73e485c019f",
+      "./security#ParseJsonOptions changed": "be3248caaa19",
+      "./tool#ToolApprovalContext changed": "01926a9bbb53",
+      "./tool#ToolExecutionContext changed": "f54f073854a2",
+      "./webhook#WebhookAgentMessageMapping changed": "9b7de7d6fdb6",
+      "./workflow#BackendConfig changed": "8dffb8fa59d0",
+      "./workflow#RedisBackendConfig changed": "841137274fd7",
+      "./workflow#WorkflowBackend changed": "45992a3d3605",
+      ".#APIContext changed": "66ce4b33de09",
+      "src/config/schemas/config.schema#getVeryfrontConfigSchema changed": "170114b5be0e",
+      "src/data/schemas/data.schema#getDataContextSchema changed": "8add634db848"
     }
   }
 ]

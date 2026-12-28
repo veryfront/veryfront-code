@@ -1,3 +1,4 @@
+import { legacyFields } from "#veryfront/testing/legacy-fields.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertInstanceOf, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -92,15 +93,19 @@ describe("webhook/factory", () => {
       target: { kind: "agent", id: "support-agent" },
       agentMessage: {
         promptTemplate: "Triage {{payload.summary}}.",
-        conversationMode: "existing",
-        conversationId: "11111111-1111-4111-8111-111111111111",
+        ...legacyFields({
+          conversationMode: "existing",
+          conversationId: "11111111-1111-4111-8111-111111111111",
+        }),
       },
     });
 
     assertEquals(definition.agentMessage, {
       promptTemplate: "Triage {{payload.summary}}.",
-      conversationMode: "existing",
-      conversationId: "11111111-1111-4111-8111-111111111111",
+      ...legacyFields({
+        conversationMode: "existing",
+        conversationId: "11111111-1111-4111-8111-111111111111",
+      }),
     });
   });
 
@@ -524,7 +529,7 @@ describe("webhook/factory", () => {
             target: { kind: "agent", id: "support-agent" },
             agentMessage: {
               promptTemplate: "Triage.",
-              conversationMode: "existing",
+              ...legacyFields({ conversationMode: "existing" }),
             },
           },
           "Webhook agentMessage.conversationId is required when conversationMode is existing.",
@@ -535,8 +540,10 @@ describe("webhook/factory", () => {
             target: { kind: "agent", id: "support-agent" },
             agentMessage: {
               promptTemplate: "Triage.",
-              conversationMode: "none",
-              conversationId: "11111111-1111-4111-8111-111111111111",
+              ...legacyFields({
+                conversationMode: "none",
+                conversationId: "11111111-1111-4111-8111-111111111111",
+              }),
             },
           },
           "Webhook agentMessage.conversationId is allowed only when conversationMode is existing.",
@@ -547,8 +554,7 @@ describe("webhook/factory", () => {
             target: { kind: "agent", id: "support-agent" },
             agentMessage: {
               promptTemplate: "Triage.",
-              conversationMode: "existing",
-              conversationId: "not-a-uuid",
+              ...legacyFields({ conversationMode: "existing", conversationId: "not-a-uuid" }),
             },
           },
           "Webhook agentMessage.conversationId must be a UUID or null.",
@@ -599,7 +605,7 @@ describe("webhook/factory", () => {
       },
       agentMessage: {
         promptTemplate: "Review {{payload.action}}.",
-        conversationMode: "none",
+        ...legacyFields({ conversationMode: "none" }),
       },
     });
   });
@@ -629,16 +635,14 @@ describe("webhook/factory agent targets", () => {
       target: { kind: "agent", id: "support-agent" },
       agentMessage: {
         promptTemplate: "Triage {{payload.summary}}",
-        conversationMode: "existing",
-        conversationId,
+        ...legacyFields({ conversationMode: "existing", conversationId }),
       },
     });
 
     assertEquals(definition.target, { kind: "agent", id: "support-agent" });
     assertEquals(definition.agentMessage, {
       promptTemplate: "Triage {{payload.summary}}",
-      conversationMode: "existing",
-      conversationId,
+      ...legacyFields({ conversationMode: "existing", conversationId }),
     });
   });
 
@@ -653,8 +657,7 @@ describe("webhook/factory agent targets", () => {
       },
       agentMessage: {
         promptTemplate: "Triage {{payload.summary}}",
-        conversationMode: "existing",
-        conversationId,
+        ...legacyFields({ conversationMode: "existing", conversationId }),
       },
     });
 
@@ -666,8 +669,7 @@ describe("webhook/factory agent targets", () => {
     });
     assertEquals(definition.agentMessage, {
       promptTemplate: "Triage {{payload.summary}}",
-      conversationMode: "existing",
-      conversationId,
+      ...legacyFields({ conversationMode: "existing", conversationId }),
     });
     assertEquals(isWebhookDefinition(definition), true);
   });
@@ -680,8 +682,7 @@ describe("webhook/factory agent targets", () => {
           target: { kind: "agent", id: "support-agent", conversationMode: "create_new" },
           agentMessage: {
             promptTemplate: "Triage {{payload.summary}}",
-            conversationMode: "existing",
-            conversationId,
+            ...legacyFields({ conversationMode: "existing", conversationId }),
           },
         }),
       VeryfrontError,
@@ -702,8 +703,10 @@ describe("webhook/factory agent targets", () => {
           },
           agentMessage: {
             promptTemplate: "Triage {{payload.summary}}",
-            conversationMode: "existing",
-            conversationId: "22222222-2222-4222-8222-222222222222",
+            ...legacyFields({
+              conversationMode: "existing",
+              conversationId: "22222222-2222-4222-8222-222222222222",
+            }),
           },
         }),
       VeryfrontError,
@@ -719,7 +722,7 @@ describe("webhook/factory agent targets", () => {
           target: { kind: "agent", id: "support-agent", conversationMode: "none" },
           agentMessage: {
             promptTemplate: "Triage {{payload.summary}}",
-            conversationMode: "create_new",
+            ...legacyFields({ conversationMode: "create_new" }),
           },
         }),
       VeryfrontError,

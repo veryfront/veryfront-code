@@ -91,7 +91,7 @@ describe("selected readiness client", () => {
         return Response.json(scenario === "absent" ? { selected_readiness: data } : data);
       }, async () => {
         const client = await createIntegrationClient({
-          apiBaseUrl: "https://api.example.test",
+          apiUrl: "https://api.example.test",
           authToken: "synthetic-token",
           projectReference: project.id,
         });
@@ -136,7 +136,7 @@ for (const scope of ["user", "project"] as const) {
       return Response.json({ ...data, selection: { ...data.selection, scope }, account });
     }, async () => {
       const client = await createIntegrationClient({
-        apiBaseUrl: "https://api.example.test",
+        apiUrl: "https://api.example.test",
         authToken: "synthetic-token",
         projectReference: project.id,
       });
@@ -182,12 +182,12 @@ it("keeps out-of-order readiness reads isolated by project and credential", asyn
     return Response.json(result);
   }, async () => {
     const firstClient = await createIntegrationClient({
-      apiBaseUrl: "https://api.example.test",
+      apiUrl: "https://api.example.test",
       authToken: "synthetic-first",
       projectReference: project.id,
     });
     const secondClient = await createIntegrationClient({
-      apiBaseUrl: "https://api.example.test",
+      apiUrl: "https://api.example.test",
       authToken: "synthetic-second",
       projectReference: second.id,
     });
@@ -226,7 +226,7 @@ it("validates the selection sent even when caller options change during the requ
     return Response.json(response());
   }, async () => {
     const client = await createIntegrationClient({
-      apiBaseUrl: "https://api.example.test",
+      apiUrl: "https://api.example.test",
       authToken: "synthetic-token",
       projectReference: project.id,
     });
@@ -262,7 +262,7 @@ it("rejects a selected result that drops an explicit connection without a genera
     });
   }, async () => {
     const client = await createIntegrationClient({
-      apiBaseUrl: "https://api.example.test",
+      apiUrl: "https://api.example.test",
       authToken: "synthetic-token",
       projectReference: project.id,
     });
