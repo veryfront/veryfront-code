@@ -376,6 +376,7 @@ describe("VeryfrontRunsClient", () => {
     const resource = {
       id,
       project_id: projectId,
+      run_id: id,
       target: { type: "task" as const, id: "sync-data" },
       status: "completed" as const,
       input: { source: "manual" },
