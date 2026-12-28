@@ -705,7 +705,7 @@ async function parseFileImports(source: string, audience: Audience): Promise<Fil
   const isBrowser = audience === "browser";
   const usesValues = isBrowser
     ? unknown > 0 || USES_VALUES.test(source)
-    : source.includes(MODULE_ROOT);
+    : source.includes("/_vf_modules");
   const program = usesValues ? await parseCode(source) : null;
   const inlined = program ? findAddresses(inlineConstants(program, source)) : NO_ADDRESSES;
   const written = { specifiers, named, prefixes, unknown, ...found, passed: inlined };

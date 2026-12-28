@@ -120,6 +120,13 @@ import { isRSCEnabled } from "#veryfront/utils/feature-flags.ts";
 import { isCanonicalDependencyPinningCacheKey } from "#veryfront/cache/keys/dependency-pinning.ts";
 
 const logger = serverLogger.component("module-server");
+
+/** Say how a page can load a file whose folder it only passes around in code. */
+function getAddressHint(file: string): string {
+  const folder = file.includes("/") ? file.slice(0, file.lastIndexOf("/") + 1) : "";
+  return `If a page loads this file, write ${folder ? "its folder" : "its name"} in the address: ` +
+    `/_vf_modules/${folder || file.replace(/\.\w+$/, ".js")}`;
+}
 const PROJECT_FALLBACK_EMBEDDED_POLYFILLS = new Set(["deno"]);
 
 /**
@@ -1046,6 +1053,7 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
               exactSourceKey,
               releaseId: options.releaseId,
               manifestVersion: admissionManifest.manifestVersion,
+              ...(exactSourceKey ? { hint: getAddressHint(exactSourceKey) } : {}),
             });
             return moduleRejected(method);
           }
@@ -1080,7 +1088,11 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
             if (!browserModules?.complete || browserModules.provisional) {
               return moduleServiceUnavailable(method, "Browser module list unavailable");
             }
-            logger.warn("Rejected a file that no page loads", { modulePath, exactSourceKey });
+            logger.warn("Rejected a file that no page loads", {
+              modulePath,
+              exactSourceKey,
+              hint: getAddressHint(exactSourceKey),
+            });
             return moduleRejected(method);
           }
         }

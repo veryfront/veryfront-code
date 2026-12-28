@@ -202,7 +202,7 @@ folder.
 
 A folder that a call or a component passes works only for file names that the code
 writes out, as in `getUrl("lib/widgets", "chart")`. For any other name, write the folder
-in the address:
+in the address. A preview can still load such a file when the published site does not:
 
 ```tsx
 // Only for names in the code, such as <Widget dir="lib/widgets" name="chart" />

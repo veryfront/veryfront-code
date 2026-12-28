@@ -1037,6 +1037,18 @@ describe("browser modules", () => {
           folder,
         ],
         [
+          `const ROOT = "/_vf_modules", FOLDER = "widgets";`,
+          "`${ROOT}/${FOLDER}/${name}.js`",
+          "`/_vf_modules/widgets/${name}.js`",
+          folder,
+        ],
+        [
+          `const ROOT = "/_vf_modules"; const FOLDER = "widgets";`,
+          `ROOT + "/" + FOLDER + "/" + name + ".js"`,
+          `"/_vf_modules/widgets/" + name + ".js"`,
+          folder,
+        ],
+        [
           BASE.replace("widgets", "widgets/"),
           `BASE + name + ".js"`,
           `"/_vf_modules/widgets/" + name + ".js"`,
@@ -1330,6 +1342,100 @@ describe("browser modules", () => {
       const paths = await collectPaths({ ...files, "pages/index.tsx": page });
       assertEquals(paths.filter((path) => path !== "pages/index.tsx"), [...expected], code + used);
     }
+  });
+
+  it("reads from passed folders only files that the code names", async () => {
+    // Each part passes its folder in another way. `NAME` is what the call passes as the name.
+    const parts: ((dir: string, id: number) => [code: string, body: string, view: string])[] = [
+      (
+        dir,
+        id,
+      ) => [`const url${id} = (dir, name) => ADDRESS;`, "", `src={url${id}("${dir}", NAME)}`],
+      (dir, id) => [
+        `const url${id} = ({ dir, name }) => ADDRESS;`,
+        "",
+        `src={url${id}({ dir: "${dir}", name: NAME })}`,
+      ],
+      (dir, id) => [
+        `const url${id} = (props) => { const { dir, name } = props; return ADDRESS; };`,
+        "",
+        `src={url${id}({ dir: "${dir}", name: NAME })}`,
+      ],
+      (dir, id) => [
+        `const url${id} = (dir) => (name) => ADDRESS;`,
+        "",
+        `src={url${id}("${dir}")(NAME)}`,
+      ],
+      (dir, id) => [
+        `const base${id} = (dir) => "/_vf_modules/" + dir + "/";`,
+        "",
+        `src={base${id}("${dir}") + (NAME) + ".js"}`,
+      ],
+      (dir, id) => [
+        `const url${id} = (dir, name) => ADDRESS;`,
+        `const get${id} = (name) => url${id}("${dir}", name);
+          const src${id} = useMemo(() => get${id}(NAME), [get${id}]);`,
+        `src={src${id}}`,
+      ],
+      (dir, id) => [
+        `const url${id} = (dir, name) => ADDRESS;`,
+        `const [src${id}, set${id}] = useState("");
+          useEffect(() => { set${id}(url${id}("${dir}", NAME)); }, []);`,
+        `src={src${id}}`,
+      ],
+    ];
+    const names = [
+      `"a"`,
+      `(dark ? "a" : "b")`,
+      `(dark && "b")`,
+      "id",
+      `(id || "a")`,
+      "slug(id)",
+      `slug("a")`,
+      `id.trim()`,
+      `(id + "-x")`,
+      "undefined",
+      `["a", id].join("")`,
+    ];
+    const addresses = [
+      "`/_vf_modules/${dir}/${name}.js`",
+      `"/_vf_modules/" + dir + "/" + name + ".js"`,
+      "`/_vf_modules/${dir}/${name.trim()}.js?v=1`",
+    ];
+    let seed = 11;
+    const next = <T>(list: readonly T[]) => {
+      seed = (seed * 48_271) % 2_147_483_647;
+      return list[seed % list.length]!;
+    };
+    const opened = new Set<string>();
+    for (let count = 0; count < 200; count++) {
+      const files: Record<string, string> = {};
+      const written = new Set<string>();
+      const chosen = [0, 1, 2].map((id) => {
+        const name = next(names);
+        for (const file of ["a", "b", "c"]) {
+          files[`dir${id}/${file}.ts`] = "";
+          if (name.includes(`"${file}"`)) written.add(`dir${id}/${file}.ts`);
+        }
+        const address = next(addresses);
+        return next(parts)(`dir${id}`, id).map((code) =>
+          code.replaceAll("NAME", () => name).replaceAll("ADDRESS", () => address)
+        );
+      });
+      const page = `import { useEffect, useMemo, useState } from "react";
+        import { slug } from "../ui/slug"; const id = globalThis.id;
+        ${chosen.map(([code]) => code).join("\n")}
+        export default ({ dark }) => { ${chosen.map(([, body]) => body).join("\n")}
+          return <p>${
+        chosen.map(([, , view]) => `<script type="module" ${view} />`).join("")
+      }</p>; };`;
+      const paths = await collectPaths({ ...files, "pages/index.tsx": page });
+      const found = paths.filter((path) => path in files);
+      assertEquals(found.filter((path) => !written.has(path)), [], page);
+      found.forEach((path) => opened.add(path));
+    }
+    // Written names do open their files.
+    assertEquals(opened.size, 6);
   });
 
   it("keeps a passed name with the folder of the same call", async () => {
