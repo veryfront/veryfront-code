@@ -197,10 +197,11 @@ We build tools for developers.
 <TeamGrid members={team} />
 ```
 
-You can import project components by alias or relative path, with or without
-the file extension. For example, in `pages/doc.mdx`, both `@/lib/counter` and
-`../lib/counter.tsx` resolve to `lib/counter.tsx`. Publish a new release to
-rebuild the browser code for an existing site.
+In published projects, you can import project components by alias or relative
+path, with or without the file extension. For example, in `pages/doc.mdx`, both
+`@/lib/counter` and `../lib/counter.tsx` resolve to `lib/counter.tsx`. Publish a
+new release to rebuild the browser code for an existing site. In local
+development (`veryfront dev`), use the alias form (`@/lib/counter`).
 
 For [data fetching](./data-fetching.md), export `getServerData` or
 `getStaticData` from a TSX page. MDX pages do not receive props from their

@@ -224,6 +224,38 @@ describe("MDX root module cache identity", () => {
   });
 });
 
+it("loads a project file imported without bindings by its alias", async () => {
+  const projectDir = await makeTempDir({ prefix: "vf-mdx-side-effect-" });
+  const flag = `__vfSideEffect_${crypto.randomUUID().replaceAll("-", "")}`;
+  try {
+    await Deno.mkdir(`${projectDir}/lib`, { recursive: true });
+    await writeTextFile(
+      `${projectDir}/lib/side.ts`,
+      `(globalThis as Record<string, unknown>).${flag} = true;\nexport {};\n`,
+    );
+    const mod = await mdxRenderer.loadModuleESM(
+      `import "@/lib/side.ts";\nexport default "SIDE_EFFECT_OK";`,
+      {
+        adapter: denoAdapter,
+        projectId: `project-${crypto.randomUUID()}`,
+        projectDir,
+        projectSlug: "side-effect",
+        contentSourceId: `source-${crypto.randomUUID()}`,
+        reactVersion: "19.1.1",
+        isLocalProject: true,
+      },
+    );
+    assertEquals(mod.default as unknown, "SIDE_EFFECT_OK");
+    assertEquals((globalThis as Record<string, unknown>)[flag], true);
+  } finally {
+    delete (globalThis as Record<string, unknown>)[flag];
+    mdxRenderer.clearCache();
+    await remove(projectDir, { recursive: true });
+    const esbuild = await import("veryfront/extensions/bundler");
+    await esbuild.stop();
+  }
+});
+
 it("keeps a failed MDX dependency out of module loader logs", async () => {
   const projectDir = await makeTempDir({ prefix: "vf-mdx-content-" });
   const records: LogEntry[] = [];

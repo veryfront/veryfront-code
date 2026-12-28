@@ -112,6 +112,13 @@ import { bar } from "/_vf_modules/components/Button.js";
       assertEquals(result.length, 1);
     });
 
+    it("finds bare side-effect imports and flags them", () => {
+      const result = findVfModuleImports(`import "/_vf_modules/lib/side.ts.js";`);
+      assertEquals(result.length, 1);
+      assertEquals(result[0]!.path, "_vf_modules/lib/side.ts.js");
+      assertEquals(result[0]!.isSideEffect, true);
+    });
+
     it("does not match _vf_modules in non-import context", () => {
       const code = `const path = "_vf_modules/lib/utils.js";`;
       const result = findVfModuleImports(code);
