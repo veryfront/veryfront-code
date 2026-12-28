@@ -193,14 +193,13 @@ describe("source check lifetime", () => {
     const source =
       `await (${runCheckSupervisor.toString()})([process.execPath, "--eval", "console.log('done')"]);`;
     const child = spawn("node", ["--input-type=module", "--eval", source], {
-      stdio: ["pipe", "pipe", "pipe", "pipe"],
+      stdio: ["pipe", "pipe", "pipe"],
     });
     let output = "";
     let error = "";
     child.stdout!.on("data", (chunk) => output += chunk.toString());
     child.stderr!.on("data", (chunk) => error += chunk.toString());
-    child.stdio[3]!.on("data", () => {});
-    child.stdin!.end();
+
     let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
       const code = await Promise.race([
@@ -213,10 +212,10 @@ describe("source check lifetime", () => {
         }),
       ]);
       assertEquals(code, 0, error);
-      assertEquals(output, "done\n");
+      assert(/^\d+\ndone\n$/.test(output), output);
     } finally {
       clearTimeout(timeout);
-      child.stdio[3]!.destroy();
+      child.stdin!.destroy();
       if (child.exitCode === null) child.kill("SIGKILL");
     }
   });
@@ -294,6 +293,54 @@ describe("source check lifetime", () => {
     assertEquals(new TextDecoder().decode(result.stdout), "done\n\n");
   });
 
+  it({
+    name: "runs immediate Bun checks without extra descriptor connection errors",
+    ignore: !hasBun || process.platform === "win32",
+  }, async () => {
+    const module = new URL(
+      "../../../../extensions/ext-bundler-esbuild/src/source-check.ts",
+      import.meta.url,
+    ).href;
+    const source = `import { runCheck } from ${JSON.stringify(module)};
+      for (let i = 0; i < 200; i++) {
+        await runCheck({command: ["/usr/bin/true"], args: [], size: 0});
+      }
+      console.log("done");`;
+    const result = await new Deno.Command("bun", {
+      args: ["--eval", source],
+      stdout: "piped",
+      stderr: "piped",
+    }).output();
+    assert(result.success, new TextDecoder().decode(result.stderr));
+    assertEquals(new TextDecoder().decode(result.stdout), "done\n");
+    assertEquals(new TextDecoder().decode(result.stderr), "");
+  });
+
+  it("drains large inputs through Node and Bun supervisors", async () => {
+    const module = new URL(
+      "../../../../extensions/ext-bundler-esbuild/src/source-check.ts",
+      import.meta.url,
+    ).href;
+    for (const runtime of hasBun ? ["node", "bun"] : ["node"]) {
+      const source = `import { runCheck } from ${JSON.stringify(module)};
+        const code = "export const value = '日本語';\\n".repeat(100_000);
+        for (let i = 0; i < 20; i++) {
+          const output = await runCheck({command: [...${JSON.stringify(DENO_EVAL)},
+            "const source = await new Response(Deno.stdin.readable).text(); await Deno.stdout.write(new TextEncoder().encode(source));"],
+            args: [], code, size: code.length, output: true});
+          if (output !== code) throw new Error("Truncated source check output");
+        }
+        console.log("done");`;
+      const args = runtime === "node"
+        ? ["--import", "./tests/node/resolver.mjs", "--input-type=module", "--eval", source]
+        : ["--eval", source];
+      const result = await new Deno.Command(runtime, { args, stdout: "piped", stderr: "piped" })
+        .output();
+      assert(result.success, new TextDecoder().decode(result.stderr));
+      assertEquals(new TextDecoder().decode(result.stdout), "done\n");
+    }
+  });
+
   it("preserves the signal when a check is terminated", async () => {
     for (const signal of ["SIGKILL", "SIGTERM"] as const) {
       await assertRejects(
@@ -338,6 +385,22 @@ describe("source check lifetime", () => {
       assert(result.success, new TextDecoder().decode(result.stderr));
       assertEquals(new TextDecoder().decode(result.stdout), "SIGKILL\nSIGTERM\n");
     }
+  });
+
+  it("forwards a large UTF-8 input and drains the complete output", async () => {
+    const code = "export const value = '日本語';\n".repeat(10_000);
+    const fixture =
+      "const source = await new Response(Deno.stdin.readable).text(); await Deno.stdout.write(new TextEncoder().encode(source));";
+    assertEquals(
+      await runCheck({
+        command: [...DENO_EVAL, fixture],
+        args: [],
+        code,
+        size: code.length,
+        output: true,
+      }),
+      code,
+    );
   });
 
   it("keeps output and exit status through the supervisor", async () => {

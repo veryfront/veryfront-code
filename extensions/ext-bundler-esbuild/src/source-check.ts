@@ -10,7 +10,6 @@
 import { Buffer } from "node:buffer";
 import { type ChildProcess, spawn } from "node:child_process";
 import process from "node:process";
-import type { Duplex } from "node:stream";
 import { runCheckSupervisor } from "./check-supervisor.mjs";
 import { isDeno, isDenoCompiled } from "./runtime.ts";
 
@@ -251,12 +250,12 @@ export interface CheckRun {
   output?: boolean;
 }
 
-function supervisorCommand(command: readonly string[]): string[] {
+function supervisorCommand(command: readonly string[], inputBytes: number): string[] {
   // Compiled consumers have arbitrary entry points and cannot dispatch our protocol.
   // Keep their existing direct execution until a standalone supervisor is packaged.
   if (isDenoCompiled) return [...command];
   const source =
-    `import process from "node:process"; await (${runCheckSupervisor.toString()})(typeof Deno !== "undefined" ? Deno.args : process.argv.slice(1));`;
+    `import process from "node:process"; await (${runCheckSupervisor.toString()})(typeof Deno !== "undefined" ? Deno.args : process.argv.slice(1), ${inputBytes});`;
   return isDeno
     ? [
       process.execPath,
@@ -306,7 +305,7 @@ export async function runCheck(run: CheckRun): Promise<string> {
         "--log-limit=1",
         "--color=false",
         ...run.args,
-      ]);
+      ], Buffer.byteLength(run.code ?? ""));
       child = spawn(
         supervisor!,
         args,
@@ -315,7 +314,7 @@ export async function runCheck(run: CheckRun): Promise<string> {
           windowsHide: true,
           // Keep the check addressable even if its supervisor exits first.
           detached: process.platform !== "win32" && !isDenoCompiled,
-          stdio: ["pipe", run.output ? "pipe" : "ignore", "pipe", "pipe"],
+          stdio: ["pipe", "pipe", "pipe"],
         },
       );
       child.once("exit", () => {
@@ -347,21 +346,31 @@ export async function runCheck(run: CheckRun): Promise<string> {
       // Startup is bounded separately. The ready byte starts the compiler's clock.
       startClock();
       let ready = "";
-      (child.stdio[3] as Duplex | undefined)?.on("data", (chunk: Uint8Array) => {
-        ready += Buffer.from(chunk).toString("utf8");
-        if (!ready.includes("\n") || checkPid) return;
-        const pid = Number(ready.trim());
-        if (Number.isSafeInteger(pid) && pid > 0) {
+      child.stdout?.on("data", (chunk: Uint8Array) => {
+        let data = Buffer.from(chunk);
+        if (!isDenoCompiled && !checkPid) {
+          const end = data.indexOf(10);
+          if (end < 0) {
+            ready += data.toString("utf8");
+            return;
+          }
+          ready += data.subarray(0, end).toString("utf8");
+          const pid = Number(ready);
+          if (!Number.isSafeInteger(pid) || pid <= 0) {
+            reject(new Error("Invalid source check readiness."));
+            return;
+          }
           checkPid = pid;
           startClock();
+          data = data.subarray(end + 1);
         }
+        if (run.output) output.push(data);
       });
       abort = () => resolve(undefined);
       signal?.addEventListener("abort", abort, { once: true });
       child.stdin?.on("error", () => {
         // The process ended before it read everything. Its exit code tells why.
       });
-      child.stdout?.on("data", (chunk: Uint8Array) => output.push(chunk));
       child.stderr?.on("data", (chunk: Uint8Array) => {
         if (message.length < MAX_CHECK_MESSAGE) message += Buffer.from(chunk).toString("utf8");
       });
@@ -379,7 +388,8 @@ export async function runCheck(run: CheckRun): Promise<string> {
         const position = place && { line: Number(place[1]), column: Number(place[2]) };
         reject(new SourceCheckError(text, file, position ?? undefined));
       });
-      child.stdin?.end(run.code ?? "");
+      if (isDenoCompiled) child.stdin?.end(run.code ?? "");
+      else child.stdin?.write(run.code ?? "");
     });
     if (printed === undefined) signal!.throwIfAborted();
     return printed!;
@@ -389,7 +399,7 @@ export async function runCheck(run: CheckRun): Promise<string> {
     if (abort) signal?.removeEventListener("abort", abort);
     // Closing the control pipe asks the supervisor to kill and reap the check.
     // Killing the supervisor directly would leave its compiler behind.
-    (child?.stdio[3] as Duplex | undefined)?.destroy();
+    child?.stdin?.destroy();
     if (isDenoCompiled) stop();
     const fallback = setTimeout(stop, 500);
     const release = () => {
