@@ -875,59 +875,64 @@ describe("integration discovery output", () => {
         });
       }
     }
-    it(`preserves the unconnected tools next step (json=${json})`, async () => {
-      const output: string[] = [];
-      const prior = console.log;
-      console.log = (value) => output.push(String(value));
-      setJsonMode(json);
-      const next =
-        "Connect github first: run veryfront integration connect github --project example, then run this command again.";
-      try {
-        await handleIntegrationCommand({ _: ["integration", "tools", "github"] }, {
-          resolveConfig: () =>
-            Promise.resolve({
-              apiUrl: "https://api.example.test",
-              apiToken: "synthetic-token",
-              projectSlug: "example",
-            }),
-          createClient: () =>
-            Promise.resolve({
-              project: { slug: "example" },
-              listTools: async function* () {},
-              listConnections: async function* () {},
-              getIntegration: () =>
-                Promise.resolve({
-                  credential_requirement: { mode: "oauth_connection" },
-                  tools: [tool],
-                }),
-            } as unknown as IntegrationClient),
-          registerSignals: () => () => {},
-        });
-        assertEquals(
-          output,
-          json
-            ? [
-              JSON.stringify(
-                {
-                  success: true,
-                  command: "integration",
-                  data: { tools: [], connected: false, catalog_tools: [tool], next_step: next },
-                },
-                null,
-                2,
-              ),
-            ]
-            : [
-              "No tools found.",
-              "Catalog tools are available. Use --json to inspect catalog_tools before connecting.",
-              next,
-            ],
-        );
-      } finally {
-        console.log = prior;
-        setJsonMode(false);
-      }
-    });
+    for (const kind of [undefined, "read", "write"]) {
+      it(`preserves the unconnected tools next step (json=${json}, kind=${kind})`, async () => {
+        const output: string[] = [];
+        const prior = console.log;
+        console.log = (value) => output.push(String(value));
+        setJsonMode(json);
+        const next =
+          "Connect github first: run veryfront integration connect github --project example, then run this command again.";
+        try {
+          await handleIntegrationCommand({
+            _: ["integration", "tools", "github"],
+            ...(kind ? { kind } : {}),
+          }, {
+            resolveConfig: () =>
+              Promise.resolve({
+                apiUrl: "https://api.example.test",
+                apiToken: "synthetic-token",
+                projectSlug: "example",
+              }),
+            createClient: () =>
+              Promise.resolve({
+                project: { slug: "example" },
+                listTools: async function* () {},
+                listConnections: async function* () {},
+                getIntegration: () =>
+                  Promise.resolve({
+                    credential_requirement: { mode: "oauth_connection" },
+                    tools: [tool],
+                  }),
+              } as unknown as IntegrationClient),
+            registerSignals: () => () => {},
+          });
+          assertEquals(
+            output,
+            json
+              ? [
+                JSON.stringify(
+                  {
+                    success: true,
+                    command: "integration",
+                    data: { tools: [], connected: false, catalog_tools: [tool], next_step: next },
+                  },
+                  null,
+                  2,
+                ),
+              ]
+              : [
+                "No tools found.",
+                "Catalog tools are available. Use --json to inspect catalog_tools before connecting.",
+                next,
+              ],
+          );
+        } finally {
+          console.log = prior;
+          setJsonMode(false);
+        }
+      });
+    }
   }
   registerDiscoveryTests(false);
   registerDiscoveryTests(true);
@@ -1076,5 +1081,170 @@ describe("integration connect output", () => {
         });
       }
     }
+  }
+});
+
+describe("integration tools kind filter", () => {
+  for (const kind of ["read", "write"] as const) {
+    for (const json of [false, true]) {
+      it(`filters ${kind} tools (json=${json})`, async () => {
+        const rows = ["read", "write", "unknown", "missing"].map((id) => ({
+          name: `github__${id}`,
+          description: id,
+          inputSchema: {},
+        }));
+        const output: string[] = [];
+        const prior = console.log;
+        console.log = (value) => output.push(String(value));
+        setJsonMode(json);
+        try {
+          await handleIntegrationCommand(
+            parseCliArgs([
+              "integration",
+              "tools",
+              "github",
+              "--kind",
+              kind,
+              "--search",
+              "github",
+            ]),
+            {
+              resolveConfig: () =>
+                Promise.resolve({
+                  apiUrl: "https://api.example.test",
+                  apiToken: "synthetic-token",
+                  projectSlug: "example",
+                }),
+              createClient: () =>
+                Promise.resolve({
+                  listTools: async function* (_target: string, options: { name?: string }) {
+                    assertEquals(options.name, "github");
+                    yield* rows;
+                  },
+                  getIntegration: () =>
+                    Promise.resolve({
+                      tools: [
+                        { id: "read", requires_write: false },
+                        { id: "github__write", requires_write: true },
+                        { id: "unknown" },
+                      ],
+                    }),
+                } as unknown as IntegrationClient),
+              registerSignals: () => () => {},
+            },
+          );
+          assertEquals(
+            output,
+            json
+              ? [JSON.stringify(
+                {
+                  success: true,
+                  command: "integration",
+                  data: {
+                    tools: [rows[kind === "read" ? 0 : 1]],
+                  },
+                },
+                null,
+                2,
+              )]
+              : [
+                `github__${kind} - ${kind}${kind === "write" ? " [write]" : ""}`,
+                "Excluded 2 tools with unknown read/write classification.",
+              ],
+          );
+        } finally {
+          console.log = prior;
+          setJsonMode(false);
+        }
+      });
+    }
+  }
+  for (const kind of ["read", "write"] as const) {
+    for (const json of [false, true]) {
+      it(`excludes registered MCP tools without a catalog (${kind}, json=${json})`, async () => {
+        const output: string[] = [];
+        const prior = console.log;
+        console.log = (value) => output.push(String(value));
+        setJsonMode(json);
+        try {
+          await handleIntegrationCommand({ _: ["integration", "tools", "acme"], kind }, {
+            resolveConfig: () =>
+              Promise.resolve({
+                apiUrl: "https://api.example.test",
+                apiToken: "synthetic-token",
+                projectSlug: "example",
+              }),
+            createClient: () =>
+              Promise.resolve({
+                listTools: async function* () {
+                  yield { name: "acme__delete_all", description: "Delete data" };
+                },
+                getIntegration: () => Promise.reject(new IntegrationApiError("http", 404, false)),
+              } as unknown as IntegrationClient),
+            registerSignals: () => () => {},
+          });
+          assertEquals(
+            output,
+            json
+              ? [
+                JSON.stringify(
+                  { success: true, command: "integration", data: { tools: [] } },
+                  null,
+                  2,
+                ),
+              ]
+              : ["No tools found.", "Excluded 1 tool with unknown read/write classification."],
+          );
+        } finally {
+          console.log = prior;
+          setJsonMode(false);
+        }
+      });
+    }
+  }
+  for (const value of ["delete", "", true]) {
+    it(`rejects invalid kind ${JSON.stringify(value)} before resolving config`, async () => {
+      await assertRejects(
+        () =>
+          handleIntegrationCommand({
+            _: ["integration", "tools", "github"],
+            kind: value,
+          }, {
+            resolveConfig: () => {
+              throw new Error("must not resolve config");
+            },
+          }),
+        VeryfrontError,
+        "read",
+      );
+      await assertRejects(
+        () =>
+          handleIntegrationCommand({
+            _: ["integration", "tools", "github"],
+            kind: value,
+          }),
+        VeryfrontError,
+        "write",
+      );
+    });
+  }
+  for (
+    const subcommand of ["list", "get", "connections", "status", "connect", "call", "disconnect"]
+  ) {
+    it(`rejects kind on ${subcommand}`, async () => {
+      await assertRejects(
+        () =>
+          handleIntegrationCommand({
+            _: [
+              "integration",
+              subcommand,
+              ...(subcommand === "list" ? [] : [subcommand === "call" ? "github__read" : "github"]),
+            ],
+            kind: "read",
+          }),
+        VeryfrontError,
+        "--kind is not supported",
+      );
+    });
   }
 });
