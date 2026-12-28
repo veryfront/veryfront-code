@@ -1032,6 +1032,7 @@ function namesWritten(body: Node[], excluded: WeakSet<Node>): Set<string> {
   const labels = new WeakSet<Node>();
   for (const statement of body) {
     walk(statement, (node) => {
+      if (isErasedTypeNode(node)) return false;
       const label = /MemberExpression$/.test(node.type)
         ? node.property
         : /(Property|Method)$/.test(node.type)
@@ -2226,9 +2227,9 @@ function dropUnusedModuleScopeBindings(
 ): Node[] {
   let current = body;
   const trustedBindings = knownServerImportBindings(body);
-  // What a hook assigned after its declaration uses, and what only code under a
-  // name that is written elsewhere uses. Such a value can look used, so it is
-  // dropped once it proves unused and never fails the build.
+  // What a hook that is assigned later or taken out of a value uses, and what
+  // only code under a name that is written elsewhere uses. Such a value can look
+  // used, so it is dropped once it proves unused and never fails the build.
   const seemedUsed = new Set(assigned);
 
   for (;;) {
@@ -2628,7 +2629,7 @@ export async function stripServerOnlyExports(
         pinned,
         (names) =>
           options.dropServerDestructuring === true || names.some((name) => forwarded.has(name)),
-        assigned,
+        [...assigned, ...forwarded],
       )
         .map((statement) => exports.get(statement) ?? statement),
       clauses,

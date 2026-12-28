@@ -546,6 +546,43 @@ export default function Page({ load }) { return load; }`;
       }
     });
 
+    it("drops destructuring that only a value with a hook uses", async () => {
+      for (
+        const hook of [
+          `const { getServerData } = create(url);`,
+          `const read = () => url;
+const { getServerData, other } = { getServerData: async () => read(), other: 1 };`,
+        ]
+      ) {
+        const result = await stripServerOnlyExports(
+          `const { url, region } = config("server value");
+${hook}
+export { getServerData };
+export default function Page() { return null; }`,
+          "pages/x.tsx",
+        );
+
+        assertNotIncludes(result, "server value");
+        assertStringIncludes(result, "function Page");
+      }
+    });
+
+    it("refuses duplicate helper aliases when only a type names the helper's value", async () => {
+      await assertRejects(() =>
+        stripServerOnlyExports(
+          `var dp = Object.defineProperty;
+var dp = Object.defineProperty;
+var __name = (target, value) => dp(target, "name", { value, configurable: true });
+const load = () => "server value";
+__name(load, "load");
+type Load = typeof load;
+export const getServerData = () => load();
+export default function Page() { return null; }`,
+          "pages/x.tsx",
+        )
+      );
+    });
+
     it("drops destructuring that only a hook assigned later uses", async () => {
       const result = await stripServerOnlyExports(
         `const { rows, count } = { rows: ["server value"], count: 1 };
