@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { FakeTime } from "#std/testing/time";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
@@ -8,6 +9,8 @@ import {
   __resetLogRecordEmitterForTests,
   type LogEntry,
 } from "#veryfront/utils/logger/logger.ts";
+import { serverLogger } from "#veryfront/utils";
+import { runWithRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import { requestTracker } from "./request-tracker.ts";
 
 const originalLogLevel = Deno.env.get("LOG_LEVEL");
@@ -164,6 +167,57 @@ describe("server/runtime-handler/request-tracker", () => {
       requestTracker.complete("req-timeout", 504, true);
       const after = requestTracker.getStats().timedOut;
       assertEquals(after, before + 1);
+    });
+  });
+
+  describe("server-wide status line", () => {
+    function startFor(project: string): void {
+      runWithRequestContext(
+        {
+          logger: serverLogger.child({ project_id: project, project_slug: project }),
+          requestId: `request-${project}`,
+          projectId: project,
+          projectSlug: project,
+        },
+        () => requestTracker.start(`request-${project}`, project, `/page-of-${project}`, "GET"),
+      );
+    }
+
+    it("belongs to no request and names no project or path", () => {
+      using time = new FakeTime();
+      const entries = captureLogs();
+      // Like a real timer, run the callback in the context that scheduled it.
+      const schedule = globalThis.setInterval;
+      globalThis.setInterval =
+        ((callback: () => void, delay?: number) =>
+          schedule(AsyncLocalStorage.bind(callback), delay)) as typeof setInterval;
+      try {
+        startFor("alpha");
+        startFor("beta");
+      } finally {
+        globalThis.setInterval = schedule;
+      }
+      time.tick(30_000);
+
+      const lines = entries.filter((entry) => entry.message === "In-flight requests status");
+      assertEquals(lines.length, 1);
+      assertEquals(lines[0]!.project_id, undefined);
+      assertEquals(lines[0]!.context?.inFlightCount, 2);
+      const requests = lines[0]!.context?.requests as Record<string, unknown>[];
+      assertEquals(requests.map((request) => request.requestId).sort(), [
+        "request-alpha",
+        "request-beta",
+      ]);
+      for (const request of requests) {
+        assertEquals(Object.keys(request).sort(), ["elapsedMs", "requestId"]);
+      }
+
+      // Every line that carries a project names only that project.
+      for (const [own, other] of [["alpha", "beta"], ["beta", "alpha"]] as const) {
+        const ownLines = entries.filter((entry) => entry.project_id === own);
+        assertEquals(ownLines.length > 0, true);
+        assertEquals(ownLines.filter((entry) => JSON.stringify(entry).includes(other)), []);
+      }
     });
   });
 

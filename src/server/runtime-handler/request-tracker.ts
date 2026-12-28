@@ -5,6 +5,7 @@
  * Helps identify when the event loop is blocked or requests are hanging.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { serverLogger } from "#veryfront/utils";
 import { unrefTimer } from "#veryfront/compat/process.ts";
 import { isLightweightPath, isWebSocketPath } from "./request-utils.ts";
@@ -13,6 +14,9 @@ import { getEnv } from "#veryfront/platform/compat/process.ts";
 import { isProduction } from "#veryfront/platform/environment.ts";
 
 const logger = serverLogger.component("request-tracker");
+
+/** Runs work of the whole server outside the request that happens to start it. */
+const runOutsideRequests = AsyncLocalStorage.snapshot();
 
 interface TrackedRequest {
   requestId: string;
@@ -126,31 +130,33 @@ class RequestTracker {
   private startStatusLogging(): void {
     if (this.statusInterval) return;
 
-    this.statusInterval = setInterval(() => {
-      if (this.inFlight.size === 0) return;
-
-      const now = performance.now();
-      const requests = Array.from(this.inFlight.values())
-        .map((r) => ({
-          requestId: r.requestId,
-          projectSlug: r.projectSlug,
-          path: r.path,
-          method: r.method,
-          elapsedMs: Math.round(now - r.startTime),
-        }))
-        .sort((a, b) => b.elapsedMs - a.elapsedMs);
-
-      logger.info("In-flight requests status", {
-        inFlightCount: this.inFlight.size,
-        totalRequests: this.totalRequests,
-        totalCompleted: this.totalCompleted,
-        totalTimedOut: this.totalTimedOut,
-        requests: requests.slice(0, 10),
-      });
-    }, STATUS_LOG_INTERVAL_MS);
+    this.statusInterval = runOutsideRequests(() =>
+      setInterval(() => this.logStatus(), STATUS_LOG_INTERVAL_MS)
+    );
 
     // Global singleton status logging should not keep short-lived CLI processes alive.
     if (this.statusInterval) unrefTimer(this.statusInterval);
+  }
+
+  /** The line is about every request, so it names no project, path or method. */
+  private logStatus(): void {
+    if (this.inFlight.size === 0) return;
+
+    const now = performance.now();
+    const requests = Array.from(this.inFlight.values())
+      .map((r) => ({
+        requestId: r.requestId,
+        elapsedMs: Math.round(now - r.startTime),
+      }))
+      .sort((a, b) => b.elapsedMs - a.elapsedMs);
+
+    logger.info("In-flight requests status", {
+      inFlightCount: this.inFlight.size,
+      totalRequests: this.totalRequests,
+      totalCompleted: this.totalCompleted,
+      totalTimedOut: this.totalTimedOut,
+      requests: requests.slice(0, 10),
+    });
   }
 
   private stopStatusLogging(): void {
