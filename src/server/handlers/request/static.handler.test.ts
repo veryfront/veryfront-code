@@ -366,6 +366,7 @@ describe("server/handlers/request/static.handler", () => {
 
     assertEquals(await request("/docs/index.html?a=1", "dist"), [308, "/docs/?a=1"]);
     assertEquals(await request("/index.html", "dist"), [308, "/"]);
+    assertEquals(await request("/docs/INDEX.HTML", "dist"), [200, null]);
     assertEquals(await request("/docs", "dist"), [200, null]);
     assertEquals(await request("/docs/", "dist"), [200, null]);
     assertEquals(await request("/docs/index.html", "public"), [200, null]);
