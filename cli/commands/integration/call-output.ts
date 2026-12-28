@@ -64,3 +64,29 @@ export function formatIntegrationCallOutput(outcome: unknown): string {
   }
   return lines.length > 0 ? lines.join("\n") : "No result content.";
 }
+
+export function formatIntegrationCallErrorOutput(
+  outcome: unknown,
+  message: string,
+  nextStep?: string,
+): string {
+  const lines = [message];
+  if (
+    isRecord(outcome) && isRecord(outcome.condition) && typeof outcome.condition.slug === "string"
+  ) {
+    const slug = sanitizeLogText(outcome.condition.slug);
+    // The client projects validated condition identity fields onto the outcome.
+    // Optional detail is retained in the native tool metadata.
+    const meta = isRecord(outcome.result) && isRecord(outcome.result._meta)
+      ? outcome.result._meta
+      : undefined;
+    const condition = meta?.condition;
+    const detail = isRecord(condition) && condition.slug === outcome.condition.slug &&
+        typeof condition.detail === "string"
+      ? sanitizeLogText(condition.detail).trim()
+      : "";
+    lines.push(detail ? `${slug}: ${detail}` : slug);
+  }
+  if (nextStep) lines.push(nextStep);
+  return lines.join("\n");
+}
