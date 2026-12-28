@@ -17,6 +17,7 @@ import { getEsbuild } from "#veryfront/platform/compat/esbuild.ts";
 import {
   normalizeLogicalPath,
   normalizeProjectSpecifier,
+  readProjectImportScopes,
   readReleaseProjectImportAliases,
   resolveProjectImportAlias,
 } from "#veryfront/release-assets/project-imports.ts";
@@ -71,10 +72,10 @@ const NEW_URL_START = /\bnew URL\(\s*(["'`])([^"'`$\\]{1,1000})\1\s*,\s*$/;
 const MODULE_ADDRESS = /\/_vf_modules\/[^\s"'`$\\<>?#]*/g;
 /** Space and a few short comments between the parts of an import. The limits keep it fast. */
 const IMPORT_GAP = String.raw`\s*(?:(?:/\*(?:[^*]|\*(?!/)){0,500}\*/|//[^\n]{0,500}\n)\s*){0,5}`;
-/** An import in the text of a script element. The import map of a page has `@/`. */
+/** An import in the text of a script element. The import map of a page resolves it. */
 const SCRIPT_TEXT_IMPORT = new RegExp(
-  String.raw`\b(?:from|import)${IMPORT_GAP}(?:\(${IMPORT_GAP})?\\?(["'\x60])@/` +
-    String.raw`([^\s"'\x60$\\<>?#]+)(?:[?#][^\s"'\x60$\\]*)?\\?(?:\1|\$)`,
+  String.raw`\b(?:from|import)${IMPORT_GAP}(?:\(${IMPORT_GAP})?\\?(["'\x60])` +
+    String.raw`([^\s"'\x60$\\<>?#.][^\s"'\x60$\\<>?#]*)(?:[?#][^\s"'\x60$\\]*)?\\?(?:\1|\$)`,
   "g",
 );
 /** Longer import paths name no project file. */
@@ -124,10 +125,13 @@ interface FileImports {
   specifiers: readonly string[];
   /** Paths in strings and `new URL()` calls. They may name something else than a project file. */
   named: readonly string[];
-  /** Browser addresses written in strings. The browser loads them, also from server code. */
+  /**
+   * Browser addresses written in strings, and what script elements import. The
+   * browser loads them, also from server code.
+   */
   addresses: readonly string[];
-  /** Fixed starts of browser addresses that code completes, such as `/_vf_modules/widgets/`. */
-  addressPrefixes: readonly string[];
+  /** Such addresses that code completes. `COMPUTED_PART` stands for each part it adds. */
+  addressPatterns: readonly string[];
   /** Fixed starts of computed imports, such as `../widgets/`. */
   prefixes: readonly string[];
   /** Number of computed imports without any fixed start. */
@@ -140,7 +144,7 @@ const NO_IMPORTS: FileImports = Object.freeze({
   specifiers: [],
   named: [],
   addresses: [],
-  addressPrefixes: [],
+  addressPatterns: [],
   prefixes: [],
   unknown: 0,
 });
@@ -226,45 +230,91 @@ function decodeMdxImport(specifier: string): string {
     : specifier;
 }
 
-/** Any address of a module, for code that completes it in a way that is not followed. */
-const ANY_MODULE = "/_vf_modules/";
+const MODULE_ROOT = "/_vf_modules/";
 const COMPLETE_ADDRESS = /\.(?:m?js|jsx|tsx?|mdx?|json|css)$/;
+/** Stands for a part of an address that is only known when the code runs. */
+const COMPUTED_PART = "\0";
 /** What follows the fixed start in `"/_vf_modules/lib/" + name` or a template. */
 const ADDRESS_IS_JOINED = /^(?:\\?\$|["'`]\s{0,20}\+)/;
+const TEMPLATE_TEXT = /^[^\s"'`$\\<>?#]*/;
+const JOINED_TEXT = /^\s{0,20}\+\s{0,20}(["'`])([^\s"'`$\\<>?#]*)(\1)?/;
+/** A variable, a property, a call or an expression in parentheses. */
+const JOINED_VALUE =
+  /^\s{0,20}\+\s{0,20}(?:[\w$.]{1,200}|\([^()]{0,200}\))(?:\([^()]{0,200}\)|\[[^[\]]{0,200}\]){0,5}/;
 
-type Addresses = Pick<FileImports, "addresses" | "addressPrefixes">;
-
-/** Tell addresses of files from those that code completes. */
-function sortAddresses(found: readonly (readonly [address: string, rest: string])[]): Addresses {
-  const addresses: string[] = [];
-  const addressPrefixes: string[] = [];
-  for (const [address, rest] of found) {
-    if (COMPLETE_ADDRESS.test(address)) addresses.push(address);
-    else if (ADDRESS_IS_JOINED.test(rest)) addressPrefixes.push(address);
-    else if (address.endsWith("/")) addressPrefixes.push(ANY_MODULE);
-    else addresses.push(address);
+/** Read what a template adds to an address, such as `${name}.js`. */
+function readTemplateEnd(code: string): string {
+  let end = "";
+  let rest = code;
+  while (rest.startsWith("${")) {
+    end += COMPUTED_PART;
+    const close = findObjectEnd(rest, 1);
+    if (close === 1) break;
+    const text = TEMPLATE_TEXT.exec(rest.slice(close + 1))![0];
+    end += text;
+    rest = rest.slice(close + 1 + text.length);
   }
-  return { addresses, addressPrefixes };
+  return end || COMPUTED_PART;
 }
 
-/** Get the code after a match, as far as `ADDRESS_IS_JOINED` reads. */
-function readRest(code: string, start: number): string {
-  return code.slice(start, start + 30);
+/** Read what `+` adds to an address, such as `+ name + ".js"`. */
+function readJoinedEnd(code: string): string {
+  let end = "";
+  let rest = code;
+  for (;;) {
+    const text = JOINED_TEXT.exec(rest);
+    const value = text ? null : JOINED_VALUE.exec(rest);
+    if (text) end += text[2];
+    else if (/^\s{0,20}\+/.test(rest)) end += COMPUTED_PART;
+    const read = text ?? value;
+    if (!read) return end;
+    rest = rest.slice(read[0].length);
+    // The path ends at a query. Anything else that is not read can add to it.
+    if (text && !text[3]) return /^[?#]/.test(rest) ? end : end + COMPUTED_PART;
+  }
+}
+
+type Addresses = Pick<FileImports, "addresses" | "addressPatterns">;
+
+/** Tell addresses of files from those that code completes. `end` is the position after each. */
+function sortAddresses(
+  code: string,
+  found: readonly (readonly [address: string, end: number])[],
+): Addresses {
+  const addresses: string[] = [];
+  const addressPatterns: string[] = [];
+  for (const [address, end] of found) {
+    if (COMPLETE_ADDRESS.test(address)) {
+      addresses.push(address);
+    } else if (ADDRESS_IS_JOINED.test(code.slice(end, end + 30))) {
+      const rest = code.slice(end, end + 1000).replace(/\\(["'`$])/g, "$1");
+      const added = rest.startsWith("$") ? readTemplateEnd(rest) : readJoinedEnd(rest.slice(1));
+      addressPatterns.push(address + added);
+    } else if (address.endsWith("/") && /^(?:\/_vf_modules|@)\//.test(address)) {
+      // Code completes it in a way that is not read, so it can be any file.
+      addressPatterns.push(MODULE_ROOT + COMPUTED_PART);
+    } else {
+      addresses.push(address);
+    }
+  }
+  return { addresses, addressPatterns };
 }
 
 function findModuleAddresses(text: string): Addresses {
-  return sortAddresses(
-    [...text.matchAll(MODULE_ADDRESS)].map((
-      { 0: address, index },
-    ) => [address, readRest(text, index + address.length)]),
-  );
+  const found = [...text.matchAll(MODULE_ADDRESS)]
+    .map(({ 0: address, index }) => [address, index + address.length] as const);
+  return sortAddresses(text, found);
 }
 
 function joinAddresses(a: Addresses, b: Addresses): Addresses {
   return {
     addresses: [...a.addresses, ...b.addresses],
-    addressPrefixes: [...a.addressPrefixes, ...b.addressPrefixes],
+    addressPatterns: [...a.addressPatterns, ...b.addressPatterns],
   };
+}
+
+function fixedStart(pattern: string): string {
+  return pattern.split(COMPUTED_PART, 1)[0]!;
 }
 
 type Range = readonly [start: number, end: number];
@@ -322,10 +372,10 @@ function createRangeCheck(ranges: readonly Range[]): (index: number) => boolean 
   };
 }
 
-/** Find `import "@/lib/start.js"` in script elements, where the browser resolves it. */
+/** Find what the text of script elements imports, such as `import "@/lib/start.js"`. */
 function findScriptTextImports(code: string, statements: readonly Range[]): Addresses {
   const scripts = findScripts(code);
-  if (scripts.length === 0) return sortAddresses([]);
+  if (scripts.length === 0) return sortAddresses(code, []);
   const isInScript = createRangeCheck(scripts);
   const isInStatement = createRangeCheck(statements);
   const found = [...code.matchAll(SCRIPT_TEXT_IMPORT)]
@@ -333,11 +383,8 @@ function findScriptTextImports(code: string, statements: readonly Range[]): Addr
       const isStatement = isInStatement(index);
       return isInScript(index) && !isStatement;
     })
-    .map((match) => {
-      const end = match.index + match[0].length;
-      return [`/_vf_modules/${match[2]}`, readRest(code, end - 1)] as const;
-    });
-  return sortAddresses(found);
+    .map((match) => [match[2]!, match.index + match[0].length - 1] as const);
+  return sortAddresses(code, found);
 }
 
 /**
@@ -423,11 +470,11 @@ async function analyzeFile(
   const text = removeMdxCodeBlocks(source);
   const written = joinAddresses(findModuleAddresses(text), findScriptTextImports(text, []));
   const addresses = new Set(written.addresses);
-  const addressPrefixes = new Set(written.addressPrefixes);
+  const starts = new Set(written.addressPatterns.map(fixedStart));
   return {
     ...imports,
     addresses: imports.addresses.filter((address) => addresses.has(address)),
-    addressPrefixes: imports.addressPrefixes.filter((prefix) => addressPrefixes.has(prefix)),
+    addressPatterns: imports.addressPatterns.filter((pattern) => starts.has(fixedStart(pattern))),
   };
 }
 
@@ -548,6 +595,75 @@ function resolvePrefix(
   );
 }
 
+/** Resolve an address in a string or script element. Null when it is not a project module. */
+function resolveBrowserAddress(
+  address: string,
+  aliases: ReadonlyMap<string, string>,
+): string | null {
+  if (address.startsWith(MODULE_ROOT)) return address;
+  if (address.length > MAX_SPECIFIER_LENGTH) return null;
+  let mapped: string | null = null;
+  const alias = resolveProjectImportAlias(address, aliases, new Set(), (target) => {
+    mapped = target;
+    return target;
+  });
+  if (alias.matched) return mapped;
+  return address.startsWith("@/") ? MODULE_ROOT + address.slice(2) : null;
+}
+
+/** Match one path segment with a pattern. A computed part never holds a `/`. */
+function matchesSegment(segment: string, pattern: string): boolean {
+  const texts = pattern.split(COMPUTED_PART);
+  if (texts.length === 1) return segment === pattern;
+  const last = texts.pop()!;
+  const first = texts.shift()!;
+  if (segment.length < first.length + last.length) return false;
+  if (!segment.startsWith(first) || !segment.endsWith(last)) return false;
+  let start = first.length;
+  for (const text of texts) {
+    const index = segment.indexOf(text, start);
+    if (index < 0) return false;
+    start = index + text.length;
+  }
+  return start <= segment.length - last.length;
+}
+
+function matchesPath(path: string, pattern: string): boolean {
+  const segments = path.split("/");
+  const patterns = pattern.split("/");
+  return segments.length === patterns.length &&
+    segments.every((segment, index) => matchesSegment(segment, patterns[index]!));
+}
+
+/** The names a browser can use for a file: `ui/a.ts` is also `ui/a.js` and `ui/a`. */
+function browserNames(path: string): string[] {
+  if (path.endsWith(".json")) return [path];
+  const stem = path.replace(/\.[^./]+$/, "");
+  const names = [path, stem, `${stem}.js`];
+  if (stem.endsWith("/index")) {
+    const folder = stem.slice(0, -"/index".length);
+    names.push(folder, `${folder}.js`);
+  }
+  return names;
+}
+
+/** Files an address can name that code completes. It must start with a fixed folder. */
+function resolveAddressPattern(pattern: string, paths: ReadonlySet<string>): string[] {
+  if (pattern.length > MAX_SPECIFIER_LENGTH) return [];
+  const start = fixedStart(pattern);
+  const folderEnd = start.lastIndexOf("/") + 1;
+  const folder = normalizeLogicalPath(
+    start.slice(0, folderEnd).replace(MODULE_ROOT, "").replace(/^\/+/, ""),
+  );
+  if (!folder) return [];
+  const full = `${folder}/${pattern.slice(folderEnd)}`;
+  return [...paths].filter((path) =>
+    path.startsWith(`${folder}/`) && IMPORTABLE_FILE.test(path) &&
+    !NEVER_BROWSER_FILE.test(path) &&
+    browserNames(path).some((name) => matchesPath(name, full))
+  );
+}
+
 function namedLayoutPaths(name: string, paths: ReadonlySet<string>): string[] {
   const relative = name.replace(/^@components\//, "components/").replace(/^@\//, "");
   const candidates = /\.(?:mdx|md|tsx|jsx|ts|js)$/i.test(relative) ? [relative] : [
@@ -594,6 +710,8 @@ class BrowserModuleCollector {
   readonly #input: BrowserModuleInput;
   readonly #paths: ReadonlySet<string>;
   #aliases: ReadonlyMap<string, string> = new Map();
+  #scopes: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map();
+  readonly #scopedAliases = new Map<string, ReadonlyMap<string, string>>();
   #queue: Array<{ path: string; audience: Audience }> = [];
   #complete = true;
   #hasComputedImport = false;
@@ -605,10 +723,9 @@ class BrowserModuleCollector {
 
   async collect(): Promise<BrowserModules> {
     const denoConfig = this.#paths.has("deno.json") ? await this.#read("deno.json") : null;
-    this.#aliases = readReleaseProjectImportAliases(
-      new Map(denoConfig === null ? [] : [["deno.json", denoConfig]]),
-      this.#input.config ?? {},
-    );
+    const sources = new Map(denoConfig === null ? [] : [["deno.json", denoConfig]]);
+    this.#aliases = readReleaseProjectImportAliases(sources, this.#input.config ?? {});
+    this.#scopes = readProjectImportScopes(sources, this.#input.config ?? {});
     const pages = this.#addRouteFiles();
     this.#addAppComponent();
     this.#addSharedLayouts();
@@ -747,28 +864,57 @@ class BrowserModuleCollector {
   }
 
   #addImports(imports: FileImports, path: string, audience: Audience): void {
+    const aliases = this.#aliasesFor(`${MODULE_ROOT}${path.replace(/\.(?:tsx?|jsx|mdx)$/, ".js")}`);
     for (const specifier of [...imports.specifiers, ...imports.named]) {
-      const files = resolveImport(specifier, path, this.#paths, this.#aliases, audience);
+      const files = resolveImport(specifier, path, this.#paths, aliases, audience);
       for (const target of files) this.#add(target, audience);
     }
     let hasComputedImport = imports.unknown > 0;
     for (const prefix of new Set(imports.prefixes)) {
-      const files = resolvePrefix(prefix, path, this.#paths, this.#aliases);
+      const files = resolvePrefix(prefix, path, this.#paths, aliases);
       if (files !== null) hasComputedImport = true;
       for (const target of files ?? []) this.#add(target, audience);
     }
     if (hasComputedImport && audience === "browser") this.#hasComputedImport = true;
-    for (const prefix of new Set(imports.addressPrefixes)) {
+    this.#addAddresses(imports);
+  }
+
+  /** Add what strings and script elements name. Their addresses do not depend on the file. */
+  #addAddresses({ addresses, addressPatterns }: FileImports): void {
+    const aliases = this.#aliasesFor("/");
+    for (const pattern of new Set(addressPatterns)) {
+      const start = fixedStart(pattern);
+      const address = resolveBrowserAddress(start, aliases);
+      if (address === null) continue;
       this.#hasComputedImport = true;
-      for (const target of resolvePrefix(prefix, path, this.#paths, this.#aliases) ?? []) {
-        this.#add(target, "browser");
-      }
+      const files = resolveAddressPattern(address + pattern.slice(start.length), this.#paths);
+      for (const target of files) this.#add(target, "browser");
     }
-    for (const address of imports.addresses) {
+    for (const name of new Set(addresses)) {
+      const address = resolveBrowserAddress(name, aliases);
+      if (address === null) continue;
       for (const target of resolveAddress(address, this.#paths, "browser")) {
         this.#add(target, "browser");
       }
     }
+  }
+
+  /** The import aliases for a file, by its browser address: those of its scopes come first. */
+  #aliasesFor(address: string): ReadonlyMap<string, string> {
+    const scopes = [...this.#scopes.keys()]
+      .filter((scope) => scope === address || (scope.endsWith("/") && address.startsWith(scope)))
+      .sort((a, b) => a.length - b.length);
+    if (scopes.length === 0) return this.#aliases;
+    const key = scopes.join("\0");
+    let aliases = this.#scopedAliases.get(key);
+    if (!aliases) {
+      aliases = new Map([
+        ...this.#aliases,
+        ...scopes.flatMap((scope) => [...this.#scopes.get(scope)!]),
+      ]);
+      this.#scopedAliases.set(key, aliases);
+    }
+    return aliases;
   }
 
   async #readImports(

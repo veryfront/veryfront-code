@@ -2,6 +2,7 @@
 
 import type { VeryfrontConfig } from "#veryfront/config";
 import { mergeImportMaps } from "#veryfront/modules/import-map/index.ts";
+import type { ImportMapConfig } from "#veryfront/modules/import-map/types.ts";
 import {
   isFrameworkOwnedImportMapSpecifier,
   normalizeImportMapForRuntime,
@@ -314,44 +315,57 @@ function resolveProjectImportAliasTarget(
   return { matched: true, path: null };
 }
 
-export function readReleaseProjectImportAliases(
-  sourceByPath: ReadonlyMap<string, string>,
-  config: VeryfrontConfig,
-): ReadonlyMap<string, string> {
+/** Read the import map in deno.json. A malformed one does not override the project config. */
+function readDenoImportMap(sourceByPath: ReadonlyMap<string, string>): ImportMapConfig {
   const source = sourceByPath.get("deno.json");
-  const denoImports: Record<string, string> = {};
-  if (source !== undefined) {
-    try {
-      const parsed = JSON.parse(source) as unknown;
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        const imports = (parsed as { imports?: unknown }).imports;
-        const scopes = (parsed as { scopes?: unknown }).scopes;
-        if (imports !== undefined || scopes !== undefined) {
-          const snapshot = snapshotImportMap({
-            imports: imports ?? {},
-            scopes: scopes ?? {},
-          });
-          Object.assign(denoImports, snapshot.imports ?? {});
-        }
-      }
-    } catch {
-      // Optional malformed Deno maps do not override validated config aliases.
-    }
+  if (source === undefined) return {};
+  try {
+    const parsed = JSON.parse(source) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const { imports, scopes } = parsed as { imports?: unknown; scopes?: unknown };
+    if (imports === undefined && scopes === undefined) return {};
+    return snapshotImportMap({ imports: imports ?? {}, scopes: scopes ?? {} });
+  } catch {
+    return {};
   }
-  // A project can also declare aliases in veryfront.config.ts under
-  // resolve.importMap.imports. loadImportMap merges deno.json first and the
-  // config map last at serve time, so the release traversal mirrors that
-  // order: a config mapping overrides the deno.json one for the same key.
-  const merged = mergeImportMaps(
-    { imports: denoImports },
-    config.resolve?.importMap ?? {},
-  );
-  const normalized = normalizeImportMapForRuntime(merged);
+}
+
+function toAliases(imports: Readonly<Record<string, string>> | undefined): Map<string, string> {
   const aliases = new Map<string, string>();
-  for (const [key, value] of Object.entries(normalized.imports ?? {})) {
+  for (const [key, value] of Object.entries(imports ?? {})) {
     if (typeof value === "string" && !isFrameworkOwnedImportMapSpecifier(key)) {
       aliases.set(key, value);
     }
   }
   return aliases;
+}
+
+/** Read the import aliases that apply only to files below an address. */
+export function readProjectImportScopes(
+  sourceByPath: ReadonlyMap<string, string>,
+  config: VeryfrontConfig,
+): ReadonlyMap<string, ReadonlyMap<string, string>> {
+  const merged = mergeImportMaps(
+    { scopes: readDenoImportMap(sourceByPath).scopes },
+    { scopes: config.resolve?.importMap?.scopes },
+  );
+  const { scopes } = normalizeImportMapForRuntime(merged);
+  return new Map(
+    Object.entries(scopes ?? {}).map(([scope, imports]) => [scope, toAliases(imports)]),
+  );
+}
+
+export function readReleaseProjectImportAliases(
+  sourceByPath: ReadonlyMap<string, string>,
+  config: VeryfrontConfig,
+): ReadonlyMap<string, string> {
+  // A project can also declare aliases in veryfront.config.ts under
+  // resolve.importMap.imports. loadImportMap merges deno.json first and the
+  // config map last at serve time, so the release traversal mirrors that
+  // order: a config mapping overrides the deno.json one for the same key.
+  const merged = mergeImportMaps(
+    { imports: { ...readDenoImportMap(sourceByPath).imports } },
+    config.resolve?.importMap ?? {},
+  );
+  return toAliases(normalizeImportMapForRuntime(merged).imports);
 }

@@ -190,6 +190,10 @@ Veryfront temporarily supports legacy imports that add or remove the leading
 Veryfront logs a deprecation warning with the project-root-relative replacement.
 Update the import to the suggested specifier before the fallback is removed.
 
+When a page completes a module address in code, such as
+`"/_vf_modules/widgets/" + name + ".js"`, the matching files in that folder are
+public, so keep server code in another folder.
+
 ## Generated directories
 
 These directories hold derived output only, so deleting them is safe: the next

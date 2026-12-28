@@ -68,36 +68,136 @@ describe("browser modules", () => {
   });
 
   it("follows module addresses that code completes", async () => {
-    const files = {
-      "widgets/Chart.ts": `export {};`,
-      "widgets/Map.ts": `export {};`,
-      "widgets/Map.test.ts": `export {};`,
-      "widgets/app.config.ts": `export {};`,
-      "lib/db.ts": `export const db = 1;`,
-    };
-    const all = ["widgets/Chart.ts", "widgets/Map.ts"];
+    const files = Object.fromEntries(
+      [
+        "widgets/Chart.ts",
+        "widgets/Map.ts",
+        "widgets/data.json",
+        "widgets/Tabs/index.ts",
+        "widgets/server/db.ts",
+        "widgets/server/Admin.ts",
+        "widgets/Map.test.ts",
+        "widgets/app.config.ts",
+        "widgets/.secret.ts",
+        "lib/db.ts",
+      ].map((path) => [path, path.endsWith(".json") ? "{}" : "export {};"]),
+    );
+    const scripts = ["widgets/Chart.ts", "widgets/Map.ts", "widgets/Tabs/index.ts"];
+    const all = [...scripts, "widgets/data.json"];
+    const server = ["widgets/server/Admin.ts", "widgets/server/db.ts"];
     for (
       const [element, listed, isComputed] of [
-        ['<script src={"/_vf_modules/widgets/" + name + ".js"} />', all, true],
-        ["<script src={`/_vf_modules/widgets/${name}.js`} />", all, true],
+        ['<script src={"/_vf_modules/widgets/" + name + ".js"} />', scripts, true],
+        ['<script src={"/_vf_modules/widgets/" + name + ".js?v=" + name} />', scripts, true],
+        ['<script src={"/_vf_modules/widgets/" + get(name)[0] + ".js"} />', scripts, true],
+        ["<script src={`/_vf_modules/widgets/${name}.js`} />", scripts, true],
+        ["<script src={`/_vf_modules/widgets/${{ a: name }.a}.js`} />", scripts, true],
+        ["<script src={`/_vf_modules/widgets/${name}.json`} />", ["widgets/data.json"], true],
+        ['<script src={"/_vf_modules/widgets/" + name} />', all, true],
         ['<script src={"/_vf_modules/widgets/Ch" + name} />', ["widgets/Chart.ts"], true],
-        ['<script src={"/_vf_modules/" + name} />', [], true],
+        ["<script src={`/_vf_modules/widgets/M${name}p.js`} />", ["widgets/Map.ts"], true],
+        ["<script src={`/_vf_modules/widgets/server/${name}.js`} />", server, true],
+        [
+          '<script src={"/_vf_modules/widgets/" + name + "/" + name + ".js"} />',
+          ["widgets/Tabs/index.ts", ...server],
+          true,
+        ],
+        ['<script src={"/_vf_modules/" + name + ".js"} />', [], true],
+        ['<script src={"/_vf_modules//" + name + ".js"} />', [], true],
+        ['<script src={"/_vf_modules/./" + name + ".js"} />', [], true],
+        ["<script src={`/_vf_modules/${name}/db.js`} />", [], true],
         ['<script src={["/_vf_modules/widgets/", name].join("")} />', [], true],
         ['<script src={"/_vf_modules/widgets/Map.js" + name} />', ["widgets/Map.ts"], false],
         ["<script src={`/_vf_modules/widgets/Map.js${name}`} />", ["widgets/Map.ts"], false],
-        ['<script>{`import("@/widgets/${name}.js")`}</script>', all, true],
+        ['<script>{`import("@/widgets/${name}.js")`}</script>', scripts, true],
         [`<script>{'import("@/widgets/" + location.hash)'}</script>`, all, true],
+        ['<script>{`import("@/${name}.js")`}</script>', [], true],
         ['<script>{`import("@/widgets/Map.js?v=${name}")`}</script>', ["widgets/Map.ts"], false],
       ] as const
     ) {
       const { paths, hasComputedImport } = await collect({
         ...files,
-        "pages/index.tsx": `export default ({ name }) => <main>${element}</main>;`,
+        "pages/index.tsx": `export default ({ name, get }) => <main>${element}</main>;`,
       });
       assertEquals(
         [element, [...paths].sort(), hasComputedImport],
         [element, ["pages/index.tsx", ...listed].sort(), isComputed],
       );
+    }
+  });
+
+  it("lists no server files for module addresses that code completes", async () => {
+    const files = [
+      "agents/a.ts",
+      "tools/a.ts",
+      "tasks/a.ts",
+      "workflows/a.ts",
+      "pages/api/a.ts",
+      "app/api/a.ts",
+      "app/feed/route.ts",
+      "middleware.ts",
+      ".hidden/a.ts",
+      "lib/.a.ts",
+    ];
+    const elements = files.map((path) => {
+      const [, folder, name] = /^(.*\/)?([^/]+)\.ts$/.exec(path)!;
+      return `<script src={"/_vf_modules/${folder ?? ""}${name![0]}" + name + ".js"} />`;
+    });
+    assertEquals(
+      await collectPaths({
+        ...Object.fromEntries(files.map((path) => [path, "export {};"])),
+        "pages/index.tsx": `export default ({ name }) => <main>${elements.join("")}</main>;`,
+      }),
+      ["pages/index.tsx"],
+    );
+  });
+
+  it("resolves import aliases by scope and in script elements", async () => {
+    const files = {
+      "widgets/Map.ts": `export {};`,
+      "widgets/Chart.ts": `export {};`,
+      "lib/db.ts": `export {};`,
+    };
+    const map = "/_vf_modules/widgets/Map.js";
+    const code = `import "widget"; export default () => null;`;
+    const text = `export default () => <script type="module">{'import "widget"'}</script>;`;
+    for (
+      const [page, importMap, listed] of [
+        [code, { scopes: { "/_vf_modules/pages/": { widget: map } } }, ["widgets/Map.ts"]],
+        [code, { scopes: { "/_vf_modules/pages/index.js": { widget: map } } }, ["widgets/Map.ts"]],
+        [code, { scopes: { "/_vf_modules/other/": { widget: map } } }, []],
+        [
+          code,
+          {
+            imports: { widget: "/_vf_modules/lib/db.js" },
+            scopes: {
+              "/_vf_modules/pages/": { widget: map },
+              "/": { widget: "/_vf_modules/widgets/Chart.js" },
+            },
+          },
+          ["widgets/Map.ts"],
+        ],
+        [text, { imports: { widget: map } }, ["widgets/Map.ts"]],
+        [text, { scopes: { "/": { widget: map } } }, ["widgets/Map.ts"]],
+        [text, { scopes: { "/_vf_modules/pages/": { widget: map } } }, []],
+        [
+          `export default () => <script>{'import("ui/" + name + ".js")'}</script>;`,
+          { imports: { "ui/": "/_vf_modules/widgets/" } },
+          ["widgets/Chart.ts", "widgets/Map.ts"],
+        ],
+        [`export default () => <script>{'import("ui/" + name)'}</script>;`, {}, []],
+      ] as const
+    ) {
+      const config = { resolve: { importMap } } as VeryfrontConfig;
+      const paths = await collectPaths({ ...files, "pages/index.tsx": page }, config);
+      const fromDeno = await collectPaths({
+        ...files,
+        "pages/index.tsx": page,
+        "deno.json": JSON.stringify(importMap),
+      });
+      const expected = ["pages/index.tsx", ...listed].sort();
+      assertEquals([page, importMap, paths], [page, importMap, expected]);
+      assertEquals([page, importMap, fromDeno], [page, importMap, expected]);
     }
   });
 
@@ -185,6 +285,8 @@ describe("browser modules", () => {
         `/_vf_modules/`,
         `/_vf_modules/a/`,
         `/_vf_modules/a.js `,
+        `/_vf_modules/a/" + b + "`,
+        "/_vf_modules/a/${b}${c}",
         `new URL(`,
         `from /*`,
         `from /**/`,
