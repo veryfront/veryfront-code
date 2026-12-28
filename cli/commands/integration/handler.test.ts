@@ -564,6 +564,39 @@ describe("integration discovery output", () => {
     description: "Get the current user",
     inputSchema: {},
   };
+  it("fails a text tool listing when catalog classification cannot be read", async () => {
+    const output: string[] = [];
+    const prior = console.log;
+    console.log = (value) => output.push(String(value));
+    setJsonMode(false);
+    try {
+      await assertRejects(
+        () =>
+          handleIntegrationCommand({ _: ["integration", "tools", "github"] }, {
+            resolveConfig: () =>
+              Promise.resolve({
+                apiUrl: "https://api.example.test",
+                apiToken: "synthetic-token",
+                projectSlug: "example",
+              }),
+            createClient: () =>
+              Promise.resolve({
+                listTools: async function* () {
+                  yield tool;
+                },
+                getIntegration: () => Promise.reject(new Error("Catalog unavailable")),
+              } as unknown as IntegrationClient),
+            registerSignals: () => () => {},
+          }),
+        Error,
+        "Catalog unavailable",
+      );
+      assertEquals(output, []);
+    } finally {
+      console.log = prior;
+      setJsonMode(false);
+    }
+  });
   function registerDiscoveryTests(json: boolean) {
     for (const subcommand of ["list", "tools"] as const) {
       for (const empty of [false, true]) {
@@ -572,11 +605,26 @@ describe("integration discovery output", () => {
         const textRows = empty ? [emptyMessage] : [
           `${first.name} - ${first.description}`,
           "another",
+          `github__write - Change data${subcommand === "tools" ? " [write]" : ""}`,
+          `github__write_empty${subcommand === "tools" ? " [write]" : ""}`,
+          "github__read - Read data",
           "multiline - A short description here",
           "control [2Jname - A [2J description here",
         ];
         it(`renders ${subcommand} rows (json=${json}, empty=${empty})`, async () => {
           const rows = empty ? [] : [first, { ...first, name: "another", description: "" }, {
+            ...first,
+            name: "github__write",
+            description: "Change data",
+          }, {
+            ...first,
+            name: "github__write_empty",
+            description: "",
+          }, {
+            ...first,
+            name: "github__read",
+            description: "Read data",
+          }, {
             ...first,
             name: "multiline",
             description: " A short\n description\t here ",
@@ -601,6 +649,19 @@ describe("integration discovery output", () => {
                 }),
               createClient: () =>
                 Promise.resolve({
+                  getIntegration: (target: string) => {
+                    assertEquals(target, "github");
+                    assertEquals(json, false);
+                    assertEquals(subcommand, "tools");
+                    assertEquals(empty, false);
+                    return Promise.resolve({
+                      tools: [
+                        { id: "write", requires_write: true },
+                        { id: "github__write_empty", requires_write: true },
+                        { id: "read", requires_write: false },
+                      ],
+                    });
+                  },
                   listIntegrations: async function* () {
                     yield* rows;
                   },

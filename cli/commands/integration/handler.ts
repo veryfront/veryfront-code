@@ -258,10 +258,21 @@ export async function handleIntegrationCommand(
       if (rows.length === 0) {
         console.log(options.subcommand === "list" ? "No integrations found." : "No tools found.");
       }
+      const writeTools = new Set<string>();
+      if (options.subcommand === "tools" && rows.length > 0) {
+        const target = requireIntegrationTarget(options);
+        const catalog = await client.getIntegration(target);
+        for (const tool of Array.isArray(catalog.tools) ? catalog.tools : []) {
+          if (!tool || typeof tool !== "object" || Array.isArray(tool)) continue;
+          if (typeof tool.id !== "string" || tool.requires_write !== true) continue;
+          writeTools.add(tool.id.startsWith(`${target}__`) ? tool.id : `${target}__${tool.id}`);
+        }
+      }
       for (const row of rows) {
         const name = row.name.replace(/[\p{Cc}\s]+/gu, " ").trim();
         const description = row.description.replace(/[\p{Cc}\s]+/gu, " ").trim();
-        console.log(description ? `${name} - ${description}` : name);
+        const marker = writeTools.has(row.name) ? " [write]" : "";
+        console.log(`${description ? `${name} - ${description}` : name}${marker}`);
       }
       if (listing.connected === false && listing.catalog_tools?.length) {
         console.log(
