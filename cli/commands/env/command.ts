@@ -39,6 +39,7 @@ export const parseEnvironmentTokenArgs = createArgParser(EnvironmentTokenArgsSch
 
 const getEnvironmentListArgsSchema = defineSchema((v) =>
   v.object({
+    name: v.string().min(1).optional(),
     projectReference: v.string().min(1).optional(),
     projectDir: v.string().optional(),
   })
@@ -47,6 +48,7 @@ const getEnvironmentListArgsSchema = defineSchema((v) =>
 export type EnvironmentListOptions = InferSchema<ReturnType<typeof getEnvironmentListArgsSchema>>;
 
 export const parseEnvironmentListArgs = createArgParser(lazySchema(getEnvironmentListArgsSchema), {
+  name: { keys: ["name"], type: "string" },
   projectReference: CommonArgs.projectSlug,
   projectDir: CommonArgs.projectDir,
 }, { rejectUnknown: true });
@@ -107,7 +109,9 @@ export async function listEnvironments(
   const { targetConfig, projectReference } = await resolveEnvironmentTarget(options, dependencies);
   const client = (dependencies.createListClient ?? createApiClient)(targetConfig);
   const environments: WireEnvironment[] = [];
-  for await (const environment of readEnvironments(client, projectReference)) {
+  for await (const environment of readEnvironments(client, projectReference, options.name)) {
+    // Older APIs can ignore the name filter.
+    if (options.name !== undefined && environment.name !== options.name) continue;
     environments.push(environment);
   }
   return environments;

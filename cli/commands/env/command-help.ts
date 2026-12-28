@@ -13,6 +13,10 @@ export const envHelp: CommandHelp = {
       description: "Environment to read or mint a token for (required for token and vars)",
     },
     {
+      flag: "--name <name>",
+      description: "Filter the list by exact environment name",
+    },
+    {
       flag: "-p, --project <ref>",
       description: "Project slug or ID (default: the configured project)",
     },
@@ -27,6 +31,7 @@ export const envHelp: CommandHelp = {
   ],
   examples: [
     "veryfront env list",
+    "veryfront env list --name preview",
     "veryfront env list --project my-app --json",
     "veryfront env vars --env preview",
     "veryfront env vars --env preview --json",
