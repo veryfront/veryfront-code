@@ -5,7 +5,7 @@
  * to ensure consistent, robust file handling across all cache code paths.
  */
 
-import { CACHE_ERROR } from "#veryfront/errors";
+import { CACHE_ERROR } from "#veryfront/errors/error-registry/server.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { type FileSystem, isNotFoundError } from "#veryfront/platform/compat/fs.ts";
 import { redactPathFromText } from "#veryfront/utils/logger/redact.ts";
