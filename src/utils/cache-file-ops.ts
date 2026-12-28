@@ -5,6 +5,8 @@
  * to ensure consistent, robust file handling across all cache code paths.
  */
 
+import { CACHE_ERROR } from "#veryfront/errors";
+import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { type FileSystem, isNotFoundError } from "#veryfront/platform/compat/fs.ts";
 import { redactPathFromText } from "#veryfront/utils/logger/redact.ts";
 import { rendererLogger as logger } from "#veryfront/utils";
@@ -19,14 +21,17 @@ function describeCacheError(error: unknown, ...paths: string[]): string {
 
 /** Publish complete bytes at a shared module path without truncating live readers. */
 export async function publishCacheFile(
-  fs: FileSystem,
+  fs: FileSystem | RuntimeAdapter["fs"],
   path: string,
   content: string,
 ): Promise<void> {
-  if (!fs.rename) throw new Error("Module cache requires atomic filesystem rename");
+  if (!fs.rename) {
+    throw CACHE_ERROR.create({ detail: "Module cache requires atomic filesystem rename" });
+  }
   const stagedPath = `${path}.pending-${crypto.randomUUID()}`;
   try {
-    await fs.writeTextFile(stagedPath, content);
+    if ("writeTextFile" in fs) await fs.writeTextFile(stagedPath, content);
+    else await fs.writeFile(stagedPath, content);
     await fs.rename(stagedPath, path);
   } finally {
     // Cleanup must not mask a failed write or publication.

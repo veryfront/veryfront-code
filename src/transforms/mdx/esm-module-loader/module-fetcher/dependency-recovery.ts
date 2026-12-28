@@ -1,4 +1,3 @@
-import { publishLocalModule } from "../cache/local-fs.ts";
 /**
  * Distributed recovery for missing MDX ESM module dependencies.
  *
@@ -17,7 +16,7 @@ import { ensureHttpBundlesExist } from "#veryfront/transforms/esm/http-cache.ts"
 import { extractHttpBundlePaths } from "#veryfront/modules/react-loader/ssr-module-loader/http-bundle-helpers.ts";
 import { getHttpBundleCacheDir } from "#veryfront/utils/cache-dir.ts";
 import { LOG_PREFIX_MDX_LOADER } from "../constants.ts";
-import { getLocalFs } from "../cache/local-fs.ts";
+import { getLocalFs, publishLocalModule } from "../cache/local-fs.ts";
 import { buildMdxEsmModuleRecoveryCacheKey } from "../cache-format.ts";
 
 // Captures the filesystem path from `file://` URLs that point to veryfront-mdx-esm

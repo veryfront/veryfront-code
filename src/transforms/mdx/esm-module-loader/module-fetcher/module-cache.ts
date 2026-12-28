@@ -1,4 +1,3 @@
-import { publishLocalModule } from "../cache/local-fs.ts";
 /****
  * Local filesystem module caching and path normalization.
  *
@@ -12,6 +11,7 @@ import { join, posix } from "#veryfront/compat/path";
 import type { Logger } from "#veryfront/utils";
 import { REACT_DEFAULT_VERSION } from "#veryfront/utils/constants/cdn.ts";
 import { LOG_PREFIX_MDX_LOADER } from "../constants.ts";
+import { publishLocalModule } from "../cache/local-fs.ts";
 import { getLocalFs, saveModulePathCache } from "../cache/index.ts";
 import { hashString } from "../utils/hash.ts";
 import { buildMdxEsmModuleFileName, buildMdxEsmPathCacheKey } from "../cache-format.ts";

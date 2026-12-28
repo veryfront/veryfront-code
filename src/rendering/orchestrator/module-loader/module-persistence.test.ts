@@ -838,6 +838,28 @@ describe("module-loader/module-persistence", () => {
     }
   });
 
+  it("repairs a truncated ordinary artifact at its original hashed path", async () => {
+    const tmpDir = await makeTempDir({ prefix: "vf-module-repair-" });
+    const input = {
+      projectDir: tmpDir,
+      filePath: join(tmpDir, "page.ts"),
+      tmpDir,
+      transformedCode: "export const page = 1;",
+      localAdapter: await getLocalAdapter(),
+      moduleCache: new Map<string, string>(),
+      cacheKey: "page",
+    };
+    try {
+      const artifact = await persistTransformedModule(input);
+      await writeTextFile(artifact, "");
+      assertEquals(await persistTransformedModule(input), artifact);
+      assertEquals(await readTextFile(artifact), input.transformedCode);
+      assertEquals(await stagedArtifactLeftovers(artifact), []);
+    } finally {
+      await remove(tmpDir, { recursive: true });
+    }
+  });
+
   it("writes JavaScript at its authored path", async () => {
     const projectDir = await makeTempDir({ prefix: "vf-module-persist-project-" });
     const tmpDir = await makeTempDir({ prefix: "vf-module-persist-out-" });
@@ -845,7 +867,7 @@ describe("module-loader/module-persistence", () => {
     const filePath = join(projectDir, "app/page.js");
     const transformedCode = "export const page = 1;";
     try {
-      const result = await persistTransformedModule({
+      const input = {
         filePath,
         projectDir,
         tmpDir,
@@ -853,10 +875,16 @@ describe("module-loader/module-persistence", () => {
         localAdapter,
         moduleCache: new Map<string, string>(),
         cacheKey: "javascript-module",
-      });
-
+      };
+      const result = await persistTransformedModule(input);
       assertEquals(result, join(tmpDir, "app/page.js"));
       assertEquals(await readTextFile(result), transformedCode);
+
+      const edited = "export const page = 2;";
+      const next = await persistTransformedModule({ ...input, transformedCode: edited });
+      assertEquals(next, result);
+      assertEquals(await readTextFile(next), edited);
+      assertEquals(await stagedArtifactLeftovers(next), []);
     } finally {
       await remove(projectDir, { recursive: true }).catch(() => undefined);
       await remove(tmpDir, { recursive: true }).catch(() => undefined);
