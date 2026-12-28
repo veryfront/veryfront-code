@@ -35,31 +35,123 @@ async function collectPaths(...args: Parameters<typeof collect>): Promise<string
 describe("browser modules", () => {
   afterAll(() => stopEsbuild());
 
-  it("follows computed imports of files that the same code names", async () => {
+  it("follows workers and ignores paths in text", async () => {
     assertEquals(
       await collectPaths({
-        "pages/index.tsx": [
-          `const tabs = { a: "../tabs/A.js", b: "@/tabs/B" };`,
-          `export default ({ tab }) => <i onClick={() => import(tabs[tab])} />;`,
-        ].join("\n"),
         "pages/plain.tsx": `export default () => <a title="../lib/db">MARK</a>;`,
         "pages/worker.tsx":
           `export default () => new Worker(new URL("../lib/worker.ts", import.meta.url));`,
-        "tabs/A.tsx": `export default () => null;`,
-        "tabs/B.tsx": `export default () => null;`,
-        "tabs/C.tsx": `export default () => null;`,
         "lib/db.ts": `export const db = 1;`,
         "lib/worker.ts": `self.onmessage = () => {};`,
       }),
-      [
-        "lib/worker.ts",
-        "pages/index.tsx",
-        "pages/plain.tsx",
-        "pages/worker.tsx",
-        "tabs/A.tsx",
-        "tabs/B.tsx",
-      ],
+      ["lib/worker.ts", "pages/plain.tsx", "pages/worker.tsx"],
     );
+  });
+
+  describe("computed imports", () => {
+    const project = {
+      "pages/index.tsx": [
+        `import { load } from "../lib/load";`,
+        `export async function getServerData() { return { props: { path: await load() } }; }`,
+        `export default ({ path }) => <i onClick={() => import(path)} />;`,
+      ].join("\n"),
+      "pages/api/items.ts": `import { db } from "../../lib/db"; export const GET = () => db;`,
+      "tools/find.ts": `import { find } from "../lib/find"; export default find;`,
+      "middleware.ts": `import { check } from "./lib/check"; export default check;`,
+      "lib/load.ts": `import { db } from "./db"; export const load = () => db;`,
+      "lib/db.ts": `import data from "./data.json"; export const db = data;`,
+      "lib/data.json": `{}`,
+      "lib/find.ts": `export const find = 1;`,
+      "lib/check.ts": `export const check = 1;`,
+      "lib/save.ts": `"use server"; import { key } from "./key"; export const save = () => key;`,
+      "lib/key.ts": `export const key = 1;`,
+      "lib/stats.ts": `export const stats = 1;`,
+      "widgets/Chart.tsx": [
+        `import { stats } from "../lib/stats"; import labels from "./labels.json"; import "../lib/db";`,
+        `import { size } from "./size";`,
+        `export async function getServerData() { return stats; }`,
+        `export default () => labels.a + size;`,
+      ].join("\n"),
+      "widgets/size.ts": `export const size = 1;`,
+      "widgets/labels.json": `{"a":1}`,
+      "widgets/other.json": `{}`,
+      "widgets/Chart.test.tsx": `export {};`,
+      "widgets/notes.md": `# Notes`,
+      "vite.config.ts": `export default {};`,
+      ".hidden/a.ts": `export {};`,
+    };
+    const listed = [
+      "pages/index.tsx",
+      "widgets/Chart.tsx",
+      "widgets/labels.json",
+      "widgets/size.ts",
+    ];
+
+    it("lists the scripts that no server code imports", async () => {
+      const modules = await collect(project);
+      assertEquals([...modules.paths].sort(), listed);
+      assertEquals([...modules.loose].sort(), listed.slice(1));
+    });
+
+    for (
+      const [name, expression] of [
+        ["a variable folder", "import(`../${path}/Chart.js`)"],
+        ["a variable worker", "new Worker(new URL(path, import.meta.url))"],
+      ] as const
+    ) {
+      it(`covers ${name}`, async () => {
+        const page = project["pages/index.tsx"].replace("import(path)", expression);
+        assertEquals(await collectPaths({ ...project, "pages/index.tsx": page }), listed);
+      });
+    }
+
+    it("lists only named files when every import names a folder or another site", async () => {
+      for (
+        const expression of ["import(`../widgets/s${path}.js`)", "import(`https://a.b/${path}`)"]
+      ) {
+        const page = project["pages/index.tsx"].replace("import(path)", expression);
+        const { paths, loose } = await collect({ ...project, "pages/index.tsx": page });
+        assertEquals([loose.size, paths.has("widgets/Chart.tsx")], [0, false]);
+      }
+    });
+
+    it("lists no loose files when server code has a computed import", async () => {
+      const tool = `export default (name) => import(name);`;
+      assertEquals(await collectPaths({ ...project, "tools/find.ts": tool }), ["pages/index.tsx"]);
+    });
+
+    it("keeps loose files while a server file does not compile", async () => {
+      const broken = {
+        ...project,
+        "tools/find.ts": `export default (`,
+        "lib/new.ts": `export const added = 1;`,
+      };
+      const input = {
+        sources: {
+          paths: new Set(Object.keys(broken)),
+          read: (path: string) => Promise.resolve(broken[path as keyof typeof broken]),
+        },
+        rscEnabled: false,
+      };
+      assertEquals([...(await collectBrowserModules(input)).paths], ["pages/index.tsx"]);
+      const previous = await collect(project);
+      const modules = await collectBrowserModules({ ...input, previous });
+      assertEquals([modules.complete, [...modules.paths].sort()], [true, listed]);
+    });
+  });
+
+  it("keeps the list when one file does not compile", async () => {
+    const { paths, complete } = await collect({
+      "pages/index.tsx":
+        `import A from "../ui/A"; import B from "../ui/B"; export default () => <A b={<B />} />;`,
+      "ui/A.tsx": `export default () => <i>;`,
+      "ui/B.tsx": `export default () => null;`,
+    });
+    assertEquals([complete, [...paths].sort()], [true, [
+      "pages/index.tsx",
+      "ui/A.tsx",
+      "ui/B.tsx",
+    ]]);
   });
 
   it("follows import aliases", async () => {

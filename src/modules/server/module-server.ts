@@ -1073,6 +1073,9 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
             logger.warn("Rejected a file that no page loads", { modulePath, exactSourceKey });
             return moduleRejected(method);
           }
+          if (browserModules?.loose.has(exactSourceKey)) {
+            logger.info("Served a file for a computed import");
+          }
         }
 
         if (requiresProductionManifestAdmission && dependencyState) {

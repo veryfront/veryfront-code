@@ -56,6 +56,9 @@ interface SourceListing {
 
 const cache = new LRUCache<string, CacheEntry>({ maxEntries: MAX_CACHED_PROJECTS });
 registerLRUCache("project-browser-modules", cache);
+/** The last complete list of each project whose files can change. */
+const latest = new LRUCache<string, BrowserModules>({ maxEntries: MAX_CACHED_PROJECTS });
+registerLRUCache("project-browser-modules-latest", latest);
 const pending = new Map<string, Promise<CacheEntry | null>>();
 const manifests = new WeakMap<
   ReleaseAssetManifest,
@@ -87,6 +90,7 @@ async function listProjectFiles(scope: BrowserModuleScope): Promise<Set<string>>
 }
 
 async function collect(scope: BrowserModuleScope): Promise<CacheEntry | null> {
+  const latestKey = scope.releaseId ? null : buildKey(scope, null);
   const startedAt = Date.now();
   try {
     const paths = await listProjectFiles(scope);
@@ -99,7 +103,9 @@ async function collect(scope: BrowserModuleScope): Promise<CacheEntry | null> {
       sources,
       config: scope.config,
       rscEnabled: isRSCEnabled(scope.config),
+      previous: latestKey === null ? undefined : latest.get(latestKey),
     });
+    if (latestKey !== null && modules.complete) latest.set(latestKey, modules);
     logger.debug("Collected browser modules", {
       projectId: scope.projectId,
       releaseId: scope.releaseId,
