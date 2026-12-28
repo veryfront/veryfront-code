@@ -255,7 +255,35 @@ describe("SnippetHandler host-execution capability", () => {
     }
     for (const app of ["", ".", "./", "src/.."]) {
       assertEquals(await status("/@components/card", app), 200, app);
+      assertEquals(await status("/@/site/plan/card.snippet.mdx", app), 404, app);
     }
+  });
+
+  it("checks the name of the file that it reads", async () => {
+    const adapter = createMockAdapter();
+    const refused = [
+      "docs/plan%2esnippet%2emdx",
+      "docs/%61pp/card.snippet.mdx",
+      ".well-known/card.snippet.mdx",
+    ];
+    for (const file of [...refused, "components/100%-width.snippet.mdx"]) {
+      adapter.fs.files.set(`/project/${file}`, "# Text");
+    }
+    const handler = new SnippetHandler({
+      renderSnippet: (content: string) => Promise.resolve({ html: content, frontmatter: {} }),
+    });
+    const status = async (pathname: string) => {
+      const result = await handler.handle(new Request(`http://localhost${pathname}`), {
+        projectDir: "/project",
+        isLocalProject: true,
+        adapter,
+        config: { directories: { app: "docs/%61pp" } },
+      } as unknown as HandlerContext);
+      return result.response?.status;
+    };
+
+    for (const file of refused) assertEquals(await status(`/@/${file}`), 404, file);
+    assertEquals(await status("/@components/100%-width"), 200);
   });
 
   it("does not serve a hidden file", async () => {
