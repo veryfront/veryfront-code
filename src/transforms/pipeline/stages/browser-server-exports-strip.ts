@@ -906,7 +906,7 @@ function hookAssignments(
   const declarators: Node[] = [];
   for (const statement of body) {
     walk(statement, (node) => {
-      if (isOwnScope(node) || shadowsLexically(node, targets)) return false;
+      if (isOwnScope(node) || isNamespace(node) || shadowsLexically(node, targets)) return false;
       if (node.type === "ExpressionStatement") {
         assignments.push(...unreadAssignments(node.expression));
       }
@@ -1026,6 +1026,11 @@ function moduleBindingsRead(body: Node[], excluded: WeakSet<Node>): Set<string> 
   return read;
 }
 
+/** The key of an object or class member. */
+function keyOf(node: Node): unknown {
+  return /(Property|Method)$/.test(node.type) ? node.key : undefined;
+}
+
 /** Every name written in `body`, also one that only a local of that name uses. */
 function namesWritten(body: Node[], excluded: WeakSet<Node>): Set<string> {
   const written = new Set<string>();
@@ -1033,11 +1038,7 @@ function namesWritten(body: Node[], excluded: WeakSet<Node>): Set<string> {
   for (const statement of body) {
     walk(statement, (node) => {
       if (isErasedTypeNode(node)) return false;
-      const label = /MemberExpression$/.test(node.type)
-        ? node.property
-        : /(Property|Method)$/.test(node.type)
-        ? node.key
-        : undefined;
+      const label = node.type.endsWith("MemberExpression") ? node.property : keyOf(node);
       if (node.computed !== true && isNode(label)) labels.add(label);
       const name = labels.has(node) || excluded.has(node) ? null : nodeName(node);
       if (name && /^(JSX)?Identifier$/.test(node.type)) written.add(name);

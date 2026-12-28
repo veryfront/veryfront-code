@@ -583,6 +583,20 @@ export default function Page() { return null; }`,
       );
     });
 
+    it("keeps an assignment to a namespace's own name", async () => {
+      for (const declared of ["export let getServerData;", "var getServerData;"]) {
+        const result = await stripServerOnlyExports(
+          `export function getServerData() { return "server value"; }
+namespace Client { ${declared} getServerData = () => "client value"; }
+export default function Page() { return Client.getServerData(); }`,
+          "pages/x.tsx",
+        );
+
+        assertNotIncludes(result, "server value");
+        assertStringIncludes(result, "client value");
+      }
+    });
+
     it("drops destructuring that only a hook assigned later uses", async () => {
       const result = await stripServerOnlyExports(
         `const { rows, count } = { rows: ["server value"], count: 1 };
