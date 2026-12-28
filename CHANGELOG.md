@@ -17,10 +17,13 @@ Affected exports
 
 - `src/api/contract/api.generated#components changed`
 - `src/api/contract/api.generated#operations changed`
+- `./api/agents#createAgentsApi changed`
+- `./api/execution#createExecutionApi changed`
 - `./api/identity-access#createIdentityAccessApi changed`
+- `./api/runtime#createRuntimeApi changed`
 
-The latter two declarations share the Environment type graph with the API-key
-changes already on main. This update adds no API-key request or response behavior.
+These declarations share the Environment type graph with contract changes already
+on main. This update adds no request or response behavior outside Environment.
 
 ### Breaking: The REST SDK drops the names the API removed
 
