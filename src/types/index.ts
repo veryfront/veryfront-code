@@ -208,6 +208,11 @@ export interface RenderResult {
    * response is not marked cacheable.
    */
   serverData?: boolean;
+  /**
+   * True when the page is the same whatever the query params are that the cache
+   * key leaves out. Absent means that it may depend on them.
+   */
+  ignoresLeftOutParams?: boolean;
 }
 
 export type {

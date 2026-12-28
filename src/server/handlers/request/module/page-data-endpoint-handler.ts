@@ -73,6 +73,8 @@ interface PageDataCacheEntry {
   staleUntil: number;
   /** False when the payload came from `getServerData`: it must not be reused. */
   cacheable: boolean;
+  /** The payload is the same whatever the params are that the key leaves out. */
+  ignoresLeftOutParams: boolean;
 }
 
 const pageDataCache = new Map<string, PageDataCacheEntry>();
@@ -229,7 +231,12 @@ export function handlePageDataEndpoint(
             resolvedDependencySnapshot.cacheKey,
           )
           : null;
-        const cacheKey = entryKey && sharedAddress && ownDataPages.has(entryKey) ? null : entryKey;
+        const ownPageKey = sharedAddress
+          ? buildPageDataCacheKey(ctx, slug, new URL(url.pathname, url.origin))
+          : null;
+        const isOwnPage = entryKey !== null && ownPageKey !== null &&
+          ownDataPages.has(ownPageKey) && getCachedPageData(entryKey) === null;
+        const cacheKey = isOwnPage ? null : entryKey;
         const cachePolicy = cacheKey ? getPageDataCachePolicy(ctx) : null;
         const resolveFor = (request: Request, address: URL, signal: AbortSignal | undefined) =>
           resolvePageDataWithinDeadline(
@@ -264,8 +271,11 @@ export function handlePageDataEndpoint(
           if (!sharedAddress || isCapacityError(error) || req.signal.aborted) throw error;
           return null;
         });
-        if (cacheKey !== null && sharedAddress && !shared?.cacheable) {
-          ownDataPages.set(cacheKey, true);
+        if (
+          cacheKey !== null && ownPageKey !== null &&
+          !(shared?.cacheable && shared.ignoresLeftOutParams)
+        ) {
+          ownDataPages.set(ownPageKey, true);
           shared = null;
         }
         const payload = shared ?? await resolveOwn();
@@ -496,7 +506,7 @@ async function resolveUncachedPageData(
   markRequestProfilePhase("page_data.resolve", performance.now() - startedAt);
 
   const bodyStart = performance.now();
-  const { serverData, ...clientPageData } = pageData;
+  const { serverData, ignoresLeftOutParams, ...clientPageData } = pageData;
   const body = JSON.stringify(clientPageData);
   const etag = computeEtag(body);
   markRequestProfilePhase("page_data.serialize", performance.now() - bodyStart);
@@ -507,6 +517,7 @@ async function resolveUncachedPageData(
     expiresAt: Date.now() + cachePolicy.ttlMs,
     staleUntil: Date.now() + cachePolicy.ttlMs + cachePolicy.staleMs,
     cacheable: serverData !== true,
+    ignoresLeftOutParams: ignoresLeftOutParams === true,
   };
 }
 

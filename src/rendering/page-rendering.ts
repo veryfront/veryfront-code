@@ -1,3 +1,4 @@
+import type { QueryReads } from "./query-reads.ts";
 import type { LocalReactPeerSnapshot } from "#veryfront/platform/compat/react-paths.ts";
 import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/dependency-snapshot.ts";
 import { rendererLogger as logger } from "#veryfront/utils";
@@ -370,6 +371,8 @@ export function handleMDXPage(
     mode?: string;
     /** Cancels the page's module resolution when the render is aborted. */
     abortSignal?: AbortSignal;
+    /** Notes the query params that `generateMetadata` reads. */
+    queryReads?: QueryReads;
   },
 ): Promise<MDXPageResult> {
   return withSpan(
@@ -427,7 +430,7 @@ export function handleMDXPage(
             const gen = await awaitAbortable(
               mod.generateMetadata({
                 params,
-                query,
+                query: options?.queryReads?.watch(query) ?? query,
                 slug,
                 path,
                 frontmatter: frontmatter || {},

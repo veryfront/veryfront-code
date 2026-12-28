@@ -137,6 +137,7 @@ function createPageData(slug: string, sequence: number): PageDataResponse {
     params: {},
     layoutProps: {},
     buildVersion: { framework: "test", serverStart: 1 },
+    ignoresLeftOutParams: true,
   };
 }
 
@@ -959,18 +960,23 @@ describe("server/handlers/request/module/page-data-endpoint-handler", () => {
   }
 
   for (
-    const [page, kind] of [["own-data", "server data"], ["own-error", "an error without the param"]]
+    const [page, kind] of [
+      ["own-data", "server data"],
+      ["own-error", "an error without the param"],
+      ["own-read", "data that depends on the param"],
+    ]
   ) {
     it(`resolves the full address of a page with ${kind}`, async () => {
       const resolved: string[] = [];
       setRendererInitializer(createInitializer((slug, _ctx, options) => {
         const query = options?.url?.search ?? "";
         resolved.push(query);
-        if (kind !== "server data" && !query) throw new Error("no source");
+        if (page === "own-error" && !query) throw new Error("no source");
         return Promise.resolve({
           ...createPageData(slug, 1),
           frontmatter: { query },
           ...(kind === "server data" ? { serverData: true } : {}),
+          ignoresLeftOutParams: kind === "data that depends on the param" ? undefined : true,
         });
       }));
       const ctx = makeCtx();

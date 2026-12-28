@@ -17,6 +17,61 @@ const SERVER = `${load("getServerData")}\n${PAGE}`;
 const ROUTER_QUERY = `import { useRouter } from "veryfront/router";
 export default function Page() { return <p>From {String(useRouter().query.utm_source ?? "nobody")}</p>; }`;
 
+const reader = (hook: string, wrap = "null") =>
+  `import { ${hook} } from "veryfront/${hook === "useRouter" ? "router" : "context"}";
+export default function Reader({ children }) {
+  const from = String(${hook}().query.utm_source ?? "nobody");
+  return <div><a href={"/buy?code=" + from}>From {from}</a>{children ?? ${wrap}}</div>;
+}`;
+const PLAIN = "export default function Page() { return <p>Plain {Math.random()}</p>; }";
+const CLIENT = '"use client";\n';
+/** Every place where a page can read the query while it renders. */
+const READERS: Array<[string, "app" | "pages", Record<string, string>]> = [
+  ...["useRouter", "usePageContext"].flatMap((
+    hook,
+  ): Array<[string, "app" | "pages", Record<string, string>]> => [
+    [`app page, ${hook}`, "app", { ...LAYOUT, "app/list/page.tsx": reader(hook) }],
+    [`app client page, ${hook}`, "app", {
+      ...LAYOUT,
+      "app/list/page.tsx": CLIENT + reader(hook),
+    }],
+    [`app layout, ${hook}`, "app", {
+      ...LAYOUT,
+      "app/list/layout.tsx": reader(hook),
+      "app/list/page.tsx": PLAIN,
+    }],
+    [`app client component, ${hook}`, "app", {
+      ...LAYOUT,
+      "components/reader.tsx": CLIENT + reader(hook),
+      "app/list/page.tsx":
+        'import Reader from "../../components/reader.tsx";\nexport default () => <Reader />;',
+    }],
+    [`pages page, ${hook}`, "pages", { "pages/list.tsx": reader(hook) }],
+    [`pages layout, ${hook}`, "pages", {
+      "pages/layout.tsx": reader(hook),
+      "pages/list.tsx": PLAIN,
+    }],
+    [`pages app component, ${hook}`, "pages", {
+      "components/app.tsx": reader(hook),
+      "pages/list.tsx": PLAIN,
+    }],
+    [`pages mdx, ${hook}`, "pages", {
+      "pages/list.mdx": `import { ${hook} } from "veryfront/${
+        hook === "useRouter" ? "router" : "context"
+      }";
+
+export const Reader = () => <a>From {String(${hook}().query.utm_source ?? "nobody")}</a>;
+
+<Reader />
+`,
+    }],
+  ]),
+  ["mdx metadata", "pages", {
+    "pages/list.mdx":
+      'export const generateMetadata = ({ query }) => ({ title: "From " + (query.utm_source ?? "nobody") });\n\n# Hello\n',
+  }],
+];
+
 const text = async (request: SiteRequest, address: string) => {
   const response = await request(address);
   assertEquals(response.status, 200, address);
@@ -40,6 +95,41 @@ describe("a cached page is a page of its own address", () => {
               assertEquals((await text(request, address)).includes("marked"), false, address);
             }
           }
+        });
+      });
+    }
+
+    for (const [name, router, files] of READERS) {
+      it(`gives a left-out param to a page that reads it: ${name}, ${environment}`, async () => {
+        const site = {
+          name: name.replaceAll(/\W+/g, "-").toLowerCase(),
+          router,
+          environment,
+          files,
+        };
+        await withStoredSite(site, async (request) => {
+          for (const from of ["one", "nobody", "two"]) {
+            const address = from === "nobody" ? "/list" : `/list?utm_source=${from}`;
+            assertStringIncludes(await text(request, address), `From ${from}`, address);
+          }
+        });
+      });
+    }
+
+    for (
+      const [router, files] of [
+        ["app", { ...LAYOUT, "app/list/page.tsx": PLAIN }],
+        ["pages", { "pages/list.tsx": PLAIN }],
+      ] as const
+    ) {
+      it(`shares a page that reads no param: ${router}, ${environment}`, async () => {
+        await withStoredSite({ name: "plain", router, environment, files }, async (request) => {
+          const seen = new Set<string | undefined>();
+          for (const query of ["?utm_source=a", "", "?utm_source=b", "?gclid=c"]) {
+            seen.add((await text(request, `/list${query}`)).match(/Plain [\d.e-]+/)?.[0]);
+          }
+          assertEquals(seen.size, 1);
+          assertEquals(seen.has(undefined), false);
         });
       });
     }

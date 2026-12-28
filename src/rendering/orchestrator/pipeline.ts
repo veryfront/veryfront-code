@@ -118,6 +118,8 @@ import {
 } from "#veryfront/modules/react-loader/css-import-collector.ts";
 import { joinPrivateAbortSignals } from "#veryfront/security/private-abort.ts";
 import { assembleRenderResult } from "./render-result-assembly.ts";
+import { QueryReads } from "../query-reads.ts";
+import type { QueryParamCacheOptions } from "#veryfront/cache/keys/prefixes.ts";
 import { isContentModulePath } from "#veryfront/routing/api/module-loader/isolated-page-entry.ts";
 import {
   isMdxEsmExportMismatchError,
@@ -805,6 +807,7 @@ export class RenderPipeline {
         dataContext,
         options,
       );
+      if (dataResults.length > 0) options.queryReads?.markDependent();
       const responseMetadata = this.applyFetchedDataResults(
         slug,
         dataResults,
@@ -847,6 +850,8 @@ export class RenderPipeline {
     if (dataJobs.length === 0) {
       return { params, pageProps, layoutProps };
     }
+    // A data function gets the whole address.
+    options.queryReads?.markDependent();
 
     const dataWorkerIdentity = await awaitAbortable(
       this.resolveDataWorkerIdentity(options),
@@ -1173,7 +1178,9 @@ export class RenderPipeline {
     shouldCache: boolean;
     pipelineStartTime: number;
   }): Promise<RenderResult> {
-    const { slug, options, timing, cacheResult, cacheKey, shouldCache, pipelineStartTime } = input;
+    const { slug, timing, cacheResult, cacheKey, shouldCache, pipelineStartTime } = input;
+    const queryReads = input.options.queryReads ?? this.createQueryReads();
+    const options: RenderOptions = { ...input.options, queryReads };
     const pageResolveStart = performance.now();
     const pageInfo = await profilePhase(
       "render.resolve_page",
@@ -1326,6 +1333,8 @@ export class RenderPipeline {
       );
 
       if (isolatedRender) {
+        // The project's process gets the whole query and doesn't report what it read.
+        queryReads.markDependent();
         const ssrStart = performance.now();
         const identity = await this.resolveIsolatedDataWorkerIdentity(options);
         const clientPage = await awaitAbortable(
@@ -1480,6 +1489,7 @@ export class RenderPipeline {
                 options?.dependencyPinningConfiguredVersions,
                 options?.reactPeers,
                 frameworkProviders,
+                queryReads,
               ),
             {
               "render.slug": slug,
@@ -1562,6 +1572,7 @@ export class RenderPipeline {
         headers: responseHeaders,
         cookies: responseCookies,
         serverData,
+        ignoresLeftOutParams: queryReads.pageIgnoresLeftOutParams,
       });
 
       timing.total = Math.round(performance.now() - pipelineStartTime);
@@ -1716,8 +1727,10 @@ export class RenderPipeline {
       ),
       options?.abortSignal,
     );
+    const queryReads = this.createQueryReads();
     options = {
       ...options,
+      queryReads,
       dependencyPinningCacheKey: dependencySnapshot.cacheKey,
       dependencyPinningDependencies: dependencySnapshot.dependencies,
       dependencyPinningConfiguredVersions: dependencySnapshot.configuredVersions,
@@ -1897,7 +1910,14 @@ export class RenderPipeline {
       cssAction,
       cssError,
       ...(dataResolution.serverData ? { serverData: true } : {}),
+      ...(queryReads.dataIgnoresLeftOutParams ? { ignoresLeftOutParams: true } : {}),
     };
+  }
+
+  private createQueryReads(): QueryReads {
+    return new QueryReads(
+      this.config.config?.cache?.queryParams as QueryParamCacheOptions | undefined,
+    );
   }
 
   private async extractMdxMetadata(

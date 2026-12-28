@@ -252,6 +252,7 @@ interface CachedRenderData {
   cookies?: RenderResult["cookies"];
   stream?: RenderResult["stream"];
   serverData?: boolean;
+  ignoresLeftOutParams?: boolean;
 }
 
 function getStreamAllReady(stream: RenderResult["stream"]): Promise<unknown> | null {
@@ -471,8 +472,7 @@ export class Renderer {
           dependencyPinningConfiguredVersions: dependencyPinningSnapshot.configuredVersions,
           dependencyPinningSource,
         };
-        const shared = this.getSharedRenderOptions(slug, effectiveCtx, effectiveOptions);
-        const sharedOptions = shared === "own" ? null : shared;
+        const sharedOptions = this.getSharedRenderOptions(slug, effectiveCtx, effectiveOptions);
         // The entry and every render that fills it belong to the address without the
         // params that the key leaves out.
         const entryOptions = sharedOptions ?? effectiveOptions;
@@ -487,21 +487,6 @@ export class Renderer {
             effectiveOptions.cacheKey ? "alias" : "route",
           )
           : { hit: false, cacheKey: "", status: "miss" as const, lookupDurationMs: 0 };
-        if (cacheResult.hit && cacheResult.cachedResult) {
-          logger.debug("Cache hit", {
-            slug,
-            projectId: effectiveCtx.projectId,
-            colorScheme: effectiveOptions?.colorScheme,
-            status: cacheResult.status,
-            duration: `${(performance.now() - startTime).toFixed(2)}ms`,
-          });
-          if (cacheResult.status === "stale") {
-            this.scheduleProductionRenderRefresh(slug, effectiveCtx, entryOptions, cacheKey);
-          } else {
-            this.scheduleProductionRenderPrewarm(slug, effectiveCtx, entryOptions, cacheKey);
-          }
-          return cacheResult.cachedResult;
-        }
 
         const callerSignal = effectiveOptions.abortSignal ?? effectiveOptions.request?.signal;
         const render = (options: RenderOptions, key: string | null, rerenderFollower = true) =>
@@ -521,14 +506,35 @@ export class Renderer {
           ...await render(effectiveOptions, null),
           serverData: true,
         });
-        if (shared === "own") return await renderOwn();
+
+        if (cacheResult.hit && cacheResult.cachedResult) {
+          logger.debug("Cache hit", {
+            slug,
+            projectId: effectiveCtx.projectId,
+            colorScheme: effectiveOptions?.colorScheme,
+            status: cacheResult.status,
+            duration: `${(performance.now() - startTime).toFixed(2)}ms`,
+          });
+          if (cacheResult.status === "stale") {
+            this.scheduleProductionRenderRefresh(slug, effectiveCtx, entryOptions, cacheKey);
+          } else {
+            this.scheduleProductionRenderPrewarm(slug, effectiveCtx, entryOptions, cacheKey);
+          }
+          if (sharedOptions !== null && !cacheResult.cachedResult.ignoresLeftOutParams) {
+            return await renderOwn();
+          }
+          return cacheResult.cachedResult;
+        }
+
         if (sharedOptions !== null && cacheKey !== null) {
+          const ownPageKey = this.getSingleflightKey(slug, effectiveCtx);
+          if (ownRenderPages.has(ownPageKey)) return await renderOwn();
           const result = await this.renderShared(
             () => render(sharedOptions, cacheKey, false),
             callerSignal,
           );
           if (result === null) {
-            ownRenderPages.set(this.getSingleflightKey(cacheKey, effectiveCtx), true);
+            ownRenderPages.set(ownPageKey, true);
             return await renderOwn();
           }
           this.scheduleProductionRenderPrewarm(slug, effectiveCtx, sharedOptions, cacheKey);
@@ -548,14 +554,13 @@ export class Renderer {
 
   /**
    * Options for the address that the cache entry of this request stands for, or null when
-   * the request is for that address itself or has no entry. "own" means that a shared
-   * render of this page depended on the request a moment ago.
+   * the request is for that address itself or has no entry.
    */
   private getSharedRenderOptions(
     slug: string,
     ctx: RenderContext,
     options: RenderOptions,
-  ): RenderOptions | "own" | null {
+  ): RenderOptions | null {
     const url = options.url ?? (options.request ? new URL(options.request.url) : undefined);
     // The key names the color scheme, but not that a param chose it.
     if (!url || options.cacheKey || options.studioEmbed || options.colorSchemeFromParam) {
@@ -571,9 +576,7 @@ export class Renderer {
     );
     if (!shared) return null;
     const sharedOptions = { ...options, ...shared };
-    const cacheKey = this.buildCacheKey(slug, ctx, sharedOptions);
-    if (cacheKey === null) return null;
-    return ownRenderPages.has(this.getSingleflightKey(cacheKey, ctx)) ? "own" : sharedOptions;
+    return this.buildCacheKey(slug, ctx, sharedOptions) === null ? null : sharedOptions;
   }
 
   /** Run a shared render. Returns null when its outcome can depend on the request. */
@@ -583,7 +586,8 @@ export class Renderer {
   ): Promise<RenderResult | null> {
     try {
       const result = await render();
-      const isOwn = result.serverData || (result.cookies?.length ?? 0) > 0 ||
+      const isOwn = !result.ignoresLeftOutParams || result.serverData ||
+        (result.cookies?.length ?? 0) > 0 ||
         Object.keys(result.headers ?? {}).length > 0;
       return isOwn ? null : result;
     } catch (error) {
@@ -1150,6 +1154,7 @@ export class Renderer {
       ...(cachedData.headers ? { headers: cachedData.headers } : {}),
       ...(cachedData.cookies ? { cookies: cachedData.cookies } : {}),
       ...(cachedData.serverData ? { serverData: true } : {}),
+      ...(cachedData.ignoresLeftOutParams ? { ignoresLeftOutParams: true } : {}),
       stream: cachedData.stream ?? null,
     };
   }
@@ -1322,6 +1327,7 @@ export class Renderer {
         ...(result.headers ? { headers: result.headers } : {}),
         ...(result.cookies ? { cookies: result.cookies } : {}),
         ...(result.serverData ? { serverData: true } : {}),
+        ...(result.ignoresLeftOutParams ? { ignoresLeftOutParams: true } : {}),
         ...(cacheKey === null && result.stream ? { stream: result.stream } : {}),
       };
     } finally {

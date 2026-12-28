@@ -58,6 +58,11 @@ export interface RouterProviderProps {
   router?: RouterValue;
 }
 
+/** What the server render passes in addition, to note which query params the page reads. */
+interface ServerRouterProviderProps extends RouterProviderProps {
+  watchQuery?: (query: Record<string, string>) => Record<string, string>;
+}
+
 /** Heading metadata extracted from MDX content. */
 export interface MdxHeading {
   /** Visible heading text. */
@@ -271,7 +276,9 @@ function splitHref(href: string): { pathname: string; search: string } {
  * context (frontmatter/slug/headings) is a separate concern, provided by
  * `PageContextProvider`, which derives its live location from this router.
  */
-export function RouterProvider({ router, children }: RouterProviderProps): React.ReactElement {
+export function RouterProvider(
+  { router, watchQuery, children }: ServerRouterProviderProps,
+): React.ReactElement {
   const store = getNavigationStore();
   const seed = router ?? defaultRouter;
   // The server snapshot is derived from the router itself, so the first client
@@ -283,8 +290,11 @@ export function RouterProvider({ router, children }: RouterProviderProps): React
   const { pathname, search } = splitHref(href);
 
   const query = React.useMemo(
-    () => Object.fromEntries(new URLSearchParams(search)) as Record<string, string>,
-    [search],
+    () => {
+      const params = Object.fromEntries(new URLSearchParams(search)) as Record<string, string>;
+      return watchQuery ? watchQuery(params) : params;
+    },
+    [search, watchQuery],
   );
 
   // `isMounted` is `false` on the server and the first client render (so they

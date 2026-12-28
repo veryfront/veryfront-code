@@ -337,6 +337,7 @@ describe("Renderer requests with params that the cache key leaves out", () => {
             html: search,
             frontmatter: {},
             stream: null,
+            ignoresLeftOutParams: true,
             ...await render(options),
           } as RenderResult;
         },
@@ -395,6 +396,7 @@ describe("Renderer requests with params that the cache key leaves out", () => {
   const own: Array<[string, Render]> = [
     ["server data", () => ({ serverData: true })],
     ["cookies", () => ({ cookies: ["a=b"] })],
+
     ["response headers", () => ({ headers: { "x-a": "b" } })],
     ["an error without the param", ({ url }) => {
       if (!url?.search) throw new Error("no source");
@@ -409,6 +411,31 @@ describe("Renderer requests with params that the cache key leaves out", () => {
       });
     });
   }
+
+  it("get a render of their own when the stored page read them", async () => {
+    const reads: Render = () => ({ ignoresLeftOutParams: undefined });
+    await assertVisit([[["?utm_source=a"], [""], ["?utm_source=b"], [""]], reads], {
+      seen: ["?utm_source=a", "plain", "?utm_source=b", "plain"],
+      rendered: ["plain", "?utm_source=a", "?utm_source=b"],
+    });
+    await assertVisit([[[""], ["?utm_source=a"], ["?utm_source=b"]], reads], {
+      seen: ["plain", "?utm_source=a", "?utm_source=b"],
+      rendered: ["plain", "?utm_source=a", "?utm_source=b"],
+    });
+  });
+
+  it("share a page again as soon as it is stored", async () => {
+    let failed = false;
+    const once: Render = ({ url }) => {
+      if (url?.search || failed) return {};
+      failed = true;
+      throw new Error("brief");
+    };
+    await assertVisit([[["?utm_source=a"], [""], ["?utm_source=b"]], once], {
+      seen: ["?utm_source=a", "plain", "plain"],
+      rendered: ["plain", "?utm_source=a", "plain"],
+    });
+  });
 
   it("mark a render of their own as not cacheable", async () => {
     const render: Render = ({ url }) => {
