@@ -850,8 +850,23 @@ function lexicalPatterns(statement: Node): unknown[] {
   return statement.kind === "var" ? [] : declaratorsOf(statement).map(({ id }) => id);
 }
 
-/** Whether a block, loop or catch clause binds one of `names` for itself. */
+/** The names and patterns that the block of a namespace binds, exported or not. */
+function namespacePatterns(block: Node): unknown[] {
+  const patterns: unknown[] = nodesOf(block.body).flatMap(declarationsIn)
+    .filter((declaration) => !isErasedTypeNode(declaration))
+    .flatMap((declaration) => [declaration.id, ...lexicalPatterns(declaration)]);
+  walk(block, (node) => {
+    if (isOwnScope(node) || isNamespace(node) || isErasedTypeNode(node)) return false;
+    if (node.kind === "var") patterns.push(...declaratorsOf(node).map(({ id }) => id));
+  });
+  return patterns;
+}
+
+/** Whether a block, namespace, loop or catch clause binds one of `names` for itself. */
 function shadowsLexically(node: Node, names: Set<string>): boolean {
+  if (node.type === "TSModuleBlock") {
+    return namespacePatterns(node).flatMap(boundNames).some((name) => names.has(name));
+  }
   const inside = [
     ...nodesOf([node.init, node.left]),
     ...nodesOf(node.body),
@@ -906,7 +921,7 @@ function hookAssignments(
   const declarators: Node[] = [];
   for (const statement of body) {
     walk(statement, (node) => {
-      if (isOwnScope(node) || isNamespace(node) || shadowsLexically(node, targets)) return false;
+      if (isOwnScope(node) || shadowsLexically(node, targets)) return false;
       if (node.type === "ExpressionStatement") {
         assignments.push(...unreadAssignments(node.expression));
       }

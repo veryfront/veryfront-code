@@ -584,16 +584,48 @@ export default function Page() { return null; }`,
     });
 
     it("keeps an assignment to a namespace's own name", async () => {
-      for (const declared of ["export let getServerData;", "var getServerData;"]) {
+      const assigned = `getServerData = () => "client value";`;
+      for (
+        const block of [
+          `export let getServerData; ${assigned}`,
+          `var getServerData; ${assigned}`,
+          `{ var getServerData; } ${assigned}`,
+          `export function getServerData() {} ${assigned}`,
+          `export let getServerData; namespace Inner { ${assigned} }`,
+        ]
+      ) {
         const result = await stripServerOnlyExports(
           `export function getServerData() { return "server value"; }
-namespace Client { ${declared} getServerData = () => "client value"; }
-export default function Page() { return Client.getServerData(); }`,
+namespace Client { ${block} }
+export default function Page() { return null; }`,
           "pages/x.tsx",
         );
 
         assertNotIncludes(result, "server value");
         assertStringIncludes(result, "client value");
+      }
+    });
+
+    it("strips a hook that a namespace assigns", async () => {
+      const assigned = `getServerData = () => value;`;
+      for (
+        const code of [
+          `export let getServerData; namespace Server { ${assigned} }`,
+          `let getServerData; export { getServerData }; namespace Server { ${assigned} }`,
+          `export let getServerData; namespace Server.Data { ${assigned} }`,
+          `export let getServerData; namespace Server { declare let getServerData; ${assigned} }`,
+          `export let getServerData; namespace Server { { declare var getServerData; } ${assigned} }`,
+          `export let getServerData; namespace Server { { let getServerData; } ${assigned} }`,
+        ]
+      ) {
+        const result = await stripServerOnlyExports(
+          `const value = "server value";
+${code}
+export default function Page() { return null; }`,
+          "pages/x.tsx",
+        );
+
+        assertNotIncludes(result, "server value");
       }
     });
 
