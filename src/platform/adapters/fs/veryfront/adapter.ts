@@ -1175,6 +1175,8 @@ export class VeryfrontFSAdapter implements FSAdapter {
   /** Read sequence of the newest listing applied to the snapshot. */
   #appliedListingReadSequence = 0;
   #appliedListingRecoveryScope: string | undefined;
+  /** Credential-scoped listing key that only this adapter can ever read. */
+  #singleUseFileListKey: string | undefined;
   /**
    * Forced published-listing reads that may become their credential's
    * listing, keyed by the ticket handed to the reader. Each is used once.
@@ -1295,12 +1297,24 @@ export class VeryfrontFSAdapter implements FSAdapter {
    * another adapter can assemble it just as cheaply, and uploading a complete
    * project on every fresh credential costs more than it saves. The retained
    * listing answers this adapter's reads instead.
+   *
+   * A published listing read with a single-use credential stays in memory too:
+   * the key names that credential, so no other request could read the copy.
+   * The key is remembered because later phases of the run may refresh the
+   * listing from a context that does not carry the marker.
    */
   async #storeFileList(
     cacheKey: string,
     listing: { files: Array<{ path: string; content?: string }>; contentReused: boolean },
   ): Promise<void> {
-    if (listing.contentReused && this.cache.isDistributed()) return;
+    const context = getCurrentRequestContext();
+    if (
+      context?.singleUseCredential && this.getEffectiveContentContext()?.sourceType !== "branch"
+    ) {
+      this.#singleUseFileListKey = cacheKey;
+    }
+    const memoryOnly = listing.contentReused || this.#singleUseFileListKey === cacheKey;
+    if (memoryOnly && this.cache.isDistributed()) return;
     await this.cache.setAsync(cacheKey, listing.files);
   }
 

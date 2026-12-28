@@ -17,6 +17,11 @@ export interface RequestContext {
   /** Actual environment name from API (e.g., "Development", "Production") */
   environmentName?: string | null;
   /**
+   * True when the credential belongs to one project run and no later request
+   * will carry it. Storage only: it never changes what the credential may read.
+   */
+  singleUseCredential?: boolean;
+  /**
    * Request-scoped file content cache.
    * Deduplicates file fetches within a single HTTP request.
    * This is especially important in preview mode where the persistent cache is disabled.
@@ -135,6 +140,7 @@ export function runWithRequestContext<T>(
     releaseId?: string | null;
     branch?: string | null;
     environmentName?: string | null;
+    singleUseCredential?: boolean;
   },
   fn: () => Promise<T>,
 ): Promise<T> {
@@ -147,6 +153,7 @@ export function runWithRequestContext<T>(
     releaseId: options.releaseId ?? null,
     branch: productionMode ? null : (options.branch ?? null),
     environmentName: options.environmentName ?? null,
+    ...(options.singleUseCredential ? { singleUseCredential: true } : {}),
     fileCache: new Map<string, string>(),
   };
   return runWithRequestContextStore(context, fn);
