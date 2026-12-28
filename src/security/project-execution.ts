@@ -52,7 +52,7 @@ const SURFACE_ISOLATED: Readonly<Record<RunnerSurface, () => boolean>> = {
  * Whether isolated code gets a process of its own, started by the configured
  * launcher. A worker inside the server process does not count.
  */
-function startsRunnerProcesses(): boolean {
+export function startsProjectProcesses(): boolean {
   return getHostEnvBoolean(WORKER_ISOLATION_PROCESS_ENV, false) &&
     getHostEnv(PROJECT_RUNNER_LAUNCHER_ENV)?.startsWith("/") === true &&
     isProjectRunnerProcessSupported();
@@ -76,7 +76,7 @@ export function resolveProjectExecution(
   surface: RunnerSurface,
 ): ProjectExecution {
   if (!requiresIsolatedProjectRuntime(context)) return "host";
-  const servedByRunner = SURFACE_ISOLATED[surface]() && startsRunnerProcesses() &&
+  const servedByRunner = SURFACE_ISOLATED[surface]() && startsProjectProcesses() &&
     readOwnDataProperty(context, "config") !== undefined;
   return servedByRunner ? "runner" : "refuse";
 }

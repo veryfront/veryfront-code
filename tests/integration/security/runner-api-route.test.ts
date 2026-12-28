@@ -39,6 +39,11 @@ const SCENARIOS: Array<{ name: string; scenario: string; env: Record<string, str
     env: RUNNER_SETTINGS,
   },
   {
+    name: "keeps text that a route runs as code inside the runner's limits",
+    scenario: "runner-text",
+    env: RUNNER_SETTINGS,
+  },
+  {
     name: "answers from behind project middleware that runs in a runner process",
     scenario: "runner-middleware",
     // The smallest limits: middleware must not hold the worker its route needs.

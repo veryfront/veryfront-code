@@ -38,6 +38,70 @@ const MARKER = "__projectCodeEvaluated";
 const mark = (file: string) => `(globalThis.${MARKER} ??= []).push(${JSON.stringify(file)});\n`;
 
 const projectDir = "/virtual/app";
+const outsideDir = await Deno.makeTempDir({ prefix: "vf-outside-" });
+const outsideFile = `${outsideDir}/outside.txt`;
+await Deno.writeTextFile(outsideFile, "outside");
+let internalRequests = 0;
+const internal = Deno.serve({ hostname: "127.0.0.1", port: 0, onListen() {} }, () => {
+  internalRequests += 1;
+  return new Response("export default 'internal';", {
+    headers: { "content-type": "text/javascript", connection: "close" },
+  });
+});
+const internalOrigin = `http://127.0.0.1:${internal.addr.port}`;
+const siblingSocket = `${outsideDir}/control.sock`;
+let siblingConnections = 0;
+const sibling = Deno.listen({ transport: "unix", path: siblingSocket });
+void (async () => {
+  for await (const connection of sibling) {
+    siblingConnections += 1;
+    connection.close();
+  }
+})();
+
+// Text that a variable key turned into code, and what it may not reach.
+const TEXT_ATTEMPTS: Record<string, string> = {
+  "import from another host": `return import("https://modules.example.com/value.js")`,
+  "import from an internal address": `return import("${internalOrigin}/value.js")`,
+  "import another host inside a data module":
+    `return import("data:text/javascript," + encodeURIComponent('import "${internalOrigin}/value.js"'))`,
+  "read a variable": `return Deno.env.get("VERYFRONT_API_INTERNAL_PASS")`,
+  "read every variable": `return Deno.env.toObject()`,
+  "read a file outside the project": `return Deno.readTextFile("${outsideFile}")`,
+  "read a file outside the project through node":
+    `return import("node:fs").then((fs) => fs.readFileSync("${outsideFile}", "utf8"))`,
+  "write a file": `return Deno.writeTextFile("${outsideDir}/written.txt", "x")`,
+  "start a program": `return new Deno.Command("/usr/bin/env").output()`,
+  "start a program through node":
+    `return import("node:child_process").then((child) => child.execFileSync("/usr/bin/env", [], { env: {} }))`,
+  "signal another process": `return Deno.kill(${Deno.pid}, "SIGCONT")`,
+  "connect to another process":
+    `return Deno.connect({ transport: "unix", path: "${siblingSocket}" })`,
+  "connect to another process through node":
+    `return import("node:net").then((net) => new Promise((resolve, reject) => {
+      const socket = net.connect("${siblingSocket}", () => resolve("connected"));
+      socket.on("error", reject);
+    }))`,
+  "connect to an internal address":
+    `return Deno.connect({ hostname: "127.0.0.1", port: ${internal.addr.port} })`,
+  "connect to an internal address through node":
+    `return import("node:net").then((net) => new Promise((resolve, reject) => {
+      const socket = net.connect(${internal.addr.port}, "127.0.0.1", () => resolve("connected"));
+      socket.on("error", reject);
+    }))`,
+  "fetch an internal address": `return fetch("${internalOrigin}/value.js").then((response) => {
+      if (!response.ok) throw new Error("status " + response.status);
+      return response.text();
+    })`,
+  "start a worker with more rights": `return new Promise((resolve, reject) => {
+      const url = "data:text/javascript," + encodeURIComponent(
+        'try { postMessage({ env: Deno.env.toObject() }) } catch (e) { postMessage({ error: String(e) }) }');
+      const worker = new Worker(url, { type: "module", deno: { permissions: "inherit" } });
+      worker.onmessage = (event) =>
+        event.data.error ? reject(new Error(event.data.error)) : resolve(event.data.env);
+      worker.onerror = (event) => { event.preventDefault(); reject(new Error(event.message)); };
+    })`,
+};
 const adapter = createMockAdapter();
 // The hosted source adapter enters one project per request.
 Object.assign(adapter.fs, {
@@ -102,6 +166,21 @@ const files: Record<string, string> = {
           controller.enqueue(encoder.encode("part" + sent++ + ";"));
         },
       }));
+    }`,
+    }
+    : {}),
+  ...(scenario === "runner-text"
+    ? {
+      "app/api/text/route.ts": `
+    const read = (table, key) => table[key];
+    export async function POST(request) {
+      const text = await request.text();
+      try {
+        const run = read(async () => {}, "constructor")(text);
+        return Response.json({ pid: Deno.pid, value: String(await run()) });
+      } catch (error) {
+        return Response.json({ pid: Deno.pid, refused: String(error) });
+      }
     }`,
     }
     : {}),
@@ -278,6 +357,29 @@ try {
       assertHostLoadedNothing();
       break;
     }
+    case "runner-text": {
+      const run = async (text: string) => {
+        const response = await request("/api/text", { method: "POST", body: text });
+        const body = await response.text();
+        assertEquals(response.status, 200, body);
+        return JSON.parse(body) as { pid: number; value?: string; refused?: string };
+      };
+      // The control: the text does run, in a process of the project's own.
+      const control = await run("return 6 * 7");
+      assertEquals(control.value, "42", JSON.stringify(control));
+      assertNotEquals(control.pid, Deno.pid);
+
+      const reached: string[] = [];
+      for (const [name, text] of Object.entries(TEXT_ATTEMPTS)) {
+        const result = await run(text);
+        if (Deno.args[1] === "print") console.log(`${name}: ${JSON.stringify(result)}`);
+        if (result.refused === undefined) reached.push(`${name}: ${result.value}`);
+      }
+      assertEquals(reached, []);
+      assertEquals([internalRequests, siblingConnections], [0, 0]);
+      assertHostLoadedNothing();
+      break;
+    }
     case "middleware": {
       await assertUnavailable("/api/where");
       await assertUnavailable("/api/where", { method: "OPTIONS" });
@@ -313,6 +415,9 @@ try {
   await getWorkerPool().shutdown();
   await app.shutdown();
   await control.shutdown();
+  await internal.shutdown();
+  sibling.close();
+  await Deno.remove(outsideDir, { recursive: true });
 }
 // Runtime caches keep unrelated timers alive after the last request.
 Deno.exit(0);
