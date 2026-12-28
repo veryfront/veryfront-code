@@ -281,9 +281,8 @@ export async function renderToStringAdapter(
     }
   }
 
-  let html: string;
   try {
-    html = (await withSpan(
+    const html = (await withSpan(
       SpanNames.SSR_REACT_RENDER_TO_STRING,
       () =>
         Promise.resolve(
@@ -294,6 +293,10 @@ export async function renderToStringAdapter(
       { "ssr.method": "renderToString" },
     )) as string;
     throwIfAborted(options.signal);
+    if (!server.renderToReadableStream || !hasClientRenderedBoundary(html)) {
+      assertBufferedOutputWithinLimit(html, maxBufferedBytes);
+      return html;
+    }
   } catch (error) {
     throwIfAborted(options.signal);
     if (server.renderToReadableStream && isSuspendedRenderError(error)) {
@@ -304,11 +307,7 @@ export async function renderToStringAdapter(
     throw error;
   }
 
-  if (server.renderToReadableStream && hasClientRenderedBoundary(html)) {
-    return await renderReadableStreamToString(renderElement, options, server, maxBufferedBytes);
-  }
-  assertBufferedOutputWithinLimit(html, maxBufferedBytes);
-  return html;
+  return await renderReadableStreamToString(renderElement, options, server, maxBufferedBytes);
 }
 
 export async function renderToStaticMarkupAdapter(

@@ -404,7 +404,9 @@ describe("react/compat/ssr-adapter/string-renderer", () => {
         if (calls.length === 0) return undefined;
         return async () => {
           calls.push("stream");
-          return createReadableSSRStream("<div><p>later</p></div>");
+          return Object.assign(createReadableSSRStream("<div><p>later</p></div>"), {
+            allReady: Promise.resolve(),
+          });
         };
       },
     });
@@ -601,22 +603,28 @@ describe("react/compat/ssr-adapter/string-renderer", () => {
       renderToReadableStream: undefined,
     });
 
-    await assertRejects(
+    const observed: Error[] = [];
+    const stringError = await assertRejects(
       () =>
         renderToStringAdapter(React.createElement("div"), {
           maxBufferedBytes: 4,
+          onError: (error) => observed.push(error),
         }),
       RangeError,
       "exceeded 4 bytes",
     );
-    await assertRejects(
+    const staticError = await assertRejects(
       () =>
         renderToStaticMarkupAdapter(React.createElement("div"), {
           maxBufferedBytes: 3,
+          onError: (error) => observed.push(error),
         }),
       RangeError,
       "exceeded 3 bytes",
     );
+    assertEquals(observed.length, 2);
+    assertStrictEquals(observed[0], stringError);
+    assertStrictEquals(observed[1], staticError);
   });
 
   it("rejects invalid buffered output limits before rendering", async () => {

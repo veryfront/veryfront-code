@@ -2799,6 +2799,16 @@ export default function Page() {
 }
 `,
       ),
+      "app/suspense/page.tsx": page(
+        `import { Suspense } from "react";
+async function Child() {
+  return <b id="suspense-child">suspense {await load()}</b>;
+}
+export default function Page() {
+  return <Suspense fallback={<p>Loading</p>}><Child /></Suspense>;
+}
+`,
+      ),
       "app/sync/page.tsx": `export default function Page() { return <p id="sync">sync</p>; }\n`,
       "app/broken/page.tsx": page(
         `export default async function Page() {
@@ -2811,11 +2821,15 @@ export default function Page() {
     await Deno.remove(join(projectDir, "pages"), { recursive: true });
 
     await withServer(projectDir, async (server) => {
-      const [index, child, sync] = await Promise.all(
-        ["/", "/child", "/sync"].map((path) => fetchOkHtml(server, path)),
+      const [index, child, suspense, sync] = await Promise.all(
+        ["/", "/child", "/suspense", "/sync"].map((path) => fetchOkHtml(server, path)),
       );
       assertStringIncludes(stripReactSSRMarkers(index!), '<p id="page">page loaded</p>');
       assertStringIncludes(stripReactSSRMarkers(child!), '<b id="child">child loaded</b>');
+      assertStringIncludes(
+        stripReactSSRMarkers(suspense!),
+        '<b id="suspense-child">suspense loaded</b>',
+      );
       assertEquals(child!.match(/<title\b/g)?.length, 1);
       assertMatch(child!, /<title[^>]*>Async child<\/title>/);
       assertStringIncludes(sync!, '<p id="sync">sync</p>');
