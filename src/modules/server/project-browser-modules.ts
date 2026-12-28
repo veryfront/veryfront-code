@@ -19,6 +19,11 @@ const logger = serverLogger.component("browser-modules");
 
 /** How soon a list of files that can change may be collected again. */
 const REFRESH_INTERVAL_MS = 2_000;
+/**
+ * How long a listed file stays listed on a file system that doesn't report
+ * edits. Other previews get a new list with every edit.
+ */
+const UNVERSIONED_LIST_TTL_MS = 30_000;
 const MAX_CACHED_PROJECTS = 200;
 const SKIPPED_DIRECTORIES = new Set(["node_modules", "dist"]);
 
@@ -113,14 +118,14 @@ async function collect(scope: BrowserModuleScope): Promise<CacheEntry | null> {
   }
 }
 
-async function buildKey(scope: BrowserModuleScope): Promise<string> {
+function buildKey(scope: BrowserModuleScope, version: number | null): string {
   const { config } = scope;
   return JSON.stringify([
     scope.projectId,
     scope.projectDir,
     scope.releaseId ?? null,
     scope.releaseId ? null : scope.branch ?? null,
-    scope.releaseId ? null : await scope.adapter.fs.getSourceSnapshotVersion?.() ?? null,
+    version,
     config?.directories ?? null,
     config?.app ?? null,
     config?.layout ?? null,
@@ -144,12 +149,17 @@ export async function getBrowserModules(
   scope: BrowserModuleScope,
   wanted?: string,
 ): Promise<BrowserModules | null> {
-  const key = await buildKey(scope);
+  const version = scope.releaseId
+    ? null
+    : await scope.adapter.fs.getSourceSnapshotVersion?.() ?? null;
+  const key = buildKey(scope, version);
   const cached = cache.get(key);
   if (cached) {
     const settled = Boolean(scope.releaseId) && cached.modules.complete;
-    const found = wanted !== undefined && cached.modules.paths.has(wanted);
-    if (settled || found || Date.now() - cached.collectedAt < REFRESH_INTERVAL_MS) {
+    const age = Date.now() - cached.collectedAt;
+    const found = wanted !== undefined && cached.modules.paths.has(wanted) &&
+      (Boolean(scope.releaseId) || version !== null || age < UNVERSIONED_LIST_TTL_MS);
+    if (settled || found || age < REFRESH_INTERVAL_MS) {
       return cached.modules;
     }
   }

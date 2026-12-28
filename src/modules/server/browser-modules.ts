@@ -59,6 +59,8 @@ const IMPORT_META_URL = /\bnew URL\(\s*["'`]([^"'`$\\]+)["'`]\s*,\s*import\.meta
 const COMPUTED_IMPORT_START = /^\s*(?:`([^`$\\]*)\$\{|"([^"\\]*)"\s*\+)/;
 /** A string that starts like a project path: `./`, `../`, `/` or `@/`. */
 const MODULE_PATH_STRING = /(["'`])((?:\.{1,2}|@)?\/[^"'`$\\\n]{1,500})\1/g;
+/** `import(`, `import.meta` or either with a comment or space in between. */
+const IMPORT_EXPRESSION = /\bimport\s*[(./]/;
 const LAYOUT_EXTENSIONS = ["mdx", "md", "tsx", "jsx", "ts", "js"];
 const LAYOUT_FILE = /(?:^|\/)layout\.(?:mdx|md|tsx|jsx|ts|js)$/;
 const APP_ROUTER_FILE =
@@ -118,7 +120,7 @@ function isSourceProblem(error: unknown): boolean {
  * Returns null when only a full compile can tell which imports remain.
  */
 function readMdxStatements(source: string): string | null {
-  if (source.includes("import(") || SERVER_ONLY_EXPORTS.some((name) => source.includes(name))) {
+  if (IMPORT_EXPRESSION.test(source) || SERVER_ONLY_EXPORTS.some((name) => source.includes(name))) {
     return null;
   }
   const statements: string[] = [];
@@ -294,10 +296,17 @@ function resolvePrefix(
   prefix: string,
   importer: string,
   paths: ReadonlySet<string>,
+  aliases: ReadonlyMap<string, string>,
 ): string[] {
   const folderEnd = prefix.lastIndexOf("/");
   if (folderEnd < 0) return [];
-  const address = normalizeProjectSpecifier(prefix.slice(0, folderEnd + 1), importer);
+  const specifier = prefix.slice(0, folderEnd + 1);
+  let mapped: string | null = null;
+  const alias = resolveProjectImportAlias(specifier, aliases, new Set(), (target) => {
+    mapped = target;
+    return target;
+  });
+  const address = alias.matched ? mapped : normalizeProjectSpecifier(specifier, importer);
   const folder = address === null
     ? null
     : normalizeLogicalPath(address.replace(/^\/_vf_modules\//, "").replace(/^\/+/, ""));
@@ -462,7 +471,7 @@ export async function collectBrowserModules(input: BrowserModuleInput): Promise<
         for (const target of resolveImport(specifier, path, paths, aliases)) add(target, audience);
       }
       for (const prefix of imports.prefixes) {
-        for (const target of resolvePrefix(prefix, path, paths)) add(target, audience);
+        for (const target of resolvePrefix(prefix, path, paths, aliases)) add(target, audience);
       }
     });
   }

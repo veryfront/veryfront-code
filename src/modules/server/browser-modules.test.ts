@@ -6,6 +6,7 @@ import { stop as stopEsbuild } from "#veryfront/platform/compat/esbuild.ts";
 import { denoAdapter } from "#veryfront/platform/adapters/runtime/deno/index.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { afterAll, describe, it } from "#veryfront/testing/bdd.ts";
+import { FakeTime } from "#std/testing/time";
 import { type BrowserModules, collectBrowserModules } from "./browser-modules.ts";
 import { getBrowserModules } from "./project-browser-modules.ts";
 
@@ -72,6 +73,20 @@ describe("browser modules", () => {
         "ui/C.ts": `export default 1;`,
       }, { resolve: { importMap: { imports: { "$b": "@/ui/B.ts" } } } } as VeryfrontConfig),
       ["pages/index.tsx", "ui/A.tsx", "ui/B.ts"],
+    );
+  });
+
+  it("follows computed imports from an aliased folder", async () => {
+    assertEquals(
+      await collectPaths({
+        "pages/index.tsx":
+          "export default ({ n }) => <i onClick={() => import(`#widgets/${n}.js`)} />;",
+        "ui/widgets/A.tsx": `export default () => null;`,
+        "ui/B.tsx": `export default () => null;`,
+      }, {
+        resolve: { importMap: { imports: { "#widgets/": "/_vf_modules/ui/widgets/" } } },
+      } as VeryfrontConfig),
+      ["pages/index.tsx", "ui/widgets/A.tsx"],
     );
   });
 
@@ -180,5 +195,29 @@ describe("browser modules", () => {
     files["pages/index.tsx"] = `import { a } from "../lib/a"; export default () => a;`;
     version++;
     assertEquals([await has(), lists], [true, 2]);
+  });
+
+  it("follows an edit on a file system that does not report edits", async () => {
+    const files: Record<string, string> = {
+      "pages/index.tsx": `import { a } from "../lib/a"; export default () => a;`,
+      "lib/a.ts": `export const a = 1;`,
+    };
+    const adapter = {
+      ...denoAdapter,
+      fs: {
+        readFile: (path: string) => Promise.resolve(files[path.replace("/project/", "")]),
+        getUnderlyingAdapter: () => ({
+          getAllSourceFiles: () => Promise.resolve(Object.keys(files).map((path) => ({ path }))),
+        }),
+      },
+    } as unknown as typeof denoAdapter;
+    const scope = { adapter, projectDir: "/project", projectId: "unversioned" };
+    const has = async () => (await getBrowserModules(scope, "lib/a.ts"))!.paths.has("lib/a.ts");
+    using time = new FakeTime();
+
+    assertEquals(await has(), true);
+    files["pages/index.tsx"] = `export default () => null;`;
+    time.now += 31_000;
+    assertEquals(await has(), false);
   });
 });

@@ -217,6 +217,16 @@ describe("modules that pages import", () => {
     );
   });
 
+  it("follows imports in MDX expressions", async () => {
+    assertEquals(
+      await collectPaths({
+        "pages/a.mdx": `# A\n\n<button onClick={() => import ("../ui/B.js")}>Load</button>`,
+        "ui/B.tsx": `export default () => null;`,
+      }),
+      ["pages/a.mdx", "ui/B.tsx"],
+    );
+  });
+
   it("starts at client components when server components are on", async () => {
     assertEquals(
       await collectPaths(appProject(true).files, appProject(true).config, true),
