@@ -1815,10 +1815,10 @@ describe("Renderer release asset cache isolation", () => {
         };
       };
     }).getAllPages = () =>
-      Promise.resolve(["/", ...stalePages, "/docs/[slug]", "about", "/blog", "/blog"]);
+      Promise.resolve(["/", "/index", ...stalePages, "/docs/[slug]", "about", "/blog", "/blog"]);
     (renderer as unknown as {
       pageExists: (slug: string) => Promise<boolean>;
-    }).pageExists = (slug) => Promise.resolve(slug === "/about" || slug === "/blog");
+    }).pageExists = (slug) => Promise.resolve(["/about", "/blog", "/index"].includes(slug));
     (renderer as unknown as {
       createServicesForContext: () => {
         pipeline: {
@@ -1895,7 +1895,7 @@ describe("Renderer release asset cache isolation", () => {
     assertEquals(store.data.has(`${prefix}:page:/about`), true);
     assertEquals(store.data.has(`${prefix}:page:about`), false);
 
-    for (const slug of ["/blog", "/about"]) {
+    for (const slug of ["/blog", "/about", "/index"]) {
       const prewarm = renderRequests.get(slug);
       assertEquals(prewarm?.url?.href, `https://preview.example.test${slug}`);
       assertEquals(prewarm?.request?.url, `https://preview.example.test${slug}`);

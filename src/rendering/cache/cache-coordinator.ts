@@ -12,6 +12,7 @@ import {
 import { cloneCachePayload, parseCachePayload } from "./cache-payload.ts";
 import { MAX_CACHE_TTL_MILLISECONDS } from "#veryfront/cache/backends/ttl.ts";
 import { getErrorMessage } from "#veryfront/errors";
+import { getPageCacheName } from "#veryfront/cache/keys.ts";
 
 /** Default TTL for cache entries (5 minutes) */
 const DEFAULT_CACHE_TTL_MS = 5 * 60 * 1_000;
@@ -249,7 +250,7 @@ export class CacheCoordinator {
   }
 
   async clearSlug(slug: string): Promise<void> {
-    const prefixedSlug = this.buildCacheKey(slug);
+    const prefixedSlug = this.buildCacheKey(getPageCacheName(slug));
 
     if (this.store.deleteByPrefix) {
       await this.store.deleteByPrefix(prefixedSlug);

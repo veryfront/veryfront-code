@@ -3,6 +3,7 @@ import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { scaleMs } from "#veryfront/testing/timing.ts";
 import { MAX_CACHE_TTL_MILLISECONDS } from "#veryfront/cache/backends/ttl.ts";
+import { buildQueryAwareCacheKey } from "#veryfront/cache/keys.ts";
 import type { RenderResult } from "../orchestrator/types.ts";
 import { withTimeoutThrow } from "../utils/stream-utils.ts";
 import { CacheCoordinator } from "./cache-coordinator.ts";
@@ -102,6 +103,22 @@ describe("CacheCoordinator", () => {
 
     assertEquals(stored?.expiresAt, (stored?.storedAt ?? 0) + 1_001);
     assertEquals(stored?.staleUntil, (stored?.expiresAt ?? 0) + 501);
+  });
+
+  it("clears the home page and a page named index apart", async () => {
+    for (const [cleared, kept] of [["", "index"], ["index", ""]] as const) {
+      const coordinator = new CacheCoordinator({ projectId: "names" });
+      for (const slug of [cleared, kept]) {
+        await coordinator.persistResult(makeResult("page"), slug, buildQueryAwareCacheKey(slug));
+      }
+
+      await coordinator.clearSlug(cleared);
+      const hit = async (slug: string) =>
+        (await coordinator.checkCache(slug, buildQueryAwareCacheKey(slug))).cachedResult !==
+          undefined;
+      assertEquals([await hit(cleared), await hit(kept)], [false, true]);
+      await coordinator.destroy();
+    }
   });
 
   it("persists custom response headers in lifecycle cache payloads", async () => {

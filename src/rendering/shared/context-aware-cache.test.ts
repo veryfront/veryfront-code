@@ -2,6 +2,7 @@ import { FakeTime } from "#std/testing/time";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertExists, assertNotStrictEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { buildQueryAwareCacheKey } from "#veryfront/cache/keys.ts";
 import { ContextAwareCacheCoordinator } from "./context-aware-cache.ts";
 import type { CachePayload, CacheStore } from "../cache/types.ts";
 import type { RenderContext } from "../context/render-context.ts";
@@ -554,6 +555,43 @@ describe("rendering/shared/context-aware-cache", () => {
       const afterClear = await cache.checkCache("my-page", ctx);
       assertEquals(afterClear.hit, false);
     });
+
+    for (const [cleared, kept] of [["", "index"], ["index", ""]] as const) {
+      for (const prefix of [true, false]) {
+        it(`clears the page "${cleared}" ${prefix ? "alone" : "without prefix deletion"}`, async () => {
+          const store = createInMemoryStore();
+          if (!prefix) Reflect.deleteProperty(store, "deleteByPrefix");
+          const cache = new ContextAwareCacheCoordinator({ store });
+          const ctx = makeMockCtx();
+          const lookup = (slug: string) =>
+            cache.checkCache(
+              slug,
+              ctx,
+              undefined,
+              buildQueryAwareCacheKey(slug),
+              undefined,
+              "route",
+            );
+          for (const slug of [cleared, kept]) {
+            const result = { html: "page", frontmatter: {}, stream: null };
+            await cache.persistResult(
+              result as any,
+              slug,
+              ctx,
+              undefined,
+              buildQueryAwareCacheKey(slug),
+              undefined,
+              "route",
+            );
+          }
+
+          await cache.clearSlug(cleared, ctx);
+          assertEquals((await lookup(cleared)).hit, false);
+          // Without prefix deletion, every entry of the project expires.
+          assertEquals((await lookup(kept)).hit, prefix);
+        });
+      }
+    }
 
     it("should clear slug without deleteByPrefix (fallback to individual deletes)", async () => {
       // Create a store WITHOUT deleteByPrefix
