@@ -95,6 +95,7 @@ describe("handleEnvCommand", () => {
     );
 
     assertStringIncludes(String(error), "Unknown env subcommand: tokens");
+    assertStringIncludes(String(error), "Usage: veryfront env token --env <name>");
     assertEquals((error as { exitCode?: number }).exitCode, 2);
   });
 
@@ -104,6 +105,7 @@ describe("handleEnvCommand", () => {
     );
 
     assertStringIncludes(String(error), "Environment subcommand is required");
+    assertStringIncludes(String(error), "Usage: veryfront env token --env <name>");
     assertEquals((error as { exitCode?: number }).exitCode, 2);
   });
 });

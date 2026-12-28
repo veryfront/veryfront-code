@@ -1,10 +1,12 @@
 import type { CommandHelp } from "../../help/types.ts";
+import { ENV_SUBCOMMANDS } from "./subcommands.ts";
 
 export const envHelp: CommandHelp = {
   name: "env",
   category: "deploy",
   description: "Mint a short-lived token for a protected environment",
   usage: "veryfront env token --env <name> [options]",
+  subcommands: ENV_SUBCOMMANDS,
   options: [
     {
       flag: "-e, --env, --environment <name>",

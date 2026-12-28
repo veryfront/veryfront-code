@@ -7,6 +7,7 @@ import {
   mintEnvironmentAccessToken,
   parseEnvironmentTokenArgs,
 } from "./command.ts";
+import { ENV_SUBCOMMANDS } from "./subcommands.ts";
 
 export async function handleEnvCommand(
   args: ParsedArgs,
@@ -18,7 +19,7 @@ export async function handleEnvCommand(
       detail: "Environment subcommand is required. Usage: veryfront env token --env <name>",
     });
   }
-  if (subcommand !== "token") {
+  if (!ENV_SUBCOMMANDS.some((command) => command === subcommand)) {
     throw INVALID_ARGUMENT.create({
       detail: `Unknown env subcommand: ${
         String(subcommand)
