@@ -36,6 +36,7 @@ import {
 } from "veryfront/trigger";
 import { handleSchedulesCommand } from "../schedules/handler.ts";
 import { outputTriggerRun, readJsonFile } from "../trigger-utils.ts";
+import { SCHEDULE_SUBCOMMANDS } from "./subcommands.ts";
 
 const REMOTE_SCHEDULE_POLL_INTERVAL_MS = 1_000;
 const REMOTE_SCHEDULE_TIMEOUT_GRACE_MS = 30_000;
@@ -49,7 +50,7 @@ const MAX_TIMER_DELAY_SECONDS = Math.floor(MAX_HOST_TIMER_DELAY_MS / 1_000);
 
 const getScheduleArgsSchema = defineSchema((v) =>
   v.object({
-    action: v.enum(["run", "list", "activate"]).optional(),
+    action: v.enum(SCHEDULE_SUBCOMMANDS).optional(),
     id: v.string().optional(),
     input: v.string().optional(),
     projectDir: v.string().optional(),
