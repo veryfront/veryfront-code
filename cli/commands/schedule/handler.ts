@@ -60,6 +60,7 @@ const getScheduleArgsSchema = defineSchema((v) =>
     action: v.enum(SCHEDULE_SUBCOMMANDS).optional(),
     id: v.string().optional(),
     input: v.string().optional(),
+    cursor: v.string().optional(),
     projectDir: v.string().optional(),
     remote: v.boolean().default(false),
     all: v.boolean().default(false),
@@ -75,6 +76,7 @@ const parseScheduleArgs = createArgParser(ScheduleArgsSchema, {
   action: { keys: ["action"], type: "string", positional: 0 },
   id: { keys: ["id"], type: "string", positional: 1 },
   input: { keys: ["input"], type: "string" },
+  cursor: { keys: ["cursor"], type: "string" },
   projectDir: CommonArgs.projectDir,
   remote: { keys: ["remote"], type: "boolean" },
   all: { keys: ["all"], type: "boolean" },
@@ -518,10 +520,12 @@ async function showStoredScheduleRuns(
   path: string,
   scheduleId: string,
   id: string,
+  cursor?: string,
 ): Promise<void> {
   type SummaryPage =
     operations["listScheduleAgentRunSummaries"]["responses"][200]["content"]["application/json"];
-  const page = await client.get<SummaryPage>(`${path}/${scheduleId}/agent-run-summaries`);
+  const query = cursor === undefined ? "" : `?cursor=${encodeURIComponent(cursor)}`;
+  const page = await client.get<SummaryPage>(`${path}/${scheduleId}/agent-run-summaries${query}`);
   if (!getRunSummaryPage().safeParse(page).success) {
     throw API_CLIENT_ERROR.create({ detail: `Could not read the run history for "${id}".` });
   }
@@ -538,7 +542,9 @@ async function showStoredScheduleRuns(
     );
   }
   if (page.page_info.next) {
-    cliLogger.info("More agent runs are available. Use --json to read the next cursor.");
+    cliLogger.info(
+      "More agent runs are available. Use --json to read the next cursor, then pass it with --cursor <value>.",
+    );
   }
 }
 
@@ -547,6 +553,7 @@ async function manageStoredSchedule(
   action: "pause" | "resume" | "runs" | "delete",
   id: string,
   yes: boolean,
+  cursor?: string,
 ): Promise<void> {
   const config = await resolveConfigWithAuthNoModule(projectDir);
   const client = createApiClient(config, createVeryfrontApiOriginBoundOutboundFetch(config.apiUrl));
@@ -577,7 +584,7 @@ async function manageStoredSchedule(
   if (!parsedId.success) throw unreadable();
   const scheduleId = parsedId.data;
   if (action === "runs") {
-    return await showStoredScheduleRuns(client, path, scheduleId, id);
+    return await showStoredScheduleRuns(client, path, scheduleId, id, cursor);
   }
   const schedulePath = `${path}/${scheduleId}`;
   if (action === "delete") {
@@ -620,6 +627,9 @@ export async function handleScheduleCommand(args: ParsedArgs): Promise<void> {
   trustOperatorConfiguredVeryfrontApiOrigins();
   const opts: ScheduleArgs = parseArgsOrThrow(parseScheduleArgs, "schedule", args);
   const projectDir = opts.projectDir ?? Deno.cwd();
+  if (opts.cursor !== undefined && opts.action !== "runs") {
+    throw INVALID_ARGUMENT.create({ detail: "--cursor is only supported by schedule runs." });
+  }
 
   // Dispatch "list" (also the default when no action is given)
   if (!opts.action || opts.action === "list") {
@@ -649,6 +659,7 @@ export async function handleScheduleCommand(args: ParsedArgs): Promise<void> {
       opts.action,
       opts.id,
       args.yes === true || args.y === true,
+      opts.cursor,
     );
   }
 
