@@ -13,7 +13,9 @@ import { dirname, join } from "#veryfront/compat/path";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
 import {
   __resetPoolForTests,
+  getWorkerPool,
   isSSRIsolationEnabled,
+  WorkerPoolLimitError,
 } from "#veryfront/security/sandbox/worker-pool.ts";
 import { createRenderer } from "../../../src/rendering/index.ts";
 import { resolveSSRFailure } from "../../../src/rendering/ssr-outcome.ts";
@@ -63,8 +65,14 @@ async function inProject(
   });
 }
 
-async function render(projectDir: string, slug: string, isolated: boolean): Promise<string> {
+async function render(
+  projectDir: string,
+  slug: string,
+  isolated: boolean,
+  prepare?: () => void,
+): Promise<string> {
   await setIsolation(isolated);
+  prepare?.();
   const url = new URL(`http://localhost/${slug}`);
   const renderer = await createRenderer({ projectDir, mode: "production" });
   const { html } = await runWithExactSourceIntegrationPolicy(
@@ -86,9 +94,9 @@ function mainOf(html: string): string {
   return main;
 }
 
-async function thrownBy(projectDir: string, slug: string, isolated: boolean): Promise<unknown> {
+async function thrownBy(...args: Parameters<typeof render>): Promise<unknown> {
   try {
-    await render(projectDir, slug, isolated);
+    await render(...args);
   } catch (error) {
     return error;
   }
@@ -228,6 +236,25 @@ export default function Unsupported() { return null; }
         assertEquals((error as Error).message, "page failed", slug);
         assertEquals(resolveSSRFailure(error, { isLocalProject: false }).kind, "server-error");
       }
+    });
+  });
+
+  it("answers as unavailable when the worker pool cannot take the error component", async () => {
+    await inProject({
+      "app/layout.tsx": ROOT_LAYOUT,
+      "app/failing/page.tsx": `export default function Page() { throw new Error("page failed"); }`,
+      "app/failing/error.tsx": `export default function Fails() { return <p>Error</p>; }`,
+    }, async (projectDir) => {
+      const full = new WorkerPoolLimitError("pool_queue_full", "the pool queue is full");
+      const error = await thrownBy(projectDir, "failing", true, () => {
+        const pool = getWorkerPool();
+        const execute = pool.execute.bind(pool);
+        let renders = 0;
+        pool.execute = (...args) =>
+          args[2].type === "render-ssr" && ++renders > 1 ? Promise.reject(full) : execute(...args);
+      });
+      assertEquals(error, full);
+      assertEquals(resolveSSRFailure(error, { isLocalProject: false }).kind, "overloaded");
     });
   });
 
