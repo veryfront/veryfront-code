@@ -341,5 +341,23 @@
       "src/config/schemas/config.schema#getVeryfrontConfigSchema changed": "170114b5be0e",
       "src/data/schemas/data.schema#getDataContextSchema changed": "8add634db848"
     }
+  },
+  {
+    "reason": "Exact worker claim and lease renewal responses require the outcome already returned by the API. Four client facades reference the shared operations declaration.",
+    "migration": "Include outcome when constructing typed exact worker response fixtures: idle or claimed for claimExactAgentWorkerRun; renewed, lease_lost or run_terminal for renewExactAgentWorkerRunLease. Existing response readers can use the typed outcome directly.",
+    "breaks": [
+      "./api/agents#createAgentsApi changed",
+      "./api/execution#createExecutionApi changed",
+      "./api/identity-access#createIdentityAccessApi changed",
+      "./api/runtime#createRuntimeApi changed",
+      "src/api/contract/api.generated#operations changed"
+    ],
+    "digests": {
+      "./api/agents#createAgentsApi changed": "51002ac38e2d",
+      "./api/execution#createExecutionApi changed": "7d6a4c361d5c",
+      "./api/identity-access#createIdentityAccessApi changed": "18e9f3a2bff8",
+      "./api/runtime#createRuntimeApi changed": "c9ed8cbd4f59",
+      "src/api/contract/api.generated#operations changed": "2f8ff12e1f43"
+    }
   }
 ]

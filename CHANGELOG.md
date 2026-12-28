@@ -16,7 +16,10 @@ set claim outcomes to `idle` or `claimed`, and lease renewal outcomes to `renewe
 Affected exports
 
 - `src/api/contract/api.generated#operations changed`
+- `./api/agents#createAgentsApi changed`
+- `./api/execution#createExecutionApi changed`
 - `./api/identity-access#createIdentityAccessApi changed`
+- `./api/runtime#createRuntimeApi changed`
 
 ### Breaking: One name for each setting
 
