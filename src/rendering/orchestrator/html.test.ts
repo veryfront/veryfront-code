@@ -14,7 +14,6 @@ import { unregister } from "#veryfront/extensions/contracts.ts";
 import { CSSProcessorName } from "#veryfront/extensions/css/index.ts";
 import {
   RELEASE_ASSET_DEPENDENCY_IMPORT_MAP_ENV_FLAG,
-  RELEASE_ASSET_MANIFEST_ENV_FLAG,
 } from "#veryfront/release-assets/constants.ts";
 import {
   clearReleaseAssetManifestCache,
@@ -87,11 +86,9 @@ function releaseManifest(): ReleaseAssetManifest {
 }
 
 describe("HTMLGenerator helpers", () => {
-  const originalManifestFlag = getHostEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG);
   const originalDependencyFlag = getHostEnv(RELEASE_ASSET_DEPENDENCY_IMPORT_MAP_ENV_FLAG);
 
   afterEach(() => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, originalManifestFlag ?? "");
     setEnv(RELEASE_ASSET_DEPENDENCY_IMPORT_MAP_ENV_FLAG, originalDependencyFlag ?? "");
     clearReleaseAssetManifestCache();
     clearCSSCache();
@@ -592,7 +589,6 @@ describe("HTMLGenerator helpers", () => {
     });
 
     it("treats an undefined manifest option as absent for full HTML import maps", async () => {
-      setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
       setEnv(RELEASE_ASSET_DEPENDENCY_IMPORT_MAP_ENV_FLAG, "1");
       registerManifestFetcherForRelease(
         "rel-1",

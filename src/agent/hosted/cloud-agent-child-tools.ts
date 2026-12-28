@@ -316,7 +316,6 @@ function getInvokeAgentConfig(
     apiMcpUrl: config.VERYFRONT_MCP_URL,
     studioMcpUrl: config.VERYFRONT_STUDIO_MCP_URL,
     mcpServers: resolveMcpServers(context.options),
-    enableDurableInvokeAgent: config.VERYFRONT_ENABLE_DURABLE_INVOKE_AGENT,
   };
 }
 

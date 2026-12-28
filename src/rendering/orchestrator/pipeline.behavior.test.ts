@@ -28,7 +28,6 @@ import {
 import { __resetStaleMdxEsmRecoveryStateForTests } from "#veryfront/rendering/page-rendering.ts";
 import { cachePageCss, getPageCssCacheKey } from "./css-cache.ts";
 import { cacheCSSAsync, hashCSS } from "#veryfront/html/styles-builder/index.ts";
-import { RELEASE_ASSET_MANIFEST_ENV_FLAG } from "#veryfront/release-assets/constants.ts";
 import {
   clearReleaseAssetManifestCache,
   getReadyManifestForRender,
@@ -180,7 +179,6 @@ async function primeReadyReleaseCssManifest(): Promise<void> {
     () =>
       Promise.resolve({ state: "ready", manifest_version: 1, manifest: releaseManifestWithCss() }),
   );
-  setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
   getReadyManifestForRender("rel-css");
   await new Promise((r) => setTimeout(r, 0));
 }
@@ -202,11 +200,9 @@ function findModuleFailureLog(entries: LogEntry[], path: string): LogEntry | und
 }
 
 describe("RenderPipeline behavior", () => {
-  const originalManifestFlag = getHostEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG);
   const originalLogLevel = getHostEnv("LOG_LEVEL");
 
   afterEach(() => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, originalManifestFlag ?? "");
     Deno.env.delete("VERYFRONT_ENABLE_SERVER_TIMING");
     resetRequestProfiles();
     clearReleaseAssetManifestCache();
