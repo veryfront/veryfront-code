@@ -1204,15 +1204,15 @@ describe("DataFetcher - Comprehensive Tests", () => {
       });
     });
 
-    it("should handle URLs with different protocols (same cache key)", async () => {
+    it("should isolate cached data across protocols", async () => {
       await withProductionContext(async () => {
         let callCount = 0;
 
         const pageModule: PageWithData = {
           default: () => null,
-          getStaticData: () => {
+          getStaticData: ({ url }) => {
             callCount++;
-            return { props: { count: callCount } };
+            return { props: { count: callCount, origin: url.origin } };
           },
         };
 
@@ -1222,21 +1222,28 @@ describe("DataFetcher - Comprehensive Tests", () => {
         const result1 = await fetcher.fetchData(pageModule, context1, "production");
         const result2 = await fetcher.fetchData(pageModule, context2, "production");
 
-        assertEquals(callCount, 1);
+        const cached1 = await fetcher.fetchData(pageModule, context1, "production");
+        const cached2 = await fetcher.fetchData(pageModule, context2, "production");
+
+        assertEquals(callCount, 2);
+        assertEquals(getProp<string>(result1.props, "origin"), context1.url.origin);
+        assertEquals(getProp<string>(result2.props, "origin"), context2.url.origin);
+        assertEquals(cached1, result1);
+        assertEquals(cached2, result2);
         assertEquals(getProp<number>(result1.props, "count"), 1);
-        assertEquals(getProp<number>(result2.props, "count"), 1);
+        assertEquals(getProp<number>(result2.props, "count"), 2);
       });
     });
 
-    it("should handle URLs with different hosts (same cache key)", async () => {
+    it("should isolate cached data across hosts", async () => {
       await withProductionContext(async () => {
         let callCount = 0;
 
         const pageModule: PageWithData = {
           default: () => null,
-          getStaticData: () => {
+          getStaticData: ({ url }) => {
             callCount++;
-            return { props: { count: callCount } };
+            return { props: { count: callCount, origin: url.origin } };
           },
         };
 
@@ -1246,9 +1253,16 @@ describe("DataFetcher - Comprehensive Tests", () => {
         const result1 = await fetcher.fetchData(pageModule, context1, "production");
         const result2 = await fetcher.fetchData(pageModule, context2, "production");
 
-        assertEquals(callCount, 1);
+        const cached1 = await fetcher.fetchData(pageModule, context1, "production");
+        const cached2 = await fetcher.fetchData(pageModule, context2, "production");
+
+        assertEquals(callCount, 2);
+        assertEquals(getProp<string>(result1.props, "origin"), context1.url.origin);
+        assertEquals(getProp<string>(result2.props, "origin"), context2.url.origin);
+        assertEquals(cached1, result1);
+        assertEquals(cached2, result2);
         assertEquals(getProp<number>(result1.props, "count"), 1);
-        assertEquals(getProp<number>(result2.props, "count"), 1);
+        assertEquals(getProp<number>(result2.props, "count"), 2);
       });
     });
 
