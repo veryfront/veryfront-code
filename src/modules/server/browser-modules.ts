@@ -113,6 +113,7 @@ const MAX_ROOTED_PATHS = 1_000;
 /** What starts with a stored root, as in `root + "/lib/a.js"` or `${root}/lib/a.js`. */
 const ROOTED_PATH =
   /(?:(?<![\w$.])([A-Za-z_$][\w$]*)\s{0,20}\+\s{0,20}["'`]|`\$\{([A-Za-z_$][\w$]*)\})\/?([^\s"'`$\\<>?#]+)/g;
+const TOO_DEEP = /call stack/i;
 /** The MDX compiler refuses these files, so the browser cannot load them either. */
 const MDX_LIMIT_ERROR = /\bMDX (?:source|document) exceeds \d+ (?:characters|nodes)\b/;
 /** A CommonJS import in compiled server code. */
@@ -216,14 +217,18 @@ function isUncheckedFile(error: unknown): boolean {
   return false;
 }
 
+/** The data functions of a file cannot be taken out of its code. */
+function isInseparableCode(error: Error): boolean {
+  return error.name === "ServerExportStripError" ||
+    (isVeryfrontError(error) && error.slug === SERVER_ONLY_IN_CLIENT.slug);
+}
+
 /** The browser cannot load the code either, as other errors than a syntax error say. */
 function isUnloadableCode(error: Error): boolean {
-  return error.name === "ServerExportStripError" ||
-    // A data function shares values with the page in a way that cannot be taken apart.
-    (isVeryfrontError(error) && error.slug === SERVER_ONLY_IN_CLIENT.slug) ||
+  return isInseparableCode(error) ||
     // Code nested too deeply for the module lexer, which reports a position, or the parser.
     typeof (error as { idx?: unknown }).idx === "number" ||
-    (error instanceof RangeError && /call stack/i.test(error.message)) ||
+    (error instanceof RangeError && TOO_DEEP.test(error.message)) ||
     MDX_LIMIT_ERROR.test(error.message);
 }
 
@@ -662,6 +667,25 @@ async function parseFileImports(source: string): Promise<FileImports> {
   };
 }
 
+/**
+ * Take the server data functions out of browser code. Null when that is not possible.
+ * Only a client bundle then holds the code, together with everything it imports.
+ */
+async function stripForBrowser(code: string, path: string): Promise<string | null> {
+  try {
+    return await stripServerOnlyExports(code, path, {
+      // As in the browser pipeline: the compiler removes imports that only name types.
+      preserveUnownedUnusedImports: /\.tsx?$/.test(path),
+    });
+  } catch (error) {
+    // Code that is nested too deeply to be parsed is not compiled either.
+    if (error instanceof Error && isInseparableCode(error) && !TOO_DEEP.test(error.message)) {
+      return null;
+    }
+    throw error;
+  }
+}
+
 async function analyzeFile(
   source: string,
   path: string,
@@ -689,14 +713,13 @@ async function analyzeFile(
     );
     code = compiledCode;
   }
-  if (audience === "browser") {
-    code = await stripServerOnlyExports(code, path, {
-      // As in the browser pipeline: the compiler removes imports that only name types.
-      preserveUnownedUnusedImports: /\.tsx?$/.test(path),
-    });
-  }
-  const compiled = await compileForBrowser(code, path);
+  const stripped = audience === "browser" ? await stripForBrowser(code, path) : code;
+  const compiled = await compileForBrowser(stripped ?? code, path);
   let imports = await parseFileImports(compiled);
+  if (stripped === null) {
+    const { addresses, addressPatterns } = imports;
+    imports = { ...NO_IMPORTS, addresses, addressPatterns };
+  }
   if (audience === "server") {
     const required = Array.from(compiled.matchAll(REQUIRE_CALL), (match) => match[2]!);
     imports = { ...imports, specifiers: [...imports.specifiers, ...required] };

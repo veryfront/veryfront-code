@@ -341,6 +341,30 @@ describe("browser modules", () => {
     }
   });
 
+  it("follows only the addresses in code that data functions share", async () => {
+    for (
+      const shared of [
+        `const { a = 1 } = globalThis.settings;
+          export async function getServerData() { return { props: { a } }; }`,
+        `export const { getServerData } = globalThis.settings;`,
+      ]
+    ) {
+      const files = {
+        "components/Box.tsx": `"use client"; import { label } from "../lib/label"; ${shared}
+          export default () => <p>{label}<script type="module" src="/_vf_modules/lib/start.js" />
+            <script type="module">{'import "@/lib/more.js";'}</script></p>;`,
+        "lib/label.ts": `export const label = "";`,
+        "lib/more.ts": `export {};`,
+        "lib/start.ts": `export {};`,
+      };
+      const page = `import Box from "../components/Box"; export default () => <Box />;`;
+      assertEquals(
+        await collectPaths({ ...files, "app/page.tsx": page }, {}, true),
+        ["components/Box.tsx", "lib/more.ts", "lib/start.ts"],
+      );
+    }
+  });
+
   it("lists the other files when the browser cannot load a page", async () => {
     const loader = `export async function getServerData() { return { props: { a } }; }
       export default () => null;`;
