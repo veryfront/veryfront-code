@@ -223,6 +223,8 @@ export class ProjectRunnerProcess {
   private ended = false;
   private memoryBytes: number | undefined = undefined;
   private baselineMemoryBytes: number | undefined = undefined;
+  /** What {@link readDirectMemoryBytes} gave at the first report. */
+  private baselineDirectMemoryBytes: number | undefined = undefined;
   private cpuMicros: number | undefined = undefined;
   private memoryReportDueAt: number | null = null;
   private readonly memoryReportTimeoutMs: number;
@@ -327,9 +329,11 @@ export class ProjectRunnerProcess {
   }
 
   /**
-   * The runner's resident memory as the host reads it now, or undefined when
-   * it cannot. The runner's reports then stay the measure, so a failed read
-   * makes the figure older, never absent.
+   * Resident memory of the process the host started, as the host reads it now,
+   * or undefined when it cannot. A launcher that replaces itself with the
+   * runner makes that the runner; one that stays as its parent makes it the
+   * launcher. This figure therefore only adds to the runner's reports: it can
+   * raise what a runner is charged with, never lower it.
    */
   private readDirectMemoryBytes(): number | undefined {
     const pid = this.child?.pid;
@@ -359,8 +363,8 @@ export class ProjectRunnerProcess {
   }
 
   /**
-   * Resident memory of the runner process in bytes: read by the host where the
-   * system offers it, otherwise as the runner last reported it. Returns
+   * Resident memory of the runner process in bytes: the larger of what it last
+   * reported and what the host reads now, where the system offers that. Returns
    * undefined while there is no connected runner or before its first report.
    * Throws when a connected runner has stopped reporting, whether or not the
    * host can read the figure itself.
@@ -371,12 +375,13 @@ export class ProjectRunnerProcess {
       throw new Error("Project runner stopped reporting its memory");
     }
     if (this.memoryBytes === undefined) return undefined;
-    return this.readDirectMemoryBytes() ?? this.memoryBytes;
+    return Math.max(this.memoryBytes, this.readDirectMemoryBytes() ?? 0);
   }
 
   /**
    * Resident memory the runner process has taken on since it connected, in
-   * bytes: the current figure minus the one it started from. The start is the
+   * bytes: the current figure minus the one it started from, for its reports
+   * and the host's own reading apart, whichever is larger. The start is the
    * runner's first report, which it sends before it creates the worker. Returns undefined while there is no connected runner,
    * and throws when a connected runner has stopped reporting, as
    * {@link readMemoryBytes} does.
@@ -396,11 +401,14 @@ export class ProjectRunnerProcess {
    * so; it is not worth a message of its own while the budget is 512 MiB.
    */
   readMemoryGrowthBytes(): number | undefined {
-    const bytes = this.readMemoryBytes();
-    if (bytes === undefined) return undefined;
+    if (this.readMemoryBytes() === undefined) return undefined;
     // A figure that is smaller than the baseline is memory given back, not
     // growth; the budget is about what a runner has taken on beyond its start.
-    return Math.max(0, bytes - (this.baselineMemoryBytes ?? bytes));
+    const reported = (this.memoryBytes ?? 0) - (this.baselineMemoryBytes ?? 0);
+    const direct = this.baselineDirectMemoryBytes === undefined
+      ? 0
+      : (this.readDirectMemoryBytes() ?? 0) - this.baselineDirectMemoryBytes;
+    return Math.max(0, reported, direct);
   }
 
   /**
@@ -431,9 +439,12 @@ export class ProjectRunnerProcess {
     this.memoryBytes = bytes;
     // The first report is the runner's own start-up cost, which the runtime
     // decides; every later one is measured against it.
-    // A busy host can handle the report late, when the runner already holds
-    // more, so its own reading only ever lowers the baseline.
-    this.baselineMemoryBytes ??= Math.min(bytes, this.readDirectMemoryBytes() ?? bytes);
+    if (this.baselineMemoryBytes === undefined) {
+      this.baselineMemoryBytes = bytes;
+      // A busy host can handle this report late, when the runner already holds
+      // more. The report then is the better figure for the start.
+      this.baselineDirectMemoryBytes = Math.min(bytes, this.readDirectMemoryBytes() ?? bytes);
+    }
     this.cpuMicros = cpuMicros;
     this.memoryReportDueAt = Date.now() + this.memoryReportTimeoutMs;
   }

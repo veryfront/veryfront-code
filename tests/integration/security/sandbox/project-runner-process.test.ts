@@ -365,13 +365,29 @@ describe("project runner process", () => {
       reportBytes: 100 * MIB,
       read: () => {
         if (!readable) throw new Error("unreadable");
-        return 60 * MIB;
+        return 300 * MIB;
       },
     }, (runner) => {
-      assertEquals(runner.readMemoryBytes(), 60 * MIB);
+      assertEquals(runner.readMemoryBytes(), 300 * MIB);
       readable = false;
       assertEquals(runner.readMemoryBytes(), 100 * MIB);
-      assertEquals(runner.readMemoryGrowthBytes(), 40 * MIB);
+      assertEquals(runner.readMemoryGrowthBytes(), 0);
+    });
+  });
+
+  runnerIt("charges a runner for its reports when a launcher stays as its parent", async () => {
+    await withReportingRunner({
+      reportBytes: 700 * MIB,
+      afterwards: `await connection.write(encodeRunnerFrame([${1300 * MIB}, 2000]));`,
+      // The host reads the launcher, which stays small.
+      read: () => 2 * MIB,
+    }, async (runner) => {
+      const deadline = Date.now() + 10_000;
+      while (runner.readMemoryBytes() !== 1300 * MIB && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      assertEquals(runner.readMemoryBytes(), 1300 * MIB);
+      assertEquals(runner.readMemoryGrowthBytes(), 600 * MIB);
     });
   });
 
@@ -389,8 +405,8 @@ describe("project runner process", () => {
     ignore: !isDeno || Deno.build.os !== "linux",
   }, async () => {
     await withReportingRunner({
-      // Far more than the process holds: only the system's figure can be lower.
-      reportBytes: 4096 * MIB,
+      // Less than the process holds: only the system's figure can be higher.
+      reportBytes: MIB,
       afterwards: `globalThis.held = new Uint8Array(200 * 1024 * 1024).fill(1);`,
     }, async (runner) => {
       const deadline = Date.now() + 10_000;
@@ -399,7 +415,8 @@ describe("project runner process", () => {
         await new Promise((resolve) => setTimeout(resolve, 10));
         bytes = runner.readMemoryBytes() ?? 0;
       }
-      assert(bytes >= 200 * MIB && bytes < 4096 * MIB, `read ${bytes}`);
+      assert(bytes >= 200 * MIB, `read ${bytes}`);
+      assert((runner.readMemoryGrowthBytes() ?? 0) >= 199 * MIB);
     });
   });
 
