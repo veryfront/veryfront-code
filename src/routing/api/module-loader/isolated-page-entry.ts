@@ -12,9 +12,13 @@ import {
 /** Page prop carrying each layout's data props, innermost layout first. */
 export const ISOLATED_LAYOUT_PROPS_KEY = "__veryfrontIsolatedLayoutProps";
 
+/** Page prop set when the last wrapper is the route's `loading` component. */
+export const ISOLATED_LOADING_KEY = "__veryfrontIsolatedLoading";
+
 /**
  * Prop carrying the name and message of the error an error page presents. An
- * `Error` cannot cross to the worker, so the entry rebuilds one as `err`.
+ * `Error` cannot cross to the worker, so the entry rebuilds one as `err`, or as
+ * the `error` and `reset` of an App Router error component with `boundary` set.
  */
 export const ISOLATED_ERROR_KEY = "__veryfrontIsolatedError";
 
@@ -24,8 +28,9 @@ export const ISOLATED_ERROR_KEY = "__veryfrontIsolatedError";
  * is the same object for the layout that provides it and the page that reads
  * it. Each module's component is chosen as on the host (`default`, else the
  * first renderable named export; see `selectComponentExport`). The default
- * export renders the page wrapped in its layouts (innermost first); it renders
- * no markup of its own. Specifiers are relative to the page's directory.
+ * export renders the page wrapped in its layouts (innermost first), and all of
+ * that in a Suspense boundary when the last one is the route's `loading`
+ * component; it renders no markup of its own. Specifiers are relative to the page's directory.
  */
 export function createIsolatedPageEntrySource(
   pageSpecifier: string,
@@ -40,7 +45,8 @@ export function createIsolatedPageEntrySource(
   );
   const key = JSON.stringify(ISOLATED_LAYOUT_PROPS_KEY);
   const errorKey = JSON.stringify(ISOLATED_ERROR_KEY);
-  return `import { createElement } from "react";
+  const loadingKey = JSON.stringify(ISOLATED_LOADING_KEY);
+  return `import { createElement, Suspense } from "react";
 ${imports.join("\n")}
 ${classifyComponentExport.toString()}
 const selectComponentExport = ${selectComponentExport.toString()};
@@ -54,16 +60,27 @@ function component(namespace, specifier) {
 }
 const [Page, ...layouts] = [${components.join(", ")}];
 export default function VeryfrontIsolatedPage(props) {
-  const { [${key}]: layoutProps = [], [${errorKey}]: error, ...pageProps } = props;
+  const {
+    [${key}]: layoutProps = [],
+    [${loadingKey}]: loading = false,
+    [${errorKey}]: error,
+    ...pageProps
+  } = props;
   if (error) {
-    pageProps.err = new Error(error.message);
-    pageProps.err.name = error.name;
+    const shown = new Error(error.message);
+    shown.name = error.name;
+    if (error.boundary) Object.assign(pageProps, { error: shown, reset() {} });
+    else pageProps.err = shown;
   }
   let element = createElement(Page, pageProps);
-  for (let index = 0; index < layouts.length; index++) {
+  const Loading = loading ? layouts.at(-1) : undefined;
+  const count = Loading ? layouts.length - 1 : layouts.length;
+  for (let index = 0; index < count; index++) {
     element = createElement(layouts[index], layoutProps[index] ?? {}, element);
   }
-  return element;
+  return Loading
+    ? createElement(Suspense, { fallback: createElement(Loading, {}) }, element)
+    : element;
 }
 `;
 }

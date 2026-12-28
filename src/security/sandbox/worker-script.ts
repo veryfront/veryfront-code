@@ -88,7 +88,11 @@ import {
 import { types as nodeUtilTypes } from "node:util";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
 import { validateDataResult } from "#veryfront/data/data-result-validation.ts";
-import { isDataControlResult, toDataControlResult } from "#veryfront/data/helpers.ts";
+import {
+  findDataControlResult,
+  isDataControlResult,
+  toDataControlResult,
+} from "#veryfront/data/helpers.ts";
 import type { SourceIntegrationPolicyManifest } from "#veryfront/integrations/source-policy.ts";
 import { createBodyReader } from "#veryfront/routing/api/context-builder.ts";
 import {
@@ -3937,8 +3941,9 @@ async function processSSRWorkerRequest(
       let failureError = error;
       let controlResult: WorkerSSRWireError["controlResult"];
       try {
-        if (isDataControlResult(error)) {
-          controlResult = validateDataResult(toDataControlResult(error), "getServerData");
+        const control = findDataControlResult(error);
+        if (control) {
+          controlResult = validateDataResult(toDataControlResult(control), "getServerData");
         }
       } catch (validationError) {
         // Invalid page results fail this request, not the worker protocol.
