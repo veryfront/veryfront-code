@@ -97,9 +97,10 @@ describe("admitted project dispatch ordering", () => {
           attempt_id: body().executionAttemptId,
           request_sha256: JSON.parse(String(init?.body)).request_sha256,
           runtime_configuration: body().runtimeConfiguration,
-          // Advance the observation timer explicitly after dispatch starts.
-          expires_at: new Date(Date.now() + 1_000).toISOString(),
-          execution_expires_at: new Date(Date.now() + 10000).toISOString(),
+          // Admission captures real Date.now before FakeTime is installed.
+          // Leave real-clock headroom, then advance only the observation timer.
+          expires_at: new Date(Date.now() + 60_000).toISOString(),
+          execution_expires_at: new Date(Date.now() + 600_000).toISOString(),
         }));
       },
       dispatch(_source, _selected, _deadline, signal) {
@@ -110,9 +111,9 @@ describe("admitted project dispatch ordering", () => {
       },
     });
     try {
-      await dispatched.promise;
+      await Promise.race([dispatched.promise, work]);
       assertEquals(observations, 0);
-      await time.tickAsync(500);
+      await time.tickAsync(5_000);
       await work;
       assertEquals(admissions, 1);
       assertEquals(observations, 1);
