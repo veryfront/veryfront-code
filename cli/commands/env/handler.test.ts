@@ -210,6 +210,128 @@ describe("veryfront env list", () => {
     }
   });
 
+  it("requests the exact name and prints the matching record in both modes", async () => {
+    const preview = { ...environments[0]!, name: "preview" };
+    const { calls, listDependencies } = mockList([preview]);
+    const args = ["env", "list", "--name", "preview"];
+    const request = {
+      path: "/projects/linked-id/environments",
+      params: { limit: "100", name: "preview" },
+    };
+    setJsonMode(false);
+    const human = await captureConsole(() =>
+      handleEnvCommand(parseCliArgs(args), listDependencies)
+    );
+    assertEquals(calls.at(-1), request);
+    assertEquals(human, {
+      stdout: ["preview  env-1  app.example.test  release release-1"],
+      stderr: [],
+    });
+
+    setJsonMode(true);
+    try {
+      const json = await captureConsole(() =>
+        handleEnvCommand(parseCliArgs([...args, "--json"]), listDependencies)
+      );
+      assertEquals(calls.at(-1), request);
+      assertEquals(json.stderr, []);
+      assertEquals(JSON.parse(json.stdout.join("\n")), {
+        success: true,
+        command: "env",
+        data: { environments: [preview] },
+      });
+    } finally {
+      setJsonMode(false);
+    }
+  });
+
+  it("retains every exact-name match across pages in both modes", async () => {
+    const matches = environments.map((environment) => ({ ...environment, name: "preview" }));
+    const { calls, listDependencies } = mockList([
+      matches[0]!,
+      { ...environments[0]!, id: "other", name: "Preview" },
+      matches[1]!,
+    ]);
+    const args = ["env", "list", "--name", "preview"];
+    setJsonMode(false);
+    const human = await captureConsole(() =>
+      handleEnvCommand(parseCliArgs(args), listDependencies)
+    );
+    assertEquals(human, {
+      stdout: [
+        "preview  env-1  app.example.test  release release-1",
+        "preview  env-2  no active deployment",
+      ],
+      stderr: [],
+    });
+    assertEquals(calls.at(-1), {
+      path: "/projects/linked-id/environments",
+      params: { limit: "100", name: "preview", cursor: "env-1" },
+    });
+    setJsonMode(true);
+    try {
+      const json = await captureConsole(() =>
+        handleEnvCommand(parseCliArgs([...args, "--json"]), listDependencies)
+      );
+      assertEquals(json.stderr, []);
+      assertEquals(JSON.parse(json.stdout.join("\n")), {
+        success: true,
+        command: "env",
+        data: { environments: matches },
+      });
+    } finally {
+      setJsonMode(false);
+    }
+  });
+
+  it("matches case exactly across pages when the API ignores the name filter", async () => {
+    const preview = { ...environments[1]!, name: "preview" };
+    const { calls, listDependencies } = mockList([
+      { ...environments[0]!, name: "Preview" },
+      preview,
+    ]);
+    setJsonMode(false);
+    const human = await captureConsole(() =>
+      handleEnvCommand(parseCliArgs(["env", "list", "--name", "preview"]), listDependencies)
+    );
+    assertEquals(human, { stdout: ["preview  env-2  no active deployment"], stderr: [] });
+    assertEquals(calls.at(-1), {
+      path: "/projects/linked-id/environments",
+      params: { limit: "100", name: "preview", cursor: "env-1" },
+    });
+
+    setJsonMode(true);
+    try {
+      const json = await captureConsole(() =>
+        handleEnvCommand(
+          parseCliArgs(["env", "list", "--name", "missing", "--json"]),
+          listDependencies,
+        )
+      );
+      assertEquals(json.stderr, []);
+      assertEquals(JSON.parse(json.stdout.join("\n")), {
+        success: true,
+        command: "env",
+        data: { environments: [] },
+      });
+    } finally {
+      setJsonMode(false);
+    }
+  });
+
+  it("succeeds with an empty list for an unknown name", async () => {
+    const { calls, listDependencies } = mockList([]);
+    setJsonMode(false);
+    const output = await captureConsole(() =>
+      handleEnvCommand(parseCliArgs(["env", "list", "--name", "missing"]), listDependencies)
+    );
+    assertEquals(calls.at(-1), {
+      path: "/projects/linked-id/environments",
+      params: { limit: "100", name: "missing" },
+    });
+    assertEquals(output, { stdout: ["No environments."], stderr: [] });
+  });
+
   it("prints a clear empty result in both modes", async () => {
     const { listDependencies } = mockList([]);
     setJsonMode(false);

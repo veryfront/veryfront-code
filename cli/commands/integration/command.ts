@@ -30,6 +30,10 @@ const schema = defineSchema((v) =>
       /^(connected|expired|disconnected)(,(connected|expired|disconnected))*$/,
       "--status must be a comma-separated list of connected, expired or disconnected.",
     ).optional(),
+    category: v.string().regex(
+      /^[a-z0-9-]+$/,
+      "--category accepts only lowercase letters, digits and hyphens.",
+    ).optional(),
     kind: v.enum(["read", "write"]).optional(),
     toolName: v.string().min(1).optional(),
     noBrowser: v.boolean().default(false),
@@ -50,6 +54,7 @@ export const parseIntegrationArgs = createArgParser(lazySchema(schema), {
   argumentsFile: { keys: ["args-file"], type: "string" },
   search: { keys: ["search"], type: "string" },
   status: { keys: ["status"], type: "string" },
+  category: { keys: ["category"], type: "string" },
   kind: { keys: ["kind"], type: "string" },
   toolName: { keys: ["tool"], type: "string" },
   noBrowser: { keys: ["no-browser"], type: "boolean" },
@@ -226,7 +231,7 @@ export async function runIntegrationOperation(
   if (options.subcommand === "list") {
     return {
       integrations: await collectIntegrationRows(
-        client.listIntegrations({ search: options.search }),
+        client.listIntegrations({ search: options.search, category: options.category }),
       ),
     };
   }

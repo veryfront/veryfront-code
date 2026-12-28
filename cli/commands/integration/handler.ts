@@ -237,6 +237,7 @@ export async function handleIntegrationCommand(
   allowed(options.argumentsFile !== undefined, ["call"], "--args-file");
   allowed(options.search !== undefined, ["list", "tools"], "--search");
   allowed(options.status !== undefined, ["connections"], "--status");
+  allowed(options.category !== undefined, ["list"], "--category");
   allowed(options.kind !== undefined, ["tools"], "--kind");
   allowed(options.noBrowser || options.redirectUri !== undefined || args.timeout !== undefined, [
     "connect",

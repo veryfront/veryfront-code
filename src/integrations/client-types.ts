@@ -196,7 +196,7 @@ export interface IntegrationClient {
   ): Promise<IntegrationSelectedReadiness>;
   /** Traverse the integration catalog. */
   listIntegrations(
-    options?: { search?: string; sortOrder?: "asc" | "desc" },
+    options?: { search?: string; category?: string; sortOrder?: "asc" | "desc" },
   ): AsyncIterable<IntegrationCatalogEntry>;
   /** Read native connector setup requirements; this does not start consent. */
   getIntegration(integration: string): Promise<IntegrationDetails>;

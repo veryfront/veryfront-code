@@ -508,14 +508,14 @@
     }
   },
   {
-    "reason": "Connection inventory accepts an optional server-side status filter; existing calls keep their parameters and return type.",
-    "migration": "None. The status field is optional and omitted requests are unchanged.",
+    "reason": "IntegrationClient.listIntegrations accepts an optional category filter. Omitting it leaves the catalog query unchanged.",
+    "migration": "None.",
     "compatible": true,
     "breaks": [
       "./integrations#IntegrationClient changed"
     ],
     "digests": {
-      "./integrations#IntegrationClient changed": "98919695a76c"
+      "./integrations#IntegrationClient changed": "d3740f710791"
     }
   }
 ]
