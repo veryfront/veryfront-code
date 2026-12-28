@@ -141,6 +141,10 @@ describe("browser modules", () => {
           "deno.json": `{"importMap":"./maps/a.json"}`,
           "maps/a.json": `{"imports":{"s":"../lib/secret.ts"}}`,
         }],
+        ["an overriding scope", `import v from "#s";`, {
+          "deno.json":
+            `{"imports":{"#s":"@/lib/find.ts"},"scopes":{"./tools/":{"#s":"./lib/secret.ts"}}}`,
+        }],
         ["import equals", `import v = require("../lib/secret");`, {}],
         ["require", `const v = require("../lib/secret");`, {}],
         ["import.meta.resolve", `const v = import.meta.resolve("../lib/secret.ts");`, {}],
@@ -165,6 +169,11 @@ describe("browser modules", () => {
     for (
       const load of [
         `import v from "#unknown";`,
+        `import v from "server/db";`,
+        `import v from "@core/db";`,
+        `import v from "mapped";`,
+        `const here = import.meta.url; const v = new URL("../lib/secret.ts", here);`,
+        "const v = `${import.meta.dirname}/../lib/secret.ts`;",
         `import v from "../lib/%73ecret.ts";`,
         `import v from "lib2/secret";`,
         "const v = (n) => import(`file://${Deno.cwd()}/lib/${n}.ts`);",
@@ -180,12 +189,46 @@ describe("browser modules", () => {
             `import { lazy } from "../lib/lazy"; export default ({ p }) => <i onClick={() => lazy(p)} />;`,
           "lib/lazy.ts": `export const lazy = (path) => import(path);`,
           "lib2/other.ts": `export default 1;`,
+          "src/server/db.ts": `export default 1;`,
+          "tsconfig.json":
+            `{"compilerOptions":{"paths":{"@core\\/*":[/* a */ "packages/core/*"]}}}`,
+          "veryfront.config.ts": `export default { resolve: { importMap: mapFor("mapped") } };`,
           "lib/secret.ts": `export default 1;`,
           "tools/find.ts": `${load} export default v;`,
         });
         assertEquals([...modules.loose], []);
       });
     }
+
+    it("leaves out files that the configured import map names", async () => {
+      const paths = await collectPaths(
+        {
+          ...project,
+          "tools/find.ts": `import v from "s"; export default v;`,
+          "lib/secret.ts": "",
+        },
+        { resolve: { importMap: { imports: { s: "./lib/secret.ts" } } } } as VeryfrontConfig,
+      );
+      assertEquals(
+        [paths.includes("lib/secret.ts"), paths.includes("widgets/Chart.tsx")],
+        [false, true],
+      );
+    });
+
+    it("trusts only declared packages when a config extends another", async () => {
+      const files = {
+        ...project,
+        "tsconfig.json": `{"extends":"./config/base.json"}`,
+        "package.json": `{"name":"myapp","dependencies":{"zod":"^4.0.0","db":"file:./lib"}}`,
+      };
+      for (const [name, isListed] of [["zod", true], ["other", false], ["db", false]] as const) {
+        const { loose } = await collect({
+          ...files,
+          "tools/find.ts": `import v from "${name}"; export default v;`,
+        });
+        assertEquals([name, loose.size > 0], [name, isListed]);
+      }
+    });
 
     it("accepts packages in server code", async () => {
       const { loose } = await collect({

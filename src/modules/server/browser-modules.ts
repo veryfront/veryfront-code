@@ -63,6 +63,7 @@ const IMPORTABLE_FILE = /(?<!\.d)\.(?:tsx?|jsx?|mjs|mdx|json)$/;
 const IMPORT_META_URL = /\bnew URL\(\s*["'`]([^"'`$\\]+)["'`]\s*,\s*import\.meta\.url/g;
 /** The end of any `new URL(path, import.meta.url)`. */
 const IMPORT_META_URL_BASE = /,\s*import\.meta\.url\s*,?\s*\)/g;
+const IMPORT_META_PATH = /\bimport\.meta\b(?!\.(?:main|env|resolve)\b)/g;
 /** `require("./a")` and `import.meta.resolve("./a")`, which only server code can use. */
 const REQUIRE_CALL = /(?<![\w$])(?:require|import\.meta\.resolve)\s*\(/g;
 const REQUIRE_LITERAL =
@@ -122,6 +123,8 @@ interface FileImports {
   prefixes: readonly string[];
   /** Number of computed imports without any fixed start. */
   unknown: number;
+  /** Uses of `import.meta` that can build a path to another file. */
+  metaPaths: number;
   /** True when the file does not compile, so what it imports is not known. */
   unread?: boolean;
 }
@@ -133,6 +136,7 @@ const NO_IMPORTS: FileImports = Object.freeze({
   named: [],
   prefixes: [],
   unknown: 0,
+  metaPaths: 0,
 });
 const UNREAD_IMPORTS: FileImports = Object.freeze({ ...NO_IMPORTS, unread: true });
 const fileImportsCache = new LRUCache<string, FileImports>({ maxEntries: MAX_CACHED_FILES });
@@ -226,7 +230,9 @@ async function parseFileImports(code: string, audience: Audience): Promise<FileI
     // `import(path)` often loads the files that this code names in a string.
     for (const match of code.matchAll(MODULE_PATH_STRING)) named.push(match[2]!);
   }
-  return { specifiers, named, prefixes, unknown };
+  const metaPaths = [...code.matchAll(IMPORT_META_PATH)].length -
+    [...code.matchAll(IMPORT_META_URL)].length;
+  return { specifiers, named, prefixes, unknown, metaPaths };
 }
 
 async function analyzeFile(
@@ -339,6 +345,11 @@ function isExternalSpecifier(specifier: string): boolean {
 /** Files that hold import aliases for server code. */
 const ALIAS_FILE =
   /(?:^|\/)(?:deno\.jsonc?|import_?map\.json|package\.json|[jt]sconfig[^/]*\.json)$/;
+/** A dependency's version in package.json. Local folders are not versions. */
+const PACKAGE_VERSION = /^(?:npm:|[\^~<>=v\s]*\d|\*|latest$|next$)/;
+const FRAMEWORK_PACKAGE = /^(?:veryfront|@veryfront\/.+|react|react-dom)$/;
+/** Settings that can declare aliases in files or ways this module does not read. */
+const INDIRECT_ALIASES = /"(?:extends|workspaces?|links|references)"\s*:|\\u/;
 const ALIAS_ENTRY = /"([^"\n]+)"\s*:\s*(?:\[\s*)?"([^"\n]+)"/g;
 
 interface ServerAlias {
@@ -455,8 +466,14 @@ class BrowserModuleCollector {
   /** Imports that name no known file, by browser file. */
   readonly #unresolved = new Map<string, ReadonlySet<string>>();
   #serverAliases: readonly ServerAlias[] = [];
-  /** Names of the project's top-level folders and scripts. */
-  #topLevelNames: ReadonlySet<string> = new Set();
+  readonly #serverNames = {
+    /** Packages that package.json declares. */
+    packages: new Set<string>(),
+    /** Names of every folder and file, without extensions. */
+    files: new Set<string>(),
+    /** Text of every file that can declare aliases. */
+    config: "",
+  };
   /** Files that must not be added as loose files. Null while entries are followed. */
   #notLoose: ReadonlySet<string> | null = null;
 
@@ -573,42 +590,74 @@ class BrowserModuleCollector {
     const source = await this.#read(path);
     const imports = source === null ? null : await this.#readImports(source, path, audience);
     if (source === null || !imports) return new Set();
-    if (imports.unread) files.unread.push(source);
     const { targets, computed, unresolved } = this.#resolveImports(imports, path);
     if (audience === "browser") return targets;
+    if (imports.unread) {
+      files.unread.push(source);
+      // Any string in a file that does not compile may be an import.
+      for (const [, , text] of source.matchAll(/(["'`])([^"'`\n]{1,500})\1/g)) {
+        for (const file of resolveImport(text!, path, this.#paths, this.#aliases)) {
+          targets.add(file);
+        }
+        this.#resolveServerAliases(text!, targets);
+      }
+    }
 
-    const missing = [...unresolved].filter((specifier) =>
-      !this.#resolveServerAliases(specifier, targets) && !this.#isPackage(specifier)
-    );
+    const missing: string[] = [];
+    for (const specifier of imports.specifiers) {
+      const hasAlias = this.#resolveServerAliases(specifier, targets);
+      if (unresolved.has(specifier) && !hasAlias && !this.#isPackage(specifier)) {
+        missing.push(specifier);
+      }
+    }
     const shared = serverOnly ? 0 : this.#computed.get(path) ?? 0;
     const known = serverOnly ? undefined : this.#unresolved.get(path);
-    if (computed > shared || missing.some((specifier) => !known?.has(specifier))) {
+    const metaPaths = serverOnly ? imports.metaPaths : 0;
+    if (computed + metaPaths > shared || missing.some((specifier) => !known?.has(specifier))) {
       files.computed = true;
     }
     return targets;
   }
 
   async #readServerAliases(): Promise<void> {
-    const paths = [...this.#paths].filter((path) => ALIAS_FILE.test(path));
-    const aliases: ServerAlias[] = [];
-    for (const path of paths) {
+    const configured = this.#input.config?.resolve?.importMap;
+    const aliases: ServerAlias[] = [
+      configured?.imports ?? {},
+      ...Object.values(configured?.scopes ?? {}),
+    ].flatMap((imports) =>
+      Object.entries(imports).map(([key, target]) => ({ key, target, base: "" }))
+    );
+    const texts: string[] = [];
+    const readAliasFile = async (path: string) => {
       const source = await this.#read(path);
-      if (source === null) continue;
+      if (source === null) return;
+      texts.push(source);
       aliases.push(...readServerAliases(source, path));
-    }
+      const { packages } = this.#serverNames;
+      for (const [, name, version] of source.matchAll(ALIAS_ENTRY)) {
+        if (/(?:^|\/)package\.json$/.test(path) && PACKAGE_VERSION.test(version!)) {
+          packages.add(name!);
+        }
+      }
+    };
+    for (const path of this.#paths) if (ALIAS_FILE.test(path)) await readAliasFile(path);
     // `"importMap": "./maps/server.json"` names one more file.
-    for (const { key, target, base } of aliases.filter(({ key }) => key === "importMap")) {
-      const path = normalizeLogicalPath(base + target);
-      const source = key && path && this.#paths.has(path) ? await this.#read(path) : null;
-      if (source !== null) aliases.push(...readServerAliases(source, path!));
+    for (const { key, target, base } of [...aliases]) {
+      const path = key === "importMap" ? normalizeLogicalPath(base + target) : null;
+      if (path && this.#paths.has(path)) await readAliasFile(path);
+    }
+    for (const path of this.#paths) {
+      if (/^veryfront\.config\./.test(path)) texts.push(await this.#read(path) ?? "");
+      for (const name of path.split("/")) this.#serverNames.files.add(name.replace(/\..*$/, ""));
     }
     this.#serverAliases = aliases;
-    this.#topLevelNames = new Set(
-      [...this.#paths].map((path) => path.split("/")[0]!.replace(SERVER_SCRIPT_FILE, "")),
-    );
+    this.#serverNames.config = texts.join("\n");
   }
 
-  /** Add the files that aliases map a specifier to. Returns false when none is found. */
+  /**
+   * Add the files that aliases map a specifier to. An alias can depend on the
+   * importing file, so every match counts. Returns false when none is found.
+   */
   #resolveServerAliases(specifier: string, targets: Set<string>): boolean {
     let found = false;
     for (const alias of this.#serverAliases) {
@@ -625,16 +674,23 @@ class BrowserModuleCollector {
     return found;
   }
 
-  /** True when a specifier can't name a project file, through an alias or a folder. */
+  /** True when a specifier is known not to name a project file. */
   #isPackage(specifier: string): boolean {
+    if (/^(?:(?:https?|npm|node|jsr|data|bun):|\/\/)/.test(specifier)) return true;
     const targets = this.#serverAliases.flatMap((alias) =>
       applyServerAlias(alias, specifier) ?? []
     );
     if (targets.some((target) => /^(?:\.{0,2}\/|@\/|file:)/.test(target))) return false;
     if (targets.some((target) => /^(?:npm|jsr|node|https?):/.test(target))) return true;
     if (!isExternalSpecifier(specifier)) return false;
-    return specifier.includes(":") ||
-      !this.#topLevelNames.has(specifier.replace(/^@/, "").split("/")[0]!);
+
+    const parts = specifier.split("/");
+    const name = parts.slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
+    const { packages, files, config } = this.#serverNames;
+    if (packages.has(name) || FRAMEWORK_PACKAGE.test(name)) return true;
+    // Without a declaration, nothing in the project may hint at an alias or folder.
+    return !files.has(parts[0]!.replace(/^@/, "")) && !config.includes(parts[0]!) &&
+      !INDIRECT_ALIASES.test(config);
   }
 
   /** Add pages and the files that routes load by name. Returns the pages. */
