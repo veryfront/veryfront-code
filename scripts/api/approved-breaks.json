@@ -214,6 +214,26 @@
     }
   },
   {
+    "reason": "The REST SDK no longer describes operations and second names that the Veryfront API has removed.",
+    "migration": "Use the current name listed for each operation in the changelog. The API refuses the old request names and no longer returns the old response names.",
+    "breaks": [
+      "./api/agents#createAgentsApi changed",
+      "./api/execution#createExecutionApi changed",
+      "./api/identity-access#createIdentityAccessApi changed",
+      "./api/runtime#createRuntimeApi changed",
+      "src/api/contract/api.generated#components changed",
+      "src/api/contract/api.generated#operations changed"
+    ],
+    "digests": {
+      "./api/agents#createAgentsApi changed": "51775377f9d9",
+      "./api/execution#createExecutionApi changed": "5133e52e4d46",
+      "./api/identity-access#createIdentityAccessApi changed": "740ca46e079b",
+      "./api/runtime#createRuntimeApi changed": "e87925e6a251",
+      "src/api/contract/api.generated#components changed": "a64052ec9f3c",
+      "src/api/contract/api.generated#operations changed": "5a820c15d4b7"
+    }
+  },
+  {
     "reason": "Environment responses expose the required serving deployment, hostname and domain metadata returned by the API. The shared type graph also changes the digests of the API-key declarations already introduced on main.",
     "migration": "Include active_deployment, hostname and domain_metadata when constructing typed Environment response fixtures. For no serving deployment, hostname or domains, use null, null and [] respectively.",
     "breaks": [

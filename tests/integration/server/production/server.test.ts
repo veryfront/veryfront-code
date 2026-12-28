@@ -306,7 +306,7 @@ describe(
       });
     });
 
-    it("renders App Router loading fallback HTML when a suspended page later errors", async () => {
+    it("returns an uncached error boundary when a loading page later errors", async () => {
       await withTestContext("production-server-app-loading-error", async (context: TestContext) => {
         try {
           await remove(join(context.projectDir, "app"), { recursive: true });
@@ -340,11 +340,14 @@ describe(
         const server = await startServer(context, port, controller.signal);
 
         const res = await fetch(`http://127.0.0.1:${port}/a/b`);
-        assertEquals(res.status, 200);
+        assertEquals(res.status, 500);
         assertMatch(res.headers.get("content-type") ?? "", /text\/html/i);
         const html = await res.text();
-        assertStringIncludes(html, "Loading A...");
-        assertStringIncludes(html, "veryfront-hydration-data");
+        assertMatch(html, />ErrA:<!-- -->boom<\/p>/);
+        assertEquals(html.includes("Loading A..."), false);
+        assertEquals(res.headers.get("etag"), null);
+        assertStringIncludes(res.headers.get("cache-control") ?? "", "no-store");
+        assertEquals(html.includes("veryfront-hydration-data"), false);
 
         controller.abort();
         await server.stop();

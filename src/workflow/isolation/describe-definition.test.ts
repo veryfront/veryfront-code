@@ -37,6 +37,15 @@ function referencesIn(value: unknown): string[] {
 }
 
 describe("describing a workflow", () => {
+  it("refuses a description that is too large once it is part of a message", async () => {
+    const input = { quotes: Array.from({ length: 50 }, () => '"'.repeat(60_000)) };
+    await assertRejects(
+      () => skeletonOf({ id: "large", steps: [step("one", { tool: "registered", input })] }),
+      Error,
+      "Workflow description exceeds",
+    );
+  });
+
   it("refers to every function, schema and tool, and to nothing else", async () => {
     for (const definition of [everyCallbackWorkflow(ignore), dynamicStepsWorkflow(ignore)]) {
       const { message, callables } = await describeWorkflowDefinition(definition, {

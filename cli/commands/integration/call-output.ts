@@ -1,0 +1,66 @@
+import { isDeepStrictEqual } from "node:util";
+import { isRecord, sanitizeLogText } from "veryfront/internal/utils/logger";
+
+function formatText(text: string, indent = ""): string {
+  return text.split(/\r?\n/).map(sanitizeLogText).map((line) => line && indent + line).join("\n");
+}
+
+function formatField(name: string, value: unknown): string {
+  const text = typeof value === "string" ? value : JSON.stringify(value) ?? String(value);
+  return `${sanitizeLogText(name)}: ${sanitizeLogText(text)}`;
+}
+
+function formatRecordRow(record: Record<string, unknown>): string {
+  return Object.entries(record).map(([name, value]) => formatField(name, value)).join(", ") || "{}";
+}
+
+function formatStructuredContent(content: Record<string, unknown>): string[] {
+  // The API can attach an ignored-arguments notice to a wrapped native string.
+  const entries = Object.entries(content);
+  const wrapped = entries.every(([key]) => key === "data" || key === "veryfront_ignored_arguments");
+  return entries.flatMap(([name, value]) => {
+    if (wrapped && name === "data" && typeof value === "string") return [formatText(value)];
+    if (typeof value === "string" && value.includes("\n")) {
+      return [`${sanitizeLogText(name)}:`, formatText(value, "  ")];
+    }
+    if (Array.isArray(value) && value.length > 0 && value.every(isRecord)) {
+      return [
+        `${sanitizeLogText(name)}:`,
+        ...value.map((record) => `  ${formatRecordRow(record)}`),
+      ];
+    }
+    return [formatField(name, value)];
+  });
+}
+
+function mirrorsStructuredContent(text: string, structured: unknown): boolean {
+  if (!isRecord(structured) || !text.trimStart().startsWith("{")) return false;
+  try {
+    return isDeepStrictEqual(JSON.parse(text), structured);
+  } catch {
+    return false;
+  }
+}
+
+function formatContentBlock(block: unknown, structured: unknown): string | undefined {
+  if (isRecord(block) && block.type === "text" && typeof block.text === "string") {
+    if (mirrorsStructuredContent(block.text, structured)) return undefined;
+    return formatText(block.text);
+  }
+  return sanitizeLogText(JSON.stringify(block) ?? String(block));
+}
+
+export function formatIntegrationCallOutput(outcome: unknown): string {
+  if (!isRecord(outcome) || outcome.status !== "success" || !isRecord(outcome.result)) {
+    return JSON.stringify(outcome, null, 2);
+  }
+  const { structuredContent, content } = outcome.result;
+  const lines = isRecord(structuredContent) ? formatStructuredContent(structuredContent) : [];
+  if (Array.isArray(content)) {
+    for (const block of content) {
+      const line = formatContentBlock(block, structuredContent);
+      if (line !== undefined) lines.push(line);
+    }
+  }
+  return lines.length > 0 ? lines.join("\n") : "No result content.";
+}
