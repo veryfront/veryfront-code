@@ -41,6 +41,11 @@ export const integrationHelp: CommandHelp = {
     },
     { flag: "--search <text>", description: "Catalog search or tool-name filter" },
     {
+      flag: "--kind <read|write>",
+      description:
+        "Filter tools by catalog classification; exclude unclassified tools (tools only)",
+    },
+    {
       flag: "--no-browser",
       description: "Return a headless OAuth handoff with --json; requires --redirect-uri",
     },
@@ -61,6 +66,7 @@ export const integrationHelp: CommandHelp = {
     "veryfront integration connections github --json",
     "veryfront integration disconnect github --connection 11111111-1111-4111-8111-111111111111",
     "veryfront integration tools github",
+    "veryfront integration tools github --kind write",
     "veryfront integration status github",
     "veryfront integration status github --project my-app --tool github__get_current_user --json",
     "veryfront integration call github__get_current_user --args '{}' --json",
