@@ -24,6 +24,7 @@ import { generateMarkdownHtml } from "./markdown-html-generator.ts";
 import { validateLexicalPath, validatePath, ValidationPresets } from "#veryfront/security";
 import { requiresIsolatedProjectRuntime } from "#veryfront/security/project-locality.ts";
 import { createSourceSnapshotChangedError } from "#veryfront/errors/source-snapshot-change.ts";
+import { isHiddenPath } from "../request/route-visibility-policy.ts";
 import { markdownPreviewOwnsDocumentPathname } from "../request/ssr/document-ownership.ts";
 import {
   ensurePreviewDocumentSourceSnapshot,
@@ -36,15 +37,6 @@ const logger = serverLogger.component("markdown-preview-handler");
 // Priority 900: between MEDIUM (600) and LOW/SSR (1000)
 const PRIORITY_MARKDOWN_PREVIEW = 900 as HandlerPriority;
 const MAX_DOCUMENT_OWNERSHIP_RECLASSIFICATIONS = 3;
-
-/**
- * Whether a name in the path starts with a dot, however often it is encoded.
- * `.well-known` is public, as for static files.
- */
-function isHiddenPath(path: string): boolean {
-  const decoded = path.replace(/%(?:25)*2e/gi, ".").replace(/%(?:25)*(?:2f|5c)/gi, "/");
-  return decoded.split(/[\\/]/).some((name) => name.startsWith(".") && name !== ".well-known");
-}
 
 export class MarkdownPreviewHandler extends BaseHandler {
   metadata: HandlerMetadata = {
@@ -81,11 +73,15 @@ export class MarkdownPreviewHandler extends BaseHandler {
       projectSlug: ctx.projectSlug,
     });
 
-    return await this.withProxyContext(
+    const result = await this.withProxyContext(
       ctx,
       () => this.renderCurrentMarkdown(req, ctx, filePath, url),
       { requireToken: true },
     );
+    // A hidden path is never a page, as on released sites.
+    return result.continue && isHiddenPath(filePath)
+      ? await new NotFoundHandler().handle(req, ctx)
+      : result;
   }
 
   private async renderCurrentMarkdown(
@@ -171,7 +167,7 @@ export class MarkdownPreviewHandler extends BaseHandler {
           config: ctx.config ?? {},
           adapter: ctx.adapter,
         });
-        if (await pageResolver.pageExists(filePath, { signal: req.signal })) {
+        if (!hidden && await pageResolver.pageExists(filePath, { signal: req.signal })) {
           return this.continue();
         }
 
