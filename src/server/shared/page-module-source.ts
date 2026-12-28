@@ -44,5 +44,6 @@ export async function getBrowserPageCode(
   await ensureDefaultParserContracts();
   return await stripServerOnlyExports(pageModule.code, `${pageModule.slug || "index"}.mdx`, {
     dropServerDestructuring: true,
+    dropContentExports: true,
   });
 }

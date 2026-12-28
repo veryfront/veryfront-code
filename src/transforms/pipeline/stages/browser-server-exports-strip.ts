@@ -86,6 +86,11 @@ export interface StripServerOnlyExportsOptions {
    * browser side effects.
    */
   dropServerDestructuring?: boolean;
+  /**
+   * Drop the exports of a content page that only a hook uses. Safe only for the
+   * code of the page itself, which no other module imports from.
+   */
+  dropContentExports?: boolean;
 }
 
 // This pass runs before compile, so no compile map exists yet. Checked-in build
@@ -587,6 +592,39 @@ function destructuredNames(declaration: Node): string[] {
   );
 }
 
+/**
+ * Remove the hooks from `const { getServerData, other } = { getServerData: …, other: … }`.
+ * Returns the removed values, or null when the value cannot be taken apart.
+ */
+function takeHooksFromLiteral(declarator: Node, isHook: (name: string) => boolean): Node[] | null {
+  const { id: pattern, init: value } = declarator;
+  if (!isNode(pattern) || !isNode(value)) return null;
+  if (pattern.type !== "ObjectPattern" || value.type !== "ObjectExpression") return null;
+  const bound = Array.isArray(pattern.properties) ? pattern.properties.filter(isNode) : [];
+  const given = Array.isArray(value.properties) ? value.properties.filter(isNode) : [];
+  if ([...bound, ...given].some((item) => !isNode(item.key) || item.computed === true)) return null;
+  const isTaken = (item: Node) => isNode(item.value) && patternBoundNames(item.value).some(isHook);
+  const keys = new Set(bound.filter(isTaken).map((item) => exportName(item.key)));
+  if (bound.some((item) => !isTaken(item) && keys.has(exportName(item.key)))) return null;
+  pattern.properties = bound.filter((item) => !isTaken(item));
+  value.properties = given.filter((item) => !keys.has(exportName(item.key)));
+  return given.filter((item) => keys.has(exportName(item.key)));
+}
+
+/** Whether `export const { getServerData, other } = value` takes other exports from one value. */
+function sharesHookValue(statement: Node): boolean {
+  const declaration = statement.declaration;
+  if (statement.type !== "ExportNamedDeclaration" || !isNode(declaration)) return false;
+  const declarators = Array.isArray(declaration.declarations) ? declaration.declarations : [];
+  return declarators.some((declarator) => {
+    if (!isNode(declarator) || !isNode(declarator.id)) return false;
+    if (isNode(declarator.init) && declarator.init.type === "ObjectExpression") return false;
+    const names = patternBoundNames(declarator.id);
+    const hooks = names.filter((name) => SERVER_ONLY_EXPORTS.includes(name));
+    return hooks.length > 0 && hooks.length < names.length;
+  });
+}
+
 /** Write `export const { getServerData, other } = …` as a declaration and an export clause. */
 function separateDestructuredHooks(statement: Node): Node[] {
   const declaration = statement.declaration;
@@ -616,8 +654,15 @@ function separateDestructuredHooks(statement: Node): Node[] {
  * import and export spelling of the same, or one taken out of a value. Adds the
  * local names to `forwarded`, so that what nothing else reads is dropped.
  */
-function stubForwardedHooks(source: Node[], stub: Node, forwarded: Set<string>): Node[] {
+function stubForwardedHooks(
+  source: Node[],
+  stub: Node,
+  forwarded: Set<string>,
+  code: string,
+): Node[] {
   const body = source.flatMap(separateDestructuredHooks);
+  let prefix = "__vfServerOnly_";
+  while (code.includes(prefix)) prefix = `_${prefix}`;
   const bodiless = new Set(
     body.flatMap((statement) =>
       statement.type === "ImportDeclaration" && statement.importKind !== "type"
@@ -630,7 +675,7 @@ function stubForwardedHooks(source: Node[], stub: Node, forwarded: Set<string>):
     SERVER_ONLY_EXPORTS.includes(exportName(specifier.exported) ?? "") &&
     (isNode(statement.source) || bodiless.has(nodeName(specifier.local) ?? ""));
 
-  return body.flatMap((statement) => {
+  const result = body.flatMap((statement) => {
     if (statement.type !== "ExportNamedDeclaration" || statement.exportKind === "type") {
       return [statement];
     }
@@ -643,7 +688,7 @@ function stubForwardedHooks(source: Node[], stub: Node, forwarded: Set<string>):
     const stubs = hooks.flatMap((specifier): Node[] => {
       const local = nodeName(specifier.local);
       if (local && !isNode(statement.source)) forwarded.add(local);
-      const id = { type: "Identifier", name: `__vfServerOnly_${exportName(specifier.exported)}` };
+      const id = { type: "Identifier", name: `${prefix}${exportName(specifier.exported)}` };
       return [
         {
           type: "VariableDeclaration",
@@ -663,8 +708,37 @@ function stubForwardedHooks(source: Node[], stub: Node, forwarded: Set<string>):
       ];
     });
     const others = specifiers.filter((specifier) => !hooks.includes(specifier));
-    return others.length > 0 ? [{ ...statement, specifiers: others }, ...stubs] : stubs;
+    if (others.length > 0) return [{ ...statement, specifiers: others }, ...stubs];
+    const comments = Array.isArray(statement.leadingComments) ? statement.leadingComments : [];
+    stubs[0]!.leadingComments = comments.filter(isJsxPragmaComment);
+    return stubs;
   });
+
+  for (const statement of result) {
+    if (statement.type !== "VariableDeclaration" || !Array.isArray(statement.declarations)) {
+      continue;
+    }
+    for (const declarator of statement.declarations) {
+      if (!isNode(declarator)) continue;
+      const taken = takeHooksFromLiteral(declarator, (name) => forwarded.has(name)) ?? [];
+      for (const value of taken) {
+        for (const name of freeReferencedIdentifiers(value)) forwarded.add(name);
+      }
+    }
+  }
+  return result;
+}
+
+function isJsxPragmaComment(comment: unknown): boolean {
+  return isNode(comment) && typeof comment.value === "string" && comment.value.includes("@jsx");
+}
+
+/** Drop the comments on a declaration that was emptied: they describe removed code. */
+function keepOnlyJsxPragmas(node: Node): void {
+  if (Array.isArray(node.leadingComments)) {
+    node.leadingComments = node.leadingComments.filter(isJsxPragmaComment);
+  }
+  delete node.trailingComments;
 }
 
 /** Whether a node has a scope of its own for `var` and assignments. */
@@ -672,14 +746,57 @@ function isOwnScope(node: Node): boolean {
   return /Function|Method|^Class/.test(node.type);
 }
 
-/** Module-scope assignments to a hook: `export let getServerData; getServerData = …`. */
-function hookAssignments(body: Node[], targets: Set<string>): Node[] {
-  const found: Node[] = [];
+/** Whether a block, loop or catch clause binds one of `names` for itself. */
+function shadowsLexically(node: Node, names: Set<string>): boolean {
+  const declared = node.type === "CatchClause"
+    ? [node.param]
+    : [node.init, node.left, ...(Array.isArray(node.body) ? node.body : [])].flatMap((child) => {
+      if (!isNode(child)) return [];
+      if (child.type === "FunctionDeclaration" || child.type === "ClassDeclaration") {
+        return [child.id];
+      }
+      if (child.type !== "VariableDeclaration" || child.kind === "var") return [];
+      return Array.isArray(child.declarations)
+        ? child.declarations.map((declarator) => isNode(declarator) ? declarator.id : undefined)
+        : [];
+    });
+  return declared.some((id) => isNode(id) && patternBoundNames(id).some((name) => names.has(name)));
+}
+
+function withoutCasts(node: Node): Node {
+  return node.type !== "Identifier" && isNode(node.expression)
+    ? withoutCasts(node.expression)
+    : node;
+}
+
+/**
+ * The module-scope code that gives a hook its value after its declaration, as
+ * in `export let getServerData; getServerData = …`: the node and the key of the
+ * value.
+ */
+function hookAssignments(
+  body: Node[],
+  targets: Set<string>,
+): { node: Node; key: "right" | "init" }[] {
+  const found: { node: Node; key: "right" | "init" }[] = [];
+  const givesOnlyHooks = (target: unknown): boolean => {
+    if (!isNode(target)) return false;
+    const names = patternBoundNames(withoutCasts(target));
+    return names.length > 0 && names.every((name) => targets.has(name));
+  };
   for (const statement of body) {
+    const own = declarationsIn(statement);
     walk(statement, (node) => {
-      if (isOwnScope(node)) return false;
-      if (node.type !== "AssignmentExpression" || !isNode(node.left)) return;
-      if (targets.has(nodeName(node.left) ?? "")) found.push(node);
+      if (isOwnScope(node) || shadowsLexically(node, targets)) return false;
+      if (node.type === "AssignmentExpression" && givesOnlyHooks(node.left)) {
+        found.push({ node, key: "right" });
+      }
+      if (node.type !== "VariableDeclaration" || node.kind !== "var" || own.includes(node)) return;
+      for (const declarator of Array.isArray(node.declarations) ? node.declarations : []) {
+        if (isNode(declarator) && isNode(declarator.init) && givesOnlyHooks(declarator.id)) {
+          found.push({ node: declarator, key: "init" });
+        }
+      }
     });
   }
   return found;
@@ -729,10 +846,15 @@ function emptyServerOnlyHooks(
   };
 
   for (const statement of body) {
-    for (const declaration of declarationsIn(statement)) emptyDeclaration(declaration);
+    const declarations = declarationsIn(statement);
+    const wasChanged: boolean = changed;
+    changed = false;
+    declarations.forEach(emptyDeclaration);
+    if (changed) [statement, ...declarations].forEach(keepOnlyJsxPragmas);
+    changed ||= wasChanged;
   }
-  for (const assignment of hookAssignments(body, targets)) {
-    assignment.right = structuredClone(stubs.init);
+  for (const { node, key } of hookAssignments(body, targets)) {
+    node[key] = structuredClone(stubs.init);
   }
 
   return changed;
@@ -833,7 +955,10 @@ function analyzeModuleScopeDeclarations(
   const destructured: DestructuredModuleScopeDecl[] = [];
 
   for (const statement of body) {
-    if (statement.type === "FunctionDeclaration" || statement.type === "ClassDeclaration") {
+    if (
+      statement.type === "FunctionDeclaration" || statement.type === "ClassDeclaration" ||
+      (statement.type === "TSEnumDeclaration" && !isErasedTypeNode(statement))
+    ) {
       appendNamedModuleScopeDeclaration(statement, decls);
       continue;
     }
@@ -940,7 +1065,8 @@ function freeReferencedIdentifiers(root: Node, excluded?: WeakSet<Node>): Set<st
       if (
         child.type === "FunctionDeclaration" || child.type === "FunctionExpression" ||
         child.type === "ArrowFunctionExpression" || child.type === "ObjectMethod" ||
-        child.type === "ClassMethod" || child.type === "ClassDeclaration" ||
+        child.type === "ClassMethod" || child.type === "ClassPrivateMethod" ||
+        child.type === "ClassDeclaration" ||
         child.type === "ClassExpression" || child.type === "StaticBlock" ||
         child.type === "TSModuleDeclaration"
       ) {
@@ -1277,7 +1403,10 @@ function freeReferencedIdentifiers(root: Node, excluded?: WeakSet<Node>): Set<st
       visitObjectMember(node, scopes);
       return true;
     }
-    if (node.type === "ObjectMethod" || node.type === "ClassMethod") {
+    if (
+      node.type === "ObjectMethod" || node.type === "ClassMethod" ||
+      node.type === "ClassPrivateMethod"
+    ) {
       visitDecorators(node, scopes);
       if (node.computed === true && isNode(node.key)) visit(node.key, scopes);
       visitFunction(node, scopes);
@@ -1337,8 +1466,9 @@ function hookReferencedIdentifiers(body: Node[], targets: Set<string>): Set<stri
   for (const statement of body) {
     for (const declaration of declarationsIn(statement)) collectDeclaration(declaration);
   }
-  for (const assignment of hookAssignments(body, targets)) {
-    if (isNode(assignment.right)) collect(assignment.right);
+  for (const { node, key } of hookAssignments(body, targets)) {
+    const value = node[key];
+    if (isNode(value)) collect(value);
   }
 
   return referenced;
@@ -2062,10 +2192,6 @@ function dropUnusedImportBindings(
   });
 }
 
-function isJsxPragmaComment(comment: unknown): boolean {
-  return isNode(comment) && typeof comment.value === "string" && comment.value.includes("@jsx");
-}
-
 function retainLeadingComments(before: Node[], after: Node[]): Node[] {
   const kept = new Set<Node>(after);
   let orphaned: unknown[] = [];
@@ -2216,8 +2342,11 @@ export async function stripServerOnlyExports(
 
   const isContent = /\.mdx?$/i.test(filePath ?? "");
   if (isContent) body = splitExportedDeclarations(body);
+  if (options.dropServerDestructuring !== true && body.some(sharesHookValue)) {
+    throw new ServerExportStripError(filePath, "it is exported as `export const { … } = …`");
+  }
   const forwarded = new Set<string>();
-  body = stubForwardedHooks(body, stubs.init, forwarded);
+  body = stubForwardedHooks(body, stubs.init, forwarded, code);
 
   const { locals, unhandled } = exportedHookBindings(body);
   if (unhandled.length > 0) {
@@ -2241,7 +2370,9 @@ export async function stripServerOnlyExports(
   // them. Moving this pass back after compile must restore a later
   // unused-import erasure step or revisit that policy.
   const pinned = jsxPragmaBindings(ast);
-  const contentExports = isContent ? contentExportsOf(body, locals) : new Map<Node, Node>();
+  const contentExports = isContent && options.dropContentExports === true
+    ? contentExportsOf(body, locals)
+    : new Map<Node, Node>();
   const declared = body.map((statement) => contentExports.get(statement) ?? statement);
   const exports = new Map([...contentExports].map(([statement, inner]) => [inner, statement]));
   const pruned = retainLeadingComments(
