@@ -1106,6 +1106,10 @@ function refusedEmbedder(options: { status?: number; viaVeryfrontGateway?: boole
 async function indexWithRefusedLogin(
   answers: Array<Record<string, unknown> | Error>,
   options: Parameters<typeof refusedEmbedder>[0] = {},
+  platformIndexWait = {
+    timeoutMs: 40,
+    intervalMs: 5,
+  },
 ) {
   const root = await makeTempDir();
   try {
@@ -1148,7 +1152,7 @@ async function indexWithRefusedLogin(
       published: await publishedForLocalPath(localPath),
       localPath,
       embedder: refused,
-      platformIndexWait: { timeoutMs: 40, intervalMs: 5 },
+      ...(platformIndexWait.timeoutMs ? { platformIndexWait } : {}),
     }).then((receipt) => ({ receipt }), (error: unknown) => ({ error }));
     return { outcome, posts, refusal };
   } finally {
@@ -1190,4 +1194,14 @@ it("does not wait for the platform after any other embedding failure", async () 
     assertEquals("error" in outcome && outcome.error === refusal, true);
     assertEquals(posts, []);
   }
+});
+
+it("reports the refusal at once to a caller that builds the platform's index itself", async () => {
+  const { outcome, posts, refusal } = await indexWithRefusedLogin(
+    [{ index_ready: true }],
+    {},
+    { timeoutMs: 0, intervalMs: 0 },
+  );
+  assertEquals("error" in outcome && outcome.error === refusal, true);
+  assertEquals(posts, []);
 });

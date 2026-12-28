@@ -30,7 +30,11 @@ export interface IndexKnowledgeDocumentInput {
   embedder?: Embedding;
   /** Only the immutable existing-version path may accept a legacy null API checksum. */
   checksumAcknowledgement?: "legacy-null";
-  /** How long and how often to look for the platform's own index when the gateway refuses the login. */
+  /**
+   * Accept the platform's own index when the gateway refuses the login, looking
+   * this long and this often. Only for a caller outside the platform: the hosted
+   * ingest task builds that index, so it must report the refusal at once.
+   */
   platformIndexWait?: { timeoutMs: number; intervalMs: number };
 }
 
@@ -251,7 +255,7 @@ async function readEmptyCanonicalIndexReceipt(
   };
 }
 
-const PLATFORM_INDEX_WAIT = { timeoutMs: 5 * 60_000, intervalMs: 3_000 };
+export const PLATFORM_INDEX_WAIT = { timeoutMs: 5 * 60_000, intervalMs: 3_000 };
 
 /** The Veryfront gateway refused this login. A provider's own 401 does not count. */
 function isGatewayLoginRefusal(error: unknown): boolean {
@@ -284,8 +288,8 @@ async function waitForPlatformIndex(
   input: IndexKnowledgeDocumentInput,
   published: PublishedCanonicalVersion,
   refusal: unknown,
+  { timeoutMs, intervalMs }: { timeoutMs: number; intervalMs: number },
 ): Promise<void> {
-  const { timeoutMs, intervalMs } = input.platformIndexWait ?? PLATFORM_INDEX_WAIT;
   // One signal bounds the requests and the pauses, so a stalled request cannot outlast the wait.
   const timeout = AbortSignal.timeout(timeoutMs);
   const signal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout;
@@ -307,7 +311,7 @@ async function waitForPlatformIndex(
 /**
  * Index the exact published canonical version, never a synthetic RAG document.
  *
- * Returns undefined when the gateway refused this login and the platform
+ * Returns undefined when `platformIndexWait` is set, the gateway refused this login and the platform
  * indexed the version itself: there is then no receipt for a committed request.
  */
 export async function indexKnowledgeDocument(
@@ -353,8 +357,8 @@ export async function indexKnowledgeDocument(
     vectors = await embedder.embedMany(embeddedTexts, { signal });
   } catch (error) {
     signal?.throwIfAborted();
-    if (!isGatewayLoginRefusal(error)) throw error;
-    await waitForPlatformIndex(input, canonicalVersion, error);
+    if (!input.platformIndexWait || !isGatewayLoginRefusal(error)) throw error;
+    await waitForPlatformIndex(input, canonicalVersion, error, input.platformIndexWait);
     return undefined;
   }
   signal?.throwIfAborted();
