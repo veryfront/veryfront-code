@@ -1487,8 +1487,7 @@ function createImportMapPlugin(options: {
   return {
     name: "import-map",
     setup(build) {
-      const filePathOf = importedFilePath(sourceSnapshot);
-      build.onResolve({ filter: /.*/ }, async (args) => {
+      build.onResolve({ filter: /.*/ }, (args) => {
         if (NPM_REACT_SPECIFIER.test(args.path) && linksReact) return undefined;
         if (args.path.startsWith("node:")) {
           // The dependency store plugin decides which built-ins its modules may import.
@@ -1518,11 +1517,11 @@ function createImportMapPlugin(options: {
             }) -> ${projectModuleLabel(absolutePath, projectDir)}`,
           );
 
-          return {
-            path: await filePathOf(absolutePath),
+          return importedFile(sourceSnapshot, {
+            path: absolutePath,
             namespace: "import-map",
             suffix: moduleSuffixOfSpecifier(args.path),
-          };
+          });
         }
 
         if (!resolvedPath) return undefined;
@@ -1582,11 +1581,11 @@ function createImportMapPlugin(options: {
           `Import map resolved: ${args.path} -> ${projectModuleLabel(absolutePath, projectDir)}`,
         );
 
-        return {
-          path: await filePathOf(absolutePath),
+        return importedFile(sourceSnapshot, {
+          path: absolutePath,
           namespace: "import-map",
           suffix: moduleSuffixOfSpecifier(resolvedPath),
-        };
+        });
       });
 
       build.onLoad(
@@ -2208,8 +2207,7 @@ function createProjectAliasPlugin(
   return {
     name: "vf-project-alias",
     setup(build) {
-      const filePathOf = importedFilePath(sourceSnapshot);
-      build.onResolve({ filter: /^@\// }, async (args) => {
+      build.onResolve({ filter: /^@\// }, (args) => {
         const aliasedPath = args.path.slice(2);
         const absolutePath = pathHelper.resolve(projectRoot, modulePathOfSpecifier(aliasedPath));
         if (!isWithinDirectory(projectRoot, absolutePath)) {
@@ -2221,11 +2219,11 @@ function createProjectAliasPlugin(
           return { errors: [{ text: `Project alias escapes project: ${args.path}` }] };
         }
 
-        return {
-          path: await filePathOf(absolutePath),
+        return importedFile(sourceSnapshot, {
+          path: absolutePath,
           namespace: "vf-project-alias",
           suffix: moduleSuffixOfSpecifier(aliasedPath),
-        };
+        });
       });
 
       build.onLoad(
@@ -2256,8 +2254,7 @@ function createAdapterResolvePlugin(
   return {
     name: "vf-adapter-resolve",
     setup(build) {
-      const filePathOf = importedFilePath(sourceSnapshot);
-      build.onResolve({ filter: /^\.\.?\// }, async (args) => {
+      build.onResolve({ filter: /^\.\.?\// }, (args) => {
         if (args.namespace === "http-url" || args.namespace === "import-map") return undefined;
 
         const baseDir = args.importer ? pathHelper.dirname(args.importer) : args.resolveDir;
@@ -2282,11 +2279,11 @@ function createAdapterResolvePlugin(
             args.importer ? projectModuleLabel(args.importer, projectDir) : "stdin"
           }) -> ${projectModuleLabel(absolutePath, projectDir)}`,
         );
-        return {
-          path: await filePathOf(absolutePath),
+        return importedFile(sourceSnapshot, {
+          path: absolutePath,
           namespace: "vf-adapter",
           suffix: moduleSuffixOfSpecifier(args.path),
-        };
+        });
       });
 
       // Wrap the onLoad callback with wrapWithCurrentContext to preserve the
@@ -3170,21 +3167,20 @@ async function buildFromSnapshot(
 }
 
 /**
- * The path of the file an import names, so the module is known under its own
+ * Points an import at the file it names, so the module is known under its own
  * path: a folder's index file resolves its imports from that folder. A path
  * that names no readable file stays as it is, and loading it reports why.
  */
-function importedFilePath(
+async function importedFile<T extends { path: string }>(
   sourceSnapshot: ProjectSourceSnapshot,
-): (path: string) => Promise<string> {
-  return async (path) => {
-    try {
-      return await sourceSnapshot.locate(path) ?? path;
-    } catch {
-      /* expected: loading this path fails with the same error */
-      return path;
-    }
-  };
+  imported: T,
+): Promise<T> {
+  try {
+    return { ...imported, path: await sourceSnapshot.locate(imported.path) ?? imported.path };
+  } catch {
+    /* expected: loading this path fails with the same error */
+    return imported;
+  }
 }
 
 async function readFileWithExtensions(

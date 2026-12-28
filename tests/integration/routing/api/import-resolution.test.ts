@@ -246,7 +246,9 @@ export function GET() { return new Response(String(same.n)); }`,
         const project = await hostedProject(files, { exactReads: true });
         const readFile = project.adapter.fs.readFile;
         project.adapter.fs.readFile = (path) =>
-          readFile(path).catch(() => Promise.reject(missing()));
+          readFile(path).catch(() => {
+            throw missing();
+          });
         return await answer(project);
       };
       const route = { [ROUTE]: routeFor("@/lib/x") };
