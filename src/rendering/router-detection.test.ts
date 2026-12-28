@@ -2,7 +2,11 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { join } from "#veryfront/compat/path";
-import { detectAppRouter, resolveRouterModeForPage } from "./router-detection.ts";
+import {
+  clearRouterDetectionCacheForProject,
+  detectAppRouter,
+  resolveRouterModeForPage,
+} from "./router-detection.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import { makeTempDir, mkdir, writeTextFile } from "#veryfront/testing/deno-compat.ts";
@@ -349,5 +353,74 @@ describe("resolveRouterModeForPage", () => {
     );
 
     assertEquals(result, "app", "explicit router: app wins over a pages/ location");
+  });
+});
+
+describe("router detection cache", () => {
+  /** An adapter whose source and directories the test can change. */
+  function createSourceAdapter(source: string | undefined, directory: "app" | "pages") {
+    const state = { source, directory, reads: 0 };
+    const adapter = {
+      ...failingAdapter,
+      fs: {
+        ...failingAdapter.fs,
+        getSourceSnapshotIdentity: () => state.source,
+        readDir: async function* (path: string) {
+          state.reads += 1;
+          if (path === "/project") {
+            yield { name: state.directory, isFile: false, isDirectory: true, isSymlink: false };
+          } else {
+            yield { name: "index.tsx", isFile: true, isDirectory: false, isSymlink: false };
+          }
+        },
+      },
+    } as RuntimeAdapter;
+    const detect = (projectId: string) =>
+      detectAppRouter("/project", {} as VeryfrontConfig, adapter, { projectId });
+    return { state, detect };
+  }
+
+  it("keeps results per source and reuses them", async () => {
+    const { state, detect } = createSourceAdapter("branch:main", "pages");
+    assertEquals(await detect("per-source"), false);
+    Object.assign(state, { source: "release:1", directory: "app" });
+    assertEquals(await detect("per-source"), true);
+    const { reads } = state;
+    assertEquals(await detect("per-source"), true);
+    state.source = "branch:main";
+    assertEquals(await detect("per-source"), false);
+    assertEquals(state.reads, reads);
+  });
+
+  it("clears every source of one project only", async () => {
+    const { state, detect } = createSourceAdapter("branch:main", "pages");
+    for (const project of ["cleared", "cleared-not"]) {
+      for (const source of ["branch:main", "release:1"]) {
+        state.source = source;
+        assertEquals(await detect(project), false);
+      }
+    }
+    clearRouterDetectionCacheForProject("cleared");
+    state.directory = "app";
+    for (const source of ["branch:main", "release:1"]) {
+      state.source = source;
+      assertEquals(await detect("cleared"), true, source);
+      assertEquals(await detect("cleared-not"), false, source);
+    }
+  });
+
+  it("stores nothing when the source has no name or changes meanwhile", async () => {
+    const unnamed = createSourceAdapter(undefined, "pages");
+    assertEquals(await unnamed.detect("unnamed"), false);
+    unnamed.state.directory = "app";
+    assertEquals(await unnamed.detect("unnamed"), true);
+
+    const changing = createSourceAdapter("branch:main", "pages");
+    const pending = changing.detect("changing");
+    await Promise.resolve();
+    changing.state.source = "release:1";
+    assertEquals(await pending, false);
+    Object.assign(changing.state, { source: "branch:main", directory: "app" });
+    assertEquals(await changing.detect("changing"), true);
   });
 });

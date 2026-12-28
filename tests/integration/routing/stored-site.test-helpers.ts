@@ -18,21 +18,24 @@ function search(paths: string[], pattern: string): string[] {
 
 export interface StoredSite {
   name: string;
-  router: "app" | "pages";
+  /** Left out to let the files decide. */
+  router?: "app" | "pages";
   environment: "production" | "preview";
   files: Record<string, string>;
   /** Release ID or preview branch. */
   source?: string;
+  /** Project that several sources belong to. */
+  project?: string;
 }
 
 export type SiteRequest = (address: string, method?: string) => Promise<Response>;
 
 /** Serve a project stored in the API through the request handlers that open pages. */
 export async function withStoredSite(
-  { name, router, environment, files, source }: StoredSite,
+  { name, router, environment, files, source, project }: StoredSite,
   run: (request: SiteRequest) => Promise<void>,
 ): Promise<void> {
-  const projectSlug = `${name}-${router}-${environment}`;
+  const projectSlug = project ?? `${name}-${router}-${environment}`;
   const projectDir = `/${projectSlug}`;
   const releaseId = source ?? "release-1";
   const branch = source ?? "main";
