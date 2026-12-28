@@ -5,6 +5,8 @@
  */
 
 import { privateJsonParse } from "#veryfront/security/private-json.ts";
+import { testPrivateRegExp } from "#veryfront/security/private-regexp.ts";
+import { readOwnDataProperty } from "#veryfront/security/project-locality.ts";
 import { createPrivateTextDecoder } from "#veryfront/security/private-text.ts";
 import { cancelPrivateStream, getPrivateStreamReader } from "#veryfront/security/private-stream.ts";
 import type {
@@ -183,15 +185,16 @@ export async function readRejectionCode(reply: RunEgressReply): Promise<string |
       if (bytes > REJECTION_BODY_MAX_BYTES) return undefined;
       text += decoder.decode(chunk.value, { stream: true });
     }
-    const parsed = privateJsonParse(text + decoder.decode()) as
-      | { code?: unknown; error?: unknown }
-      | null;
-    if (!parsed || typeof parsed !== "object") return undefined;
-    const nested = parsed.error && typeof parsed.error === "object"
-      ? (parsed.error as { code?: unknown }).code
+    // Read own data properties only: project code may have patched shared
+    // prototypes, and an inherited getter must never see the parsed body.
+    const parsed: unknown = privateJsonParse(text + decoder.decode());
+    const flat = readOwnDataProperty(parsed, "code");
+    const code = typeof flat === "string"
+      ? flat
+      : readOwnDataProperty(readOwnDataProperty(parsed, "error"), "code");
+    return typeof code === "string" && testPrivateRegExp(REJECTION_CODE_PATTERN, code)
+      ? code
       : undefined;
-    const code = typeof parsed.code === "string" ? parsed.code : nested;
-    return typeof code === "string" && REJECTION_CODE_PATTERN.test(code) ? code : undefined;
   } catch {
     return undefined;
   } finally {

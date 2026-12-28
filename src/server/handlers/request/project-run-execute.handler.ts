@@ -3089,10 +3089,14 @@ function createProjectRunObservationMirror(input: {
     // An advisory batch may be lost without losing the lane, unless the rejection
     // says this writer no longer holds authority over the run.
     let fatal = advisory === undefined;
-    function rejectAppend(status: number, code?: string): never {
+    // Classify a rejection from its status alone, before any body is read, so a
+    // writer whose authority was refused is disabled even if the body stalls.
+    function markAppendRejected(status: number): void {
       if (advisory) advisory.rejectedStatus = status;
       if (isProjectRunObservationAuthorityRejection(status)) fatal = true;
       if (fatal) disabled = true;
+    }
+    function rejectAppend(status: number, code?: string): never {
       const suffix = code ? `: ${code}` : "";
       throw new DurableRunEventPersistenceError(
         `Project run observation append failed (${status})${suffix}`,
@@ -3181,12 +3185,11 @@ function createProjectRunObservationMirror(input: {
               continue;
             }
             if (response.status >= 200 && response.status < 300) break;
-            const rejectionCode = last || !isProjectRunObservationTransientStatus(response.status)
-              ? await readRejectionCode(response)
-              : (await cancelAcknowledgementBody(response), undefined);
             if (last || !isProjectRunObservationTransientStatus(response.status)) {
-              rejectAppend(response.status, rejectionCode);
+              markAppendRejected(response.status);
+              rejectAppend(response.status, await readRejectionCode(response));
             }
+            await cancelAcknowledgementBody(response);
             timing.retryWait();
             await waitForProjectRunObservationRetry(attempt, signal);
           }
