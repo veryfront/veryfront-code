@@ -12,6 +12,7 @@ import {
 } from "#veryfront/platform/adapters/veryfront-api-client/ambient-abort.ts";
 import { logger as baseLogger } from "#veryfront/utils";
 import { isFrameworkSourcePath } from "#veryfront/utils/path-utils.ts";
+import { startsWithLiteralName } from "#veryfront/platform/adapters/veryfront-api-client/literal-name.ts";
 import type { FileInfo, ResolveFileOptions } from "../../base.ts";
 import type { ProjectFile } from "../../veryfront-api-client/index.ts";
 import { VeryfrontOperationsBase } from "./base-operations.ts";
@@ -104,6 +105,13 @@ function matchIndexedSearchPattern(
     compareStrings(b.updatedAt, a.updatedAt) || compareStrings(a.path, b.path)
   );
   return sortPathsByExtensionPriority(candidates, EXTENSION_PRIORITY)[0]?.path ?? null;
+}
+
+/** Whether a cached resolution names the requested file, not one a wildcard matched. */
+function isResolutionOf(cached: string, normalizedPath: string): boolean {
+  if (cached === NOT_FOUND_SENTINEL || !normalizedPath.includes("*")) return true;
+  const name = stripKnownExtension(normalizedPath, EXTENSION_PRIORITY);
+  return startsWithLiteralName(cached, name) || startsWithLiteralName(cached, `pages/${name}`);
 }
 
 interface StatIndexSnapshot {
@@ -1039,12 +1047,10 @@ export class StatOperations extends VeryfrontOperationsBase {
         sawSuccessfulSearch = true;
         this.apiSearchCircuitBreaker.recordSuccess();
 
-        const matchedPaths = this.normalizeMatchedPaths(matches);
-        // The search reads a glob character in the name as a wildcard. A file name is literal.
-        const literalPrefix = pattern.replace(/\*$/, "");
-        const normalizedMatches = /[*?]/.test(normalizedPath)
-          ? matchedPaths.filter((match) => match.path.startsWith(literalPrefix))
-          : matchedPaths;
+        // Every pattern is a literal name, followed by `.*` unless it is exact.
+        const literalName = pattern === normalizedPath ? pattern : pattern.slice(0, -1);
+        const normalizedMatches = this.normalizeMatchedPaths(matches)
+          .filter((match) => startsWithLiteralName(match.path, literalName));
         const selected = selectMatch(normalizedMatches, pattern);
         if (selected.found) return selected.path;
         if (selected.exact) continue;
@@ -1370,7 +1376,8 @@ export class StatOperations extends VeryfrontOperationsBase {
       ? undefined
       : await this.cache.getAsync<string>(cacheKey);
     const cached = isScopeInvalidated() ||
-        (cachedCandidate !== undefined && !this.trustCachedResolution(cacheKey, resolveEpoch))
+        (cachedCandidate !== undefined && !this.trustCachedResolution(cacheKey, resolveEpoch)) ||
+        (cachedCandidate !== undefined && !isResolutionOf(cachedCandidate, normalizedPath))
       ? undefined
       : cachedCandidate;
     if (cached === NOT_FOUND_SENTINEL) {

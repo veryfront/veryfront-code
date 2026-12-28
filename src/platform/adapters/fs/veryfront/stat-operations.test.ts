@@ -1271,7 +1271,7 @@ describe("StatOperations", () => {
     assertEquals(await request("token-b", "components/private.tsx"), true);
     assertEquals(searchedTokens, ["token-b"]);
   });
-  it("does not resolve a name with a glob character to another file", async () => {
+  it("treats the requested name as literal text", async () => {
     const files = ["pages/docs/intro.tsx", "pages/a*b.tsx"].map((path) => makeFile(path));
     // The API reads `*` as any characters.
     const searchFiles = (pattern: string) => {
@@ -1288,6 +1288,34 @@ describe("StatOperations", () => {
     }
     assertEquals(await statOps.resolveFile("pages/docs/intro"), "pages/docs/intro.tsx");
     assertEquals(await statOps.resolveFile("pages/a*b"), "pages/a*b.tsx");
+  });
+
+  it("treats the requested name as literal text in cached resolutions", async () => {
+    const files = [makeFile("pages/docs/intro.tsx")];
+    const contentContext = {
+      sourceType: "branch" as const,
+      projectSlug: "test",
+      branch: "main",
+    };
+    const cache = new FileCache({ enabled: true, ttl: 60_000, maxSize: 100 });
+    const statOps = new StatOperations(
+      createMockClient({ listAllFiles: () => Promise.resolve(files) }),
+      cache,
+      new PathNormalizer(),
+      {
+        isProductionMode: () => false,
+        getReleaseId: () => null,
+        getContentContext: () => contentContext,
+        hasCachedFileList: () => Promise.resolve(false),
+        isPersistentCacheInvalidated: () => false,
+      },
+    );
+    const scope = scopeFileOperationCacheKeyPrefix(buildStatCacheKeyPrefix(contentContext));
+    const prefix = `${scope}:resolve:`;
+    await cache.setAsync(`${prefix}pages/docs/*tro`, "pages/docs/intro.tsx");
+    await cache.setAsync(`${prefix}a*b`, "pages/a*b.tsx");
+    assertEquals(await statOps.resolveFile("pages/docs/*tro"), null);
+    assertEquals(await statOps.resolveFile("a*b"), "pages/a*b.tsx");
   });
 
   describe("class", () => {

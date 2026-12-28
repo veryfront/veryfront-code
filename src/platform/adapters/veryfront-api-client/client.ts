@@ -25,6 +25,7 @@ import {
   type UpdateStyleArtifactInput,
   VeryfrontAPIOperations,
 } from "./operations.ts";
+import { startsWithLiteralName } from "./literal-name.ts";
 import { API_CLIENT_ERROR, type VeryfrontAPIConfig, VeryfrontError } from "./types.ts";
 import type {
   DependencyArtifactBuildResultBody,
@@ -975,7 +976,8 @@ export class VeryfrontApiClient {
     context: FileContext = this.getContext(),
     options: { signal?: AbortSignal } = {},
   ): Promise<{ path: string; content: string } | null> {
-    const matches = await this.searchFilesWithContent(`${basePath}.*`, context, options);
+    const matches = (await this.searchFilesWithContent(`${basePath}.*`, context, options))
+      .filter((match) => startsWithLiteralName(match.path, `${basePath}.`));
     if (matches.length === 0) return null;
 
     matches.sort((a, b) => {

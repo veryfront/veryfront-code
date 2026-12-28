@@ -513,6 +513,27 @@ describe("VeryfrontApiClient", () => {
       );
     });
 
+    it("resolves an extensionless name as literal text", async () => {
+      const client = createClient();
+      Object.defineProperty(
+        (client as unknown as { operations: object }).operations,
+        "listBranchFiles",
+        {
+          value: () =>
+            Promise.resolve({
+              files: ["components/Button.tsx", "/components/B*n.tsx"].map((path) => ({
+                path,
+                content: path,
+              })),
+            }),
+        },
+      );
+      const resolve = async (name: string) => (await client.resolveFileWithExtension(name))?.path;
+      assertEquals(await resolve("components/*tton"), undefined);
+      assertEquals(await resolve("components/B*n"), "/components/B*n.tsx");
+      assertEquals(await resolve("components/Button"), "components/Button.tsx");
+    });
+
     it("passes abort signals through extensionless search listing and content fetches", async () => {
       const client = createClient();
       const controller = new AbortController();
