@@ -2498,6 +2498,17 @@ const BUILT_INS = new Set(
     .split(" "),
 );
 
+/**
+ * The file name of an imported module without its extension. One file can be
+ * imported as `@/lib/store` and as `../lib/store.ts`, so the folders are left out.
+ */
+function moduleFileName(source: unknown): string {
+  const path = exportName(source) ?? "";
+  const names = path.replace(/[?#].*$/, "").split("/")
+    .map((name) => name.replace(/\.(?:[cm]?[jt]sx?|mdx?|json)$/, ""));
+  return names.findLast((name) => name !== "" && name !== "index") ?? path;
+}
+
 /** What a part of a module declares for the whole module, and what it uses. */
 function moduleNamesOf(
   part: Node,
@@ -2506,8 +2517,7 @@ function moduleNamesOf(
 ): { names: string[]; used: string[] } {
   if (part.type === "ImportDeclaration") {
     // Two imports from one module share what that module holds.
-    const source = isNode(part.source) ? part.source.value : undefined;
-    return { names: importedBindings(part), used: [`from ${source}`] };
+    return { names: importedBindings(part), used: [`from ${moduleFileName(part.source)}`] };
   }
   const names = declaredNames([isNode(part.declaration) ? part.declaration : part]);
   const used = [...freeReferencedIdentifiers({ type: "Program", body: [part] }, excluded)];

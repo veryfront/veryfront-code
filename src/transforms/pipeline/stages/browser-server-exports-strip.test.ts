@@ -707,16 +707,26 @@ export default function Page() { return null; }`,
     });
 
     it("keeps a value made by a module that the page imports from too", async () => {
-      const result = await stripServerOnlyExports(
-        `import { register, labels } from "./labels.js";
+      for (
+        const [first, second] of [
+          ["./labels.js", "./labels.js"],
+          ["@/lib/labels", "../lib/labels.ts"],
+          ["@/labels", "../labels/index.ts"],
+          ["@/labels.client", "../labels.client.ts"],
+        ]
+      ) {
+        const result = await stripServerOnlyExports(
+          `import { register } from "${first}";
+import { labels } from "${second}";
 const client = register("ready");
 function View({ client }) { return client; }
 export function getServerData() { return { props: { client } }; }
 export default function Page() { return View({ client: labels.join(",") }); }`,
-        "pages/x.jsx",
-      );
+          "pages/x.jsx",
+        );
 
-      assertStringIncludes(result, `register("ready")`);
+        assertStringIncludes(result, `register("ready")`);
+      }
     });
 
     it("keeps an assignment to a hook that runs code or that the page reads", async () => {
