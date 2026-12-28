@@ -49,6 +49,7 @@ export const scheduleHelp: CommandHelp = {
     "The last_run_at field is null if no run start was recorded.",
     'Each line also shows the next fire time in UTC when available, or "none" if Cloud reports none.',
     "In JSON, storedSchedule includes next_run_at when available; it is null for a paused, deleting or completed schedule, when the run limit is reached, or when no next fire can be calculated.",
+    "Listings show the system pause reason when Veryfront reports one. In JSON, storedSchedule.paused_reason is null or omitted when no reason is available.",
     "The CLI returns null for storedSchedule if no match exists and omits it if the lookup is unavailable.",
   ],
   examples: [
