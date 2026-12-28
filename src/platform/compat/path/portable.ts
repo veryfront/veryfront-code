@@ -8,7 +8,6 @@ import {
 } from "../primordials/array.ts";
 
 const apply = Reflect.apply;
-const arraySlice = Array.prototype.slice;
 const regExpExec = RegExp.prototype.exec;
 const stringEndsWith = String.prototype.endsWith;
 const stringIncludes = String.prototype.includes;
@@ -369,22 +368,32 @@ export function portableResolve(
   return normalized;
 }
 
-export function portableRelative(
-  from: string,
-  to: string,
+/**
+ * A plain absolute POSIX path: no `.` or `..` segments, no repeated or
+ * trailing separator and no backslash. Resolving or normalizing it returns
+ * it unchanged.
+ */
+function isPlainPosixAbsolute(path: string): boolean {
+  if (path[0] !== "/") return false;
+  if (path.length === 1) return true;
+  return !includes(path, "\\") &&
+    !includes(path, "//") &&
+    !includes(path, "/./") &&
+    !includes(path, "/../") &&
+    !endsWith(path, "/") &&
+    !endsWith(path, "/.") &&
+    !endsWith(path, "/..");
+}
+
+function plainPosixSegments(path: string): string[] {
+  return path.length === 1 ? [] : apply(stringSplit, slice(path, 1), ["/"]) as string[];
+}
+
+function relativeFromParts(
+  fromParts: readonly string[],
+  toParts: readonly string[],
   windows: boolean,
 ): string {
-  const resolvedFrom = portableResolve([from], windows);
-  const resolvedTo = portableResolve([to], windows);
-  const fromRoot = analyzeRoot(resolvedFrom, windows);
-  const toRoot = analyzeRoot(resolvedTo, windows);
-
-  if (rootKey(fromRoot, windows) !== rootKey(toRoot, windows)) {
-    return resolvedTo;
-  }
-
-  const fromParts = normalizeTail(fromRoot.rest, true);
-  const toParts = normalizeTail(toRoot.rest, true);
   let common = 0;
 
   while (common < fromParts.length && common < toParts.length) {
@@ -401,11 +410,49 @@ export function portableRelative(
   for (let index = common; index < fromParts.length; index++) {
     arrayPush(result, "..");
   }
-  const remainingToParts = apply(arraySlice, toParts, [common]) as string[];
-  for (let index = 0; index < remainingToParts.length; index++) {
-    arrayPush(result, remainingToParts[index]!);
+  for (let index = common; index < toParts.length; index++) {
+    arrayPush(result, toParts[index]!);
   }
   return arrayJoin(result, "/") || ".";
+}
+
+/**
+ * @internal The general relative-path algorithm, without the plain POSIX
+ * fast case. Exported only so tests can check that both agree.
+ */
+export function portableRelativeGeneral(
+  from: string,
+  to: string,
+  windows: boolean,
+): string {
+  const resolvedFrom = portableResolve([from], windows);
+  const resolvedTo = portableResolve([to], windows);
+  const fromRoot = analyzeRoot(resolvedFrom, windows);
+  const toRoot = analyzeRoot(resolvedTo, windows);
+
+  if (rootKey(fromRoot, windows) !== rootKey(toRoot, windows)) {
+    return resolvedTo;
+  }
+
+  return relativeFromParts(
+    normalizeTail(fromRoot.rest, true),
+    normalizeTail(toRoot.rest, true),
+    windows,
+  );
+}
+
+export function portableRelative(
+  from: string,
+  to: string,
+  windows: boolean,
+): string {
+  // Plain absolute POSIX paths are already resolved and normalized, so the
+  // general algorithm would only re-derive the same segments. This is the
+  // common case on the request path (SecureFs and static-file containment).
+  if (!windows && isPlainPosixAbsolute(from) && isPlainPosixAbsolute(to)) {
+    return relativeFromParts(plainPosixSegments(from), plainPosixSegments(to), false);
+  }
+  return portableRelativeGeneral(from, to, windows);
 }
 
 export function portableParse(path: string, windows: boolean): PathObject {
