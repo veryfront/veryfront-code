@@ -96,6 +96,12 @@ describe("ssr-outcome.ts", () => {
     assertEquals(outcome.error.message, "page failed");
   });
 
+  it("keeps a null-prototype page throw from replacing the boundary response", () => {
+    const signal = errorBoundaryRendered("boundary", "hash", Object.create(null));
+    const outcome = resolveSSRFailure(signal, { isLocalProject: false });
+    assertEquals(outcome.kind, "app-router-error-boundary");
+  });
+
   describe("findSSRControlOutcome", () => {
     it("finds a branded redirect through cause and AggregateError nodes", () => {
       const wrapped = new AggregateError([

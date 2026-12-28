@@ -625,9 +625,10 @@ export class SSRHandler extends BaseHandler {
     const failure = rendered.failure;
     // A page isolated rendering cannot serve yet: say which feature, never
     // fall back to a host-rendered error page.
-    const unavailable = failure && "error" in failure
-      ? projectExecutionUnavailableDetail(failure.error)
-      : undefined;
+    const unavailable =
+      failure && failure.kind !== "app-router-error-boundary" && "error" in failure
+        ? projectExecutionUnavailableDetail(failure.error)
+        : undefined;
     if (unavailable !== undefined) {
       return this.projectExecutionUnavailable(req, ctx, new URL(req.url).pathname, unavailable);
     }

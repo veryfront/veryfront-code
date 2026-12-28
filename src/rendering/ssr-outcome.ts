@@ -4,7 +4,7 @@ import {
   getAttachedDataResponseMetadata,
   normalizeDataResponseMetadata,
 } from "#veryfront/data/response-metadata.ts";
-import { VeryfrontError } from "#veryfront/errors";
+import { ensureError, VeryfrontError } from "#veryfront/errors";
 
 export type SSRControlOutcome =
   | ({ kind: "not-found" } & DataResponseMetadata)
@@ -63,7 +63,7 @@ export function errorBoundaryRendered(html: string, ssrHash: string, cause: unkn
   return Object.assign(new Error("app-router-error-boundary-rendered"), {
     errorBoundaryHtml: html,
     errorBoundarySsrHash: ssrHash,
-    errorBoundaryCause: cause instanceof Error ? cause : new Error(String(cause)),
+    errorBoundaryCause: ensureError(cause),
   });
 }
 
