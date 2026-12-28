@@ -1,6 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertMatch, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { integrationHelp } from "../integration/command-help.ts";
 import { INTEGRATION_SUBCOMMANDS } from "../integration/command.ts";
 import {
   extractFishFlags,
@@ -12,6 +13,48 @@ import {
 } from "./command.ts";
 
 describe("Completions Command", () => {
+  describe("integration scope values", () => {
+    it("offers only the declared values after --scope in bash", () => {
+      const script = generateBashCompletions();
+      assertStringIncludes(script, 'if [[ "${COMP_WORDS[COMP_CWORD-1]}" == --scope ]]; then');
+      assertStringIncludes(script, 'COMPREPLY=( $(compgen -W "user project" -- "${cur}") )');
+      assertEquals(script.split("== --scope ]]; then").length, 2);
+    });
+
+    it("declares a scope value action in zsh", () => {
+      assertMatch(generateZshCompletions(), /--scope\[[^\]\n]*\]:scope:\(user project\)/);
+    });
+
+    it("requires a scope argument and disables file candidates in fish", () => {
+      const line =
+        generateFishCompletions().split("\n").find((line) =>
+          line.includes("__fish_seen_subcommand_from integration") && line.includes("-l 'scope'")
+        ) ?? "";
+      assertStringIncludes(line, " -r -f -a 'user project'");
+    });
+
+    it("reads candidates from the help declaration in every shell", () => {
+      const option = integrationHelp.options!.find((option) => option.flag.startsWith("--scope "))!;
+      const original = option.flag;
+      try {
+        option.flag = "--scope <workspace|account>";
+        for (
+          const generate of [
+            generateBashCompletions,
+            generateZshCompletions,
+            generateFishCompletions,
+          ]
+        ) {
+          const script = generate();
+          assertStringIncludes(script, "workspace account");
+          assertEquals(script.includes("user project"), false);
+        }
+      } finally {
+        option.flag = original;
+      }
+    });
+  });
+
   describe("shellEscape", () => {
     it("escapes backslashes", () => {
       assertEquals(shellEscape("a\\b"), "a\\\\b");
