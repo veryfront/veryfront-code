@@ -209,6 +209,49 @@ describe("VeryfrontFSAdapter", () => {
     }
   });
 
+  describe("published config file", () => {
+    const openRelease = async (files: Array<{ path: string; content: string }>) => {
+      const adapter = createAdapter({
+        veryfront: {
+          apiBaseUrl: "https://api.example.com",
+          apiToken: "test-token",
+          projectSlug: "test-project",
+          cache: { enabled: true, ttl: 60_000 },
+        },
+      });
+      const internals = adapter as unknown as {
+        initialized: boolean;
+        contentContext: unknown;
+        readOps: { readTextFile(path: string): Promise<string> };
+      };
+      internals.initialized = true;
+      internals.contentContext = {
+        sourceType: "release",
+        projectSlug: "test-project",
+        releaseId: "rel_1",
+      };
+      seedCachedFiles(adapter, files);
+      let reads = 0;
+      internals.readOps.readTextFile = () => {
+        reads++;
+        return Promise.reject(Object.assign(new Error("Not Found"), { code: "ENOENT" }));
+      };
+      const error = await assertRejects(() => adapter.readTextFile("veryfront.config.ts"));
+      adapter.dispose();
+      return { reads, error: error as { code?: string; status?: number; cause?: unknown } };
+    };
+
+    it("is read twice and then refused when the release lists it", async () => {
+      const { reads, error } = await openRelease([{ path: "veryfront.config.ts", content: "" }]);
+      assertEquals([reads, error.status, error.cause], [2, 502, undefined]);
+    });
+
+    it("is missing when the release doesn't list it", async () => {
+      const { reads, error } = await openRelease([{ path: "pages/index.tsx", content: "" }]);
+      assertEquals([reads, error.code], [1, "ENOENT"]);
+    });
+  });
+
   describe("credential-bearing read dispatch", () => {
     it("does not expose the adapter to a project-mutated recovery hook", async () => {
       const adapter = createAdapter();

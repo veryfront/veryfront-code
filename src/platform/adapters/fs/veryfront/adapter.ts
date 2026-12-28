@@ -20,7 +20,7 @@ import {
   startSharedInitialization,
 } from "../../shared-initialization.ts";
 import { createHash, type Hash } from "node:crypto";
-import { createError, toError } from "#veryfront/errors";
+import { createError, NETWORK_ERROR, toError } from "#veryfront/errors";
 import type {
   CacheStats,
   ContentSource,
@@ -2035,6 +2035,53 @@ export class VeryfrontFSAdapter implements FSAdapter {
     await joinSharedInitialization(flight, signal);
   }
 
+  /**
+   * The release's file list decides whether a config file is missing. A failed
+   * read alone would replace the project's own config with the defaults.
+   */
+  async #readPublishedConfig<T>(path: string, read: () => Promise<T>): Promise<T> {
+    try {
+      return await read();
+    } catch (error) {
+      const context = this.getEffectiveContentContext();
+      const configPath = this.normalizer.normalize(path);
+      if (
+        !context || context.sourceType === "branch" || !isNotFoundLikeError(error) ||
+        !IntrinsicReflectApply(ArrayPrototypeSome, VERYFRONT_CONFIG_FILES, [
+          (candidate: string) => candidate === configPath,
+        ])
+      ) {
+        throw error;
+      }
+
+      const files = (await this.getCachedFileListAsync<{ path: string }>(
+        "No file list for a published config read",
+        "Published config file list",
+        "published-config-miss",
+        { waitForWarmup: true, contentContext: context },
+      ))?.files;
+      const isListed = files && IntrinsicReflectApply(ArrayPrototypeSome, files, [
+        (file: { path: string }) => file.path === configPath,
+      ]);
+      if (isListed === false) throw error;
+      if (isListed) {
+        try {
+          return await read();
+        } catch (retryError) {
+          if (!isNotFoundLikeError(retryError)) throw retryError;
+        }
+      }
+      logger.error("Published config could not be read", {
+        projectSlug: this.projectSlug,
+        releaseId: context.releaseId,
+        configPath,
+        isListed: isListed === true,
+      });
+      // Without the 404 as its cause: callers take that for a missing config.
+      throw NETWORK_ERROR.create({ detail: `Could not read ${configPath}` });
+    }
+  }
+
   #isConfigAbsentFromCurrentListing(path: string, recoveryScope: string): boolean {
     const files = this.#sourceSnapshotFiles;
     const snapshotAge = currentTime() - this.sourceSnapshotCheckedAt;
@@ -3275,7 +3322,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
     await this.#ensureInitialized(options.signal);
     return this.#withBranchSnapshotRecovery(
       path,
-      () => this.readOps.readTextFile(path, options),
+      () => this.#readPublishedConfig(path, () => this.readOps.readTextFile(path, options)),
       { signal: options.signal },
     );
   }
@@ -3298,7 +3345,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
     await this.#ensureInitialized(options.signal);
     return this.#withBranchSnapshotRecovery(
       path,
-      () => this.readOps.readTextFile(path, options),
+      () => this.#readPublishedConfig(path, () => this.readOps.readTextFile(path, options)),
       { signal: options.signal },
     );
   }
