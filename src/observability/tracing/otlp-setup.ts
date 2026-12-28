@@ -216,7 +216,7 @@ function hasInvalidSpanContext(span: Span): boolean {
   try {
     const context = span.spanContext();
     return context.traceId === INVALID_TRACE_ID && context.spanId === INVALID_SPAN_ID;
-  } catch (_) {
+  } catch {
     return false;
   }
 }
