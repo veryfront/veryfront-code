@@ -12,6 +12,17 @@ import type { ExecutorHttpInstall } from "#veryfront/agent/hosted/executor-runti
 import { csrfMutationHeadersFor } from "#veryfront/security/csrf/browser-mutation-headers.ts";
 import { mkdir, remove, writeTextFile } from "#veryfront/testing/deno-compat.ts";
 import { cleanupBundler } from "#veryfront/rendering/cleanup.ts";
+import { isDeno } from "#veryfront/platform/compat/runtime.ts";
+import { __setProjectBuildLimiterForTests } from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
+import { __resetPoolForTests } from "#veryfront/security/sandbox/worker-pool.ts";
+import {
+  getProjectReact,
+  getReactDOMServer,
+} from "#veryfront/react/compat/ssr-adapter/server-loader.ts";
+
+// Deno's browser renderer owns a process-lifetime MessageChannel. Node must
+// load its renderer inside the fixture's environment, alongside its JSX runtime.
+if (isDeno) await Promise.all([getProjectReact(), getReactDOMServer()]);
 
 const origin = "https://installed.example.test";
 const allowedOrigin = "https://client.example.test";
@@ -58,6 +69,42 @@ describe("installed HTTP application surfaces", () => {
        export async function POST(ctx) { return Response.json({ method: "POST", body: await ctx.request.text() }); }`,
     );
     await writeTextFile(
+      `${projectDir}/pages/api/stream.ts`,
+      `const streams = new Map();
+       export function GET(ctx) {
+         const id = ctx.query.get("id");
+         const action = ctx.query.get("action");
+         if (action === "state") {
+           const { emitted, closed, canceled, reason } = streams.get(id);
+           return Response.json({ emitted, closed, canceled, reason });
+         }
+         if (action === "finish") {
+           const state = streams.get(id);
+           for (const chunk of ["second café\\n", "last\\n"]) {
+             state.controller.enqueue(new TextEncoder().encode(chunk));
+             state.emitted++;
+           }
+           state.controller.close();
+           state.closed = true;
+           return new Response(null, { status: 204 });
+         }
+         const state = { emitted: 0, closed: false, canceled: false, reason: null };
+         streams.set(id, state);
+         const body = new ReadableStream({
+           start(controller) {
+             state.controller = controller;
+             controller.enqueue(new TextEncoder().encode("first\\n"));
+             state.emitted++;
+           },
+           cancel(reason) {
+             state.canceled = true;
+             state.reason = reason;
+           }
+         });
+         return new Response(body, { status: 206, headers: { "content-type": "text/plain; charset=utf-8" } });
+       }`,
+    );
+    await writeTextFile(
       `${projectDir}/middleware.ts`,
       `export default async function middleware(ctx, next) {
         const response = await next();
@@ -82,6 +129,8 @@ describe("installed HTTP application surfaces", () => {
         "#veryfront/server/runtime-handler/project-isolation.ts"
       );
       projectIsolation.shutdown();
+      await __resetPoolForTests();
+      __setProjectBuildLimiterForTests(undefined)?.close();
       await cleanupBundler();
       if (projectDir) await remove(projectDir, { recursive: true });
     }
@@ -152,6 +201,85 @@ describe("installed HTTP application surfaces", () => {
       Error,
       "Synthetic caller abort",
     );
+  });
+
+  it("delivers the first API chunk before the fixture emits the rest", async () => {
+    const url = `${origin}/api/stream?id=complete`;
+    // This deadline fails a buffering regression instead of leaving the suite hung.
+    const caller = new AbortController();
+    const deadline = setTimeout(() => caller.abort(new Error("Stream did not progress")), 10_000);
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    try {
+      const response = await runtime.handle(new Request(url, { signal: caller.signal }));
+      assertEquals(response.status, 206);
+      assertEquals(response.headers.get("content-type"), "text/plain; charset=utf-8");
+      assertEquals(response.headers.get("x-installed-middleware"), "applied");
+      assert(response.body);
+      reader = response.body.getReader();
+      const first = await reader.read();
+      assertEquals(first.done, false);
+      const decoder = new TextDecoder();
+      let body = decoder.decode(first.value, { stream: true });
+      assertEquals(body, "first\n");
+      const state = await runtime.handle(
+        new Request(`${url}&action=state`, { signal: caller.signal }),
+      );
+      assertEquals(await state.json(), {
+        emitted: 1,
+        closed: false,
+        canceled: false,
+        reason: null,
+      });
+      const finish = await runtime.handle(
+        new Request(`${url}&action=finish`, { signal: caller.signal }),
+      );
+      assertEquals(finish.status, 204);
+      await finish.arrayBuffer();
+      while (true) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        body += decoder.decode(chunk.value, { stream: true });
+      }
+      body += decoder.decode();
+      assertEquals(body, "first\nsecond café\nlast\n");
+    } finally {
+      clearTimeout(deadline);
+      await reader?.cancel();
+      reader?.releaseLock();
+    }
+  });
+
+  it("propagates mid-stream body cancellation to the fixture producer", async () => {
+    const url = `${origin}/api/stream?id=cancel`;
+    const caller = new AbortController();
+    const deadline = setTimeout(() => caller.abort(new Error("Stream did not cancel")), 10_000);
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    try {
+      const response = await runtime.handle(new Request(url, { signal: caller.signal }));
+      assertEquals(response.status, 206);
+      assertEquals(response.headers.get("x-installed-middleware"), "applied");
+      assert(response.body);
+      reader = response.body.getReader();
+      const first = await reader.read();
+      assertEquals(first.done, false);
+      assertEquals(new TextDecoder().decode(first.value), "first\n");
+      await reader.cancel("Caller stopped reading");
+      assertEquals(await reader.read(), { done: true, value: undefined });
+      const state = await runtime.handle(
+        new Request(`${url}&action=state`, { signal: caller.signal }),
+      );
+      assertEquals(await state.json(), {
+        emitted: 1,
+        closed: false,
+        canceled: true,
+        reason: "Caller stopped reading",
+      });
+    } finally {
+      clearTimeout(deadline);
+      await reader?.cancel();
+      reader?.releaseLock();
+    }
+    // The following close case also verifies settlement after this cancellation.
   });
 
   it("settles on close, closes idempotently and rejects later requests", async () => {

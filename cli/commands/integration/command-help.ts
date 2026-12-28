@@ -39,7 +39,7 @@ export const integrationHelp: CommandHelp = {
     { flag: "--search <text>", description: "Catalog search or tool-name filter" },
     {
       flag: "--no-browser",
-      description: "Return a headless OAuth handoff without waiting or claiming connection",
+      description: "Return a headless OAuth handoff with --json; requires --redirect-uri",
     },
     {
       flag: "--redirect-uri <uri>",
@@ -63,13 +63,15 @@ export const integrationHelp: CommandHelp = {
     "veryfront integration connect github --no-browser --redirect-uri veryfront:callback --json",
   ],
   notes: [
+    "Connect prints the integration, scope, outcome and next command. OAuth --no-browser requires --json before a handoff is created.",
     "Get prints a summary with setup step titles, environment variable names and tool count. Use --json for full catalog details.",
-    "List and tools print one line per result. Use --json for the complete structured response.",
+    "List and tools print one line per result. Tools marked [write] change data; [unknown] means classification is unavailable. Use --json for the complete structured response.",
     "Requires an existing platform login or trusted API credential; this command does not launch a second platform login.",
     "Calls run once. No automatic tool replay or execution after connect.",
     "Connections print one line per ID, scope and status. Use --json for the complete connection rows.",
     "Successful call results use readable text by default. Use --json for the full result envelope.",
     "Status without --tool shows connectivity for the requested scope and one line per connection. Use --json for the full result.",
+    "Status with --tool shows the selection, account, local eligibility, blockers and pending checks. It does not contact the provider.",
     "Status and connection inventory describe observed connectivity, not provider permissions or executable readiness.",
     "Non-OAuth integrations return catalog setup requirements for the existing project environment workflow.",
     "expires_at is the one-time browser handoff deadline, not the duration of provider consent. Headless URLs are sensitive and cannot use --output.",

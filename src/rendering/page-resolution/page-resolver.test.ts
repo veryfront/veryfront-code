@@ -11,7 +11,7 @@ import { PageResolver } from "./page-resolver.ts";
 import { VeryfrontError } from "#veryfront/errors";
 import {
   clearRouterDetectionCacheForProject,
-  primeRouterDetectionCache,
+  detectAppRouter,
 } from "#veryfront/rendering/router-detection.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
@@ -99,7 +99,7 @@ describe("rendering/page-resolution/page-resolver", () => {
     });
 
     it("should accept optional projectId", async () => {
-      // The router-detection cache is keyed by projectId, so a primed entry is
+      // The router-detection cache is keyed by projectId, so an earlier result is
       // the observable proof that the constructor kept the identity.
       const adapter = createMockAdapter(
         {
@@ -111,9 +111,14 @@ describe("rendering/page-resolution/page-resolver", () => {
       const config = createMockConfig();
       clearRouterDetectionCacheForProject("my-project");
       clearRouterDetectionCacheForProject("/project");
-      primeRouterDetectionCache("my-project", "app");
 
       try {
+        const appAdapter = createMockAdapter(
+          { "/project": [{ name: "app", isFile: false, isDirectory: true }] },
+          ["/project/app"],
+        );
+        await detectAppRouter("/project", config, appAdapter, { projectId: "my-project" });
+
         const resolver = new PageResolver({
           projectDir: "/project",
           projectId: "my-project",
@@ -134,7 +139,7 @@ describe("rendering/page-resolution/page-resolver", () => {
         assertEquals(
           await withoutProjectId.getRouterMode(),
           "pages",
-          "a resolver without projectId must not read another project's primed detection",
+          "a resolver without projectId must not read another project's detection",
         );
       } finally {
         clearRouterDetectionCacheForProject("my-project");

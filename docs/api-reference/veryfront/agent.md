@@ -302,9 +302,10 @@ import {
 
 #### Classes
 
-| Name                          | Description | Source                                                                                               |
-| ----------------------------- | ----------- | ---------------------------------------------------------------------------------------------------- |
-| `ConversationRunEventEncoder` |             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/agent/conversation/run-events.ts) |
+| Name                                   | Description                                                                    | Source                                                                                                      |
+| -------------------------------------- | ------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
+| `ConversationRunEventEncoder`          |                                                                                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/agent/conversation/run-events.ts)        |
+| `ExternalAgentWorkerRunLeaseLostError` | A session update was refused because the worker no longer holds the run lease. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/agent/service/external-worker-client.ts) |
 
 #### Types
 

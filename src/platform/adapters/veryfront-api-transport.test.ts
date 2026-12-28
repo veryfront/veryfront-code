@@ -9,7 +9,12 @@ import {
   assertThrows,
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { observeFetchRequestInit, withMockFetch } from "#veryfront/testing/mock-fetch.ts";
+import {
+  installMockFetch,
+  observeFetchRequestInit,
+  restoreMockFetch,
+  withMockFetch,
+} from "#veryfront/testing/mock-fetch.ts";
 import { MAX_VERYFRONT_API_RETRIES } from "#veryfront/utils/config-resource-limits.ts";
 import {
   createCanonicalVeryfrontApiTransport,
@@ -18,7 +23,12 @@ import {
   readVeryfrontApiProblem,
   type TransportRetryConfig,
 } from "./veryfront-api-transport.ts";
-import { installMockFetch, restoreMockFetch } from "#veryfront/testing/mock-fetch.ts";
+
+function rejectAbort(signal: AbortSignal, reject: (reason: Error) => void): void {
+  const reason: unknown = signal.reason;
+  assertInstanceOf(reason, Error);
+  reject(reason);
+}
 
 const baseConfig = {
   baseUrl: "https://api.example.com",
@@ -57,7 +67,7 @@ describe("Project API failure diagnostics", () => {
           return new Promise<Response>((_resolve, reject) => {
             const signal = init?.signal;
             assertExists(signal);
-            signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+            signal.addEventListener("abort", () => rejectAbort(signal, reject), { once: true });
           });
         }
         return Promise.resolve(
@@ -129,8 +139,9 @@ describe("Project API failure diagnostics", () => {
     const caller = new AbortController();
     try {
       await withMockFetch(() => {
-        caller.abort(new Error("caller cancelled"));
-        return Promise.reject(caller.signal.reason);
+        const reason = new Error("caller cancelled");
+        caller.abort(reason);
+        return Promise.reject(reason);
       }, async () => {
         await assertRejects(
           () => transport(1).request("/projects/p", { signal: caller.signal }),
@@ -327,10 +338,10 @@ describe("Veryfront API transport retry boundaries", () => {
               return;
             }
             if (signal.aborted) {
-              reject(signal.reason);
+              rejectAbort(signal, reject);
               return;
             }
-            signal.addEventListener("abort", () => reject(signal.reason), {
+            signal.addEventListener("abort", () => rejectAbort(signal, reject), {
               once: true,
             });
           });

@@ -1,5 +1,5 @@
 import type { HandlerContext, HandlerResult } from "../../types.ts";
-import { isPageAddress } from "../route-visibility-policy.ts";
+import { isPageAddress, shouldHideRoute } from "../route-visibility-policy.ts";
 import { computeEtag, hasMatchingEtag } from "../../utils/etag.ts";
 import { ResponseBuilder } from "#veryfront/security/index.ts";
 import { getRendererForProject, type RendererAdapter } from "../../../shared/renderer-factory.ts";
@@ -170,8 +170,9 @@ export function handlePageDataEndpoint(
           .replace("/_veryfront/page-data/", "")
           .replace(/\.json$/, "") || "";
 
-        // Only the page's own address names it here.
-        if (!isPageAddress(slug)) {
+        // Only the page's own address names it here, and the SSR handler's
+        // visibility rule applies.
+        if (!isPageAddress(slug) || shouldHideRoute(ctx, slug)) {
           return respondPageData(
             ResponseBuilder.json({ error: "Page not found", status: 404 }, req, {
               securityConfig: ctx.securityConfig,
@@ -604,6 +605,7 @@ function buildPageDataCacheKey(
     projectKey,
     environment,
     contentSource,
+    encodeURIComponent(url.origin),
     getPageCacheName(slug),
     query,
   ].join("|");

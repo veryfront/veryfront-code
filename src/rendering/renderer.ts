@@ -569,13 +569,9 @@ export class Renderer {
     ctx: RenderContext,
     options?: RenderOptions,
   ): string | null {
+    const url = options?.url ?? (options?.request ? new URL(options.request.url) : undefined);
     const queryParamOptions = ctx.config?.cache?.queryParams as QueryParamCacheOptions | undefined;
-    if (
-      urlHasUnkeyedQueryParams(
-        options?.url ?? (options?.request ? new URL(options.request.url) : undefined),
-        queryParamOptions,
-      )
-    ) return null;
+    if (urlHasUnkeyedQueryParams(url, queryParamOptions)) return null;
     if (options?.cacheKey) {
       return this.withDependencyPinningCacheKey(
         options.cacheKey,
@@ -600,17 +596,18 @@ export class Renderer {
       if (requestHasCacheSensitiveState(req)) return null;
     }
 
-    const baseCacheKey = buildQueryAwareCacheKey(slug, options?.url, queryParamOptions);
+    const baseCacheKey = buildQueryAwareCacheKey(slug, url, queryParamOptions);
     return this.withDependencyPinningCacheKey(
       baseCacheKey,
       options?.dependencyPinningCacheKey,
-      options?.url?.origin,
+      url?.origin,
       {
         backendPrefix: "render",
         cachePrefix: ctx.cachePrefix,
         addPagePrefix: true,
         colorScheme: options?.colorScheme,
         reactRuntimeScope: options?.reactRuntimeCacheScope,
+        requestOrigin: url?.origin,
       },
     );
   }
@@ -691,6 +688,8 @@ export class Renderer {
     ctx: RenderContext,
     options?: RenderOptions,
   ): string {
+    // Share one prewarm batch per release and runtime across all request
+    // origins. Each rendered page still uses its own origin in buildCacheKey.
     return this.withDependencyPinningCacheKey(
       `${ctx.cachePrefix}:canonical`,
       options?.dependencyPinningCacheKey,

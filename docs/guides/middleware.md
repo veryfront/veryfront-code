@@ -239,6 +239,8 @@ export default requireAccess;
 
 Root middleware has the same ordering and short-circuit contract in local development, dedicated production servers, and the shared hosted runtime. The shared runtime resolves and compiles the file only after it has authenticated the project and selected its release or preview branch. Middleware receives only that request's project environment through `c.env`.
 
+On hosted sites, `c.request.url` uses the public scheme and host, including your custom domain or Preview address. Use `new URL("/about", c.request.url)` to build a redirect that stays on the same site. API routes and page data functions receive the same public origin.
+
 Production middleware is cached by project, environment, and immutable release or preview branch. Preview cache invalidation reloads the file after source changes, and the cache has a fixed entry limit. A missing file passes through normally.
 
 Use root middleware for your project's application routes. Platform-managed operations can bypass project middleware and use their own access checks. Do not rely on project middleware to authorize those operations.

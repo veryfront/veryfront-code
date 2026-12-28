@@ -61,6 +61,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 function makeRun(overrides: Partial<RemoteScheduleRun> = {}): RemoteScheduleRun {
   return {
     id: runId,
+    run_id: runId,
     project_id: projectId,
     target: { type: "agent", id: "job-submission-orchestrator" },
     status: "completed",

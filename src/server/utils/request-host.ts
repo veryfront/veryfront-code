@@ -103,3 +103,29 @@ export function getEffectiveRequestOrigin(
     return null;
   }
 }
+
+/**
+ * Build the project request from an already validated browser origin.
+ * Replace only the authority and scheme. A path starting with // is still a path.
+ */
+export function requestAtOrigin(
+  request: Request,
+  origin: string,
+  signal = request.signal,
+): Request {
+  const url = new URL(request.url);
+  const publicOrigin = new URL(origin);
+  url.protocol = publicOrigin.protocol;
+  url.host = publicOrigin.host;
+  url.port = publicOrigin.port;
+  const headers = new Headers(request.headers);
+  headers.set("host", url.host);
+  return new Request(url, {
+    method: request.method,
+    headers,
+    body: request.body,
+    signal,
+    redirect: request.redirect,
+    ...(request.body ? { duplex: "half" as const } : {}),
+  });
+}

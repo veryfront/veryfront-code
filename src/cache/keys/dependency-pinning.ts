@@ -21,6 +21,8 @@ export interface RenderCacheKeyComposition {
   readonly colorScheme?: "light" | "dark";
   /** Captured SSR runtime identity, including installed peer paths and versions. */
   readonly reactRuntimeScope?: string;
+  /** A request can affect rendered content even with dependency pinning off. */
+  readonly requestOrigin?: string;
 }
 
 export function isCanonicalDependencyPinningCacheKey(cacheKey: string): boolean {
@@ -103,7 +105,8 @@ export function buildDependencyPinningCacheVariant(
  * Add dependency identity to a render cache override while respecting the
  * complete distributed API key, including prefixes added after this function.
  *
- * Without a captured runtime, flag-off and invalid snapshot inputs preserve the legacy override.
+ * Without a captured runtime or request origin, disabled or invalid snapshots
+ * preserve the legacy override.
  * Oversized pin-on identities collapse to two domain-separated 64-bit hashes,
  * preserving a deterministic 128-bit identity without truncating either half.
  */
@@ -117,7 +120,13 @@ export function buildDependencyPinnedRenderCacheKey(
     dependencyPinningCacheKey,
     moduleServerOrigin,
   );
+  // A pinned key already includes the module origin.
+  const originVariant = composition.requestOrigin &&
+      (!cacheVariant || composition.requestOrigin !== moduleServerOrigin)
+    ? `origin:${encodeOrigin(composition.requestOrigin)}`
+    : undefined;
   const renderVariant = [
+    originVariant,
     cacheVariant ? `pins:${cacheVariant}` : undefined,
     composition.reactRuntimeScope ? `react-runtime:${composition.reactRuntimeScope}` : undefined,
   ].filter(Boolean).join(":");
@@ -128,12 +137,13 @@ export function buildDependencyPinnedRenderCacheKey(
     return readableKey;
   }
 
-  const identityVariant = composition.reactRuntimeScope ? renderVariant : cacheVariant!;
+  const pinsOnly = cacheVariant && !composition.reactRuntimeScope && !originVariant;
+  const identityVariant = pinsOnly ? cacheVariant : renderVariant;
   const identity =
     `${legacyRenderCacheKey.length}:${legacyRenderCacheKey}:${identityVariant.length}:${identityVariant}`;
   const structuralPrefix = legacyRenderCacheKey.startsWith("page:") ? "page:" : "";
   const terminalTheme = TERMINAL_THEME_RE.exec(legacyRenderCacheKey)?.[0] ?? "";
-  const hashNamespace = composition.reactRuntimeScope ? "render-identity" : "pins";
+  const hashNamespace = pinsOnly ? "pins" : "render-identity";
   const hashedKey = `${structuralPrefix}${hashNamespace}:hash-${
     hashString(`dependency-render-cache:a:${identity}`)
   }-${hashString(`dependency-render-cache:b:${identity}`)}${terminalTheme}`;

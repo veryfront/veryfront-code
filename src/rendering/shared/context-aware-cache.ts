@@ -51,7 +51,7 @@ function hasResponseMetadata(result: RenderResult): boolean {
 }
 
 function isScopedOverride(key?: string): boolean {
-  return Boolean(key && /(?:^|:)(?:react-runtime:|pins:|render-identity:hash-)/.test(key));
+  return Boolean(key && /(?:^|:)(?:react-runtime:|pins:|origin:|render-identity:hash-)/.test(key));
 }
 
 function pairedRenderHash(namespace: string, value: string): string {

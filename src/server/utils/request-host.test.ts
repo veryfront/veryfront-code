@@ -6,9 +6,28 @@ import {
   getEffectiveRequestHost,
   getEffectiveRequestOrigin,
   parseForwardedHost,
+  requestAtOrigin,
 } from "./request-host.ts";
 
 describe("server/utils/request-host", () => {
+  it("replaces the authority and preserves a double-slash path, query and abort", async () => {
+    const controller = new AbortController();
+    const input = new Request("http://upstream.example.test:8080//other.test/a%2Fb?x=1&x=2", {
+      method: "POST",
+      body: "payload",
+      redirect: "manual",
+      signal: controller.signal,
+    });
+    const output = requestAtOrigin(input, "https://site.example.test");
+    assertEquals(output.url, "https://site.example.test//other.test/a%2Fb?x=1&x=2");
+    assertEquals(output.headers.get("host"), "site.example.test");
+    assertEquals(output.method, "POST");
+    assertEquals(output.redirect, "manual");
+    assertEquals(await output.text(), "payload");
+    controller.abort();
+    assertEquals(output.signal.aborted, true);
+  });
+
   describe("parseForwardedHost", () => {
     it("returns undefined for null or empty values", () => {
       assertEquals(parseForwardedHost(null), undefined);

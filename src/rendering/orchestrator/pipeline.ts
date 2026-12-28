@@ -2158,18 +2158,15 @@ export class RenderPipeline {
     options: RenderOptions | undefined,
     dependencyPinningCacheKey: string,
   ): string | null {
+    const url = options?.url ?? (options?.request ? new URL(options.request.url) : undefined);
     const composition: RenderCacheKeyComposition = {
       ...this.config.renderCacheKeyComposition,
       colorScheme: options?.colorScheme,
       reactRuntimeScope: options?.reactRuntimeCacheScope,
+      requestOrigin: options?.cacheKey ? undefined : url?.origin,
     };
     const environment = options?.environment === "preview" ? "preview" : "production";
-    if (
-      urlHasUnkeyedQueryParams(
-        options?.url ?? (options?.request ? new URL(options.request.url) : undefined),
-        this.config.queryParamOptions,
-      )
-    ) return null;
+    if (urlHasUnkeyedQueryParams(url, this.config.queryParamOptions)) return null;
     if (options?.cacheKey) {
       const cacheKey = `${options.cacheKey}:environment-${environment}`;
       return buildDependencyPinnedRenderCacheKey(
@@ -2189,12 +2186,12 @@ export class RenderPipeline {
     }
 
     const baseKey = `${
-      buildQueryAwareCacheKey(slug, options?.url, this.config.queryParamOptions)
+      buildQueryAwareCacheKey(slug, url, this.config.queryParamOptions)
     }:environment-${environment}`;
     return buildDependencyPinnedRenderCacheKey(
       baseKey,
       dependencyPinningCacheKey,
-      options?.url?.origin,
+      url?.origin,
       composition,
     );
   }
