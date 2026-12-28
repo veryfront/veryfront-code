@@ -57301,6 +57301,236 @@ export interface operations {
                 authorization?: {
                   [key: string]: unknown;
                 };
+                task_id?: string;
+                task_input?: unknown;
+                agent_service_id?: string;
+                agent_source?: {
+                  /** @enum {string} */
+                  type: "branch";
+                  branch: string;
+                } | {
+                  /** @enum {string} */
+                  type: "environment";
+                  environmentName: string;
+                  releaseId: string;
+                } | {
+                  /** @enum {string} */
+                  type: "release";
+                  releaseId: string;
+                };
+                managed_runtime_source?: {
+                  /** Format: uuid */
+                  serviceId: string;
+                  sourceBinding: {
+                    /** Format: uuid */
+                    projectId: string;
+                    /** Format: uuid */
+                    environmentId: string;
+                    /** Format: uuid */
+                    releaseId: string;
+                  };
+                  sourceProject: {
+                    /** Format: uuid */
+                    projectId: string;
+                    projectSlug: string;
+                    /** @enum {string|null} */
+                    runtimeTargetKind?: "main_branch" | "environment" | "preview_branch" | null;
+                    /** Format: uuid */
+                    runtimeTargetEnvironmentId?: string | null;
+                    runtimeTargetEnvironmentName?: string;
+                    runtimeTargetBranchName?: string;
+                    /** Format: uuid */
+                    executionEnvironmentId?: string;
+                    /** Format: uuid */
+                    sourceTargetEnvironmentId?: string | null;
+                    /** Format: uuid */
+                    sourceTargetBranchId?: string | null;
+                    /** Format: uuid */
+                    runtimeTargetBranchId?: string | null;
+                  };
+                  agentSource: {
+                    /** @enum {string} */
+                    type: "branch";
+                    branch: string;
+                  } | {
+                    /** @enum {string} */
+                    type: "environment";
+                    environmentName: string;
+                    releaseId: string;
+                  } | {
+                    /** @enum {string} */
+                    type: "release";
+                    releaseId: string;
+                  };
+                };
+                allow_delegation?: boolean;
+                agent_config?: {
+                  id: string;
+                  name: string;
+                  /** @default  */
+                  description: string;
+                  instructions: string;
+                  thinking?: {
+                    enabled: boolean;
+                    budgetTokens?: number;
+                  };
+                  model?: string;
+                  temperature?: number;
+                  maxSteps?: number;
+                  providerTools?: string[];
+                  skills?: boolean | string | string[] | {
+                    [key: string]: boolean;
+                  };
+                  knowledge?: boolean | string | string[] | {
+                    [key: string]: boolean;
+                  };
+                  knowledgeSelector?: boolean | string | string[] | {
+                    [key: string]: boolean;
+                  };
+                  tools?: boolean | string[] | {
+                    [key: string]: boolean;
+                  } | string[];
+                  toolApproval?: {
+                    tools?: string[];
+                    /** @enum {boolean} */
+                    destructive?: true;
+                    approvers: ({
+                      /** @enum {string} */
+                      kind: "user";
+                      userId: string;
+                    } | {
+                      /** @enum {string} */
+                      kind: "role";
+                      /** @enum {string} */
+                      role: "owner" | "admin" | "developer" | "member";
+                    } | {
+                      /** @enum {string} */
+                      kind: "list";
+                      name: string;
+                    })[];
+                    quorum?: number;
+                    expiresInSeconds?: number;
+                    stepUpSeconds?: number;
+                  }[];
+                  /** @enum {string} */
+                  toolLoading?: "eager" | "deferred";
+                  toolResultContext?: boolean | {
+                    maxInlineBytes?: number;
+                    previewBytes?: number;
+                    maxSectionBytes?: number;
+                    maxStoredResults?: number;
+                  };
+                  deniedTools?: string[];
+                  delegates?: string[];
+                  requiredTools?: string[];
+                  bootstrapSkill?: string;
+                  bootstrapTools?: string[];
+                  optionalBootstrapTools?: string[];
+                };
+                required_tools?: string[];
+                agent_identity?: {
+                  id: string;
+                  name: string;
+                  /** @enum {string} */
+                  kind?: "project";
+                };
+                server_resolved_platform_tools?: string[];
+                server_resolved_client_tool_catalog?: string[];
+                local_noncharge_admission?: {
+                  canonicalModelId: string;
+                  upstreamModelId: string;
+                  /** @enum {string} */
+                  servedHostId: "deployment-owned-local";
+                  /** @enum {string} */
+                  veryfrontChargeUsd: "0";
+                };
+                forwarded_props?: {
+                  [key: string]: unknown;
+                };
+                integration_connection_bindings?: (
+                  | ({
+                    integration: string;
+                    /** @enum {string} */
+                    kind?: "oauth";
+                    /** @enum {string} */
+                    source?: "project_policy" | "user_config";
+                    /** Format: uuid */
+                    connectionId: string;
+                    /** Format: uuid */
+                    connectionGenerationId: string;
+                    /** Format: uuid */
+                    policyGenerationId?: string | null;
+                    /** Format: uuid */
+                    ownerId: string;
+                    /** @enum {string} */
+                    scope: "user";
+                    /** @enum {string} */
+                    ownerKind: "user";
+                  } | {
+                    integration: string;
+                    /** @enum {string} */
+                    kind?: "oauth";
+                    /** @enum {string} */
+                    source?: "project_policy" | "user_config";
+                    /** Format: uuid */
+                    connectionId: string;
+                    /** Format: uuid */
+                    connectionGenerationId: string;
+                    /** Format: uuid */
+                    policyGenerationId?: string | null;
+                    /** Format: uuid */
+                    ownerId: string;
+                    /** @enum {string} */
+                    scope: "project";
+                    /** @enum {string} */
+                    ownerKind: "project";
+                  })
+                  | {
+                    /** @enum {string} */
+                    kind: "service_identity";
+                    /** @enum {string} */
+                    integration:
+                      | "github"
+                      | "jira"
+                      | "salesforce"
+                      | "outlook"
+                      | "onedrive"
+                      | "sharepoint"
+                      | "confluence"
+                      | "servicenow"
+                      | "box";
+                    /** @enum {string} */
+                    ownerKind: "project";
+                    /** Format: uuid */
+                    ownerId: string;
+                    targetEnvironmentId: string | null;
+                    /** Format: uuid */
+                    policyGenerationId?: string | null;
+                  }
+                  | {
+                    /** @enum {string} */
+                    kind: "mock";
+                    integration: string;
+                    /** @enum {string} */
+                    scope: "project";
+                    /** @enum {string} */
+                    ownerKind: "project";
+                    /** Format: uuid */
+                    ownerId: string;
+                    /** Format: uuid */
+                    policyGenerationId: string;
+                  }
+                )[];
+                trace_context?: {
+                  traceId: string;
+                  spanId: string;
+                  traceFlags: number;
+                };
+                trigger_principal?: {
+                  /** @enum {string} */
+                  type: "system" | "user" | "api_key" | "service_account";
+                  id: string;
+                };
               } | null;
               latest_event_id: number;
               latest_external_event_sequence: number;
@@ -57747,6 +57977,236 @@ export interface operations {
                 authorization?: {
                   [key: string]: unknown;
                 };
+                task_id?: string;
+                task_input?: unknown;
+                agent_service_id?: string;
+                agent_source?: {
+                  /** @enum {string} */
+                  type: "branch";
+                  branch: string;
+                } | {
+                  /** @enum {string} */
+                  type: "environment";
+                  environmentName: string;
+                  releaseId: string;
+                } | {
+                  /** @enum {string} */
+                  type: "release";
+                  releaseId: string;
+                };
+                managed_runtime_source?: {
+                  /** Format: uuid */
+                  serviceId: string;
+                  sourceBinding: {
+                    /** Format: uuid */
+                    projectId: string;
+                    /** Format: uuid */
+                    environmentId: string;
+                    /** Format: uuid */
+                    releaseId: string;
+                  };
+                  sourceProject: {
+                    /** Format: uuid */
+                    projectId: string;
+                    projectSlug: string;
+                    /** @enum {string|null} */
+                    runtimeTargetKind?: "main_branch" | "environment" | "preview_branch" | null;
+                    /** Format: uuid */
+                    runtimeTargetEnvironmentId?: string | null;
+                    runtimeTargetEnvironmentName?: string;
+                    runtimeTargetBranchName?: string;
+                    /** Format: uuid */
+                    executionEnvironmentId?: string;
+                    /** Format: uuid */
+                    sourceTargetEnvironmentId?: string | null;
+                    /** Format: uuid */
+                    sourceTargetBranchId?: string | null;
+                    /** Format: uuid */
+                    runtimeTargetBranchId?: string | null;
+                  };
+                  agentSource: {
+                    /** @enum {string} */
+                    type: "branch";
+                    branch: string;
+                  } | {
+                    /** @enum {string} */
+                    type: "environment";
+                    environmentName: string;
+                    releaseId: string;
+                  } | {
+                    /** @enum {string} */
+                    type: "release";
+                    releaseId: string;
+                  };
+                };
+                allow_delegation?: boolean;
+                agent_config?: {
+                  id: string;
+                  name: string;
+                  /** @default  */
+                  description: string;
+                  instructions: string;
+                  thinking?: {
+                    enabled: boolean;
+                    budgetTokens?: number;
+                  };
+                  model?: string;
+                  temperature?: number;
+                  maxSteps?: number;
+                  providerTools?: string[];
+                  skills?: boolean | string | string[] | {
+                    [key: string]: boolean;
+                  };
+                  knowledge?: boolean | string | string[] | {
+                    [key: string]: boolean;
+                  };
+                  knowledgeSelector?: boolean | string | string[] | {
+                    [key: string]: boolean;
+                  };
+                  tools?: boolean | string[] | {
+                    [key: string]: boolean;
+                  } | string[];
+                  toolApproval?: {
+                    tools?: string[];
+                    /** @enum {boolean} */
+                    destructive?: true;
+                    approvers: ({
+                      /** @enum {string} */
+                      kind: "user";
+                      userId: string;
+                    } | {
+                      /** @enum {string} */
+                      kind: "role";
+                      /** @enum {string} */
+                      role: "owner" | "admin" | "developer" | "member";
+                    } | {
+                      /** @enum {string} */
+                      kind: "list";
+                      name: string;
+                    })[];
+                    quorum?: number;
+                    expiresInSeconds?: number;
+                    stepUpSeconds?: number;
+                  }[];
+                  /** @enum {string} */
+                  toolLoading?: "eager" | "deferred";
+                  toolResultContext?: boolean | {
+                    maxInlineBytes?: number;
+                    previewBytes?: number;
+                    maxSectionBytes?: number;
+                    maxStoredResults?: number;
+                  };
+                  deniedTools?: string[];
+                  delegates?: string[];
+                  requiredTools?: string[];
+                  bootstrapSkill?: string;
+                  bootstrapTools?: string[];
+                  optionalBootstrapTools?: string[];
+                };
+                required_tools?: string[];
+                agent_identity?: {
+                  id: string;
+                  name: string;
+                  /** @enum {string} */
+                  kind?: "project";
+                };
+                server_resolved_platform_tools?: string[];
+                server_resolved_client_tool_catalog?: string[];
+                local_noncharge_admission?: {
+                  canonicalModelId: string;
+                  upstreamModelId: string;
+                  /** @enum {string} */
+                  servedHostId: "deployment-owned-local";
+                  /** @enum {string} */
+                  veryfrontChargeUsd: "0";
+                };
+                forwarded_props?: {
+                  [key: string]: unknown;
+                };
+                integration_connection_bindings?: (
+                  | ({
+                    integration: string;
+                    /** @enum {string} */
+                    kind?: "oauth";
+                    /** @enum {string} */
+                    source?: "project_policy" | "user_config";
+                    /** Format: uuid */
+                    connectionId: string;
+                    /** Format: uuid */
+                    connectionGenerationId: string;
+                    /** Format: uuid */
+                    policyGenerationId?: string | null;
+                    /** Format: uuid */
+                    ownerId: string;
+                    /** @enum {string} */
+                    scope: "user";
+                    /** @enum {string} */
+                    ownerKind: "user";
+                  } | {
+                    integration: string;
+                    /** @enum {string} */
+                    kind?: "oauth";
+                    /** @enum {string} */
+                    source?: "project_policy" | "user_config";
+                    /** Format: uuid */
+                    connectionId: string;
+                    /** Format: uuid */
+                    connectionGenerationId: string;
+                    /** Format: uuid */
+                    policyGenerationId?: string | null;
+                    /** Format: uuid */
+                    ownerId: string;
+                    /** @enum {string} */
+                    scope: "project";
+                    /** @enum {string} */
+                    ownerKind: "project";
+                  })
+                  | {
+                    /** @enum {string} */
+                    kind: "service_identity";
+                    /** @enum {string} */
+                    integration:
+                      | "github"
+                      | "jira"
+                      | "salesforce"
+                      | "outlook"
+                      | "onedrive"
+                      | "sharepoint"
+                      | "confluence"
+                      | "servicenow"
+                      | "box";
+                    /** @enum {string} */
+                    ownerKind: "project";
+                    /** Format: uuid */
+                    ownerId: string;
+                    targetEnvironmentId: string | null;
+                    /** Format: uuid */
+                    policyGenerationId?: string | null;
+                  }
+                  | {
+                    /** @enum {string} */
+                    kind: "mock";
+                    integration: string;
+                    /** @enum {string} */
+                    scope: "project";
+                    /** @enum {string} */
+                    ownerKind: "project";
+                    /** Format: uuid */
+                    ownerId: string;
+                    /** Format: uuid */
+                    policyGenerationId: string;
+                  }
+                )[];
+                trace_context?: {
+                  traceId: string;
+                  spanId: string;
+                  traceFlags: number;
+                };
+                trigger_principal?: {
+                  /** @enum {string} */
+                  type: "system" | "user" | "api_key" | "service_account";
+                  id: string;
+                };
               } | null;
               latest_event_id: string;
               latest_external_event_sequence: number;
@@ -58185,6 +58645,236 @@ export interface operations {
                 };
                 authorization?: {
                   [key: string]: unknown;
+                };
+                task_id?: string;
+                task_input?: unknown;
+                agent_service_id?: string;
+                agent_source?: {
+                  /** @enum {string} */
+                  type: "branch";
+                  branch: string;
+                } | {
+                  /** @enum {string} */
+                  type: "environment";
+                  environmentName: string;
+                  releaseId: string;
+                } | {
+                  /** @enum {string} */
+                  type: "release";
+                  releaseId: string;
+                };
+                managed_runtime_source?: {
+                  /** Format: uuid */
+                  serviceId: string;
+                  sourceBinding: {
+                    /** Format: uuid */
+                    projectId: string;
+                    /** Format: uuid */
+                    environmentId: string;
+                    /** Format: uuid */
+                    releaseId: string;
+                  };
+                  sourceProject: {
+                    /** Format: uuid */
+                    projectId: string;
+                    projectSlug: string;
+                    /** @enum {string|null} */
+                    runtimeTargetKind?: "main_branch" | "environment" | "preview_branch" | null;
+                    /** Format: uuid */
+                    runtimeTargetEnvironmentId?: string | null;
+                    runtimeTargetEnvironmentName?: string;
+                    runtimeTargetBranchName?: string;
+                    /** Format: uuid */
+                    executionEnvironmentId?: string;
+                    /** Format: uuid */
+                    sourceTargetEnvironmentId?: string | null;
+                    /** Format: uuid */
+                    sourceTargetBranchId?: string | null;
+                    /** Format: uuid */
+                    runtimeTargetBranchId?: string | null;
+                  };
+                  agentSource: {
+                    /** @enum {string} */
+                    type: "branch";
+                    branch: string;
+                  } | {
+                    /** @enum {string} */
+                    type: "environment";
+                    environmentName: string;
+                    releaseId: string;
+                  } | {
+                    /** @enum {string} */
+                    type: "release";
+                    releaseId: string;
+                  };
+                };
+                allow_delegation?: boolean;
+                agent_config?: {
+                  id: string;
+                  name: string;
+                  /** @default  */
+                  description: string;
+                  instructions: string;
+                  thinking?: {
+                    enabled: boolean;
+                    budgetTokens?: number;
+                  };
+                  model?: string;
+                  temperature?: number;
+                  maxSteps?: number;
+                  providerTools?: string[];
+                  skills?: boolean | string | string[] | {
+                    [key: string]: boolean;
+                  };
+                  knowledge?: boolean | string | string[] | {
+                    [key: string]: boolean;
+                  };
+                  knowledgeSelector?: boolean | string | string[] | {
+                    [key: string]: boolean;
+                  };
+                  tools?: boolean | string[] | {
+                    [key: string]: boolean;
+                  } | string[];
+                  toolApproval?: {
+                    tools?: string[];
+                    /** @enum {boolean} */
+                    destructive?: true;
+                    approvers: ({
+                      /** @enum {string} */
+                      kind: "user";
+                      userId: string;
+                    } | {
+                      /** @enum {string} */
+                      kind: "role";
+                      /** @enum {string} */
+                      role: "owner" | "admin" | "developer" | "member";
+                    } | {
+                      /** @enum {string} */
+                      kind: "list";
+                      name: string;
+                    })[];
+                    quorum?: number;
+                    expiresInSeconds?: number;
+                    stepUpSeconds?: number;
+                  }[];
+                  /** @enum {string} */
+                  toolLoading?: "eager" | "deferred";
+                  toolResultContext?: boolean | {
+                    maxInlineBytes?: number;
+                    previewBytes?: number;
+                    maxSectionBytes?: number;
+                    maxStoredResults?: number;
+                  };
+                  deniedTools?: string[];
+                  delegates?: string[];
+                  requiredTools?: string[];
+                  bootstrapSkill?: string;
+                  bootstrapTools?: string[];
+                  optionalBootstrapTools?: string[];
+                };
+                required_tools?: string[];
+                agent_identity?: {
+                  id: string;
+                  name: string;
+                  /** @enum {string} */
+                  kind?: "project";
+                };
+                server_resolved_platform_tools?: string[];
+                server_resolved_client_tool_catalog?: string[];
+                local_noncharge_admission?: {
+                  canonicalModelId: string;
+                  upstreamModelId: string;
+                  /** @enum {string} */
+                  servedHostId: "deployment-owned-local";
+                  /** @enum {string} */
+                  veryfrontChargeUsd: "0";
+                };
+                forwarded_props?: {
+                  [key: string]: unknown;
+                };
+                integration_connection_bindings?: (
+                  | ({
+                    integration: string;
+                    /** @enum {string} */
+                    kind?: "oauth";
+                    /** @enum {string} */
+                    source?: "project_policy" | "user_config";
+                    /** Format: uuid */
+                    connectionId: string;
+                    /** Format: uuid */
+                    connectionGenerationId: string;
+                    /** Format: uuid */
+                    policyGenerationId?: string | null;
+                    /** Format: uuid */
+                    ownerId: string;
+                    /** @enum {string} */
+                    scope: "user";
+                    /** @enum {string} */
+                    ownerKind: "user";
+                  } | {
+                    integration: string;
+                    /** @enum {string} */
+                    kind?: "oauth";
+                    /** @enum {string} */
+                    source?: "project_policy" | "user_config";
+                    /** Format: uuid */
+                    connectionId: string;
+                    /** Format: uuid */
+                    connectionGenerationId: string;
+                    /** Format: uuid */
+                    policyGenerationId?: string | null;
+                    /** Format: uuid */
+                    ownerId: string;
+                    /** @enum {string} */
+                    scope: "project";
+                    /** @enum {string} */
+                    ownerKind: "project";
+                  })
+                  | {
+                    /** @enum {string} */
+                    kind: "service_identity";
+                    /** @enum {string} */
+                    integration:
+                      | "github"
+                      | "jira"
+                      | "salesforce"
+                      | "outlook"
+                      | "onedrive"
+                      | "sharepoint"
+                      | "confluence"
+                      | "servicenow"
+                      | "box";
+                    /** @enum {string} */
+                    ownerKind: "project";
+                    /** Format: uuid */
+                    ownerId: string;
+                    targetEnvironmentId: string | null;
+                    /** Format: uuid */
+                    policyGenerationId?: string | null;
+                  }
+                  | {
+                    /** @enum {string} */
+                    kind: "mock";
+                    integration: string;
+                    /** @enum {string} */
+                    scope: "project";
+                    /** @enum {string} */
+                    ownerKind: "project";
+                    /** Format: uuid */
+                    ownerId: string;
+                    /** Format: uuid */
+                    policyGenerationId: string;
+                  }
+                )[];
+                trace_context?: {
+                  traceId: string;
+                  spanId: string;
+                  traceFlags: number;
+                };
+                trigger_principal?: {
+                  /** @enum {string} */
+                  type: "system" | "user" | "api_key" | "service_account";
+                  id: string;
                 };
               } | null;
               latest_event_id: string;
@@ -58976,6 +59666,236 @@ export interface operations {
                 };
                 authorization?: {
                   [key: string]: unknown;
+                };
+                task_id?: string;
+                task_input?: unknown;
+                agent_service_id?: string;
+                agent_source?: {
+                  /** @enum {string} */
+                  type: "branch";
+                  branch: string;
+                } | {
+                  /** @enum {string} */
+                  type: "environment";
+                  environmentName: string;
+                  releaseId: string;
+                } | {
+                  /** @enum {string} */
+                  type: "release";
+                  releaseId: string;
+                };
+                managed_runtime_source?: {
+                  /** Format: uuid */
+                  serviceId: string;
+                  sourceBinding: {
+                    /** Format: uuid */
+                    projectId: string;
+                    /** Format: uuid */
+                    environmentId: string;
+                    /** Format: uuid */
+                    releaseId: string;
+                  };
+                  sourceProject: {
+                    /** Format: uuid */
+                    projectId: string;
+                    projectSlug: string;
+                    /** @enum {string|null} */
+                    runtimeTargetKind?: "main_branch" | "environment" | "preview_branch" | null;
+                    /** Format: uuid */
+                    runtimeTargetEnvironmentId?: string | null;
+                    runtimeTargetEnvironmentName?: string;
+                    runtimeTargetBranchName?: string;
+                    /** Format: uuid */
+                    executionEnvironmentId?: string;
+                    /** Format: uuid */
+                    sourceTargetEnvironmentId?: string | null;
+                    /** Format: uuid */
+                    sourceTargetBranchId?: string | null;
+                    /** Format: uuid */
+                    runtimeTargetBranchId?: string | null;
+                  };
+                  agentSource: {
+                    /** @enum {string} */
+                    type: "branch";
+                    branch: string;
+                  } | {
+                    /** @enum {string} */
+                    type: "environment";
+                    environmentName: string;
+                    releaseId: string;
+                  } | {
+                    /** @enum {string} */
+                    type: "release";
+                    releaseId: string;
+                  };
+                };
+                allow_delegation?: boolean;
+                agent_config?: {
+                  id: string;
+                  name: string;
+                  /** @default  */
+                  description: string;
+                  instructions: string;
+                  thinking?: {
+                    enabled: boolean;
+                    budgetTokens?: number;
+                  };
+                  model?: string;
+                  temperature?: number;
+                  maxSteps?: number;
+                  providerTools?: string[];
+                  skills?: boolean | string | string[] | {
+                    [key: string]: boolean;
+                  };
+                  knowledge?: boolean | string | string[] | {
+                    [key: string]: boolean;
+                  };
+                  knowledgeSelector?: boolean | string | string[] | {
+                    [key: string]: boolean;
+                  };
+                  tools?: boolean | string[] | {
+                    [key: string]: boolean;
+                  } | string[];
+                  toolApproval?: {
+                    tools?: string[];
+                    /** @enum {boolean} */
+                    destructive?: true;
+                    approvers: ({
+                      /** @enum {string} */
+                      kind: "user";
+                      userId: string;
+                    } | {
+                      /** @enum {string} */
+                      kind: "role";
+                      /** @enum {string} */
+                      role: "owner" | "admin" | "developer" | "member";
+                    } | {
+                      /** @enum {string} */
+                      kind: "list";
+                      name: string;
+                    })[];
+                    quorum?: number;
+                    expiresInSeconds?: number;
+                    stepUpSeconds?: number;
+                  }[];
+                  /** @enum {string} */
+                  toolLoading?: "eager" | "deferred";
+                  toolResultContext?: boolean | {
+                    maxInlineBytes?: number;
+                    previewBytes?: number;
+                    maxSectionBytes?: number;
+                    maxStoredResults?: number;
+                  };
+                  deniedTools?: string[];
+                  delegates?: string[];
+                  requiredTools?: string[];
+                  bootstrapSkill?: string;
+                  bootstrapTools?: string[];
+                  optionalBootstrapTools?: string[];
+                };
+                required_tools?: string[];
+                agent_identity?: {
+                  id: string;
+                  name: string;
+                  /** @enum {string} */
+                  kind?: "project";
+                };
+                server_resolved_platform_tools?: string[];
+                server_resolved_client_tool_catalog?: string[];
+                local_noncharge_admission?: {
+                  canonicalModelId: string;
+                  upstreamModelId: string;
+                  /** @enum {string} */
+                  servedHostId: "deployment-owned-local";
+                  /** @enum {string} */
+                  veryfrontChargeUsd: "0";
+                };
+                forwarded_props?: {
+                  [key: string]: unknown;
+                };
+                integration_connection_bindings?: (
+                  | ({
+                    integration: string;
+                    /** @enum {string} */
+                    kind?: "oauth";
+                    /** @enum {string} */
+                    source?: "project_policy" | "user_config";
+                    /** Format: uuid */
+                    connectionId: string;
+                    /** Format: uuid */
+                    connectionGenerationId: string;
+                    /** Format: uuid */
+                    policyGenerationId?: string | null;
+                    /** Format: uuid */
+                    ownerId: string;
+                    /** @enum {string} */
+                    scope: "user";
+                    /** @enum {string} */
+                    ownerKind: "user";
+                  } | {
+                    integration: string;
+                    /** @enum {string} */
+                    kind?: "oauth";
+                    /** @enum {string} */
+                    source?: "project_policy" | "user_config";
+                    /** Format: uuid */
+                    connectionId: string;
+                    /** Format: uuid */
+                    connectionGenerationId: string;
+                    /** Format: uuid */
+                    policyGenerationId?: string | null;
+                    /** Format: uuid */
+                    ownerId: string;
+                    /** @enum {string} */
+                    scope: "project";
+                    /** @enum {string} */
+                    ownerKind: "project";
+                  })
+                  | {
+                    /** @enum {string} */
+                    kind: "service_identity";
+                    /** @enum {string} */
+                    integration:
+                      | "github"
+                      | "jira"
+                      | "salesforce"
+                      | "outlook"
+                      | "onedrive"
+                      | "sharepoint"
+                      | "confluence"
+                      | "servicenow"
+                      | "box";
+                    /** @enum {string} */
+                    ownerKind: "project";
+                    /** Format: uuid */
+                    ownerId: string;
+                    targetEnvironmentId: string | null;
+                    /** Format: uuid */
+                    policyGenerationId?: string | null;
+                  }
+                  | {
+                    /** @enum {string} */
+                    kind: "mock";
+                    integration: string;
+                    /** @enum {string} */
+                    scope: "project";
+                    /** @enum {string} */
+                    ownerKind: "project";
+                    /** Format: uuid */
+                    ownerId: string;
+                    /** Format: uuid */
+                    policyGenerationId: string;
+                  }
+                )[];
+                trace_context?: {
+                  traceId: string;
+                  spanId: string;
+                  traceFlags: number;
+                };
+                trigger_principal?: {
+                  /** @enum {string} */
+                  type: "system" | "user" | "api_key" | "service_account";
+                  id: string;
                 };
               } | null;
               latest_event_id: number;

@@ -460,20 +460,74 @@ describe("contract response decoding", () => {
     ]);
   });
 
-  it("decodes stored run timestamps on numeric and exact worker claims and renewals", async () => {
+  type Timestamps = {
+    created_at: string;
+    claimed_at: string | null;
+    last_heartbeat_at: string | null;
+    finished_at: string | null;
+  };
+  type WorkerRun = NonNullable<ApiResult<"claimAgentWorkerRun", false>["run"]>;
+  async function decodeWorkerLeases(
+    timestamps: Timestamps,
+    request_snapshot: WorkerRun["request_snapshot"],
+  ) {
     const { readVeryfrontApiResponse } = await import(
       "#veryfront/platform/adapters/veryfront-api-transport.ts"
     );
     const { createExecutionApi } = await import("./execution.generated.ts");
     const worker_id = "22222222-2222-4222-8222-222222222222";
     const run_id = "run-1";
+    const run = {
+      run_id,
+      conversation_id: "33333333-3333-4333-8333-333333333333",
+      message_id: "44444444-4444-4444-8444-444444444444",
+      project_id: null,
+      agent_id: "researcher",
+      status: "running",
+      request_snapshot,
+      latest_event_id: 1,
+      latest_external_event_sequence: 0,
+      lease_owner: worker_id,
+      lease_expires_at: "2026-01-01T00:01:00.000Z",
+      worker_session: null,
+      ...timestamps,
+    } satisfies NonNullable<
+      & ApiResult<"claimAgentWorkerRun", false>["run"]
+      & ApiResult<"renewAgentWorkerRunLease", false>["run"]
+    >;
+    const exact = {
+      ...run,
+      latest_event_id: "1",
+      event_id_encoding: "postgres-bigint-decimal-v1",
+    } satisfies NonNullable<
+      & ApiResult<"claimExactAgentWorkerRun", false>["run"]
+      & ApiResult<"renewExactAgentWorkerRunLease", false>["run"]
+    >;
+    const api = createExecutionApi({
+      transport: {
+        request(path, init = {}) {
+          const response = path.endsWith("/exact")
+            ? { run: exact, outcome: path.endsWith("/claim/exact") ? "claimed" : "renewed" }
+            : { run, outcome: path.endsWith("/claim") ? "claimed" : "renewed" };
+          return readVeryfrontApiResponse(
+            Response.json(response),
+            init,
+            "https://api.veryfront.org" + path,
+          );
+        },
+      },
+    });
+    const path = { worker_id, run_id };
+    return [
+      await api.claimAgentWorkerRun({ path }),
+      await api.claimExactAgentWorkerRun({ path }),
+      await api.renewAgentWorkerRunLease({ path }),
+      await api.renewExactAgentWorkerRunLease({ path }),
+    ];
+  }
+
+  it("decodes stored run timestamps on numeric and exact worker claims and renewals", async () => {
     const created_at = "2026-01-01T00:00:00.123Z";
-    type Timestamps = {
-      created_at: string;
-      claimed_at: string | null;
-      last_heartbeat_at: string | null;
-      finished_at: string | null;
-    };
     const cases: Timestamps[] = [
       {
         created_at,
@@ -484,59 +538,58 @@ describe("contract response decoding", () => {
       { created_at, claimed_at: null, last_heartbeat_at: null, finished_at: null },
     ];
     for (const timestamps of cases) {
-      const run = {
-        run_id,
-        conversation_id: "33333333-3333-4333-8333-333333333333",
-        message_id: "44444444-4444-4444-8444-444444444444",
-        project_id: null,
-        agent_id: "researcher",
-        status: "running",
-        request_snapshot: null,
-        latest_event_id: 1,
-        latest_external_event_sequence: 0,
-        lease_owner: worker_id,
-        lease_expires_at: "2026-01-01T00:01:00.000Z",
-        worker_session: null,
-        ...timestamps,
-      } satisfies NonNullable<
-        & ApiResult<"claimAgentWorkerRun", false>["run"]
-        & ApiResult<"renewAgentWorkerRunLease", false>["run"]
-      >;
-      const exact = {
-        ...run,
-        latest_event_id: "1",
-        event_id_encoding: "postgres-bigint-decimal-v1",
-      } satisfies NonNullable<
-        & ApiResult<"claimExactAgentWorkerRun", false>["run"]
-        & ApiResult<"renewExactAgentWorkerRunLease", false>["run"]
-      >;
-      const api = createExecutionApi({
-        transport: {
-          request(path, init = {}) {
-            const response = path.endsWith("/exact")
-              ? { run: exact, outcome: path.endsWith("/claim/exact") ? "claimed" : "renewed" }
-              : { run, outcome: path.endsWith("/claim") ? "claimed" : "renewed" };
-            return readVeryfrontApiResponse(
-              Response.json(response),
-              init,
-              "https://api.veryfront.org" + path,
-            );
-          },
-        },
-      });
-      const path = { worker_id, run_id };
-      for (
-        const [result, expectedOutcome] of [
-          [await api.claimAgentWorkerRun({ path }), "claimed"],
-          [await api.claimExactAgentWorkerRun({ path }), "claimed"],
-          [await api.renewAgentWorkerRunLease({ path }), "renewed"],
-          [await api.renewExactAgentWorkerRunLease({ path }), "renewed"],
-        ] as const
-      ) {
+      for (const [index, result] of (await decodeWorkerLeases(timestamps, null)).entries()) {
+        assertEquals(result.outcome, index < 2 ? "claimed" : "renewed");
         assert(result.run);
-        assertEquals(result.outcome, expectedOutcome);
         const { created_at, claimed_at, last_heartbeat_at, finished_at }: Timestamps = result.run;
         assertEquals({ created_at, claimed_at, last_heartbeat_at, finished_at }, timestamps);
+      }
+    }
+  });
+
+  it("preserves both snapshot spellings and native payloads on worker claims and renewals", async () => {
+    const timestamps = {
+      created_at: "2026-01-01T00:00:00.123Z",
+      claimed_at: null,
+      last_heartbeat_at: null,
+      finished_at: null,
+    };
+    const legacy = {
+      messages: [{ id: "m1", role: "user", parts: [], createdAt: timestamps.created_at }],
+      tools: [{ name: "lookup", inputSchema: { type: "object" } }],
+      context: [{ type: "resource", uri: "file:///example", mimeType: "text/plain" }],
+      agentSource: { type: "environment", environmentName: "test", releaseId: "r1" },
+      integrationConnectionBindings: [],
+      forwardedProps: { exampleKey: true },
+      traceContext: { traceId: "trace", spanId: "span", traceFlags: 1 },
+    } satisfies NonNullable<WorkerRun["request_snapshot"]>;
+    const config = {
+      id: "researcher",
+      name: "Researcher",
+      description: "",
+      instructions: "Research the topic.",
+      toolApproval: [{ approvers: [{ kind: "role", role: "owner" }], expiresInSeconds: 60 }],
+    } satisfies NonNullable<WorkerRun["request_snapshot"]>["agent_config"];
+    const dual = {
+      ...legacy,
+      agentConfig: config,
+      agent_config: config,
+      agent_source: legacy.agentSource,
+      integration_connection_bindings: legacy.integrationConnectionBindings,
+      forwarded_props: legacy.forwardedProps,
+      trace_context: legacy.traceContext,
+    } satisfies NonNullable<WorkerRun["request_snapshot"]>;
+    for (const snapshot of [legacy, dual]) {
+      for (const result of await decodeWorkerLeases(timestamps, snapshot)) {
+        const decoded = result.run?.request_snapshot;
+        assert(decoded);
+        assertEquals(decoded, snapshot);
+        assertEquals(decoded.agent_source, snapshot === dual ? legacy.agentSource : undefined);
+        assertEquals(decoded.trace_context?.traceId, snapshot === dual ? "trace" : undefined);
+        assertEquals(
+          decoded.agent_config?.toolApproval?.[0]?.expiresInSeconds,
+          snapshot === dual ? 60 : undefined,
+        );
       }
     }
   });

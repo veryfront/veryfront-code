@@ -1,4 +1,5 @@
 import { getRuntimeModuleLoader } from "#veryfront/platform/adapters/module-loader.ts";
+import { isExtendedFSAdapter } from "#veryfront/platform/adapters/fs/wrapper.ts";
 import { BaseHandler } from "../response/base.ts";
 import type { HandlerContext, HandlerMetadata, HandlerPriority, HandlerResult } from "../types.ts";
 import { serverLogger } from "#veryfront/utils";
@@ -14,7 +15,7 @@ import {
   SECURITY_VIOLATION,
   VeryfrontError,
 } from "#veryfront/errors";
-import { isHiddenPath } from "./route-visibility-policy.ts";
+import { isHiddenPath, isSnippetFile } from "./route-visibility-policy.ts";
 import { validatePath, ValidationPresets } from "#veryfront/security";
 import {
   isHostProjectCodeExecutionAllowed,
@@ -57,7 +58,9 @@ export class SnippetHandler extends BaseHandler {
     }
 
     const filePath = this.resolveFilePath(pathname);
-    if (isHiddenPath(filePath)) return this.respondNotFound(ctx, filePath);
+    if (isHiddenPath(filePath) || !isSnippetFile(filePath, ctx.config)) {
+      return this.respondNotFound(ctx, filePath);
+    }
 
     const requiresIsolatedRuntime = requiresIsolatedProjectRuntime(ctx);
     if (requiresIsolatedRuntime || isHostPageRenderingRefused()) {
@@ -101,11 +104,14 @@ export class SnippetHandler extends BaseHandler {
         }
 
         const admittedPath = pathResult.canonicalPath;
-        const content = await fs.readFile(admittedPath);
+        // An exact read: other reads may answer with a file of another extension.
+        const content = isExtendedFSAdapter(fs)
+          ? await fs.readOptionalTextFile(admittedPath)
+          : await fs.readFile(admittedPath);
 
         if (!content) {
           logger.debug("File not found or empty", { filePath });
-          return this.respondNotFound(ctx, admittedPath);
+          return this.respondNotFound(ctx, filePath);
         }
 
         const moduleServerUrl = this.getModuleServerUrl(ctx.moduleServerUrl, url);
