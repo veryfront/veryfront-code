@@ -1,4 +1,4 @@
-import { FILE_NOT_FOUND } from "#veryfront/errors";
+import { FILE_NOT_FOUND } from "#veryfront/errors/error-registry.ts";
 
 /**
  * Whether `path` is the file `name` plus one extension. A pattern search reads
