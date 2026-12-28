@@ -1,3 +1,4 @@
+import { readSignal, signalFields } from "#veryfront/utils/legacy-signal.ts";
 import type { Prompt, PromptConfig, PromptRenderContext } from "./types.ts";
 import { createError, toError } from "#veryfront/errors";
 import { COMMON_BLOCKED_PATTERNS } from "#veryfront/agent/middleware/index.ts";
@@ -101,7 +102,7 @@ function assertPromptRenderActive(context: Readonly<PromptRenderContext> | undef
   if (context?.deadline !== undefined && promptDeadlineRuntime().now() >= context.deadline) {
     throw createPromptDeadlineError();
   }
-  if (context?.abortSignal?.aborted) {
+  if (readSignal(context)?.aborted) {
     throw createPromptAbortError();
   }
 }
@@ -114,7 +115,7 @@ function createPromptCancellation(
   assertPromptRenderActive(requested);
   const runtime = promptDeadlineRuntime();
   const deadline = requested.deadline;
-  const outerSignal = requested.abortSignal;
+  const outerSignal = readSignal(requested);
   const controller = deadline === undefined ? undefined : new AbortController();
   const abortSignal = controller?.signal ?? outerSignal;
   const abortFromOuter = () => controller?.abort(createPromptAbortError());
@@ -173,7 +174,7 @@ function createPromptCancellation(
   if (abortSignal.aborted) rejectOnAbort();
 
   return {
-    context: ObjectFreeze({ abortSignal, deadline }),
+    context: ObjectFreeze({ ...signalFields(abortSignal), deadline }),
     cancellation,
     cleanup: () => {
       abortSignal.removeEventListener("abort", rejectOnAbort);

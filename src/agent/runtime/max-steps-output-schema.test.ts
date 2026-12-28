@@ -425,7 +425,7 @@ describe("agent max steps output schema", () => {
     await assertRejects(() =>
       withLocalChildExecution(
         (input) => input.execute(),
-        () => assistant.generate({ input: "Berlin?", abortSignal: abortController.signal }),
+        () => assistant.generate({ input: "Berlin?", signal: abortController.signal }),
         (event) => {
           observed.push(event as Record<string, unknown>);
           if (event.type === "tool-input-available") abortController.abort(abortReason);
@@ -614,7 +614,7 @@ describe("agent max steps output schema", () => {
     await assertRejects(() =>
       withLocalChildExecution(
         (input) => input.execute(),
-        () => assistant.generate({ input: "Berlin?", abortSignal: abortController.signal }),
+        () => assistant.generate({ input: "Berlin?", signal: abortController.signal }),
         (event) => {
           observed.push(event as Record<string, unknown>);
           return Promise.resolve();

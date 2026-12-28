@@ -3044,7 +3044,7 @@ describe("mcp/server", () => {
         execute: (_input, context) =>
           new Promise((resolve) => {
             resolveStarted();
-            context?.abortSignal?.addEventListener("abort", () => {
+            context?.signal?.addEventListener("abort", () => {
               resolveAbort();
               resolve({ aborted: true });
             });
@@ -3117,7 +3117,7 @@ describe("mcp/server", () => {
               resolveStartedB();
               resolveCallB = () => resolve({ label, aborted: false });
             }
-            context?.abortSignal?.addEventListener(
+            context?.signal?.addEventListener(
               "abort",
               () => {
                 if (label === "b") resolveAbortB();
@@ -3309,7 +3309,7 @@ describe("mcp/server", () => {
         inputSchema: defineSchema((v) => v.object({}))(),
         execute: (_input, context) =>
           new Promise((resolve) => {
-            context?.abortSignal?.addEventListener("abort", () => {
+            context?.signal?.addEventListener("abort", () => {
               resolveAbort();
               resolve({ aborted: true });
             });

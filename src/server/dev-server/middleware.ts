@@ -43,22 +43,22 @@ const logger = baseLogger.component("middleware");
 function createRequestLoggerMiddleware(): MiddlewareFunction {
   return async (c, next) => {
     const start = performance.now();
-    const { pathname } = new URL(c.req.url);
-    const method = c.req.method;
-    const incomingId = c.req.headers.get("x-request-id") ?? "";
+    const { pathname } = new URL(c.request.url);
+    const method = c.request.method;
+    const incomingId = c.request.headers.get("x-request-id") ?? "";
     const requestId = generateRequestId(incomingId);
 
-    const host = c.req.headers.get("host") ?? "";
+    const host = c.request.headers.get("host") ?? "";
     const domain = host.replace(/:\d+$/, "");
-    const projectSlug = c.req.headers.get("x-project-slug") ?? undefined;
-    const projectId = c.req.headers.get("x-project-id") ?? undefined;
-    const releaseId = c.req.headers.get("x-release-id") ?? undefined;
-    const branchId = c.req.headers.get("x-branch-id") ?? undefined;
-    const branchName = c.req.headers.get("x-branch-name") ?? undefined;
+    const projectSlug = c.request.headers.get("x-project-slug") ?? undefined;
+    const projectId = c.request.headers.get("x-project-id") ?? undefined;
+    const releaseId = c.request.headers.get("x-release-id") ?? undefined;
+    const branchId = c.request.headers.get("x-branch-id") ?? undefined;
+    const branchName = c.request.headers.get("x-branch-name") ?? undefined;
 
     const reqLogger = logger.child({
       requestId,
-      request_url: c.req.url,
+      request_url: c.request.url,
       domain,
       project_slug: projectSlug,
       project_id: projectId,
@@ -455,7 +455,7 @@ export async function setupMiddleware(
     pipeline.use(cors(corsConfig === true ? {} : corsConfig));
   }
 
-  pipeline.use((c) => requestHandler(c.req));
+  pipeline.use((c) => requestHandler(c.request));
 }
 
 async function enrichSpanWithRequestInfo(

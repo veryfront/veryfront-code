@@ -55,7 +55,7 @@ describe("createRunsApiTransport", () => {
     )(
       createRunsSdk,
       (options: Parameters<typeof createRunsApiTransport>[0]) =>
-        createRunsApiTransport({ ...options, baseUrl: BASE_URL }),
+        createRunsApiTransport({ ...options, apiUrl: BASE_URL }),
       "execution-renewal-token",
     ) as ReturnType<typeof createRunsSdk>;
     let committed = false;
@@ -91,8 +91,8 @@ describe("createRunsApiTransport", () => {
 
   it("sends the token as a bearer credential to the configured origin", async () => {
     const transport = createRunsApiTransport({
-      baseUrl: BASE_URL,
-      getToken: () => "user-token",
+      apiUrl: BASE_URL,
+      authToken: () => "user-token",
       retry: NO_RETRY,
     });
     const { requests, run } = await sendGetRun(transport, [fixtureResponse("getRun")]);
@@ -106,8 +106,8 @@ describe("createRunsApiTransport", () => {
 
   it("sends a project API key as X-API-Key", async () => {
     const transport = createRunsApiTransport({
-      baseUrl: BASE_URL,
-      getToken: () => "project-key",
+      apiUrl: BASE_URL,
+      authToken: () => "project-key",
       authMode: "api-key",
       retry: NO_RETRY,
     });
@@ -117,7 +117,7 @@ describe("createRunsApiTransport", () => {
   });
 
   it("retries a failed attempt by default", async () => {
-    const transport = createRunsApiTransport({ baseUrl: BASE_URL, getToken: () => "user-token" });
+    const transport = createRunsApiTransport({ apiUrl: BASE_URL, authToken: () => "user-token" });
     const { requests, run } = await sendGetRun(transport, [
       new Response("unavailable", { status: 503 }),
       fixtureResponse("getRun"),

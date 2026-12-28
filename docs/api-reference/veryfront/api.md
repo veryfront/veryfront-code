@@ -17,8 +17,8 @@ import { createApiConfig, readVeryfrontApiProblem } from "veryfront/api";
 import { createApiConfig } from "veryfront/api";
 import { createProjectsApi } from "veryfront/api/projects";
 
-export async function readProject(baseUrl: string, getToken: () => string, id: string) {
-  const projects = createProjectsApi(createApiConfig({ baseUrl, getToken }));
+export async function readProject(apiUrl: string, authToken: string, id: string) {
+  const projects = createProjectsApi(createApiConfig({ apiUrl, authToken }));
   return await projects.getProject({ path: { project_reference: id } });
 }
 ```

@@ -1,3 +1,4 @@
+import { signalFields } from "#veryfront/utils/legacy-signal.ts";
 import type { AgentConfig } from "../types.ts";
 import {
   reservedRenamedPlatformToolNames,
@@ -278,7 +279,9 @@ async function pruneUnavailableOptionalStudioToolNames(
     if (source === undefined) continue;
     let toolsPromise = privateMapGet(remoteToolCatalogs, source);
     if (toolsPromise === undefined) {
-      toolsPromise = observePrivatePromise(source.listTools({ abortSignal: signal }));
+      toolsPromise = observePrivatePromise(
+        source.listTools({ ...signalFields(signal) }),
+      );
       privateMapSet(remoteToolCatalogs, source, toolsPromise);
     }
     const tools = await observePrivatePromise(toolsPromise);

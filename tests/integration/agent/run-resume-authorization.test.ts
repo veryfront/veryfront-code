@@ -5,6 +5,11 @@ import { assertEquals } from "#veryfront/testing/assert.ts";
 import { it } from "#veryfront/testing/bdd.ts";
 import { createHostedServiceAuth } from "#veryfront/agent/service/auth.ts";
 import { createAgentServiceRuntime } from "#veryfront/agent/service/runtime.ts";
+import {
+  boundJwtHeader,
+  RUN_BINDING,
+  withBindingAudience,
+} from "#veryfront/agent/service/token-binding.test-helpers.ts";
 import apiRunResumeContract from "../../fixtures/contracts/api-run-resume-jwt-payload.json" with {
   type: "json",
 };
@@ -21,9 +26,12 @@ it("accepts both API-minted resume contracts under real RS256 verification", asy
   const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const publicKeyPem = publicKey.export({ type: "spki", format: "pem" }).toString();
   const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
-  const header = encode({ alg: "RS256", typ: "JWT" });
-  const signContract = (payload: Record<string, unknown>) => {
-    const body = `${header}.${encode({ ...payload, exp: Math.floor(Date.now() / 1000) + 900 })}`;
+  // The API stamps both resume shapes, which are run credentials, with the run
+  // binding. `legacy` signs the shape the way it was signed before that.
+  const signContract = (payload: Record<string, unknown>, legacy = false) => {
+    const header = encode(legacy ? { alg: "RS256", typ: "JWT" } : boundJwtHeader(RUN_BINDING));
+    const claims = legacy ? payload : withBindingAudience(payload, RUN_BINDING);
+    const body = `${header}.${encode({ ...claims, exp: Math.floor(Date.now() / 1000) + 900 })}`;
     return `${body}.${sign("RSA-SHA256", Buffer.from(body), privateKey).toString("base64url")}`;
   };
   const getConfig = () => ({
@@ -48,9 +56,16 @@ it("accepts both API-minted resume contracts under real RS256 verification", asy
       false,
       `${shape} resume contract must stay bound to its own run`,
     );
+    assertEquals(
+      await auth.verifyRunResumeToken({ token: signContract(payload, true), runId: payload.runId }),
+      false,
+      `${shape} resume contract without the run binding must be refused`,
+    );
     // A forged run id over the original signature must not verify either.
     const [signedHeader, _payload, signature] = token.split(".");
-    const forged = `${signedHeader}.${encode({ ...payload, runId: "run_other" })}.${signature}`;
+    const forged = `${signedHeader}.${
+      encode(withBindingAudience({ ...payload, runId: "run_other" }, RUN_BINDING))
+    }.${signature}`;
     assertEquals(
       await auth.verifyRunResumeToken({ token: forged, runId: "run_other" }),
       false,

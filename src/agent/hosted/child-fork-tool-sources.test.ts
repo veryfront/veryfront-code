@@ -137,6 +137,10 @@ function createSandboxToolsResult(input: {
   };
 }
 
+function readToken(authToken: string | (() => string) | undefined): string | undefined {
+  return typeof authToken === "function" ? authToken() : authToken;
+}
+
 Deno.test("prepareDefaultHostedChildForkToolSources loads API, live Studio, and global tools", async () => {
   const fixtures = createRemoteSourceFixtures();
   const switchedProjectIds: string[] = [];
@@ -739,7 +743,7 @@ Deno.test("prepareDefaultHostedChildForkSandboxToolSources merges sandbox tools 
           },
           closeSandbox: () => {
             sandboxClosed = true;
-            cleanupCredential = sandboxInput.getAuthToken?.();
+            cleanupCredential = readToken(sandboxInput.authToken);
             return Promise.resolve();
           },
         }),
@@ -764,7 +768,7 @@ Deno.test("prepareDefaultHostedChildForkSandboxToolSources merges sandbox tools 
   ]);
 
   credential = "child-invocation-2";
-  assertEquals(sandboxToolInputs[0]!.getAuthToken?.(), "child-invocation-2");
+  assertEquals(readToken(sandboxToolInputs[0]!.authToken), "child-invocation-2");
   await result.closeRuntime?.();
   assertEquals(sandboxClosed, true);
   assertEquals(cleanupCredential, "child-invocation-2");

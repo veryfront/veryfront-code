@@ -1,3 +1,4 @@
+import { definedSignals, readSignal, signalFields } from "#veryfront/utils/legacy-signal.ts";
 import { withRegisteredToolCall } from "#veryfront/tool/registered-mcp-server.ts";
 import { markProjectToolApprovalRequest } from "./project-tool-approval.ts";
 import { markProjectPersonActionRequest } from "./project-person-action.ts";
@@ -265,7 +266,7 @@ export function createExecutorToolBroker(options: {
       const capability = resolveCapability();
       const assertCall = () => {
         assertScope(operation);
-        capability.context.abortSignal?.throwIfAborted();
+        readSignal(capability.context)?.throwIfAborted();
       };
       const assertAllowedCall = () => {
         if (call) {
@@ -294,7 +295,7 @@ export function createExecutorToolBroker(options: {
               const acknowledged = await admitToolCall({
                 occurrenceId: call.occurrenceId,
                 toolCallId: call.toolCallId,
-              }, context.abortSignal!);
+              }, readSignal(context)!);
               const parsed = getToolCallAdmissionReceiptSchema().safeParse(acknowledged);
               if (
                 !parsed.success || parsed.data.occurrenceId !== call.occurrenceId.toLowerCase() ||
@@ -343,7 +344,7 @@ export function createExecutorToolBroker(options: {
         signal: AbortSignal.any([
           lifetime,
           operation.signal,
-          ...(capability.context.abortSignal ? [capability.context.abortSignal] : []),
+          ...definedSignals(readSignal(capability.context)),
         ]),
         assertActive: assertCall,
         limits,
@@ -482,7 +483,7 @@ async function* callWithProgress(options: {
     ...options.context,
     toolCallId: options.correlation.toolCallId,
     progressToken: options.correlation.progressToken,
-    abortSignal: signal,
+    ...signalFields(signal),
     publishDataEvent(event) {
       // Throw synchronously after closure or overflow: ignored calls cannot
       // allocate an unbounded collection of rejected publisher promises.

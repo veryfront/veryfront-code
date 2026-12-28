@@ -4,6 +4,7 @@ import { CommonArgs, createArgParser } from "#cli/shared/args";
 import { createFileSystem, getStdinReader, type StdinReader } from "veryfront/internal/platform";
 import { INVALID_ARGUMENT } from "veryfront/errors";
 import {
+  type ConnectionStatus,
   type IntegrationClient,
   MAX_INTEGRATION_CALL_REQUEST_BYTES,
   MAX_REMOTE_INTEGRATION_TOOL_NAME_LENGTH,
@@ -55,6 +56,20 @@ export const parseIntegrationArgs = createArgParser(lazySchema(schema), {
   redirectUri: { keys: ["redirect-uri"], type: "string" },
   timeout: { keys: ["timeout"], type: "number" },
 }, { rejectUnknown: true });
+/** The JSON the CLI prints for a connection status: both ID spellings, only when connected. */
+export function connectionStatusOutput(
+  { connectionId, connectionGenerationId, ...status }: ConnectionStatus,
+): Record<string, unknown> {
+  return connectionId && connectionGenerationId
+    ? {
+      ...status,
+      connectionId,
+      connectionGenerationId,
+      connection_id: connectionId,
+      connection_generation_id: connectionGenerationId,
+    }
+    : { ...status };
+}
 export async function collectIntegrationRows<T>(rows: AsyncIterable<T>): Promise<T[]> {
   const result: T[] = [];
   for await (const row of rows) result.push(row);
@@ -238,7 +253,7 @@ export async function runIntegrationOperation(
           }),
         };
       }
-      const status = await client.status(target, options.scope);
+      const status = await client.getConnectionStatus(target, options.scope);
       const connections = await collectIntegrationRows(client.listConnections(target));
       const selected = options.connectionId
         ? connections.find((row) => row.id === options.connectionId && row.scope === options.scope)
@@ -265,7 +280,7 @@ export async function runIntegrationOperation(
         }
       }
       return {
-        status,
+        status: connectionStatusOutput(status),
         connections,
         ...(selected ? { selected_connection: selected } : {}),
         ...(nextStep ? { next_step: nextStep } : {}),

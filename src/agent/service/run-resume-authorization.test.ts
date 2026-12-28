@@ -5,6 +5,13 @@ import { createHostedServiceAuth } from "./auth.ts";
 import { createAgUiResumeHandler } from "../ag-ui/run-control.ts";
 import { RunResumeSessionManager } from "../runtime/resume-session.ts";
 import type { TokenPayload } from "#veryfront/extensions/auth/index.ts";
+import {
+  boundBearer,
+  genericBearer,
+  RUN_BINDING,
+  RUN_CONTROL_BINDING,
+  withBindingAudience,
+} from "./token-binding.test-helpers.ts";
 import apiRunResumeContract from "../../../tests/fixtures/contracts/api-run-resume-jwt-payload.json" with {
   type: "json",
 };
@@ -17,16 +24,19 @@ import apiRunResumeContract from "../../../tests/fixtures/contracts/api-run-resu
 const CONTRACT_EXPIRY_SECONDS = 4_000_000_000;
 const runId = apiRunResumeContract.projectScoped.payload.runId;
 const serverId = apiRunResumeContract.projectScoped.payload.serviceAccountId;
-const projectClaims = {
+// The API stamps both resume shapes, which are run credentials, with the run
+// audience and signs them with the run `typ`.
+const RESUME_TOKEN = boundBearer(RUN_BINDING);
+const projectClaims = withBindingAudience({
   ...apiRunResumeContract.projectScoped.payload,
   exp: CONTRACT_EXPIRY_SECONDS,
-};
+}, RUN_BINDING);
 // The run-scoped shape is the actor's own credential, minted only against a
 // live agent access grant. It is what an authorized collaborator's run carries.
-const collaboratorClaims = {
+const collaboratorClaims = withBindingAudience({
   ...apiRunResumeContract.runScoped.payload,
   exp: CONTRACT_EXPIRY_SECONDS,
-};
+}, RUN_BINDING);
 
 // The v1 digests, pinned independently of the fixture and identical to the
 // producer pins in veryfront-api. Comparing a payload only with its adjacent,
@@ -66,7 +76,7 @@ function authForClaims(claims: ResumeClaims) {
 
 function verify(claims: ResumeClaims, targetRunId = runId): Promise<boolean> {
   return authForClaims(claims).verifyRunResumeToken({
-    token: "signed-resume-token",
+    token: RESUME_TOKEN,
     runId: targetRunId,
   });
 }
@@ -87,7 +97,7 @@ function resumeHandler(
     sessionManager: manager,
     authorizeRunControl: (control) =>
       authForClaims(claims).verifyRunResumeToken({
-        token: "signed-resume-token",
+        token: RESUME_TOKEN,
         runId: control.runId,
       }),
   });
@@ -174,6 +184,27 @@ describe("hosted resume token authorization", () => {
     }
   });
 
+  for (const claims of [projectClaims, collaboratorClaims] as ResumeClaims[]) {
+    it(`refuses a ${claims === projectClaims ? "project" : "run"}-scoped resume bearer without the run binding`, async () => {
+      const { aud: _aud, ...unbound } = claims;
+      for (
+        const [token, tokenClaims] of [
+          // A legacy bearer signed before the API stamped the binding.
+          [genericBearer(), unbound],
+          [RESUME_TOKEN, unbound],
+          [genericBearer(), claims],
+          // Cancellation authority is not resume authority.
+          [boundBearer(RUN_CONTROL_BINDING), withBindingAudience(claims, RUN_CONTROL_BINDING)],
+        ] as const
+      ) {
+        assertEquals(
+          await authForClaims(tokenClaims).verifyRunResumeToken({ token, runId }),
+          false,
+        );
+      }
+    });
+  }
+
   it("rejects a run-scoped bearer whose grant claim is missing", async () => {
     const { grantId: _grantId, ...withoutGrant } = collaboratorClaims;
     assertEquals(await verify(withoutGrant), false);
@@ -217,7 +248,7 @@ describe("hosted resume token authorization", () => {
         authProvider: { verifyWithPublicKey: () => Promise.resolve(asClaims(projectClaims)) },
       });
       assertEquals(
-        await auth.verifyRunResumeToken({ token: "signed-resume-token", runId }),
+        await auth.verifyRunResumeToken({ token: RESUME_TOKEN, runId }),
         false,
       );
     }

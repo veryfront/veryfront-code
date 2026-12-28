@@ -11,8 +11,6 @@ export interface IsolatedRenderSupportInput {
   adapter: RuntimeAdapter;
   config: VeryfrontConfig | undefined;
   options: RenderOptions;
-  /** Whether the page is a client page island ('use client'). */
-  hasClientPageIsland: () => Promise<boolean>;
 }
 
 /**

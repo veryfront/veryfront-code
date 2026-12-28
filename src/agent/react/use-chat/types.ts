@@ -108,7 +108,7 @@ export type ChatStatus = "submitted" | "streaming" | "ready" | "error";
 export interface UseChatResult {
   messages: ChatMessage[];
   input: string;
-  /** @deprecated Use `status`. Equivalent to `status === "submitted" || status === "streaming"`. */
+  /** Whether a response is on its way: `status` is `"submitted"` or `"streaming"`. */
   isLoading: boolean;
   /** Streaming lifecycle of the current turn (AI-SDK parity). */
   status: ChatStatus;

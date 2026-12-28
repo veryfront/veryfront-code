@@ -9,7 +9,7 @@ const project = { id: "11111111-1111-4111-8111-111111111111", slug: "test-projec
 const connectionId = "22222222-2222-4222-8222-222222222222";
 const generation = "33333333-3333-4333-8333-333333333333";
 const context = {
-  apiBaseUrl: "https://api.example.test",
+  apiUrl: "https://api.example.test",
   authToken: "synthetic-token",
   projectReference: project.id,
 };

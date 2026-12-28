@@ -349,7 +349,10 @@ export default function Page() {
             projectDir: context.projectDir,
             adapter: denoAdapter,
             config: undefined,
-            pageRenderer: { prepareIsolatedComponentBundle: () => Promise.resolve({}) },
+            pageRenderer: {
+              getRegisteredComponentNames: () => [],
+              prepareIsolatedComponentBundle: () => Promise.resolve({}),
+            },
             ssrOrchestrator: {
               assembleIsolatedDocument: (
                 html: string,
@@ -535,15 +538,17 @@ export default function Plain() {
   });
 
   it("fails closed naming the feature for a page the worker cannot render yet", async () => {
-    await withTestContext("isolated-render-mdx", async (context) => {
+    await withTestContext("isolated-render-script", async (context) => {
       await enableSsrIsolation();
-      await writePagesProject(context.projectDir, { "pages/index.mdx": "# Hello\n" });
+      await writePagesProject(context.projectDir, {
+        "pages/index.ts": 'export default "Hello";\n',
+      });
 
       const renderer = await createRenderer({ projectDir: context.projectDir, mode: "production" });
       const error = await assertRejects(() => render(renderer, ""));
 
       assertStringIncludes(String((error as Error).message), "WORKER_ISOLATION_SSR");
-      assertStringIncludes(String((error as Error).message), "MDX");
+      assertStringIncludes(String((error as Error).message), "script pages");
     });
   });
 
@@ -624,6 +629,7 @@ export default function Page() {
       adapter: denoAdapter,
       config: undefined,
       pageRenderer: {
+        getRegisteredComponentNames: () => [],
         prepareIsolatedComponentBundle: () => {
           laterWork++;
           throw new Error("the hydration bundle must not start past the deadline");
@@ -695,7 +701,10 @@ export default function Page() {
               projectDir: context.projectDir,
               adapter: denoAdapter,
               config: undefined,
-              pageRenderer: { prepareIsolatedComponentBundle: () => Promise.resolve({}) },
+              pageRenderer: {
+                getRegisteredComponentNames: () => [],
+                prepareIsolatedComponentBundle: () => Promise.resolve({}),
+              },
               ssrOrchestrator: {
                 assembleIsolatedDocument: (html: string) => Promise.resolve({ html }),
               },

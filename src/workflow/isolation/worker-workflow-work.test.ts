@@ -83,9 +83,9 @@ describe("the workflow handler of a project worker", () => {
               inputSchema: getAnySchema(),
               execute: (_input, context) =>
                 new Promise((resolve) => {
-                  const { abortSignal } = context!;
-                  abortSignal!.addEventListener("abort", () => {
-                    received = abortSignal!.reason;
+                  const { signal } = context!;
+                  signal!.addEventListener("abort", () => {
+                    received = signal!.reason;
                     resolve("stopped");
                   });
                   controller.abort(reason);

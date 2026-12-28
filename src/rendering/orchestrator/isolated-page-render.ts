@@ -7,18 +7,20 @@
  * layout modules and renders the React tree. No page or layout module is
  * imported in the host realm on this path.
  *
- * It supports TSX/JSX pages on the Pages Router with TSX layouts,
- * the framework's React components, `react-dom` and npm packages that need no
- * React of their own. Anything else is refused with a typed 503
- * naming the missing feature: a page is never rendered on the host instead.
+ * It supports TSX/JSX pages, client pages included, Markdown and MDX pages, the
+ * layouts of either kind, the App Router's `loading` and `error` components, the
+ * framework's React components, `react-dom` and npm packages that need no React
+ * of their own. Anything else is refused with a typed 503 naming the missing
+ * feature: a page is never rendered on the host instead.
  *
  * @module rendering/orchestrator/isolated-page-render
  */
 
 import type { VeryfrontConfig } from "#veryfront/config";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
+import * as pathHelper from "#veryfront/compat/path";
 import type { EntityInfo, LayoutItem, PageBundle } from "#veryfront/types";
-import { throwIfAborted } from "#veryfront/utils/abort.ts";
+import { rendererLogger, throwIfAborted } from "#veryfront/utils";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { flattenRouteParams } from "#veryfront/routing/flatten-route-params.ts";
 import { extractRouteParams } from "#veryfront/utils/route-path-utils.ts";
@@ -28,12 +30,20 @@ import {
   type PreparedRenderModule,
   prepareRenderModule,
 } from "#veryfront/routing/api/module-loader/loader.ts";
-import { ISOLATED_LAYOUT_PROPS_KEY } from "#veryfront/routing/api/module-loader/isolated-page-entry.ts";
+import type { ContentCompileInput } from "#veryfront/routing/api/module-loader/compiled-content-source.ts";
+import {
+  isContentModulePath,
+  ISOLATED_CLIENT_LAYOUTS_KEY,
+  ISOLATED_ERROR_KEY,
+  ISOLATED_LAYOUT_PROPS_KEY,
+  ISOLATED_LOADING_KEY,
+} from "#veryfront/routing/api/module-loader/isolated-page-entry.ts";
 import { collectHeadFromWorkerRegistrations } from "#veryfront/react/head-collector.ts";
 import {
   createRenderBudget,
   ensureIsolatedSsrRendererProvider,
   isolatedRenderUnsupported,
+  ProjectRenderError,
   renderPreparedModuleInWorker,
   unsupportedImportRefusal,
 } from "../isolated-worker-render.ts";
@@ -41,10 +51,16 @@ import {
   firstIsolatedRenderBlocker,
   type IsolatedRenderSupportInput,
 } from "./isolated-render-blockers/index.ts";
+import { findAppRouterComponents } from "./isolated-app-router.ts";
+import { errorBoundaryRendered, isSSRControlOutcome, resolveSSRFailure } from "../ssr-outcome.ts";
 import type { SSROrchestrator, SSRRenderingResult } from "./ssr-orchestrator.ts";
+import { projectExecutionUnavailableDetail } from "../ssr-isolation-gate.ts";
 import type { PageRenderer } from "../page-renderer.ts";
+import { prepareMDXPageBundles } from "../page-rendering.ts";
 import type { RenderOptions } from "./types.ts";
 import { SSR_RENDER_TIMEOUT_MS } from "./module-collection.ts";
+
+const logger = rendererLogger.component("isolated-page-render");
 
 /**
  * Refuse, before any data or render work, every page this slice cannot render.
@@ -62,7 +78,7 @@ export interface IsolatedPageRenderInput {
   nestedLayouts: LayoutItem[];
   /** Render options with data props and params merged, as the host uses them. */
   options: RenderOptions;
-  /** `options` plus the serialized layout data the hydration payload carries. */
+  /** `options` plus the layout data and client page the hydration payload carries. */
   hydrationOptions?: RenderOptions;
   layoutDataMap: Map<string, Record<string, unknown>>;
   resolvedParams: Record<string, string | string[]>;
@@ -70,7 +86,10 @@ export interface IsolatedPageRenderInput {
   projectDir: string;
   adapter: RuntimeAdapter;
   config: VeryfrontConfig | undefined;
-  pageRenderer: Pick<PageRenderer, "prepareIsolatedComponentBundle">;
+  pageRenderer: Pick<
+    PageRenderer,
+    "getRegisteredComponentNames" | "prepareIsolatedComponentBundle"
+  >;
   ssrOrchestrator: Pick<SSROrchestrator, "assembleIsolatedDocument">;
   /** The same worker scope and source generation as the page's data fetch. */
   workerScope: string | undefined;
@@ -106,7 +125,10 @@ function pageProps(input: IsolatedPageRenderInput): Record<string, unknown> {
 }
 
 /** The values the host's RouterProvider and PageContextProvider would hold. */
-function pageRenderContext(input: IsolatedPageRenderInput): IsolatedPageRenderContext {
+function pageRenderContext(
+  input: IsolatedPageRenderInput,
+  pageBundle: PageBundle,
+): IsolatedPageRenderContext {
   const url = input.options.url;
   const params = flattenRouteParams(input.resolvedParams);
   const query = url ? Object.fromEntries(url.searchParams) : {};
@@ -125,13 +147,58 @@ function pageRenderContext(input: IsolatedPageRenderInput): IsolatedPageRenderCo
       path: pathname,
       params,
       query,
-      frontmatter: input.pageInfo.entity.frontmatter ?? {},
+      frontmatter: { ...input.pageInfo.entity.frontmatter, ...pageBundle.frontmatter },
       data: input.dataFetchingProps ?? {},
-      headings: [],
-      mdxHeadings: [],
+      headings: pageBundle.headings ?? [],
+      mdxHeadings: pageBundle.headings ?? [],
     },
     ...(input.options.nonce ? { nonce: input.options.nonce } : {}),
   };
+}
+
+function layoutFile(layout: LayoutItem): string {
+  return (layout.kind === "tsx" ? layout.componentPath : layout.path)!;
+}
+
+/**
+ * What the host compiles the page and its layouts with: a content module can
+ * read its frontmatter, and only the page's elements carry source positions.
+ */
+function contentInputs(input: IsolatedPageRenderInput): Map<string, ContentCompileInput> {
+  const { path, frontmatter } = input.pageInfo.entity;
+  const files = new Map<string, ContentCompileInput>();
+  for (const layout of input.nestedLayouts) {
+    if (layout.kind === "mdx") {
+      const file = pathHelper.resolve(layoutFile(layout));
+      files.set(file, { frontmatter: layout.bundle?.frontmatter });
+    }
+  }
+  files.set(pathHelper.resolve(path), {
+    frontmatter,
+    studioEmbed: input.options.studioEmbed,
+  });
+  return files;
+}
+
+/** The whole name of each component that compiled MDX takes from its props. */
+const COMPONENT_REFERENCE =
+  /_components\.([\w$]+)|(?:_components\[|_missingMdxReference\()"([^"]+)"|wrapper: MDXLayout/g;
+
+/**
+ * A component the compiled MDX takes from the ones the host registers for the
+ * project. The worker has only those the module imports.
+ */
+function registeredComponentUsed(
+  names: readonly string[],
+  compiledModules: readonly (string | undefined)[],
+): string | undefined {
+  const used = new Set<string>();
+  for (const code of compiledModules) {
+    for (const match of (code ?? "").matchAll(COMPONENT_REFERENCE)) {
+      used.add(match[1] ?? match[2] ?? "wrapper");
+    }
+  }
+  return names.find((name) => used.has(name));
 }
 
 /**
@@ -159,25 +226,56 @@ export function renderPageInProjectWorker(
         adapter: input.adapter,
         config: input.config,
         dependencies: input.options.dependencyPinningDependencies,
+        content: contentInputs(input),
       }));
+    const pagePath = input.pageInfo.entity.path;
+    const { loadingPath, errorPath } = await budget.within(findAppRouterComponents({
+      pagePath,
+      projectDir: input.projectDir,
+      adapter: input.adapter,
+      config: input.config,
+    }));
     // The layouts arrive outermost first; they wrap the page innermost first.
-    const layouts = [...input.nestedLayouts].reverse();
-    const layoutPaths = layouts.map((layout) => layout.componentPath!);
+    // The loading component is the fallback around all of them.
+    const layoutPaths = [...input.nestedLayouts].reverse().map(layoutFile);
+    const wrapperPaths = loadingPath ? [...layoutPaths, loadingPath] : layoutPaths;
+    // Every layout of a client page that hydrates is inside those that do not.
+    const clientPage = input.hydrationOptions?.clientPageIsland;
+    const clientPaths = new Set(clientPage?.clientLayoutPaths);
+    const clientLayoutCount = layoutPaths.filter((path) => clientPaths.has(path)).length;
     // One module holds the page and its layouts, so modules they share
     // (a context a layout provides and the page reads) exist once.
-    let prepared: PreparedRenderModule;
-    try {
-      prepared = await budget.within(prepare(input.pageInfo.entity.path, layoutPaths));
-    } catch (error) {
-      throw unsupportedImportRefusal(error) ?? error;
+    const build = async (modulePath: string): Promise<PreparedRenderModule> => {
+      try {
+        return await budget.within(prepare(modulePath, wrapperPaths));
+      } catch (error) {
+        throw unsupportedImportRefusal(error) ?? error;
+      }
+    };
+    // Before the build, so a content page that does not compile fails with the
+    // compiler's own error.
+    const contentBundle = isContentModulePath(pagePath)
+      ? (await budget.within(prepareMDXPageBundles(input.pageInfo, input.projectDir, {
+        studioEmbed: input.options.studioEmbed,
+        abortSignal: signal,
+      }))).pageBundle
+      : undefined;
+    const registered = registeredComponentUsed(input.pageRenderer.getRegisteredComponentNames(), [
+      contentBundle?.compiledCode,
+      ...input.nestedLayouts.map((layout) => layout.bundle?.compiledCode),
+    ]);
+    if (registered !== undefined) {
+      throw isolatedRenderUnsupported(`the component "${registered}" without an import in MDX`);
     }
+    const prepared = await build(pagePath);
     throwIfAborted(signal);
 
     const [pageBundle, admission] = await budget.within(Promise.all([
-      input.pageRenderer.prepareIsolatedComponentBundle(input.pageInfo, input.options),
+      contentBundle ??
+        input.pageRenderer.prepareIsolatedComponentBundle(input.pageInfo, input.options),
       resolveDataWorkerAdmission(
         {
-          modulePath: input.pageInfo.entity.path,
+          modulePath: pagePath,
           projectDir: input.projectDir,
           workerScope: input.workerScope,
           sourceGeneration: input.sourceGeneration,
@@ -187,25 +285,73 @@ export function renderPageInProjectWorker(
     ]));
     throwIfAborted(signal);
 
-    const rendered = await renderPreparedModuleInWorker({
-      admission,
-      budget,
-      projectDir: input.projectDir,
-      workerScope: input.workerScope,
-      modulePath: input.pageInfo.entity.path,
-      module: prepared.module,
-      props: {
-        ...pageProps(input),
-        [ISOLATED_LAYOUT_PROPS_KEY]: layouts.map((layout) =>
-          input.layoutDataMap.get(layout.componentPath!) ?? {}
-        ),
-      },
-      render: pageRenderContext(input),
-      signal,
-    });
+    const render = (
+      modulePath: string,
+      { module }: PreparedRenderModule,
+      props: Record<string, unknown>,
+      layoutData: ReadonlyMap<string, Record<string, unknown>>,
+    ) =>
+      renderPreparedModuleInWorker({
+        admission,
+        budget,
+        projectDir: input.projectDir,
+        workerScope: input.workerScope,
+        modulePath,
+        module,
+        props: {
+          ...props,
+          [ISOLATED_LAYOUT_PROPS_KEY]: wrapperPaths.map((path) => layoutData.get(path) ?? {}),
+          [ISOLATED_LOADING_KEY]: loadingPath !== undefined,
+          ...(clientPage ? { [ISOLATED_CLIENT_LAYOUTS_KEY]: clientLayoutCount } : {}),
+        },
+        render: pageRenderContext(input, pageBundle),
+        signal,
+      });
+
+    // The error component replaces the page inside the same layouts, which get
+    // no data props, as on the host. When it fails too, the page's own error
+    // stands and the caller answers with its error page.
+    const renderErrorComponent = async (path: string, error: ProjectRenderError) => {
+      try {
+        const component = await build(path);
+        const shown = { name: error.name, message: error.message, boundary: true };
+        const output = await render(path, component, { [ISOLATED_ERROR_KEY]: shown }, new Map());
+        return { ...output, stylesheets: [...prepared.stylesheets, ...component.stylesheets] };
+      } catch (failure) {
+        throwIfAborted(signal);
+        if (isSSRControlOutcome(failure)) throw failure;
+        const unavailable = projectExecutionUnavailableDetail(failure);
+        // A full pool or a stopped worker is not a fault of the page: it keeps
+        // its own status. A component the worker cannot render is no such case.
+        const { kind } = resolveSSRFailure(failure, { isLocalProject: false });
+        if (kind === "overloaded" && !unavailable) throw failure;
+        logger.warn("Failed to render the route's error component", {
+          errorName: failure instanceof Error ? failure.name : typeof failure,
+          reason: unavailable,
+        });
+        throw error;
+      }
+    };
+
+    let shownErrorPath: string | undefined;
+    let rendered: Awaited<ReturnType<typeof render>> & {
+      stylesheets: PreparedRenderModule["stylesheets"];
+    };
+    try {
+      const output = await render(pagePath, prepared, pageProps(input), input.layoutDataMap);
+      rendered = { ...output, stylesheets: prepared.stylesheets };
+    } catch (error) {
+      if (!(error instanceof ProjectRenderError) || errorPath === undefined) throw error;
+      rendered = await renderErrorComponent(errorPath, error);
+      shownErrorPath = errorPath;
+    }
 
     const collectedHead = collectHeadFromWorkerRegistrations(rendered.head);
-    const documentOptions = input.hydrationOptions ?? input.options;
+    const documentOptions: RenderOptions = {
+      ...(input.hydrationOptions ?? input.options),
+      // The browser wraps the page in the same component.
+      ...(shownErrorPath ? { errorPath: shownErrorPath } : {}),
+    };
     // Document assembly (it may read project files such as stylesheets)
     // stays inside the same budget.
     const ssrResult = await budget.within(input.ssrOrchestrator.assembleIsolatedDocument(
@@ -218,11 +364,12 @@ export function renderPageInProjectWorker(
         nestedLayouts: input.nestedLayouts,
         collectedMetadata: {},
         slug: input.slug,
-        cssImports: [...prepared.stylesheets],
+        cssImports: [...rendered.stylesheets],
         options: documentOptions,
       },
       documentOptions,
     ));
+    if (shownErrorPath) throw errorBoundaryRendered(ssrResult.fullHtml, ssrResult.ssrHash);
     return { ssrResult, pageBundle };
   }, { "render.slug": input.slug, "render.isolated": true });
 }

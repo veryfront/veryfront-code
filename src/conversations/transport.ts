@@ -2,6 +2,7 @@
  * Canonical Veryfront API transport for the conversations SDK, configured with one options
  * object.
  */
+import { readApiConnection } from "#veryfront/api/connection.ts";
 import {
   createCanonicalVeryfrontApiTransport,
   type TransportRetryConfig,
@@ -11,9 +12,12 @@ import {
 /** Options for {@link createConversationsApiTransport}. */
 export interface ConversationsApiTransportOptions {
   /** API origin, for example `https://api.veryfront.com`. */
-  baseUrl: string;
-  /** Returns the credential for each request: a user token, a run execution token or a project API key. */
-  getToken: () => string;
+  apiUrl: string;
+  /**
+   * The credential, or a function that returns the current one for each request: a user token,
+   * a run execution token or a project API key.
+   */
+  authToken: string | (() => string);
   /**
    * How the credential is sent: `bearer` (default) as `Authorization: Bearer`, or `api-key` as
    * `X-API-Key`.
@@ -35,9 +39,10 @@ const NO_RETRY: TransportRetryConfig = { maxRetries: 0, initialDelay: 0, maxDela
 export function createConversationsApiTransport(
   options: ConversationsApiTransportOptions,
 ): VeryfrontApiTransport<unknown> {
+  const { baseUrl, getToken } = readApiConnection(options);
   return createCanonicalVeryfrontApiTransport(
-    options.baseUrl,
-    options.getToken,
+    baseUrl,
+    getToken,
     options.retry ?? NO_RETRY,
     undefined,
     options.authMode,
