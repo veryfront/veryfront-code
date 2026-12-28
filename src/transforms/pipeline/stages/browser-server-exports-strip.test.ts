@@ -631,6 +631,37 @@ export default function Page() { return labels.join(","); }`,
       }
     });
 
+    it("keeps an object with a hook when making the hook changes the page", async () => {
+      for (
+        const taken of [
+          `{ getServerData, Page } = { getServerData: (state.count++, () => 7), Page: () => state.count }`,
+          `{ getServerData = (state.count++, () => 7), Page } = { Page: () => state.count }`,
+        ]
+      ) {
+        const result = await stripServerOnlyExports(
+          `const state = { count: 0 };
+const ${taken};
+export { getServerData, Page as default };`,
+          "pages/x.jsx",
+        );
+
+        assertStringIncludes(result, "state.count++");
+      }
+    });
+
+    it("keeps an exported MDX value when making it changes the page", async () => {
+      const page = (value: string) =>
+        `const labels = [];
+export const client = ${value};
+export function getServerData() { return { props: { client } }; }
+export default function MDXContent() { return labels.join(","); }`;
+      const strip = (code: string) =>
+        stripServerOnlyExports(code, "pages/x.mdx", { dropContentExports: true });
+
+      assertStringIncludes(await strip(page(`labels.push("ready")`)), `labels.push("ready")`);
+      assertNotIncludes(await strip(page(`connect("server value")`)), "server value");
+    });
+
     it("refuses a hook that is exported where it is taken out of a value", async () => {
       await assertRejects(
         () =>
@@ -680,6 +711,8 @@ export default function Page() { return null; }`,
           `class Status { static { [labels.ready] = [Status]; } }`,
           `class Status { static { const { list } = { list: labels }; list.ready = Status; } }`,
           `class Status { static all = [...register(Status)]; }`,
+          `class Status extends labels.Base { copy() { return new Status(); } }`,
+          `class Status extends Base { copy() { return new Status(); } }`,
           `class Status { static text = \`\${labels}\`; static own = Status; }`,
           `enum Status { Ready = labels.push("ready") }`,
           `var Status = ((Status2) => {
@@ -691,6 +724,7 @@ export default function Page() { return null; }`,
         const result = await stripServerOnlyExports(
           `const labels: any = [];
 function register(value) { return labels.push(value); }
+const Base = new Proxy(class {}, { get: register });
 ${declared}
 export function getServerData() { return { props: { status: Status.name } }; }
 export default function Page() { return labels.join(","); }`,

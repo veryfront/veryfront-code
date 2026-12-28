@@ -621,6 +621,13 @@ function destructuredNames(declaration: Node): string[] {
   return declaratorsOf(declaration).filter(takesValueApart).flatMap(({ id }) => boundNames(id));
 }
 
+/** The names of functions, classes and variables that `declarations` declare. */
+function declaredNames(declarations: Iterable<Node>): string[] {
+  return [...declarations].flatMap((declaration) =>
+    [declaration, ...declaratorsOf(declaration)].flatMap(({ id }) => boundNames(id))
+  );
+}
+
 /** The local names of `export { local as name }` for the names that `isWanted` accepts. */
 function localsExportedAs(body: Node[], isWanted: (name: string) => boolean): string[] {
   return body.filter(({ type }) => type === "ExportNamedDeclaration")
@@ -661,13 +668,15 @@ function takeHooksFromLiteral(declarator: Node, isHook: (name: string) => boolea
   const keys = new Set(taken.map((item) => exportName(item.key)));
   if (taken.some((item) => !namesOf(item).every(isHook))) return null;
   if (bound.some((item) => !taken.includes(item) && keys.has(exportName(item.key)))) return null;
+  const takenValues = given.filter((item) => keys.has(exportName(item.key)));
+  if (![...taken, ...takenValues].every(isInert)) return null;
   const keptBound = bound.filter((item) => !taken.includes(item));
-  const keptGiven = given.filter((item) => !keys.has(exportName(item.key)));
+  const keptGiven = given.filter((item) => !takenValues.includes(item));
   const uses = [...keptBound, ...keptGiven].flatMap((item) => [...freeReferencedIdentifiers(item)]);
   if (uses.some(isHook)) return null;
   pattern.properties = keptBound;
   value.properties = keptGiven;
-  return [...taken, ...given.filter((item) => keys.has(exportName(item.key)))];
+  return [...taken, ...takenValues];
 }
 
 /**
@@ -1098,7 +1107,7 @@ function isInert(value: unknown): boolean {
       return isNode(node.id) && node.id.type === "Identifier" && isInert(node.init);
     case "ClassDeclaration":
     case "ClassExpression":
-      return hasPlainName && (!isNode(node.superClass) || node.superClass.type === "Identifier") &&
+      return hasPlainName && !isNode(node.superClass) &&
         isNode(node.body) && parts(node.body.body);
     case "ClassMethod":
     case "ClassPrivateMethod":
@@ -1111,6 +1120,8 @@ function isInert(value: unknown): boolean {
       return hasPlainName;
     case "ObjectProperty":
       return hasPlainName && isInert(node.value);
+    case "AssignmentPattern":
+      return parts([node.left, node.right]);
     case "ObjectExpression":
       return parts(node.properties);
     case "ArrayExpression":
@@ -2776,7 +2787,7 @@ export async function stripServerOnlyExports(
         pinned,
         (names) =>
           options.dropServerDestructuring === true || names.some((name) => forwarded.has(name)),
-        [...assigned, ...forwarded],
+        [...assigned, ...forwarded, ...declaredNames(contentExports.values())],
       )
         .map((statement) => exports.get(statement) ?? statement),
       clauses,
