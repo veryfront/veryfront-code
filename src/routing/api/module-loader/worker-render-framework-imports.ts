@@ -48,11 +48,49 @@ function sourceKeyOf(target: string): string {
   return target.replace(/^\.\/src\//, "").replace(/\.(?:tsx|ts|jsx|js)$/, "");
 }
 
+/** Key of the module a page's `veryfront` import binds. */
+const PAGE_ROOT_KEY = "#page-root";
+const WITHHELD_EXPORTS_KEY = "#withheld-exports";
+
+/** What a built module contains when it uses an export a render cannot serve. */
+const WITHHELD_EXPORT_MARK = "vf-withheld-export:";
+
+/** The `veryfront` exports that read the environment. */
+const WITHHELD_EXPORTS = ["getEnv", "defineConfigWithEnv"] as const;
+
+/**
+ * Generated modules. A render does not receive the project's environment, so
+ * an export that reads it would answer wrongly. Its stand-in stays in the built
+ * module only when the page uses it, however it was imported; see
+ * `withheldExportOf`.
+ */
+const PAGE_ROOT_SOURCES: ReadonlyMap<string, string> = new Map([
+  [
+    PAGE_ROOT_KEY,
+    `export * from "./index.client";\nexport { ${
+      WITHHELD_EXPORTS.join(", ")
+    } } from "${WITHHELD_EXPORTS_KEY}";`,
+  ],
+  [
+    WITHHELD_EXPORTS_KEY,
+    WITHHELD_EXPORTS.map((name) =>
+      `export function ${name}() { throw new Error("${WITHHELD_EXPORT_MARK}${name}"); }`
+    ).join("\n"),
+  ],
+]);
+
+/** The `veryfront` export a built render module uses and cannot be served. */
+export function withheldExportOf(code: string): string | undefined {
+  const mark = code.indexOf(WITHHELD_EXPORT_MARK);
+  return mark === -1 ? undefined : /^\w+/.exec(code.slice(mark + WITHHELD_EXPORT_MARK.length))?.[0];
+}
+
 const RENDERED_FRAMEWORK_KEYS: ReadonlyMap<string, string> = new Map([
   ...MAPPED_SPECIFIERS.map((specifier): [string, string] => [
     specifier,
     sourceKeyOf(frameworkTarget(specifier)),
   ]),
+  ["veryfront", PAGE_ROOT_KEY],
   // The host serves a page the hooks of this module, not its server half.
   ["veryfront/workflow", sourceKeyOf(frameworkTarget("veryfront/workflow/react"))],
 ]);
@@ -82,24 +120,40 @@ export const FRAMEWORK_CONFIG_KEY = "#deno-config";
 /** What of its configuration the framework's page modules read, as on the host. */
 export const FRAMEWORK_CONFIG_SOURCE: string = JSON.stringify({ version: VERSION });
 
+const ENVIRONMENT_SOURCES = {
+  development: `export const getEnvironment = () => "development";
+export const isDevelopment = () => true;
+export const isProduction = () => false;
+export const isTest = () => false;
+`,
+  production: `export const getEnvironment = () => "production";
+export const isDevelopment = () => false;
+export const isProduction = () => true;
+export const isTest = () => false;
+`,
+  test: `export const getEnvironment = () => "test";
+export const isDevelopment = () => false;
+export const isProduction = () => false;
+export const isTest = () => true;
+`,
+};
+
 /**
- * The source of a framework module whose answer depends on the server process.
- * The worker cannot read the server's environment, so it is given the server's
- * answer; a production page would otherwise render its development view.
+ * The source of a module that is not read from the framework: the page's root
+ * import, and one whose answer depends on the server process. The worker cannot
+ * read the server's environment, so it is given the server's answer; a
+ * production page would otherwise render its development view.
  */
 export function generatedFrameworkSource(key: string): string | undefined {
-  if (key !== "platform/environment") return undefined;
-  const environment = getEnvironment();
-  return `export const getEnvironment = () => ${JSON.stringify(environment)};
-export const isDevelopment = () => ${environment === "development"};
-export const isProduction = () => ${environment === "production"};
-export const isTest = () => ${environment === "test"};
-`;
+  if (key !== "platform/environment") return PAGE_ROOT_SOURCES.get(key);
+  return ENVIRONMENT_SOURCES[getEnvironment()];
 }
 
 /** Resolve an import made by bundled framework source to a framework key. */
 export function resolveFrameworkImport(specifier: string, importerKey: string): string | null {
-  if (specifier === FRAMEWORK_CONFIG_KEY) return FRAMEWORK_CONFIG_KEY;
+  if (specifier === FRAMEWORK_CONFIG_KEY || PAGE_ROOT_SOURCES.has(specifier)) {
+    return specifier;
+  }
   let key: string;
   if (specifier.startsWith("#veryfront/")) {
     // Some names differ from the source layout, such as `#veryfront/compat/path`.

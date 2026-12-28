@@ -22,6 +22,18 @@ Affected exports
 - `src/api/contract/api.generated#operations changed`
 - `./api/identity-access#createIdentityAccessApi changed` (follow the API key migration below)
 
+### Breaking: ChatContextProvider is a typed component
+
+`ChatContextProvider` from `veryfront/chat` is now a component that takes
+`value` (a `ChatContextValue`) and `children`. Before, it was typed `any`. It
+also hides an outer `Chat.Root`'s transcript row context, so messages under a
+nested provider read the nearest chat. Pass a complete `ChatContextValue`;
+other props are no longer accepted.
+
+Affected exports
+
+- `./chat#ChatContextProvider changed`
+
 ### Breaking: The REST SDK drops the names the API removed
 
 The Veryfront API no longer accepts or returns its old second names, so

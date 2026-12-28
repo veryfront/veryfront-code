@@ -33,6 +33,7 @@ import { getDependencyStore } from "#veryfront/transforms/dependency-store/index
 import { createIsolatedPageEntrySource } from "./isolated-page-entry.ts";
 import {
   assertRegistryPackages,
+  assertRenderedExports,
   BUNDLED_FRAMEWORK_SPECIFIERS,
   createPinnedDataPackagesPlugin,
   createWorkerRenderPlugin,
@@ -2826,6 +2827,7 @@ function buildTranspiledModuleSourceUncached(options: {
       logger.debug(`built handler ${projectModuleLabel(resolvedPath, projectDir)}`);
       const js = result.outputFiles?.[0]?.text ?? "export {}";
       logger.debug(`transpiled size ${js.length} bytes`);
+      if (workerRender) assertRenderedExports(js);
       // A compiled binary loads the installed files of a package instead.
       if (workerRender && !compiledBinary) await assertRegistryPackages(js, userDeps);
 

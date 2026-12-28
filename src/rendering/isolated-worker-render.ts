@@ -23,6 +23,8 @@ import type { PreparedRenderModule } from "#veryfront/routing/api/module-loader/
 import { UNSUPPORTED_RENDER_IMPORT_PREFIX } from "#veryfront/routing/api/module-loader/worker-render-plugin.ts";
 import { TimeoutError, withTimeoutThrow } from "./utils/stream-utils.ts";
 
+/** How the worker reports a prepared module that failed to evaluate. */
+const MODULE_LOAD_FAILURE = "Prepared API route module import failed";
 const PREPARED_MODULE_CAPACITY_MESSAGE = "prepared-module retention capacity";
 
 /** A typed 503 naming what isolated rendering cannot serve yet. */
@@ -154,7 +156,19 @@ export interface WorkerRenderInput {
   signal?: AbortSignal;
 }
 
-/** Render a prepared module in its project worker and return its markup. */
+/** What a project's component threw in its worker: its name and message. */
+export class ProjectRenderError extends Error {
+  constructor(error: { name: string; message: string }) {
+    super(error.message);
+    this.name = error.name;
+  }
+}
+
+/**
+ * Render a prepared module in its project worker and return its markup.
+ * Rejects with a {@link ProjectRenderError} when a component throws, and with
+ * an error caused by the control result when it throws `notFound()` or `redirect()`.
+ */
 export async function renderPreparedModuleInWorker(
   input: WorkerRenderInput,
 ): Promise<{ html: string; head: readonly IsolatedHeadRegistration[] }> {
@@ -215,10 +229,14 @@ export async function renderPreparedModuleInWorker(
   }
   throwIfAborted(signal);
   if (response.type === "error") {
+    const { message } = response.error;
+    // The module never loaded, so no component threw: a server error, which
+    // the route's error component does not present.
+    if (message.startsWith(MODULE_LOAD_FAILURE)) {
+      throw new Error(`The page failed to load${message.slice(MODULE_LOAD_FAILURE.length)}`);
+    }
     // The component threw while rendering: an application error, as on the host.
-    const error = new Error(response.error.message);
-    error.name = response.error.name;
-    throw error;
+    throw new ProjectRenderError(response.error);
   }
   if (response.type !== "ssr-result") {
     throw new Error(`Unexpected worker response type: ${response.type}`);
