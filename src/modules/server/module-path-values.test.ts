@@ -61,6 +61,7 @@ describe("module path values", () => {
         `use(Object.values({x:"a/b"})[0])/*end*/`,
         `const add=(dir,name)=>dir+"/"+name;read(add("x","y"));use(add("a","b"))/*end*/`,
         `const add=name=>"a/"+name;const list=["b"].map(name=>add(name));use(list[index])/*end*/`,
+        `const load=(dir="a",name="b")=>use(dir+"/"+name)/*end*/;load(value,other)`,
         `const map=new Map([["x","a/b"]]);map.forEach(name=>use(name)/*end*/)`,
         `const map=new Map([["a/b",["other"]]]);[...map].map(([name])=>use(name)/*end*/)`,
         `list?.map(name=>use(name)/*end*/);const list=["a/b"]`,
@@ -92,7 +93,6 @@ describe("module path values", () => {
         `use(tag\`other\`)/*end*/`,
         `const code="const path='other'";use(path)/*end*/`,
         `const add=(dir,name)=>dir+"/"+name;use(add(globalThis.a,"b"))/*end*/;add("x","other")`,
-        `const load=(dir,name)=>use(dir+"/"+name)/*end*/;load("a","other");load("other","b")`,
         `use(list[index].dir+"/"+list[index].name)/*end*/;
          const list=[{dir:"a",name:"other"},{dir:"other",name:"b"}]`,
         `const cache={file:"other",get(key){return names[key]}};use(cache.get(name))/*end*/`,
@@ -109,6 +109,43 @@ describe("module path values", () => {
       ]
     ) {
       assertEquals(await readUsed(code), [], code);
+    }
+  });
+
+  it("joins only parts that belong together", async () => {
+    const rows = `[{dir:"a",name:"b"},{dir:"c",name:"d"}]`;
+    const widget = `const Widget=({dir,name})=>use(dir+"/"+name)/*end*/;`;
+    for (
+      const code of [
+        `const load=(dir,name)=>use(dir+"/"+name)/*end*/;load("a","b");load("c","d")`,
+        `${widget}jsx(Widget,{dir:"a",name:"b"});jsx(Widget,{dir:"c",name:"d"})`,
+        `${widget}${rows}.map(row=>jsx(Widget,{dir:row.dir,name:row.name}))`,
+        `${rows}.map(row=>use(row.dir+"/"+row.name)/*end*/)`,
+        `const rows=${rows};rows.filter(Boolean).forEach(({dir,name})=>use(dir+"/"+name)/*end*/)`,
+        `const rows=${rows};const paths=rows.map(row=>row.dir+"/"+row.name);use(paths[key])/*end*/`,
+        `const List=({rows})=>rows.map(row=>use(row.dir+"/"+row.name)/*end*/);
+         jsx(List,{rows:${rows}})`,
+        `const rows=${rows};const show=(row,load)=>load(row);
+         rows.map(row=>{const start=()=>use(row.dir+"/"+row.name)/*end*/;return start})`,
+      ]
+    ) {
+      assertEquals(await readUsed(code), ["a/b", "c/d"], code);
+    }
+  });
+
+  it("allows choices that do not change the file", async () => {
+    const list = `const list=["a","b"];`;
+    for (
+      const code of [
+        `const host=dev?"http://localhost":"";list.map(n=>load(host+"/_vf_modules/"+n+".js"))`,
+        `list.map(n=>load(\`${"${base||''}"}/_vf_modules/${"${n}"}.js\`))`,
+        `list.map(n=>load("/_vf_modules/"+n+".js?v="+(old?"1":"2")))`,
+        `list.map(n=>load("/_vf_modules/"+n+(old?".js":".mjs")))`,
+      ]
+    ) {
+      const { completed } = (await parse(list + code)).readModulePaths();
+      const files = completed.map((address) => address.replace(/^.*_vf_modules\/|\..*$/g, ""));
+      assertEquals([...new Set(files)].sort(), ["a", "b"], code);
     }
   });
 
@@ -173,6 +210,9 @@ describe("module path values", () => {
     const keys = Array.from({ length: 4_000 }, (_, index) => `k${index}`);
     const object = `const n={${keys.map((key) => `${key}:"${key}"`)}};use(n.k1)/*end*/;` +
       keys.map((key) => `load("/_vf_modules/"+n.${key})`).join(";");
+    const calls = "load(a,b);".repeat(20);
+    const recursive = `const load=(a,b)=>{${calls}use(a+"/"+b)/*end*/};` +
+      keys.slice(0, 100).map((key) => `load("${key}","${key}x")`).join(";");
     const list = Array.from({ length: 1_000 }, (_, index) => `"p${index}"`);
     const addresses = Array.from({ length: 4_000 }, (_, index) => `"/_vf_modules/${index}/"+n[i]`);
     const product = `const n=[${list}],all=[${addresses}];use(n[i])/*end*/`;
@@ -180,6 +220,7 @@ describe("module path values", () => {
       const code of [
         product,
         object,
+        recursive,
         nested,
         `const ${chain};use(x0)/*end*/`,
         many,
