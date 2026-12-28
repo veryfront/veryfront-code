@@ -13,6 +13,7 @@ import {
   type BrowserModules,
   type BrowserModuleSources,
   collectBrowserModules,
+  NEVER_BROWSER_FILE,
 } from "./browser-modules.ts";
 import { readServableModuleSource } from "./module-source-reader.ts";
 
@@ -152,10 +153,6 @@ function startCollection(key: string, scope: BrowserModuleScope): Promise<CacheE
   pending.set(key, collection);
   return collection;
 }
-
-/** Tests, configuration, type declarations and plain Markdown are never browser code. */
-const NEVER_BROWSER_FILE =
-  /(?:^|\/)(?:tests?|__tests__|__mocks__)\/|\.(?:test|spec|config)\.[^/]+$|\.d\.ts$|\.md$/;
 
 /**
  * True when the browser may load a file. Outside releases, a computed import may

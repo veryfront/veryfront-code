@@ -71,6 +71,8 @@ describe("browser modules", () => {
     const files = {
       "widgets/Chart.ts": `export {};`,
       "widgets/Map.ts": `export {};`,
+      "widgets/Map.test.ts": `export {};`,
+      "widgets/app.config.ts": `export {};`,
       "lib/db.ts": `export const db = 1;`,
     };
     const all = ["widgets/Chart.ts", "widgets/Map.ts"];

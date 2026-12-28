@@ -62,6 +62,9 @@ const logger = serverLogger.component("browser-modules");
 /** Plain Markdown is not one: it compiles to a template without project imports. */
 const SCRIPT_FILE = /\.(?:tsx?|jsx?|mjs|mdx)$/;
 const IMPORTABLE_FILE = /(?<!\.d)\.(?:tsx?|jsx?|mjs|mdx|json)$/;
+/** Tests, configuration, type declarations and plain Markdown are never browser code. */
+export const NEVER_BROWSER_FILE =
+  /(?:^|\/)(?:tests?|__tests__|__mocks__)\/|\.(?:test|spec|config)\.[^/]+$|\.d\.ts$|\.md$/;
 /** The code before `import.meta.url` in `new URL("./worker.js", import.meta.url)`. */
 const NEW_URL_START = /\bnew URL\(\s*(["'`])([^"'`$\\]{1,1000})\1\s*,\s*$/;
 /** A module address in a string, such as `<script src="/_vf_modules/lib/start.js">`. */
@@ -187,7 +190,7 @@ function removeMdxCodeBlocks(source: string): string {
   let fence: string | null = null;
   const lines: string[] = [];
   for (const line of source.split("\n")) {
-    const mark = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
+    const mark = /^\s*(`{3,}(?![^`]*`)|~{3,})/.exec(line)?.[1];
     if (fence === null && !mark) lines.push(line);
     else if (fence === null) fence = mark!;
     else if (mark?.startsWith(fence)) fence = null;
@@ -540,7 +543,9 @@ function resolvePrefix(
   const folder = normalizeLogicalPath(address.replace(/^\/_vf_modules\//, "").replace(/^\/+/, ""));
   if (!folder) return [];
   const start = `${folder}/${prefix.slice(folderEnd + 1)}`;
-  return [...paths].filter((path) => path.startsWith(start) && IMPORTABLE_FILE.test(path));
+  return [...paths].filter((path) =>
+    path.startsWith(start) && IMPORTABLE_FILE.test(path) && !NEVER_BROWSER_FILE.test(path)
+  );
 }
 
 function namedLayoutPaths(name: string, paths: ReadonlySet<string>): string[] {

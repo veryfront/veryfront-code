@@ -554,6 +554,7 @@ describe("modules that pages import", () => {
       const [source, listed] of [
         [element, ["pages/a.mdx", "ui/B.tsx"]],
         ["```tsx\n" + element + "\n```", ["pages/a.mdx"]],
+        ["```npm i```\n\n" + element, ["pages/a.mdx", "ui/B.tsx"]],
       ] as const
     ) {
       assertEquals(
