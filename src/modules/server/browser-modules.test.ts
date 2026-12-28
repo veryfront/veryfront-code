@@ -350,9 +350,13 @@ describe("browser modules", () => {
       ]
     ) {
       const files = {
-        "components/Box.tsx": `"use client"; import { label } from "../lib/label"; ${shared}
+        "components/Box.tsx": `"use client"; import Inner from "./Inner";
+          import { label } from "../lib/label"; ${shared}
           export default () => <p>{label}<script type="module" src="/_vf_modules/lib/start.js" />
-            <script type="module">{'import "@/lib/more.js";'}</script></p>;`,
+            <script type="module">{'import "@/lib/more.js";'}</script><Inner /></p>;`,
+        "components/Inner.tsx":
+          `export default () => <script type="module" src="/_vf_modules/lib/inner.js" />;`,
+        "lib/inner.ts": `export {};`,
         "lib/label.ts": `export const label = "";`,
         "lib/more.ts": `export {};`,
         "lib/start.ts": `export {};`,
@@ -360,7 +364,7 @@ describe("browser modules", () => {
       const page = `import Box from "../components/Box"; export default () => <Box />;`;
       assertEquals(
         await collectPaths({ ...files, "app/page.tsx": page }, {}, true),
-        ["components/Box.tsx", "lib/more.ts", "lib/start.ts"],
+        ["components/Box.tsx", "lib/inner.ts", "lib/more.ts", "lib/start.ts"],
       );
     }
   });

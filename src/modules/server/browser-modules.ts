@@ -185,6 +185,8 @@ interface FileImports {
   prefixes: readonly string[];
   /** Number of computed imports without any fixed start. */
   unknown: number;
+  /** The browser gets this file only in a client bundle, which also holds its imports. */
+  isBundled?: boolean;
 }
 
 type Audience = "browser" | "server";
@@ -716,10 +718,7 @@ async function analyzeFile(
   const stripped = audience === "browser" ? await stripForBrowser(code, path) : code;
   const compiled = await compileForBrowser(stripped ?? code, path);
   let imports = await parseFileImports(compiled);
-  if (stripped === null) {
-    const { addresses, addressPatterns } = imports;
-    imports = { ...NO_IMPORTS, addresses, addressPatterns };
-  }
+  if (stripped === null) imports = { ...imports, isBundled: true };
   if (audience === "server") {
     const required = Array.from(compiled.matchAll(REQUIRE_CALL), (match) => match[2]!);
     imports = { ...imports, specifiers: [...imports.specifiers, ...required] };
@@ -1262,7 +1261,9 @@ class BrowserModuleCollector {
     const imports = await this.#readImports(source, path, audience);
     if (!imports) return;
     const name = path.slice(path.lastIndexOf("/") + 1);
-    this.#addImports(imports, folder ? `${folder}/${name}` : name, audience);
+    // The browser asks only for the addresses that bundled code names, as with server code.
+    const importAudience = imports.isBundled ? "server" : audience;
+    this.#addImports(imports, folder ? `${folder}/${name}` : name, importAudience);
   }
 
   #addImports(imports: FileImports, address: string, audience: Audience): void {
