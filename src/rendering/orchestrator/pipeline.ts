@@ -119,7 +119,6 @@ import {
 import { joinPrivateAbortSignals } from "#veryfront/security/private-abort.ts";
 import { assembleRenderResult } from "./render-result-assembly.ts";
 import { QueryReads } from "../query-reads.ts";
-import { isCapacityError } from "../capacity-error.ts";
 import { isContentModulePath } from "#veryfront/routing/api/module-loader/isolated-page-entry.ts";
 import {
   isMdxEsmExportMismatchError,
@@ -2075,12 +2074,12 @@ export class RenderPipeline {
       // A cancelled request must fail, not resolve with a CSS error.
       throwIfAborted(options?.abortSignal);
       if (cssSignal?.aborted && error === cssSignal.reason) {
-        // No styles came from the page, and a second try would only add load.
+        // The page didn't finish, so nobody knows what it would have read.
         return {
           css: undefined,
           cssAction: undefined,
           cssError: undefined,
-          ignoresLeftOutParams: true,
+          ignoresLeftOutParams: false,
         };
       }
       // The page cannot be rendered here, or not now: its data without styles
@@ -2105,7 +2104,7 @@ export class RenderPipeline {
         css: undefined,
         cssAction: undefined,
         cssError: `CSS generation failed: ${errorMessage}`,
-        ignoresLeftOutParams: isCapacityError(error),
+        ignoresLeftOutParams: false,
       };
     }
   }
@@ -2177,8 +2176,9 @@ export class RenderPipeline {
     }
 
     throwIfAborted(signal);
-    // The key names neither the query nor the visitor whose server data the page shows.
-    const canStoreCss = !dataResolution.serverData && queryReads.ignoresLeftOutParams;
+    // The key names neither the query nor the visitor whose data the page shows.
+    const canStoreCss = queryReads.ignoresLeftOutParams &&
+      options?.queryReads?.ignoresLeftOutParams === true;
     if (css && cssCacheKey !== null && canStoreCss) cachePageCss(cssCacheKey, css);
     return {
       css,

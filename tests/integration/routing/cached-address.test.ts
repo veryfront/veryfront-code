@@ -207,6 +207,24 @@ export default function Page() {
       });
     });
 
+    it(`gives static page data the styles of its own query: ${environment}`, async () => {
+      const files = {
+        "pages/list.tsx": `export function getStaticData({ url }) {
+  return { props: { top: url.searchParams.get("q") + "px" }, revalidate: 60 };
+}
+export default ({ top }) => <p className={"pt-[" + top + "]"}>Hello</p>;`,
+      };
+      const site = { name: "static-styles", router: "pages", environment, files } as const;
+      await withStoredSite(site, async (request) => {
+        for (const query of ["?q=51&utm_source=a", "?q=52", "?q=53"]) {
+          const seen = await text(request, `/_veryfront/page-data/list.json${query}`);
+          for (const top of ["51", "52", "53"]) {
+            assertEquals(seen.includes(`${top}px`), query.includes(top), `${query}: ${top}`);
+          }
+        }
+      });
+    });
+
     for (const [name, header] of VISITORS) {
       it(`gives each visitor their own page: ${name}, ${environment}`, async () => {
         const files = { "pages/list.tsx": VISITOR_PAGE };
