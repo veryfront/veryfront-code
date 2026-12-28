@@ -1,7 +1,13 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { initLexer, parseImports, replaceSpecifiers, rewriteImports } from "./lexer.ts";
+import {
+  initLexer,
+  parseImports,
+  parseMaskedImports,
+  replaceSpecifiers,
+  rewriteImports,
+} from "./lexer.ts";
 
 describe("transforms/esm/lexer", () => {
   describe("initLexer", () => {
@@ -12,6 +18,20 @@ describe("transforms/esm/lexer", () => {
     it("can be called multiple times safely", async () => {
       await initLexer();
       await initLexer();
+    });
+  });
+
+  describe("parseMaskedImports", () => {
+    it("restores masked URLs in a specifier and in longer code", async () => {
+      const code =
+        `import a from "https://esm.sh/a"; import b from "https://esm.sh/b"; import "c";`;
+      const { masked, imports, unmask } = await parseMaskedImports(code);
+      assertEquals(imports.map(({ n }) => unmask(n!)), [
+        "https://esm.sh/a",
+        "https://esm.sh/b",
+        "c",
+      ]);
+      assertEquals(unmask(masked), code);
     });
   });
 

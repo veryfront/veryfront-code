@@ -80,7 +80,7 @@ const IMPORT_GAP = String.raw`\s*(?:(?:/\*(?:[^*]|\*(?!/)){0,500}\*/|//[^\n]{0,5
  */
 const SCRIPT_TEXT_IMPORT = new RegExp(
   String.raw`\b(?:from|import)${IMPORT_GAP}(?:\(${IMPORT_GAP})?\\?(["'\x60])` +
-    String.raw`@/([^\s"'\x60$\\<>?#]*)(?:[?#][^\s"'\x60$\\]*)?\\?(?:\1|\$)`,
+    String.raw`@/([^\n"'\x60$\\<>?#]{0,1000})(?:[?#][^\s"'\x60$\\]*)?\\?(?:\1|\$)`,
   "g",
 );
 /** How many different addresses that code completes are matched exactly. */
@@ -251,11 +251,24 @@ const UNREAD_REST = "\x01";
 const ADDRESS_IS_JOINED = /^(?:\\?\$|["'`]\s{0,20}\+)/;
 /** How much of the code that completes an address is read. */
 const MAX_JOINED_LENGTH = 1_000;
-const TEMPLATE_TEXT = /^[^\s"'`$\\<>?#]*/;
+/** Text up to a character that an address can't have. It can hold spaces. */
+const ADDRESS_TEXT = /^[^\n"'`$\\<>?#]*/;
 const JOIN = /^\s{0,20}\+\s{0,20}/;
 /** A string that is joined as it is, so not `"Tabs".toLowerCase()`. */
 const JOINED_TEXT =
-  /^(["'`])([^\s"'`$\\<>?#]*)(?:(\1)(?!\s{0,20}(?:\?\.|[.[]))|(?!\1|[^\s"'`$\\<>?#]))/;
+  /^(["'`])([^\n"'`$\\<>?#]*)(?:(\1)(?!\s{0,20}(?:\?\.|[.[]))|(?!\1|[^\n"'`$\\<>?#]))/;
+
+/**
+ * Find where the address ends in text with a space, which separates it from other text
+ * or belongs to a file name. Null when the address goes on after the text.
+ */
+function readSpacedText(text: string, next: string): string | null {
+  const space = text.search(/\s/);
+  if (space < 0) return null;
+  const start = text.slice(0, space);
+  const isSeparator = COMPLETE_ADDRESS.test(start) || /^["'<>]/.test(next);
+  return isSeparator ? start : start + UNREAD_REST;
+}
 
 /** The end of the value that starts `code`, such as `names[0].trim()`. Null when it is not found. */
 function findValueEnd(code: string): number | null {
@@ -284,10 +297,14 @@ function readTemplateEnd(code: string): string | null {
   let rest = code;
   while (rest.startsWith("${")) {
     const close = findObjectEnd(rest, 1);
-    if (close === 1) return end + UNREAD_REST;
-    const text = TEMPLATE_TEXT.exec(rest.slice(close + 1))![0];
-    end += COMPUTED_PART + text;
+    // A `/` can start a regular expression, which can hold a brace or a quote.
+    if (close === 1 || rest.slice(2, close).includes("/")) return end + UNREAD_REST;
+    const text = ADDRESS_TEXT.exec(rest.slice(close + 1))![0];
     rest = rest.slice(close + 1 + text.length);
+    end += COMPUTED_PART;
+    const last = readSpacedText(text, rest);
+    if (last !== null) return end + last;
+    end += text;
   }
   if (/^`\s{0,20}(?:\?\.|[.[])/.test(rest)) return null;
   if (rest.startsWith("`")) end += readJoinedEnd(rest.slice(1));
@@ -303,6 +320,8 @@ function readJoinedEnd(code: string): string {
     const text = JOINED_TEXT.exec(rest);
     if (text) {
       rest = rest.slice(text[0].length);
+      const last = readSpacedText(text[2]!, text[3] ? "" : rest);
+      if (last !== null) return end + last;
       if (!text[3]) {
         const template = rest.startsWith("${") ? readTemplateEnd(rest) : "";
         if (template === null) return end + UNREAD_REST;
@@ -349,8 +368,15 @@ function sortAddresses(
 }
 
 function findModuleAddresses(text: string): Addresses {
-  const found = [...text.matchAll(MODULE_ADDRESS)]
-    .map(({ 0: address, index }) => [address, index + address.length] as const);
+  const found: [address: string, end: number][] = [];
+  for (const { 0: address, index } of text.matchAll(MODULE_ADDRESS)) {
+    const end = index + address.length;
+    found.push([address, end]);
+    if (text[end] !== " " || COMPLETE_ADDRESS.test(address)) continue;
+    // The space separates the address from other text, or belongs to a file name.
+    const added = ADDRESS_TEXT.exec(text.slice(end, end + MAX_JOINED_LENGTH))![0];
+    found.push([address + added, end + added.length]);
+  }
   return sortAddresses(text, found);
 }
 

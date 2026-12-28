@@ -16,6 +16,7 @@ const IntrinsicString = String;
 const MathMax = Math.max;
 const NumberParseInt = Number.parseInt;
 const MapPrototypeForEach = Map.prototype.forEach;
+const MapPrototypeGet = Map.prototype.get;
 const MapPrototypeSet = Map.prototype.set;
 const MapSizeGetter = Object.getOwnPropertyDescriptor(Map.prototype, "size")!.get!;
 const RegExpPrototypeExec = RegExp.prototype.exec;
@@ -110,6 +111,11 @@ function maskHttpUrls(code: string): UrlMaskResult {
 }
 
 function unmaskHttpUrls(code: string, urlMap: Map<string, string>): string {
+  if (stringIndexOf(code, VFURL_PLACEHOLDER_PREFIX) < 0) return code;
+  // Most callers pass one import specifier. Looking it up keeps files with many URLs fast.
+  const url = IntrinsicReflectApply(MapPrototypeGet, urlMap, [code]) as string | undefined;
+  if (url !== undefined && stringIndexOf(url, VFURL_PLACEHOLDER_PREFIX) < 0) return url;
+
   let result = code;
 
   IntrinsicReflectApply(MapPrototypeForEach, urlMap, [

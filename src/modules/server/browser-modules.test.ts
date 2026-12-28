@@ -180,6 +180,8 @@ describe("browser modules", () => {
         ["`T${name}`.trim()", false],
         ['name.replace(/\\[/g, "")', false],
         ['name.replace(/}/g, "")', false],
+        ["`${name.replace(/}/g, '')}`", false],
+        ["`${name.replace(/`/g, '')}`", false],
         [unread, false],
       ] as const
     ) {
@@ -223,6 +225,58 @@ describe("browser modules", () => {
         [element, ["pages/index.tsx", listed]],
       );
     }
+  });
+
+  it("reads module addresses with a space in a name", async () => {
+    const files = {
+      "widgets/A b/main.ts": `export {};`,
+      "widgets/Mode.ts": `export {};`,
+      "widgets/My map.ts": `export {};`,
+      "widgets/Map.ts": `export {};`,
+      "lib/db.ts": `export {};`,
+    };
+    const script = (text: string) => `<script>{${JSON.stringify(text)}}</script>`;
+    const main = ["widgets/A b/main.ts"];
+    const maps = ["widgets/Map.ts", "widgets/My map.ts"];
+    const all = [...main, "widgets/Map.ts", "widgets/Mode.ts", "widgets/My map.ts"];
+    for (
+      const [element, listed] of [
+        [script('import("/_vf_modules/widgets/A b/main.js")'), main],
+        [script('import "@/widgets/A b/main.js"'), main],
+        [script('import("/_vf_modules/widgets/A b/" + n + ".js")'), main],
+        [script('import("/_vf_modules/widgets/" + n + " b/main.js")'), all],
+        [script("import(`/_vf_modules/widgets/${n} b/main.js`)"), all],
+        ['<script src={"/_vf_modules/widgets/A b/main.js"} />', main],
+        ["<script src={`/_vf_modules/widgets/M${n} map.js`} />", all.slice(1)],
+        [`<p>{'<script src=/_vf_modules/widgets/M' + n + 'p.js async></script>'}</p>`, maps],
+        ["<p>{`Loads /_vf_modules/widgets/M${n}p.js and ${n}`}</p>", maps],
+        ["<p>Loads /_vf_modules/widgets/Map when needed</p>", ["widgets/Map.ts"]],
+      ] as const
+    ) {
+      const page = `export default ({ n }) => <main>${element}</main>;`;
+      assertEquals(
+        [element, await collectPaths({ ...files, "pages/index.tsx": page })],
+        [element, ["pages/index.tsx", ...listed]],
+      );
+    }
+  });
+
+  it("resolves many package imports with many aliases quickly", async () => {
+    const imports = Object.fromEntries(
+      Array.from({ length: 5_000 }, (_, index) => [`alias-${index}`, "https://esm.sh/a"]),
+    );
+    const page = Array.from(
+      { length: 20_000 },
+      (_, index) => `import "https://esm.sh/package-${index}@1.0.0";`,
+    ).join("");
+    const start = performance.now();
+    const paths = await collectPaths(
+      { "pages/index.tsx": `${page} export default () => null;` },
+      { resolve: { importMap: { imports } } } as VeryfrontConfig,
+    );
+    const seconds = (performance.now() - start) / 1000;
+    assertEquals(paths, ["pages/index.tsx"]);
+    assertEquals(seconds < 5 ? "fast" : seconds, "fast");
   });
 
   it("limits the work for many spellings of a computed import", async () => {
