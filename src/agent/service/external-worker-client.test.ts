@@ -1,9 +1,11 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertInstanceOf, assertRejects } from "#veryfront/testing/assert.ts";
+import { NETWORK_ERROR, VeryfrontError } from "#veryfront/errors";
 import { it } from "#veryfront/testing/bdd.ts";
 import {
   createExternalAgentWorkerClient,
   type ExternalAgentWorker,
+  ExternalAgentWorkerRunLeaseLostError,
 } from "./external-worker-client.ts";
 
 const id = "11111111-1111-4111-8111-111111111111";
@@ -388,3 +390,70 @@ for (const exact of [false, true]) {
     );
   });
 }
+
+for (const method of ["updateRunSession", "recordSession"] as const) {
+  it(`${method} exposes a structured lost-lease code`, async () => {
+    const client = createExternalAgentWorkerClient({
+      apiUrl: "https://api.example.test",
+      authToken: "owner",
+      fetch: () =>
+        Promise.resolve(Response.json({
+          slug: "validation-failed",
+          code: "RUN_LEASE_LOST",
+          detail: "Run lease is no longer held by this worker",
+        }, { status: 400 })),
+    });
+    const error = await assertRejects(() =>
+      client[method]({
+        workerId: id,
+        runId,
+        sessionKey: "session",
+      }), ExternalAgentWorkerRunLeaseLostError);
+    assertInstanceOf(error, ExternalAgentWorkerRunLeaseLostError);
+    assertEquals(error.code, "RUN_LEASE_LOST");
+  });
+
+  for (
+    const [status, body] of [
+      [400, JSON.stringify({ detail: "Run is not assigned to this agent implementation" })],
+      [500, JSON.stringify({ code: "RUN_LEASE_LOST", detail: "Internal error" })],
+      [400, JSON.stringify({ code: "OTHER", detail: "Other validation error" })],
+      [400, "not JSON"],
+      [400, "null"],
+      [400, ""],
+    ] as const
+  ) {
+    it(`${method} preserves NETWORK_ERROR for HTTP ${status}: ${body}`, async () => {
+      const client = createExternalAgentWorkerClient({
+        apiUrl: "https://api.example.test",
+        authToken: "owner",
+        fetch: () => Promise.resolve(new Response(body, { status })),
+      });
+      const error = await assertRejects(() =>
+        client[method]({
+          workerId: id,
+          runId,
+          sessionKey: "session",
+        }), VeryfrontError);
+      const expected = NETWORK_ERROR.create({
+        detail: body || `Veryfront API returned HTTP ${status}`,
+      });
+      assertInstanceOf(error, VeryfrontError);
+      assertEquals(error.slug, expected.slug);
+      assertEquals(error.message, expected.message);
+    });
+  }
+}
+
+it("other worker operations keep NETWORK_ERROR for a lost-lease problem", async () => {
+  const body = JSON.stringify({ code: "RUN_LEASE_LOST" });
+  const client = createExternalAgentWorkerClient({
+    apiUrl: "https://api.example.test",
+    authToken: "owner",
+    fetch: () => Promise.resolve(new Response(body, { status: 400 })),
+  });
+  const error = await assertRejects(() => client.heartbeat(id), VeryfrontError);
+  assertInstanceOf(error, VeryfrontError);
+  assertEquals(error.slug, NETWORK_ERROR.slug);
+  assertEquals(error.message, NETWORK_ERROR.create({ detail: body }).message);
+});
