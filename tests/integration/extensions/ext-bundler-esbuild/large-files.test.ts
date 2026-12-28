@@ -7,6 +7,7 @@
 
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterAll, describe, it } from "#veryfront/testing/bdd.ts";
+import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import { Buffer } from "node:buffer";
 import type { BundleOptions, BundlerPlugin, TransformOptions } from "veryfront/extensions/bundler";
 
@@ -180,7 +181,7 @@ describe("large generated files", () => {
   }
 
   it("compiles files with the settings of their project", async () => {
-    const dir = await Deno.realPath(await Deno.makeTempDir());
+    const dir = await Deno.realPath(await makeTempDir());
     const contents = "function d(...a: unknown[]) {} class A { m(@d x: number) {} } export { A };" +
       "var a;".repeat(4_000);
     const load: BundlerPlugin = {
@@ -233,7 +234,7 @@ describe("large generated files", () => {
   });
 
   it("keeps the sources of a source map that a file has", async () => {
-    const dir = await Deno.realPath(await Deno.makeTempDir());
+    const dir = await Deno.realPath(await makeTempDir());
     try {
       await Deno.mkdir(`${dir}/from`);
       await Deno.mkdir(`${dir}/dist`);
@@ -389,7 +390,7 @@ describe("large generated files", () => {
   });
 
   it("reads a large file as the type that its import names", async () => {
-    const dir = await Deno.realPath(await Deno.makeTempDir());
+    const dir = await Deno.realPath(await makeTempDir());
     try {
       const text = "a = 1;".repeat(4_000) + "not code";
       await Deno.writeTextFile(`${dir}/big.js`, text);
@@ -466,7 +467,7 @@ describe("large generated files", () => {
   });
 
   it("prints a file whatever its name is", async () => {
-    const dir = await Deno.realPath(await Deno.makeTempDir());
+    const dir = await Deno.realPath(await makeTempDir());
     try {
       for (const settings of [false, true]) {
         if (settings) await Deno.writeTextFile(`${dir}/tsconfig.json`, "{}");
@@ -489,7 +490,7 @@ describe("large generated files", () => {
   });
 
   it("leaves the environment of a file to the build", async () => {
-    const dir = await Deno.realPath(await Deno.makeTempDir());
+    const dir = await Deno.realPath(await makeTempDir());
     try {
       const file = `${dir}/a.js`;
       const contents = "console.log(process.env.NODE_ENV);" + "a = 1;".repeat(4_000);
@@ -516,7 +517,7 @@ describe("large generated files", () => {
   });
 
   it("follows the settings of a build when it prints a file", async () => {
-    const dir = await Deno.realPath(await Deno.makeTempDir());
+    const dir = await Deno.realPath(await makeTempDir());
     try {
       const padding = "\n" + "a = 1;".repeat(4_000);
       const commented = { "a.js": "<!-- comment" + padding };
