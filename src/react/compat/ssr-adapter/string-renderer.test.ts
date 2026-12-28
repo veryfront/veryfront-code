@@ -392,6 +392,29 @@ describe("react/compat/ssr-adapter/string-renderer", () => {
     assertEquals(limited.observed.length, 1);
   });
 
+  it("streams again when the string renderer leaves a Suspense boundary to the client", async () => {
+    const calls: string[] = [];
+    __injectReactDOMServerForTests({
+      renderToString: () => {
+        calls.push("string");
+        return "<div><!--$!--><template></template><i>fallback</i><!--/$--></div>";
+      },
+      renderToStaticMarkup: () => "",
+      get renderToReadableStream() {
+        if (calls.length === 0) return undefined;
+        return async () => {
+          calls.push("stream");
+          return createReadableSSRStream("<div><p>later</p></div>");
+        };
+      },
+    });
+    assertEquals(
+      await renderToStringAdapter(React.createElement("div")),
+      "<div><p>later</p></div>",
+    );
+    assertEquals(calls, ["string", "stream"]);
+  });
+
   it("does not invoke the string renderer after readable setup fails", async () => {
     const observed: string[] = [];
     let stringRenderCalls = 0;
