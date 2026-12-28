@@ -1498,11 +1498,12 @@ export function createVeryfrontHandler(
           if (isSourceSnapshotChangedError(error)) {
             // Report the replay disposition alongside the HTTP outcome. A
             // middleware invocation may have side effects even on a GET.
-            const reason = projectMiddlewareStarted
-              ? "project-middleware-started"
-              : retries >= SOURCE_SNAPSHOT_FRESHNESS_RETRY_LIMIT
-              ? "retry-limit-reached"
-              : "method-not-replayable";
+            let reason = "method-not-replayable";
+            if (projectMiddlewareStarted) {
+              reason = "project-middleware-started";
+            } else if (retries >= SOURCE_SNAPSHOT_FRESHNESS_RETRY_LIMIT) {
+              reason = "retry-limit-reached";
+            }
             logger.warn("Request rejected because source snapshot changed", {
               pathname: url.pathname,
               method: req.method,
