@@ -312,8 +312,10 @@ describe("browser modules", () => {
   });
 
   it("follows script texts in imported JSON files", async () => {
-    const page = `import scripts from "../data/scripts.json" with { type: "json" };
-      export const generateMetadata = () => ({ scripts }); export default () => null;`;
+    const importJson = `import scripts from "../data/scripts.json" with { type: "json" };`;
+    const page = `${importJson} export const generateMetadata = () => ({ scripts });
+      export default () => null;`;
+    const shown = `${importJson} export default () => <pre>{JSON.stringify(scripts)}</pre>;`;
     const text = (name: string) => `import "@/lib/${name}.js";`;
     for (
       const [json, listed] of [
@@ -329,7 +331,7 @@ describe("browser modules", () => {
     ) {
       const paths = await collectPaths(
         {
-          "app/page.tsx": page,
+          "app/page.tsx": listed.length > 0 ? page : shown,
           "data/scripts.json": JSON.stringify(json),
           "lib/a.ts": `export {};`,
           "lib/b.ts": `export {};`,
@@ -560,6 +562,21 @@ describe("browser modules", () => {
     );
   });
 
+  it("completes imports whose alias names no folder", async () => {
+    for (const alias of ["@/features/chart", "#features/chart"]) {
+      assertEquals(
+        await collectPaths({
+          "deno.json": JSON.stringify({ imports: { [alias]: "/_vf_modules/lib/entry.js" } }),
+          "pages/index.tsx": `const paths = ["${alias}"];
+            export default ({ index }) => <p onClick={() => import(paths[index])} />;`,
+          "lib/entry.ts": `export {};`,
+        }),
+        ["lib/entry.ts", "pages/index.tsx"],
+        alias,
+      );
+    }
+  });
+
   it("keeps the paths of server code to its own addresses", async () => {
     const files = {
       "app/page.tsx": `import Client from "../components/Client"; import { db } from "../lib/db";
@@ -582,6 +599,54 @@ describe("browser modules", () => {
       await collectPaths(files, {}, true),
       ["components/Client.tsx", "widgets/chart.ts"],
     );
+  });
+
+  it("follows script texts that a page imports", async () => {
+    const element = (name: string) =>
+      `export default () => <script type="module">{${name}}</script>;`;
+    const metadata = `export const generateMetadata = () => ({ scripts: SCRIPTS });
+      export default () => null;`;
+    const text = `import "@/lib/start.js";`;
+    const list = `[{ type: "module", content: '${text}' }]`;
+    for (
+      const [page, files, isListed] of [
+        [`import { text } from "../lib/text"; ${element("text")}`, {
+          "lib/text.ts": `export const text = '${text}';`,
+        }, true],
+        [`import { text } from "../lib"; const shown = text; ${element("shown")}`, {
+          "lib/index.ts": `export { text } from "./text";`,
+          "lib/text.ts":
+            `import { a } from "./a"; export const text = "<script>" + a + "</script>";`,
+          "lib/a.ts": `export const a = '${text}';`,
+        }, true],
+        [`import scripts from "../lib/text"; ${metadata.replace("SCRIPTS", "scripts")}`, {
+          "lib/text.ts": `export default ${list};`,
+        }, true],
+        [`import scripts from "../lib/text.json"; ${metadata.replace("SCRIPTS", "scripts")}`, {
+          "lib/text.json": JSON.stringify([{ content: `import('@/lib/start.js')` }]),
+        }, true],
+        [`import { text } from "../lib/text"; export default () => <pre>{text}</pre>;`, {
+          "lib/text.ts": `export const text = '${text}';`,
+        }, false],
+        [
+          `import { text } from "../lib/text"; import { name } from "../lib/a"; ${
+            element("name")
+          } export const shown = text;`,
+          {
+            "lib/text.ts": `export const text = '${text}';`,
+            "lib/a.ts": `export const name = "";`,
+          },
+          false,
+        ],
+      ] as const
+    ) {
+      const paths = await collectPaths({
+        ...files,
+        "pages/index.tsx": page,
+        "lib/start.ts": `export {};`,
+      });
+      assertEquals(paths.includes("lib/start.ts"), isListed, page);
+    }
   });
 
   it("follows script texts through several constants", async () => {
