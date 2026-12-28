@@ -44,6 +44,27 @@ const runs = createRunsClient({
 If you are already running inside a Veryfront request context, the client can
 also pick up request-scoped auth and project context automatically.
 
+## Validate Runs responses in the browser
+
+Use `veryfront/runs/contract` for generated response validation, contract types,
+and operation routes in browser applications. It loads no SDK transport and
+requires no Node builtin shims. The existing `veryfront/runs/target` SDK entry
+continues to include its server transport.
+
+```ts
+import { validateRunsResponse, type RunsResponseOf } from "veryfront/runs/contract";
+
+function readRun(body: unknown): RunsResponseOf<"Run"> {
+  const result = validateRunsResponse("Run", body);
+  if (!result.ok) throw new Error("Invalid Runs response");
+  return result.value;
+}
+```
+
+The validator uses the pinned generated contract for runs, list pages, waits,
+event history, and input requests. It returns validation issues with JSON Pointer
+paths when a response fails the contract.
+
 ## Create a task run
 
 ```ts

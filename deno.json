@@ -130,6 +130,7 @@
     "./api/client": "./src/api/client.ts",
     "./runs": "./src/runs/index.ts",
     "./runs/target": "./src/runs/target/index.ts",
+    "./runs/contract": "./src/runs/contract/index.ts",
     "./events": "./src/events/index.ts",
     "./events/ag-ui": "./src/events/ag-ui/public.ts",
     "./run-events": "./src/run-events/index.ts",
