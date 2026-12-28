@@ -2322,6 +2322,7 @@ printf '%064d  %s\n' 0 "$1"
       }
       const jobSteps = steps(job, name);
       if (
+        name !== "dispatch-framework-pins" &&
         !jobSteps.some((step) => String(step.uses).startsWith("peter-evans/repository-dispatch@"))
       ) {
         continue;
