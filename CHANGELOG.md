@@ -17,6 +17,20 @@ Affected exports
 - `./integrations#IntegrationClient changed`: `listConnections` accepts an optional
   status filter. Existing parameters and return types are unchanged.
 
+### Added: Worker execution fences and rate limit responses
+
+Worker lease renewals and session updates accept an optional `execution_id`.
+Worker claims, renewals and keep-alive declare typed `429` problem responses.
+Existing requests remain valid and require no migration.
+
+Affected exports
+
+- `./api/agents#createAgentsApi changed`
+- `./api/execution#createExecutionApi changed`
+- `./api/identity-access#createIdentityAccessApi changed`
+- `./api/runtime#createRuntimeApi changed`
+- `src/api/contract/api.generated#operations changed`
+
 ### Added: One address for each page in root middleware
 
 Set `middleware.normalizeUrl` to `true` in `veryfront.config.ts` to give root

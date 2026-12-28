@@ -153,29 +153,25 @@ export class GitHubReadOperations {
       const response = await this.client.getContents(path, undefined, options);
 
       if (Array.isArray(response)) {
-        throw toError(
-          createError({
-            type: "file",
-            message: `Path is a directory: ${path}`,
-          }),
+        throw Object.assign(
+          toError(createError({ type: "file", message: `Path is a directory: ${path}` })),
+          { code: "EISDIR" },
         );
       }
 
       if (response.type !== "file") {
-        throw toError(
-          createError({
-            type: "file",
-            message: `Not a file: ${path} (type: ${response.type})`,
-          }),
+        throw Object.assign(
+          toError(
+            createError({ type: "file", message: `Not a file: ${path} (type: ${response.type})` }),
+          ),
+          { code: "EISDIR" },
         );
       }
 
       if (!response.content) {
-        throw toError(
-          createError({
-            type: "file",
-            message: `File has no content: ${path}`,
-          }),
+        throw Object.assign(
+          toError(createError({ type: "file", message: `File has no content: ${path}` })),
+          { code: "ENODATA" },
         );
       }
 

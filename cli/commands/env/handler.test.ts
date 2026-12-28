@@ -99,7 +99,7 @@ describe("handleEnvCommand", () => {
     assertStringIncludes(String(error), "Unknown env subcommand: tokens");
     assertStringIncludes(
       String(error),
-      "Usage: veryfront env list | veryfront env token --env <name>",
+      "Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name>",
     );
     assertEquals((error as { exitCode?: number }).exitCode, 2);
   });
@@ -112,7 +112,7 @@ describe("handleEnvCommand", () => {
     assertStringIncludes(String(error), "Environment subcommand is required");
     assertStringIncludes(
       String(error),
-      "Usage: veryfront env list | veryfront env token --env <name>",
+      "Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name>",
     );
     assertEquals((error as { exitCode?: number }).exitCode, 2);
   });
@@ -161,7 +161,7 @@ describe("veryfront env list", () => {
     return { calls, listDependencies };
   }
 
-  it("prints names, hostnames and active release IDs across both pages", async () => {
+  it("prints each environment ID after its name across both pages", async () => {
     setJsonMode(false);
     const { calls, listDependencies } = mockList(environments);
     const output = await captureConsole(() =>
@@ -172,8 +172,8 @@ describe("veryfront env list", () => {
     );
     assertEquals(output, {
       stdout: [
-        "production  app.example.test  release release-1",
-        "staging  no active deployment",
+        "production  env-1  app.example.test  release release-1",
+        "staging  env-2  no active deployment",
       ],
       stderr: [],
     });
@@ -196,12 +196,9 @@ describe("veryfront env list", () => {
         handleEnvCommand(parseCliArgs(["env", "list", "--json"]), listDependencies)
       );
       assertEquals(output.stderr, []);
-      assertEquals(output.stdout.length, 1);
-      assertEquals(JSON.parse(output.stdout[0]!), {
-        success: true,
-        command: "env",
-        data: { environments },
-      });
+      assertEquals(output.stdout, [
+        JSON.stringify({ success: true, command: "env", data: { environments } }, null, 2),
+      ]);
       assertEquals(calls, [
         { dir: undefined },
         { projectSlug: "linked-project", projectId: "linked-id" },
@@ -235,5 +232,108 @@ describe("veryfront env list", () => {
     } finally {
       setJsonMode(false);
     }
+  });
+});
+
+describe("veryfront env vars", () => {
+  const variables = [
+    {
+      key: "API_URL",
+      has_value: true,
+      secret: false,
+      created_at: "2026-12-01T00:00:00Z",
+      updated_at: "2026-12-02T00:00:00Z",
+    },
+    {
+      key: "EMPTY",
+      has_value: false,
+      secret: true,
+      created_at: "2026-12-01T00:00:00Z",
+      updated_at: "2026-12-03T00:00:00Z",
+    },
+  ];
+
+  function mockVars(
+    records: typeof variables,
+    environments: { id: string; name: string }[] = [{ id: "env-9", name: "preview" }],
+  ) {
+    const calls: unknown[] = [];
+    return {
+      calls,
+      deps: {
+        resolveConfig: () =>
+          Promise.resolve({
+            apiUrl: "https://control.example.test/api",
+            apiToken: "test-api-key",
+            projectSlug: "my-project",
+          }),
+        createListClient: () => ({
+          get<T>(path: string, params?: Record<string, string>): Promise<T> {
+            calls.push({ path, params });
+            if (path.endsWith("/environments")) {
+              return Promise.resolve({ data: environments, page_info: { next: null } } as T);
+            }
+            const page = params?.cursor ? { data: records.slice(1), page_info: { next: null } } : {
+              data: records.slice(0, 1),
+              page_info: { next: records.length > 1 ? "c1" : null },
+            };
+            return Promise.resolve(page as T);
+          },
+        }),
+      },
+    };
+  }
+
+  it("prints keys, no value and update time across pages", async () => {
+    setJsonMode(false);
+    const { calls, deps } = mockVars(variables);
+    const output = await captureConsole(() =>
+      handleEnvCommand(parseCliArgs(["env", "vars", "--env", "preview"]), deps)
+    );
+    assertEquals(output, {
+      stdout: ["API_URL  2026-12-02T00:00:00Z", "EMPTY  no value  2026-12-03T00:00:00Z"],
+      stderr: [],
+    });
+    assertEquals(calls.slice(1), [
+      { path: "/projects/my-project/environments/env-9/variables", params: { limit: "100" } },
+      {
+        path: "/projects/my-project/environments/env-9/variables",
+        params: { limit: "100", cursor: "c1" },
+      },
+    ]);
+  });
+
+  it("returns the masked rows in the JSON envelope", async () => {
+    const { deps } = mockVars(variables);
+    setJsonMode(true);
+    try {
+      const output = await captureConsole(() =>
+        handleEnvCommand(parseCliArgs(["env", "vars", "--env", "preview", "--json"]), deps)
+      );
+      assertEquals(JSON.parse(output.stdout[0]!), {
+        success: true,
+        command: "env",
+        data: { variables },
+      });
+    } finally {
+      setJsonMode(false);
+    }
+  });
+
+  it("prints No variables. for an empty environment", async () => {
+    setJsonMode(false);
+    const { deps } = mockVars([]);
+    const output = await captureConsole(() =>
+      handleEnvCommand(parseCliArgs(["env", "vars", "--env", "preview"]), deps)
+    );
+    assertEquals(output, { stdout: ["No variables."], stderr: [] });
+  });
+
+  it("names an unknown environment", async () => {
+    const { deps } = mockVars(variables, []);
+    const error = await assertRejects(() =>
+      handleEnvCommand(parseCliArgs(["env", "vars", "--env", "nope"]), deps)
+    );
+    assertStringIncludes(String(error), '"nope"');
   });
 });

@@ -51,6 +51,22 @@ export const parseEnvironmentListArgs = createArgParser(lazySchema(getEnvironmen
   projectDir: CommonArgs.projectDir,
 }, { rejectUnknown: true });
 
+export const parseEnvironmentVariablesArgs = parseEnvironmentTokenArgs;
+
+/** A variable as the list serves it: masked, never carrying a value. */
+export interface WireEnvironmentVariable {
+  key: string;
+  has_value: boolean;
+  secret?: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+interface ListEnvironmentVariablesResponse {
+  data: WireEnvironmentVariable[];
+  page_info?: { next?: string | null };
+}
+
 type EnvironmentTokenControlPlane = Pick<
   DeployControlPlane,
   "getProject" | "createEnvironmentAccessToken"
@@ -95,6 +111,46 @@ export async function listEnvironments(
     environments.push(environment);
   }
   return environments;
+}
+
+export async function listEnvironmentVariables(
+  options: EnvironmentTokenOptions,
+  dependencies: EnvironmentListDependencies = {},
+): Promise<WireEnvironmentVariable[]> {
+  const { targetConfig, projectReference } = await resolveEnvironmentTarget(options, dependencies);
+  const client = (dependencies.createListClient ?? createApiClient)(targetConfig);
+
+  // Older APIs can ignore the name filter, so the exact name is checked here.
+  const matches: WireEnvironment[] = [];
+  for await (
+    const environment of readEnvironments(client, projectReference, options.environment)
+  ) {
+    if (environment.name === options.environment) matches.push(environment);
+  }
+  const quotedName = JSON.stringify(options.environment);
+  const [environment] = matches;
+  if (!environment) {
+    throw new Error(`Environment ${quotedName} not found in project ${projectReference}.`);
+  }
+  if (matches.length > 1) {
+    throw new Error(
+      `Found ${matches.length} environments named ${quotedName}. Choose a unique environment name.`,
+    );
+  }
+
+  const variables: WireEnvironmentVariable[] = [];
+  let cursor: string | null | undefined;
+  do {
+    const params: Record<string, string> = { limit: "100" };
+    if (cursor) params.cursor = cursor;
+    const response = await client.get<ListEnvironmentVariablesResponse>(
+      `/projects/${projectReference}/environments/${environment.id}/variables`,
+      params,
+    );
+    variables.push(...response.data);
+    cursor = response.page_info?.next;
+  } while (cursor);
+  return variables;
 }
 
 export async function mintEnvironmentAccessToken(

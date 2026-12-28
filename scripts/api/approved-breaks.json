@@ -489,6 +489,25 @@
     }
   },
   {
+    "reason": "Worker lease renewals and session updates accept an optional execution_id, and worker claims, renewals and heartbeat declare 429 responses.",
+    "migration": "None.",
+    "compatible": true,
+    "breaks": [
+      "./api/agents#createAgentsApi changed",
+      "./api/execution#createExecutionApi changed",
+      "./api/identity-access#createIdentityAccessApi changed",
+      "./api/runtime#createRuntimeApi changed",
+      "src/api/contract/api.generated#operations changed"
+    ],
+    "digests": {
+      "./api/agents#createAgentsApi changed": "95fa1fbce8f8",
+      "./api/execution#createExecutionApi changed": "5856d88f3b71",
+      "./api/identity-access#createIdentityAccessApi changed": "0fee591c7a49",
+      "./api/runtime#createRuntimeApi changed": "67fa692d4005",
+      "src/api/contract/api.generated#operations changed": "d09f3e0aeb2a"
+    }
+  },
+  {
     "reason": "Connection inventory accepts an optional server-side status filter; existing calls keep their parameters and return type.",
     "migration": "None. The status field is optional and omitted requests are unchanged.",
     "compatible": true,
