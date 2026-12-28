@@ -14,6 +14,16 @@ import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { createVeryfrontHandler } from "#veryfront/server/runtime-handler/index.ts";
 import { createHostedHttpBroker } from "veryfront/internal/server/http-broker";
 import { createHostedHttpFixture } from "../../fixtures/hosted-http-broker.ts";
+import {
+  createHostedHttpIngress,
+  createHostedHttpUnavailableResponse,
+  type HostedHttpIngressOptions,
+} from "#veryfront/server/isolated-http/hosted-http-ingress.ts";
+import {
+  __resetLoggerConfigForTests,
+  __subscribeLogRecordEmitter,
+  type LogEntry,
+} from "#veryfront/utils/logger/logger.ts";
 
 const identity = {
   projectId: "project-a",
@@ -457,4 +467,222 @@ it("refuses preview HMR, preview hosts and modes, and snippets under isolation w
     assertEquals(resolutions, 0);
     assertEquals(hostReads, 0);
   });
+});
+
+it("records one safe host warning for every hosted ingress refusal", async () => {
+  const sourceToken = "synthetic-private-source-token";
+  const privateError = "synthetic-private-resolver-error";
+  const privateHeader = "synthetic-private-header";
+  const selection = {
+    ...identity,
+    sourceToken,
+    mode: "production" as const,
+    hostMode: "production" as const,
+    proxyTrusted: true,
+  };
+  const resolved = {
+    ...createHostedHttpFixture(() => new Response("unused")).input,
+    configuration: { ...identity, configurationId: "config-a", variables: {} },
+  };
+  const request = (path = "/api/proof", headers: Record<string, string> = {}, method = "GET") =>
+    new Request(`https://app.example${path}?private=${sourceToken}`, {
+      method,
+      headers: { "x-token": sourceToken, authorization: privateHeader, ...headers },
+    });
+  const options: HostedHttpIngressOptions = {
+    broker: { fetch: () => Promise.resolve(new Response("admitted")) },
+    resolve: () => Promise.resolve(resolved),
+  };
+  type Selection = Parameters<ReturnType<typeof createHostedHttpIngress>>[1];
+  const logs: LogEntry[] = [];
+  const originalLevel = Deno.env.get("LOG_LEVEL");
+  const stop = __subscribeLogRecordEmitter((entry) => {
+    if (entry.component === "hosted-http-ingress") logs.push(entry);
+  });
+  Deno.env.set("LOG_LEVEL", "WARN");
+  __resetLoggerConfigForTests();
+  async function assertRefusal(
+    ingress: ReturnType<typeof createHostedHttpIngress>,
+    reason: string,
+    req: Request,
+    authority: Selection,
+    detail?: string,
+  ) {
+    logs.length = 0;
+    const expected = createHostedHttpUnavailableResponse(req, detail);
+    const actual = await ingress(req, authority);
+    assertEquals(actual.status, expected.status, reason);
+    assertEquals([...actual.headers], [...expected.headers], reason);
+    assertEquals(actual.body === null, expected.body === null, reason);
+    assertEquals(await actual.text(), await expected.text(), reason);
+    assertEquals(logs.length, 1, reason);
+    const entry = logs[0]!;
+    assertEquals(entry.level, "warn", reason);
+    assertEquals(entry.message, "Hosted HTTP ingress refused request", reason);
+    assertEquals(entry.context, {
+      reason,
+      method: req.method,
+      pathname: new URL(req.url).pathname,
+      ...(authority.environmentId ? { environment_id: authority.environmentId } : {}),
+    }, reason);
+    assertEquals(
+      entry.project_id,
+      typeof authority.projectId === "string" ? authority.projectId : undefined,
+      reason,
+    );
+    assertEquals(entry.release_id, authority.releaseId, reason);
+    assertEquals(entry.error, undefined, reason);
+    for (const secret of [sourceToken, privateError, privateHeader]) {
+      assertEquals(JSON.stringify(logs).includes(secret), false, reason);
+    }
+  }
+  try {
+    const ingress = createHostedHttpIngress(options);
+    const unsupported = "This surface is unsupported under isolation";
+    await assertRefusal(
+      ingress,
+      "unsupported-surface",
+      request("/@components/card"),
+      selection,
+      unsupported,
+    );
+    await assertRefusal(
+      ingress,
+      "unsupported-surface",
+      request("/_ws", { upgrade: "websocket" }),
+      selection,
+      unsupported,
+    );
+    await assertRefusal(ingress, "unsupported-surface", request(), {
+      ...selection,
+      mode: "preview",
+    }, unsupported);
+    await assertRefusal(ingress, "unsupported-surface", request(), {
+      ...selection,
+      hostMode: "preview",
+    }, unsupported);
+    await assertRefusal(ingress, "untrusted-proxy", request(), {
+      ...selection,
+      proxyTrusted: false,
+    });
+    await assertRefusal(ingress, "invalid-mode", request(), { ...selection, mode: undefined });
+    await assertRefusal(ingress, "missing-source-token", request(), {
+      ...selection,
+      sourceToken: "",
+    });
+    await assertRefusal(ingress, "source-token-too-long", request(), {
+      ...selection,
+      sourceToken: sourceToken.repeat(400),
+    });
+    await assertRefusal(
+      ingress,
+      "no-origin",
+      request("/api/proof", { "x-forwarded-proto": "invalid" }),
+      selection,
+    );
+    await assertRefusal(ingress, "invalid-identity", request(), {
+      ...selection,
+      releaseId: undefined,
+      environmentId: undefined,
+    });
+    await assertRefusal(ingress, "invalid-identity", request(), {
+      ...selection,
+      projectId: 123 as unknown as string,
+    });
+    await assertRefusal(
+      createHostedHttpIngress({
+        ...options,
+        resolve: () => Promise.reject(new Error(`${privateError}: ${sourceToken}`)),
+      }),
+      "resolve-failed",
+      request(),
+      selection,
+    );
+    await assertRefusal(
+      createHostedHttpIngress({
+        ...options,
+        resolve: () =>
+          Promise.resolve({
+            ...resolved,
+            configuration: { ...resolved.configuration, projectId: "foreign" },
+          }),
+      }),
+      "identity-mismatch",
+      request(),
+      selection,
+    );
+    await assertRefusal(
+      createHostedHttpIngress({
+        ...options,
+        resolve: () =>
+          Promise.resolve({
+            ...resolved,
+            installation: { ...resolved.installation, environmentId: "foreign" },
+          }),
+      }),
+      "installation-mismatch",
+      request(),
+      selection,
+    );
+    await assertRefusal(
+      createHostedHttpIngress({
+        ...options,
+        broker: { fetch: () => Promise.reject(new Error(`${privateError}: ${sourceToken}`)) },
+      }),
+      "dispatch-failed",
+      request("/api/proof", {}, "POST"),
+      selection,
+    );
+
+    logs.length = 0;
+    await (await ingress(request(`/api/${sourceToken}`), {
+      ...selection,
+      proxyTrusted: false,
+      projectId: sourceToken,
+      releaseId: sourceToken,
+      environmentId: sourceToken,
+    })).body?.cancel();
+    assertEquals(logs.length, 1);
+    assertEquals(logs[0]!.context?.pathname, "/api/[REDACTED]");
+    assertEquals(logs[0]!.project_id, "[REDACTED]");
+    assertEquals(logs[0]!.release_id, "[REDACTED]");
+    assertEquals(logs[0]!.context?.environment_id, "[REDACTED]");
+    assertEquals(JSON.stringify(logs).includes(sourceToken), false);
+
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<typeof resolved>();
+    const saturated = createHostedHttpIngress({
+      ...options,
+      maxPreparing: 1,
+      resolve() {
+        entered.resolve();
+        return release.promise;
+      },
+    });
+    const abort = new AbortController();
+    const pending = saturated(
+      new Request("https://app.example/api/held", { signal: abort.signal }),
+      selection,
+    );
+    void pending.catch(() => {});
+    try {
+      await entered.promise;
+      await assertRefusal(saturated, "preparing-saturated", request(), selection);
+      logs.length = 0;
+      abort.abort(new Error(privateError));
+      release.resolve(resolved);
+      await assertRejects(() => pending, Error, privateError);
+      assertEquals(logs.length, 0);
+      assertEquals(await (await saturated(request(), selection)).text(), "admitted");
+      assertEquals(logs.length, 0);
+    } finally {
+      release.resolve(resolved);
+      await pending.catch(() => {});
+    }
+  } finally {
+    stop();
+    if (originalLevel === undefined) Deno.env.delete("LOG_LEVEL");
+    else Deno.env.set("LOG_LEVEL", originalLevel);
+    __resetLoggerConfigForTests();
+  }
 });
