@@ -811,7 +811,8 @@ function findFrontmatterScripts(source: string): Addresses {
     .filter((script) => script !== null && typeof script === "object")
     .map((script) => {
       const { src, content } = script as { src?: unknown; content?: unknown };
-      return `<script src="${src ?? ""}">${content ?? ""}</script>`;
+      const [address, text] = [src, content].map((value) => typeof value === "string" ? value : "");
+      return `<script src="${address}">${text}</script>`;
     })
     .join("\n");
   return joinAddresses(findModuleAddresses(html), findScriptTextImports(html, []));
@@ -885,33 +886,34 @@ class BrowserModuleCollector {
 
   /** Add pages and the files that routes load by name. Returns the pages. */
   #addRouteFiles(): string[] {
-    const { config, rscEnabled } = this.#input;
-    const directories = config?.directories;
     const pages: string[] = [];
     for (const path of this.#paths) {
-      const appPath = configuredRoutePath(path, directories, "app");
-      if (appPath !== null && isAppRouterFile(appPath)) {
-        this.#add(path, rscEnabled ? "server" : "browser");
-        pages.push(path);
-        continue;
-      }
-      if (appPath !== null && isNamedAppPage(appPath)) {
-        // Any script in the folder can have such a name. Those without markup are often
-        // helpers, so only the client components behind them count.
-        this.#add(path, rscEnabled || /\.[jt]s$/.test(path) ? "server" : "browser");
-        pages.push(path);
-        continue;
-      }
-      if (routeForConfiguredPage(path.replace(/\.md$/, ".mdx"), directories) !== null) {
-        this.#add(path, "browser");
+      const audience = this.#pageAudience(path);
+      if (audience !== null) {
+        this.#add(path, audience);
         pages.push(path);
         continue;
       }
       const isPagesLayout = LAYOUT_FILE.test(path) &&
-        configuredRoutePath(path, directories, "pages") !== null;
+        configuredRoutePath(path, this.#input.config?.directories, "pages") !== null;
       if (isPagesLayout || path.endsWith(".snippet.mdx")) this.#add(path, "browser");
     }
     return pages;
+  }
+
+  /** Which code loads a page or another App Router file. Null for other files. */
+  #pageAudience(path: string): Audience | null {
+    const { config, rscEnabled } = this.#input;
+    const directories = config?.directories;
+    const appPath = configuredRoutePath(path, directories, "app");
+    if (appPath !== null && isAppRouterFile(appPath)) return rscEnabled ? "server" : "browser";
+    if (appPath !== null && isNamedAppPage(appPath)) {
+      // Any script in the folder can have such a name. Those without markup are often
+      // helpers, so only the client components behind them count.
+      return rscEnabled || /\.[jt]s$/.test(path) ? "server" : "browser";
+    }
+    const page = routeForConfiguredPage(path.replace(/\.md$/, ".mdx"), directories);
+    return page === null ? null : "browser";
   }
 
   #addAppComponent(): void {
