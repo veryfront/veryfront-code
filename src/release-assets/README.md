@@ -120,8 +120,10 @@ of `VERYFRONT_RELEASE_ASSET_DEPENDENCY_IMPORT_MAP` and of dependency pinning.
   under the `ReleaseAssetHttpDependencyVendor` extension contract
   (`RELEASE_ASSET_DEPENDENCY_VENDOR_CONTRACT`). If none is registered, the build
   fails with the typed `release-dependency-vendor-missing` error before it
-  begins: nothing is uploaded and no manifest is written. A vendor failure
-  during the build fails the whole build, so a partial dependency graph is
+  begins: nothing is uploaded and no manifest is written. If the immutable
+  build fails before it publishes anything, for example because a library
+  cannot be vendored, the same build runs again in source mode. A manifest is
+  either fully immutable or fully source, so a partial dependency graph is
   never published.
 
 The hosted server registers the `hosted-release-dependency-vendor` built-in
@@ -131,8 +133,11 @@ omit it. Its provider, `vendorHostedHttpImports` in
 Only HTTPS requests to `esm.sh` on the default port without credentials are
 allowed, including redirects and nested imports. Bare React imports resolve
 to the release's React URLs. Each call shares the builder's byte, module,
-depth and time limits across its roots. A denied request, incomplete graph,
-unsupported reference or limit violation stops publication.
+depth and time limits across its roots, and downloads up to 16 modules at a
+time. The trailing source map comment that `esm.sh` adds is dropped. A denied
+request, incomplete graph, unsupported reference or limit violation stops the
+immutable build. Known unsupported cases are import cycles and dynamic imports
+of a computed path.
 
 ### Cycles and unsupported dependency graphs
 
@@ -176,9 +181,12 @@ Metrics, labelled with `dependency_mode`, `outcome` and, on failure,
 
 | Instrument                                  | Records                                    |
 | ------------------------------------------- | ------------------------------------------ |
-| `<prefix>.release_asset.builds`             | One count per hosted build                 |
+| `<prefix>.release_asset.builds`             | One count per build attempt                |
 | `<prefix>.release_asset.build.duration`     | Build duration in milliseconds             |
 | `<prefix>.release_asset.build.dependencies` | Dependency entries in a published manifest |
+
+A release that fell back to source mode counts twice: an `immutable` `failure`
+and then the `source` outcome. The build server also logs the reason.
 
 The staging and production ramp is tracked separately in
 veryfront/veryfront-issue-inbox#5798.

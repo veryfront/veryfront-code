@@ -40,6 +40,8 @@ const CSS_REFERENCE_PATTERN =
   /@import\s+(?:url\(\s*)?["']?([^"')\s;]+)["']?\s*\)?|url\(\s*["']?([^"')\s]+)["']?\s*\)/gi;
 const SOURCE_MAP_REFERENCE_PATTERN =
   /(?:\/\/[#@]\s*sourceMappingURL=([^\s]+)|\/\*[#@]\s*sourceMappingURL=([^*\s]+)\s*\*\/)/gi;
+const TRAILING_EXTERNAL_SOURCE_MAP_PATTERN =
+  /(^|\r?\n)[\t ]*\/\/[#@][\t ]*sourceMappingURL=(?!data:)[^"'`\s]+\s*$/;
 const MODULE_RELATIVE_ASSET_PATTERN =
   /new\s+URL\(\s*["'`]([^"'`]+)["'`]\s*,\s*import\.meta\.url\s*\)/i;
 
@@ -63,6 +65,14 @@ function assertNoUnsupportedReferences(module: DependencyArtifactSourceModule): 
       "Dependency artifact contains an unsupported module-relative asset reference",
     );
   }
+}
+
+/**
+ * Drop the trailing external source map comment esm.sh adds to its modules.
+ * Only developer tools read it, and the map is not part of the artifact.
+ */
+export function stripTrailingSourceMapComment(code: string): string {
+  return code.replace(TRAILING_EXTERNAL_SOURCE_MAP_PATTERN, "$1");
 }
 
 function cssSpecifiers(code: string): string[] {

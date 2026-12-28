@@ -31,7 +31,7 @@ import {
   runIntegrationOperation,
 } from "./command.ts";
 import { connectIntegration, type IntegrationConnectDependencies } from "./connect.ts";
-import { formatIntegrationCallOutput } from "./call-output.ts";
+import { formatIntegrationCallErrorOutput, formatIntegrationCallOutput } from "./call-output.ts";
 
 const INTEGRATION_INTERRUPTED = defineError({
   slug: "integration-operation-interrupted",
@@ -179,7 +179,7 @@ export async function handleIntegrationCommand(
         ...(nextStep ? { next_step: nextStep } : {}),
       };
       if (isJsonMode()) await outputJson(envelope);
-      else console.log(JSON.stringify(envelope, null, 2));
+      else console.log(formatIntegrationCallErrorOutput(result, envelope.error.message, nextStep));
       (dependencies.exit ?? exitProcess)(1);
       return;
     }
