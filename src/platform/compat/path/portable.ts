@@ -374,7 +374,7 @@ export function portableResolve(
  * it unchanged.
  */
 function isPlainPosixAbsolute(path: string): boolean {
-  if (path[0] !== "/") return false;
+  if (!startsWith(path, "/")) return false;
   if (path.length === 1) return true;
   return !includes(path, "\\") &&
     !includes(path, "//") &&
