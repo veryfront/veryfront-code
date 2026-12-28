@@ -63,6 +63,24 @@ Affected exports
 - `src/runs/target/client#RunsOperationId changed`
 - `src/runs/target/client#RunsOutput changed`
 
+### Breaking: Include request counts in API key list fixtures
+
+Set `requests_30d` on each item in a typed `listApiKeys` response fixture.
+Use the number of requests in the past 30 days, including `0` for an unused
+key, or `null` when the caller cannot see usage. Fixtures for
+`listAccountApiKeys` stay the same.
+
+Both listings now accept `search`, `permission` and `expires` filters and
+`sort_by: "expires_at"`. Existing calls need no changes.
+
+Affected exports
+
+- `src/api/contract/api.generated#operations changed`
+- `./api/agents#createAgentsApi changed`
+- `./api/execution#createExecutionApi changed`
+- `./api/identity-access#createIdentityAccessApi changed`
+- `./api/runtime#createRuntimeApi changed`
+
 ### Breaking: Type exact worker claim and lease outcomes
 
 Exact worker claim and lease renewal responses now require `outcome`, matching
