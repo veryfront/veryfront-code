@@ -64,10 +64,7 @@ import { isParserSourceDiagnostic } from "../../shared/source-diagnostics.ts";
 import { isTypeScript } from "../context.ts";
 import type { TransformContext, TransformPlugin } from "../types.ts";
 import { TransformStage } from "../types.ts";
-import { rendererLogger } from "#veryfront/utils";
 import { compareStrings } from "#veryfront/utils/compare.ts";
-
-const logger = rendererLogger.component("browser-server-exports-strip");
 
 /** Exports that only ever execute on the server. */
 export const SERVER_ONLY_EXPORTS = ["getServerData", "getStaticData", "getStaticPaths"];
@@ -83,17 +80,6 @@ export interface StripServerOnlyExportsOptions {
    * compilation error shape as the compiler stage.
    */
   classifySourceParseErrors?: boolean;
-  /**
-   * Drop module-scope destructuring that no browser code reads and a hook does,
-   * where the default is to reject the module because its initializer may have
-   * browser side effects.
-   */
-  dropServerDestructuring?: boolean;
-  /**
-   * Drop the exports of a content page that only a hook uses. Safe only for the
-   * code of the page itself, which no other module imports from.
-   */
-  dropContentExports?: boolean;
 }
 
 // This pass runs before compile, so no compile map exists yet. Checked-in build
@@ -136,10 +122,6 @@ type Node = Record<string, unknown> & { type: string };
 function isNode(value: unknown): value is Node {
   return typeof value === "object" && value !== null &&
     typeof (value as { type?: unknown }).type === "string";
-}
-
-function isNodeLike(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
 }
 
 function appendChildNodes(found: Node[], value: unknown): void {
@@ -328,20 +310,8 @@ function isErasedTypeNode(node: Node): boolean {
   if (node.importKind === "type" || node.exportKind === "type") return true;
   if (!node.type.startsWith("TS")) return false;
   if (!RUNTIME_TS_NODE_TYPES.has(node.type)) return true;
-  return isNamespace(node) && hasNoRuntimeCode(node.body);
-}
-
-/** Whether a namespace body is missing, as in `declare module "x";`, or holds only types. */
-function hasNoRuntimeCode(body: unknown): boolean {
-  if (!isNode(body)) return true;
-  if (isNamespace(body)) return isErasedTypeNode(body);
-  return nodesOf(body.body).every((statement) =>
-    isErasedTypeNode(isNode(statement.declaration) ? statement.declaration : statement)
-  );
-}
-
-function isNamespace({ type }: Node): boolean {
-  return type === "TSModuleDeclaration";
+  // An ambient `declare module "x";` has no body to run.
+  return node.type === "TSModuleDeclaration" && !isNode(node.body);
 }
 
 function nodeName(value: unknown): string | null {
@@ -524,6 +494,7 @@ function collectExportedHookSpecifier(
 function collectExportedHookDeclarator(
   declarator: unknown,
   locals: Set<string>,
+  unhandled: string[],
   isHook: (name: string | null | undefined) => name is string,
 ): void {
   if (!isNode(declarator)) return;
@@ -531,12 +502,22 @@ function collectExportedHookDeclarator(
   if (!isNode(id)) return;
 
   const name = nodeName(id);
-  if (isHook(name)) locals.add(name);
+  if (name) {
+    if (isHook(name)) locals.add(name);
+    return;
+  }
+
+  // `export const { getServerData } = loaders`: the initialiser is a value
+  // this pass cannot take apart.
+  if (patternBoundNames(id).some(isHook)) {
+    unhandled.push("export const { … } = …");
+  }
 }
 
 function collectDirectExportedHookBindings(
   declaration: unknown,
   locals: Set<string>,
+  unhandled: string[],
   isHook: (name: string | null | undefined) => name is string,
 ): void {
   if (!isNode(declaration)) return;
@@ -547,7 +528,7 @@ function collectDirectExportedHookBindings(
   for (
     const declarator of Array.isArray(declaration.declarations) ? declaration.declarations : []
   ) {
-    collectExportedHookDeclarator(declarator, locals, isHook);
+    collectExportedHookDeclarator(declarator, locals, unhandled, isHook);
   }
 }
 
@@ -589,7 +570,7 @@ function exportedHookBindings(body: Node[]): { locals: Set<string>; unhandled: s
       collectExportedHookSpecifier(specifier, statement, locals, unhandled, isHook);
     }
 
-    collectDirectExportedHookBindings(statement.declaration, locals, isHook);
+    collectDirectExportedHookBindings(statement.declaration, locals, unhandled, isHook);
   }
 
   for (const statement of body) {
@@ -597,377 +578,6 @@ function exportedHookBindings(body: Node[]): { locals: Set<string>; unhandled: s
   }
 
   return { locals, unhandled };
-}
-
-/** The nodes of a list, which can hold empty places. */
-function nodesOf(list: unknown): Node[] {
-  return Array.isArray(list) ? list.filter(isNode) : [];
-}
-
-function declaratorsOf(declaration: Node): Node[] {
-  return declaration.type === "VariableDeclaration" ? nodesOf(declaration.declarations) : [];
-}
-
-function boundNames(pattern: unknown): string[] {
-  return isNode(pattern) ? patternBoundNames(pattern) : [];
-}
-
-function takesValueApart({ id }: Node): boolean {
-  return isNode(id) && id.type !== "Identifier";
-}
-
-/** Names that a declaration binds by taking a value apart. */
-function destructuredNames(declaration: Node): string[] {
-  return declaratorsOf(declaration).filter(takesValueApart).flatMap(({ id }) => boundNames(id));
-}
-
-/** The names of functions, classes and variables that `declarations` declare. */
-function declaredNames(declarations: Iterable<Node>): string[] {
-  return [...declarations].flatMap((declaration) =>
-    [declaration, ...declaratorsOf(declaration)].flatMap(({ id }) => boundNames(id))
-  );
-}
-
-/** The local names of `export { local as name }` for the names that `isWanted` accepts. */
-function localsExportedAs(body: Node[], isWanted: (name: string) => boolean): string[] {
-  return body.filter(({ type }) => type === "ExportNamedDeclaration")
-    .flatMap(({ specifiers }) => nodesOf(specifiers))
-    .filter(({ exported }) => isWanted(exportName(exported) ?? ""))
-    .map(({ local }) => nodeName(local) ?? "");
-}
-
-/** The bindings of `export { Page as default }`, which is the component of a page. */
-function defaultExportLocals(body: Node[]): string[] {
-  const own = body.filter(({ source }) => !isNode(source));
-  return localsExportedAs(own, (name) => name === "default");
-}
-
-/** Whether a property may use the other properties of its object, or give it more. */
-function readsItsObject(property: Node): boolean {
-  let found = property.kind === "get" || property.kind === "set" ||
-    exportName(property.key) === "__proto__";
-  walk(property, (node) => {
-    found ||= node.type === "ThisExpression" || node.type === "Super";
-  });
-  return found;
-}
-
-/**
- * Remove the hooks from `const { getServerData, other } = { getServerData: …, other: … }`.
- * Returns the removed code, or null when the value cannot be taken apart.
- */
-function takeHooksFromLiteral(declarator: Node, isHook: (name: string) => boolean): Node[] | null {
-  const { id: pattern, init: value } = declarator;
-  if (!isNode(pattern) || !isNode(value)) return null;
-  if (pattern.type !== "ObjectPattern" || value.type !== "ObjectExpression") return null;
-  const bound = Array.isArray(pattern.properties) ? pattern.properties.filter(isNode) : [];
-  const given = Array.isArray(value.properties) ? value.properties.filter(isNode) : [];
-  if ([...bound, ...given].some((item) => !isNode(item.key) || item.computed === true)) return null;
-  if (given.some(readsItsObject)) return null;
-  const namesOf = (item: Node) => isNode(item.value) ? patternBoundNames(item.value) : [];
-  const taken = bound.filter((item) => namesOf(item).some(isHook));
-  const keys = new Set(taken.map((item) => exportName(item.key)));
-  if (taken.some((item) => !namesOf(item).every(isHook))) return null;
-  if (bound.some((item) => !taken.includes(item) && keys.has(exportName(item.key)))) return null;
-  const takenValues = given.filter((item) => keys.has(exportName(item.key)));
-  if (![...taken, ...takenValues].every(isInert)) return null;
-  const keptBound = bound.filter((item) => !taken.includes(item));
-  const keptGiven = given.filter((item) => !takenValues.includes(item));
-  const uses = [...keptBound, ...keptGiven].flatMap((item) => [...freeReferencedIdentifiers(item)]);
-  if (uses.some(isHook)) return null;
-  pattern.properties = keptBound;
-  value.properties = keptGiven;
-  return [...taken, ...takenValues];
-}
-
-/**
- * Take the hooks in `forwarded` out of the values they share with other code,
- * and add what only their code used to `forwarded`. Returns the hooks that
- * stay, because their value cannot be taken apart or browser code reads them.
- */
-function takeSharedHooks(body: Node[], forwarded: Set<string>): string[] {
-  const hooks = new Set(forwarded);
-  const isHook = (name: string): boolean => hooks.has(name);
-  const read = moduleBindingsRead(body, new WeakSet());
-  for (const name of defaultExportLocals(body)) read.add(name);
-
-  const takeHooks = (declarator: Node): string[] => {
-    const names = boundNames(declarator.id);
-    const own = names.filter(isHook);
-    // A declaration of hooks that nothing reads is dropped as a whole.
-    if (own.length === 0 || names.every((name) => isHook(name) && !read.has(name))) return [];
-    if (own.some((name) => read.has(name))) return own;
-    const taken = takeHooksFromLiteral(declarator, isHook);
-    if (taken === null) return own;
-    taken.flatMap((node) => [...freeReferencedIdentifiers(node)])
-      .forEach((name) => forwarded.add(name));
-    return [];
-  };
-  return body.flatMap(declaratorsOf).filter(takesValueApart).flatMap(takeHooks);
-}
-
-/** Write `export const { getServerData, other } = …` as a declaration and an export clause. */
-function separateDestructuredHooks(statement: Node, hooks: Set<string>): Node[] {
-  const declaration = statement.declaration;
-  if (statement.type !== "ExportNamedDeclaration" || !isNode(declaration)) return [statement];
-  if (!destructuredNames(declaration).some((name) => hooks.has(name))) return [statement];
-  const names = declaratorsOf(declaration).flatMap(({ id }) => boundNames(id));
-  const identifiers = names.map((name): Node => ({ type: "Identifier", name }));
-  return [declaration, exportClause(identifiers.map((id) => ({ local: id, exported: id })))];
-}
-
-function exportClause(names: Array<{ local: Node; exported: unknown }>): Node {
-  return {
-    type: "ExportNamedDeclaration",
-    declaration: null,
-    source: null,
-    specifiers: names.map((name) => ({ type: "ExportSpecifier", ...structuredClone(name) })),
-  };
-}
-
-function unusedPrefix(text: string): string {
-  let prefix = "__vfServerOnly_";
-  while (text.includes(prefix)) prefix = `_${prefix}`;
-  return prefix;
-}
-
-/** Names with a declaration that has no hook body: imports and values taken apart. */
-function bodilessNames(statement: Node): string[] {
-  if (statement.type !== "ImportDeclaration") return destructuredNames(statement);
-  return statement.importKind === "type" ? [] : importedBindings(statement);
-}
-
-/**
- * Export a stub for each hook that has no body here to empty: one from another
- * module, in `export { load as getServerData } from "./loader"` and in the
- * import and export spelling of the same, or one taken out of a value. Adds the
- * local names to `forwarded`, so that what nothing else reads is dropped.
- */
-function stubForwardedHooks(
-  source: Node[],
-  stub: Node,
-  forwarded: Set<string>,
-  text: string,
-): Node[] {
-  const isHook = (name: string): boolean => SERVER_ONLY_EXPORTS.includes(name);
-  const hookLocals = new Set([...SERVER_ONLY_EXPORTS, ...localsExportedAs(source, isHook)]);
-  const body = source.flatMap((statement) => separateDestructuredHooks(statement, hookLocals));
-  const destructured = new Set(body.flatMap(destructuredNames));
-  const bodiless = new Set(body.flatMap(bodilessNames));
-  const stubOf = new Map<string, Node>();
-  const prefix = unusedPrefix(text);
-  const isForwarded = (statement: Node, specifier: Node): boolean =>
-    specifier.exportKind !== "type" && isHook(exportName(specifier.exported) ?? "") &&
-    (isNode(statement.source) || bodiless.has(nodeName(specifier.local) ?? ""));
-
-  const stubsFor = (specifier: Node, isOwn: boolean): Node[] => {
-    const id = { type: "Identifier", name: `${prefix}${exportName(specifier.exported)}` };
-    const local = isOwn ? nodeName(specifier.local) : undefined;
-    if (local) forwarded.add(local);
-    if (local && destructured.has(local)) stubOf.set(local, id);
-    const declarator = { type: "VariableDeclarator", id, init: structuredClone(stub) };
-    return [
-      { type: "VariableDeclaration", kind: "const", declarations: [declarator] },
-      exportClause([{ local: id, exported: specifier.exported }]),
-    ];
-  };
-
-  const result = body.flatMap((statement) => {
-    if (statement.type !== "ExportNamedDeclaration" || statement.exportKind === "type") {
-      return [statement];
-    }
-    const specifiers = nodesOf(statement.specifiers);
-    const hooks = specifiers.filter((specifier) => isForwarded(statement, specifier));
-    if (hooks.length === 0) return [statement];
-
-    const stubs = hooks.flatMap((specifier) => stubsFor(specifier, !isNode(statement.source)));
-    const others = specifiers.filter((specifier) => !hooks.includes(specifier));
-    if (others.length > 0) return [{ ...statement, specifiers: others }, ...stubs];
-    stubs[0]!.leadingComments = nodesOf(statement.leadingComments).filter(isJsxPragmaComment);
-    return stubs;
-  });
-
-  for (const name of namesInUse(body)) stubOf.delete(name);
-  exportStubs(result, stubOf);
-  return result;
-}
-
-/** The bindings that the module's own code reads, and its default export. */
-function namesInUse(body: Node[]): string[] {
-  const code = body.filter((statement) =>
-    statement.type !== "ExportNamedDeclaration" || isNode(statement.declaration)
-  );
-  return [...moduleBindingsRead(code, new WeakSet()), ...defaultExportLocals(body)];
-}
-
-/**
- * Export the stubs in place of the hooks, which can also be exported under
- * another name. A hook that this module calls itself is browser code too, and
- * is not in `stubOf`.
- */
-function exportStubs(body: Node[], stubOf: Map<string, Node>): void {
-  const clauses = body.filter(({ type, source }) =>
-    type === "ExportNamedDeclaration" && !isNode(source)
-  );
-  for (const specifier of clauses.flatMap(({ specifiers }) => nodesOf(specifiers))) {
-    const id = stubOf.get(nodeName(specifier.local) ?? "");
-    if (id) specifier.local = structuredClone(id);
-  }
-}
-
-function isJsxPragmaComment(comment: unknown): boolean {
-  return isNode(comment) && typeof comment.value === "string" && comment.value.includes("@jsx");
-}
-
-/**
- * Leave a comment at the end of a line with the statement on that line only:
- * the parser gives it to the next statement as well.
- */
-function assignTrailingComments(body: Node[]): void {
-  const lineOf = (node: Node, edge: "start" | "end"): unknown => {
-    const position = isNodeLike(node.loc) ? node.loc[edge] : undefined;
-    return isNodeLike(position) ? position.line : undefined;
-  };
-  for (const [index, statement] of body.entries()) {
-    const next = body[index + 1];
-    if (!next || !Array.isArray(next.leadingComments)) continue;
-    const line = lineOf(statement, "end");
-    if (line === undefined || line === lineOf(next, "start")) continue;
-    next.leadingComments = next.leadingComments.filter((comment) =>
-      !isNode(comment) || isJsxPragmaComment(comment) || lineOf(comment, "start") !== line
-    );
-  }
-}
-
-/** Drop the comments on a declaration that was emptied: they describe removed code. */
-function keepOnlyJsxPragmas(node: Node): void {
-  if (Array.isArray(node.leadingComments)) {
-    node.leadingComments = node.leadingComments.filter(isJsxPragmaComment);
-  }
-  delete node.trailingComments;
-}
-
-/** Whether a node has a scope of its own for `var` and assignments. */
-function isOwnScope(node: Node): boolean {
-  return /Function|Method|^Class/.test(node.type);
-}
-
-/** The names and patterns that a statement binds in its block only. */
-function lexicalPatterns(statement: Node): unknown[] {
-  if (statement.type === "FunctionDeclaration" || statement.type === "ClassDeclaration") {
-    return [statement.id];
-  }
-  return statement.kind === "var" ? [] : declaratorsOf(statement).map(({ id }) => id);
-}
-
-/** The names and patterns that the block of a namespace binds, exported or not. */
-function namespacePatterns(block: Node): unknown[] {
-  const patterns: unknown[] = nodesOf(block.body).flatMap(declarationsIn)
-    .filter((declaration) => !isErasedTypeNode(declaration))
-    .flatMap((declaration) => [declaration.id, ...lexicalPatterns(declaration)]);
-  walk(block, (node) => {
-    if (isOwnScope(node) || isNamespace(node) || isErasedTypeNode(node)) return false;
-    if (node.kind === "var") patterns.push(...declaratorsOf(node).map(({ id }) => id));
-  });
-  return patterns;
-}
-
-/** The names that a block, namespace, loop or catch clause binds for itself. */
-function namesBoundIn(node: Node): string[] {
-  if (node.type === "TSModuleBlock") return namespacePatterns(node).flatMap(boundNames);
-  const inside = [
-    ...nodesOf([node.init, node.left]),
-    ...nodesOf(node.body),
-    ...nodesOf(node.cases).flatMap(({ consequent }) => nodesOf(consequent)),
-  ];
-  const patterns = node.type === "CatchClause" ? [node.param] : inside.flatMap(lexicalPatterns);
-  return patterns.flatMap(boundNames);
-}
-
-function withoutCasts(node: Node): Node {
-  return node.type !== "Identifier" && isNode(node.expression)
-    ? withoutCasts(node.expression)
-    : node;
-}
-
-/** The assignments of an expression whose own value nothing uses. */
-function unreadAssignments(expression: unknown): Node[] {
-  if (!isNode(expression)) return [];
-  switch (expression.type) {
-    case "AssignmentExpression":
-      return [expression];
-    case "UnaryExpression":
-      return expression.operator === "void" ? unreadAssignments(expression.argument) : [];
-    case "LogicalExpression":
-      return unreadAssignments(expression.right);
-    case "ConditionalExpression":
-      return [expression.consequent, expression.alternate].flatMap(unreadAssignments);
-    case "SequenceExpression":
-      return Array.isArray(expression.expressions)
-        ? expression.expressions.flatMap(unreadAssignments)
-        : [];
-    default:
-      return unreadAssignments(expression.expression);
-  }
-}
-
-/**
- * The module-scope code that gives a hook its value after its declaration, as
- * in `export let getServerData; getServerData = …`, with the key of the value.
- * An assignment stays when other code uses its value or reads the hook, or when
- * making the value runs code.
- */
-function hookAssignments(
-  body: Node[],
-  targets: Set<string>,
-): { node: Node; target: Node; value: "right" | "init" }[] {
-  const declarations = new Set(body.flatMap(declarationsIn));
-  const assignments: Node[] = [];
-  const declarators: Node[] = [];
-  const collect = (root: Node, hooks: Set<string>): void => {
-    const givesHook = (target: unknown, value: unknown): boolean =>
-      isNode(target) && hooks.has(nodeName(withoutCasts(target)) ?? "") &&
-      isNode(value) && isInert(value);
-    walk(root, (node) => {
-      if (isOwnScope(node)) return false;
-      const bound = namesBoundIn(node);
-      if (bound.some((name) => hooks.has(name))) {
-        const free = new Set([...hooks].filter((name) => !bound.includes(name)));
-        for (const child of referenceChildren(node)) collect(child, free);
-        return false;
-      }
-      if (node.type === "ExpressionStatement") {
-        assignments.push(
-          ...unreadAssignments(node.expression).filter(({ left, right }) => givesHook(left, right)),
-        );
-      }
-      if (node.kind === "var" && !declarations.has(node)) {
-        declarators.push(
-          ...declaratorsOf(node).filter(({ id, init }) => givesHook(id, init)),
-        );
-      }
-    });
-  };
-  for (const statement of body) collect(statement, targets);
-  const found = [
-    ...assignments.map((node) => ({ node, target: node.left, value: "right" }) as const),
-    ...declarators.map((node) => ({ node, target: node.id, value: "init" }) as const),
-  ].flatMap(({ target, ...rest }) =>
-    isNode(target) ? [{ ...rest, target: withoutCasts(target) }] : []
-  );
-  const givenAt = new WeakSet(found.map(({ target }) => target));
-  for (const statement of body) {
-    walk(statement, ({ type, id }) => {
-      if (/Declar/.test(type) && isNode(id)) givenAt.add(id);
-    });
-  }
-  const read = referencedIdentifiers(
-    body.filter(({ type, declaration }) =>
-      type !== "ExportNamedDeclaration" || isNode(declaration)
-    ),
-    givenAt,
-  );
-  return found.filter(({ target }) => !read.has(nodeName(target) ?? ""));
 }
 
 function declarationsIn(statement: Node): Node[] {
@@ -995,85 +605,36 @@ function emptyServerOnlyHooks(
       const name = nodeName(declaration.id);
       if (!name || !targets.has(name)) return;
       declaration.params = [];
-      if (isNode(declaration.id)) dropComments(declaration.id);
       declaration.body = structuredClone(stubs.body);
       changed = true;
       return;
     }
 
-    for (const declarator of declaratorsOf(declaration)) {
+    if (declaration.type !== "VariableDeclaration") return;
+
+    for (
+      const declarator of Array.isArray(declaration.declarations) ? declaration.declarations : []
+    ) {
+      if (!isNode(declarator)) continue;
       const name = nodeName(declarator.id);
       if (!name || !targets.has(name)) continue;
-      [declarator, declarator.id].filter(isNode).forEach(keepOnlyJsxPragmas);
       declarator.init = structuredClone(stubs.init);
       changed = true;
     }
   };
 
   for (const statement of body) {
-    const declarations = declarationsIn(statement);
-    const wasChanged: boolean = changed;
-    changed = false;
-    declarations.forEach(emptyDeclaration);
-    if (changed) [statement, ...declarations].forEach(keepOnlyJsxPragmas);
-    changed ||= wasChanged;
+    for (const declaration of declarationsIn(statement)) emptyDeclaration(declaration);
   }
-  return emptyHookAssignments(body, targets, stubs.init) || changed;
-}
 
-function emptyHookAssignments(body: Node[], targets: Set<string>, stub: Node): boolean {
-  const assignments = hookAssignments(body, targets);
-  for (const { node, value } of assignments) node[value] = structuredClone(stub);
-  return assignments.length > 0;
-}
-
-/**
- * The module bindings that the code of `body` reads. Each declaration is walked
- * on its own, so a declaration does not count as a use of itself and a
- * parameter or local that shares a binding's name does not count as a use of it.
- */
-function moduleBindingsRead(body: Node[], excluded: WeakSet<Node>): Set<string> {
-  const parts = body.flatMap((statement) =>
-    statement.type === "VariableDeclaration" && Array.isArray(statement.declarations)
-      ? statement.declarations.map((declarator) => ({ ...statement, declarations: [declarator] }))
-      : [statement]
-  );
-  const read = new Set(
-    parts.flatMap((part) => [
-      ...freeReferencedIdentifiers({ type: "Program", body: [part] }, excluded),
-    ]),
-  );
-  // A `var` in a nested block is the module's own binding, not a local.
-  const nested: Node[] = [];
-  for (const statement of body) {
-    if (statement.type === "ExportNamedDeclaration") continue;
-    walk(statement, (node) => {
-      if (isOwnScope(node)) return false;
-      if (node !== statement && node.kind === "var") nested.push(...declaratorsOf(node));
-    });
-  }
-  for (const name of nested.flatMap(({ id }) => boundNames(id))) read.add(name);
-  // A namespace adds to the function, class or enum of the same name.
-  const namespaces = body.flatMap(declarationsIn)
-    .filter((node) => isNamespace(node) && !isErasedTypeNode(node));
-  for (const { id, body: block } of namespaces) {
-    const name = nodeName(id);
-    // The body of `namespace A.B` is the namespace `B`.
-    const code = [block].filter(isNode)
-      .flatMap((node) => isNamespace(node) ? [node] : nodesOf(node.body));
-    if (name && freeReferencedIdentifiers({ type: "Program", body: code }, excluded).has(name)) {
-      read.add(name);
-    }
-  }
-  return read;
+  return changed;
 }
 
 /**
  * Identifiers the module reads, ignoring import statements and the positions
  * where an identifier is a fixed name rather than a reference (`a.hashOf`,
- * `{ hashOf: 1 }`). This flat walk also finds a name that only a local of that
- * name uses, so it tells what seems used; the scope-aware walker below tells
- * what is used.
+ * `{ hashOf: 1 }`). This flat walk is used for module-declaration liveness;
+ * import liveness uses the scope-aware walker below.
  *
  * `excluded` holds identifier nodes that are binding *positions* rather than
  * references (the `id` a declaration introduces), so a declaration is not
@@ -1163,61 +724,6 @@ function referencedIdentifiers(body: Node[], excluded?: WeakSet<Node>): Set<stri
   return referenced;
 }
 
-/**
- * Whether evaluating a node only makes a value: it runs no code of the module
- * and reads no property, which can run code too. Unknown syntax is not inert.
- */
-function isInert(value: unknown): boolean {
-  if (!isNode(value)) return true;
-  const node = withoutCasts(value);
-  const parts = (list: unknown): boolean => nodesOf(list).every(isInert);
-  const hasPlainName = node.computed !== true && nodesOf(node.decorators).length === 0;
-  switch (node.type) {
-    case "Identifier":
-    case "FunctionDeclaration":
-    case "FunctionExpression":
-    case "ArrowFunctionExpression":
-      return true;
-    case "VariableDeclarator":
-      return isNode(node.id) && node.id.type === "Identifier" && isInert(node.init);
-    case "ClassDeclaration":
-    case "ClassExpression":
-      return hasPlainName && !isNode(node.superClass) &&
-        isNode(node.body) && parts(node.body.body);
-    case "ClassMethod":
-    case "ClassPrivateMethod":
-      return hasPlainName &&
-        nodesOf(node.params).every((param) => nodesOf(param.decorators).length === 0);
-    case "ClassProperty":
-    case "ClassPrivateProperty":
-      return hasPlainName && (node.static !== true || isInert(node.value));
-    case "ObjectMethod":
-      return hasPlainName;
-    case "ObjectProperty":
-      return hasPlainName && isInert(node.value);
-    case "AssignmentPattern":
-      return parts([node.left, node.right]);
-    case "ObjectExpression":
-      return parts(node.properties);
-    case "ArrayExpression":
-      return parts(node.elements);
-    case "TemplateLiteral":
-      return nodesOf(node.expressions).length === 0;
-    case "ConditionalExpression":
-      return parts([node.test, node.consequent, node.alternate]);
-    case "LogicalExpression":
-      return parts([node.left, node.right]);
-    case "TSEnumDeclaration":
-      return parts(isNode(node.body) ? node.body.members : node.members);
-    case "TSEnumMember":
-      return isInert(node.initializer);
-    default:
-      // Types and index signatures are erased.
-      return /^(String|Numeric|BigInt|Boolean|Null|RegExp)Literal$|^TS/.test(node.type) &&
-        !RUNTIME_TS_NODE_TYPES.has(node.type);
-  }
-}
-
 /** A top-level declaration and the binding names / binding-id nodes it owns. */
 interface ModuleScopeDecl {
   statement: Node;
@@ -1260,7 +766,7 @@ function analyzeModuleScopeDeclarator(
       analysis,
     });
   }
-  if (analysis.hazards.has("unknown-syntax")) return;
+  if (analysis.hazards.size > 0) return;
   const bindingIds = analysis.bindingIds;
   const names = bindingIds.map(nodeName).filter((name): name is string => Boolean(name));
   if (names.length === 0 || names.length !== bindingIds.length) return;
@@ -1275,17 +781,12 @@ function analyzeModuleScopeDeclarator(
  * unsafe hook-related declaration can fail closed. In supported patterns,
  * only binding positions are excluded from liveness analysis.
  */
-function analyzeModuleScopeDeclarations(
-  body: Node[],
-): ModuleScopeDeclarationAnalysis {
+function analyzeModuleScopeDeclarations(body: Node[]): ModuleScopeDeclarationAnalysis {
   const decls: ModuleScopeDecl[] = [];
   const destructured: DestructuredModuleScopeDecl[] = [];
 
   for (const statement of body) {
-    if (
-      statement.type === "FunctionDeclaration" || statement.type === "ClassDeclaration" ||
-      (statement.type === "TSEnumDeclaration" && !isErasedTypeNode(statement))
-    ) {
+    if (statement.type === "FunctionDeclaration" || statement.type === "ClassDeclaration") {
       appendNamedModuleScopeDeclaration(statement, decls);
       continue;
     }
@@ -1304,12 +805,7 @@ function analyzeModuleScopeDeclarations(
       for (
         const declarator of Array.isArray(statement.declarations) ? statement.declarations : []
       ) {
-        analyzeModuleScopeDeclarator(
-          declarator,
-          statement,
-          variableDecls,
-          destructured,
-        );
+        analyzeModuleScopeDeclarator(declarator, statement, variableDecls, destructured);
       }
 
       decls.push(...variableDecls);
@@ -1331,12 +827,12 @@ function isLexicallyBound(name: string, scopes: LexicalScope[]): boolean {
 
 /**
  * Free identifiers read by a hook body or by a declaration in the stripped
- * hook's dependency closure. This is
+ * hook's dependency closure. Unlike `referencedIdentifiers`, this is
  * scope-aware: a nested declaration that shadows `loadJob` must not hide a
  * real outer hook read of the imported `loadJob`, and a nested local inside a
  * pruned helper must not add an unrelated import to the hook closure.
  */
-function freeReferencedIdentifiers(root: Node, excluded?: WeakSet<Node>): Set<string> {
+function freeReferencedIdentifiers(root: Node): Set<string> {
   const free = new Set<string>();
   const rootScope: LexicalScope = { kind: "function", names: new Set() };
 
@@ -1368,7 +864,7 @@ function freeReferencedIdentifiers(root: Node, excluded?: WeakSet<Node>): Set<st
     if (!Array.isArray(body)) return;
 
     for (const statement of body) {
-      if (!isNode(statement) || isErasedTypeNode(statement)) continue;
+      if (!isNode(statement)) continue;
       if (statement.type === "FunctionDeclaration" || statement.type === "ClassDeclaration") {
         bindPatternNames(scope, statement.id);
         continue;
@@ -1392,15 +888,14 @@ function freeReferencedIdentifiers(root: Node, excluded?: WeakSet<Node>): Set<st
       if (
         child.type === "FunctionDeclaration" || child.type === "FunctionExpression" ||
         child.type === "ArrowFunctionExpression" || child.type === "ObjectMethod" ||
-        child.type === "ClassMethod" || child.type === "ClassPrivateMethod" ||
-        child.type === "ClassDeclaration" ||
+        child.type === "ClassMethod" || child.type === "ClassDeclaration" ||
         child.type === "ClassExpression" || child.type === "StaticBlock" ||
         child.type === "TSModuleDeclaration"
       ) {
         continue;
       }
 
-      if (child.type === "VariableDeclaration" && child.kind === "var" && child.declare !== true) {
+      if (child.type === "VariableDeclaration" && child.kind === "var") {
         bindVariablePatterns(scope, child);
       }
       bindNestedVarDeclarations(scope, child);
@@ -1521,10 +1016,8 @@ function freeReferencedIdentifiers(root: Node, excluded?: WeakSet<Node>): Set<st
     if (node.type === "FunctionDeclaration") bindPatternNames(scopes[0] ?? rootScope, node.id);
     bindPatternNames(functionScope, node.id);
 
-    for (const param of nodesOf(node.params)) {
-      // A parameter decorator runs outside the function.
-      visitDecorators(param, scopes);
-      bindPatternNames(functionScope, param);
+    for (const param of Array.isArray(node.params) ? node.params : []) {
+      if (isNode(param)) bindPatternNames(functionScope, param);
     }
     for (const param of Array.isArray(node.params) ? node.params : []) {
       if (isNode(param)) visitPatternRuntime(param, [functionScope, ...scopes]);
@@ -1732,10 +1225,7 @@ function freeReferencedIdentifiers(root: Node, excluded?: WeakSet<Node>): Set<st
       visitObjectMember(node, scopes);
       return true;
     }
-    if (
-      node.type === "ObjectMethod" || node.type === "ClassMethod" ||
-      node.type === "ClassPrivateMethod"
-    ) {
+    if (node.type === "ObjectMethod" || node.type === "ClassMethod") {
       visitDecorators(node, scopes);
       if (node.computed === true && isNode(node.key)) visit(node.key, scopes);
       visitFunction(node, scopes);
@@ -1750,7 +1240,7 @@ function freeReferencedIdentifiers(root: Node, excluded?: WeakSet<Node>): Set<st
     if (isErasedTypeNode(node)) return;
     if (node.type === "Identifier" || node.type === "JSXIdentifier") {
       const name = nodeName(node);
-      if (name && !excluded?.has(node) && !isLexicallyBound(name, scopes)) free.add(name);
+      if (name && !isLexicallyBound(name, scopes)) free.add(name);
       return;
     }
     if (visitScopedStatement(node, scopes)) return;
@@ -1795,15 +1285,35 @@ function hookReferencedIdentifiers(body: Node[], targets: Set<string>): Set<stri
   for (const statement of body) {
     for (const declaration of declarationsIn(statement)) collectDeclaration(declaration);
   }
-  for (const { node } of hookAssignments(body, targets)) collect(node);
 
   return referenced;
 }
 
-/** The bindings a parsed module reads at run time. Exported for its tests. */
-export function moduleReferences(ast: ASTNode): Set<string> {
+/**
+ * Both reference walkers' answers for one parsed module.
+ *
+ * `referenced` is the flat over-approximation that decides whether a
+ * declaration or an import binding is still live. `free` is the scope-aware
+ * walk that seeds and grows the stripped hooks' dependency closure. The two
+ * must classify TypeScript syntax identically: if one counts a type-position
+ * read as a runtime reference and the other does not, a hook-only import stays
+ * in the browser artifact, and if one skips a value-emitting TypeScript node
+ * the pass deletes live code.
+ *
+ * Exported so that agreement can be tested directly. It is not observable
+ * through `stripServerOnlyExports` on compiled input, because the compile stage
+ * erases every TypeScript node before this stage runs today.
+ */
+export function moduleReferenceWalkers(ast: ASTNode): {
+  referenced: Set<string>;
+  free: Set<string>;
+} {
   const program = (ast as { program?: unknown }).program;
-  return freeReferencedIdentifiers(isNode(program) ? program : ast);
+  const root: Node = isNode(program) ? program : ast;
+  return {
+    referenced: referencedIdentifiers(bodyOf(ast)),
+    free: freeReferencedIdentifiers(root),
+  };
 }
 
 function literalText(node: Node | undefined): string | null {
@@ -2038,7 +1548,6 @@ function failOnAmbiguousCompilerNameHelperDuplicates(
   body: Node[],
   hookClosure: Set<string>,
   filePath: string | undefined,
-  seemedUsed: Set<string>,
 ): void {
   const duplicates = duplicateCompilerNameHelperBindings(body);
   const duplicateAliases = compilerNameHelpersWithDuplicateDefinePropertyAliases(body);
@@ -2052,17 +1561,18 @@ function failOnAmbiguousCompilerNameHelperDuplicates(
   if (candidates.length === 0) return;
 
   const excluded = new WeakSet<Node>();
+  const scopeDeclarations = analyzeModuleScopeDeclarations(body);
+  excludeModuleScopeBindingPositions(
+    excluded,
+    scopeDeclarations.declarations,
+    scopeDeclarations.destructured,
+  );
   for (const registration of compilerNameRegistrations(body)) excluded.add(registration.target);
   for (const candidate of candidates) excluded.add(candidate.target);
-  const { declarations, destructured } = analyzeModuleScopeDeclarations(body);
-  for (const { bindingIds } of [...declarations, ...destructured]) {
-    for (const id of bindingIds) excluded.add(id);
-  }
-  const used = new Set([...seemedUsed, ...referencedIdentifiers(body, excluded)]);
-  for (const name of moduleBindingsRead(body, excluded)) used.add(name);
+  const referenced = referencedIdentifiers(body, excluded);
 
   for (const candidate of candidates) {
-    if (hookClosure.has(candidate.targetName) && !used.has(candidate.targetName)) {
+    if (hookClosure.has(candidate.targetName) && !referenced.has(candidate.targetName)) {
       throw new ServerExportStripError(
         filePath,
         candidate.reason,
@@ -2196,7 +1706,6 @@ interface DestructuringDecisionInput {
   hookClosure: Set<string>;
   initializerIsKnownServer: boolean;
   pinned: Set<string>;
-  dropUnread: boolean;
 }
 
 function decideDestructuringDisposition(
@@ -2210,7 +1719,6 @@ function decideDestructuringDisposition(
   if (names.some((name) => clientReferences.has(name) || pinned.has(name))) {
     return "keep-client-live";
   }
-  if (input.dropUnread) return "remove";
   if (analysis.hazards.size > 0) return "reject-pattern";
   if (names.length > 0 && names.every((name) => hookClosure.has(name))) return "remove";
   return initializerIsKnownServer ? "remove" : "reject-initializer";
@@ -2259,6 +1767,15 @@ export const browserServerExportsStripInternals = Object.freeze({
   },
 });
 
+function excludeModuleScopeBindingPositions(
+  excluded: WeakSet<Node>,
+  decls: ModuleScopeDecl[],
+  destructured: DestructuredModuleScopeDecl[],
+): void {
+  for (const decl of decls) for (const id of decl.bindingIds) excluded.add(id);
+  for (const decl of destructured) for (const id of decl.bindingIds) excluded.add(id);
+}
+
 function moduleScopeDestructuringDecisions(
   destructured: DestructuredModuleScopeDecl[],
   referenced: Set<string>,
@@ -2266,7 +1783,6 @@ function moduleScopeDestructuringDecisions(
   trustedBindings: Set<string>,
   pinned: Set<string>,
   filePath: string | undefined,
-  mayDrop: (names: string[]) => boolean,
 ): Map<Node, DestructuringDisposition> {
   const destructuringDecisions = new Map<Node, DestructuringDisposition>();
   for (const decl of destructured) {
@@ -2279,7 +1795,6 @@ function moduleScopeDestructuringDecisions(
         trustedBindings,
       ),
       pinned,
-      dropUnread: mayDrop([...decl.analysis.possibleNames]),
     });
     if (disposition === "reject-initializer" || disposition === "reject-pattern") {
       throwUnsafeServerDestructuring(
@@ -2394,22 +1909,17 @@ function dropUnusedModuleScopeBindings(
   hookClosure: Set<string>,
   filePath: string | undefined,
   pinned: Set<string>,
-  mayDrop: (names: string[]) => boolean,
-  assigned: string[],
 ): Node[] {
   let current = body;
   const trustedBindings = knownServerImportBindings(body);
-  // What a hook that is assigned later or taken out of a value uses, and what
-  // only code under a name that is written elsewhere uses. Such a value can look
-  // used, so it is dropped once it proves unused and never fails the build.
-  const seemedUsed = new Set(assigned);
 
   for (;;) {
     const { declarations: decls, destructured } = analyzeModuleScopeDeclarations(current);
     if (decls.length === 0 && destructured.length === 0) return current;
-    failOnAmbiguousCompilerNameHelperDuplicates(current, hookClosure, filePath, seemedUsed);
+    failOnAmbiguousCompilerNameHelperDuplicates(current, hookClosure, filePath);
 
     const excluded = new WeakSet<Node>();
+    excludeModuleScopeBindingPositions(excluded, decls, destructured);
 
     // Esbuild's generated name-registration call is metadata for a declaration,
     // not an independent browser consumer of it. Ignore that target reference
@@ -2418,27 +1928,7 @@ function dropUnusedModuleScopeBindings(
     const nameRegistrations = compilerNameRegistrations(current);
     for (const registration of nameRegistrations) excluded.add(registration.target);
 
-    const referenced = moduleBindingsRead(current, excluded);
-    for (const { bindingIds } of [...decls, ...destructured]) {
-      for (const id of bindingIds) excluded.add(id);
-    }
-    const written = referencedIdentifiers(current, excluded);
-    const seemsUsed = (name: string): boolean => written.has(name) || seemedUsed.has(name);
-    const mayRunCode = decls.filter(({ statement, declarator, names }) =>
-      (statement.type === "TSEnumDeclaration" || names.some(seemsUsed)) &&
-      !isInert(declarator ?? statement)
-    );
-    for (
-      const name of namesThatShareState(
-        current,
-        mayRunCode,
-        hookClosure,
-        ["React", ...pinned],
-        excluded,
-      )
-    ) {
-      referenced.add(name);
-    }
+    const referenced = referencedIdentifiers(current, excluded);
     const destructuringDecisions = moduleScopeDestructuringDecisions(
       destructured,
       referenced,
@@ -2446,7 +1936,6 @@ function dropUnusedModuleScopeBindings(
       trustedBindings,
       pinned,
       filePath,
-      (names) => mayDrop(names) || names.some(seemsUsed),
     );
 
     const { removableStatements, removableDeclarators, removedDecls } = planModuleScopeRemovals(
@@ -2463,126 +1952,14 @@ function dropUnusedModuleScopeBindings(
     // chain that only fed the hook (`const RAW = getEnv(); const TOKEN = RAW…`)
     // is pruned end to end while unrelated declarations stay outside it.
     for (const decl of removedDecls) {
-      const looksUsed = decl.names.some(seemsUsed);
       for (const name of freeReferencedIdentifiers(decl.declarator ?? decl.statement)) {
         hookClosure.add(name);
-        if (looksUsed) seemedUsed.add(name);
       }
     }
 
     removeMarkedModuleDeclarators(removableDeclarators);
 
     current = current.filter((statement) => !removableStatements.has(statement));
-  }
-}
-
-/** Objects through which code can reach other code without a binding of the module. */
-const SHARED_GLOBALS = [
-  "customElements",
-  "document",
-  "global",
-  "globalThis",
-  "localStorage",
-  "self",
-  "sessionStorage",
-  "window",
-];
-
-/**
- * Built-in names that say nothing about shared state, unless the module
- * declares one itself. The stub of a hook uses `Error`.
- */
-const BUILT_INS = new Set(
-  ("Array BigInt Boolean Date Error Infinity Intl JSON Map Math NaN Number Object Promise RegExp " +
-    "Set String Symbol TypeError URL URLSearchParams WeakMap WeakSet console process undefined")
-    .split(" "),
-);
-
-/**
- * The file name of an imported module without its extension. One file can be
- * imported as `@/lib/store` and as `../lib/store.ts`, so the folders are left out.
- */
-function moduleFileName(source: unknown): string {
-  const path = exportName(source) ?? "";
-  const names = path.replace(/[?#].*$/, "").split("/")
-    .map((name) => name.replace(/\.(?:[cm]?[jt]sx?|mdx?|json)$/, ""));
-  return names.findLast((name) => name !== "" && name !== "index") ?? path;
-}
-
-/** What a part of a module declares for the whole module, and what it uses. */
-function moduleNamesOf(
-  part: Node,
-  jsxNames: string[],
-  excluded: WeakSet<Node>,
-): { names: string[]; used: string[] } {
-  if (part.type === "ImportDeclaration") {
-    // Two imports from one module share what that module holds.
-    return { names: importedBindings(part), used: [`from ${moduleFileName(part.source)}`] };
-  }
-  const names = declaredNames([isNode(part.declaration) ? part.declaration : part]);
-  const used = [...freeReferencedIdentifiers({ type: "Program", body: [part] }, excluded)];
-  walk(part, (node) => {
-    if (/^JSX(Element|Fragment)$/.test(node.type)) used.push(...jsxNames);
-  });
-  walk(part, (node) => {
-    if (isOwnScope(node)) return false;
-    if (node.kind === "var") names.push(...declaredNames([node]));
-  });
-  return { names, used };
-}
-
-/**
- * The names of the declarations in `candidates` that use something the
- * remaining code uses too, directly or through other declarations. Evaluating
- * such a declaration can change what the page reads, so it has to stay.
- */
-function namesThatShareState(
-  body: Node[],
-  candidates: ModuleScopeDecl[],
-  hookClosure: Set<string>,
-  jsxNames: string[],
-  excluded: WeakSet<Node>,
-): Set<string> {
-  const found = new Set<string>();
-  if (candidates.length === 0) return found;
-  const droppable = new Set(
-    analyzeModuleScopeDeclarations(body).declarations.map(({ statement }) => statement),
-  );
-  const parts = body.flatMap((statement) =>
-    (statement.type === "VariableDeclaration"
-      ? declaratorsOf(statement).map((declarator) => ({ ...statement, declarations: [declarator] }))
-      : [statement]).map((part) => ({
-        ...moduleNamesOf(part, jsxNames, excluded),
-        mayGo: droppable.has(statement) || statement.type === "ImportDeclaration",
-      }))
-  );
-  const uses = new Map<string, Set<string>>();
-  for (const { names, used } of parts) {
-    for (const name of names) uses.set(name, new Set([...uses.get(name) ?? [], ...used]));
-  }
-  const reach = (names: Iterable<string>): Set<string> => {
-    const reached = new Set(names);
-    // A set also visits what is added to it on the way.
-    for (const name of reached) uses.get(name)?.forEach((used) => reached.add(used));
-    return reached;
-  };
-  const closure = reach(hookClosure);
-  const staying = parts.filter(({ names, mayGo }) =>
-    !mayGo || !names.some((name) => closure.has(name))
-  );
-  const live = reach([
-    ...SHARED_GLOBALS,
-    ...staying.flatMap(({ names, used }) => [...names, ...used]),
-  ]);
-  const isShared = (name: string): boolean =>
-    live.has(name) && (uses.has(name) || !BUILT_INS.has(name));
-  const waiting = candidates.map(({ names }) => ({ names, used: reach(names) }));
-  for (;;) {
-    const next = waiting.findIndex(({ used }) => [...used].some(isShared));
-    if (next < 0) return found;
-    const [{ names, used }] = waiting.splice(next, 1) as [typeof waiting[number]];
-    for (const name of names) found.add(name);
-    for (const name of used) live.add(name);
   }
 }
 
@@ -2668,9 +2045,8 @@ function retainLeadingComments(before: Node[], after: Node[]): Node[] {
 
   for (const statement of before) {
     if (!kept.has(statement)) {
-      // Other comments of a removed statement describe removed code.
       const comments = statement.leadingComments;
-      if (Array.isArray(comments)) orphaned = [...orphaned, ...comments.filter(isJsxPragmaComment)];
+      if (Array.isArray(comments)) orphaned = [...orphaned, ...comments];
       continue;
     }
 
@@ -2718,119 +2094,6 @@ class ServerExportStripError extends Error {
   }
 }
 
-/** Exports of a content page that the framework reads. */
-const CONTENT_PAGE_EXPORTS = new Set(["frontmatter", "headings", "layout", "metadata"]);
-
-/** `export const a = 1, b = 2` as one statement for each declaration. */
-function splitExportedDeclarations(body: Node[]): Node[] {
-  return body.flatMap((statement) => {
-    const declaration = statement.declaration;
-    if (statement.type !== "ExportNamedDeclaration" || !isNode(declaration)) return [statement];
-    if (!Array.isArray(declaration.declarations)) return [statement];
-    return declaration.declarations.map((declarator) => ({
-      ...statement,
-      declaration: { ...declaration, declarations: [declarator] },
-    }));
-  });
-}
-
-/**
- * The declarations an MDX page exports, by their export statement. MDX has no
- * private declarations, so its exports that only a hook uses are dropped as the
- * private ones of other modules are.
- */
-function contentExportsOf(body: Node[], hooks: Set<string>): Map<Node, Node> {
-  const found = new Map<Node, Node>();
-  for (const statement of body) {
-    const declaration = statement.declaration;
-    if (statement.type !== "ExportNamedDeclaration" || !isNode(declaration)) continue;
-    const declared = Array.isArray(declaration.declarations)
-      ? declaration.declarations[0]
-      : declaration;
-    const names = isNode(declared) && isNode(declared.id) ? patternBoundNames(declared.id) : [];
-    if (names.length === 0) continue;
-    if (names.some((name) => hooks.has(name) || CONTENT_PAGE_EXPORTS.has(name))) continue;
-    found.set(statement, declaration);
-  }
-  return found;
-}
-
-/**
- * The clauses of an MDX page such as `export { load as query }`, each with a
- * copy that leaves out the names that can go when only a hook uses them.
- */
-function contentClausesOf(body: Node[], hooks: Set<string>): Map<Node, Node> {
-  const found = new Map<Node, Node>();
-  for (const statement of body) {
-    if (statement.type !== "ExportNamedDeclaration") continue;
-    if (isNode(statement.source) || isNode(statement.declaration)) continue;
-    const specifiers = nodesOf(statement.specifiers).filter((specifier) => {
-      const exported = exportName(specifier.exported) ?? "default";
-      return exported === "default" || CONTENT_PAGE_EXPORTS.has(exported) ||
-        hooks.has(nodeName(specifier.local) ?? "");
-    });
-    found.set(statement, { ...statement, specifiers });
-  }
-  return found;
-}
-
-/** Drop the names of MDX clauses that only a removed hook used. */
-function dropHookOnlyClauseNames(
-  body: Node[],
-  clauses: Map<Node, Node>,
-  hookClosure: Set<string>,
-): Node[] {
-  const referenced = moduleBindingsRead(
-    body.map((statement) => clauses.get(statement) ?? statement),
-    new WeakSet(),
-  );
-  return body.filter((statement) => {
-    const fixed = clauses.get(statement);
-    if (!fixed) return true;
-    const kept = nodesOf(fixed.specifiers);
-    const before = nodesOf(statement.specifiers);
-    const after = before.filter((specifier) => {
-      const local = nodeName(specifier.local) ?? "";
-      return kept.includes(specifier) || referenced.has(local) || !hookClosure.has(local);
-    });
-    statement.specifiers = after;
-    return after.length > 0 || before.length === 0;
-  });
-}
-
-/** Remove the comments of a module: they can describe the code that was removed. */
-function dropComments(node: Node): void {
-  delete node.leadingComments;
-  delete node.trailingComments;
-  delete node.innerComments;
-  for (const child of children(node)) dropComments(child);
-}
-
-async function parseModule(
-  parser: CodeParser,
-  code: string,
-  filePath: string | undefined,
-  options: StripServerOnlyExportsOptions,
-): Promise<{ ast: ASTNode; stubs: { body: Node; init: Node } }> {
-  let stubs: { body: Node; init: Node } | null;
-  try {
-    stubs = await parseStubs(parser);
-    if (!stubs) throw new Error("the stub source did not parse");
-  } catch (error) {
-    throw new ServerExportStripError(filePath, errorMessage(error));
-  }
-
-  try {
-    return { ast: await parser.parse({ code, filePath: filePath ?? "module.tsx" }), stubs };
-  } catch (error) {
-    if (options.classifySourceParseErrors === true && isParserSourceDiagnostic(error)) {
-      getErrorCollector().addCompileError(errorMessage(error), filePath);
-      throw createSourceParseCompilationError(filePath, error);
-    }
-    throw new ServerExportStripError(filePath, errorMessage(error));
-  }
-}
-
 /**
  * Empty the server-only hooks in `code` and drop the import bindings they were
  * the last user of. Returns `code` unchanged when there is nothing to strip.
@@ -2854,17 +2117,28 @@ export async function stripServerOnlyExports(
     throw new ServerExportStripError(filePath, "no CodeParser extension is registered");
   }
 
-  const { ast, stubs } = await parseModule(parser, code, filePath, options);
-  let body = bodyOf(ast);
+  let body: Node[];
+  let ast: ASTNode;
+  let stubs: { body: Node; init: Node };
 
-  const isContent = /\.mdx?$/i.test(filePath ?? "");
-  if (isContent) body = splitExportedDeclarations(body);
-  assignTrailingComments(body);
-  const inline = new Set(
-    body.map(({ declaration }) => declaration).filter(isNode).flatMap(destructuredNames),
-  );
-  const forwarded = new Set<string>();
-  body = stubForwardedHooks(body, stubs.init, forwarded, code);
+  try {
+    const parsedStubs = await parseStubs(parser);
+    if (!parsedStubs) throw new Error("the stub source did not parse");
+    stubs = parsedStubs;
+  } catch (error) {
+    throw new ServerExportStripError(filePath, errorMessage(error));
+  }
+
+  try {
+    ast = await parser.parse({ code, filePath: filePath ?? "module.tsx" });
+    body = bodyOf(ast);
+  } catch (error) {
+    if (options.classifySourceParseErrors === true && isParserSourceDiagnostic(error)) {
+      getErrorCollector().addCompileError(errorMessage(error), filePath);
+      throw createSourceParseCompilationError(filePath, error);
+    }
+    throw new ServerExportStripError(filePath, errorMessage(error));
+  }
 
   const { locals, unhandled } = exportedHookBindings(body);
   if (unhandled.length > 0) {
@@ -2875,28 +2149,8 @@ export async function stripServerOnlyExports(
   // scoped to the hooks' dependency closure and never touches unrelated
   // top-level declarations (which may run browser side effects).
   const hookClosure = hookReferencedIdentifiers(body, locals);
-  const assigned = hookAssignments(body, locals)
-    .flatMap(({ node }) => [...freeReferencedIdentifiers(node)]);
 
   if (!emptyServerOnlyHooks(body, locals, stubs)) return code;
-
-  const shared = takeSharedHooks(body, forwarded);
-  if (
-    options.dropServerDestructuring !== true &&
-    SERVER_ONLY_EXPORTS.some((name) => inline.has(name))
-  ) {
-    throw new ServerExportStripError(filePath, "it is exported as `export const { … } = …`");
-  }
-  if (shared.length > 0) {
-    logger.warn(
-      "A server data function shares a value with browser code, so that value is sent to the browser. " +
-        "Declare the function on its own to keep it on the server.",
-      // The end of the path names the file without the folders of the server.
-      { file: filePath?.split(/[\\/]/).slice(-3).join("/") },
-    );
-  }
-
-  for (const name of forwarded) hookClosure.add(name);
 
   // Drop the module-scope state the emptied hooks were the last user of, then
   // the imports that leaves unused. Order matters: pruning `const API_KEY =
@@ -2907,36 +2161,15 @@ export async function stripServerOnlyExports(
   // them. Moving this pass back after compile must restore a later
   // unused-import erasure step or revisit that policy.
   const pinned = jsxPragmaBindings(ast);
-  const dropsExports = isContent && options.dropContentExports === true;
-  const clauses = dropsExports ? contentClausesOf(body, locals) : new Map<Node, Node>();
-  const contentExports = dropsExports
-    ? new Map([...contentExportsOf(body, locals), ...clauses])
-    : clauses;
-  const declared = body.map((statement) => contentExports.get(statement) ?? statement);
-  const exports = new Map([...contentExports].map(([statement, inner]) => [inner, statement]));
   const pruned = retainLeadingComments(
     body,
-    dropHookOnlyClauseNames(
-      dropUnusedModuleScopeBindings(
-        declared,
-        hookClosure,
-        filePath,
-        pinned,
-        (names) =>
-          options.dropServerDestructuring === true || names.some((name) => forwarded.has(name)),
-        [...assigned, ...forwarded, ...declaredNames(contentExports.values())],
-      )
-        .map((statement) => exports.get(statement) ?? statement),
-      clauses,
-      hookClosure,
-    ),
+    dropUnusedModuleScopeBindings(body, hookClosure, filePath, pinned),
   );
   setBody(
     ast,
     retainLeadingComments(pruned, dropUnusedImportBindings(pruned, hookClosure, pinned, options)),
   );
 
-  if (isContent) bodyOf(ast).forEach(dropComments);
   const generated = await parser.generate(ast);
   return dropSourceMapSuffix(generated.code);
 }

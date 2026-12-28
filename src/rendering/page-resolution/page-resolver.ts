@@ -77,19 +77,6 @@ export class PageResolver {
     return this.findPage(slug, options, getAppRouteEntity);
   }
 
-  /** The page of a slug if the App Router serves it, else null. */
-  async resolveAppPage(
-    slug: string,
-    options: EntityResolutionOptions = {},
-  ): Promise<EntityInfo | null> {
-    let appPage: EntityInfo | null = null;
-    await this.findPage(slug, options, async (...lookup) => {
-      appPage = await getAppRouteEntity(...lookup);
-      return appPage;
-    });
-    return appPage;
-  }
-
   /** Resolve a slug, taking from `findAppRoute` what an App Router match yields. */
   private findPage<T>(
     slug: string,

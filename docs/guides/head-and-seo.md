@@ -161,9 +161,6 @@ Content here.
 
 The framework automatically injects `title` and `description` from frontmatter into the `<head>`.
 
-A plain exported value, such as `export const order = 1`, counts as frontmatter
-too. All frontmatter is sent to the browser.
-
 ## Verify it worked
 
 Open the page in the browser and inspect the document `<head>`. Confirm:

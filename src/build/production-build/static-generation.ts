@@ -35,10 +35,6 @@ import {
 import { FRAMEWORK_CANDIDATES } from "#veryfront/server/handlers/dev/framework-candidates.generated.ts";
 import { jsonForInlineScript } from "#veryfront/security/client/html-sanitizer.ts";
 import { SSG_GENERATION_ERROR } from "#veryfront/errors";
-import {
-  getBrowserPageCode,
-  isServerRenderedPage,
-} from "#veryfront/server/shared/page-module-source.ts";
 import { mergeImportedCSS } from "#veryfront/rendering/orchestrator/html-imported-css.ts";
 
 export interface PageRenderResult {
@@ -374,8 +370,7 @@ ${clientStyles}
         () => adapter.fs.writeFile(dataPath, JSON.stringify(pageData)),
       );
 
-      const moduleCode = result.pageModule && !await isServerRenderedPage(route.slug, options) &&
-        await getBrowserPageCode(result.pageModule);
+      const moduleCode = result.pageModule?.code;
       if (moduleCode) {
         const modulePath = join(outputDir, "_veryfront/pages", `${route.slug}.js`);
         await adapter.fs.mkdir(dirname(modulePath), { recursive: true });

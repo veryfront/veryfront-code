@@ -21,9 +21,6 @@ export interface StoredSite {
   router: "app" | "pages";
   environment: "production" | "preview";
   files: Record<string, string>;
-  /** Whether React Server Components are enabled. They are by default here. */
-  rsc?: boolean;
-  directories?: { app?: string; pages?: string };
   /** Release ID or preview branch. */
   source?: string;
 }
@@ -32,7 +29,7 @@ export type SiteRequest = (address: string, method?: string) => Promise<Response
 
 /** Serve a project stored in the API through the request handlers that open pages. */
 export async function withStoredSite(
-  { name, router, environment, files, rsc = true, directories, source }: StoredSite,
+  { name, router, environment, files, source }: StoredSite,
   run: (request: SiteRequest) => Promise<void>,
 ): Promise<void> {
   const projectSlug = `${name}-${router}-${environment}`;
@@ -92,7 +89,7 @@ export async function withStoredSite(
     projectId: projectSlug,
     adapter: { ...await runtime.get(), fs: wrapFSAdapter(adapter) },
     securityConfig: null,
-    config: { router, directories, experimental: { rsc } },
+    config: { router, experimental: { rsc: true } },
     isLocalProject: false,
     allowHostProjectCodeExecution: true,
     resolvedEnvironment: environment,
