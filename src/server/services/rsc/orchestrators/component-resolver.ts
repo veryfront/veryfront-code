@@ -28,7 +28,7 @@ function cleanPathname(pathname: string): string {
 }
 
 function pageStems(path: string): string[] {
-  if (path === "") return ["page", "index", "index/page"];
+  if (path === "") return ["page", "index"];
   // A page of its own comes before the home page.
   return path === "index" ? ["index/page", "page", "index"] : getAppPageStems(path);
 }

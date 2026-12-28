@@ -605,6 +605,11 @@ describe("cache/keys", () => {
       assertEquals(buildQueryAwareCacheKey("", new URL("https://example.com/")), "index");
     });
 
+    it("should keep a page named index apart from the home page", () => {
+      assertEquals(buildQueryAwareCacheKey("index"), "/index");
+      assertEquals(buildQueryAwareCacheKey("docs/index"), "docs/index");
+    });
+
     it("should return slug when URL has no query params", () => {
       const url = new URL("https://example.com/blog");
       assertEquals(buildQueryAwareCacheKey("/blog", url), "/blog");

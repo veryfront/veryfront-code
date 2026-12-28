@@ -165,6 +165,41 @@ describe("a page opens only at its own address", () => {
     }
   });
 
+  it("shows the home page and a page named index apart, in any order", async () => {
+    const data = "/_veryfront/page-data";
+    const home = "app/page.tsx";
+    for (const environment of ["production", "preview"] as const) {
+      for (const [name, segment] of [["own", "index"], ["one", "[id]"], ["all", "[...id]"]]) {
+        const own = `app/${segment}/page.tsx`;
+        const shown: Opened = [
+          ["/", "Page home"],
+          ["/index", "Page item"],
+          [`${data}/.json`, `"pagePath":"${home}"`],
+          [`${data}/index.json`, `"pagePath":"${own}"`],
+        ];
+        const files = { ...LAYOUT, [home]: page("home"), [own]: page("item") };
+        for (const [order, addresses] of [["up", shown], ["down", shown.toReversed()]] as const) {
+          const site = {
+            name: `order-${name}-${order}`,
+            router: "app",
+            environment,
+            files,
+          } as const;
+          await withStoredSite(site, async (request) => {
+            for (const [address, text] of [...addresses, ...addresses]) {
+              await request(address, "HEAD");
+              assertStringIncludes(
+                await (await request(address)).text(),
+                text,
+                `${name} ${address}`,
+              );
+            }
+          });
+        }
+      }
+    }
+  });
+
   for (const router of ["app", "pages"] as const) {
     for (const environment of ["production", "preview"] as const) {
       it(`${router} router, ${environment}`, async () => {

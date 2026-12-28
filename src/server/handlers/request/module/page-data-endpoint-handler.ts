@@ -16,6 +16,7 @@ import { WorkerPoolLimitError } from "#veryfront/security/sandbox/worker-pool.ts
 import { Singleflight, waitForSharedPromise } from "#veryfront/utils/singleflight.ts";
 import { requestHasCacheSensitiveState } from "#veryfront/cache/request-cacheability.ts";
 import {
+  getPageCacheName,
   type QueryParamCacheOptions,
   sanitizeQueryParamsForCacheKey,
 } from "#veryfront/cache/keys.ts";
@@ -596,7 +597,7 @@ function buildPageDataCacheKey(
     projectKey,
     environment,
     contentSource,
-    slug || "index",
+    getPageCacheName(slug),
     query,
   ].join("|");
   return dependencyPinningCacheKey.startsWith("on:")

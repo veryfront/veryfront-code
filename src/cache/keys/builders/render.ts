@@ -157,6 +157,11 @@ export function buildProxyManagerCacheKey(
   return `${CacheKeyPrefix.PROXY}:${projectSlug}:${mode}:${source.qualifier}${environmentQualifier}${authorityKey}`;
 }
 
+/** Name a page in a cache key. The home page is `index`, so a page called `index` is `/index`. */
+export function getPageCacheName(slug: string): string {
+  return slug === "index" ? "/index" : slug || "index";
+}
+
 /**
  * Build a query-aware key that preserves query semantics for multi-tenant
  * caching. The result can contain internal `*HH` byte escapes; ApiCacheBackend
@@ -172,7 +177,7 @@ export function buildQueryAwareCacheKey(
   url?: URL,
   options?: QueryParamCacheOptions,
 ): string {
-  const normalizedSlug = slug || "index";
+  const normalizedSlug = getPageCacheName(slug);
   if (!url) return normalizedSlug;
 
   const queryPart = sanitizeQueryParamsForCacheKey(url, options);
