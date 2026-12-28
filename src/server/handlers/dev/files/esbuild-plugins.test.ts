@@ -216,7 +216,7 @@ describe(
           ["@/lib/data.json", "/_vf_modules/", "@/lib/data.json"],
           ["@/lib/style.css", "/_vf_modules/", "@/lib/style.css"],
           ["@/lib/state.ts", "https://cdn.example/", "@/lib/state.ts"],
-        ]
+        ] as const
       ) {
         const output = await bundleWithPlugin(
           `export { value } from "${specifier}"; export const load = () => import("${specifier}");`,
