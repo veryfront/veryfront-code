@@ -514,6 +514,45 @@ describe("Proxy Handler", () => {
       }
     });
 
+    it("confirms by ID and recovers on the next request after a name collision is fixed", async () => {
+      const target = { ...siblings[1], active_release_id: "rel-2" };
+      let environments = [{ ...siblings[0], active_release_id: "rel-1" }, target];
+      let routingReads = 0;
+      const project = { id: "proj-123", slug: "my-project" };
+      const { server, port } = createMockServer((req: Request) => {
+        const { pathname } = new URL(req.url);
+        if (pathname === "/auth/token") return createTokenResponse();
+        if (pathname.startsWith("/projects/-/proxy-routing/")) {
+          routingReads++;
+          return Response.json({ ...project, environments });
+        }
+        if (pathname.startsWith("/projects/-/proxy-access/")) {
+          return Response.json({ ...project, environments });
+        }
+        return createNotFoundResponse();
+      });
+      const handler = createHandler(port);
+      try {
+        await handler.invalidateAndConfirmRoutingLookup({
+          projectId: project.id,
+          projectSlug: project.slug,
+          deploymentId: "deployment-2",
+          environmentId: target.id,
+          environmentName: target.name,
+          releaseId: target.active_release_id,
+        });
+        const host = "my-project.preview.veryfront.org";
+        assertEquals((await handler.processRequest(request(host))).error?.status, 502);
+        assertEquals(routingReads, 1);
+        environments = [target];
+        assertEquals((await handler.processRequest(request(host))).error?.status, 302);
+        assertEquals(routingReads, 2);
+      } finally {
+        await handler.close();
+        await server.shutdown();
+      }
+    });
+
     it("requires explicit protection on a unique full-project target with sibling collisions", async () => {
       let protection: boolean | undefined;
       const { server, port } = createMockServer((req: Request) => {

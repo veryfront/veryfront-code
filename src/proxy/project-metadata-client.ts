@@ -60,7 +60,7 @@ export interface ProjectMetadataClientOptions {
   maxInflight?: number;
   /** Background jobs retain admission until their transport actually settles. */
   waitForProducer?: boolean;
-  /** Only for callers that use selectProjectEnvironment on every request, including cache hits. */
+  /** Select by unique ID or use selectProjectEnvironment on every request, including cache hits. */
   deferNameConflictsToSelection?: boolean;
 }
 

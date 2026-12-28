@@ -944,7 +944,17 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
           );
         }
 
-        const routingEnv = selectProjectEnvironment(routingResult, envMatcher, "routing");
+        let routingEnv: ProjectLookupEnvironment | undefined;
+        try {
+          routingEnv = selectProjectEnvironment(routingResult, envMatcher, "routing");
+        } catch (error) {
+          // Retry with fresh metadata on the next request, preserving any newer cache entry.
+          const cacheKey = normalizeProjectLookupKey(lookupKey);
+          if (routingLookupCache.get(cacheKey)?.value === routingResult) {
+            deleteCachedRoutingLookup(cacheKey);
+          }
+          throw error;
+        }
         const accessResult = await resolveProjectAccessLookup(
           lookupKey,
           token,
