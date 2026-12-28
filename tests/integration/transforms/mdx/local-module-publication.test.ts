@@ -9,7 +9,10 @@ import {
   writeTextFile,
 } from "#veryfront/testing/deno-compat.ts";
 import { join } from "#veryfront/compat/path";
-import { getLocalFs, publishLocalModule } from "./local-fs.ts";
+import {
+  getLocalFs,
+  publishLocalModule,
+} from "#veryfront/transforms/mdx/esm-module-loader/cache/local-fs.ts";
 
 describe("publishLocalModule", () => {
   for (const failure of ["write", "rename"] as const) {
