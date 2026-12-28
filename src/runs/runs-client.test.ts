@@ -783,6 +783,50 @@ describe("VeryfrontRunsClient", () => {
     assertEquals(fetchCalls.length, 2, "no run is created for an inactive schedule");
   });
 
+  for (const kind of ["main_branch", "environment"]) {
+    it(`runs the ${kind} schedule when a preview has the same trigger and appears first`, async () => {
+      mockFetch([
+        jsonResponse({
+          data: [
+            storedSchedule({
+              id: "44444444-4444-4444-8444-444444444444",
+              runtime_target_kind: "preview_branch",
+            }),
+            storedSchedule({ runtime_target_kind: kind }),
+          ],
+        }),
+        jsonResponse({ id: projectId, slug: "dreamy-haven", name: "Project" }),
+        jsonResponse(makeRun(), 202),
+      ]);
+
+      const response = await createTestClient().createScheduleRunFromSource({
+        sourceTriggerId: "weekday-digest",
+      });
+
+      assertEquals(response.scheduleRun.schedule_id, scheduleId);
+      assertEquals(jsonBody(2), {
+        project_id: projectId,
+        source: { type: "schedule", id: scheduleId },
+        title: "Weekday digest",
+      });
+    });
+  }
+
+  it("reports a pushed schedule as inactive when only a preview is active", async () => {
+    mockFetch([
+      jsonResponse({ data: [storedSchedule({ runtime_target_kind: "preview_branch" })] }),
+      jsonResponse({ data: [sourceSchedule()], diagnostics: [] }),
+    ]);
+
+    await assertRejects(
+      () => createTestClient().createScheduleRunFromSource({ sourceTriggerId: "weekday-digest" }),
+      Error,
+      'Schedule "weekday-digest" is pushed but not active.',
+    );
+    assertEquals(call(1).url, "https://93.184.216.34/projects/dreamy-haven/source-schedules");
+    assertEquals(fetchCalls.length, 2, "no run is created for a preview schedule");
+  });
+
   it("matches a listed schedule that is not listed first", async () => {
     const matchingScheduleId = "44444444-4444-4444-8444-444444444444";
     mockFetch([
