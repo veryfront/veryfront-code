@@ -12,7 +12,8 @@ import { buildDependencyPinnedRenderCacheKey } from "#veryfront/cache/keys/depen
 import { buildRenderCachePrefix } from "#veryfront/cache/keys.ts";
 import { SERVICE_OVERLOADED } from "#veryfront/errors";
 import { WorkerPoolLimitError } from "#veryfront/security/sandbox/worker-pool.ts";
-import { TimeoutError } from "./utils/stream-utils.ts";
+import { SSRTimeoutError } from "#veryfront/react/compat/ssr-adapter/timeout.ts";
+import { StreamTimeoutError, TimeoutError } from "./utils/stream-utils.ts";
 import { DEPENDENCY_PINNING_ENV_FLAG } from "#veryfront/release-assets/constants.ts";
 import {
   clearReleaseAssetManifestCache,
@@ -465,6 +466,8 @@ describe("Renderer requests with params that the cache key leaves out", () => {
     ["the server is full", () => SERVICE_OVERLOADED.create({ detail: "full" })],
     ["the project's process is full", () => new WorkerPoolLimitError("project_queue_full", "full")],
     ["the page took too long", () => new TimeoutError("late", 1)],
+    ["React took too long", () => new SSRTimeoutError("late")],
+    ["the stream took too long", () => new StreamTimeoutError(1, "")],
   ];
   for (const [name, create] of capacityErrors) {
     for (const wrapped of [false, true]) {

@@ -9,6 +9,7 @@ import {
   getSSRAdapterDeadlineRuntime,
   getSSRAdapterTimeoutMs,
   getSSRBufferLimitBytes,
+  SSRTimeoutError,
 } from "./timeout.ts";
 import { awaitAbortable, createAbortError, throwIfAborted } from "#veryfront/utils/abort.ts";
 import type { SSROptions } from "./types.ts";
@@ -26,7 +27,9 @@ interface RenderDeadline {
 function createRenderDeadline(timeoutMs: number, abortSignal?: AbortSignal): RenderDeadline {
   const runtime = getSSRAdapterDeadlineRuntime();
   const controller = new AbortController();
-  let error = new Error(`SSR timeout: buffered React render exceeded ${timeoutMs}ms`);
+  let error: Error = new SSRTimeoutError(
+    `SSR timeout: buffered React render exceeded ${timeoutMs}ms`,
+  );
   const expiresAt = runtime.now() + timeoutMs;
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
   let expired = false;

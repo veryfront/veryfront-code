@@ -134,6 +134,23 @@ describe("a cached page is a page of its own address", () => {
       });
     }
 
+    it(`gives page data the styles that a left-out param chose: ${environment}`, async () => {
+      const files = {
+        "pages/list.tsx": `import { useRouter } from "veryfront/router";
+export default function Page() {
+  return <p className={useRouter().query.utm_source ? "pt-[37px]" : "pt-[41px]"}>Hello</p>;
+}`,
+      };
+      const site = { name: "styles", router: "pages", environment, files } as const;
+      await withStoredSite(site, async (request) => {
+        const data = "/_veryfront/page-data/list.json";
+        assertStringIncludes(await text(request, `${data}?q=1`), "41px");
+        for (const query of ["?q=2&utm_source=a", "?q=1&utm_source=b"]) {
+          assertStringIncludes(await text(request, data + query), "37px");
+        }
+      });
+    });
+
     it(`gives every param to a page with server data: ${environment}`, async () => {
       const files = { ...LAYOUT, "app/list/page.tsx": SERVER };
       const site = { name: "server", router: "app", environment, files } as const;

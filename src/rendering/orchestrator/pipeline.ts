@@ -1180,6 +1180,7 @@ export class RenderPipeline {
   }): Promise<RenderResult> {
     const { slug, timing, cacheResult, cacheKey, shouldCache, pipelineStartTime } = input;
     const queryReads = input.options.queryReads ?? this.createQueryReads();
+    queryReads.expectPage();
     const options: RenderOptions = { ...input.options, queryReads };
     const pageResolveStart = performance.now();
     const pageInfo = await profilePhase(
@@ -1572,7 +1573,7 @@ export class RenderPipeline {
         headers: responseHeaders,
         cookies: responseCookies,
         serverData,
-        ignoresLeftOutParams: queryReads.pageIgnoresLeftOutParams,
+        ignoresLeftOutParams: queryReads.ignoresLeftOutParams,
       });
 
       timing.total = Math.round(performance.now() - pipelineStartTime);
@@ -1910,7 +1911,7 @@ export class RenderPipeline {
       cssAction,
       cssError,
       ...(dataResolution.serverData ? { serverData: true } : {}),
-      ...(queryReads.dataIgnoresLeftOutParams ? { ignoresLeftOutParams: true } : {}),
+      ...(queryReads.ignoresLeftOutParams ? { ignoresLeftOutParams: true } : {}),
     };
   }
 
@@ -2006,6 +2007,8 @@ export class RenderPipeline {
       return { css: undefined, cssAction: "clear", cssError: undefined };
     }
 
+    // The styles come from the rendered page. Cached ones don't say what it read.
+    options?.queryReads?.expectPage();
     const cssCacheKey = getPageCssCacheKey(
       options?.projectId,
       options?.environment,
@@ -2045,6 +2048,8 @@ export class RenderPipeline {
     } catch (error) {
       // A cancelled request must fail, not resolve with a CSS error.
       throwIfAborted(options?.abortSignal);
+      // The page didn't finish, so it may have read more.
+      options?.queryReads?.markDependent();
       if (cssSignal?.aborted && error === cssSignal.reason) {
         return { css: undefined, cssAction: undefined, cssError: undefined };
       }

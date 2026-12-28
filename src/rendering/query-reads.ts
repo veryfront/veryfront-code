@@ -7,12 +7,18 @@
 import type { QueryParamCacheOptions } from "#veryfront/cache/keys/prefixes.ts";
 import { filterQueryParams } from "#veryfront/cache/keys/utils.ts";
 
-/** The reads of one render. A render that reports nothing counts as dependent. */
+/** The reads of one render, or of the page data and its CSS. */
 export class QueryReads {
   private dependent = false;
   private routerWatched = false;
+  private pageExpected = false;
 
   constructor(private readonly options?: QueryParamCacheOptions) {}
+
+  /** The output comes from a rendered page: without a watched router it counts as dependent. */
+  expectPage(): void {
+    this.pageExpected = true;
+  }
 
   /** Project code got the whole address, so what it read is unknown. */
   markDependent(): void {
@@ -50,14 +56,9 @@ export class QueryReads {
     return this.watch(query);
   };
 
-  /** Whether the page rendered with a watched router and read no left-out param. */
-  get pageIgnoresLeftOutParams(): boolean {
-    return this.routerWatched && !this.dependent;
-  }
-
-  /** Whether the page's data was resolved without a read of a left-out param. */
-  get dataIgnoresLeftOutParams(): boolean {
-    return !this.dependent;
+  /** Whether nothing depends on a param that the cache key leaves out. */
+  get ignoresLeftOutParams(): boolean {
+    return !this.dependent && (this.routerWatched || !this.pageExpected);
   }
 
   private isLeftOut(name: string): boolean {

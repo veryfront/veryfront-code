@@ -19,9 +19,9 @@ describe("rendering/query-reads", () => {
   for (const [name, read, ignores] of cases) {
     it(`${ignores ? "shares" : "doesn't share"} a page after ${name}`, () => {
       const reads = new QueryReads();
+      reads.expectPage();
       read(reads.watchRouter({ q: "1" }));
-      assertEquals(reads.pageIgnoresLeftOutParams, ignores);
-      assertEquals(reads.dataIgnoresLeftOutParams, ignores);
+      assertEquals(reads.ignoresLeftOutParams, ignores);
     });
   }
 
@@ -33,14 +33,16 @@ describe("rendering/query-reads", () => {
   it("follows the project's own policy", () => {
     const listed = new QueryReads({ policy: "include-list", params: ["q"] });
     listed.watchRouter({}).q;
-    assertEquals(listed.pageIgnoresLeftOutParams, true);
+    assertEquals(listed.ignoresLeftOutParams, true);
     listed.watchRouter({}).sort;
-    assertEquals(listed.pageIgnoresLeftOutParams, false);
+    assertEquals(listed.ignoresLeftOutParams, false);
   });
 
   it("doesn't share a page whose router wasn't watched", () => {
     const reads = new QueryReads();
     reads.watch({});
-    assertEquals(reads.pageIgnoresLeftOutParams, false);
+    assertEquals(reads.ignoresLeftOutParams, true);
+    reads.expectPage();
+    assertEquals(reads.ignoresLeftOutParams, false);
   });
 });
