@@ -4,7 +4,7 @@ import { SCHEDULE_SUBCOMMANDS } from "./subcommands.ts";
 export const scheduleHelp: CommandHelp = {
   name: "schedule",
   category: "ai",
-  description: "List, run, activate, pause, or resume source-defined schedules",
+  description: "List schedules and recent runs, run, activate, pause, or resume schedules",
   usage: `veryfront schedule <${SCHEDULE_SUBCOMMANDS.join("|")}> [options]`,
   subcommands: SCHEDULE_SUBCOMMANDS,
   options: [
@@ -35,7 +35,8 @@ export const scheduleHelp: CommandHelp = {
     },
   ],
   notes: [
-    "After pause or resume, pass the source ID of a stored main-branch schedule as a positional argument.",
+    "Use runs <source-id> to read one page of recent agent runs (start time, status, run ID). JSON data contains the original REST page and its next cursor.",
+    "After runs, pause, or resume, pass the source ID of a stored main-branch schedule as a positional argument.",
     "Listings show the stored schedule status and health on the main branch when available.",
     'Each line shows the last run start time when available, or "never" if no start was recorded.',
     "In JSON, storedSchedule contains id, status, and optional health_status with state and last_run_at.",
@@ -45,6 +46,8 @@ export const scheduleHelp: CommandHelp = {
   examples: [
     "veryfront schedule list",
     "veryfront schedule list --json",
+    "veryfront schedule runs daily-triage",
+    "veryfront schedule runs daily-triage --json",
     "veryfront schedule run daily-triage",
     "veryfront schedule run daily-triage --input fixtures/priority-queue.json --json",
     "veryfront schedule run daily-triage --remote --json",

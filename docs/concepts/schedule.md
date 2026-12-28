@@ -185,6 +185,23 @@ prints the resulting status. With `--json`, read `data.status` for `paused`
 or `active`. If the schedule is missing or being deleted, the command exits
 with an error.
 
+## Read recent agent runs
+
+Pass the source ID of a stored main-branch schedule to read one page of its
+recent agent runs:
+
+```sh
+veryfront schedule runs daily-support-triage
+veryfront schedule runs daily-support-triage --json
+```
+
+Each line shows the start time, status, and run ID. A run without a start time
+shows `not started`. An empty history prints that the schedule has never run.
+An unknown source ID exits with a readable error.
+
+With `--json`, `data` contains the REST page unchanged, including `data` and
+`page_info.next`. The command does not follow further summary pages.
+
 ## Run a pushed schedule on demand
 
 Use remote mode when the schedule needs the same hosted tools, integrations,
