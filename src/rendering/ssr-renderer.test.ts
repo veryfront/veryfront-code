@@ -1,3 +1,4 @@
+import { notFound, redirect } from "#veryfront/data/helpers.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import {
   assertEquals,
@@ -100,6 +101,124 @@ describe("rendering/ssr-renderer", () => {
     __injectReactDOMServerForTests(null);
     resetReactCache();
   });
+
+  for (
+    const [kind, failure] of [
+      ["redirect", redirect("/new")],
+      ["not-found", notFound()],
+      ["error", new Error("route failed under loading")],
+    ] as const
+  ) {
+    for (const mode of ["development", "production"]) {
+      for (const wantsStream of [false, true]) {
+        it(`propagates ${kind} under loading (${mode}, stream=${wantsStream})`, async () => {
+          __injectReactDOMServerForTests(actualReactDOMServer, React.version);
+          __injectProjectReactForTests(React, React.version);
+          const renderer = new SSRRenderer(mode, undefined, undefined, undefined, {
+            react: { version: React.version },
+          });
+          function Page(): never {
+            throw failure;
+          }
+          const outcome = await renderer.renderToHTML(
+            React.createElement(React.Suspense, {
+              fallback: React.createElement("p", null, "Loading"),
+            }, React.createElement(Page)),
+            { mode, wantsStream },
+          ).then(() => undefined, (error: unknown) => error);
+          assertStrictEquals(outcome, failure);
+        });
+      }
+    }
+
+    it(`fails a delivered real React stream on late ${kind}`, async () => {
+      __injectReactDOMServerForTests(actualReactDOMServer, React.version);
+      __injectProjectReactForTests(React, React.version);
+      const renderer = new SSRRenderer("production", undefined, undefined, undefined, {
+        react: { version: React.version },
+      });
+      const release = Promise.withResolvers<void>();
+      async function Page(): Promise<never> {
+        await release.promise;
+        throw failure;
+      }
+      const result = await renderer.renderToHTML(
+        React.createElement(
+          "main",
+          null,
+          React.createElement(React.Suspense, {
+            fallback: React.createElement("p", null, "Loading"),
+          }, React.createElement(Page)),
+        ),
+        { mode: "production", wantsStream: true },
+      );
+      assertExists(result.stream);
+      const reader = result.stream.getReader();
+      const first = await reader.read();
+      assertEquals(first.done, false);
+      assertStringIncludes(new TextDecoder().decode(first.value), "Loading");
+      const pending = reader.read().then(() => undefined, (error: unknown) => error);
+      const ready = (result.stream as { allReady?: Promise<unknown> }).allReady;
+      assertExists(ready);
+      const readiness = ready.then(() => undefined, (error: unknown) => error);
+      release.resolve();
+      assertStrictEquals(await pending, failure);
+      assertStrictEquals(await readiness, failure);
+      reader.releaseLock();
+    });
+
+    for (const timing of ["before", "after"] as const) {
+      for (const wantsStream of [false, true]) {
+        it(`propagates pipeable ${kind} ${timing} shell (stream=${wantsStream})`, async () => {
+          let fail!: () => void;
+          const piped = Promise.withResolvers<void>();
+          __injectReactDOMServerForTests({
+            renderToString: () => "unused",
+            renderToStaticMarkup: () => "unused",
+            renderToReadableStream: undefined,
+            renderToPipeableStream: (_element, options) => {
+              fail = () => options?.onError?.(failure, { componentStack: "" });
+              queueMicrotask(() => {
+                if (timing === "before") fail();
+                options?.onShellReady?.();
+              });
+              return createPipeableSSRStream((writable) => {
+                writable.write("<main>Loading</main>");
+                piped.resolve();
+              });
+            },
+          }, React.version);
+          __injectProjectReactForTests(React, React.version);
+          const renderer = new SSRRenderer("production", undefined, undefined, undefined, {
+            react: { version: React.version },
+          });
+          const rendering = renderer.renderToHTML(React.createElement("main"), {
+            mode: "production",
+            wantsStream,
+          });
+          if (timing === "before") {
+            assertStrictEquals(await rendering.catch((error) => error), failure);
+          } else if (wantsStream) {
+            const result = await rendering;
+            assertExists(result.stream);
+            const body = new Response(result.stream).text().catch((error) => error);
+            await piped.promise;
+            const ready = (result.stream as { allReady?: Promise<unknown> }).allReady;
+            assertExists(ready);
+            const readiness = ready.catch((error) => error);
+            fail();
+            assertStrictEquals(await body, failure);
+            assertStrictEquals(await readiness, failure);
+          } else {
+            const outcome = rendering.catch((error) => error);
+            await piped.promise;
+            fail();
+            assertStrictEquals(await outcome, failure);
+          }
+        });
+      }
+    }
+  }
 
   it("renders with each supplied React runtime without populating the shared version cache", async () => {
     const server = (html: string): ReactDOMServer => ({
@@ -226,11 +345,10 @@ describe("rendering/ssr-renderer", () => {
     );
 
     assertEquals(observedNonce, "response-nonce");
-    assertStrictEquals(
-      (result.stream as ReadableStream<Uint8Array> & { allReady?: Promise<unknown> }).allReady,
-      streamAllReady,
-      "readable-stream true-streaming must carry allReady onto the returned stream so ssr.service can observe late redirect/notFound errors",
-    );
+    const allReady =
+      (result.stream as ReadableStream<Uint8Array> & { allReady?: Promise<unknown> }).allReady;
+    assertExists(allReady);
+    await allReady;
     await result.stream?.cancel();
   });
 

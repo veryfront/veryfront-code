@@ -1,3 +1,4 @@
+import { findSSRControlOutcome } from "#veryfront/rendering/ssr-outcome.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import {
   assert,
@@ -3615,6 +3616,76 @@ testSuite("ProjectWorker - executeStream", () => {
       assertEquals(idleNotifications, 1);
       worker.terminate();
       assertEquals(idleNotifications, 1);
+    } finally {
+      worker.terminate();
+    }
+  });
+
+  for (const delivery of ["string", "stream"] as const) {
+    for (
+      const controlResult of [
+        { redirect: { destination: "/new", permanent: false }, headers: { "x-route": "moved" } },
+        { notFound: true },
+      ]
+    ) {
+      it(`preserves SSR controls through the token-bound ${delivery} transport`, async () => {
+        const worker = createSSRScriptedWorker(
+          `ssr-control-${delivery}`,
+          `
+          if (message.type === "render-ssr") {
+            send(open, "ssr-wire-error", 0, {
+              error: { name: "Error", message: "control" },
+              controlResult: ${JSON.stringify(controlResult)},
+            });
+          }
+        `,
+        );
+        worker.start();
+        try {
+          await assertWorkerReady(worker);
+          const request = makeScriptedSSRRequest("control");
+          const result = delivery === "stream"
+            ? new Response(worker.executeStream(request)).arrayBuffer()
+            : worker.execute({ ...request, delivery: "string" });
+          const failure = await result.then(() => undefined, (error: unknown) => error);
+          assertEquals(
+            findSSRControlOutcome(failure),
+            controlResult.redirect
+              ? {
+                kind: "redirect",
+                location: "/new",
+                permanent: false,
+                headers: { "x-route": "moved" },
+              }
+              : { kind: "not-found" },
+          );
+          assertEquals(worker.hasPendingRequests, false);
+        } finally {
+          worker.terminate();
+        }
+      });
+    }
+  }
+
+  it("rejects malformed control results on the SSR wire", async () => {
+    const worker = createSSRScriptedWorker(
+      "ssr-invalid-control",
+      `
+      if (message.type === "render-ssr") {
+        send(open, "ssr-wire-error", 0, {
+          error: { name: "Error", message: "control" },
+          controlResult: { redirect: { destination: 42 } },
+        });
+      }
+    `,
+    );
+    worker.start();
+    try {
+      await assertWorkerReady(worker);
+      await assertRejects(() =>
+        worker.execute({ ...makeScriptedSSRRequest("invalid-control"), delivery: "string" })
+      );
+      assertEquals(worker.status, "crashed");
     } finally {
       worker.terminate();
     }
