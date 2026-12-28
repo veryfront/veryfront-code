@@ -203,7 +203,10 @@ interface FileImports {
   data?: DataAddresses;
 }
 
-type DataAddresses = Pick<FileImports, "addresses" | "addressPatterns" | "completed">;
+type DataAddresses = Pick<
+  FileImports,
+  "addresses" | "addressPatterns" | "completed" | "textSources"
+>;
 
 type Audience = "browser" | "server";
 
@@ -708,10 +711,10 @@ async function parseFileImports(source: string): Promise<FileImports> {
 /** Find the addresses that the data functions of a page name, which its script elements can use. */
 async function readDataAddresses(code: string, path: string): Promise<DataAddresses | undefined> {
   if (!SERVER_ONLY_EXPORTS.some((name) => code.includes(name))) return undefined;
-  const { addresses, addressPatterns, completed } = await parseFileImports(
+  const { addresses, addressPatterns, completed, textSources } = await parseFileImports(
     await compileForBrowser(code, path),
   );
-  return { addresses, addressPatterns, completed };
+  return { addresses, addressPatterns, completed, textSources };
 }
 
 /**
@@ -908,6 +911,11 @@ function resolveImport(
 
 const EXTERNAL_ADDRESS = /^(?:(?:https?|npm|node|jsr|data|bun):|\/\/)/i;
 const PACKAGE_NAME = /^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*(?:\/|$)/i;
+
+function isAlias(specifier: string, aliases: ReadonlyMap<string, string>): boolean {
+  return specifier.length <= MAX_SPECIFIER_LENGTH &&
+    resolveProjectImportAlias(specifier, aliases, new Set(), (target) => target).matched;
+}
 
 /** True for packages and other sites. Project aliases such as `#db` are not external. */
 function isExternalSpecifier(specifier: string): boolean {
@@ -1374,7 +1382,7 @@ class BrowserModuleCollector {
     }
     if (audience === "server") return;
     for (const path of imports.importPaths) {
-      if (!IMPORT_PATH.test(path) && !this.#aliases.has(path)) continue;
+      if (!IMPORT_PATH.test(path) && !isAlias(path, this.#aliases)) continue;
       for (const lookup of this.#lookups(path)) {
         const { files, folder } = resolveImport(path, address, this.#paths, lookup, "browser");
         this.#addNamed(files, folder);
@@ -1435,7 +1443,8 @@ class BrowserModuleCollector {
     if (hasComputedImport && audience === "browser") this.#hasComputedImport = true;
     this.#addAddresses(imports);
     this.#addCompleted(imports, address, audience);
-    this.#addTextSources(imports.textSources, address, audience);
+    const textSources = [...imports.textSources, ...imports.data?.textSources ?? []];
+    this.#addTextSources(textSources, address, audience);
     if (imports.data) this.#addPageAddresses(imports.data);
   }
 

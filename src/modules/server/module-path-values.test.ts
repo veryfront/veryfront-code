@@ -125,11 +125,92 @@ describe("module path values", () => {
         `const rows=${rows};const paths=rows.map(row=>row.dir+"/"+row.name);use(paths[key])/*end*/`,
         `const List=({rows})=>rows.map(row=>use(row.dir+"/"+row.name)/*end*/);
          jsx(List,{rows:${rows}})`,
+        `const rows=${rows};const row=()=>{const tab=rows[index];use(tab.dir+"/"+tab.name)/*end*/}`,
+        `const rows=${rows};const show=index=>use(rows[index].dir+"/"+rows[index].name)/*end*/`,
+        `const rows=${rows};const show=key=>{const {dir,name}=rows[key];use(dir+"/"+name)/*end*/}`,
+        `const tabs={x:{dir:"a",name:"b"},y:{dir:"c",name:"d"}};
+         const show=key=>{const tab=tabs[key]??tabs.x;use(tab.dir+"/"+tab.name)/*end*/}`,
+        `${widget}const rows=${rows};const show=index=>jsx(Widget,{...rows[index]})`,
+        `const Panel=({tab})=>use(tab.dir+"/"+tab.name)/*end*/;const rows=${rows};
+         const show=index=>{const tab=rows[index];return jsx(Panel,{tab})}`,
+        `[{dir:"a",names:["b"]},{dir:"c",names:["d"]}].map(({dir,names})=>
+         names.map(name=>use(dir+"/"+name)/*end*/))`,
+        `[{dir:"a",name:"b"},{dir:"x"},{name:"y"},{dir:"c",name:"d"}].map(row=>
+         row.name&&use(row.dir+"/"+row.name)/*end*/)`,
+        `const rows=${rows};const names={x:"b",y:"d"};
+         const show=(row,name)=>use(row.dir+"/"+name)/*end*/;
+         show(rows[0],names.x);show(rows[1],names.y);show({dir:"x"},names[key])`,
+        `${widget}const base={dir:"x",name:"y"};
+         jsx(Widget,{...base,...{dir:"a",name:"b"}});jsx(Widget,{...base,dir:"c",name:"d"})`,
+        `const first=[{dir:"a",name:"b"}],second=[{dir:"c",name:"d"}];
+         [...first,...second].map(row=>use(row.dir+"/"+row.name)/*end*/)`,
+        `const first=[{dir:"a",name:"b"}],second=[{dir:"c",name:"d"}];
+         first.concat(second).map(row=>use(row.dir+"/"+row.name)/*end*/)`,
+        `const show=index=>{const tab=rows[index]||{dir:"c",name:"d"};
+         use(tab.dir+"/"+tab.name)/*end*/};const rows=[{dir:"a",name:"b"}]`,
         `const rows=${rows};const show=(row,load)=>load(row);
          rows.map(row=>{const start=()=>use(row.dir+"/"+row.name)/*end*/;return start})`,
       ]
     ) {
       assertEquals(await readUsed(code), ["a/b", "c/d"], code);
+    }
+  });
+
+  it("uses a default only for a value that can be missing", async () => {
+    const show = `const show=(name="b",dir="a")=>use(dir+"/"+name)/*end*/;`;
+    const widget = `const Widget=({name,dir="a"})=>use(dir+"/"+name)/*end*/;`;
+    for (
+      const [code, expected] of [
+        [`${show}show("d","c")`, ["c/d"]],
+        [`${show}show()`, ["a/b"]],
+        [`${show}show("d","c");show()`, ["a/b", "c/d"]],
+        [`${show}show("d",void 0)`, ["a/d"]],
+        [`${widget}jsx(Widget,{name:"d",dir:"c"});jsx(Widget,{name:"b"})`, ["a/b", "c/d"]],
+        [`${widget}jsx(Widget,{...props,name:"d",dir:"c"})`, ["c/d"]],
+        [`${widget}[{name:"d",dir:"c"},{name:"b"}].map(Widget)`, ["a/b", "c/d"]],
+        [`const show=(path="a/b")=>use(path)/*end*/;show("c/d")`, ["c/d"]],
+        [`const show=({path}={path:"a/b"})=>use(path)/*end*/;show()`, ["a/b"]],
+        [`const show=path=>use(path||"a/b")/*end*/;show("c/d")`, ["c/d"]],
+        [`const show=path=>use(path??"a/b")/*end*/;show(null)`, ["a/b"]],
+        [`const paths={c:"c/d"};use(paths[key]||"a/b")/*end*/`, ["a/b", "c/d"]],
+        [`const paths={c:"c/d"};use(paths.b??"a/b")/*end*/`, ["a/b"]],
+        [`const map=new Map([["c","c/d"]]);use(map.get(key)??"a/b")/*end*/`, ["a/b", "c/d"]],
+        [`use(["c/d"].find(isUsed)??"a/b")/*end*/`, ["a/b", "c/d"]],
+        [`const pick=()=>{if(old)return "c/d"};use(pick()||"a/b")/*end*/`, ["a/b", "c/d"]],
+        [`const pick=()=>{if(!old)return;return "c/d"};use(pick()||"a/b")/*end*/`, [
+          "a/b",
+          "c/d",
+        ]],
+        [`const [path,set]=useState(null);use(path||"a/b")/*end*/;set("c/d")`, ["a/b", "c/d"]],
+        [`use((old&&"c/d")||"a/b")/*end*/`, ["a/b", "c/d"]],
+        [`use((old?"":"c/d")||"a/b")/*end*/`, ["a/b", "c/d"]],
+      ] as const
+    ) {
+      assertEquals(await readUsed(code), [...expected], code);
+    }
+  });
+
+  it("keeps picked rows apart", async () => {
+    const rows = `const rows=[{dir:"a",name:"b"},{dir:"c",name:"d"}];`;
+    for (
+      const code of [
+        `${rows}const show=(x,y)=>use(rows[x].dir+"/"+rows[y].name)/*end*/`,
+        `${rows}const show=(x,y)=>{const p=rows[x],q=rows[y];use(p.dir+"/"+q.name)/*end*/}`,
+        `const names={x:"b",y:"d"};const Widget=({dir,kind})=>use(dir+"/"+names[kind])/*end*/;
+         jsx(Widget,{dir:"a",kind:"x"});jsx(Widget,{dir:"c",kind:"y"})`,
+        `const dirs=["a","c"],names=["b","d"];
+         dirs.map((dir,index)=>use(dir+"/"+names[index])/*end*/)`,
+        `const show=({query})=>{const dir=old?"a":query.dir,name=old?query.name:"b";
+         use(dir+"/"+name)/*end*/}`,
+        `const [row,setRow]=useState({dir:"a",name:query.name});
+         setRow({dir:query.dir,name:"b"});use(row.dir+"/"+row.name)/*end*/`,
+        `const show=()=>{const dir=old?"a":query.dir,name=old?query.name:"b";
+         use(dir+"/"+name)/*end*/}`,
+        `const lists={a:["x","y"],b:["v","w"]};
+         const show=(x,y)=>use(lists.a[x]+"/"+lists.b[y])/*end*/`,
+      ]
+    ) {
+      assertEquals(await readUsed(code), [], code);
     }
   });
 
@@ -213,6 +294,16 @@ describe("module path values", () => {
     const calls = "load(a,b);".repeat(20);
     const recursive = `const load=(a,b)=>{${calls}use(a+"/"+b)/*end*/};` +
       keys.slice(0, 100).map((key) => `load("${key}","${key}x")`).join(";");
+    const picked = `const rows=[${keys.map((key) => `{a:"${key}",b:"x${key}"}`)}];` +
+      `const show=(i,j)=>use(rows[i].a+rows[j].a+"/"+rows[i].b+rows[j].b)/*end*/`;
+    const texts = keys.slice(0, 1_000).map((key) => `"${key}"`);
+    const mutual = `const list=[${texts}];` +
+      keys.slice(0, 14).map((key, index) =>
+        `const ${key}=(a,b)=>{${
+          keys.slice(0, 14).map((_, to) => `if(b.${key})return k${(index + to) % 14}(a,b.x${to});`)
+            .join("")
+        }return a}`
+      ).join(";") + `;use(k0(list[i],i))/*end*/`;
     const list = Array.from({ length: 1_000 }, (_, index) => `"p${index}"`);
     const addresses = Array.from({ length: 4_000 }, (_, index) => `"/_vf_modules/${index}/"+n[i]`);
     const product = `const n=[${list}],all=[${addresses}];use(n[i])/*end*/`;
@@ -221,6 +312,8 @@ describe("module path values", () => {
         product,
         object,
         recursive,
+        picked,
+        mutual,
         nested,
         `const ${chain};use(x0)/*end*/`,
         many,

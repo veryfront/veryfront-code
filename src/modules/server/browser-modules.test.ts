@@ -697,6 +697,20 @@ describe("browser modules", () => {
         [`import scripts from "../lib/text.json"; ${metadata.replace("SCRIPTS", "scripts")}`, {
           "lib/text.json": JSON.stringify([{ content: `import('@/lib/start.js')` }]),
         }, true],
+        [
+          `import { text } from "../lib/text";
+            export const getServerData = () => ({ props: { start: text } });
+            export default ({ start }) => <script type="module">{start}</script>;`,
+          { "lib/text.ts": `export const text = '${text}';` },
+          true,
+        ],
+        [
+          `import { text } from "../lib/text";
+            export const getServerData = () => ({ props: { id: "a", shown: text } });
+            export default ({ id, shown }) => <p title={shown}><script>{id}</script></p>;`,
+          { "lib/text.ts": `export const text = '${text}';` },
+          false,
+        ],
         [`import { id } from "../lib/text"; ${element("id")}`, {
           "lib/text.ts": `import { help } from "./a"; export const id = "a";
             export const shown = '${text}' + help;`,
@@ -736,6 +750,19 @@ describe("browser modules", () => {
       });
       assertEquals(paths.includes("lib/start.ts"), isListed, page);
     }
+  });
+
+  it("follows import paths that start with an alias", async () => {
+    assertEquals(
+      await collectPaths({
+        "deno.json": JSON.stringify({ imports: { "#widgets/": "/_vf_modules/widgets/" } }),
+        "pages/index.tsx": `const NAMES = ["#widgets/tabs/main", "widgets/other", "#x/other"];
+          export default () => <p onClick={() => NAMES.map((name) => import(name))} />;`,
+        "widgets/tabs/main.ts": `export {};`,
+        "widgets/other.ts": `export {};`,
+      }),
+      ["pages/index.tsx", "widgets/tabs/main.ts"],
+    );
   });
 
   it("follows script texts through several constants", async () => {
