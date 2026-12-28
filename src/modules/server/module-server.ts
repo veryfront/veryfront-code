@@ -114,7 +114,7 @@ import {
   classifyBrowserModuleAbsoluteSourcePath,
   isProtectedBrowserModulePath,
 } from "./browser-module-admission.ts";
-import { getBrowserModules } from "./project-browser-modules.ts";
+import { getBrowserModules, isRouteModule } from "./project-browser-modules.ts";
 import { isRSCEnabled } from "#veryfront/utils/feature-flags.ts";
 import { isCanonicalDependencyPinningCacheKey } from "#veryfront/cache/keys/dependency-pinning.ts";
 
@@ -247,12 +247,6 @@ function isReservedFrameworkModulePath(modulePathWithoutJsExtension: string): bo
     modulePathWithoutJsExtension === "deno";
 }
 
-/** True when the release build found this file while following a page's imports. */
-function isRouteModule(manifest: ReleaseAssetManifest | null, path: string): boolean {
-  return manifest !== null &&
-    Object.values(manifest.routes).some((route) => route.modules.includes(path));
-}
-
 function validateBundledClientDependencies(
   bundle: BrowserModuleBundle,
   options: {
@@ -345,6 +339,8 @@ interface SourceLookupContext {
    * cannot silently change provenance to tenant code.
    */
   allowReservedProjectFallback?: boolean;
+  /** Framework addresses may also be answered from the project's `src/` folder. */
+  isLocalProject?: boolean;
 }
 
 export interface ModuleServerOptions {
@@ -980,6 +976,7 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
                 reactVersion: dependencyState?.reactVersion ??
                   explicitReactVersion ?? REACT_DEFAULT_VERSION,
                 allowReservedProjectFallback: !requiresProductionManifestAdmission,
+                isLocalProject: options.isLocalProject,
               },
               modulePath,
             ),
@@ -1067,7 +1064,8 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
           );
           if (
             !browserModules?.paths.has(exactSourceKey) &&
-            !isRouteModule(productionAdmissionManifest, exactSourceKey)
+            !(productionAdmissionManifest &&
+              isRouteModule(productionAdmissionManifest, exactSourceKey))
           ) {
             if (!browserModules?.complete) {
               return moduleServiceUnavailable(method, "Browser module list unavailable");
@@ -1437,6 +1435,8 @@ function createSSRTargetCacheBusterResolver(options: {
             branch: options.branch,
             releaseId: options.releaseId,
             reactVersion: options.reactVersion,
+            // Only local projects are served as SSR modules.
+            isLocalProject: true,
           },
           targetPath,
         );
@@ -1585,7 +1585,7 @@ async function findSourceFile(
     const frameworkResult = await resolveFrameworkSourcePath(
       basePathWithoutExt.slice("_veryfront/".length),
       {
-        extraLookupDirs: allowReservedProjectFallback ? [join(projectDir, "src")] : [],
+        extraLookupDirs: context.isLocalProject === true ? [join(projectDir, "src")] : [],
         extensions,
       },
     );

@@ -281,12 +281,15 @@ async function generateHTMLShellPartsImpl(
   const explicitReleaseManifest =
     (options as HTMLGenerationOptions & { releaseAssetManifest?: ReleaseAssetManifest | null })
       .releaseAssetManifest;
-  const releaseManifest = options.studioEmbed
-    ? null
-    : explicitReleaseManifest !== undefined
-    ? explicitReleaseManifest
-    : await profilePhase("html.release_asset_manifest", () =>
-      getReleaseManifestForPage(options.releaseId, options));
+  let releaseManifest: ReleaseAssetManifest | null = null;
+  if (!options.studioEmbed) {
+    releaseManifest = explicitReleaseManifest === undefined
+      ? await profilePhase(
+        "html.release_asset_manifest",
+        () => getReleaseManifestForPage(options.releaseId, options),
+      )
+      : explicitReleaseManifest;
+  }
 
   const importMapPromise = buildImportMap({
     adapter: options.adapter,

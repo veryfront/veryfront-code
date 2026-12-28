@@ -43,6 +43,14 @@ const OTHER_FILES = [
   "lib/row-types.ts",
   "lib/secrets.json",
   "server/dsn.ts",
+  "AGENTS.md",
+  "AGENTS.js",
+  "knowledge/faq.md",
+  "knowledge/faq.js",
+  "agents/helper.md",
+  "agents/helper.js",
+  "skills/plan/SKILL.md",
+  "skills/plan/SKILL.js",
 ];
 
 function collect(
@@ -132,6 +140,12 @@ describe("modules that pages import", () => {
     });
   }
 
+  it("answers framework addresses only with framework files", async () => {
+    for (const path of ["_veryfront/lib/report.js", "src/lib/report.js"]) {
+      assertEquals([path, (await requestModule(release, path, "preview")).status], [path, 404]);
+    }
+  });
+
   it("limits a release that was built with more files", async () => {
     const earlier = {
       ...release,
@@ -182,10 +196,22 @@ describe("modules that pages import", () => {
 
   it("names no files of a release whose builder kept data functions", async () => {
     const releaseId = `${release.releaseId}-old-builder`;
-    const manifest = { ...release.manifest, releaseId, builderVersion: "0.1.1099" };
+    const entry = release.manifest.modules["lib/format.ts"]!;
+    const [route, assets] = Object.entries(release.manifest.routes)[0]!;
+    const manifest = {
+      ...release.manifest,
+      releaseId,
+      builderVersion: "0.1.1099",
+      modules: { ...release.manifest.modules, "lib/db.ts": entry },
+      routes: { [route]: { ...assets, modules: [...assets.modules, "lib/db.ts"] } },
+    };
     registerManifestFetcherForRelease(
       releaseId,
       () => Promise.resolve({ state: "ready", manifest_version: 1, manifest }),
+    );
+    assertEquals(
+      (await requestModule({ ...release, releaseId }, "lib/db.ts", "production")).status,
+      404,
     );
     const previous = getHostEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG);
     setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
@@ -222,6 +248,43 @@ describe("modules that pages import", () => {
       await collectPaths({
         "pages/a.mdx": `# A\n\n<button onClick={() => import ("../ui/B.js")}>Load</button>`,
         "ui/B.tsx": `export default () => null;`,
+      }),
+      ["pages/a.mdx", "ui/B.tsx"],
+    );
+  });
+
+  it("ignores imports in MDX code blocks", async () => {
+    assertEquals(
+      await collectPaths({
+        "pages/a.mdx":
+          "import B from '@/ui/B'\n\n# A\n\n```ts\nimport { query } from '@/lib/db'\n```\n\n<B />",
+        "ui/B.tsx": `export default () => null;`,
+        "lib/db.ts": `export const query = 1;`,
+      }),
+      ["pages/a.mdx", "ui/B.tsx"],
+    );
+  });
+
+  it("reads MDX imports as the compiler does", async () => {
+    const files = {
+      "ui/B.tsx": `export default () => null;`,
+      "lib/db.ts": `export const query = 1;`,
+    };
+    const load = `import { query } from "@/lib/db"`;
+    for (
+      const content of [
+        `# A\n\n{/*\n\n${load}\n\n*/}`,
+        `Some text\n${load}`,
+        `- \`\`\`ts\n  ${load}\n  \`\`\`\n\nText`,
+      ]
+    ) {
+      assertEquals(await collectPaths({ ...files, "pages/a.mdx": content }), ["pages/a.mdx"]);
+    }
+    assertEquals(
+      await collectPaths({
+        ...files,
+        "pages/a.mdx":
+          `---\ntitle: A\n---\n\n- \`\`\`ts\n  const a = 1;\n  \`\`\`\n\nimport B from "@/ui/B"\n\n<B />`,
       }),
       ["pages/a.mdx", "ui/B.tsx"],
     );

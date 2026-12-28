@@ -106,6 +106,11 @@ export const PAGES_PROJECT: TestProject = {
       `import { dsn } from "../server/dsn"; export async function query(sql: string) { return [dsn, sql, "MARK_DB"]; }`,
     "lib/secrets.json": `{"value":"MARK_JSON_UNUSED"}`,
     "server/dsn.ts": `export const dsn = "MARK_DSN";`,
+    "src/lib/report.ts": `export const report = "MARK_REPORT";`,
+    "AGENTS.md": `# MARK_AGENTS`,
+    "knowledge/faq.md": `# MARK_KNOWLEDGE`,
+    "agents/helper.md": `# MARK_AGENT`,
+    "skills/plan/SKILL.md": `---\nname: plan\ndescription: Plan\n---\n\n# MARK_SKILL`,
   },
 };
 

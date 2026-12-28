@@ -43,8 +43,8 @@ export function listModuleSourceCandidates(
   basePath: string,
   requestedModulePath: string = basePath,
 ): ModuleSourceCandidates {
-  const known = basePath.match(KNOWN_EXTENSION);
-  const requestedExtension = requestedModulePath.match(KNOWN_EXTENSION)?.[1] ?? known?.[1] ?? null;
+  const known = KNOWN_EXTENSION.exec(basePath);
+  const requestedExtension = KNOWN_EXTENSION.exec(requestedModulePath)?.[1] ?? known?.[1] ?? null;
   let stem = (known ? basePath.replace(KNOWN_EXTENSION, "") : basePath).replace(/^\/+/, "");
   if (stem.startsWith("_vf_modules/")) stem = stem.slice("_vf_modules/".length);
 

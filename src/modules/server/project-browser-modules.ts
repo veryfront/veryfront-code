@@ -29,9 +29,9 @@ const SKIPPED_DIRECTORIES = new Set(["node_modules", "dist"]);
 
 /**
  * First framework version whose release builds remove every server data
- * function from the files they upload.
+ * function, and the values only it used, from the files they upload.
  */
-const FIRST_TRUSTED_BUILDER_PATCH = 1244;
+const FIRST_TRUSTED_BUILDER_PATCH = 1250;
 
 export interface BrowserModuleScope {
   adapter: RuntimeAdapter;
@@ -87,7 +87,7 @@ async function listProjectFiles(scope: BrowserModuleScope): Promise<Set<string>>
 }
 
 async function collect(scope: BrowserModuleScope): Promise<CacheEntry | null> {
-  const collectedAt = Date.now();
+  const startedAt = Date.now();
   try {
     const paths = await listProjectFiles(scope);
     if (paths.size === 0) return null;
@@ -105,9 +105,9 @@ async function collect(scope: BrowserModuleScope): Promise<CacheEntry | null> {
       releaseId: scope.releaseId,
       files: paths.size,
       modules: modules.paths.size,
-      durationMs: Date.now() - collectedAt,
+      durationMs: Date.now() - startedAt,
     });
-    return { modules, collectedAt };
+    return { modules, collectedAt: Date.now() };
   } catch (error) {
     logger.error("Browser modules could not be collected", {
       projectId: scope.projectId,
@@ -175,10 +175,16 @@ export async function getBrowserModules(
 }
 
 function hasTrustedBuilder(manifest: ReleaseAssetManifest): boolean {
-  const version = manifest.builderVersion.match(/^(\d+)\.(\d+)\.(\d+)/)?.slice(1).map(Number);
+  const version = /^(\d+)\.(\d+)\.(\d+)/.exec(manifest.builderVersion)?.slice(1).map(Number);
   if (!version) return false;
   const [major, minor, patch] = version as [number, number, number];
   return major > 0 || minor > 1 || (minor === 1 && patch >= FIRST_TRUSTED_BUILDER_PATCH);
+}
+
+/** True when the release build found this file while following a page's imports. */
+export function isRouteModule(manifest: ReleaseAssetManifest, path: string): boolean {
+  return hasTrustedBuilder(manifest) &&
+    Object.values(manifest.routes).some((route) => route.modules.includes(path));
 }
 
 function withoutModules(manifest: ReleaseAssetManifest): ReleaseAssetManifest {

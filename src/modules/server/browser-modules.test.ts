@@ -111,15 +111,19 @@ describe("browser modules", () => {
     );
   });
 
-  it("ignores imports in MDX code blocks", async () => {
+  it("ignores imports that a page with a data function only uses as types", async () => {
     assertEquals(
       await collectPaths({
-        "pages/a.mdx":
-          "import B from '@/ui/B'\n\n# A\n\n```ts\nimport { query } from '@/lib/db'\n```\n\n<B />",
-        "ui/B.tsx": `export default () => null;`,
-        "lib/db.ts": `export const query = 1;`,
+        "pages/index.tsx": [
+          `import { Row } from "../lib/db";`,
+          `import { load } from "../lib/load";`,
+          `export async function getServerData() { return { props: { rows: load() } }; }`,
+          `export default function Page({ rows }: { rows: Row[] }) { return <i>{rows.length}</i>; }`,
+        ].join("\n"),
+        "lib/db.ts": `export interface Row { id: string }`,
+        "lib/load.ts": `export const load = () => [];`,
       }),
-      ["pages/a.mdx", "ui/B.tsx"],
+      ["pages/index.tsx"],
     );
   });
 
