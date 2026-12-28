@@ -13931,7 +13931,7 @@ describe("project run inference credential header", () => {
   it("withholds nested exception diagnostics and reconstructs public provider errors", async () => {
     const privateDetail =
       "finalize failed: postgres://synthetic:private@db.internal/test /internal/runtime.ts";
-    for (const code of [undefined, privateDetail, "OVERLOADED_ERROR"]) {
+    for (const code of [undefined, privateDetail, "OVERLOADED_ERROR", "RUN_CONTEXT_UNAVAILABLE"]) {
       const runId = "run_nested_private_failure";
       const canonicalRunId = "11111111-1111-4111-8111-111111111111";
       const projectId = "22222222-2222-4222-8222-222222222222";
@@ -13995,6 +13995,9 @@ describe("project run inference credential header", () => {
         errors[0]?.value,
         code === "OVERLOADED_ERROR"
           ? { code, message: "The LLM provider is currently overloaded" }
+          // A short identifier names the failure; the message stays generic and the text is withheld.
+          : code === "RUN_CONTEXT_UNAVAILABLE"
+          ? { code, message: "Provider stream failed" }
           : { message: "Provider stream failed" },
       );
       assertEquals(JSON.stringify(appended).includes(privateDetail), false);
@@ -14008,14 +14011,17 @@ describe("project run inference credential header", () => {
     const cases = [
       { error: rejection, expected: { code: "PROVIDER_REQUEST_REJECTED", message: rejection } },
       // The code alone never forwards text: anything off the grammar stays private.
-      { error: `${rejection} ${privateDetail}`, expected: { message: "Provider stream failed" } },
+      {
+        error: `${rejection} ${privateDetail}`,
+        expected: { code: "PROVIDER_REQUEST_REJECTED", message: "Provider stream failed" },
+      },
       {
         error: "The model provider rejected the request with HTTP 400 (<REDACTED>).",
-        expected: { message: "Provider stream failed" },
+        expected: { code: "PROVIDER_REQUEST_REJECTED", message: "Provider stream failed" },
       },
       {
         error: "The model provider rejected the request with HTTP 500.",
-        expected: { message: "Provider stream failed" },
+        expected: { code: "PROVIDER_REQUEST_REJECTED", message: "Provider stream failed" },
       },
     ];
     for (const { error, expected } of cases) {

@@ -259,6 +259,7 @@ import {
   cancelAcknowledgementBody,
   createDirectRunEventAppend,
   getProjectRunObservationAbortReason,
+  isSafeErrorCode,
   PROJECT_RUN_OBSERVATION_APPEND_TIMEOUT_MS,
   readRejectionCode,
   requireProjectRunObservationParent,
@@ -388,7 +389,11 @@ function resolveProjectRunObservationError(
       };
     }
   }
-  return { message: "Provider stream failed" };
+  // The message stays generic. Only a short identifier is added, so a failure can be told apart
+  // from another without exposing text from the failed call.
+  return isSafeErrorCode(payload.code)
+    ? { code: payload.code, message: "Provider stream failed" }
+    : { message: "Provider stream failed" };
 }
 /**
  * How often a manual resume retries, 100ms apart, while the paused execution still holds the

@@ -1,6 +1,6 @@
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { readRejectionCode } from "./observation-request.ts";
+import { isSafeErrorCode, readRejectionCode } from "./observation-request.ts";
 
 function reply(body: string | null, status = 400) {
   return { status, body: body === null ? null : new Response(body).body };
@@ -34,5 +34,29 @@ describe("readRejectionCode", () => {
       await readRejectionCode(reply('{"code":"TOO_LATE","pad":"' + "x".repeat(8000) + '"}')),
       undefined,
     );
+  });
+});
+
+describe("isSafeErrorCode", () => {
+  it("accepts short machine identifiers", () => {
+    for (const code of ["RUN_STORE_UNAVAILABLE", "http.502", "a:b-c_d"]) {
+      assertEquals(isSafeErrorCode(code), true);
+    }
+  });
+
+  it("rejects anything that could carry text, a path or a URL", () => {
+    const values: unknown[] = [
+      "",
+      "1ABC",
+      "has space",
+      "postgres://user:pw@db.internal/x",
+      "/internal/runtime.ts",
+      "user@example.com",
+      "A".repeat(65),
+      undefined,
+      42,
+      { code: "X" },
+    ];
+    for (const value of values) assertEquals(isSafeErrorCode(value), false);
   });
 });

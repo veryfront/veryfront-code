@@ -165,6 +165,16 @@ const REJECTION_BODY_MAX_BYTES = 4096;
 const REJECTION_CODE_PATTERN = /^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/;
 
 /**
+ * Whether a value is a short machine identifier, such as `RUN_STORE_UNAVAILABLE`.
+ *
+ * The grammar has no spaces, slashes or `@`, so an accepted value cannot carry a message, path or
+ * URL. Anything else must stay out of errors that reach a caller.
+ */
+export function isSafeErrorCode(value: unknown): value is string {
+  return typeof value === "string" && testPrivateRegExp(REJECTION_CODE_PATTERN, value);
+}
+
+/**
  * Read the machine code of a rejected append, then release the body.
  *
  * Only a short identifier from a bounded prefix of the body is returned, never
@@ -193,9 +203,7 @@ export async function readRejectionCode(reply: RunEgressReply): Promise<string |
     const code = typeof flat === "string"
       ? flat
       : readOwnDataProperty(readOwnDataProperty(parsed, "error"), "code");
-    return typeof code === "string" && testPrivateRegExp(REJECTION_CODE_PATTERN, code)
-      ? code
-      : undefined;
+    return isSafeErrorCode(code) ? code : undefined;
   } catch {
     return undefined;
   } finally {
