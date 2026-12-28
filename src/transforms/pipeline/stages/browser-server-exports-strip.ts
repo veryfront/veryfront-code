@@ -642,9 +642,10 @@ function defaultExportLocals(body: Node[]): string[] {
   return localsExportedAs(own, (name) => name === "default");
 }
 
-/** Whether a property may use the other properties of its object. */
+/** Whether a property may use the other properties of its object, or give it more. */
 function readsItsObject(property: Node): boolean {
-  let found = property.kind === "get" || property.kind === "set";
+  let found = property.kind === "get" || property.kind === "set" ||
+    exportName(property.key) === "__proto__";
   walk(property, (node) => {
     found ||= node.type === "ThisExpression" || node.type === "Super";
   });
@@ -960,7 +961,7 @@ function hookAssignments(
       if (/Declar/.test(type) && isNode(id)) givenAt.add(id);
     });
   }
-  const read = namesWritten(
+  const read = referencedIdentifiers(
     body.filter(({ type, declaration }) =>
       type !== "ExportNamedDeclaration" || isNode(declaration)
     ),
@@ -1067,25 +1068,99 @@ function moduleBindingsRead(body: Node[], excluded: WeakSet<Node>): Set<string> 
   return read;
 }
 
-/** The key of an object or class member. */
-function keyOf(node: Node): unknown {
-  return /(Property|Method)$/.test(node.type) ? node.key : undefined;
-}
+/**
+ * Identifiers the module reads, ignoring import statements and the positions
+ * where an identifier is a fixed name rather than a reference (`a.hashOf`,
+ * `{ hashOf: 1 }`). This flat walk also finds a name that only a local of that
+ * name uses, so it tells what seems used; the scope-aware walker below tells
+ * what is used.
+ *
+ * `excluded` holds identifier nodes that are binding *positions* rather than
+ * references (the `id` a declaration introduces), so a declaration is not
+ * counted as a use of itself when deciding whether it is dead.
+ */
+function referencedIdentifiers(body: Node[], excluded?: WeakSet<Node>): Set<string> {
+  const referenced = new Set<string>();
+  // Filled in as each parent is visited, which always happens before its
+  // children.
+  const fixedNames = new WeakSet<Node>();
 
-/** Every name written in `body`, also one that only a local of that name uses. */
-function namesWritten(body: Node[], excluded: WeakSet<Node>): Set<string> {
-  const written = new Set<string>();
-  const labels = new WeakSet<Node>();
+  const markFixedName = (node: Node): void => {
+    let property: unknown;
+    switch (node.type) {
+      case "MemberExpression":
+      case "OptionalMemberExpression":
+        property = node.property;
+        break;
+      case "ObjectProperty":
+      case "ObjectMethod":
+      case "ClassMethod":
+      case "ClassProperty":
+      case "ClassAccessorProperty":
+        property = node.key;
+        break;
+      case "TSEnumDeclaration":
+      case "TSEnumMember":
+        property = node.id;
+        break;
+      case "TSQualifiedName":
+        property = node.right;
+        break;
+    }
+
+    if (node.computed === true) return;
+    if (isNode(property)) fixedNames.add(property);
+  };
+
+  const markEnumLocalReferences = (node: Node): void => {
+    if (node.type !== "TSEnumDeclaration") return;
+    const container = isNode(node.body) ? node.body : node;
+    const members = Array.isArray(container.members) ? container.members : [];
+    const localNames = new Set<string>();
+    const enumName = nodeName(node.id);
+    if (enumName) localNames.add(enumName);
+    for (const member of members) {
+      if (!isNode(member)) continue;
+      const memberId = isNode(member.id) ? member.id : undefined;
+      const memberName = nodeName(memberId) ?? stringLiteralText(memberId);
+      if (memberName) localNames.add(memberName);
+    }
+    for (const member of members) {
+      if (!isNode(member) || !isNode(member.initializer)) continue;
+      walk(member.initializer, (candidate) => {
+        if (
+          candidate.type === "Identifier" &&
+          localNames.has(nodeName(candidate) ?? "")
+        ) fixedNames.add(candidate);
+      });
+    }
+  };
+
   for (const statement of body) {
+    if (statement.type === "ImportDeclaration") continue;
+
     walk(statement, (node) => {
+      if (node.type === "ImportDeclaration") return false;
+      // A type position is not a runtime read. Without this the walker counts
+      // `p: typeof KEY` as a use of `KEY` and keeps the server-only import it
+      // came from.
       if (isErasedTypeNode(node)) return false;
-      const label = node.type.endsWith("MemberExpression") ? node.property : keyOf(node);
-      if (node.computed !== true && isNode(label)) labels.add(label);
-      const name = labels.has(node) || excluded.has(node) ? null : nodeName(node);
-      if (name && /^(JSX)?Identifier$/.test(node.type)) written.add(name);
+
+      markEnumLocalReferences(node);
+      markFixedName(node);
+
+      if (node.type === "Identifier" || node.type === "JSXIdentifier") {
+        if (fixedNames.has(node)) return true;
+        if (excluded?.has(node)) return true;
+        const name = nodeName(node);
+        if (name) referenced.add(name);
+      }
+
+      return true;
     });
   }
-  return written;
+
+  return referenced;
 }
 
 /**
@@ -1983,7 +2058,7 @@ function failOnAmbiguousCompilerNameHelperDuplicates(
   for (const { bindingIds } of [...declarations, ...destructured]) {
     for (const id of bindingIds) excluded.add(id);
   }
-  const used = new Set([...seemedUsed, ...namesWritten(body, excluded)]);
+  const used = new Set([...seemedUsed, ...referencedIdentifiers(body, excluded)]);
   for (const name of moduleBindingsRead(body, excluded)) used.add(name);
 
   for (const candidate of candidates) {
@@ -2347,7 +2422,7 @@ function dropUnusedModuleScopeBindings(
     for (const { bindingIds } of [...decls, ...destructured]) {
       for (const id of bindingIds) excluded.add(id);
     }
-    const written = namesWritten(current, excluded);
+    const written = referencedIdentifiers(current, excluded);
     const seemsUsed = (name: string): boolean => written.has(name) || seemedUsed.has(name);
     const mayRunCode = decls.filter(({ statement, declarator, names }) =>
       (statement.type === "TSEnumDeclaration" || names.some(seemsUsed)) &&

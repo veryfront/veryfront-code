@@ -679,6 +679,20 @@ export default function Page() { return box.ready; }`,
       assertNotIncludes(result, "server value");
     });
 
+    it("drops a value whose name only an enum member reuses", async () => {
+      const result = await stripServerOnlyExports(
+        `const box: any = globalThis;
+box.ready = true;
+const admin = box.find("server value");
+enum Role { admin = 1, all = admin }
+export function getServerData() { return { props: { admin } }; }
+export default function Page() { return Role.all; }`,
+        "pages/x.tsx",
+      );
+
+      assertNotIncludes(result, "server value");
+    });
+
     it("drops a hook's own error class", async () => {
       const result = await stripServerOnlyExports(
         `class DbError extends Error {
@@ -743,6 +757,21 @@ export { getServerData, Page as default };`,
 
         assertStringIncludes(result, "state.count++");
       }
+    });
+
+    it("keeps reading a hook that an object inherits", async () => {
+      const result = await stripServerOnlyExports(
+        `const state = { count: 0 };
+const { getServerData, Page } = {
+  __proto__: { get getServerData() { return state.count++; } },
+  Page: () => state.count,
+};
+export { getServerData, Page as default };`,
+        "pages/x.jsx",
+      );
+
+      const pattern = result.slice(0, result.indexOf("__proto__"));
+      assertStringIncludes(pattern, "getServerData");
     });
 
     it("keeps an exported MDX value when making it changes the page", async () => {
