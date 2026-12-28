@@ -91,7 +91,7 @@ import type { PageDataResponse, RenderOptions, RenderResult } from "./orchestrat
 import type { HandlerContext } from "#veryfront/types";
 import type { EntityResolutionOptions } from "#veryfront/types/entities/getEntityInfo.ts";
 import { isRequestFailure } from "./query-reads.ts";
-import { isCapacityError } from "./capacity-error.ts";
+import { getCapacityError, isCapacityError } from "./capacity-error.ts";
 import { TimeoutError, withTimeoutThrow } from "./utils/stream-utils.ts";
 import {
   Singleflight,
@@ -1062,9 +1062,12 @@ export class Renderer {
       const controlCookies = controlOutcome?.cookies;
       const attachedHeaders = attachedMetadata.headers;
       const controlHeaders = controlOutcome?.headers;
+      const capacityError = isFollower && isRequestFailure(error) ? getCapacityError(error) : null;
+      // Another try adds load.
+      if (capacityError !== null) throw capacityError;
       if (
         isFollower && rerenderFollower &&
-        ((isRequestFailure(error) && !isCapacityError(error)) ||
+        (isRequestFailure(error) ||
           (attachedCookies?.length ?? 0) > 0 ||
           (controlCookies?.length ?? 0) > 0 ||
           Object.keys(attachedHeaders ?? {}).length > 0 ||
@@ -1078,7 +1081,7 @@ export class Renderer {
         return await this.doRenderPage(
           slug,
           ctx,
-          options,
+          { ...options, repeatsFailure: true },
           startTime,
           null,
           callerSignal,

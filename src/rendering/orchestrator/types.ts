@@ -96,6 +96,8 @@ export interface RenderOptions {
   forceProductionScripts?: boolean;
   /** Internal record of the query params that the render read. */
   queryReads?: QueryReads;
+  /** Internal: the request joined a render that failed, so its own failure is no new one. */
+  repeatsFailure?: boolean;
   /** Internal SSR module-tracking session id for first-response manifest preloads */
   renderSessionId?: string;
   /** Project-relative layout props serialized for browser reconstruction. */

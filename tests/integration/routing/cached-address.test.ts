@@ -34,25 +34,25 @@ export default function Reader({ children }) {
   const from = String(${hook}().query.utm_source ?? "nobody");
   return <div><a href={"/buy?code=" + from}>From {from}</a>{children ?? ${wrap}}</div>;
 }`;
-/** What a site may use to tell its visitors apart. */
-const VISITORS: Array<[string, (visitor: string) => Record<string, string>]> = [
-  ["custom header", (visitor) => ({ "x-visitor": visitor })],
-  ["cookie", (visitor) => ({ cookie: `visitor=${visitor}` })],
+/** Request values that server data may read. */
+const REQUEST_VALUES: Array<[string, (value: string) => Record<string, string>]> = [
+  ["header", (value) => ({ "x-value": value })],
+  ["cookie", (value) => ({ cookie: `value=${value}` })],
 ];
-const VISITOR_PAGE = `export async function getServerData({ request }) {
+const REQUEST_PAGE = `export async function getServerData({ request }) {
   const { headers } = request;
-  const top = headers.get("x-visitor") ?? headers.get("cookie").split("=")[1];
+  const top = headers.get("x-value") ?? headers.get("cookie").split("=")[1];
   await new Promise((resolve) => setTimeout(resolve, 200));
   return { props: { top: top + "px" } };
 }
 export default ({ top }) => <p className={"pt-[" + top + "]"}>Hello</p>;`;
-/** A page that ends in `outcome` for the visitor "one" only. */
+/** A page that ends in `outcome` for the visit "one" only. */
 const failsForOne = (outcome: string, pageOutcome = "") =>
   `export async function getServerData({ request }) {
-  const visitor = request.headers.get("x-visitor");
+  const value = request.headers.get("x-value");
   await new Promise((resolve) => setTimeout(resolve, 200));
-  if (visitor === "one") { ${outcome} }
-  return { props: { to: "for-" + visitor } };
+  if (value === "one") { ${outcome} }
+  return { props: { to: "for-" + value } };
 }
 export default function Page({ to }) {
   if (to === "for-one") { ${pageOutcome} }
@@ -225,19 +225,19 @@ export default ({ top }) => <p className={"pt-[" + top + "]"}>Hello</p>;`,
       });
     });
 
-    for (const [name, header] of VISITORS) {
-      it(`gives each visitor their own page: ${name}, ${environment}`, async () => {
-        const files = { "pages/list.tsx": VISITOR_PAGE };
-        const site = { name: "visitor-page", router: "pages", environment, files } as const;
+    for (const [name, header] of REQUEST_VALUES) {
+      it(`gives simultaneous visits their own page: ${name}, ${environment}`, async () => {
+        const files = { "pages/list.tsx": REQUEST_PAGE };
+        const site = { name: "request-page", router: "pages", environment, files } as const;
         await withStoredSite(site, async (request) => {
           for (const address of ["/_veryfront/page-data/list.json", "/list"]) {
-            const visit = async (visitor: string, query: string) => {
-              const seen = await (await request(address + query, "GET", header(visitor))).text();
+            const visit = async (value: string, query: string) => {
+              const seen = await (await request(address + query, "GET", header(value))).text();
               for (const other of ["51", "52", "53"]) {
                 assertEquals(
                   seen.includes(`${other}px`),
-                  other === visitor,
-                  `${address}: ${visitor}`,
+                  other === value,
+                  `${address}: ${value}`,
                 );
               }
             };
@@ -255,7 +255,7 @@ export default ({ top }) => <p className={"pt-[" + top + "]"}>Hello</p>;`,
         [...failure, ""] as const,
       ])
     ) {
-      it(`gives each visitor their own outcome: ${name}${query}, ${environment}`, async () => {
+      it(`gives simultaneous visits their own outcome: ${name}${query}, ${environment}`, async () => {
         const files = { ...LAYOUT, "app/list/page.tsx": page };
         const site = {
           name: `outcome-${name.replaceAll(" ", "-")}`,
@@ -267,9 +267,9 @@ export default ({ top }) => <p className={"pt-[" + top + "]"}>Hello</p>;`,
           for (const address of ["/list", "/_veryfront/page-data/list.json"]) {
             // The visits start together, and the first one fails.
             const [first, ...others] = await Promise.all(
-              ["one", "two", "three"].map((visitor, index) =>
+              ["one", "two", "three"].map((value, index) =>
                 request(address + (index === 0 ? query : ""), "GET", {
-                  "x-visitor": visitor,
+                  "x-value": value,
                 })
               ),
             );
@@ -282,6 +282,29 @@ export default ({ top }) => <p className={"pt-[" + top + "]"}>Hello</p>;`,
               assertEquals(seen.includes("for-one"), false, address);
             }
           }
+        });
+      });
+    }
+
+    for (const address of ["/list", "/_veryfront/page-data/list.json"]) {
+      it(`counts a failure of simultaneous visits once: ${address}, ${environment}`, async () => {
+        const files = {
+          ...LAYOUT,
+          "app/list/page.tsx": failsForOne('throw new Error("for-one");'),
+          "app/other/page.tsx": SERVER,
+        };
+        const site = { name: "failures", router: "app", environment, files } as const;
+        await withStoredSite(site, async (request) => {
+          await text(request, "/other");
+          const visits = Array.from(
+            { length: 8 },
+            () => request(address, "GET", { "x-value": "one" }),
+          );
+          for (const response of await Promise.all(visits)) {
+            assertEquals(response.status, 500);
+            await response.body?.cancel();
+          }
+          assertStringIncludes(await text(request, "/other"), "From nobody");
         });
       });
     }

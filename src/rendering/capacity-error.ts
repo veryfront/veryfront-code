@@ -17,16 +17,21 @@ function wrappedCause(error: Error): unknown {
   return (error as { errorBoundaryCause?: unknown }).errorBoundaryCause ?? error.cause;
 }
 
-/** Whether a render or data load failed on capacity or a deadline, so a second try adds load. */
-export function isCapacityError(error: unknown): boolean {
+/** The capacity failure or deadline behind an error, without the page that it carries. */
+export function getCapacityError(error: unknown): Error | null {
   let cause = error;
   for (let depth = 0; depth < 5 && cause instanceof Error; depth++) {
     if (
       cause instanceof TimeoutError || cause instanceof SSRTimeoutError ||
       cause instanceof StreamTimeoutError || cause instanceof WorkerPoolLimitError ||
       (cause instanceof VeryfrontError && cause.slug === "service-overloaded")
-    ) return true;
+    ) return cause;
     cause = wrappedCause(cause);
   }
-  return false;
+  return null;
+}
+
+/** Whether a render or data load failed on capacity or a deadline, so a second try adds load. */
+export function isCapacityError(error: unknown): boolean {
+  return getCapacityError(error) !== null;
 }

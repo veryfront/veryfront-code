@@ -124,6 +124,7 @@ async function resolvePageDataWithinDeadline(
   dependencySnapshot: DependencyPinningSnapshot,
   dependencyPinningSource: DependencyPinningSourceInput,
   applicationIdentity: RenderOptions["applicationIdentity"],
+  repeatsFailure: boolean,
 ): Promise<PageDataResponse> {
   const controller = new AbortController();
   const workRequest = callerSignal ? request : new Request(request, { signal: controller.signal });
@@ -138,6 +139,7 @@ async function resolvePageDataWithinDeadline(
       dependencyPinningConfiguredVersions: dependencySnapshot.configuredVersions,
       dependencyPinningSource,
       applicationIdentity,
+      repeatsFailure,
     }),
     PAGE_DATA_TIMEOUT_MS,
     `resolvePageData for ${slug}`,
@@ -240,7 +242,12 @@ export function handlePageDataEndpoint(
             !ownDataPages.has(ownPageKey));
         const cacheKey = isOwnPage ? null : entryKey;
         const cachePolicy = cacheKey ? getPageDataCachePolicy(ctx) : null;
-        const resolveFor = (request: Request, address: URL, signal: AbortSignal | undefined) =>
+        const resolveFor = (
+          request: Request,
+          address: URL,
+          signal: AbortSignal | undefined,
+          repeatsFailure = false,
+        ) =>
           resolvePageDataWithinDeadline(
             renderer,
             slug,
@@ -250,6 +257,7 @@ export function handlePageDataEndpoint(
             resolvedDependencySnapshot,
             dependencySource,
             ctx.applicationIdentity ?? null,
+            repeatsFailure,
           );
         const resolveOwn = () =>
           resolveUncachedPageData(() => resolveFor(applicationRequest, url, req.signal));
@@ -257,11 +265,12 @@ export function handlePageDataEndpoint(
           waitForSharedPromise(
             resolveCachedPageData(
               key,
-              () =>
+              (repeatsFailure) =>
                 resolveFor(
                   sharedAddress?.request ?? applicationRequest,
                   sharedAddress?.url ?? url,
                   undefined,
+                  repeatsFailure,
                 ),
               cachePolicy!,
               sharedAddress === null,
@@ -455,10 +464,11 @@ export function handlePageDataEndpoint(
 
 async function resolveCachedPageData(
   cacheKey: string,
-  resolve: () => Promise<PageDataResponse>,
+  resolve: (repeatsFailure?: boolean) => Promise<PageDataResponse>,
   cachePolicy: PageDataCachePolicy,
-  // False when the caller handles a request-specific payload of a joined flight itself.
-  resolveFollower: boolean,
+  // False for a request with left-out params: it handles a request-specific payload of a
+  // joined flight itself, and it stores only data that doesn't depend on the params.
+  isEntryAddress: boolean,
 ): Promise<PageDataCacheEntry> {
   const cached = getCachedPageData(cacheKey);
   if (cached?.state === "fresh") {
@@ -488,17 +498,17 @@ async function resolveCachedPageData(
     }
 
     const payload = await resolveUncachedPageData(resolve, cachePolicy);
-    setCachedPageData(cacheKey, payload);
+    if (isEntryAddress || payload.ignoresLeftOutParams) setCachedPageData(cacheKey, payload);
     return payload;
   }).catch((error) => {
-    const isOwn = isFollower && resolveFollower && isRequestFailure(error);
+    const isOwn = isFollower && isEntryAddress && isRequestFailure(error);
     if (isOwn && !isCapacityError(error)) return null;
     throw error;
   });
   // A getServerData outcome belongs to the request that produced it; a
   // request that joined that flight resolves its own.
-  if (shared === null || (isFollower && resolveFollower && !shared.cacheable)) {
-    return await resolveUncachedPageData(resolve, cachePolicy);
+  if (shared === null || (isFollower && isEntryAddress && !shared.cacheable)) {
+    return await resolveUncachedPageData(() => resolve(shared === null), cachePolicy);
   }
   return shared;
 }

@@ -12,6 +12,8 @@ import { buildDependencyPinnedRenderCacheKey } from "#veryfront/cache/keys/depen
 import { buildRenderCachePrefix } from "#veryfront/cache/keys.ts";
 import { SERVICE_OVERLOADED } from "#veryfront/errors";
 import { WorkerPoolLimitError } from "#veryfront/security/sandbox/worker-pool.ts";
+import { QueryReads } from "./query-reads.ts";
+import { errorBoundaryRendered } from "./ssr-outcome.ts";
 import { SSRTimeoutError } from "#veryfront/react/compat/ssr-adapter/timeout.ts";
 import { StreamTimeoutError, TimeoutError } from "./utils/stream-utils.ts";
 import { DEPENDENCY_PINNING_ENV_FLAG } from "#veryfront/release-assets/constants.ts";
@@ -1590,6 +1592,39 @@ describe("Renderer release asset cache isolation", () => {
 
     assertEquals(renderCount, 1);
     assertEquals(store.data.get(cacheKey)?.result.html, "<html>fresh render</html>");
+  });
+
+  it("gives a joined request the deadline of a render", async () => {
+    const renderer = new Renderer({ cache: { store: createInMemoryStore() } });
+    const deadline = new SSRTimeoutError("late");
+    let count = 0;
+    Object.assign(renderer, {
+      initialized: true,
+      createServicesForContext: () => ({
+        pipeline: {
+          renderPage: () => {
+            count++;
+            const reads = new QueryReads();
+            return reads.run(async () => {
+              reads.markServerData();
+              await new Promise((resolve) => setTimeout(resolve, 0));
+              throw errorBoundaryRendered("<p>First</p>", "", deadline);
+            });
+          },
+        },
+      }),
+    });
+    const visit = () =>
+      renderer.renderPage("/late", makeRenderContext(), {
+        environment: "production",
+        releaseId: "rel-1",
+        releaseAssetManifest: null,
+      }).catch((error: unknown) => error);
+    const [first, second] = await Promise.all([visit(), visit()]);
+    assertEquals((first as { errorBoundaryHtml?: string }).errorBoundaryHtml, "<p>First</p>");
+    assertStrictEquals(second, deadline);
+    assertEquals(count, 1);
+    await renderer.destroy();
   });
 
   it("doesn't refresh a stale page for a request that can't use it", async () => {

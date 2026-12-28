@@ -1020,6 +1020,21 @@ describe("server/handlers/request/module/page-data-endpoint-handler", () => {
     });
   }
 
+  it("stores only data that ignores a left-out param when a request has one", async () => {
+    const resolved: string[] = [];
+    setRendererInitializer(createInitializer((slug, _ctx, options) => {
+      resolved.push(options?.url?.search ?? "");
+      return Promise.resolve({ ...createPageData(slug, 1), ignoresLeftOutParams: undefined });
+    }));
+    const ctx = makeCtx();
+    const address = "http://localhost/_veryfront/page-data/unfinished.json";
+    for (const query of ["?utm_source=a", "", ""]) {
+      const response = await callPageDataEndpoint(new Request(address + query), ctx);
+      await response.body?.cancel();
+    }
+    assertEquals(resolved, ["", "?utm_source=a", ""]);
+  });
+
   it("keeps distinct page-data cache entries for meaningful query params", async () => {
     let calls = 0;
     setRendererInitializer(

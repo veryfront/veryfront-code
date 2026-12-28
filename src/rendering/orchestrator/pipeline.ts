@@ -875,7 +875,13 @@ export class RenderPipeline {
           () =>
             withDeadlineSignal(
               (signal) =>
-                this.fetchHostModuleData(dataJobs, dataContext, signal, dataWorkerIdentity),
+                this.fetchHostModuleData(
+                  dataJobs,
+                  dataContext,
+                  signal,
+                  dataWorkerIdentity,
+                  options.repeatsFailure,
+                ),
               DATA_FETCH_TIMEOUT_MS,
               `Data fetch for ${slug}`,
               dataContext.signal,
@@ -913,6 +919,7 @@ export class RenderPipeline {
     dataContext: DataContext,
     signal: AbortSignal,
     identity: DataWorkerIdentity,
+    repeatsFailure: boolean | undefined,
   ): Promise<FetchedDataResult[]> {
     return Promise.all(dataJobs.map(async (job) => {
       try {
@@ -920,6 +927,7 @@ export class RenderPipeline {
         const fetchOptions: FetchDataOptions = {
           modulePath: jobPath,
           projectDir: this.config.projectDir,
+          repeatsFailure,
           ...identity,
         };
         const result = await this.dataFetcher.fetchData(
@@ -976,6 +984,7 @@ export class RenderPipeline {
                     select,
                     prepareModule: () => this.prepareDataModule(job.path, options),
                     timeoutMs: remainingMs,
+                    repeatsFailure: options.repeatsFailure,
                     ...identity,
                   },
                 );
@@ -2176,7 +2185,7 @@ export class RenderPipeline {
     }
 
     throwIfAborted(signal);
-    // The key names neither the query nor the visitor whose data the page shows.
+    // The key names neither the query nor the data that the page shows.
     const canStoreCss = queryReads.ignoresLeftOutParams &&
       options?.queryReads?.ignoresLeftOutParams === true;
     if (css && cssCacheKey !== null && canStoreCss) cachePageCss(cssCacheKey, css);
