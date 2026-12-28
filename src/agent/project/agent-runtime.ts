@@ -336,9 +336,12 @@ export function doesProjectAgentRuntimeAgentMatchSource(
  * and the services that read the definition need a full URL, so it is left out
  * there rather than failing discovery.
  */
-function withHostedAvatarUrl(avatarUrl: string | undefined): { avatarUrl?: string } {
-  if (!avatarUrl) return {};
-  return URL.canParse(avatarUrl) ? { avatarUrl } : {};
+function withAbsoluteAvatarUrl(
+  definition: RuntimeAgentMarkdownDefinition,
+): RuntimeAgentMarkdownDefinition {
+  if (definition.avatarUrl === undefined || URL.canParse(definition.avatarUrl)) return definition;
+  const { avatarUrl: _relative, ...rest } = definition;
+  return rest;
 }
 
 /** Create runtime agent definition from agent. */
@@ -357,13 +360,15 @@ export async function createRuntimeAgentDefinitionFromAgent(
   const system = await resolveAgentSystem(config.system);
   const skills = snapshotSerializableSkillSelector(config.skills);
 
-  return {
+  return withAbsoluteAvatarUrl({
     id: runtimeAgent.id,
     name: config.name ?? runtimeAgent.id,
     description: config.description ?? "",
     ...(config.visibility === undefined ? {} : { visibility: config.visibility }),
     ...(config.listed === undefined ? {} : { listed: config.listed }),
-    ...withHostedAvatarUrl(config.avatarUrl ?? config.avatar_url),
+    ...(config.avatarUrl ?? config.avatar_url
+      ? { avatarUrl: config.avatarUrl ?? config.avatar_url }
+      : {}),
     instructions: typeof system === "string" ? system : flattenSystemInstructions(system),
     ...(typeof system === "string" ? {} : { system }),
     model: config.model,
@@ -398,7 +403,7 @@ export async function createRuntimeAgentDefinitionFromAgent(
     ...(config.actsForPeople === undefined
       ? {}
       : { actsForPeople: copyActsForPeopleDeclaration(config.actsForPeople) }),
-  };
+  });
 }
 
 export { hasDiscoverySelectorDrift } from "#veryfront/discovery/discovery-engine.ts";
