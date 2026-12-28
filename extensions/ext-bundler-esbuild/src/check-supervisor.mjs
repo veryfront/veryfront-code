@@ -31,5 +31,12 @@ export async function runCheckSupervisor(command) {
   process.on("SIGTERM", stop);
   process.on("SIGINT", stop);
   child.on("error", () => process.exit(1));
-  child.on("exit", (code) => process.exit(code ?? 1));
+  child.on("exit", (code, signal) => {
+    if (signal === "SIGKILL" || signal === "SIGTERM") {
+      // Keep termination visible without reproducing compiler faults in this process.
+      // Remove our cancellation listener so a relayed signal ends this process.
+      process.removeListener(signal, stop);
+      process.kill(process.pid, signal);
+    } else process.exit(code ?? 1);
+  });
 }

@@ -1,11 +1,19 @@
 /** Small subprocess fixtures for source-check lifetime ownership. */
-import { assert, assertEquals } from "#veryfront/testing/assert.ts";
+import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import process from "node:process";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import { spawn } from "node:child_process";
 import { runCheckSupervisor } from "../../../../extensions/ext-bundler-esbuild/src/check-supervisor.mjs";
 import { runCheck } from "../../../../extensions/ext-bundler-esbuild/src/source-check.ts";
+
+const DENO_EVAL = [
+  Deno.execPath(),
+  "eval",
+  "--no-config",
+  "--no-lock",
+  "--node-modules-dir=none",
+];
 
 async function until(check: () => boolean | Promise<boolean>): Promise<boolean> {
   const deadline = performance.now() + 5_000;
@@ -37,10 +45,10 @@ describe("source check lifetime", () => {
       import.meta.url,
     ).href;
     const code = `import { runCheck } from ${JSON.stringify(module)}; await runCheck({command: ${
-      JSON.stringify([Deno.execPath(), "eval", fixture])
+      JSON.stringify([...DENO_EVAL, fixture])
     }, args: [], size: 0});`;
     const parent = new Deno.Command(Deno.execPath(), {
-      args: ["eval", code],
+      args: [...DENO_EVAL.slice(1), code],
       stdout: "null",
       stderr: "inherit",
     }).spawn();
@@ -86,7 +94,7 @@ describe("source check lifetime", () => {
         let supervisorPid = 0;
         const controller = new AbortController();
         const pending = runCheck({
-          command: [Deno.execPath(), "eval", fixture],
+          command: [...DENO_EVAL, fixture],
           args: [],
           size: 0,
           signal: controller.signal,
@@ -110,7 +118,7 @@ describe("source check lifetime", () => {
       }
       assertEquals(
         await runCheck({
-          command: [Deno.execPath(), "eval", "console.log('done')"],
+          command: [...DENO_EVAL, "console.log('done')"],
           args: [],
           size: 0,
           output: true,
@@ -130,7 +138,7 @@ describe("source check lifetime", () => {
     const module =
       new URL("../../../../extensions/ext-bundler-esbuild/src/source-check.ts", import.meta.url)
         .href;
-    const command = [Deno.execPath(), "eval", "console.log('compiled')"];
+    const command = [...DENO_EVAL, "console.log('compiled')"];
     await Deno.writeTextFile(
       entry,
       `
@@ -215,7 +223,7 @@ describe("source check lifetime", () => {
 
   it("forwards separate compiler arguments", async () => {
     const args = Array.from({ length: 1500 }, (_, i) => `--define:v${i}="${"a".repeat(100)}"`);
-    const command = [Deno.execPath(), "eval", "console.log(Deno.args.length)"];
+    const command = [...DENO_EVAL, "console.log(Deno.args.length)"];
     assertEquals(await runCheck({ command, args, size: 0, output: true }), "1503\n");
   });
 
@@ -223,7 +231,7 @@ describe("source check lifetime", () => {
     const dir = await makeTempDir();
     try {
       await Deno.writeTextFile(`${dir}/deno.json`, "invalid configuration");
-      const command = [Deno.execPath(), "eval", "--no-config", "console.log('done')"];
+      const command = [...DENO_EVAL, "console.log('done')"];
       assertEquals(
         await runCheck({ command, args: [], size: 0, cwd: dir, output: true }),
         "done\n",
@@ -236,7 +244,7 @@ describe("source check lifetime", () => {
   it("rejects failed spawns without losing admission", async () => {
     const dir = await makeTempDir();
     await Deno.remove(dir);
-    const command = [Deno.execPath(), "eval", "console.log('done')"];
+    const command = [...DENO_EVAL, "console.log('done')"];
     for (let i = 0; i < 6; i++) {
       let failed = false;
       try {
@@ -286,8 +294,54 @@ describe("source check lifetime", () => {
     assertEquals(new TextDecoder().decode(result.stdout), "done\n\n");
   });
 
+  it("preserves the signal when a check is terminated", async () => {
+    for (const signal of ["SIGKILL", "SIGTERM"] as const) {
+      await assertRejects(
+        () =>
+          runCheck({
+            command: [...DENO_EVAL, `Deno.kill(Deno.pid, "${signal}")`],
+            args: [],
+            size: 0,
+          }),
+        Error,
+        `Source check ended with ${signal}`,
+      );
+    }
+  });
+
+  it("preserves termination signals through Node and Bun supervisors", async () => {
+    const module = new URL(
+      "../../../../extensions/ext-bundler-esbuild/src/source-check.ts",
+      import.meta.url,
+    ).href;
+    for (const runtime of hasBun ? ["node", "bun"] : ["node"]) {
+      const source = `import { runCheck } from ${JSON.stringify(module)};
+        for (const signal of ["SIGKILL", "SIGTERM"]) {
+          let failure;
+          try {
+            await runCheck({command: [...${JSON.stringify(DENO_EVAL)},
+              'Deno.kill(Deno.pid, "' + signal + '")'], args: [], size: 0});
+          } catch (error) { failure = error; }
+          if (!failure?.message.endsWith("Source check ended with " + signal)) {
+            throw failure ?? new Error("check unexpectedly completed");
+          }
+          console.log(signal);
+        }`;
+      const args = runtime === "node"
+        ? ["--import", "./tests/node/resolver.mjs", "--input-type=module", "--eval", source]
+        : ["--eval", source];
+      const result = await new Deno.Command(runtime, {
+        args,
+        stdout: "piped",
+        stderr: "piped",
+      }).output();
+      assert(result.success, new TextDecoder().decode(result.stderr));
+      assertEquals(new TextDecoder().decode(result.stdout), "SIGKILL\nSIGTERM\n");
+    }
+  });
+
   it("keeps output and exit status through the supervisor", async () => {
-    const command = [Deno.execPath(), "eval", "console.log('done')"];
+    const command = [...DENO_EVAL, "console.log('done')"];
     assertEquals(await runCheck({ command, args: [], size: 0, output: true }), "done\n");
   });
 });
