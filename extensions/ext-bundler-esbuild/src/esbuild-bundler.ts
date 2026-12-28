@@ -65,6 +65,7 @@ function refreshServiceRestartBudget(): void {
     performance.now() - lastUnexpectedServiceLoss >= SERVICE_RESTART_COOLDOWN_MS
   ) {
     remainingServiceRestarts = MAX_SERVICE_RESTARTS;
+    lastUnexpectedServiceLoss = null;
   }
 }
 
@@ -545,7 +546,7 @@ function recordUnexpectedManagedServiceLoss(
   if (service.expectedClose || service.lossRecorded) return;
   service.lossRecorded = true;
   refreshServiceRestartBudget();
-  lastUnexpectedServiceLoss = performance.now();
+  if (!service.answerRefused) lastUnexpectedServiceLoss = performance.now();
   esbuildServiceLost = true;
   esbuildServiceLostToAnswer = service.answerRefused === true;
   esbuildServiceLostDetail = esbuildServiceLostToAnswer
