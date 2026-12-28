@@ -5128,6 +5128,51 @@ describe("release asset build executor", () => {
     assertCoverageFailure(result, rec, "module-transform-failed:pages/index.tsx");
   });
 
+  it("does not publish what a server action imports", async () => {
+    const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
+    const files = [
+      {
+        path: "app/page.tsx",
+        content: `import Loader from "../components/Loader.tsx"; export default () => <Loader />;`,
+      },
+      {
+        path: "components/Loader.tsx",
+        content: `"use client"; export default function Loader({ name }) {
+          return <script type="module" src={"/_vf_modules/lib/" + name + ".js"} />;
+        }`,
+      },
+      { path: "lib/widget.ts", content: "export {};" },
+      {
+        path: "lib/save.ts",
+        content: `"use server"; import { store } from "./store.ts";
+          export async function save(value) { return store(value); }`,
+      },
+      {
+        path: "lib/store.ts",
+        content: `import { target } from "./target.ts"; export const store = (x) => [target, x];`,
+      },
+      { path: "lib/target.ts", content: `export const target = "";` },
+      {
+        path: "app/api/save/route.ts",
+        content: `import { save } from "../../../lib/save.ts";
+          export const POST = async () => new Response(String(await save(1)));`,
+      },
+    ];
+
+    const result = await runReleaseAssetBuild(
+      {
+        ...baseInput(makeClient(files, rec), (source) => Promise.resolve(source)),
+        loadConfig: () => Promise.resolve({ experimental: { rsc: true } }),
+      },
+      await tmp(),
+    );
+
+    assertEquals(result.success, true, result.error);
+    const manifest = parseReleaseAssetManifest(rec.manifest);
+    assertExists(manifest);
+    assertEquals(Object.keys(manifest.modules).sort(), ["components/Loader.tsx", "lib/widget.ts"]);
+  });
+
   it("builds the other pages when the browser cannot load one", async () => {
     const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
     const files = [

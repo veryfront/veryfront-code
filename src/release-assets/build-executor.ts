@@ -3632,12 +3632,14 @@ async function runBuildInner(
     throw new Error("Release browser modules could not be listed");
   }
   // App Router entries seed the build even when they stay on the server: their
-  // imports lead to the client components that a page loads.
-  const browserSeeds = [...sourceByPath.keys()].filter((logicalPath) =>
+  // imports lead to the client components that a page loads. Server actions do too,
+  // so that what they import counts as server code.
+  const browserSeeds = [...sourceByPath].filter(([logicalPath, source]) =>
     isBrowserModule(logicalPath, routeDirectories) &&
     (browserModules.paths.has(logicalPath) ||
-      isConfiguredAppRouterBrowserEntry(logicalPath, routeDirectories))
-  );
+      isConfiguredAppRouterBrowserEntry(logicalPath, routeDirectories) ||
+      hasUseServerDirective(source))
+  ).map(([logicalPath]) => logicalPath);
   const seedRank = (logicalPath: string): number => {
     const source = sourceByPath.get(logicalPath) ?? "";
     const sourcePolicy = classifyBrowserModuleSourcePath(logicalPath, {
