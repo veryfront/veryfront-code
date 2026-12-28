@@ -63,7 +63,7 @@ import {
   projectBuildLimitRefusalCount,
 } from "./source-analysis-pool.ts";
 import type { APIRoute, LoadHostModuleOptions, LoadModuleOptions } from "./types.ts";
-import { createError, toError } from "#veryfront/errors";
+import { API_ROUTE_ERROR, createError, toError, VeryfrontError } from "#veryfront/errors";
 import { tryResolve as tryResolveExtensionContract } from "#veryfront/extensions/contracts.ts";
 import { parseExtensionManifest } from "#veryfront/extensions/manifest-reader.ts";
 import { getEsbuildLoader } from "#veryfront/utils/path-utils.ts";
@@ -283,6 +283,20 @@ function relativeImportSpecifier(fromFile: string, target: string): string {
   return /^\.\.?\//.test(specifier) ? specifier : `./${specifier}`;
 }
 
+/** A permanent size failure, distinct from a transient project build limit. */
+export class PreparedHandlerSizeError extends VeryfrontError {
+  constructor(bytes: number) {
+    const limit = MAX_WORKER_MODULE_SOURCE_BYTES;
+    super(
+      `The prepared API handler is ${bytes} bytes and exceeds the ${
+        limit / (1024 * 1024)
+      } MiB (${limit} bytes) worker limit. ` +
+        "Bundled packages and shared code count toward this limit. Remove unused imports or use smaller packages.",
+      API_ROUTE_ERROR,
+    );
+  }
+}
+
 const PREPARED_MODULE_LABELS = {
   route: "API handler",
   data: "data module",
@@ -346,6 +360,7 @@ function prepareWorkerModule(
         );
         const bytes = new TextEncoder().encode(source);
         if (bytes.byteLength > MAX_WORKER_MODULE_SOURCE_BYTES) {
+          if (kind === "route") throw new PreparedHandlerSizeError(bytes.byteLength);
           throw new TypeError(
             `Prepared ${label} exceeds the ${MAX_WORKER_MODULE_SOURCE_BYTES}-byte worker limit`,
           );
@@ -355,7 +370,9 @@ function prepareWorkerModule(
           sha256: await computeHash(source),
         });
       } catch (error: unknown) {
-        if (error instanceof ProjectBuildLimitError) throw error;
+        if (error instanceof ProjectBuildLimitError || error instanceof PreparedHandlerSizeError) {
+          throw error;
+        }
         const errorMsg = redactedErrorMessage(error);
         logger.error(
           `Failed to prepare isolated ${label} ${

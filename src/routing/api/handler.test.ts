@@ -22,6 +22,9 @@ import { markTrustedProxyApplicationAuthAdmittedRequest } from "#veryfront/secur
 import { recordRequestPeerFromTransport } from "#veryfront/platform/adapters/runtime/shared/request-peer.ts";
 import { deleteEnv, getEnv, setEnv } from "#veryfront/compat/process.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
+import { MAX_WORKER_MODULE_SOURCE_BYTES } from "#veryfront/security/sandbox/worker-types.ts";
+import { __subscribeLogRecordEmitter, getBaseLogger } from "#veryfront/utils/logger/logger.ts";
+import { runWithRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import { ProjectBuildLimitError } from "./module-loader/source-analysis-pool.ts";
 
 /** A compiled runtime whose framework imports cannot link from a worker. */
@@ -2166,6 +2169,76 @@ describe("APIRouteHandler", () => {
         },
       };
     }
+
+    it("explains an oversized prepared route in preview and project logs only", async () => {
+      const adapter = createMockAdapter();
+      adapter.fs.files.set(
+        "/test/project/pages/api/reports/[id].ts",
+        'import { data } from "../../../data.ts"; export const GET = () => new Response(data);',
+      );
+      adapter.fs.files.set(
+        "/test/project/data.ts",
+        `export const data = "${"x".repeat(MAX_WORKER_MODULE_SOURCE_BYTES)}";`,
+      );
+      const handler = await createInitializedHandler("/test/project", adapter);
+      const ctx = { ...localContext(adapter), isLocalProject: false };
+      const request = () =>
+        new Request("http://localhost/api/reports/private?x-environment=preview", {
+          headers: { "x-environment": "preview" },
+        });
+      const messages: string[] = [];
+      const unsubscribe = __subscribeLogRecordEmitter((entry) => {
+        if (entry.project_id === "size-test") messages.push(entry.message);
+      });
+      try {
+        const preview = await runWithRequestContext({
+          logger: getBaseLogger("SERVER").child({ project_id: "size-test" }),
+          requestId: "size-test",
+        }, () => handler.handle(request(), { ...ctx, resolvedEnvironment: "preview" }));
+        assertExists(preview);
+        assertEquals(preview.status, 500);
+        const body = await preview.text();
+        assert(body.includes("/api/reports/[id]"), body);
+        assert(!body.includes("private") && !body.includes("/test/project"));
+        const measured = body.match(/(\d+) bytes/);
+        assert(Number(measured?.[1]) > MAX_WORKER_MODULE_SOURCE_BYTES, body);
+        assert(body.includes("4 MiB") && body.includes(String(MAX_WORKER_MODULE_SOURCE_BYTES)));
+        assert(body.includes("packages") && body.includes("Remove"));
+        assertEquals(preview.headers.get("cache-control"), "no-store");
+        assert(messages.includes(body), JSON.stringify(messages));
+
+        for (
+          const context of [
+            ctx,
+            { ...ctx, resolvedEnvironment: "production" },
+            {
+              ...ctx,
+              resolvedEnvironment: "preview",
+              requestContext: { mode: "production", slug: "reports", branch: null, token: "" },
+            },
+          ] as const
+        ) {
+          const response = await handler.handle(request(), context);
+          assertEquals(response?.status, 500);
+          assertEquals(await response?.text(), "Handler not found");
+        }
+      } finally {
+        unsubscribe();
+      }
+    });
+
+    it("withholds untyped build errors even in preview", async () => {
+      const { handler, localCtx } = await handlerWithTwoRoutes(() => {
+        throw new Error("Prepared API handler exceeds the worker limit in private source");
+      });
+      const response = await handler.handle(new Request("http://localhost/api/broken"), {
+        ...localCtx,
+        isLocalProject: false,
+        resolvedEnvironment: "preview",
+      });
+      assertEquals(response?.status, 500);
+      assertEquals(await response?.text(), "Handler not found");
+    });
 
     it("does not report one route's load error on another route", async () => {
       const { handler, localCtx } = await handlerWithTwoRoutes((modulePath) => {
