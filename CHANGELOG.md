@@ -9,8 +9,8 @@ versions are listed at
 ### Added: One address for each page in root middleware
 
 Set `middleware.normalizeUrl` to `true` in `veryfront.config.ts` to give root
-middleware the normal form of an address. `/guide/`, `//guide` and `/%67uide` are
-then all `/guide` in `c.request.url`, and the requested address is in
+middleware the normal form of an address. `/docs/guide/`, `/docs//guide` and `/docs/%67uide` are
+then all `/docs/guide` in `c.request.url`, and the requested address is in
 `c.get("originalUrl")`. The setting is off by default, and middleware then gets
 the address as before. The middleware guide lists what to check before you turn
 it on.

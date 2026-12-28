@@ -148,12 +148,19 @@ export async function askForPageAddress(
   if (pageAddress === request.url) return await ask(request.url, next);
 
   let continued = false;
-  const answer = await ask(pageAddress, () => {
+  let pageLocation: string | null | undefined;
+  const answer = await ask(pageAddress, async () => {
     continued = true;
-    return next();
+    const response = await next();
+    pageLocation = response?.headers.get("location");
+    return response;
   });
-  // The request must not reach its handler twice.
-  if (continued) return answer;
+  if (continued) {
+    // The request must not reach its handler twice. The page wrote its own redirect
+    // for the requested address, middleware wrote one for the address it saw.
+    const isFromPage = answer?.headers.get("location") === pageLocation;
+    return isFromPage ? answer : resolveRedirect(answer, request, pageAddress);
+  }
   const redirect = findSlashRedirect(answer, request, pageAddress);
   if (redirect?.changes.length) {
     onOtherRedirect?.(new URL(pageAddress).pathname, redirect.changes);

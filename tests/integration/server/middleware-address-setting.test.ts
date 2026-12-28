@@ -4,7 +4,7 @@
  * server and in the project's own process.
  */
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { withEnv } from "#veryfront/testing/deno-compat.ts";
 import type { MiddlewareHandler } from "#veryfront/middleware/core/types.ts";
@@ -133,6 +133,18 @@ for (const place of PLACES) {
       const init = { method: "POST", body: "event", headers: { "x-signature": `signed ${url}` } };
       const response = await send(place, verify, new Request(url, init));
       assertEquals([response?.status, await response?.text()], [200, `page ${url} event`]);
+    });
+
+    it("fails for an invalid setting that was passed in code", async () => {
+      const allow: MiddlewareHandler = (_c, next) => next();
+      for (const normalizeUrl of ["true", 1, null]) {
+        const config = { middleware: { normalizeUrl } } as unknown as HandlerContext["config"];
+        await assertRejects(
+          () => send(place, allow, new Request(`${SITE}/admin/`), config),
+          Error,
+          "Invalid veryfront.config at middleware.normalizeUrl",
+        );
+      }
     });
 
     it("is the page's own with the setting", async () => {

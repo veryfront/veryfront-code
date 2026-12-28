@@ -276,7 +276,7 @@ export default defineConfig({
 });
 ```
 
-The setting is off by default. When it is on, `/admin/`, `//admin` and `/%61dmin` are all `/admin` in `c.request.url`. For such a request, the address in the `Referer` header that middleware reads is written the same way.
+The setting is off by default. When it is on, `/docs/guide/`, `/docs//guide` and `/docs/%67uide` are all `/docs/guide` in `c.request.url`. For such a request, the address in the `Referer` header that middleware reads is written the same way.
 
 Before you turn it on, check your root middleware:
 

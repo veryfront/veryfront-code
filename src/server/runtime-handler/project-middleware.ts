@@ -6,6 +6,7 @@ import {
   isSignedChannelDispatch,
   isSignedControlPlaneDispatch,
 } from "#veryfront/channels/control-plane.ts";
+import { validateVeryfrontConfig } from "#veryfront/config/schemas/index.ts";
 import { MiddlewareContext, ORIGINAL_URL_KEY } from "#veryfront/middleware/core/context.ts";
 import { MiddlewarePipeline } from "#veryfront/middleware/core/pipeline/index.ts";
 import { getProjectEnvSnapshot } from "#veryfront/server/project-env";
@@ -42,6 +43,14 @@ const MAX_WARNING_PROJECTS = 1_000;
 const MAX_WARNINGS_PER_PROJECT = 50;
 const MAX_WARNING_PATH_LENGTH = 200;
 const logger = serverLogger.component("project-middleware");
+
+/** Config passed in code was not validated yet, and an invalid value must not mean "off". */
+function isUrlNormalizationEnabled(config: HandlerContext["config"]): boolean {
+  const value: unknown = config?.middleware?.normalizeUrl;
+  if (value === undefined || typeof value === "boolean") return value === true;
+  return validateVeryfrontConfig({ middleware: { normalizeUrl: value } }).middleware
+    ?.normalizeUrl === true;
+}
 
 type MiddlewareLoader = (
   projectDir: string,
@@ -298,13 +307,14 @@ export class ProjectMiddlewareRuntime {
     const environment = resolvedEnvironment(ctx);
     const branch = resolvedBranch(ctx);
     const allowHostProjectCodeExecution = isHostProjectCodeExecutionAllowed(ctx);
+    const normalizesUrl = isUrlNormalizationEnabled(ctx.config);
     /** Runs middleware for the requested address, or for the page's own if the project says so. */
     const askMiddleware = (
       ask: (url: string | undefined, next: () => Promise<Response | undefined>) => Promise<
         Response | undefined
       >,
     ): Promise<Response | undefined> => {
-      if (ctx.config?.middleware?.normalizeUrl !== true) return ask(undefined, next);
+      if (!normalizesUrl) return ask(undefined, next);
       return askForPageAddress(
         request,
         ask,

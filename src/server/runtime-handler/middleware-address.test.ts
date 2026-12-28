@@ -380,6 +380,26 @@ for (const [place, run] of [["the server", inServer], ["the project worker", inW
       assertEquals([answer, opened], [[302, `${SITE}/guide/`], 1]);
     });
 
+    it("starts a redirect after the page from the address that its author saw", async () => {
+      const late: MiddlewareHandler = async (c, next) => {
+        await next();
+        return c.redirect("login");
+      };
+      assertEquals(await open(late, "/docs/guide/"), [302, "/docs/login"]);
+
+      const redirect: Next = () =>
+        Promise.resolve(new Response(null, { status: 302, headers: { location: "login" } }));
+      const mark: MiddlewareHandler = async (_c, next) => {
+        const response = new Response(null, await next());
+        response.headers.set("x-seen", "1");
+        return response;
+      };
+      for (const middleware of [mark, ((_c, next) => next()) as MiddlewareHandler]) {
+        const response = await run(middleware, new Request(`${SITE}/docs/guide/`), redirect);
+        assertEquals([response?.status, response?.headers.get("location")], [302, "login"]);
+      }
+    });
+
     it("keeps method, headers and body, and uses a one-time token once", async () => {
       const tokens = new Set(["token-1"]);
       const seen: string[] = [];
