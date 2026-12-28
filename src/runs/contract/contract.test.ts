@@ -18,6 +18,8 @@ type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ?
 type NotNever<T> = [T] extends [never] ? false : true;
 type AppendableEvent = Schemas["AppendRunEventsRequest"]["events"][number];
 type AppendableType<T extends string> = Extract<AppendableEvent, { type: T }>;
+type Has<T, K extends PropertyKey> = K extends keyof T ? true : false;
+type RunExecution = NonNullable<Schemas["Run"]["execution"]>;
 
 /** Event types the API records itself or only streams live; producers cannot append them. */
 const NON_APPENDABLE_EVENT_TYPES = [
@@ -31,7 +33,7 @@ const NON_APPENDABLE_EVENT_TYPES = [
 
 // Compile-time checks: `deno test` type-checks this file.
 export type RunsContractTypeChecks = [
-  Expect<Lacks<Schemas["Run"], "run_id">>,
+  Expect<Equal<Schemas["Run"]["run_id"], string>>,
   Expect<Lacks<Schemas["Run"], "source">>,
   Expect<
     Equal<
@@ -42,7 +44,12 @@ export type RunsContractTypeChecks = [
   >,
   // A missing event would make the payload `never`, which every type extends.
   Expect<NotNever<PayloadOf<"MODEL_CALL_COMPLETED">>>,
-  Expect<Equal<PayloadOf<"MODEL_CALL_COMPLETED">, Schemas["ModelCallCompletedPayload"]>>,
+  Expect<
+    Equal<
+      PayloadOf<"MODEL_CALL_COMPLETED">,
+      Schemas["ModelCallCompletedPayload"] | { type: "MODEL_CALL_COMPLETED" }
+    >
+  >,
   // Exact request preservation is optional for legacy compaction events.
   Expect<
     Equal<Schemas["AgentRunContextCompactedPayload"]["preservedMessageIds"], string[] | undefined>
@@ -55,6 +62,23 @@ export type RunsContractTypeChecks = [
   Expect<Equal<AppendableType<(typeof NON_APPENDABLE_EVENT_TYPES)[number]>, never>>,
   Expect<NotNever<AppendableType<"TEXT_MESSAGE_START">>>,
   Expect<NotNever<PayloadOf<"RUN_STARTED">>>,
+  // Fields Studio reads from runs and input requests (veryfront-issue-inbox#5093).
+  Expect<Equal<Schemas["Run"]["runtime_completed_at"], string | undefined>>,
+  Expect<Equal<Schemas["Run"]["content_redacted"], true | undefined>>,
+  Expect<Has<NonNullable<RunExecution["runtime_instance"]>, "mode">>,
+  Expect<Equal<Schemas["InputRequest"]["can_respond"], boolean | undefined>>,
+  Expect<
+    Equal<
+      Schemas["InputRequest"]["answer_refused"],
+      Schemas["InputRequestAnswerRefused"] | undefined
+    >
+  >,
+  Expect<
+    Equal<
+      Schemas["InputRequest"]["delegated_action"],
+      Schemas["InputRequestDelegatedAction"] | undefined
+    >
+  >,
 ];
 
 describe("Runs target contract types", () => {

@@ -447,5 +447,23 @@
       "./api/runtime#createRuntimeApi changed": "e2f5afe4dba0",
       "src/api/contract/api.generated#operations changed": "536256c8afe3"
     }
+  },
+  {
+    "reason": "Re-pin the shared Runs declarations to the maintained API source, including runtime completion, approval authority, redacted and alternate event representations, and current operation parameters. The existing native SDK and canonical-v1 facade retain their behavior.",
+    "migration": "Include the public run_id in typed Run fixtures. Handle string array input values and defaults for multiple-choice fields, and allow type-only redacted event payloads and omitted fields in history. Existing SDK operation IDs are unchanged; use RunsContractOperations for the complete current API contract.",
+    "breaks": [
+      "./runs#VeryfrontRunsClient changed",
+      "src/runs/contract/runs-api.generated#components changed",
+      "src/runs/contract/runs-api.generated#operations changed",
+      "src/runs/target/client#RunsOperationId changed",
+      "src/runs/target/client#RunsOutput changed"
+    ],
+    "digests": {
+      "./runs#VeryfrontRunsClient changed": "5138d9b37d4c",
+      "src/runs/contract/runs-api.generated#components changed": "d467dd8ae78d",
+      "src/runs/contract/runs-api.generated#operations changed": "3963166fb69b",
+      "src/runs/target/client#RunsOperationId changed": "3f081527d23e",
+      "src/runs/target/client#RunsOutput changed": "6d0fdd10b107"
+    }
   }
 ]
