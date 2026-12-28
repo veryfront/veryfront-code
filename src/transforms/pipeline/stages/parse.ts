@@ -9,6 +9,9 @@ export const parsePlugin: TransformPlugin = {
 
   async transform(ctx: TransformContext): Promise<string> {
     const ssr = isSSR(ctx);
+    // Without a module server, let the shared resolver handle project imports
+    // like TSX. Release builds cannot resolve MDX filesystem URLs or .tsx.js.
+    const preserveImports = ssr ? ctx.ssrImports === "references" : !ctx.moduleServerUrl;
 
     const result = await compileContent(
       ctx.dev ? "development" : "production",
@@ -19,7 +22,7 @@ export const parsePlugin: TransformPlugin = {
       ssr ? "server" : "browser",
       ssr ? undefined : ctx.moduleServerUrl,
       undefined,
-      ctx.ssrImports === "references" ? true : undefined,
+      preserveImports ? true : undefined,
     );
 
     if (result.frontmatter) {

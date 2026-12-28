@@ -31,7 +31,12 @@
 import "#veryfront/schemas/_test-setup.ts";
 import "../transforms/plugins/__tests__/code-parser-setup.ts";
 
-import { assert, assertEquals, assertExists } from "#veryfront/testing/assert.ts";
+import {
+  assert,
+  assertEquals,
+  assertExists,
+  assertStringIncludes,
+} from "#veryfront/testing/assert.ts";
 import { afterAll, afterEach, beforeAll, describe, it } from "#veryfront/testing/bdd.ts";
 import {
   register as registerContract,
@@ -744,6 +749,62 @@ describe("release assets: scaffolded project build", () => {
       Object.keys(manifest.modules).sort(),
       ["components/Card.tsx", "pages/index.mdx"],
     );
+  });
+
+  it("publishes MDX project imports by alias or relative path with or without extensions", async () => {
+    const imports = {
+      alias: "@/lib/counter",
+      explicit: "@/lib/counter.tsx",
+      relative: "../lib/counter",
+      doc: "../lib/counter.tsx",
+    };
+    const sources = [
+      ...Object.entries(imports).map(([name, specifier]) => ({
+        path: `pages/${name}.mdx`,
+        content: `import { Counter } from "${specifier}"\n\n<Counter />`,
+      })),
+      {
+        path: "lib/counter.tsx",
+        content: `import { useState } from "react";
+          export function Counter() {
+            const [count, setCount] = useState(0);
+            return <button onClick={() => setCount(count + 1)}>{count}</button>;
+          }`,
+      },
+    ];
+    const rec: Recorded = { uploads: [], manifest: null, states: [] };
+    const result = await runReleaseAssetBuild({
+      projectReference: "mdx-imports",
+      projectId: "proj-uuid",
+      releaseId: "rel-uuid",
+      releaseVersion: 1,
+      releaseVersionRef: "rel-uuid",
+      adapter: fsAdapter,
+      dependencyMode: "source",
+      loadConfig: () => Promise.resolve({ experimental: { rsc: true } } as VeryfrontConfig),
+      client: makeClient(sources, rec, "mdx-imports"),
+      transform: transformToESM,
+    }, await tmp());
+
+    assertEquals(result.state, "ready", result.error);
+    const manifest = parseReleaseAssetManifest(rec.manifest);
+    assertExists(manifest);
+    assertEquals(Object.keys(manifest.routes).sort(), ["/alias", "/doc", "/explicit", "/relative"]);
+    const counter = manifest.modules["lib/counter.tsx"];
+    assertExists(counter);
+    for (const [name, specifier] of Object.entries(imports)) {
+      const path = `pages/${name}.mdx`;
+      assertEquals(manifest.routes[`/${name}`]?.modules, [path, "lib/counter.tsx"], specifier);
+      const page = manifest.modules[path];
+      assertExists(page, specifier);
+      const asset = rec.uploads.find((upload) => upload.hash === page.contentHash);
+      assertExists(asset, specifier);
+      assertStringIncludes(
+        new TextDecoder().decode(asset.bytes),
+        `"/_vf/assets/${counter.contentHash}.js"`,
+        specifier,
+      );
+    }
   });
 
   for (const rsc of [true, false]) {
