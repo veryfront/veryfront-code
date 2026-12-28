@@ -1091,10 +1091,8 @@ async function executeDefaultHostedInvokeAgentToolWithCapability<
     // Without a conversation or a parent run there is nothing to record the child
     // under, so it runs locally. `parentMessageId` alone says nothing: it falls back
     // to the latest user message. A partial context fails below.
-    const hasParentRunContext = Boolean(
-      options.context.conversationId || options.context.parentRunId,
-    );
-    if (!hasParentRunContext && !options.requireDurableInvokeAgent) {
+    const lacksParentRun = !options.context.conversationId && !options.context.parentRunId;
+    if (lacksParentRun && !options.requireDurableInvokeAgent) {
       const resolutionFailure = await resolveChildExecution();
       if (resolutionFailure) return buildHostedDurableChildInvokeFailureResult(resolutionFailure);
       return executeHostedLocalChildInvoke({
