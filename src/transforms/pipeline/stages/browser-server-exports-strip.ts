@@ -57,7 +57,7 @@
 
 import { tryResolve } from "#veryfront/extensions/contracts.ts";
 import type { ASTNode, CodeParser } from "#veryfront/extensions/parser/index.ts";
-import { COMPILATION_ERROR, SERVER_ONLY_IN_CLIENT } from "#veryfront/errors";
+import { COMPILATION_ERROR, isVeryfrontError, SERVER_ONLY_IN_CLIENT } from "#veryfront/errors";
 import { getErrorCollector } from "#veryfront/observability/error-collector.ts";
 import { getLoaderFromPath, isGeneratedContentOutput } from "../../esm/transform-utils.ts";
 import { isParserSourceDiagnostic } from "../../shared/source-diagnostics.ts";
@@ -84,9 +84,9 @@ export interface StripServerOnlyExportsOptions {
    */
   classifySourceParseErrors?: boolean;
   /**
-   * Drop module-scope destructuring that no browser code reads and a hook does,
-   * where the default is to reject the module because its initializer may have
-   * browser side effects.
+   * Accept module-scope destructuring that only a hook reads, where the default
+   * is to reject the module. Everything that runs code when the module is
+   * evaluated stays, because the page or another module can rely on it.
    */
   dropServerDestructuring?: boolean;
   /**
@@ -670,7 +670,7 @@ function takeHooksFromLiteral(declarator: Node, isHook: (name: string) => boolea
   if (taken.some((item) => !namesOf(item).every(isHook))) return null;
   if (bound.some((item) => !taken.includes(item) && keys.has(exportName(item.key)))) return null;
   const takenValues = given.filter((item) => keys.has(exportName(item.key)));
-  if (![...taken, ...takenValues].every(isInert)) return null;
+  if (![...taken, ...takenValues].every((part) => isInert(part))) return null;
   const keptBound = bound.filter((item) => !taken.includes(item));
   const keptGiven = given.filter((item) => !takenValues.includes(item));
   const uses = [...keptBound, ...keptGiven].flatMap((item) => [...freeReferencedIdentifiers(item)]);
@@ -1165,21 +1165,25 @@ function referencedIdentifiers(body: Node[], excluded?: WeakSet<Node>): Set<stri
 
 /**
  * Whether evaluating a node only makes a value: it runs no code of the module
- * and reads no property, which can run code too. Unknown syntax is not inert.
+ * and reads no property, which can run code too. Unknown syntax is not inert,
+ * and neither is a name that `isBinding` does not know, such as a global or an
+ * import.
  */
-function isInert(value: unknown): boolean {
+function isInert(value: unknown, isBinding = (_name: string): boolean => true): boolean {
   if (!isNode(value)) return true;
   const node = withoutCasts(value);
-  const parts = (list: unknown): boolean => nodesOf(list).every(isInert);
+  const parts = (list: unknown): boolean => nodesOf(list).every((part) => isInert(part, isBinding));
   const hasPlainName = node.computed !== true && nodesOf(node.decorators).length === 0;
   switch (node.type) {
     case "Identifier":
+      return isBinding(nodeName(node) ?? "");
     case "FunctionDeclaration":
     case "FunctionExpression":
     case "ArrowFunctionExpression":
       return true;
     case "VariableDeclarator":
-      return isNode(node.id) && node.id.type === "Identifier" && isInert(node.init);
+      return isNode(node.id) && isInert(node.init, isBinding) &&
+        (node.id.type === "Identifier" || takesFromLiteral(node.id, node.init));
     case "ClassDeclaration":
     case "ClassExpression":
       return hasPlainName && !isNode(node.superClass) &&
@@ -1187,14 +1191,15 @@ function isInert(value: unknown): boolean {
     case "ClassMethod":
     case "ClassPrivateMethod":
       return hasPlainName &&
-        nodesOf(node.params).every((param) => nodesOf(param.decorators).length === 0);
+        nodesOf(node.params).flatMap((param) => [param, ...nodesOf([param.left])])
+          .every((param) => nodesOf(param.decorators).length === 0);
     case "ClassProperty":
     case "ClassPrivateProperty":
-      return hasPlainName && (node.static !== true || isInert(node.value));
+      return hasPlainName && (node.static !== true || isInert(node.value, isBinding));
     case "ObjectMethod":
       return hasPlainName;
     case "ObjectProperty":
-      return hasPlainName && isInert(node.value);
+      return hasPlainName && isInert(node.value, isBinding);
     case "AssignmentPattern":
       return parts([node.left, node.right]);
     case "ObjectExpression":
@@ -1207,15 +1212,36 @@ function isInert(value: unknown): boolean {
       return parts([node.test, node.consequent, node.alternate]);
     case "LogicalExpression":
       return parts([node.left, node.right]);
+    case "TSImportEqualsDeclaration":
+      return false;
     case "TSEnumDeclaration":
       return parts(isNode(node.body) ? node.body.members : node.members);
     case "TSEnumMember":
-      return isInert(node.initializer);
+      // The value also becomes a key, which can run code of an object.
+      return !isNode(node.initializer) || node.initializer.type.endsWith("Literal") &&
+          isInert(node.initializer);
     default:
       // Types and index signatures are erased.
       return /^(String|Numeric|BigInt|Boolean|Null|RegExp)Literal$|^TS/.test(node.type) &&
         !RUNTIME_TS_NODE_TYPES.has(node.type);
   }
+}
+
+/** Whether a pattern only takes values out of an object literal that has them. */
+function takesFromLiteral(pattern: Node, init: unknown): boolean {
+  if (pattern.type !== "ObjectPattern" || !isNode(init)) return false;
+  const literal = withoutCasts(init);
+  if (literal.type !== "ObjectExpression") return false;
+  const own = new Set<string | null>();
+  for (const { type, kind, key } of nodesOf(literal.properties)) {
+    const isValue = type === "ObjectProperty" || kind === "method";
+    if (!isValue || exportName(key) === "__proto__") return false;
+    own.add(exportName(key));
+  }
+  return nodesOf(pattern.properties).every(({ type, computed, key, value }) =>
+    type === "ObjectProperty" && computed !== true && own.has(exportName(key) ?? "") &&
+    isNode(value) && value.type === "Identifier"
+  );
 }
 
 /** A top-level declaration and the binding names / binding-id nodes it owns. */
@@ -2376,6 +2402,23 @@ function removeMarkedModuleDeclarators(removableDeclarators: Map<Node, Set<Node>
 }
 
 /**
+ * The names a statement declares that exist when the module runs. Reading an
+ * imported name can run a getter of a CommonJS module, so those are left out.
+ */
+function runtimeNames(statement: Node): string[] {
+  const declaration = isNode(statement.declaration) ? statement.declaration : statement;
+  return isErasedTypeNode(declaration) ? [] : declaredNames([declaration]);
+}
+
+/** What is known about the values that server-only hooks use. */
+interface HookValues {
+  /** Names that can look used although only a hook uses them. */
+  seemUsed: string[];
+  /** Whether everything that runs code stays. */
+  keepSetup: boolean;
+}
+
+/**
  * Drop the top-level declarations the emptied server-only hooks closed over.
  *
  * Scope is the *dependency closure of the stripped hooks*, not "everything
@@ -2395,14 +2438,14 @@ function dropUnusedModuleScopeBindings(
   filePath: string | undefined,
   pinned: Set<string>,
   mayDrop: (names: string[]) => boolean,
-  assigned: string[],
+  hooks: HookValues,
 ): Node[] {
   let current = body;
   const trustedBindings = knownServerImportBindings(body);
   // What a hook that is assigned later or taken out of a value uses, and what
   // only code under a name that is written elsewhere uses. Such a value can look
   // used, so it is dropped once it proves unused and never fails the build.
-  const seemedUsed = new Set(assigned);
+  const seemedUsed = new Set(hooks.seemUsed);
 
   for (;;) {
     const { declarations: decls, destructured } = analyzeModuleScopeDeclarations(current);
@@ -2424,20 +2467,19 @@ function dropUnusedModuleScopeBindings(
     }
     const written = referencedIdentifiers(current, excluded);
     const seemsUsed = (name: string): boolean => written.has(name) || seemedUsed.has(name);
-    const mayRunCode = decls.filter(({ statement, declarator, names }) =>
-      (statement.type === "TSEnumDeclaration" || names.some(seemsUsed)) &&
-      !isInert(declarator ?? statement)
-    );
-    for (
-      const name of namesThatShareState(
-        current,
-        mayRunCode,
-        hookClosure,
-        ["React", ...pinned],
-        excluded,
-      )
-    ) {
-      referenced.add(name);
+    const bindings = new Set(current.flatMap(runtimeNames));
+    const isBinding = (name: string): boolean => name === "undefined" || bindings.has(name);
+    const mayMatter = ({ statement, names }: ModuleScopeDecl): boolean =>
+      hooks.keepSetup || statement.type === "TSEnumDeclaration" || names.some(seemsUsed);
+    // Running code can change what another module or a layout shows, which this
+    // file cannot tell. A declaration that looks used therefore goes only if
+    // evaluating it just makes a value.
+    for (const decl of decls) {
+      const { statement, declarator, names } = decl;
+      const runsCode = !isInert(declarator ?? statement, isBinding) ||
+        String(statement.kind).endsWith("using");
+      if (!mayMatter(decl) || !runsCode) continue;
+      for (const name of names) referenced.add(name);
     }
     const destructuringDecisions = moduleScopeDestructuringDecisions(
       destructured,
@@ -2473,116 +2515,6 @@ function dropUnusedModuleScopeBindings(
     removeMarkedModuleDeclarators(removableDeclarators);
 
     current = current.filter((statement) => !removableStatements.has(statement));
-  }
-}
-
-/** Objects through which code can reach other code without a binding of the module. */
-const SHARED_GLOBALS = [
-  "customElements",
-  "document",
-  "global",
-  "globalThis",
-  "localStorage",
-  "self",
-  "sessionStorage",
-  "window",
-];
-
-/**
- * Built-in names that say nothing about shared state, unless the module
- * declares one itself. The stub of a hook uses `Error`.
- */
-const BUILT_INS = new Set(
-  ("Array BigInt Boolean Date Error Infinity Intl JSON Map Math NaN Number Object Promise RegExp " +
-    "Set String Symbol TypeError URL URLSearchParams WeakMap WeakSet console process undefined")
-    .split(" "),
-);
-
-/**
- * The file name of an imported module without its extension. One file can be
- * imported as `@/lib/store` and as `../lib/store.ts`, so the folders are left out.
- */
-function moduleFileName(source: unknown): string {
-  const path = exportName(source) ?? "";
-  const names = path.replace(/[?#].*$/, "").split("/")
-    .map((name) => name.replace(/\.(?:[cm]?[jt]sx?|mdx?|json)$/, ""));
-  return names.findLast((name) => name !== "" && name !== "index") ?? path;
-}
-
-/** What a part of a module declares for the whole module, and what it uses. */
-function moduleNamesOf(
-  part: Node,
-  jsxNames: string[],
-  excluded: WeakSet<Node>,
-): { names: string[]; used: string[] } {
-  if (part.type === "ImportDeclaration") {
-    // Two imports from one module share what that module holds.
-    return { names: importedBindings(part), used: [`from ${moduleFileName(part.source)}`] };
-  }
-  const names = declaredNames([isNode(part.declaration) ? part.declaration : part]);
-  const used = [...freeReferencedIdentifiers({ type: "Program", body: [part] }, excluded)];
-  walk(part, (node) => {
-    if (/^JSX(Element|Fragment)$/.test(node.type)) used.push(...jsxNames);
-  });
-  walk(part, (node) => {
-    if (isOwnScope(node)) return false;
-    if (node.kind === "var") names.push(...declaredNames([node]));
-  });
-  return { names, used };
-}
-
-/**
- * The names of the declarations in `candidates` that use something the
- * remaining code uses too, directly or through other declarations. Evaluating
- * such a declaration can change what the page reads, so it has to stay.
- */
-function namesThatShareState(
-  body: Node[],
-  candidates: ModuleScopeDecl[],
-  hookClosure: Set<string>,
-  jsxNames: string[],
-  excluded: WeakSet<Node>,
-): Set<string> {
-  const found = new Set<string>();
-  if (candidates.length === 0) return found;
-  const droppable = new Set(
-    analyzeModuleScopeDeclarations(body).declarations.map(({ statement }) => statement),
-  );
-  const parts = body.flatMap((statement) =>
-    (statement.type === "VariableDeclaration"
-      ? declaratorsOf(statement).map((declarator) => ({ ...statement, declarations: [declarator] }))
-      : [statement]).map((part) => ({
-        ...moduleNamesOf(part, jsxNames, excluded),
-        mayGo: droppable.has(statement) || statement.type === "ImportDeclaration",
-      }))
-  );
-  const uses = new Map<string, Set<string>>();
-  for (const { names, used } of parts) {
-    for (const name of names) uses.set(name, new Set([...uses.get(name) ?? [], ...used]));
-  }
-  const reach = (names: Iterable<string>): Set<string> => {
-    const reached = new Set(names);
-    // A set also visits what is added to it on the way.
-    for (const name of reached) uses.get(name)?.forEach((used) => reached.add(used));
-    return reached;
-  };
-  const closure = reach(hookClosure);
-  const staying = parts.filter(({ names, mayGo }) =>
-    !mayGo || !names.some((name) => closure.has(name))
-  );
-  const live = reach([
-    ...SHARED_GLOBALS,
-    ...staying.flatMap(({ names, used }) => [...names, ...used]),
-  ]);
-  const isShared = (name: string): boolean =>
-    live.has(name) && (uses.has(name) || !BUILT_INS.has(name));
-  const waiting = candidates.map(({ names }) => ({ names, used: reach(names) }));
-  for (;;) {
-    const next = waiting.findIndex(({ used }) => [...used].some(isShared));
-    if (next < 0) return found;
-    const [{ names, used }] = waiting.splice(next, 1) as [typeof waiting[number]];
-    for (const name of names) found.add(name);
-    for (const name of used) live.add(name);
   }
 }
 
@@ -2716,6 +2648,27 @@ class ServerExportStripError extends Error {
     );
     this.name = "ServerExportStripError";
   }
+}
+
+/**
+ * The end of a path, which names the file without the folders of the server.
+ * An absolute path loses its drive or host, and its first folder, also when it is short.
+ */
+function logName(filePath: string | undefined): string | undefined {
+  if (filePath === undefined) return undefined;
+  const parts = filePath.split(/[\\/]+/).filter(Boolean);
+  let root = /^[\\/]/.test(filePath) ? 1 : 0;
+  if (/^(?:[a-z]:|[\\/]{2})/i.test(filePath)) root = 2;
+  return parts.slice(Math.min(root, parts.length - 1)).slice(-3).join("/");
+}
+
+/** Whether printing a node leaves out a decorator: that of a parameter with a type and a default value. */
+function losesDecorators(root: Node): boolean {
+  let found = false;
+  walk(root, (node) => {
+    found ||= node.type === "AssignmentPattern" && nodesOf([node.left]).some(nodeHasDecorators);
+  });
+  return found;
 }
 
 /** Exports of a content page that the framework reads. */
@@ -2856,6 +2809,12 @@ export async function stripServerOnlyExports(
 
   const { ast, stubs } = await parseModule(parser, code, filePath, options);
   let body = bodyOf(ast);
+  if (options.dropServerDestructuring === true && body.some(losesDecorators)) {
+    throw new ServerExportStripError(
+      filePath,
+      "a parameter with a type and a default value has a decorator",
+    );
+  }
 
   const isContent = /\.mdx?$/i.test(filePath ?? "");
   if (isContent) body = splitExportedDeclarations(body);
@@ -2891,8 +2850,7 @@ export async function stripServerOnlyExports(
     logger.warn(
       "A server data function shares a value with browser code, so that value is sent to the browser. " +
         "Declare the function on its own to keep it on the server.",
-      // The end of the path names the file without the folders of the server.
-      { file: filePath?.split(/[\\/]/).slice(-3).join("/") },
+      { file: logName(filePath) },
     );
   }
 
@@ -2924,7 +2882,10 @@ export async function stripServerOnlyExports(
         pinned,
         (names) =>
           options.dropServerDestructuring === true || names.some((name) => forwarded.has(name)),
-        [...assigned, ...forwarded, ...declaredNames(contentExports.values())],
+        {
+          seemUsed: [...assigned, ...forwarded, ...declaredNames(contentExports.values())],
+          keepSetup: options.dropServerDestructuring === true,
+        },
       )
         .map((statement) => exports.get(statement) ?? statement),
       clauses,
@@ -2939,6 +2900,30 @@ export async function stripServerOnlyExports(
   if (isContent) bodyOf(ast).forEach(dropComments);
   const generated = await parser.generate(ast);
   return dropSourceMapSuffix(generated.code);
+}
+
+/**
+ * Like {@link stripServerOnlyExports}, for code that the browser also gets when
+ * it cannot be taken apart. Such code stays as it is, and the log names the file.
+ */
+export async function stripServerOnlyExportsWhereSupported(
+  code: string,
+  filePath: string,
+  options: StripServerOnlyExportsOptions,
+): Promise<string> {
+  try {
+    return await stripServerOnlyExports(code, filePath, options);
+  } catch (error) {
+    const isUnsupported = error instanceof ServerExportStripError ||
+      isVeryfrontError(error) && error.slug === SERVER_ONLY_IN_CLIENT.slug;
+    if (!isUnsupported || !tryResolve<CodeParser>("CodeParser")) throw error;
+    logger.warn(
+      "The server data functions of a module could not be left out of its browser code. " +
+        "Declare each one as `export async function` to keep it on the server.",
+      { file: logName(filePath) },
+    );
+    return code;
+  }
 }
 
 export const browserServerExportsStripPlugin: TransformPlugin = {

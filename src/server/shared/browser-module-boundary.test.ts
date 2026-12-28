@@ -11,7 +11,9 @@ import type {
 } from "#veryfront/extensions/parser/index.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { inspectBrowserModuleBoundary } from "./browser-module-boundary.ts";
+import { __subscribeLogRecordEmitter } from "#veryfront/utils/logger/logger.ts";
+import { inspectBrowserModuleBoundary, stripServerFunctions } from "./browser-module-boundary.ts";
+import { getBrowserPageCode } from "./page-module-source.ts";
 
 const babelParser = tryResolve<CodeParser>("CodeParser");
 if (!babelParser) throw new Error("CodeParser test setup failed");
@@ -188,5 +190,56 @@ describe("server/shared/browser-module-boundary", () => {
     for (const { path, source } of sources) {
       assertEquals(await inspectBrowserModuleBoundary(source, path), null);
     }
+  });
+
+  it("serves a module unchanged when its data functions cannot be taken out", async () => {
+    const helper = `Object.defineProperty`;
+    const code = `var dp = ${helper};
+var dp = ${helper};
+var __name = (target, value) => dp(target, "name", { value, configurable: true });
+const load = () => 1;
+__name(load, "load");
+export function getServerData() { return load(); }
+export default function Page() { return null; }`;
+
+    const decorated = `class Shop { open(@log name: string = "x") { return name; } }
+export function getServerData() { return 1; }
+export default function Page() { return new Shop().open(); }`;
+
+    for (const source of [code, decorated]) {
+      assertEquals(await stripServerFunctions(source, "/project/app/page.tsx"), source);
+    }
+    assertEquals(
+      await getBrowserPageCode({ slug: "text", code, type: "mdx" }),
+      code,
+    );
+  });
+
+  it("names a module in the log without the folders of the server", async () => {
+    const code = `class Shop { open(@log name: string = "x") { return name; } }
+export function getServerData() { return 1; }`;
+    const files: unknown[] = [];
+    const unsubscribe = __subscribeLogRecordEmitter((record) => files.push(record.context?.file));
+    try {
+      await stripServerFunctions(code, "/app/helpers.ts");
+      await stripServerFunctions(code, "C:\\app\\helpers.ts");
+      await stripServerFunctions(code, "/page.tsx");
+      await stripServerFunctions(code, "\\\\host\\share\\page.tsx");
+      await stripServerFunctions(code, "/srv/data/shop/app/cart/page.tsx");
+      await stripServerFunctions(code, "app/helpers.ts");
+      await getBrowserPageCode({ slug: "users/ada", code, type: "mdx" });
+    } finally {
+      unsubscribe();
+    }
+
+    assertEquals(files, [
+      "helpers.ts",
+      "helpers.ts",
+      "page.tsx",
+      "page.tsx",
+      "app/cart/page.tsx",
+      "app/helpers.ts",
+      "page.mdx",
+    ]);
   });
 });

@@ -402,6 +402,66 @@ describe("server/services/static/static-file.service", () => {
   });
 
   describe("resolveFile", () => {
+    for (
+      const mode of [
+        { name: "preview", isPreviewMode: true, isLocalProject: false },
+        { name: "release", isPreviewMode: false, isLocalProject: false },
+        { name: "local", isPreviewMode: false, isLocalProject: true },
+      ]
+    ) {
+      for (
+        const source of mode.isLocalProject
+          ? ["public"] as const
+          : ["public", "dist", "manifest"] as const
+      ) {
+        it(`applies static address policy for ${mode.name} ${source}`, async () => {
+          const paths = [
+            "/.notes",
+            "/sub/.draft",
+            "/.cache/config",
+            "/.x.json",
+            "/%2enotes",
+            "/sub%2f%2edraft",
+            "/%252enotes",
+            "/.well-known/.draft",
+            "/.veryfront/other.txt",
+            "/.veryfront/optimized-images/.draft/photo.webp",
+          ];
+          for (const path of paths) {
+            StaticFileService.clearCache();
+            const root = source === "public" ? "/project/public" : "/project/dist";
+            const files = new Map([[root + path, new TextEncoder().encode("fixture")]]);
+            if (source === "manifest") {
+              files.set(
+                "/project/dist/_veryfront/manifest.json",
+                new TextEncoder().encode(
+                  JSON.stringify({ routes: [{ chunks: [path] }] }),
+                ),
+              );
+            }
+            const service = new StaticFileService(createMockFsRepo(files));
+            assertEquals(await service.resolveFile(path, makeOptions(mode)), null, path);
+          }
+        });
+      }
+    }
+
+    it("keeps public metadata and generated image addresses available", async () => {
+      for (
+        const path of [
+          "/.well-known/security.txt",
+          "/.veryfront/optimized-images/photo-320w.webp",
+          "/images/photo.v2.webp",
+        ]
+      ) {
+        const data = new TextEncoder().encode("fixture");
+        const service = new StaticFileService(
+          createMockFsRepo(new Map([["/project/public" + path, data]])),
+        );
+        assertEquals((await service.resolveFile(path, makeOptions()))?.data, data, path);
+      }
+    });
+
     it("serves public files locally without validating an unused embedded output", async () => {
       const data = new TextEncoder().encode("public");
       const service = new StaticFileService(
