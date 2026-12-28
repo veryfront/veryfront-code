@@ -78,8 +78,8 @@ export function rethrowProjectBoundaryViolation(error: unknown): void {
   if (error instanceof ProjectBoundaryViolationError) throw error;
 }
 
-/** The order in which the server renderer looks for a folder's index file. */
-const INDEX_EXTENSIONS = [".tsx", ".ts", ".jsx", ".js"];
+/** The order in which the server renderer looks for a module's file and a folder's index file. */
+const MODULE_EXTENSIONS = [".tsx", ".ts", ".jsx", ".js"];
 
 async function canonicalPathIfPresent(path: string): Promise<string | null> {
   try {
@@ -212,18 +212,15 @@ export async function createProjectSourceSnapshot(
     });
   }
 
-  /** The first path that can be read. A failed read counts only when no other path can be. */
+  /** The first path that can be read. A path that fails for now is never skipped. */
   async function firstReadable(paths: string[]): Promise<string | null> {
-    let failure: { error: unknown } | undefined;
     for (const path of paths) {
       try {
         return (await read(path)).logicalPath;
       } catch (error) {
-        rethrowProjectBoundaryViolation(error);
-        if (!isNotFoundError(error) && !isDirectoryError(error)) failure ??= { error };
+        if (!isNotFoundError(error) && !isDirectoryError(error)) throw error;
       }
     }
-    if (failure) throw failure.error;
     return null;
   }
 
@@ -254,19 +251,21 @@ export async function createProjectSourceSnapshot(
     if (readable !== null && !isAmbiguous) return readable;
 
     const stem = stripKnownExtension(path, READ_OPERATION_EXTENSION_PRIORITY);
-    if (readable !== null) {
-      const names = await listFiles(pathHelper.dirname(path));
-      if (names.has(pathHelper.basename(path))) return path;
-      const read = READ_OPERATION_EXTENSION_PRIORITY.find((extension) =>
-        names.has(pathHelper.basename(stem) + extension)
-      );
-      return read === undefined ? path : stem + read;
+    if (readable === null && stem === path) {
+      const names = await listFiles(path);
+      const index = MODULE_EXTENSIONS.find((extension) => names.has(`index${extension}`));
+      return index === undefined ? null : pathHelper.join(path, `index${index}`);
     }
+    // TypeScript lets `x.js` name the file `x.ts`. Other endings name one file.
+    if (readable === null && !/\.jsx?$/.test(path)) return null;
 
-    if (stem !== path) return null;
-    const names = await listFiles(path);
-    const index = INDEX_EXTENSIONS.find((extension) => names.has(`index${extension}`));
-    return index === undefined ? null : pathHelper.join(path, `index${index}`);
+    const names = await listFiles(pathHelper.dirname(path));
+    if (names.has(pathHelper.basename(path))) return readable;
+    const extensions = readable === null ? MODULE_EXTENSIONS : READ_OPERATION_EXTENSION_PRIORITY;
+    const extension = extensions.find((candidate) =>
+      names.has(pathHelper.basename(stem) + candidate)
+    );
+    return extension === undefined ? readable : stem + extension;
   }
 
   const located = new Map<string, Promise<string | null>>();

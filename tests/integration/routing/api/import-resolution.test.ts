@@ -208,9 +208,16 @@ export function GET() { return new Response(String(same.n)); }`,
     assertEquals(await answer(await hostedProject(files)), "no ending");
   });
 
-  it("loads the TypeScript source for a .js import of a hosted project", async () => {
-    const files = { [ROUTE]: routeFor("@/lib/typed.js"), "lib/typed.ts": TYPED("typed") };
-    assertEquals(await answer(await hostedProject(files)), "typed");
+  it("loads the TypeScript file that a .js import names", async () => {
+    for (const ending of [".ts", ".tsx"]) {
+      const files = { [ROUTE]: routeFor("@/lib/typed.js"), [`lib/typed${ending}`]: TYPED(ending) };
+      assertEquals(await answer(await hostedProject(files)), ending);
+      assertEquals(await answer(await hostedProject(files, { exactReads: true })), ending);
+      assertEquals(await answer(await localProject(files)), ending);
+      const both = { ...files, "lib/typed.js": PLAIN("js") };
+      assertEquals(await answer(await hostedProject(both)), "js");
+      assertEquals(await answer(await localProject(both)), "js");
+    }
   });
 
   it("prepares the same imports for the project's worker", async () => {
@@ -278,6 +285,21 @@ export function GET() { return new Response(String(same.n)); }`,
       adapter.fs.readDir = readDir;
       assertEquals(await answer(project), "second try");
     }
+  });
+
+  it("does not take the next file when reading one fails", async () => {
+    const files = {
+      [ROUTE]: routeFor("@/lib/x"),
+      "lib/x.ts": PLAIN("first"),
+      "lib/x.tsx": PLAIN("second"),
+    };
+    const project = await hostedProject(files, { exactReads: true });
+    const readFile = project.adapter.fs.readFile;
+    project.adapter.fs.readFile = (path) =>
+      path.endsWith("lib/x.ts") ? Promise.reject(new Error("connection lost")) : readFile(path);
+    await assertRejects(() => answer(project), Error, "connection lost");
+    project.adapter.fs.readFile = readFile;
+    assertEquals(await answer(project), "first");
   });
 
   it("does not take a folder's index file when reading the file itself failed", async () => {
