@@ -962,7 +962,7 @@ function emptyHookAssignments(body: Node[], targets: Set<string>, stub: Node): b
   for (const { node, target, value } of assignments) {
     const pattern = node[target];
     // A pattern can hold code too, in its defaults.
-    if (isNode(pattern) && /Pattern$/.test(pattern.type)) {
+    if (isNode(pattern) && pattern.type.endsWith("Pattern")) {
       node[target] = { type: "Identifier", name: patternBoundNames(pattern)[0] };
     }
     node[value] = structuredClone(stub);
