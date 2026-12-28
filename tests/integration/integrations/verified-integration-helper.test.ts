@@ -17,6 +17,7 @@ import {
   runWithRemoteIntegrationToolDiscoveryScope,
 } from "#veryfront/integrations/remote-tools.ts";
 import { logger } from "#veryfront/utils/logger/logger.ts";
+import { apiTokenBinding } from "#veryfront/agent/service/token-binding.test-helpers.ts";
 import { redactSensitive } from "#veryfront/utils/logger/redact.ts";
 import { runWithVerifiedIntegrationHelper } from "#veryfront/integrations/verified-integration-helper-context.ts";
 import { verifyIntegrationHelperCredential } from "#veryfront/knowledge/hosted-runtime-lookup.ts";
@@ -30,8 +31,12 @@ const RUN_SCOPES = ["projects:read", "files:read", "integrations:read", "integra
 const HELPER_SCOPES = ["projects:read", "integrations:read", "integrations:write"];
 
 function token(overrides: Record<string, unknown> = {}) {
-  const header = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT" })).toString("base64url");
+  // Stamped like the API: the run binding for a project-scoped service account.
+  const binding = apiTokenBinding(overrides.tokenUse ?? "project_scoped_service_account");
+  const header = Buffer.from(JSON.stringify({ alg: "RS256", typ: binding?.type ?? "JWT" }))
+    .toString("base64url");
   const payload = Buffer.from(JSON.stringify({
+    ...(binding ? { aud: binding.audience } : {}),
     userId: "server-1",
     serviceAccountId: "server-1",
     actorType: "service_account",

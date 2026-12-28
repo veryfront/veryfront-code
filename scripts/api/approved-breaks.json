@@ -234,6 +234,16 @@
     }
   },
   {
+    "reason": "ChatContextProvider is a component that also clears an outer Chat.Root's row context, so transcript rows under a nested provider read the nearest chat.",
+    "migration": "Pass a value typed as ChatContextValue and children; the provider no longer accepts arbitrary props.",
+    "breaks": [
+      "./chat#ChatContextProvider changed"
+    ],
+    "digests": {
+      "./chat#ChatContextProvider changed": "2c84127c01ed"
+    }
+  },
+  {
     "reason": "One name for each setting: the types drop the earlier names, and the runtime still reads them.",
     "migration": "Use the name in the changelog table: signal, apiUrl, authToken, avatarUrl, eagerSkills, getRun and the others.",
     "breaks": [
