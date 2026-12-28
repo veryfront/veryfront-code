@@ -95,6 +95,8 @@ const LAYOUT_EXTENSIONS = ["mdx", "md", "tsx", "jsx", "ts", "js"];
 const LAYOUT_FILE = /(?:^|\/)layout\.(?:mdx|md|tsx|jsx|ts|js)$/;
 const APP_ROUTER_FILE =
   /(?:^|\/)(?:page|layout|template|loading|error|global-error|not-found|default)\.(?:mdx|md|tsx|jsx|ts|js)$/;
+/** A folder in the App Router directory that holds no routes. */
+const PRIVATE_FOLDER = /(?:^|\/)_[^/]*\//;
 const MDX_PROJECT_DIR = "/project";
 const READ_CONCURRENCY = 16;
 const MAX_CACHED_FILES = 20_000;
@@ -500,6 +502,18 @@ async function readFileImports(
   return imports;
 }
 
+interface ResolvedAddress {
+  files: string[];
+  /** The folder of the address. A file can be found in another folder than the address names. */
+  folder: string;
+}
+
+const NO_FILES: ResolvedAddress = Object.freeze({ files: [], folder: "" });
+
+function parentFolder(path: string): string {
+  return path.slice(0, Math.max(0, path.lastIndexOf("/")));
+}
+
 /**
  * Files one address may be answered with: the named file and the lookup's choice.
  * Browsers read a name that ends in a slash as a folder, even next to a file with
@@ -509,15 +523,20 @@ function resolveAddress(
   address: string,
   paths: ReadonlySet<string>,
   audience: Audience,
-): string[] {
+): ResolvedAddress {
   const name = address.replace(/[?#].*$/s, "").replace(/^\/?_vf_modules\//, "")
     .replace(/^\/+/, "");
   const path = normalizeLogicalPath(name);
-  if (!path || path.startsWith("_veryfront/") || path.startsWith("_cross/")) return [];
-  if (!/(?:^|\/)\.{0,2}$/.test(name)) return findFiles(path, paths);
+  if (!path || path.startsWith("_veryfront/") || path.startsWith("_cross/")) return NO_FILES;
+  if (!/(?:^|\/)\.{0,2}$/.test(name)) {
+    return { files: findFiles(path, paths), folder: parentFolder(path) };
+  }
 
   const files = findFiles(`${path}/index`, paths);
-  return audience === "server" ? [...files, ...findFiles(path, paths)] : files;
+  return {
+    files: audience === "server" ? [...files, ...findFiles(path, paths)] : files,
+    folder: path,
+  };
 }
 
 function findFiles(path: string, paths: ReadonlySet<string>): string[] {
@@ -545,16 +564,16 @@ function resolveImport(
   paths: ReadonlySet<string>,
   aliases: ReadonlyMap<string, string>,
   audience: Audience,
-): string[] {
-  if (specifier.length > MAX_SPECIFIER_LENGTH) return [];
-  let mapped: string[] = [];
+): ResolvedAddress {
+  if (specifier.length > MAX_SPECIFIER_LENGTH) return NO_FILES;
+  let mapped = NO_FILES;
   const alias = resolveProjectImportAlias(specifier, aliases, new Set(), (address) => {
     mapped = resolveAddress(address, paths, audience);
-    return mapped[0] ?? null;
+    return mapped.files[0] ?? null;
   });
   if (alias.matched) return mapped;
   const address = normalizeProjectSpecifier(specifier, importer);
-  return address === null ? [] : resolveAddress(address, paths, audience);
+  return address === null ? NO_FILES : resolveAddress(address, paths, audience);
 }
 
 const EXTERNAL_ADDRESS = /^(?:(?:https?|npm|node|jsr|data|bun):|\/\/)/i;
@@ -705,14 +724,16 @@ export async function collectBrowserModules(input: BrowserModuleInput): Promise<
 
 class BrowserModuleCollector {
   readonly #browser = new Set<string>();
-  readonly #server = new Set<string>();
+  /** Files with `use server`, which the browser never loads. */
+  readonly #serverOnly = new Set<string>();
   readonly #contents = new Map<string, Promise<string | null>>();
   readonly #input: BrowserModuleInput;
   readonly #paths: ReadonlySet<string>;
   #aliases: ReadonlyMap<string, string> = new Map();
   #scopes: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map();
   readonly #scopedAliases = new Map<string, ReadonlyMap<string, string>>();
-  #queue: Array<{ path: string; audience: Audience }> = [];
+  #queue: Array<{ path: string; audience: Audience; folder: string }> = [];
+  readonly #followed = new Set<string>();
   #complete = true;
   #hasComputedImport = false;
 
@@ -733,7 +754,10 @@ class BrowserModuleCollector {
     while (this.#queue.length > 0) {
       const batch = this.#queue;
       this.#queue = [];
-      await forEachLimited(batch, ({ path, audience }) => this.#follow(path, audience));
+      await forEachLimited(
+        batch,
+        ({ path, audience, folder }) => this.#follow(path, audience, folder),
+      );
     }
     return {
       paths: this.#browser,
@@ -749,7 +773,7 @@ class BrowserModuleCollector {
     const pages: string[] = [];
     for (const path of this.#paths) {
       const appPath = configuredRoutePath(path, directories, "app");
-      if (appPath !== null && APP_ROUTER_FILE.test(appPath)) {
+      if (appPath !== null && APP_ROUTER_FILE.test(appPath) && !PRIVATE_FOLDER.test(appPath)) {
         this.#add(path, rscEnabled ? "server" : "browser");
         pages.push(path);
         continue;
@@ -797,17 +821,26 @@ class BrowserModuleCollector {
     if (layout !== null) this.#addNamedLayout(layout);
   }
 
-  #add(path: string, audience: Audience): void {
+  /**
+   * Add a file and queue it, so that its imports are followed. The browser resolves
+   * them from the address it asked for, which can be in another `folder`.
+   */
+  #add(path: string, audience: Audience, folder = parentFolder(path)): void {
     if (!this.#paths.has(path)) return;
-    const isScript = SCRIPT_FILE.test(path);
-    if (audience === "server") {
-      if (!isScript || this.#server.has(path)) return;
-      this.#server.add(path);
-    } else {
-      if (this.#browser.has(path) || this.#isProtected(path)) return;
+    if (audience === "browser") {
+      if (this.#serverOnly.has(path) || this.#isProtected(path)) return;
       this.#browser.add(path);
     }
-    if (isScript) this.#queue.push({ path, audience });
+    if (!SCRIPT_FILE.test(path)) return;
+    this.#enqueue(path, audience, parentFolder(path));
+    if (audience === "browser") this.#enqueue(path, audience, folder);
+  }
+
+  #enqueue(path: string, audience: Audience, folder: string): void {
+    const key = `${audience}\0${path}\0${folder}`;
+    if (this.#followed.has(key)) return;
+    this.#followed.add(key);
+    this.#queue.push({ path, audience, folder });
   }
 
   #isProtected(path: string): boolean {
@@ -847,7 +880,7 @@ class BrowserModuleCollector {
   }
 
   /** Add the files that one file imports. */
-  async #follow(path: string, audience: Audience): Promise<void> {
+  async #follow(path: string, audience: Audience, folder: string): Promise<void> {
     const source = await this.#read(path);
     if (source === null) return;
     if (audience === "server" && hasUseClientDirective(source, path)) {
@@ -855,23 +888,28 @@ class BrowserModuleCollector {
       return;
     }
     if (audience === "browser" && hasUseServerDirective(source)) {
+      this.#serverOnly.add(path);
       this.#browser.delete(path);
       return;
     }
 
     const imports = await this.#readImports(source, path, audience);
-    if (imports) this.#addImports(imports, path, audience);
+    if (!imports) return;
+    const name = path.slice(path.lastIndexOf("/") + 1);
+    this.#addImports(imports, folder ? `${folder}/${name}` : name, audience);
   }
 
-  #addImports(imports: FileImports, path: string, audience: Audience): void {
-    const aliases = this.#aliasesFor(`${MODULE_ROOT}${path.replace(/\.(?:tsx?|jsx|mdx)$/, ".js")}`);
+  #addImports(imports: FileImports, address: string, audience: Audience): void {
+    const aliases = this.#aliasesFor(
+      `${MODULE_ROOT}${address.replace(/\.(?:tsx?|jsx|mdx)$/, ".js")}`,
+    );
     for (const specifier of [...imports.specifiers, ...imports.named]) {
-      const files = resolveImport(specifier, path, this.#paths, aliases, audience);
-      for (const target of files) this.#add(target, audience);
+      const { files, folder } = resolveImport(specifier, address, this.#paths, aliases, audience);
+      for (const target of files) this.#add(target, audience, folder);
     }
     let hasComputedImport = imports.unknown > 0;
     for (const prefix of new Set(imports.prefixes)) {
-      const files = resolvePrefix(prefix, path, this.#paths, aliases);
+      const files = resolvePrefix(prefix, address, this.#paths, aliases);
       if (files !== null) hasComputedImport = true;
       for (const target of files ?? []) this.#add(target, audience);
     }
@@ -893,9 +931,8 @@ class BrowserModuleCollector {
     for (const name of new Set(addresses)) {
       const address = resolveBrowserAddress(name, aliases);
       if (address === null) continue;
-      for (const target of resolveAddress(address, this.#paths, "browser")) {
-        this.#add(target, "browser");
-      }
+      const { files, folder } = resolveAddress(address, this.#paths, "browser");
+      for (const target of files) this.#add(target, "browser", folder);
     }
   }
 

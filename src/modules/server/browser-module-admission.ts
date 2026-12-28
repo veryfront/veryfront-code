@@ -154,7 +154,8 @@ export function classifyBrowserModuleSourcePath(
   options: BrowserModuleSourcePolicyOptions = {},
 ): BrowserModuleSourcePolicy {
   const path = normalizeRelativePath(logicalPath.replace(/[?#].*$/s, ""), true);
-  if (path === null || path === "") {
+  // File adapters read `@/lib/a.ts` as `lib/a.ts`, so it is not the path of a file.
+  if (path === null || path === "" || path === "@" || path.startsWith("@/")) {
     return {
       canonicalPath: path,
       protectionReason: "invalid-path",

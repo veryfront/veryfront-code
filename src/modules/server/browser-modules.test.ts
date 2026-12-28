@@ -126,6 +126,51 @@ describe("browser modules", () => {
     }
   });
 
+  it("follows relative imports from the address that the browser asks for", async () => {
+    const files = {
+      "pages/index.tsx": `import { b } from "../components/Button"; export default () => b;`,
+      "Button.ts": `import { dep } from "./dep"; export const b = dep;`,
+      "dep.ts": `export const dep = 1;`,
+      "components/dep.ts": `import { a } from "./a"; export const dep = a;`,
+      "components/a.ts": `export const a = 1;`,
+      "a.ts": `export const a = 1;`,
+    };
+    assertEquals(await collectPaths(files), [
+      "Button.ts",
+      "components/a.ts",
+      "components/dep.ts",
+      "dep.ts",
+      "pages/index.tsx",
+    ]);
+  });
+
+  it("never lists a file with a server directive", async () => {
+    const files = {
+      "pages/index.tsx":
+        `import "../lib/act"; import "../lib/b"; import "../components/act"; export default () => null;`,
+      "lib/act.ts": `"use server"; export async function act() {}`,
+      "act.ts": `"use server"; export async function act() {}`,
+      "lib/b.ts": `import "./c";`,
+      "lib/c.ts": `import "./act"; import "../components/act";`,
+    };
+    assertEquals(await collectPaths(files), ["lib/b.ts", "lib/c.ts", "pages/index.tsx"]);
+  });
+
+  it("lists App Router files outside private folders", async () => {
+    const files = {
+      "app/page.tsx": `import { part } from "./_parts/part"; export default () => part;`,
+      "app/(shop)/@cart/page.tsx": `export default () => null;`,
+      "app/_parts/part.ts": `export const part = 1;`,
+      "app/_parts/page.tsx": `export default () => null;`,
+      "app/blog/_parts/deep/layout.tsx": `export default () => null;`,
+    };
+    assertEquals(await collectPaths(files), [
+      "app/(shop)/@cart/page.tsx",
+      "app/_parts/part.ts",
+      "app/page.tsx",
+    ]);
+  });
+
   it("lists no server files for module addresses that code completes", async () => {
     const files = [
       "agents/a.ts",

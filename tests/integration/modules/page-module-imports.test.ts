@@ -292,6 +292,53 @@ describe("modules that pages import", () => {
     }
   });
 
+  it("answers a repeated alias with 404", async () => {
+    const dir = await Deno.realPath(await makeTempDir({ prefix: "vf-page-imports-" }));
+    try {
+      const files = {
+        "pages/index.tsx": `export default ({ path }) => <i onClick={() => import(path)} />;`,
+        "lib/a.ts": `export const a = 1;`,
+        "agents/a.ts": `export const a = 1;`,
+        "pages/api/a.ts": `export const a = 1;`,
+      };
+      for (const [path, content] of Object.entries(files)) {
+        // Hosted projects read `@/lib/a.ts` as `lib/a.ts`. The second copy stands in for that.
+        for (const file of [`${dir}/${path}`, `${dir}/@/${path}`]) {
+          await Deno.mkdir(file.replace(/\/[^/]+$/, ""), { recursive: true });
+          await Deno.writeTextFile(file, content);
+        }
+      }
+      for (
+        const [path, expected] of [
+          ["lib/a.js", 200],
+          ["@/lib/a.js", 200],
+          ["@/agents/a.js", 404],
+          ["@/@/lib/a.js", 404],
+          ["@/@/agents/a.js", 404],
+          ["@/@/pages/api/a.js", 404],
+          ["@//@/agents/a.js", 404],
+          ["components/@/agents/a.js", 404],
+          ["lib/@/agents/a.js", 404],
+        ] as const
+      ) {
+        const response = await serveModule(new Request(`http://localhost/_vf_modules/${path}`), {
+          projectId: "repeated-alias",
+          projectDir: dir,
+          adapter: denoAdapter,
+          dev: false,
+          mode: "preview",
+          isLocalProject: false,
+          isProxyMode: true,
+          config: {} as VeryfrontConfig,
+        });
+        await response.body?.cancel();
+        assertEquals([path, response.status], [path, expected]);
+      }
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
+  });
+
   it("serves files that a page imports from a nested dist folder", async () => {
     const dir = await Deno.realPath(await makeTempDir({ prefix: "vf-page-imports-" }));
     try {

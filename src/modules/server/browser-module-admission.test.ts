@@ -24,6 +24,14 @@ describe("browser module admission", () => {
     }
   });
 
+  it("accepts no path that still has an alias", () => {
+    for (const path of ["@/lib/a.ts", "/@//lib/a.ts", "./@/lib/a.ts", "x/../@/lib/a.ts", "@"]) {
+      assertEquals(classifyBrowserModuleSourcePath(path).protectionReason, "invalid-path", path);
+      assertEquals(isProtectedBrowserModulePath(path), true, path);
+    }
+    assertEquals(isProtectedBrowserModulePath("lib/@/a.ts"), false);
+  });
+
   it("protects hidden project paths", () => {
     for (
       const path of [
