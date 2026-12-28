@@ -113,7 +113,22 @@ describe("server/handlers/request/ssr/ssr.handler", () => {
       assertEquals(result.response, undefined);
     });
 
-    it("still renders dot-segment paths outside production", async () => {
+    it("continues for dot-segment paths in a hosted Preview", async () => {
+      const handler = new SSRHandler(createMockSSRService());
+      const ctx = makeCtx({ isLocalProject: false, resolvedEnvironment: "preview" });
+      for (const pathname of ["/.veryfront/notes", "/.notes", "/docs/.draft/page"]) {
+        const result = await handler.handle(new Request(`http://localhost${pathname}`), ctx);
+        assertEquals(result.continue, true, pathname);
+        assertEquals(result.response, undefined, pathname);
+      }
+      const shown = await handler.handle(
+        new Request("http://localhost/.well-known/security"),
+        ctx,
+      );
+      assertEquals(shown.response?.status, 200);
+    });
+
+    it("still renders dot-segment paths in local development", async () => {
       const handler = new SSRHandler(createMockSSRService());
       const req = new Request("http://localhost/.veryfront/secrets");
       const ctx = makeCtx({
@@ -128,7 +143,7 @@ describe("server/handlers/request/ssr/ssr.handler", () => {
         },
       });
       const result = await handler.handle(req, ctx);
-      assertEquals(result.response?.status, 200, "dot routes must still render outside production");
+      assertEquals(result.response?.status, 200, "dot routes must still render locally");
     });
 
     it("continues for /_veryfront/ deeply nested paths", async () => {

@@ -639,16 +639,22 @@ describe("server/handlers/request/module/data-endpoint-handler", () => {
       );
     });
 
-    it("refuses a dot-segment slug in production instead of rendering it", async () => {
-      const ctx = { ...makeCtx("/project"), resolvedEnvironment: "production" } as HandlerContext;
-      const result = await slugFor("/_veryfront/data/.veryfront/secrets.json", ctx);
+    it("refuses a dot-segment slug on released sites and in hosted Previews", async () => {
+      for (const resolvedEnvironment of ["production", "preview"] as const) {
+        const ctx: HandlerContext = { ...makeCtx("/project"), resolvedEnvironment };
+        const result = await slugFor("/_veryfront/data/.veryfront/secrets.json", ctx);
 
-      assertEquals(result.slug, undefined);
-      assertEquals(result.status, 404);
+        assertEquals(result.slug, undefined, resolvedEnvironment);
+        assertEquals(result.status, 404, resolvedEnvironment);
+      }
     });
 
-    it("still renders a dot-segment slug outside production", async () => {
-      const ctx: HandlerContext = { ...makeCtx("/project"), resolvedEnvironment: "preview" };
+    it("still renders a dot-segment slug in local development", async () => {
+      const ctx: HandlerContext = {
+        ...makeCtx("/project"),
+        isLocalProject: true,
+        resolvedEnvironment: "preview",
+      };
       assertEquals(
         (await slugFor("/_veryfront/data/.veryfront/secrets.json", ctx)).slug,
         ".veryfront/secrets",

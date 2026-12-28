@@ -1,4 +1,5 @@
 import type { HandlerContext, HandlerResult } from "../../types.ts";
+import { shouldHideRoute } from "../route-visibility-policy.ts";
 import { computeEtag, hasMatchingEtag } from "../../utils/etag.ts";
 import { ResponseBuilder } from "#veryfront/security/index.ts";
 import { getRendererForProject } from "../../../shared/renderer-factory.ts";
@@ -37,6 +38,16 @@ export function handlePageModule(
           .replace(/\.js$/, "")
           .replace(/\/$/, "");
         const slug = slugPath || "index";
+
+        // Mirrors the SSR handler, which does not render the same slug.
+        if (shouldHideRoute(ctx, slug)) {
+          return respond(
+            ResponseBuilder.error(404, "Module not found", req, {
+              securityConfig: ctx.securityConfig,
+              corsConfig: ctx.securityConfig?.cors,
+            }),
+          );
+        }
 
         const requestUrl = new URL(req.url);
         const dependencyPinningSource = createHandlerDependencyPinningSource(ctx);

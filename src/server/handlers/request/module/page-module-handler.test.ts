@@ -288,6 +288,28 @@ describe("server/handlers/request/module/page-module-handler", () => {
     }
   });
 
+  it("answers 404 for a dot-segment slug outside local development", async () => {
+    const rendered: string[] = [];
+    setRendererInitializer(createInitializer((slug) => {
+      rendered.push(slug);
+      return Promise.reject(new Error("rendered"));
+    }));
+    const request = () => new Request("http://localhost/_veryfront/pages/.veryfront/notes.js");
+    for (const resolvedEnvironment of ["production", "preview"] as const) {
+      const response = await callPageModule(request(), {
+        ...makeCtx("/project"),
+        resolvedEnvironment,
+      });
+      await response.body?.cancel();
+      assertEquals(response.status, 404, resolvedEnvironment);
+    }
+    assertEquals(rendered, []);
+
+    const local = await callPageModule(request(), { ...makeCtx("/project"), isLocalProject: true });
+    await local.body?.cancel();
+    assertEquals(rendered, [".veryfront/notes"]);
+  });
+
   it("hides internal render error details from the client", async () => {
     setRendererInitializer(
       createInitializer(() => {

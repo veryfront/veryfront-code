@@ -1,7 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { isProductionMode, shouldHideRouteInProduction } from "./route-visibility-policy.ts";
+import { isProductionMode, shouldHideRoute } from "./route-visibility-policy.ts";
 import type { HandlerContext } from "../types.ts";
 
 function createContext(overrides: Partial<HandlerContext> = {}): HandlerContext {
@@ -59,13 +59,26 @@ describe("request route visibility policy", () => {
     assertEquals(isProductionMode(createContext()), false);
   });
 
-  it("hides dot-segment routes only in production", () => {
+  it("hides dot-segment routes on released sites and in hosted Previews", () => {
     const production = createContext({ requestContext: productionRequestContext });
     const preview = createContext({ requestContext: previewRequestContext });
 
-    assertEquals(shouldHideRouteInProduction(production, ".veryfront/secrets"), true);
-    assertEquals(shouldHideRouteInProduction(production, "docs/.draft/page"), true);
-    assertEquals(shouldHideRouteInProduction(production, "docs/public"), false);
-    assertEquals(shouldHideRouteInProduction(preview, ".veryfront/secrets"), false);
+    for (const ctx of [production, preview]) {
+      for (const slug of [".veryfront/notes", "docs/.draft/page", ".notes", "docs/%2edraft"]) {
+        assertEquals(shouldHideRoute(ctx, slug), true, slug);
+      }
+      for (const slug of ["", "docs/public", "items/record.v2"]) {
+        assertEquals(shouldHideRoute(ctx, slug), false, slug);
+      }
+    }
+    assertEquals(shouldHideRoute(preview, ".well-known/security"), false);
+  });
+
+  it("keeps dot-segment routes in local development", () => {
+    const local = createContext({
+      isLocalProject: true,
+      requestContext: previewRequestContext,
+    });
+    assertEquals(shouldHideRoute(local, ".veryfront/notes"), false);
   });
 });

@@ -6,13 +6,12 @@ export function isProductionMode(ctx: HandlerContext): boolean {
   return (ctx.resolvedEnvironment ?? ctx.requestContext?.mode) === "production";
 }
 
-/** Keep dot-prefixed route segments out of released rendering surfaces. */
-export function shouldHideRouteInProduction(
-  ctx: HandlerContext,
-  slug: string,
-): boolean {
-  return isProductionMode(ctx) &&
-    slug.split("/").some((segment) => segment.startsWith("."));
+/** Keep dot-prefixed route segments out of released sites and hosted Previews. */
+export function shouldHideRoute(ctx: HandlerContext, slug: string): boolean {
+  if (isProductionMode(ctx)) {
+    return isHiddenPath(slug) || slug.split("/").some((segment) => segment.startsWith("."));
+  }
+  return ctx.isLocalProject !== true && isHiddenPath(slug);
 }
 
 /**
