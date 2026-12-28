@@ -437,9 +437,9 @@ describe("HTMLGenerator helpers", () => {
           },
         }));
 
-        const data = html.match(
-          /<script id="veryfront-hydration-data" type="application\/json"[^>]*>([\s\S]*?)<\/script>/,
-        );
+        const data =
+          /<script id="veryfront-hydration-data" type="application\/json"[^>]*>([\s\S]*?)<\/script>/
+            .exec(html);
         assertExists(data?.[1]);
         const hydrationData = JSON.parse(data[1]);
         assertEquals(hydrationData.isolatedClientPage, true);
