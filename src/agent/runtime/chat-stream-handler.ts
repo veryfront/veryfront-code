@@ -47,7 +47,7 @@ import {
   parseToolInputObject,
   stripLeadingEmptyObjectPlaceholder,
 } from "../streaming/data-stream.ts";
-import { getToolDisplay, isDynamicTool } from "./tool-helpers.ts";
+import { getToolDisplay, isDynamicTool, UnknownConfiguredToolsError } from "./tool-helpers.ts";
 import type { ToolDisplay } from "#veryfront/tool/display.ts";
 import {
   getStreamErrorMessage,
@@ -261,6 +261,9 @@ function isStreamLifecycleFailure(error: unknown): error is StreamLifecycleFailu
 
 function resolveRuntimeFallbackErrorEvent(error: unknown): RuntimeStreamErrorEvent {
   try {
+    if (error instanceof UnknownConfiguredToolsError) {
+      return { type: "error", error: "An agent tool is not configured correctly." };
+    }
     return {
       type: "error",
       error: error instanceof Error ? error.message : String(error),
