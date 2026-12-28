@@ -655,6 +655,24 @@ describe("modules that pages import", () => {
     }
   });
 
+  it("reads module addresses that MDX joins from fixed parts", async () => {
+    const page = [
+      `<script type="module" src={"/_vf_modules/ui/" + "b.js"} />`,
+      ``,
+      "```js",
+      `import "@/ui/c.js";`,
+      "```",
+    ].join("\n");
+    assertEquals(
+      await collectPaths({
+        "pages/a.mdx": page,
+        "ui/b.ts": `export {};`,
+        "ui/c.ts": `export {};`,
+      }),
+      ["pages/a.mdx", "ui/b.ts"],
+    );
+  });
+
   it("follows imports in MDX expressions", async () => {
     assertEquals(
       await collectPaths({

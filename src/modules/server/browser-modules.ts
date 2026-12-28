@@ -96,6 +96,8 @@ const HTML_SCRIPT = /<script\b/gi;
 const HTML_SCRIPT_END = /<\\?\/script/gi;
 /** A compiled script element, up to its properties. */
 const JSX_SCRIPT = /["'`]script["'`]\s*,\s*(?=\{)/g;
+/** The inline scripts in page metadata, such as `scripts: [{ content: "..." }]`. */
+const METADATA_SCRIPTS = /\bscripts["']?\s*[:=]\s*(?=\[)/g;
 /** The fixed start of `import(`../widgets/${name}.js`)` or `import("../widgets/" + name)`. */
 const COMPUTED_IMPORT_START = /^\s*(?:`([^`$\\]*)\$\{|"([^"\\]*)"\s*\+)/;
 /** `import(`, `import.meta` or either with a comment or space in between. */
@@ -406,22 +408,40 @@ function fixedStart(pattern: string): string {
 
 type Range = readonly [start: number, end: number];
 
-/** The end of the object literal that starts at `start`. */
+/** The end of the object or array literal that starts at `start`. */
 function findObjectEnd(code: string, start: number): number {
+  const isArray = code[start] === "[";
+  const tokens = isArray ? /\\.|["'`[\]]/gs : /\\.|["'`{}]/gs;
+  const open = isArray ? "[" : "{";
   let depth = 0;
   let quote = "";
   // Escaped characters match as a pair, so an escaped quote is skipped.
-  for (const { 0: token, index } of code.slice(start).matchAll(/\\.|["'`{}]/gs)) {
+  for (const { 0: token, index } of code.slice(start).matchAll(tokens)) {
     if (quote) {
       if (token === quote) quote = "";
     } else if (/["'`]/.test(token)) quote = token;
-    else if (token === "{") depth++;
-    else if (token === "}" && --depth === 0) return start + index;
+    else if (token === open) depth++;
+    else if (!token.startsWith("\\") && --depth === 0) return start + index;
   }
   return start;
 }
 
-/** Find the text of script elements, both in HTML strings and compiled from JSX. */
+/** Find the literals that follow each match of a pattern. */
+function findLiterals(code: string, pattern: RegExp): Range[] {
+  const literals: Range[] = [];
+  let searched = 0;
+  for (const { 0: match, index } of code.matchAll(pattern)) {
+    if (index < searched) continue;
+    const start = index + match.length;
+    const end = findObjectEnd(code, start);
+    if (end === start) break;
+    literals.push([start, end]);
+    searched = end;
+  }
+  return literals;
+}
+
+/** Find the text of script elements in HTML strings, compiled JSX and page metadata. */
 function findScripts(code: string): Range[] {
   const scripts: Range[] = [];
   // Each part of the code is searched once: an element without an end is the last one.
@@ -434,16 +454,11 @@ function findScripts(code: string): Range[] {
     scripts.push([index, end]);
     searched = end;
   }
-  searched = 0;
-  for (const { 0: match, index } of code.matchAll(JSX_SCRIPT)) {
-    if (index < searched) continue;
-    const start = index + match.length;
-    const end = findObjectEnd(code, start);
-    if (end === start) break;
-    scripts.push([start, end]);
-    searched = end;
-  }
-  return scripts;
+  return [
+    ...scripts,
+    ...findLiterals(code, JSX_SCRIPT),
+    ...findLiterals(code, METADATA_SCRIPTS),
+  ];
 }
 
 /** Check positions against ranges. Positions must be given in increasing order. */
@@ -587,9 +602,13 @@ async function analyzeFile(
   const written = joinAddresses(findModuleAddresses(text), findScriptTextImports(text, []));
   const addresses = new Set(written.addresses);
   const starts = new Set(written.addressPatterns.map(fixedStart));
+  // The compiler joins fixed texts, as in `"/_vf_modules/lib/" + "a.js"`.
+  const startLengths = [...new Set([...starts].map((start) => start.length))];
+  const isJoined = (address: string) =>
+    startLengths.some((length) => starts.has(address.slice(0, length)));
   return {
     ...imports,
-    addresses: imports.addresses.filter((address) => addresses.has(address)),
+    addresses: imports.addresses.filter((address) => addresses.has(address) || isJoined(address)),
     addressPatterns: imports.addressPatterns.filter((pattern) => starts.has(fixedStart(pattern))),
   };
 }
@@ -644,17 +663,17 @@ function resolveAddress(
   const path = normalizeLogicalPath(name);
   if (!path || path.startsWith("_veryfront/") || path.startsWith("_cross/")) return NO_FILES;
   if (!/(?:^|\/)\.{0,2}$/.test(name)) {
-    return { files: findFiles(path, paths), folder: parentFolder(path) };
+    return { files: findFiles(path, paths, audience), folder: parentFolder(path) };
   }
 
-  const files = findFiles(`${path}/index`, paths);
+  const files = findFiles(`${path}/index`, paths, audience);
   return {
-    files: audience === "server" ? [...files, ...findFiles(path, paths)] : files,
+    files: audience === "server" ? [...files, ...findFiles(path, paths, audience)] : files,
     folder: path,
   };
 }
 
-function findFiles(path: string, paths: ReadonlySet<string>): string[] {
+function findFiles(path: string, paths: ReadonlySet<string>, audience: Audience): string[] {
   const found = new Set<string>();
   if (paths.has(path)) found.add(path);
 
@@ -666,10 +685,11 @@ function findFiles(path: string, paths: ReadonlySet<string>): string[] {
     requested.replace(/\.m?js$/, ""),
     requested,
   );
-  const match = exactPath !== null && paths.has(exactPath)
-    ? exactPath
-    : groups.flat().find((candidate) => paths.has(candidate));
-  if (match) found.add(match);
+  if (exactPath !== null && paths.has(exactPath)) return [...found.add(exactPath)];
+  const matches = groups.map((group) => group.filter((candidate) => paths.has(candidate)))
+    .find((group) => group.length > 0) ?? [];
+  // Server loaders prefer other extensions than the module server, so each can be the one.
+  for (const match of audience === "server" ? matches : matches.slice(0, 1)) found.add(match);
   return [...found];
 }
 

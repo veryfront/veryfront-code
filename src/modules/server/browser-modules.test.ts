@@ -292,6 +292,37 @@ describe("browser modules", () => {
     ]);
   });
 
+  it("follows every file that a server import can load", async () => {
+    const client = `"use client"; export default () => null;`;
+    const files = {
+      "app/page.tsx": `import Helper from "../server/helper"; export default Helper;`,
+      "server/helper.mdx": `import A from "../ui/A"\n\n<A />`,
+      "server/helper.tsx": `import B from "../ui/B"; export default B;`,
+      "ui/A.tsx": client,
+      "ui/B.tsx": client,
+    };
+    assertEquals(await collectPaths(files, {}, true), ["ui/A.tsx", "ui/B.tsx"]);
+    assertEquals(await collectPaths(files, {}, false), [
+      "app/page.tsx",
+      "server/helper.tsx",
+      "ui/B.tsx",
+    ]);
+  });
+
+  it("follows inline scripts in page metadata", async () => {
+    const script = `{ type: "module", content: 'const a = [1]; import "@/lib/start.js";' }`;
+    for (
+      const [code, listed] of [
+        [`export default () => ({ html: "", frontmatter: { scripts: [${script}] } });`, true],
+        [`export const metadata = { "scripts": [{ src: "/a.js" }, ${script}] };`, true],
+        [`export const metadata = { scripts: [] }; export const example = ${script};`, false],
+      ] as const
+    ) {
+      const paths = await collectPaths({ "pages/index.ts": code, "lib/start.ts": `export {};` });
+      assertEquals([code, paths.includes("lib/start.ts")], [code, listed]);
+    }
+  });
+
   it("follows paths in import.meta.resolve", async () => {
     const files = {
       "lib/worker.ts": `import "./h";`,
