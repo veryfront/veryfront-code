@@ -329,6 +329,18 @@ export function doesProjectAgentRuntimeAgentMatchSource(
   return source === "markdown" ? markdownAgent : !markdownAgent;
 }
 
+/**
+ * The hosted definition carries only an absolute avatar URL. A root-relative
+ * one such as the starter's `/avatar.svg` names a file on the project's own
+ * host: the project's chat UI reads it from the agent, but the hosted schema
+ * and the services that read the definition need a full URL, so it is left out
+ * there rather than failing discovery.
+ */
+function withHostedAvatarUrl(avatarUrl: string | undefined): { avatarUrl?: string } {
+  if (!avatarUrl) return {};
+  return URL.canParse(avatarUrl) ? { avatarUrl } : {};
+}
+
 /** Create runtime agent definition from agent. */
 export async function createRuntimeAgentDefinitionFromAgent(
   runtimeAgent: Agent,
@@ -351,9 +363,7 @@ export async function createRuntimeAgentDefinitionFromAgent(
     description: config.description ?? "",
     ...(config.visibility === undefined ? {} : { visibility: config.visibility }),
     ...(config.listed === undefined ? {} : { listed: config.listed }),
-    ...(config.avatarUrl ?? config.avatar_url
-      ? { avatarUrl: config.avatarUrl ?? config.avatar_url }
-      : {}),
+    ...withHostedAvatarUrl(config.avatarUrl ?? config.avatar_url),
     instructions: typeof system === "string" ? system : flattenSystemInstructions(system),
     ...(typeof system === "string" ? {} : { system }),
     model: config.model,
