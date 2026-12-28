@@ -3,7 +3,7 @@ import type { Node, Parent } from "unist";
 
 // Downstream AST plugins can scan sibling lists repeatedly. Admit a bounded
 // tree before those plugins run, including the Markdown-to-HTML conversion.
-const MAX_DOCUMENT_NODES = 10000;
+const MAX_DOCUMENT_NODES = 25000;
 
 export function remarkDocumentComplexity(): (tree: Root) => void {
   return (tree: Root): void => {

@@ -190,7 +190,8 @@ rather than recreating the removed legacy path.
 
 Import-map prefix matching accepts unresolved specifiers up to 8,192 characters.
 Longer unresolved specifiers return a transform error. Exact import-map entries
-are resolved before prefix matching.
+are resolved before prefix matching. Inline `data:` URLs pass through without
+prefix matching or this length limit.
 
 MDX code fences keep their text when syntax highlighting reaches its per-block
 or per-document limit. See the MDX content extension for those limits.

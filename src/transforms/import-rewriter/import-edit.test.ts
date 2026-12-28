@@ -2,6 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { it } from "#veryfront/testing/bdd.ts";
 import {
+  applyComputedDynamicImportPinning,
   applyImportEdits,
   initLexer,
   parseImportEdits,
@@ -74,4 +75,24 @@ it("retains nested statement edits when only the outer specifier changes", async
     ),
     `const p = import("preact", { with: { type: import("other") } });`,
   );
+});
+
+it("preserves nested computed imports while wrapping every expression", async () => {
+  const parsed = await parseImportEdits("const loaded = import(await import(target));");
+  const result = applyComputedDynamicImportPinning(parsed);
+  assertEquals(
+    result.slice(0, result.indexOf("\nfunction")),
+    "const loaded = import(/*__vf_dependency_pinned__*/__veryfrontPinDynamicImport(await import(/*__vf_dependency_pinned__*/__veryfrontPinDynamicImport(target,import.meta.url,undefined)),import.meta.url,undefined));",
+  );
+});
+
+it("assembles a large computed import list in one pass", async () => {
+  const source = Array.from({ length: 16000 }, (_, i) => `const value${i} = import(target${i});`)
+    .join("\n");
+  const parsed = await parseImportEdits(source);
+  const start = performance.now();
+  const result = applyComputedDynamicImportPinning(parsed);
+  assertEquals(result.split("/*__vf_dependency_pinned__*/").length - 1, 16000);
+  assertEquals(result.includes("(target15999,import.meta.url,undefined)"), true);
+  assertEquals(performance.now() - start < 3000, true, "computed import assembly stays bounded");
 });

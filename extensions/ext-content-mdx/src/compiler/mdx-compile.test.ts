@@ -126,7 +126,7 @@ describe("compileMdx code fences", () => {
 
 describe("compileMdx source bounds", () => {
   it("preserves source at the character boundary", async () => {
-    const source = "x".repeat(65536);
+    const source = "x".repeat(262144);
     const { text } = await compileAndRender(source);
     assertEquals(text, source);
   });
@@ -134,17 +134,34 @@ describe("compileMdx source bounds", () => {
   it("refuses dense trees even when source fits the character boundary", async () => {
     await assertRejects(
       () =>
-        compileMdx({ mode: "production", projectDir: "/project", content: "`a` ".repeat(6000) }),
+        compileMdx({ mode: "production", projectDir: "/project", content: "`a` ".repeat(15000) }),
       Error,
-      "MDX document exceeds 10000 nodes",
+      "MDX document exceeds 25000 nodes",
     );
   });
 
   it("refuses source past the character boundary before parsing", async () => {
     await assertRejects(
-      () => compileMdx({ mode: "production", projectDir: "/project", content: "x".repeat(65537) }),
+      () => compileMdx({ mode: "production", projectDir: "/project", content: "x".repeat(262145) }),
       Error,
-      "MDX source exceeds 65536 characters",
+      "MDX source exceeds 262144 characters",
     );
+  });
+});
+
+describe("compileMdx reference pages", () => {
+  it("preserves a 200 KB reference page with links and inline code", async () => {
+    const paragraph =
+      "Read the [guide](https://example.org/guide) and use `example` for details.\n\n";
+    const content = paragraph.repeat(Math.ceil(200000 / paragraph.length));
+    const result = await compileMdx({ mode: "production", projectDir: "/project", content });
+    assertEquals(result.compiledCode.includes("example.org/guide"), true);
+  });
+
+  it("preserves a 1500-row four-column reference table", async () => {
+    const content = "| A | B | C | D |\n| - | - | - | - |\n" +
+      "| one | two | three | four |\n".repeat(1500);
+    const result = await compileMdx({ mode: "production", projectDir: "/project", content });
+    assertEquals(result.compiledCode.includes("three"), true);
   });
 });

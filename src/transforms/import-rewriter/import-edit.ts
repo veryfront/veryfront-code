@@ -223,15 +223,29 @@ export function applyComputedDynamicImportPinning(
   let helperName = "__veryfrontPinDynamicImport";
   while (parsed.maskedCode.includes(helperName)) helperName += "_";
 
-  let result = parsed.maskedCode;
-  for (const imported of pending.sort((left, right) => right.start - left.start)) {
-    const expression = parsed.maskedCode.slice(imported.start, imported.end);
-    const replacement = `/*${COMPUTED_DYNAMIC_IMPORT_MARKER}*/${helperName}(` +
-      `${expression},import.meta.url,${modulePath ? JSON.stringify(modulePath) : "undefined"})`;
-    result = result.slice(0, imported.start) + replacement + result.slice(imported.end);
+  // Insert wrappers at expression boundaries so nested imports retain both
+  // wrappers. Each source span is copied once, rather than rebuilding the
+  // entire file for every computed import.
+  const insertions: Array<{ position: number; text: string }> = [];
+  const suffix = `,import.meta.url,${modulePath ? JSON.stringify(modulePath) : "undefined"})`;
+  for (const imported of pending) {
+    insertions.push({
+      position: imported.start,
+      text: `/*${COMPUTED_DYNAMIC_IMPORT_MARKER}*/${helperName}(`,
+    }, { position: imported.end, text: suffix });
   }
-
-  result += `\n${buildComputedDynamicImportHelper(helperName, options.ssr === true)}\n`;
+  insertions.sort((left, right) => left.position - right.position);
+  const chunks: string[] = [];
+  let cursor = 0;
+  for (const insertion of insertions) {
+    chunks.push(parsed.maskedCode.slice(cursor, insertion.position), insertion.text);
+    cursor = insertion.position;
+  }
+  chunks.push(
+    parsed.maskedCode.slice(cursor),
+    `\n${buildComputedDynamicImportHelper(helperName, options.ssr === true)}\n`,
+  );
+  const result = chunks.join("");
   return restoreMaskedUrls(result, parsed.urlMap);
 }
 

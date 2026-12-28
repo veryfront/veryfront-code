@@ -16,7 +16,7 @@ type PluggableList = Pluggable[];
 
 // The Markdown parser runs before remark transformers, so its work must be
 // bounded independently of the syntax tree budget.
-const MAX_MDX_SOURCE_CHARACTERS = 64 * 1024;
+const MAX_MDX_SOURCE_CHARACTERS = 256 * 1024;
 
 export async function compileMdx(options: ContentCompileOptions): Promise<ContentProcessingResult> {
   const {

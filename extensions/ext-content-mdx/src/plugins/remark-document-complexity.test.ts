@@ -12,31 +12,31 @@ function siblings(count: number): Root {
 
 describe("remarkDocumentComplexity", () => {
   it("preserves documents at the node boundary", () => {
-    const tree = siblings(9999);
+    const tree = siblings(24999);
     remarkDocumentComplexity()(tree);
-    assertEquals(tree.children.length, 9999);
+    assertEquals(tree.children.length, 24999);
   });
 
   it("refuses excessive sibling nodes with a clear error", () => {
     assertThrows(
-      () => remarkDocumentComplexity()(siblings(10000)),
+      () => remarkDocumentComplexity()(siblings(25000)),
       Error,
-      "MDX document exceeds 10000 nodes",
+      "MDX document exceeds 25000 nodes",
     );
   });
 
   it("counts nested nodes without recursion", () => {
-    const tree = siblings(9998);
+    const tree = siblings(24998);
     tree.children.push({ type: "paragraph", children: [{ type: "text", value: "text" }] });
     assertThrows(
       () => remarkDocumentComplexity()(tree),
       Error,
-      "MDX document exceeds 10000 nodes",
+      "MDX document exceeds 25000 nodes",
     );
   });
 
   it("preserves large code fences with few nodes", () => {
-    const value = "<script ".repeat(100000);
+    const value = "<script ".repeat(250000);
     const tree: Root = { type: "root", children: [{ type: "code", lang: "html", value }] };
     remarkDocumentComplexity()(tree);
     assertEquals(tree.children[0], { type: "code", lang: "html", value });

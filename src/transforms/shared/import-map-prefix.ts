@@ -3,6 +3,10 @@ export function resolveImportMapPrefix(
   specifier: string,
   imports: Record<string, string>,
 ): string | null {
+  // Data URLs carry inline content, not package paths. Exact mappings are
+  // handled by callers before this prefix-only lookup.
+  if (/^data:/i.test(specifier)) return null;
+
   // Prefix hashing copies a substring for every slash. Bound that work even
   // for a specifier made entirely of separators, without caching mutable maps.
   if (specifier.length > 8192) {

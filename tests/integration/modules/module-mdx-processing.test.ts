@@ -3,12 +3,11 @@ import "#veryfront/transforms/mdx/compiler/__tests__/content-processor-setup.ts"
 import { assert, assertEquals } from "#veryfront/testing/assert.ts";
 import { ensureDefaultParserContracts } from "#veryfront/extensions/parser/defaults.ts";
 import { denoAdapter } from "#veryfront/platform/adapters/runtime/deno/index.ts";
-import { serveModule } from "./module-server.ts";
+import { stop } from "#veryfront/extensions/bundler/index.ts";
+import { serveModule } from "#veryfront/modules/server/module-server.ts";
 
 Deno.test({
   name: "module processing preserves large MDX code samples",
-  sanitizeResources: false,
-  sanitizeOps: false,
   fn: async () => {
     await ensureDefaultParserContracts();
     const projectDir = await Deno.makeTempDir({ prefix: "vf-mdx-processing-" });
@@ -50,10 +49,11 @@ Deno.test({
         const elapsed = Math.round(performance.now() - start);
         console.log(`${name}: ${source.length} characters rejected in ${elapsed}ms`);
         assertEquals(response.status, 500);
-        assert(body.includes("MDX source exceeds 65536 characters"), body.slice(0, 300));
+        assert(body.includes("MDX source exceeds 262144 characters"), body.slice(0, 300));
         assert(elapsed < 3000, `${name} processing took ${elapsed}ms`);
       }
     } finally {
+      await stop();
       await Deno.remove(projectDir, { recursive: true });
     }
   },

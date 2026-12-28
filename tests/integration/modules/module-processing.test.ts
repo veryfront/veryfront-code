@@ -1,12 +1,11 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals } from "#veryfront/testing/assert.ts";
 import { denoAdapter } from "#veryfront/platform/adapters/runtime/deno/index.ts";
-import { serveModule } from "./module-server.ts";
+import { stop } from "#veryfront/extensions/bundler/index.ts";
+import { serveModule } from "#veryfront/modules/server/module-server.ts";
 
 Deno.test({
   name: "module processing scales to large import lists",
-  sanitizeResources: false,
-  sanitizeOps: false,
   fn: async () => {
     const projectDir = await Deno.makeTempDir({ prefix: "vf-processing-" });
     const imports: Record<string, string> = {};
@@ -36,6 +35,7 @@ Deno.test({
         assert(elapsed < 3000, `${name} processing took ${Math.round(elapsed)}ms`);
       }
     } finally {
+      await stop();
       await Deno.remove(projectDir, { recursive: true });
     }
   },

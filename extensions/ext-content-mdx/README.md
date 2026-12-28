@@ -26,7 +26,7 @@ export default defineConfig({
 
 ### Document complexity
 
-MDX accepts up to 65,536 source characters and 10,000 syntax tree nodes, including
+MDX accepts up to 262,144 source characters and 25,000 syntax tree nodes, including
 the document root. Documents that exceed either limit receive an error asking
 you to split the content into smaller documents. The source check runs before
 parsing. The node check runs before tree transforms and HTML conversion to bound

@@ -27,3 +27,10 @@ describe("import-map prefix lookup", () => {
     assertEquals(resolveImportMapPrefix("file.js", {}), null);
   });
 });
+
+it("passes long data URLs through without prefix work", () => {
+  const source = "data:text/javascript;base64," + "a/".repeat(5000);
+  assertEquals(resolveImportMapPrefix(source, {}), null);
+  assertEquals(resolveImportMapPrefix(source.replace("data:", "DATA:"), {}), null);
+  assertEquals(resolveImportMapPrefix(source, { "lib/": "/local/" }), null);
+});
