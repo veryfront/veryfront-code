@@ -515,8 +515,10 @@ export { RouterProvider as Router };
 
 // The SSR compiler links these through this existing React runtime module.
 export {
+  createBoundaryElement,
   Fragment,
   jsx,
   jsxs,
   registerClientComponent,
+  registerClientStarExports,
 } from "#veryfront/rendering/rsc/server-jsx/jsx-runtime.ts";

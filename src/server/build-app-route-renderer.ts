@@ -44,6 +44,7 @@ import {
   createDependencyPinningSource,
   resolveDependencyPinningSnapshot,
   resolveProjectReactVersion,
+  withDependencyPinningSourceBoundaryMode,
 } from "#veryfront/transforms/esm/package-registry.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import { isNotFoundError } from "#veryfront/platform/compat/fs.ts";
@@ -51,6 +52,7 @@ import { determineClientModuleStrategy } from "#veryfront/rendering/rsc/client-m
 import {
   CLIENT_PAGE_ISLAND_ID,
   hasUseClientDirective,
+  isClientLayout,
   planClientPageIsland,
 } from "#veryfront/rendering/rsc/page-island.ts";
 import { LAYOUT_EXTENSIONS } from "#veryfront/rendering/layouts/types.ts";
@@ -201,6 +203,13 @@ async function renderAppRouteToHTMLWithInternals(
   // Use the resolved project version so component and renderer modules share one React instance.
   const React = await getProjectReact(reactVersion, adapter, reactPeers);
 
+  const pageSource = await adapter.fs.readFile(pageFile);
+  const clientPage = hasUseClientDirective(pageSource, pageFile);
+  const layoutDescriptors = layouts.map((path) => ({ kind: "tsx" as const, path }));
+  const clientLayouts = await Promise.all(
+    layoutDescriptors.map((layout) => isClientLayout(layout, adapter.fs)),
+  );
+  const clientBoundaries = isRSCEnabled(config) && !clientPage && !clientLayouts.some(Boolean);
   const componentOptions: LoadComponentOptions = {
     projectId: projectDir,
     dev: false,
@@ -209,14 +218,15 @@ async function renderAppRouteToHTMLWithInternals(
     contentSourceId,
     reactVersion,
     reactPeers,
-    dependencyPinningSource,
+    dependencyPinningSource: withDependencyPinningSourceBoundaryMode(
+      dependencyPinningSource,
+      projectDir,
+      clientBoundaries,
+    ),
     dependencyPinningCacheKey: dependencySnapshot.cacheKey,
     dependencyPinningDependencies: dependencySnapshot.dependencies,
     dependencyPinningConfiguredVersions: dependencySnapshot.configuredVersions,
   };
-  const pageSource = await adapter.fs.readFile(pageFile);
-  const clientPage = hasUseClientDirective(pageSource, pageFile);
-  const clientBoundaries = isRSCEnabled(config) && !clientPage;
   const Page = await internals.componentLoader(
     pageSource,
     pageFile,
@@ -235,7 +245,6 @@ async function renderAppRouteToHTMLWithInternals(
     isLocalProject: false,
     environment: "production",
   });
-  const layoutDescriptors = layouts.map((path) => ({ kind: "tsx" as const, path }));
   const clientPageIsland = await planClientPageIsland({
     pageSource,
     pagePath: pageFile,
@@ -354,6 +363,8 @@ async function renderAppRouteToHTMLWithInternals(
       { pretty: false },
     )
     : null;
+  const standardScripts = hydrationData ? getProdScripts(slug) : "";
+  const productionScripts = clientBoundaries ? getRscProdScripts(slug) : standardScripts;
   const hydrationDataScript = hydrationData
     ? `
   <script id="veryfront-hydration-data" type="application/json">${hydrationData}</script>`
@@ -394,7 +405,7 @@ async function renderAppRouteToHTMLWithInternals(
 <body>
 ${hydrationDataScript}
   <div id="root">${htmlInner}</div>
-${clientBoundaries ? getRscProdScripts(slug) : hydrationData ? getProdScripts(slug) : ""}
+${productionScripts}
 </body>
 </html>`;
 }

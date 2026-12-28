@@ -190,7 +190,7 @@ export function isAppRouterPath(pagePath: string, projectDir: string, appDir: st
   return isPathInside(projectRelativePage, appRoot);
 }
 
-async function isClientLayout(
+export async function isClientLayout(
   layout: ClientPageIslandLayout,
   fs: FileSystemAdapter,
 ): Promise<boolean> {

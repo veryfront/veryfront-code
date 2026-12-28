@@ -228,15 +228,15 @@ export async function transformModuleCodeWithCache(
   const contentHash = hashCodeHex(input.fileContent);
   const scopedPath = `${input.effectiveProjectId}:${input.filePath}`;
   const captured = input.reactPeers ? undefined : captureSSRReactRuntimeIdentity();
+  const capturedScope = captured ? await captured.scope : undefined;
+  const capturedRuntimeScope = capturedScope === undefined
+    ? input.runtimeScope ?? await getSSRReactRuntimeCacheScope(input.reactPeers!)
+    : [input.runtimeScope, capturedScope].filter((value) => value !== undefined).join("\0");
   const reactPeers = input.reactPeers ?? captured!.peers;
   const reactVersion = input.reactVersion ?? reactPeers.versions.react ??
     resolveInstalledReactRange() ?? REACT_DEFAULT_VERSION;
   const runtimeScope = serverClientBoundaryCacheScope(
-    captured
-      ? (input.runtimeScope === undefined
-        ? await captured.scope
-        : `${input.runtimeScope}\0${await captured.scope}`)
-      : input.runtimeScope ?? await getSSRReactRuntimeCacheScope(reactPeers),
+    capturedRuntimeScope,
     usesServerClientBoundaries(input.dependencyPinningSource),
   );
   const cacheVariant = buildDependencyPinningCacheVariant(

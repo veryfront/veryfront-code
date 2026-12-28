@@ -1,6 +1,8 @@
 import type { RSCChildrenPayload, RSCNode } from "./types.ts";
 
 const PAYLOAD_VERSION = 1 as const;
+/** A server-authored host can own several client children without a wrapper. */
+export const CLIENT_BOUNDARY_FRAGMENT_REF = "veryfront:fragment";
 const MAX_PAYLOAD_DEPTH = 100;
 const NODE_TYPES = new Set<RSCNode["type"]>([
   "server",
@@ -61,7 +63,7 @@ async function materializeNode(
   );
 
   if (node.type === "fragment" || (node.type === "server" && !node.component)) {
-    return runtime.createElement(runtime.Fragment, {}, ...children);
+    return runtime.createElement(runtime.Fragment, node.props ?? {}, ...children);
   }
 
   if (node.type === "server") {

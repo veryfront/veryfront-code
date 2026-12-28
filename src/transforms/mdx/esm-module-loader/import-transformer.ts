@@ -10,7 +10,12 @@ import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/
  * @module build/transforms/mdx/esm-module-loader/import-transformer
  */
 
-import { join } from "#veryfront/compat/path";
+import { fromFileUrl, join } from "#veryfront/compat/path";
+import {
+  projectModuleRelativePath,
+  SERVER_JSX_IMPORT_SOURCE,
+} from "#veryfront/rendering/rsc/server-jsx/source.ts";
+import { rewriteVeryfrontModuleSpecifier } from "./module-fetcher/import-rewriter.ts";
 import {
   primordialArrayPush,
   primordialArrayValues,
@@ -207,6 +212,27 @@ export async function rewriteProjectAliasImports(code: string): Promise<string> 
     const path = stringSlice(specifier, 2);
     const jsPath = stringEndsWith(path, ".js") ? path : `${path}.js`;
     return `/_vf_modules/${jsPath}`;
+  });
+}
+
+/** The SSR boundary compiler must own the complete MDX dependency graph.
+ * Legacy file-URL JSX transforms cannot register client exports or link barrels.
+ * Prepared captures continue to reject raw file imports at their own boundary. */
+export async function rewriteMdxBoundaryImports(
+  code: string,
+  projectDir: string,
+  hostLoad: boolean,
+): Promise<string> {
+  const runtime = rewriteVeryfrontModuleSpecifier(SERVER_JSX_IMPORT_SOURCE);
+  return await replaceSpecifiers(code, (specifier) => {
+    if (specifier === "react/jsx-runtime") return runtime;
+    if (!hostLoad || !stringStartsWith(specifier, "file://")) return null;
+    const url = new URL(specifier);
+    const path = projectModuleRelativePath(fromFileUrl(url), projectDir);
+    if (!path || stringStartsWith(path, "_veryfront/") || stringStartsWith(path, "_vf_modules/")) {
+      return null;
+    }
+    return `/_vf_modules/${path}${url.search}${url.hash}`;
   });
 }
 

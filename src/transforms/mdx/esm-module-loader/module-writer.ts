@@ -51,6 +51,7 @@ import { REACT_DEFAULT_VERSION } from "#veryfront/utils/constants/cdn.ts";
 import { extractFrameworkBundlePaths } from "../../shared/framework-bundle-paths.ts";
 import {
   pinSameOriginSSRModuleImports,
+  rewriteMdxBoundaryImports,
   rewriteMdxRootDependencyImports,
   rewriteProjectAliasImports,
   transformJsxImports,
@@ -72,6 +73,7 @@ import {
   resolveProjectDir,
 } from "./loader-helpers.ts";
 import { hasUnresolvedImports } from "./module-fetcher/nested-imports.ts";
+import { usesServerClientBoundaries } from "#veryfront/rendering/rsc/server-jsx/config.ts";
 import { resolveDependencyPinningSnapshot } from "#veryfront/transforms/esm/package-registry.ts";
 import { buildServerExternalPackagesIdentity } from "#veryfront/config/server-external-packages.ts";
 import { assertLogicalCaptureImports } from "./module-fetcher/captured-module.ts";
@@ -458,6 +460,9 @@ async function writeModuleESM(
     const importMap = await loadImportMap(projectDir, adapter);
     logger.debug(`${LOG_PREFIX_MDX_LOADER} Step: loadImportMap DONE`, { projectSlug });
 
+    if (usesServerClientBoundaries(dependencyPinningSource)) {
+      rewritten = await rewriteMdxBoundaryImports(rewritten, projectDir, !sourceCapture);
+    }
     rewritten = await rewriteMdxRootDependencyImports(rewritten, importMap, {
       projectDir,
       projectId: effectiveContext.projectId,

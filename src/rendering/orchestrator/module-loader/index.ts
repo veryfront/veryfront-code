@@ -355,15 +355,15 @@ async function transformModuleWithDepsUnmemoized(
   unresolvedSpecifiers: Set<string> = new Set(),
 ): Promise<string> {
   const captured = config.reactPeers ? undefined : captureSSRReactRuntimeIdentity();
+  const capturedScope = captured ? await captured.scope : undefined;
+  const capturedRuntimeScope = capturedScope === undefined
+    ? config.runtimeScope ?? await getSSRReactRuntimeCacheScope(config.reactPeers!)
+    : [config.runtimeScope, capturedScope].filter((value) => value !== undefined).join("\0");
   config = {
     ...config,
     reactPeers: config.reactPeers ?? captured!.peers,
     runtimeScope: serverClientBoundaryCacheScope(
-      captured
-        ? (config.runtimeScope === undefined
-          ? await captured.scope
-          : `${config.runtimeScope}\0${await captured.scope}`)
-        : config.runtimeScope ?? await getSSRReactRuntimeCacheScope(config.reactPeers),
+      capturedRuntimeScope,
       usesServerClientBoundaries(config.dependencyPinningSource),
     ),
   };
@@ -905,15 +905,15 @@ export async function loadModule(
     return module;
   }
   const captured = config.reactPeers ? undefined : captureSSRReactRuntimeIdentity();
+  const capturedScope = captured ? await captured.scope : undefined;
+  const capturedRuntimeScope = capturedScope === undefined
+    ? config.runtimeScope ?? await getSSRReactRuntimeCacheScope(config.reactPeers!)
+    : [config.runtimeScope, capturedScope].filter((value) => value !== undefined).join("\0");
   config = {
     ...config,
     reactPeers: config.reactPeers ?? captured!.peers,
     runtimeScope: serverClientBoundaryCacheScope(
-      captured
-        ? (config.runtimeScope === undefined
-          ? await captured.scope
-          : `${config.runtimeScope}\0${await captured.scope}`)
-        : config.runtimeScope ?? await getSSRReactRuntimeCacheScope(config.reactPeers),
+      capturedRuntimeScope,
       usesServerClientBoundaries(config.dependencyPinningSource),
     ),
   };

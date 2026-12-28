@@ -2,7 +2,8 @@ import type { DependencyPinningSourceInput } from "#veryfront/transforms/esm/pac
 import { isRSCEnabled } from "#veryfront/utils/feature-flags.ts";
 
 export function usesServerClientBoundaries(source: DependencyPinningSourceInput): boolean {
-  return isRSCEnabled(typeof source === "object" ? source?.config ?? undefined : undefined);
+  if (typeof source !== "object" || !source) return false;
+  return source.serverClientBoundaries ?? isRSCEnabled(source.config ?? undefined);
 }
 
 /** Keep cached SSR modules compiled with different JSX runtimes separate. */
@@ -11,7 +12,11 @@ export function serverClientBoundaryCacheScope(
   enabled: boolean,
 ): string | undefined {
   const suffix = ":rsc-boundaries";
-  if (!enabled || scope?.endsWith(suffix)) return scope;
+  if (!enabled) {
+    if (!scope?.endsWith(suffix)) return scope;
+    return scope.slice(0, -suffix.length) || undefined;
+  }
+  if (scope?.endsWith(suffix)) return scope;
   return `${scope ?? ""}${suffix}`;
 }
 

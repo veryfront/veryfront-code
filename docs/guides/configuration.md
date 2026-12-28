@@ -171,7 +171,11 @@ defineConfig({
 });
 ```
 
-With `experimental.rsc: true`, an App Router server page can render interactive components from modules marked `"use client"`. The server page stays on the server and each client boundary receives its serializable props in the browser. Use serializable values for props, and pass text, HTML elements, or other client components as children of a client boundary. Enable RSC for this pattern. With RSC disabled, a server page does not hydrate its own client boundaries. Use a client page for whole-page interactivity in that mode.
+With `experimental.rsc: true`, an App Router server page can render interactive components from modules marked `"use client"`. The server page stays on the server and each client boundary receives JSON-compatible props in the browser. Pass text, HTML elements or other client components as boundary children. If a boundary receives unsupported props or server-owned component children, Veryfront preserves its server-rendered HTML and reports a warning.
+
+Independent roots do not share context from server-owned providers. Place the provider and its consumers in the same client component tree. Server pages beneath a client layout retain the existing whole-page hydration behavior where available. To use a client layout and its context in Preview, use a client page.
+
+With RSC disabled, a server page does not hydrate its own client boundaries. Use a client page for whole-page interactivity in that mode.
 
 Layout rendering now always uses the secure ESM path. If an existing
 configuration contains `experimental.esmLayouts: false`, remove that setting;

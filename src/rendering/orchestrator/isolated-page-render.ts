@@ -228,6 +228,7 @@ export function renderPageInProjectWorker(
         config: input.config,
         dependencies: input.options.dependencyPinningDependencies,
         content: contentInputs(input),
+        clientBoundaries: input.options.clientBoundaries,
       }));
     const pagePath = input.pageInfo.entity.path;
     const { loadingPath, errorPath } = await budget.within(findAppRouterComponents({

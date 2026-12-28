@@ -63,16 +63,17 @@ export const compilePlugin: TransformPlugin = {
       // TypeScript, so the output is plain JavaScript the module lexer can
       // anchor to. CSS output is not a module and is left alone.
       let code = loader === "css" ? result.code : await upgradeImportAssertions(result.code);
+      const isMdx = ctx.filePath.endsWith(".mdx") || ctx.filePath.endsWith(".md");
       if (instrument && loader !== "css") {
         code = await replaceSpecifiers(
           code,
           (specifier) =>
-            specifier === `${SERVER_JSX_IMPORT_SOURCE}/jsx-runtime`
+            (specifier === `${SERVER_JSX_IMPORT_SOURCE}/jsx-runtime` ||
+                (isMdx && specifier === "react/jsx-runtime"))
               ? SERVER_JSX_IMPORT_SOURCE
               : null,
         );
       }
-      const isMdx = ctx.filePath.endsWith(".mdx");
       if (
         isMdx &&
         /\bconst\s+MDXLayout\b/.test(code) &&

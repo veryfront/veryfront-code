@@ -136,12 +136,13 @@ async function writeServerCounterApp(
   await writeClientApp(
     projectDir,
     LOCAL_RSC_CONFIG_SOURCE,
-    `import { Counter } from "../components/Counter.tsx";
+    `import React, { createElement as h } from "react";
+import { Counter, InlineCounter, Row } from "../components/barrel.ts";
 import ClientFrame from "../components/ClientFrame.tsx";
 ${asyncPage ? 'import { loadMessage } from "../lib/db.ts";' : ""}
 export default ${asyncPage ? "async " : ""}function Page() {
   const message = ${asyncPage ? "await loadMessage()" : '"Server ready"'};
-  return <main><p id="server-message">{message}</p><Counter initialCount={3}/><ClientFrame><Counter initialCount={7} id="nested-counter" /></ClientFrame></main>;
+  return <main><p id="server-message">{message}</p>{h(Counter, { initialCount: 3 })}<ClientFrame><Counter initialCount={7} id="nested-counter" /></ClientFrame><p id="inline-parent">Before <InlineCounter initialCount={11} id="inline-counter"/> after</p><table><tbody><Row key="one" id="row-one"/><Row key="two" id="row-two"/><tr key="static" id="static-row"><td>Static row</td></tr></tbody></table></main>;
 }`,
   );
   await mkdir(join(projectDir, "components"), { recursive: true });
@@ -152,8 +153,7 @@ export default ${asyncPage ? "async " : ""}function Page() {
   );
   await writeTextFile(
     join(projectDir, "components", "Counter.tsx"),
-    `"use client";
-import { useEffect, useState } from "react";
+    `import { useEffect, useState } from "react";
 type CounterProps = { initialCount: number; id?: string };
 function Counter({ initialCount, id = "counter" }: CounterProps) {
   const [count, setCount] = useState(initialCount);
@@ -164,9 +164,27 @@ function Counter({ initialCount, id = "counter" }: CounterProps) {
 export { Counter, CounterProps };`,
   );
   await writeTextFile(
+    join(projectDir, "components", "Row.tsx"),
+    `import { useState } from "react";
+export function Row({ id }) {
+  const [count, setCount] = useState(0);
+  return <tr id={id}><td><button onClick={() => setCount(count + 1)}>Row: {count}</button></td></tr>;
+}`,
+  );
+  await writeTextFile(
+    join(projectDir, "components", "barrel.ts"),
+    `"use client";
+import { Counter as InlineCounter } from "./Counter.tsx";
+export { InlineCounter };
+export { Counter } from "./Counter.tsx";
+export * from "./Row.tsx";`,
+  );
+  await writeTextFile(
     join(projectDir, "components", "ClientFrame.tsx"),
     `"use client";
-export default ({ children }) => <section>{children}</section>;`,
+import React from "react";
+import { Counter } from "./barrel.ts";
+export default ({ children }) => <section>{React.Children.toArray(children).filter(child => React.isValidElement(child) && child.type === Counter)}</section>;`,
   );
 }
 
@@ -183,7 +201,23 @@ async function assertServerCounterHydration(
   await page.waitForSelector('#nested-counter[data-hydrated="yes"]', { timeout: 15_000 });
   assertEquals(await page.textContent("#nested-counter"), "Count: 7");
   await page.click("#nested-counter");
-  await page.waitForFunction(() => document.querySelector("#nested-counter")?.textContent === "Count: 8");
+  await page.waitForFunction(() =>
+    document.querySelector("#nested-counter")?.textContent === "Count: 8"
+  );
+  await page.waitForSelector('#inline-counter[data-hydrated="yes"]', { timeout: 15_000 });
+  await page.click("#inline-counter");
+  await page.waitForFunction(() =>
+    document.querySelector("#inline-counter")?.textContent === "Count: 12"
+  );
+  assertEquals(await page.locator("#inline-parent #inline-counter").count(), 1);
+  await page.waitForFunction(() => document.querySelector("tbody")?.dataset.hydrated === "true");
+  await page.click("#row-one button");
+  await page.waitForFunction(() =>
+    document.querySelector("#row-one button")?.textContent === "Row: 1"
+  );
+  assertEquals(await page.locator("tbody > #row-one").count(), 1);
+  assertEquals(await page.textContent("#row-two"), "Row: 0");
+  assertEquals(await page.textContent("#static-row"), "Static row");
   assertEquals(await page.textContent("#server-message"), "Server ready");
 }
 
@@ -717,6 +751,104 @@ describe(
         });
       }
     }
+
+    it("preserves local whole-page hydration beneath a client layout", async () => {
+      const browser = await launchChromium();
+      if (!browser) throw new Error("Chromium is required for client layout coverage");
+      try {
+        await withTestContext("rsc-client-layout", async (context) => {
+          await writeClientApp(
+            context.projectDir,
+            LOCAL_RSC_CONFIG_SOURCE,
+            `import { Consumer } from "./layout.tsx";
+export default function Page() { return <Consumer />; }`,
+          );
+          await writeTextFile(
+            join(context.projectDir, "app", "layout.tsx"),
+            `"use client";
+import { createContext, useContext, useEffect, useState } from "react";
+const CountContext = createContext(-1);
+export function Consumer() { return <p id="context-count">Count: {useContext(CountContext)}</p>; }
+export default function Layout({ children }) {
+  const [count, setCount] = useState(0);
+  const [hydrated, setHydrated] = useState(false);
+  useEffect(() => setHydrated(true), []);
+  return <main><CountContext.Provider value={count}><button id="increment" data-hydrated={hydrated ? "yes" : "no"} onClick={() => setCount(count + 1)}>Increment</button>{children}</CountContext.Provider></main>;
+}`,
+          );
+          const port = await context.allocatePort();
+          const server = await startProductionServer({
+            projectDir: context.projectDir,
+            port,
+            bindAddress: "127.0.0.1",
+            defaultProjectSlug: context.projectId,
+            defaultProjectId: context.projectId,
+            localProjects: { [context.projectId]: context.projectDir },
+          });
+          context.trackResource(server);
+          await server.ready;
+          await registerTailwindExtension();
+          await waitForReady(port);
+          const browserContext = await browser.newContext();
+          try {
+            const page = await browserContext.newPage();
+            const diagnostics = captureBrowserDiagnostics(page);
+            const response = await page.goto(`http://127.0.0.1:${port}/`);
+            assertEquals(response?.status(), 200);
+            assertEquals(await page.textContent("#context-count"), "Count: 0");
+            await page.waitForSelector('#increment[data-hydrated="yes"]', { timeout: 15_000 });
+            await page.click("#increment");
+            await page.waitForFunction(() =>
+              document.querySelector("#context-count")?.textContent === "Count: 1"
+            );
+            assertEquals(getBrowserDiagnosticMessages(diagnostics), []);
+          } finally {
+            await browserContext.close();
+          }
+        });
+      } finally {
+        await browser.close();
+      }
+    });
+
+    it("hydrates a client boundary on an MDX server page in Preview", async () => {
+      const browser = await launchChromium();
+      if (!browser) throw new Error("Chromium is required for MDX boundary coverage");
+      try {
+        await withTestContext("rsc-mdx-client-boundary", async (context) => {
+          await writeServerCounterApp(context.projectDir, false);
+          await remove(join(context.projectDir, "app", "page.tsx"));
+          await writeTextFile(
+            join(context.projectDir, "app", "page.mdx"),
+            `import { Counter } from "../components/barrel.ts";
+
+# Server MDX
+
+<Counter initialCount={3}/>
+`,
+          );
+          await withHostedBrowserPage(
+            browser,
+            context,
+            "dedicated",
+            getHostedHeaders("preview"),
+            async (page, diagnostics, response) => {
+              assertEquals(response.status(), 200);
+              await page.waitForSelector('#counter[data-hydrated="yes"]', { timeout: 15_000 });
+              assertEquals(await page.textContent("#counter"), "Count: 3");
+              await page.click("#counter");
+              await page.waitForFunction(() =>
+                document.querySelector("#counter")?.textContent === "Count: 4"
+              );
+              assertEquals(await page.textContent("h1"), "Server MDX");
+              assertEquals(getBrowserDiagnosticMessages(diagnostics), []);
+            },
+          );
+        });
+      } finally {
+        await browser.close();
+      }
+    });
 
     it("server-renders and hydrates an SSR client page without browser errors", async () => {
       const browser = await launchChromium();

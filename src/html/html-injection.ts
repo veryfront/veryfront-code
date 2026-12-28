@@ -253,9 +253,7 @@ export function injectHTMLContent(
     html = html.replace(/{{\s*devScripts\s*}}/gi, "");
     html = html.replace(/{{\s*devStyles\s*}}/gi, "");
 
-    const prodScripts = options.clientBoundaries
-      ? getProdScripts(options.slug, options.nonce)
-      : options.prodHydrationModulePath
+    const prodScripts = !options.clientBoundaries && options.prodHydrationModulePath
       ? getProdScriptsForPath(options.prodHydrationModulePath, options.nonce)
       : getProdScripts(options.slug, options.nonce);
     const hasProdScriptsPlaceholder = /{{\s*prodScripts\s*}}/i.test(html);

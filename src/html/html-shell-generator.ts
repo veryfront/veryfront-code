@@ -320,7 +320,7 @@ async function generateHTMLShellPartsImpl(
 
   const modeScripts =
     (useDevScripts
-      ? getDevScripts(meta.slug || "", options.config, params, props, nonce, {
+      ? getDevScripts(meta.slug ?? "", options.config, params, props, nonce, {
         skipDevHMR,
         skipErrorLogger,
         // Preview renders user-facing output, so it must not be marked as a

@@ -113,6 +113,16 @@ describe("transforms/pipeline/context", () => {
       assertEquals(
         createTransformContextSync("code", "/project/app/page.tsx", "/project", "hash", {
           ...enabled,
+          dependencyPinningSource: {
+            ...enabled.dependencyPinningSource,
+            serverClientBoundaries: false,
+          },
+        }).jsxImportSource,
+        "react",
+      );
+      assertEquals(
+        createTransformContextSync("code", "/project/app/page.tsx", "/project", "hash", {
+          ...enabled,
           ssr: false,
         }).jsxImportSource,
         "react",

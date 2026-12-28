@@ -2,7 +2,7 @@ const UNSAFE_PROP_NAME_CHARACTERS = "\"'`=<>/";
 const EVENT_HANDLER_PROP = /^on[a-z]/i;
 
 export function isSafeSerializedPropName(name: string): boolean {
-  if (name.length === 0 || EVENT_HANDLER_PROP.test(name)) return false;
+  if (name.length === 0 || name === "__proto__" || EVENT_HANDLER_PROP.test(name)) return false;
 
   for (const character of name) {
     const codePoint = character.codePointAt(0) ?? 0;
@@ -17,6 +17,7 @@ export function isSafeSerializedPropName(name: string): boolean {
 export function serializeProps(
   props: Record<string, unknown>,
   warn?: (message: string) => void,
+  validate: (value: unknown) => boolean = isSerializable,
 ): Record<string, unknown> {
   const serializable: Record<string, unknown> = {};
 
@@ -27,7 +28,7 @@ export function serializeProps(
       continue;
     }
 
-    if (!isSerializable(value)) {
+    if (!validate(value)) {
       warn?.(`Skipping non-serializable prop: ${key}`);
       continue;
     }
@@ -39,13 +40,12 @@ export function serializeProps(
 }
 
 export function stringifyProps(props: Record<string, unknown>): string {
-  const seen = new WeakSet<object>();
-
-  return JSON.stringify(props, (_key, value) => {
+  const ancestors: object[] = [];
+  return JSON.stringify(props, function (_key, value) {
     if (value === null || typeof value !== "object") return value;
-    if (seen.has(value)) return undefined;
-
-    seen.add(value);
+    while (ancestors.length && ancestors.at(-1) !== this) ancestors.pop();
+    if (ancestors.includes(value)) return undefined;
+    ancestors.push(value);
     return value;
   });
 }
@@ -72,17 +72,43 @@ function isSerializable(value: unknown, seen: WeakSet<object> = new WeakSet()): 
   if (seen.has(obj)) return false;
   seen.add(obj);
 
-  if (Array.isArray(value)) {
-    return value.every((item) => isSerializable(item, seen));
-  }
-
   try {
-    for (const v of Object.values(value as Record<string, unknown>)) {
-      if (!isSerializable(v, seen)) return false;
+    if (Array.isArray(value)) return value.every((item) => isSerializable(item, seen));
+    return Object.values(value as Record<string, unknown>).every((item) =>
+      isSerializable(item, seen)
+    );
+  } catch {
+    return false;
+  } finally {
+    seen.delete(obj);
+  }
+}
+
+/** A normal SSR boundary may render its server HTML without hydration when
+ * it cannot reproduce every authored prop. Do not silently coerce data types. */
+export function isJsonBoundaryValue(value: unknown, ancestors = new WeakSet<object>()): boolean {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return true;
+  if (typeof value === "number") return Number.isFinite(value) && !Object.is(value, -0);
+  if (typeof value !== "object" || ancestors.has(value)) return false;
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) {
+      if (Object.keys(value).length !== value.length) return false;
+      return Array.from(value).every((item) => isJsonBoundaryValue(item, ancestors));
+    }
+    if (Object.getPrototypeOf(value) !== Object.prototype) return false;
+    for (const key of Reflect.ownKeys(value)) {
+      if (typeof key !== "string" || key === "__proto__") return false;
+      const descriptor = Object.getOwnPropertyDescriptor(value, key);
+      if (
+        !descriptor?.enumerable || !("value" in descriptor) ||
+        !isJsonBoundaryValue(descriptor.value, ancestors)
+      ) return false;
     }
     return true;
-  } catch (_) {
-    /* expected: object may have non-enumerable or throwing getters */
+  } catch {
     return false;
+  } finally {
+    ancestors.delete(value);
   }
 }

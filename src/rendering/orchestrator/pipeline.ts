@@ -133,11 +133,13 @@ import {
   createDependencyPinningSource,
   resolveDependencyPinningSnapshot,
   resolveProjectReactVersion,
+  withDependencyPinningSourceBoundaryMode,
 } from "#veryfront/transforms/esm/package-registry.ts";
 import {
   type ClientPageIslandPlan,
   hasUseClientDirective,
   isAppRouterPath,
+  isClientLayout,
   planClientPageIsland,
 } from "#veryfront/rendering/rsc/page-island.ts";
 import { determineClientModuleStrategy } from "#veryfront/rendering/rsc/client-module-strategy.ts";
@@ -496,13 +498,37 @@ export class RenderPipeline {
     });
   }
 
-  private usesServerClientBoundaries(pageInfo: EntityInfo): boolean {
-    return isRSCEnabled(this.config.config) &&
+  private async usesServerClientBoundaries(
+    pageInfo: EntityInfo,
+    nestedLayouts: LayoutItem[],
+  ): Promise<boolean> {
+    const serverPage = isRSCEnabled(this.config.config) &&
       isAppRouterPath(
         pageInfo.entity.path,
         this.config.projectDir,
         this.config.directories?.app ?? this.config.config?.directories?.app ?? "app",
       ) && !hasUseClientDirective(pageInfo.entity.content ?? "", pageInfo.entity.path);
+    const fs = this.config.adapter.fs;
+    if (!serverPage || !fs) return false;
+    // Preserve the existing document hydration path for client layouts. Their
+    // context and server children cannot be reproduced by independent roots.
+    for (const layout of nestedLayouts) {
+      const path = layout.componentPath ?? layout.path;
+      if (path && await isClientLayout({ kind: layout.kind, path }, fs)) return false;
+    }
+    return true;
+  }
+
+  private withBoundaryMode(options: RenderOptions, enabled: boolean): RenderOptions {
+    if (!isRSCEnabled(this.config.config)) return options;
+    return {
+      ...options,
+      dependencyPinningSource: withDependencyPinningSourceBoundaryMode(
+        options.dependencyPinningSource,
+        this.config.projectDir,
+        enabled,
+      ),
+    };
   }
 
   private planClientPageIsland(
@@ -1189,7 +1215,8 @@ export class RenderPipeline {
     shouldCache: boolean;
     pipelineStartTime: number;
   }): Promise<RenderResult> {
-    const { slug, options, timing, cacheResult, cacheKey, shouldCache, pipelineStartTime } = input;
+    const { slug, timing, cacheResult, cacheKey, shouldCache, pipelineStartTime } = input;
+    let { options } = input;
     const pageResolveStart = performance.now();
     const pageInfo = await profilePhase(
       "render.resolve_page",
@@ -1232,6 +1259,12 @@ export class RenderPipeline {
           ),
       );
       timing.layoutCollect = Math.round(performance.now() - layoutCollectStart);
+
+      const clientBoundaries = await this.usesServerClientBoundaries(
+        pageInfo,
+        layoutResult.nestedLayouts,
+      );
+      options = this.withBoundaryMode(options, clientBoundaries);
 
       const isolatedRender = isSSRIsolationEnabled();
       const isolatedRenderSupport = {
@@ -1335,7 +1368,6 @@ export class RenderPipeline {
       }
       timing.dataFetch = Math.round(performance.now() - dataFetchStart);
 
-      const clientBoundaries = this.usesServerClientBoundaries(pageInfo);
       const mergedOptions = {
         ...mergeRenderDataOptions(renderInputOptions, dataFetchingProps, resolvedParams),
         clientBoundaries,
@@ -1773,6 +1805,12 @@ export class RenderPipeline {
       () => this.config.layoutOrchestrator.collectLayouts(pageInfo, options?.abortSignal),
     );
 
+    const clientBoundaries = await this.usesServerClientBoundaries(
+      pageInfo,
+      layoutResult.nestedLayouts,
+    );
+    options = this.withBoundaryMode(options, clientBoundaries);
+
     if (isolatedRender) {
       // Refuse what a request for the page itself refuses, before its data runs.
       await awaitAbortable(
@@ -1882,7 +1920,7 @@ export class RenderPipeline {
     );
 
     const requiresFullDocumentNavigation = pageIslandPlan?.serverLayouts.length ||
-        this.usesServerClientBoundaries(pageInfo)
+        clientBoundaries
       ? true
       : undefined;
 

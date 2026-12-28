@@ -2,19 +2,42 @@ import * as React from "react";
 import { jsx as reactJsx, jsxs as reactJsxs } from "react/jsx-runtime";
 import {
   getServerRenderContext,
+  type ServerRenderContextValue,
   useServerRenderContext,
 } from "#veryfront/react/server-render-context.ts";
-import { serializeProps, stringifyProps } from "../serializable-props.ts";
-import { encodeClientBoundaryChildren } from "../client-boundary-payload.ts";
+import { isJsonBoundaryValue, serializeProps, stringifyProps } from "../serializable-props.ts";
+import {
+  CLIENT_BOUNDARY_FRAGMENT_REF,
+  encodeClientBoundaryChildren,
+} from "../client-boundary-payload.ts";
 import type { RSCNode } from "../types.ts";
+import { rscLogger } from "../../client/browser-logger.ts";
 
 export { Fragment } from "react/jsx-runtime";
 
+type ElementType = React.ReactElement["type"];
+
 const references = new WeakMap<object, Map<string, string>>();
 const wrappers = new WeakMap<object, React.ComponentType<Record<string, unknown>>>();
-const wrappedComponents = new WeakMap<object, object>();
+const wrappedComponents = new WeakMap<object, ElementType>();
+const restrictedHosts = new Set([
+  "table",
+  "thead",
+  "tbody",
+  "tfoot",
+  "tr",
+  "colgroup",
+  "select",
+  "optgroup",
+  "ul",
+  "ol",
+  "dl",
+  "svg",
+  "math",
+]);
+const hostWrappers = new Map<string, React.ComponentType<Record<string, unknown>>>();
 
-function isComponent(value: unknown): value is React.ElementType & object {
+function isComponent(value: unknown): value is ElementType & object {
   if (typeof value === "function") return true;
   if (typeof value !== "object" || !value) return false;
   const type = (value as { $$typeof?: symbol }).$$typeof;
@@ -28,79 +51,303 @@ export function registerClientComponent(value: unknown, reference: string, scope
   references.set(value, scoped);
 }
 
-function clientReference(type: object, scope: string): string | undefined {
-  return references.get(wrappedComponents.get(type) ?? type)?.get(scope);
+/** Register only unambiguous runtime names of export-star declarations. */
+export function registerClientStarExports(
+  namespaces: Record<string, unknown>[],
+  explicitNames: string[],
+  moduleUrl: string,
+  scope: string,
+) {
+  const explicit = new Set(["default", ...explicitNames]);
+  const values = new Map<string, unknown>();
+  const ambiguous = new Set<string>();
+  for (const namespace of namespaces) {
+    for (const [name, value] of Object.entries(namespace)) {
+      if (explicit.has(name)) continue;
+      if (values.has(name) && values.get(name) !== value) ambiguous.add(name);
+      values.set(name, value);
+    }
+  }
+  for (const [name, value] of values) {
+    if (!ambiguous.has(name)) registerClientComponent(value, `${moduleUrl}#${name}`, scope);
+  }
 }
 
-function childrenPayload(value: unknown, scope: string): RSCNode[] | null {
+function originalType(type: ElementType): ElementType {
+  return isComponent(type) ? wrappedComponents.get(type) ?? type : type;
+}
+
+function clientReference(type: object, scope: string): string | undefined {
+  const original = wrappedComponents.get(type);
+  return references.get(isComponent(original) ? original : type)?.get(scope);
+}
+
+function strictProps(
+  props: Record<string, unknown>,
+  reference: string,
+): Record<string, unknown> | null {
+  let valid = true;
+  const serialized = serializeProps(props, (message) => {
+    valid = false;
+    rscLogger.warn(`Cannot hydrate ${reference}: ${message}. Keeping server HTML.`);
+  }, isJsonBoundaryValue);
+  return valid ? serialized : null;
+}
+
+function childrenPayload(value: unknown, scope: string, depth = 0): RSCNode[] | null {
+  if (depth > 100) return null;
   if (value == null || typeof value === "boolean") return [];
   if (typeof value === "string" || typeof value === "number") {
     return [{ type: "html", text: String(value) }];
   }
   if (Array.isArray(value)) {
-    const nodes = value.map((child) => childrenPayload(child, scope));
+    const nodes = value.map((child) => childrenPayload(child, scope, depth + 1));
     return nodes.some((node) => node === null) ? null : nodes.flat() as RSCNode[];
   }
   if (!React.isValidElement<Record<string, unknown>>(value)) return null;
-  const { type, props } = value;
-  const children = childrenPayload(props.children, scope);
+  return elementPayload(value, scope, depth);
+}
+
+function elementPayload(
+  value: React.ReactElement<Record<string, unknown>>,
+  scope: string,
+  depth: number,
+): RSCNode[] | null {
+  const { props } = value;
+  const type = originalType(value.type);
+  const children = childrenPayload(props.children, scope, depth + 1);
   if (!children) return null;
-  if (type === React.Fragment) return [{ type: "fragment", children }];
+  const key = value.key == null ? {} : { key: value.key };
+  if (type === React.Fragment) return [{ type: "fragment", props: key, children }];
   if (typeof type === "string") {
-    return [{ type: "server", component: type, props: serializeProps(props), children }];
+    const serialized = strictProps(props, type);
+    if (serialized) {
+      return [{ type: "server", component: type, props: { ...serialized, ...key }, children }];
+    }
   }
   if (isComponent(type)) {
     const reference = clientReference(type, scope);
     if (reference) {
-      return [{ type: "client", component: reference, props: serializeProps(props), children }];
+      const serialized = strictProps(props, reference);
+      if (serialized) {
+        return [{
+          type: "client",
+          component: reference,
+          props: { ...serialized, ...key },
+          children,
+        }];
+      }
     }
   }
   return null;
 }
 
-function boundaryType(type: React.ElementType): React.ElementType {
-  if (!isComponent(type)) return type;
-  if (!references.has(type)) return type;
+/** A client component must see its authored child types, including compound components. */
+function restoreChildren(value: unknown, ancestors = new WeakSet<object>()): unknown {
+  if (typeof value !== "object" || !value || ancestors.has(value)) return value;
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) {
+      const restored = value.map((child) => restoreChildren(child, ancestors));
+      return restored.every((child, index) => child === value[index]) ? value : restored;
+    }
+    if (!React.isValidElement<Record<string, unknown>>(value)) return value;
+    const type = originalType(value.type);
+    const props = restoreProps(value.props, ancestors);
+    if (type === value.type && props === value.props) return value;
+    return React.createElement(type, { ...props, key: value.key });
+  } finally {
+    ancestors.delete(value);
+  }
+}
+
+function restoreProps(
+  props: Record<string, unknown>,
+  ancestors = new WeakSet<object>(),
+): Record<string, unknown> {
+  let restored = props;
+  for (const [key, value] of Object.entries(props)) {
+    const child = restoreChildren(value, ancestors);
+    if (child === value) continue;
+    if (restored === props) restored = { ...props };
+    restored[key] = child;
+  }
+  return restored;
+}
+
+function withoutBoundaries(
+  context: ServerRenderContextValue,
+  element: React.ReactNode,
+  reason?: string,
+) {
+  const provider = getServerRenderContext() as React.Context<ServerRenderContextValue>;
+  return React.createElement(provider.Provider, {
+    value: {
+      ...context,
+      clientBoundaryScope: reason ? context.clientBoundaryScope : undefined,
+      clientBoundaryBlockedReason: reason,
+    },
+  }, element);
+}
+
+function boundaryAttributes(type: ElementType, props: Record<string, unknown>, scope: string) {
+  if (!isComponent(type)) return null;
+  const reference = clientReference(type, scope);
+  if (!reference) return null;
+  const serialized = strictProps(props, reference);
+  const children = childrenPayload(props.children, scope);
+  if (!serialized || !children) {
+    if (!children) {
+      rscLogger.warn(`Cannot hydrate ${reference}: unsupported children. Keeping server HTML.`);
+    }
+    return null;
+  }
+  return {
+    "data-client-ref": reference,
+    "data-rsc-props": stringifyProps(serialized),
+    ...(children.length ? { "data-rsc-children": encodeClientBoundaryChildren(children) } : {}),
+  };
+}
+
+function boundaryType(type: ElementType): ElementType {
+  if (!isComponent(type) || !references.has(type)) return type;
   const existing = wrappers.get(type);
   if (existing) return existing;
   const component = type;
   function ClientBoundary(props: Record<string, unknown>) {
     const context = useServerRenderContext();
-    const element = React.createElement(component, props);
-    const scope = context?.clientBoundaryScope;
-    if (!scope) return element;
-    const reference = clientReference(component, scope);
-    if (!reference) return element;
-    const children = childrenPayload(props.children, scope);
-    if (!children) return element;
-    const serialized = stringifyProps(serializeProps(props));
-    // Nested client components are rendered by the outer boundary's browser
-    // component. Do not mount an independent root inside that React tree.
-    const provider = getServerRenderContext() as React.Context<typeof context>;
-    return React.createElement(
-      "div",
-      {
-        "data-client-ref": reference,
-        "data-rsc-props": serialized,
-        ...(children.length ? { "data-rsc-children": encodeClientBoundaryChildren(children) } : {}),
-        style: { display: "contents" },
-      },
-      React.createElement(
-        provider.Provider,
-        { value: { ...context, clientBoundaryScope: undefined } },
-        element,
-      ),
-    );
+    const element = React.createElement(component, restoreProps(props));
+    if (!context?.clientBoundaryScope || !clientReference(component, context.clientBoundaryScope)) {
+      return element;
+    }
+    if (context.clientBoundaryBlockedReason) {
+      rscLogger.warn(
+        `Cannot hydrate ${
+          clientReference(component, context.clientBoundaryScope)
+        }: ${context.clientBoundaryBlockedReason}. Keeping server HTML.`,
+      );
+      return withoutBoundaries(context, element);
+    }
+    const attributes = boundaryAttributes(component, props, context.clientBoundaryScope);
+    // The client component is responsible for its descendants, even when it
+    // cannot hydrate. Independent roots would lose its context and child identity.
+    const content = withoutBoundaries(context, element);
+    if (!attributes) return content;
+    return React.createElement("veryfront-client-boundary", {
+      ...attributes,
+      style: { display: "contents" },
+    }, content);
   }
   wrappers.set(type, ClientBoundary);
   wrappedComponents.set(ClientBoundary, type);
   return ClientBoundary;
 }
 
-export function jsx(type: React.ElementType, props: Record<string, unknown>, key?: React.Key) {
-  return reactJsx(boundaryType(type), props, key);
+function containsClientNode(nodes: RSCNode[]): boolean {
+  return nodes.some((node) => node.type === "client" || containsClientNode(node.children ?? []));
 }
 
-export function jsxs(type: React.ElementType, props: Record<string, unknown>, key?: React.Key) {
-  return reactJsxs(boundaryType(type), props, key);
+/** Restricted content models cannot contain an extra wrapper element. Use the
+ * authored host as the root when its children can be reproduced in the browser. */
+function restrictedHostType(tag: string): ElementType {
+  const existing = hostWrappers.get(tag);
+  if (existing) return existing;
+  function RestrictedHost(props: Record<string, unknown>) {
+    const context = useServerRenderContext();
+    const child = props.children;
+    const scope = context?.clientBoundaryScope;
+    if (!scope || context.clientBoundaryBlockedReason) return React.createElement(tag, props);
+    const nodes = childrenPayload(child, scope);
+    if (nodes && containsClientNode(nodes)) {
+      return React.createElement(tag, {
+        ...props,
+        "data-client-ref": CLIENT_BOUNDARY_FRAGMENT_REF,
+        "data-rsc-children": encodeClientBoundaryChildren(nodes),
+      }, withoutBoundaries(context, restoreChildren(child) as React.ReactNode));
+    }
+    // Structural host children (for example tbody within table) can have their
+    // own roots. Only suppress wrappers for direct component children.
+    const directChildren = React.Children.toArray(child as React.ReactNode);
+    if (
+      directChildren.some((node) =>
+        React.isValidElement(node) &&
+        typeof originalType(node.type) !== "string"
+      )
+    ) {
+      return React.createElement(
+        tag,
+        props,
+        withoutBoundaries(
+          context,
+          child as React.ReactNode,
+          `unsupported children inside <${tag}>`,
+        ),
+      );
+    }
+    return React.createElement(tag, props);
+  }
+  hostWrappers.set(tag, RestrictedHost);
+  wrappedComponents.set(RestrictedHost, tag);
+  return RestrictedHost;
+}
+
+function containsComponent(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(containsComponent);
+  if (!React.isValidElement<Record<string, unknown>>(value)) return false;
+  if (value.type === React.Fragment) return containsComponent(value.props.children);
+  return typeof originalType(value.type) !== "string";
+}
+
+const providerWrappers = new WeakMap<object, React.ComponentType<Record<string, unknown>>>();
+function contextProviderType(type: ElementType): ElementType {
+  if (typeof type !== "object" || !type) return type;
+  const kind = (type as { $$typeof?: symbol }).$$typeof;
+  if (kind !== Symbol.for("react.context") && kind !== Symbol.for("react.provider")) return type;
+  const existing = providerWrappers.get(type);
+  if (existing) return existing;
+  function ServerProvider(props: Record<string, unknown>) {
+    const context = useServerRenderContext();
+    if (!context?.clientBoundaryScope || context.clientBoundaryBlockedReason) {
+      return React.createElement(type, props);
+    }
+    // A server-owned context provider is not present in the browser root.
+    return React.createElement(
+      type,
+      props,
+      withoutBoundaries(
+        context,
+        props.children as React.ReactNode,
+        "server-owned context provider",
+      ),
+    );
+  }
+  providerWrappers.set(type, ServerProvider);
+  wrappedComponents.set(ServerProvider, type);
+  return ServerProvider;
+}
+
+function runtimeType(type: ElementType, props: Record<string, unknown>): ElementType {
+  if (typeof type === "string" && restrictedHosts.has(type) && containsComponent(props.children)) {
+    return restrictedHostType(type);
+  }
+  return contextProviderType(boundaryType(type));
+}
+
+export function jsx(type: ElementType, props: Record<string, unknown>, key?: React.Key) {
+  return reactJsx(runtimeType(type, props) as React.ElementType, props, key);
+}
+
+export function jsxs(type: ElementType, props: Record<string, unknown>, key?: React.Key) {
+  return reactJsxs(runtimeType(type, props) as React.ElementType, props, key);
+}
+
+export function createBoundaryElement(
+  type: ElementType,
+  props: Record<string, unknown> | null,
+  ...children: React.ReactNode[]
+) {
+  const actualProps = props ?? {};
+  const child = children.length === 1 ? children[0] : children;
+  const resolvedProps = children.length ? { ...actualProps, children: child } : actualProps;
+  return React.createElement(runtimeType(type, resolvedProps), props, ...children);
 }
