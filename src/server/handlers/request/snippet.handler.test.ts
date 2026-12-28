@@ -231,6 +231,33 @@ describe("SnippetHandler host-execution capability", () => {
     assertEquals(await status("/@/elements/card.snippet.mdx"), 200);
   });
 
+  it("knows the page directories in every spelling of the settings", async () => {
+    const adapter = createMockAdapter();
+    for (const file of ["site/plan/card.snippet.mdx", "components/card.snippet.mdx"]) {
+      adapter.fs.files.set(`/project/${file}`, "# Text");
+    }
+    const handler = new SnippetHandler({
+      renderSnippet: (content: string) => Promise.resolve({ html: content, frontmatter: {} }),
+    });
+    const status = async (pathname: string, app: string) => {
+      const result = await handler.handle(new Request(`http://localhost${pathname}`), {
+        projectDir: "/project",
+        isLocalProject: true,
+        adapter,
+        config: { directories: { app } },
+      } as unknown as HandlerContext);
+      return result.response?.status;
+    };
+
+    for (const app of ["site", "./site/", "@/site", "src/../site", "SITE//", "site\\\\plan"]) {
+      assertEquals(await status("/@/site/plan/card.snippet.mdx", app), 404, app);
+      assertEquals(await status("/@components/card", app), 200, app);
+    }
+    for (const app of ["", ".", "./", "src/.."]) {
+      assertEquals(await status("/@components/card", app), 200, app);
+    }
+  });
+
   it("does not serve a hidden file", async () => {
     const adapter = createMockAdapter();
     for (const file of [".notes.md", "docs/.drafts/notes.md", "components/.card.snippet.mdx"]) {

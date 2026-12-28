@@ -37,15 +37,25 @@ function decodeFully(path: string): string | null {
   }
 }
 
+/** The names of a project path from the project directory, which `@/` names too. */
+function toProjectNames(path: string): string[] {
+  const names: string[] = [];
+  for (const name of path.toLowerCase().split(/[\\/]/)) {
+    if (name === "..") names.pop();
+    else if (!["", ".", "@"].includes(name)) names.push(name);
+  }
+  return names;
+}
+
 /** Whether a project file is a snippet: a `*.snippet.mdx` file outside the page directories. */
 export function isSnippetFile(path: string, config: HandlerContext["config"]): boolean {
-  // `@/` names the project directory.
-  const toNames = (value: string) =>
-    value.toLowerCase().split(/[\\/]/).filter((name) => !["", ".", "@"].includes(name));
-  const names = toNames(decodeFully(path) ?? "");
+  const decoded = decodeFully(path);
+  if (decoded === null || decoded.split(/[\\/]/).includes("..")) return false;
+  const names = toProjectNames(decoded);
+  if (!names.at(-1)?.endsWith(".snippet.mdx")) return false;
   const { app = "app", pages = "pages" } = config?.directories ?? {};
-  return (names.at(-1) ?? "").endsWith(".snippet.mdx") && !names.includes("..") &&
-    !["app", "pages", app, pages].some((directory) =>
-      toNames(directory).every((name, index) => name === names[index])
-    );
+  // A page directory that is the project directory holds the snippets too.
+  return ![["app"], ["pages"], toProjectNames(app), toProjectNames(pages)].some((directory) =>
+    directory.length > 0 && directory.every((name, index) => name === names[index])
+  );
 }
