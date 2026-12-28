@@ -76,21 +76,53 @@ describe("integration CLI envelopes", () => {
   });
   for (const json of [true, false]) {
     for (
-      const { slug, detail, expectedCondition } of [
-        { slug: undefined, detail: undefined, expectedCondition: undefined },
+      const { slug, detail, expectedCondition, toolResult, expectedContent } of [
+        {
+          slug: undefined,
+          detail: undefined,
+          expectedCondition: undefined,
+          toolResult: { content: [{ type: "text", text: "Tool failed" }] },
+          expectedContent: "Tool failed",
+        },
         {
           slug: "provider-not-connected",
           detail: "Connect \x1b[31mGitHub\x1b[0m first.\r\nUse your account.\x00",
           expectedCondition: "provider-not-connected: Connect GitHub first. Use your account.",
+          toolResult: {
+            content: [
+              { type: "text", text: "Connect GitHub first.\r\nUse your account." },
+              { type: "text", text: "\x1b[31mTool failed\x1b[0m\x00" },
+            ],
+          },
+          expectedContent: "Tool failed",
         },
         {
           slug: "provider-unavailable",
           detail: undefined,
           expectedCondition: "provider-unavailable",
+          toolResult: {
+            content: [{ type: "text", text: '{"error":"Service unavailable"}' }],
+            structuredContent: { error: "Service unavailable" },
+          },
+          expectedContent: "error: Service unavailable",
+        },
+        {
+          slug: undefined,
+          detail: undefined,
+          expectedCondition: undefined,
+          toolResult: { content: [], structuredContent: { error: "\x1b[31mUnavailable\x1b[0m" } },
+          expectedContent: "error: Unavailable",
+        },
+        {
+          slug: undefined,
+          detail: undefined,
+          expectedCondition: undefined,
+          toolResult: { content: [] },
+          expectedContent: undefined,
         },
       ]
     ) {
-      it(`renders tool errors with the appropriate recovery hint (${slug}, json=${json})`, async () => {
+      it(`renders tool errors with the appropriate recovery hint (${slug ?? expectedContent ?? "empty"}, json=${json})`, async () => {
         const output: string[] = [];
         const prior = console.log;
         let calls = 0, disposed = 0, exit = 0;
@@ -98,7 +130,7 @@ describe("integration CLI envelopes", () => {
         const result = {
           status: "tool_error",
           result: {
-            content: [{ type: "text", text: "Tool failed" }],
+            ...toolResult,
             isError: true,
             ...(condition && detail ? { _meta: { condition: { ...condition, detail } } } : {}),
           },
@@ -152,7 +184,9 @@ describe("integration CLI envelopes", () => {
             output.join("\n"),
             json
               ? JSON.stringify(envelope, null, 2)
-              : [envelope.error.message, expectedCondition, nextStep].filter(Boolean).join("\n"),
+              : [envelope.error.message, expectedCondition, expectedContent, nextStep].filter(
+                Boolean,
+              ).join("\n"),
           );
           assertEquals([calls, disposed, exit], [1, 1, 1]);
         } finally {

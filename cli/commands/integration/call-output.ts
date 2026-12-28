@@ -50,18 +50,27 @@ function formatContentBlock(block: unknown, structured: unknown): string | undef
   return sanitizeLogText(JSON.stringify(block) ?? String(block));
 }
 
-export function formatIntegrationCallOutput(outcome: unknown): string {
-  if (!isRecord(outcome) || outcome.status !== "success" || !isRecord(outcome.result)) {
-    return JSON.stringify(outcome, null, 2);
-  }
-  const { structuredContent, content } = outcome.result;
+function formatResultContent(result: Record<string, unknown>, conditionDetail?: string): string[] {
+  const { structuredContent, content } = result;
   const lines = isRecord(structuredContent) ? formatStructuredContent(structuredContent) : [];
   if (Array.isArray(content)) {
     for (const block of content) {
+      if (
+        conditionDetail && isRecord(block) && block.type === "text" &&
+        typeof block.text === "string" && sanitizeLogText(block.text).trim() === conditionDetail
+      ) continue;
       const line = formatContentBlock(block, structuredContent);
       if (line !== undefined) lines.push(line);
     }
   }
+  return lines;
+}
+
+export function formatIntegrationCallOutput(outcome: unknown): string {
+  if (!isRecord(outcome) || outcome.status !== "success" || !isRecord(outcome.result)) {
+    return JSON.stringify(outcome, null, 2);
+  }
+  const lines = formatResultContent(outcome.result);
   return lines.length > 0 ? lines.join("\n") : "No result content.";
 }
 
@@ -71,22 +80,23 @@ export function formatIntegrationCallErrorOutput(
   nextStep?: string,
 ): string {
   const lines = [message];
+  const result = isRecord(outcome) && isRecord(outcome.result) ? outcome.result : undefined;
+  let detail = "";
   if (
     isRecord(outcome) && isRecord(outcome.condition) && typeof outcome.condition.slug === "string"
   ) {
     const slug = sanitizeLogText(outcome.condition.slug);
     // The client projects validated condition identity fields onto the outcome.
     // Optional detail is retained in the native tool metadata.
-    const meta = isRecord(outcome.result) && isRecord(outcome.result._meta)
-      ? outcome.result._meta
-      : undefined;
+    const meta = isRecord(result?._meta) ? result._meta : undefined;
     const condition = meta?.condition;
-    const detail = isRecord(condition) && condition.slug === outcome.condition.slug &&
+    detail = isRecord(condition) && condition.slug === outcome.condition.slug &&
         typeof condition.detail === "string"
       ? sanitizeLogText(condition.detail).trim()
       : "";
     lines.push(detail ? `${slug}: ${detail}` : slug);
   }
+  if (result) lines.push(...formatResultContent(result, detail));
   if (nextStep) lines.push(nextStep);
   return lines.join("\n");
 }

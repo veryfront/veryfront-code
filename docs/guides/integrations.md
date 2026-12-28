@@ -434,7 +434,7 @@ Use `--json` for the complete connection rows, including connection generation I
 
 Without `--json`, a successful `integration call` prints readable fields,
 record rows, and text content. A failed call prints the error message, available
-condition details, and a recovery command when one is available. Use `--json` to
+condition details, tool error content, and a recovery command when one is available. Use `--json` to
 retain the complete result envelope for scripts.
 
 To avoid shell quoting, save the JSON object in a UTF-8 file named
