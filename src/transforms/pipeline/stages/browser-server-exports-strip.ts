@@ -328,8 +328,20 @@ function isErasedTypeNode(node: Node): boolean {
   if (node.importKind === "type" || node.exportKind === "type") return true;
   if (!node.type.startsWith("TS")) return false;
   if (!RUNTIME_TS_NODE_TYPES.has(node.type)) return true;
-  // An ambient `declare module "x";` has no body to run.
-  return node.type === "TSModuleDeclaration" && !isNode(node.body);
+  return isNamespace(node) && hasNoRuntimeCode(node.body);
+}
+
+/** Whether a namespace body is missing, as in `declare module "x";`, or holds only types. */
+function hasNoRuntimeCode(body: unknown): boolean {
+  if (!isNode(body)) return true;
+  if (isNamespace(body)) return isErasedTypeNode(body);
+  return nodesOf(body.body).every((statement) =>
+    isErasedTypeNode(isNode(statement.declaration) ? statement.declaration : statement)
+  );
+}
+
+function isNamespace({ type }: Node): boolean {
+  return type === "TSModuleDeclaration";
 }
 
 function nodeName(value: unknown): string | null {
@@ -1000,7 +1012,9 @@ function moduleBindingsRead(body: Node[], excluded: WeakSet<Node>): Set<string> 
   }
   for (const name of nested.flatMap(({ id }) => boundNames(id))) read.add(name);
   // A namespace adds to the function, class or enum of the same name.
-  for (const { id, body: block } of body.flatMap(declarationsIn).filter(isNamespace)) {
+  const namespaces = body.flatMap(declarationsIn)
+    .filter((node) => isNamespace(node) && !isErasedTypeNode(node));
+  for (const { id, body: block } of namespaces) {
     const name = nodeName(id);
     // The body of `namespace A.B` is the namespace `B`.
     const code = [block].filter(isNode)
@@ -1010,10 +1024,6 @@ function moduleBindingsRead(body: Node[], excluded: WeakSet<Node>): Set<string> 
     }
   }
   return read;
-}
-
-function isNamespace({ type }: Node): boolean {
-  return type === "TSModuleDeclaration";
 }
 
 /** Every name written in `body`, also one that only a local of that name uses. */
@@ -1185,7 +1195,7 @@ function freeReferencedIdentifiers(root: Node, excluded?: WeakSet<Node>): Set<st
     if (!Array.isArray(body)) return;
 
     for (const statement of body) {
-      if (!isNode(statement)) continue;
+      if (!isNode(statement) || isErasedTypeNode(statement)) continue;
       if (statement.type === "FunctionDeclaration" || statement.type === "ClassDeclaration") {
         bindPatternNames(scope, statement.id);
         continue;
@@ -1217,7 +1227,7 @@ function freeReferencedIdentifiers(root: Node, excluded?: WeakSet<Node>): Set<st
         continue;
       }
 
-      if (child.type === "VariableDeclaration" && child.kind === "var") {
+      if (child.type === "VariableDeclaration" && child.kind === "var" && child.declare !== true) {
         bindVariablePatterns(scope, child);
       }
       bindNestedVarDeclarations(scope, child);
@@ -1338,8 +1348,10 @@ function freeReferencedIdentifiers(root: Node, excluded?: WeakSet<Node>): Set<st
     if (node.type === "FunctionDeclaration") bindPatternNames(scopes[0] ?? rootScope, node.id);
     bindPatternNames(functionScope, node.id);
 
-    for (const param of Array.isArray(node.params) ? node.params : []) {
-      if (isNode(param)) bindPatternNames(functionScope, param);
+    for (const param of nodesOf(node.params)) {
+      // A parameter decorator runs outside the function.
+      visitDecorators(param, scopes);
+      bindPatternNames(functionScope, param);
     }
     for (const param of Array.isArray(node.params) ? node.params : []) {
       if (isNode(param)) visitPatternRuntime(param, [functionScope, ...scopes]);

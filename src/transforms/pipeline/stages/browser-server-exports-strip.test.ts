@@ -2817,6 +2817,45 @@ export function hook() {
         }
       });
 
+      it("keeps a declaration that an ambient name does not hide", async () => {
+        for (
+          const use of [
+            `namespace N { declare const Widget: any; globalThis.widget = Widget; }`,
+            `namespace N { declare class Widget {} globalThis.widget = Widget; }`,
+            `namespace N { namespace Widget { export type T = 1; } globalThis.widget = Widget; }`,
+            `namespace N { namespace Widget {} globalThis.widget = Widget; }`,
+            `globalThis.widget = () => { { declare var Widget: any; } return Widget; };`,
+            `class C { constructor(@note(Widget) Widget: any) {} }\nglobalThis.widget = C;`,
+          ]
+        ) {
+          const result = await stripServerOnlyExports(
+            [
+              `function Widget() { return "client"; }`,
+              use,
+              `export function getServerData() { return Widget; }`,
+              `export default function Page() { return null; }`,
+            ].join("\n"),
+            "pages/x.tsx",
+          );
+
+          assertStringIncludes(result, `"client"`);
+        }
+      });
+
+      it("drops a function that only an ambient namespace of its name reads", async () => {
+        const result = await stripServerOnlyExports(
+          `import { key } from "./keys.ts";
+function Widget() { return "server value" + key; }
+declare namespace Widget { export { Widget }; }
+export function getServerData() { return Widget(); }
+export default function Page() { return null; }`,
+          "pages/x.tsx",
+        );
+
+        assertNotIncludes(result, "server value");
+        assertNotIncludes(result, "./keys.ts");
+      });
+
       it("keeps an import that matches a nested namespace segment", async () => {
         const code = [
           `import { B } from "../lib/client.ts";`,
