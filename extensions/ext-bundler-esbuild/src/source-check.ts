@@ -8,12 +8,7 @@
  */
 
 import { Buffer } from "node:buffer";
-import type { ChildProcess } from "node:child_process";
-import { createRequire } from "node:module";
-
-const childProcess = createRequire(import.meta.url)("node:child_process") as {
-  spawn: typeof import("node:child_process").spawn;
-};
+import { type ChildProcess, spawn } from "node:child_process";
 
 /** The most that the messages of one unchecked file may take. */
 const MAX_MESSAGE_SIZE = 64 * 1024 * 1024;
@@ -213,7 +208,7 @@ export async function runCheck(run: CheckRun): Promise<string> {
       let message = "";
       const tooSlow = () =>
         reject(new SourceCheckError("The file takes too long to compile.", file));
-      child = childProcess.spawn(
+      child = spawn(
         executable!,
         [...prefix, "--log-level=error", "--log-limit=1", "--color=false", ...run.args],
         {
