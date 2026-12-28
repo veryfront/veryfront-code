@@ -1,6 +1,7 @@
 import { replacePrivateRegExp, testPrivateRegExp } from "#veryfront/security/private-regexp.ts";
 import { readToolDiscoveryMetadata } from "#veryfront/tool/discovery-metadata.ts";
 import type { ToolDiscoveryMetadata } from "#veryfront/tool";
+import { hasTrustedPlatformPolicyToolDefinition } from "./skill-policy-enforcement.ts";
 import { createPrivateMap } from "#veryfront/security/private-map.ts";
 import {
   appToolGroups,
@@ -186,14 +187,70 @@ function renderSubgroups(
   return renderToolGroups(subgroups, kind, compact);
 }
 
-function createToolGroupMap(deferredTools: readonly DeferredToolSummary[]) {
+// These platform helpers are registered even without a mail connection. A helper
+// alone is not an app group. Keep it in the count when a provider tool is present.
+function isLoneMailHelper(
+  tool: DeferredToolSummary,
+  catalog: readonly DeferredToolSummary[],
+  visibleToolNames: readonly string[],
+) {
+  if (
+    (tool.name !== "gmail__upload_attachment" && tool.name !== "outlook__upload_attachment") ||
+    !hasTrustedPlatformPolicyToolDefinition(tool)
+  ) return false;
+  const provider = parseIntegrationToolIdentity(tool.name)!.integration;
+  return !somePrivateArray(
+    catalog,
+    (other) =>
+      other.name !== tool.name &&
+      parseIntegrationToolIdentity(other.name)?.integration === provider,
+  ) && !somePrivateArray(
+    visibleToolNames,
+    (name) => name !== tool.name && parseIntegrationToolIdentity(name)?.integration === provider,
+  );
+}
+
+function countResourceToolGroup(
+  tool: DeferredToolSummary,
+  prefix: string,
+  platform: Map<string, string[]>,
+  resources: ToolGroupSummary[],
+): ToolGroupSummary {
+  const names = platform.get(prefix) ?? [];
+  names[names.length] = tool.name;
+  platform.set(prefix, names);
+  const subgroup = readToolDiscoveryMetadata(tool)?.subgroup;
+  // Only include short, plain catalog labels on the same line as the query.
+  const label = subgroup && testPrivateRegExp(/^[A-Za-z0-9][A-Za-z0-9 -]{0,39}$/, subgroup)
+    ? subgroup
+    : undefined;
+  const group = countToolGroup(resources, prefix, label);
+  // A resource may also have narrower listings such as list_eval_runs.
+  // Offer only the exact resource listing present in this deferred catalog.
+  if (privateTextStartsWith(tool.name, "veryfront__list_")) {
+    const key = privateTextSlice(prefix, 0, -2);
+    const resource = privateTextSlice(key, privateTextLastIndexOf(key, "__") + 2);
+    const id = replacePrivateRegExp(/-/g, resource, "_");
+    if (tool.name === `veryfront__list_${id}`) group.listName = tool.name;
+  }
+  return group;
+}
+
+function createToolGroupMap(
+  deferredTools: readonly DeferredToolSummary[],
+  visibleToolNames: readonly string[],
+) {
+  const mapped = filterPrivateArray(
+    deferredTools,
+    (tool) => !isLoneMailHelper(tool, deferredTools, visibleToolNames),
+  );
   const toolGroups: (ToolGroupSummary | undefined)[] = [];
   const namespaces: ToolGroupSummary[] = [];
   const resources: ToolGroupSummary[] = [];
   const platform = createPrivateMap<string, string[]>();
   const apps = createPrivateMap<string, string[]>();
-  for (let index = 0; index < deferredTools.length; index++) {
-    const tool = deferredTools[index]!;
+  for (let index = 0; index < mapped.length; index++) {
+    const tool = mapped[index]!;
     const identity = parseIntegrationToolIdentity(tool.name);
     toolGroups[index] = identity
       ? countToolGroup(namespaces, `${identity.integration}__`)
@@ -205,24 +262,7 @@ function createToolGroupMap(deferredTools: readonly DeferredToolSummary[]) {
     }
     const prefix = toolGroupPrefix(tool);
     if (prefix && isPlatformResourceGroup(prefix)) {
-      const names = platform.get(prefix) ?? [];
-      names[names.length] = tool.name;
-      platform.set(prefix, names);
-      const subgroup = readToolDiscoveryMetadata(tool)?.subgroup;
-      // Only include short, plain catalog labels on the same line as the query.
-      const label = subgroup && testPrivateRegExp(/^[A-Za-z0-9][A-Za-z0-9 -]{0,39}$/, subgroup)
-        ? subgroup
-        : undefined;
-      const group = countToolGroup(resources, prefix, label);
-      // A resource may also have narrower listings such as list_eval_runs.
-      // Offer only the exact resource listing present in this deferred catalog.
-      if (privateTextStartsWith(tool.name, "veryfront__list_")) {
-        const key = privateTextSlice(prefix, 0, -2);
-        const resource = privateTextSlice(key, privateTextLastIndexOf(key, "__") + 2);
-        const id = replacePrivateRegExp(/-/g, resource, "_");
-        if (tool.name === `veryfront__list_${id}`) group.listName = tool.name;
-      }
-      toolGroups[index] = group;
+      toolGroups[index] = countResourceToolGroup(tool, prefix, platform, resources);
     }
   }
   const compact = resources.length > MAX_DEFERRED_TOOL_SUMMARIES;
@@ -233,7 +273,7 @@ function createToolGroupMap(deferredTools: readonly DeferredToolSummary[]) {
   // query. A generic namespace does not replace an omitted resource entry.
   const summaries = deferredTools.length <= MAX_DEFERRED_TOOL_SUMMARIES
     ? deferredTools
-    : filterPrivateArray(deferredTools, (_, index) => !toolGroups[index]?.displayed);
+    : filterPrivateArray(mapped, (_, index) => !toolGroups[index]?.displayed);
   return { map, summaries };
 }
 
@@ -241,8 +281,9 @@ function createToolGroupMap(deferredTools: readonly DeferredToolSummary[]) {
 export function withDeferredToolGroups(
   instructions: string | ChatSystemMessage[],
   deferredTools: readonly DeferredToolSummary[],
+  visibleToolNames: readonly string[] = [],
 ): string | ChatSystemMessage[] {
-  const { map } = createToolGroupMap(deferredTools);
+  const { map } = createToolGroupMap(deferredTools, visibleToolNames);
   if (!map) return instructions;
   const guidance = "Use veryfront__tool_search with a listed query before calling a deferred tool.";
   if (typeof instructions === "string") return `${instructions}\n\n${guidance}${map}`;
@@ -258,8 +299,11 @@ export function withDeferredToolGroups(
  * because a bare name gives the model nothing to match a task against, which is
  * the whole reason an unloaded tool is worth mentioning at all.
  */
-function createDeferredToolSection(deferredTools: readonly DeferredToolSummary[]): string {
-  const { map, summaries } = createToolGroupMap(deferredTools);
+function createDeferredToolSection(
+  deferredTools: readonly DeferredToolSummary[],
+  visibleToolNames: readonly string[],
+): string {
+  const { map, summaries } = createToolGroupMap(deferredTools, visibleToolNames);
   const displayedToolCount = Math.min(summaries.length, MAX_DEFERRED_TOOL_SUMMARIES);
   const entries = joinPrivateArray(
     mapPrivateArray(
@@ -293,7 +337,9 @@ function createRuntimeToolInventoryMessage(
   const toolList = toolNames.length > 0
     ? joinPrivateArray(mapPrivateArray(toolNames, (toolName) => `- ${toolName}`), "\n")
     : "- none";
-  const deferredSection = deferredTools.length > 0 ? createDeferredToolSection(deferredTools) : "";
+  const deferredSection = deferredTools.length > 0
+    ? createDeferredToolSection(deferredTools, toolNames)
+    : "";
 
   return {
     role: "system",

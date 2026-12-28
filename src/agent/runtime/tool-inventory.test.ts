@@ -6,6 +6,7 @@ import {
   assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { markTrustedPlatformPolicyToolDefinition } from "./skill-policy-enforcement.ts";
 import { registerTurnProviderRequestValidator } from "#veryfront/agent/middleware/turn-validation.ts";
 import { agent } from "#veryfront/agent/index.ts";
 import type { AgentMiddleware } from "#veryfront/agent/types.ts";
@@ -390,6 +391,45 @@ Additional authorized tools may be deferred.`;
     );
   });
 });
+
+it("requires more than a platform attachment helper to suggest a mail namespace", () => {
+  const helper = markTrustedPlatformPolicyToolDefinition({
+    name: "gmail__upload_attachment",
+    description: "Save a Gmail attachment.",
+    parameters: { type: "object" as const, properties: {} },
+  });
+  assertEquals(withDeferredToolGroups("Base", [helper]), "Base");
+  const sibling = { name: "gmail__list_emails" };
+  for (const catalog of [[helper, sibling], [sibling, helper]]) {
+    const content = withRuntimeToolInventory("", ["veryfront__tool_search"], catalog)[0]!.content;
+    assertStringIncludes(content, '- gmail__: 2 tools; load with query: "gmail__"');
+  }
+  const custom = withRuntimeToolInventory("", ["veryfront__tool_search"], [{ ...helper }]);
+  assertStringIncludes(custom[0]!.content, "- gmail__: 1 tool");
+});
+
+for (const provider of ["gmail", "outlook"]) {
+  const helper = markTrustedPlatformPolicyToolDefinition({
+    name: `${provider}__upload_attachment`,
+    description: "Save a mail attachment.",
+    parameters: { type: "object" as const, properties: {} },
+  });
+  const deferred = [
+    helper,
+    ...Array.from({ length: 25 }, (_, i) => ({ name: `other__tool_${i}` })),
+  ];
+  const visible = ["veryfront__tool_search", `${provider}__list_emails`];
+  it(`keeps the ${provider} helper discoverable with a callable sibling in hosted inventory`, () => {
+    const content = withRuntimeToolInventory("", visible, deferred)[0]!.content;
+    assertStringIncludes(content, `- ${provider}__: 1 tool`);
+    const removed = withRuntimeToolInventory("", ["veryfront__tool_search"], deferred)[0]!.content;
+    assertEquals(removed.includes(`- ${provider}__:`), false);
+  });
+  it(`keeps the ${provider} helper discoverable with a callable sibling in standalone inventory`, () => {
+    const content = withDeferredToolGroups("", deferred, visible) as string;
+    assertStringIncludes(content, `- ${provider}__: 1 tool`);
+  });
+}
 
 it("lists namespace groups beyond the first twenty deferred tools", () => {
   const deferred = Array.from({ length: 25 }, (_, index) => ({ name: `alpha__tool_${index}` }));

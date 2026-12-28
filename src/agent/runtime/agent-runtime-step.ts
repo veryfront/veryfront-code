@@ -1,6 +1,5 @@
 import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import type { RuntimeAgentConfig } from "#veryfront/agent/runtime-agent-config.ts";
-import { readToolDiscoveryMetadata } from "#veryfront/tool/discovery-metadata.ts";
 import { resolveRenamedPlatformToolName } from "#veryfront/tool/platform-tool-renames.ts";
 import { CONFIG_INVALID } from "#veryfront/errors";
 import {
@@ -573,13 +572,8 @@ export async function prepareAgentRuntimeStep(
     ? withRuntimeToolInventory(
       baseSystemPrompt,
       toolExposurePlan.visible.map((tool) => tool.name),
-      // Naming what is deferred is the difference between a tool the model
-      // can seek and one it has no reason to believe exists.
-      toolExposurePlan.deferred.map((tool) => ({
-        name: tool.name,
-        description: tool.description,
-        discovery: readToolDiscoveryMetadata(tool),
-      })),
+      // Preserve platform provenance for the same group map used on provider requests.
+      toolExposurePlan.deferred,
     )
     : baseSystemPrompt;
   const systemPrompt = typeof baseSystemPrompt === "string" &&
