@@ -6,9 +6,8 @@
  * browser receives, so an import that only a removed data function used is not
  * followed.
  *
- * An import such as `import(props.path)` can load any file. A project with one
- * also gets its loose files: scripts that neither the browser code above nor
- * any server code is known to import.
+ * A computed import, such as `import(props.path)`, can load files that are not
+ * on the list. The list only says whether browser code has one.
  *
  * @module modules/server/browser-modules
  */
@@ -29,7 +28,7 @@ import {
   hasUseClientDirective,
   hasUseServerDirective,
 } from "#veryfront/rendering/rsc/page-island.ts";
-import { parseImports } from "#veryfront/transforms/esm/lexer.ts";
+import { parseMaskedImports } from "#veryfront/transforms/esm/lexer.ts";
 import {
   ESBUILD_SUPPORTED_FEATURES,
   getLoaderFromPath,
@@ -63,17 +62,18 @@ const logger = serverLogger.component("browser-modules");
 /** Plain Markdown is not one: it compiles to a template without project imports. */
 const SCRIPT_FILE = /\.(?:tsx?|jsx?|mjs|mdx)$/;
 const IMPORTABLE_FILE = /(?<!\.d)\.(?:tsx?|jsx?|mjs|mdx|json)$/;
-/** `new URL("./worker.js", import.meta.url)` */
-const IMPORT_META_URL = /\bnew URL\(\s*["'`]([^"'`$\\]+)["'`]\s*,\s*import\.meta\.url/g;
+/** The code before `import.meta.url` in `new URL("./worker.js", import.meta.url)`. */
+const NEW_URL_START = /\bnew URL\(\s*(["'`])([^"'`$\\]{1,1000})\1\s*,\s*$/;
 /** A module address in a string, such as `<script src="/_vf_modules/lib/start.js">`. */
 const MODULE_ADDRESS = /\/_vf_modules\/[^\s"'`$\\<>?#]+/g;
 /** An import in the text of a script element. The import map of a page has `@/`. */
 const SCRIPT_TEXT_IMPORT =
   /\b(?:from|import)\s*\(?\s*\\?(["'`])@\/([^\s"'`$\\<>?#]+)(?:[?#][^\s"'`$\\]*)?\\?\1/g;
-/** `<script>` in HTML text, or a compiled script element. */
-const SCRIPT_ELEMENT = /<script\b|["'`]script["'`]/i;
-/** The end of any `new URL(path, import.meta.url)`. */
-const IMPORT_META_URL_BASE = /,\s*import\.meta\.url\s*,?\s*\)/g;
+/** A script element in HTML text, up to its end tag. */
+const HTML_SCRIPT = /<script\b/gi;
+const HTML_SCRIPT_END = /<\\?\/script/gi;
+/** A compiled script element, up to its properties. */
+const JSX_SCRIPT = /["'`]script["'`]\s*,\s*(?=\{)/g;
 /** The fixed start of `import(`../widgets/${name}.js`)` or `import("../widgets/" + name)`. */
 const COMPUTED_IMPORT_START = /^\s*(?:`([^`$\\]*)\$\{|"([^"\\]*)"\s*\+)/;
 /** `import(`, `import.meta` or either with a comment or space in between. */
@@ -155,6 +155,7 @@ function isSourceProblem(error: unknown): boolean {
 function readMdxStatements(source: string): string | null {
   if (
     IMPORT_EXPRESSION.test(source) || source.includes("/_vf_modules/") ||
+    /<script\b/i.test(source) ||
     SERVER_ONLY_EXPORTS.some((name) => source.includes(name))
   ) {
     return null;
@@ -169,6 +170,19 @@ function readMdxStatements(source: string): string | null {
   }
   if (lines.slice(end).some((line) => MDX_STATEMENT.test(line))) return null;
   return lines.slice(0, end).join("\n").trim();
+}
+
+/** Remove code blocks, whose content is only shown. */
+function removeMdxCodeBlocks(source: string): string {
+  let fence: string | null = null;
+  const lines: string[] = [];
+  for (const line of source.split("\n")) {
+    const mark = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
+    if (fence === null && !mark) lines.push(line);
+    else if (fence === null) fence = mark!;
+    else if (mark?.startsWith(fence)) fence = null;
+  }
+  return lines.join("\n");
 }
 
 async function compileForBrowser(source: string, path: string): Promise<string> {
@@ -208,36 +222,88 @@ function findModuleAddresses(text: string): string[] {
     .map(([address]) => address);
 }
 
-/** Find `import "@/lib/start.js"` in strings, where the browser resolves it. */
-function findScriptTextImports(code: string, statements: readonly [number, number][]): string[] {
-  if (!SCRIPT_ELEMENT.test(code)) return [];
+type Range = readonly [start: number, end: number];
+
+/** The end of the object literal that starts at `start`. */
+function findObjectEnd(code: string, start: number): number {
+  let depth = 0;
+  let quote = "";
+  for (let index = start; index < code.length; index++) {
+    const char = code[index]!;
+    if (char === "\\") index++;
+    else if (quote) quote = char === quote ? "" : quote;
+    else if (/["'`]/.test(char)) quote = char;
+    else if (char === "{") depth++;
+    else if (char === "}" && --depth === 0) return index;
+  }
+  return start;
+}
+
+/** Find the text of script elements, both in HTML strings and compiled from JSX. */
+function findScripts(code: string): Range[] {
+  const scripts: Range[] = [];
+  for (const { index } of code.matchAll(HTML_SCRIPT)) {
+    HTML_SCRIPT_END.lastIndex = index;
+    const end = HTML_SCRIPT_END.exec(code)?.index;
+    if (end !== undefined) scripts.push([index, end]);
+  }
+  for (const { 0: match, index } of code.matchAll(JSX_SCRIPT)) {
+    const start = index + match.length;
+    scripts.push([start, findObjectEnd(code, start)]);
+  }
+  return scripts;
+}
+
+/** Find `import "@/lib/start.js"` in script elements, where the browser resolves it. */
+function findScriptTextImports(code: string, statements: readonly Range[]): string[] {
+  const scripts = findScripts(code);
+  if (scripts.length === 0) return [];
+  const isIn = (ranges: readonly Range[], index: number) =>
+    ranges.some(([start, end]) => index >= start && index < end);
   return [...code.matchAll(SCRIPT_TEXT_IMPORT)]
-    .filter(({ index }) => !statements.some(([start, end]) => index >= start && index < end))
+    .filter(({ index }) => isIn(scripts, index) && !isIn(statements, index))
     .map((match) => `/_vf_modules/${match[2]}`);
 }
 
-async function parseFileImports(code: string): Promise<FileImports> {
+/**
+ * Read the path of a `new URL(path, import.meta.url)`. Null when it is computed,
+ * and undefined for other uses of `import.meta`.
+ */
+function readMetaUrlPath(code: string, start: number, end: number): string | null | undefined {
+  if (!/^\s*\.\s*url\s*,?\s*\)/.test(code.slice(end, end + 100))) return undefined;
+  const before = code.slice(Math.max(0, start - 1100), start);
+  return NEW_URL_START.exec(before)?.[2] ?? (/,\s*$/.test(before) ? null : undefined);
+}
+
+async function parseFileImports(source: string): Promise<FileImports> {
+  // Every position below belongs to the masked code.
+  const { masked: code, imports, unmask } = await parseMaskedImports(source);
   const specifiers: string[] = [];
-  const named = [...code.matchAll(IMPORT_META_URL)].map((match) => match[1]!);
+  const named: string[] = [];
   const prefixes: string[] = [];
-  let unknown = Math.max(0, [...code.matchAll(IMPORT_META_URL_BASE)].length - named.length);
-  const statements: [number, number][] = [];
-  for (const entry of await parseImports(code)) {
+  const statements: Range[] = [];
+  let unknown = 0;
+  for (const entry of imports) {
     statements.push([entry.ss, entry.se]);
-    if (entry.n !== undefined) {
-      specifiers.push(decodeMdxImport(entry.n));
+    if (entry.d === -2) {
+      const path = readMetaUrlPath(code, entry.ss, entry.se);
+      if (path) named.push(path);
+      else if (path === null) unknown++;
       continue;
     }
-    if (entry.d < 0) continue;
+    if (entry.n !== undefined) {
+      specifiers.push(decodeMdxImport(unmask(entry.n)));
+      continue;
+    }
     const prefix = COMPUTED_IMPORT_START.exec(code.slice(entry.s, entry.e));
-    const start = prefix?.[1] ?? prefix?.[2] ?? "";
+    const start = unmask(prefix?.[1] ?? prefix?.[2] ?? "");
     if (start.includes("/")) prefixes.push(start);
     else unknown++;
   }
   return {
     specifiers,
     named,
-    addresses: [...findModuleAddresses(code), ...findScriptTextImports(code, statements)],
+    addresses: [...findModuleAddresses(source), ...findScriptTextImports(code, statements)],
     prefixes,
     unknown,
   };
@@ -279,7 +345,10 @@ async function analyzeFile(
   const imports = await parseFileImports(await compileForBrowser(code, path));
   if (!path.endsWith(".mdx")) return imports;
   // The MDX compiler also turns imports in code blocks into addresses.
-  const written = new Set(findModuleAddresses(source));
+  const written = new Set([
+    ...findModuleAddresses(source),
+    ...findScriptTextImports(removeMdxCodeBlocks(source), []),
+  ]);
   return { ...imports, addresses: imports.addresses.filter((address) => written.has(address)) };
 }
 
@@ -591,7 +660,10 @@ class BrowserModuleCollector {
     }
 
     const imports = await this.#readImports(source, path, audience);
-    if (!imports) return;
+    if (imports) this.#addImports(imports, path, audience);
+  }
+
+  #addImports(imports: FileImports, path: string, audience: Audience): void {
     for (const specifier of [...imports.specifiers, ...imports.named]) {
       const files = resolveImport(specifier, path, this.#paths, this.#aliases, audience);
       for (const target of files) this.#add(target, audience);

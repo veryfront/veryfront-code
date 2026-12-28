@@ -292,6 +292,36 @@ describe("modules that pages import", () => {
     }
   });
 
+  it("serves files that a page imports from a nested dist folder", async () => {
+    const dir = await Deno.realPath(await makeTempDir({ prefix: "vf-page-imports-" }));
+    try {
+      await Deno.mkdir(`${dir}/pages`);
+      await Deno.mkdir(`${dir}/lib/dist`, { recursive: true });
+      await Deno.writeTextFile(
+        `${dir}/pages/index.tsx`,
+        `import { a } from "../lib/dist/client"; export default () => a;`,
+      );
+      await Deno.writeTextFile(`${dir}/lib/dist/client.ts`, `export const a = 1;`);
+      const response = await serveModule(
+        new Request("http://localhost/_vf_modules/lib/dist/client.js"),
+        {
+          projectId: "nested-dist",
+          projectDir: dir,
+          adapter: denoAdapter,
+          dev: false,
+          mode: "preview",
+          isLocalProject: false,
+          isProxyMode: true,
+          config: {} as VeryfrontConfig,
+        },
+      );
+      await response.body?.cancel();
+      assertEquals(response.status, 200);
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
+  });
+
   it("limits previews to listed files unless a page has a computed import", async () => {
     for (const [expression, status] of [["import(path)", 200], ["null", 404]] as const) {
       const files: Record<string, string> = {
@@ -605,6 +635,28 @@ describe("modules that pages import", () => {
         ...Object.fromEntries(["a", "b", "c", "d"].map((name) => [`lib/${name}.ts`, `export {};`])),
       }),
       ["lib/d.ts", "pages/a.mdx"],
+    );
+  });
+
+  it("follows imports in the script elements of MDX pages", async () => {
+    assertEquals(
+      await collectPaths({
+        "pages/a.mdx": [
+          `# Title`,
+          ``,
+          `<script type="module">{'import "@/lib/a.js";'}</script>`,
+          ``,
+          "```html",
+          `<script type="module">import "@/lib/b.js";</script>`,
+          "```",
+          ``,
+          "```ts",
+          `import "@/lib/c.js";`,
+          "```",
+        ].join("\n"),
+        ...Object.fromEntries(["a", "b", "c"].map((name) => [`lib/${name}.ts`, `export {};`])),
+      }),
+      ["lib/a.ts", "pages/a.mdx"],
     );
   });
 

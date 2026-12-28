@@ -26,7 +26,6 @@ const REFRESH_INTERVAL_MS = 2_000;
  */
 const UNVERSIONED_LIST_TTL_MS = 30_000;
 const MAX_CACHED_PROJECTS = 200;
-const SKIPPED_DIRECTORIES = new Set(["node_modules", "dist"]);
 
 /**
  * First framework version whose release builds remove every server data
@@ -86,7 +85,7 @@ async function listProjectFiles(
       if (entry.name.startsWith(".")) continue;
       const path = directory ? `${directory}/${entry.name}` : entry.name;
       if (entry.isFile) paths.set(path, undefined);
-      else if (entry.isDirectory && !SKIPPED_DIRECTORIES.has(entry.name)) await walk(path);
+      else if (entry.isDirectory && entry.name !== "node_modules") await walk(path);
     }
   };
   await walk("");

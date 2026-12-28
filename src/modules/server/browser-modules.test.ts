@@ -89,6 +89,52 @@ describe("browser modules", () => {
     }
   });
 
+  it("reads imports only from code and script elements", async () => {
+    const url =
+      `import a from "https://esm.sh/@formkit/auto-animate@0.8.2/es2022/auto-animate.mjs?bundle&target=es2022";`;
+    const files = { "lib/db.ts": `export const db = 1;`, "widgets/Chart.tsx": `export {};` };
+    const script = `<script src="/theme.js" />`;
+    for (
+      const shell of [
+        `${url} import { db } from "@/lib/db"; export const Shell = () => <p>{db}{a}${script}</p>;`,
+        `const u = "https://a.b/${
+          "c".repeat(80)
+        }"; export const Shell = async () => <p>{(await import("@/lib/db")).db}{u}${script}</p>;`,
+      ]
+    ) {
+      const paths = await collectPaths(
+        {
+          ...files,
+          "app/page.tsx": `import { Shell } from "../server/Shell"; export default Shell;`,
+          "server/Shell.tsx": shell,
+        },
+        {},
+        true,
+      );
+      assertEquals(paths, []);
+    }
+    for (
+      const text of [
+        `<pre>{'import { db } from "@/lib/db";'}</pre>`,
+        `<pre>import &#123; db &#125; from "@/lib/db";</pre>`,
+        `<pre>{'new Worker(new URL(path, import.meta.url))'}</pre>`,
+        `<pre>{'new Worker(new URL("../lib/db.ts", import.meta.url))'}</pre>`,
+      ]
+    ) {
+      const { paths, hasComputedImport } = await collect({
+        ...files,
+        "pages/index.tsx": `export default () => <main>${text}${script}</main>;`,
+      });
+      assertEquals([text, ...paths, hasComputedImport], [text, "pages/index.tsx", false]);
+    }
+    const page =
+      `${url} export default ({ p }) => <i onClick={() => import(\`../widgets/\${p}.js\`)}>{a}</i>;`;
+    assertEquals(
+      await collectPaths({ ...files, "pages/index.tsx": page }),
+      ["pages/index.tsx", "widgets/Chart.tsx"],
+    );
+  });
+
   it("reads the layout of a page as the renderer does", async () => {
     for (
       const [layout, isListed] of [
