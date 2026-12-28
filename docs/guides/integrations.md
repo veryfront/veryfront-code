@@ -481,6 +481,12 @@ Connectors configured through project environment variables get no connect hint.
 Status still exits 0 when disconnected. Use `--json` for `status`, `connections`,
 and any `selected_connection` and `next_step` fields.
 
+Run `veryfront integration status github --tool github__get_current_user`
+to check local eligibility. The CLI shows the tool's selection state and any
+connection ID, scope and recorded account name. Each blocker and pending check
+appears on its own line. This check uses stored metadata and does not contact
+GitHub. Use `--json` for the full `selected_readiness` result.
+
 ### Call with MCP
 
 Point MCP clients at the project endpoint `/projects/<PROJECT_SLUG>/mcp`. The

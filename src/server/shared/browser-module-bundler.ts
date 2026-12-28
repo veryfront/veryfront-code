@@ -14,6 +14,7 @@ import {
 import {
   describeBrowserModuleBoundaryViolation,
   inspectBrowserModuleBoundary,
+  stripServerFunctions,
 } from "./browser-module-boundary.ts";
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
 import type {
@@ -903,7 +904,7 @@ export function bundleBrowserModuleWithMetadata(
             jsxImportSource: "react",
             external: ["react", "react-dom", "react/jsx-runtime", "react/jsx-dev-runtime"],
             stdin: {
-              contents: src,
+              contents: await stripServerFunctions(src, absPath),
               loader: getEsbuildLoader(absPath),
               resolveDir: getDirectory(absPath),
               sourcefile: getSafeBrowserModuleIdentity(absPath, options.projectDir),

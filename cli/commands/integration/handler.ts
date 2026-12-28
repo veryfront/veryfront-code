@@ -12,6 +12,7 @@ import {
   IntegrationApiError,
   type IntegrationClientConnection,
   type IntegrationDetails,
+  type IntegrationSelectedReadiness,
   MAX_REMOTE_INTEGRATION_TOOL_NAME_LENGTH,
   parseIntegrationToolIdentity,
 } from "veryfront/integrations";
@@ -84,10 +85,11 @@ function outputConnections(connections: IntegrationClientConnection[], command?:
   }
 }
 
-function outputSetupSteps(
-  guide: IntegrationDetails["setup_guide"] | undefined,
-  line: (value: string) => string,
-): void {
+function line(value: string): string {
+  return value.replace(/[\p{Cc}\s]+/gu, " ").trim();
+}
+
+function outputSetupSteps(guide: IntegrationDetails["setup_guide"] | undefined): void {
   if (guide && typeof guide === "object" && !Array.isArray(guide) && Array.isArray(guide.steps)) {
     if (guide.steps.length) console.log("Setup:");
     for (const [index, step] of guide.steps.entries()) {
@@ -101,11 +103,10 @@ function outputSetupSteps(
 }
 
 function outputIntegrationDetails(details: IntegrationDetails): void {
-  const line = (value: string) => value.replace(/[\p{Cc}\s]+/gu, " ").trim();
   const name = line(details.name);
   const description = typeof details.description === "string" ? line(details.description) : "";
   console.log(description ? `${name} - ${description}` : name);
-  outputSetupSteps(details.setup_guide, line);
+  outputSetupSteps(details.setup_guide);
   if (Array.isArray(details.env_vars)) {
     const names = details.env_vars.flatMap((variable) =>
       variable && typeof variable === "object" && !Array.isArray(variable) &&
@@ -134,6 +135,22 @@ function outputStatus(result: StatusOutput): void {
     console.log(`Selected connection: ${result.selected_connection.id}`);
   }
   if (result.next_step) console.log(result.next_step);
+}
+
+function outputToolStatus(readiness: IntegrationSelectedReadiness): void {
+  const { selection, account, local_eligibility: eligibility } = readiness;
+  console.log(`${line(selection.tool_name)}: ${line(selection.state)}`);
+  if (selection.connection_id) {
+    const scope = selection.scope ? ` (${line(selection.scope)})` : "";
+    console.log(`Connection: ${line(selection.connection_id)}${scope}`);
+  } else if (selection.scope) {
+    console.log(`Scope: ${line(selection.scope)}`);
+  }
+  if (account.display_name) console.log(`Account: ${line(account.display_name)}`);
+  console.log(`Local eligibility: ${line(eligibility.state)}`);
+  for (const blocker of eligibility.blockers) console.log(`Blocker: ${line(blocker)}`);
+  for (const check of eligibility.pending_checks) console.log(`Pending check: ${line(check)}`);
+  console.log("Provider not checked.");
 }
 
 export async function handleIntegrationCommand(
@@ -267,7 +284,10 @@ export async function handleIntegrationCommand(
         (result as { connections: IntegrationClientConnection[] }).connections,
         connectCommand(client, requireIntegrationTarget(options)),
       );
-    } else if (options.subcommand === "status" && !options.toolName) {
+    } else if (options.subcommand === "status" && options.toolName) {
+      const { selected_readiness } = result as { selected_readiness: IntegrationSelectedReadiness };
+      outputToolStatus(selected_readiness);
+    } else if (options.subcommand === "status") {
       outputStatus(result as StatusOutput);
     } else if (options.subcommand === "list" || options.subcommand === "tools") {
       const listing = result as {
@@ -285,11 +305,11 @@ export async function handleIntegrationCommand(
         ? await toolListingMarkers(client, requireIntegrationTarget(options))
         : new Map<string, string>();
       for (const row of rows) {
-        const name = row.name.replace(/[\p{Cc}\s]+/gu, " ").trim();
-        const description = row.description.replace(/[\p{Cc}\s]+/gu, " ").trim();
+        const name = line(row.name);
+        const description = line(row.description);
         const marker = options.subcommand === "tools" ? markers.get(row.name) ?? " [unknown]" : "";
-        const line = description ? `${name} - ${description}` : name;
-        console.log(line + marker);
+        const text = description ? `${name} - ${description}` : name;
+        console.log(text + marker);
       }
       if (listing.connected === false && listing.catalog_tools?.length) {
         console.log(

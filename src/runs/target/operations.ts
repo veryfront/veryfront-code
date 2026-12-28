@@ -44,7 +44,7 @@ export const RUNS_OPERATIONS = {
   createRunEventToken: { method: "POST", path: "/runs/{run_id}/event-tokens" },
   listRunChildRuns: { method: "GET", path: "/runs/{run_id}/child-runs" },
   listConversationChildRuns: { method: "GET", path: "/conversations/{conversation_id}/child-runs" },
-} as const satisfies Record<keyof operations, RunsOperationRoute>;
+} as const satisfies Partial<Record<keyof operations, RunsOperationRoute>>;
 
 /** HTTP route of one Runs operation. */
 export interface RunsOperationRoute {

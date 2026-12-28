@@ -12,6 +12,7 @@ export const RUNS_OPERATION_FIXTURES: { [K in RunsOperationId]: RunsOperationFix
         "data": [
           {
             "id": "11111111-1111-4111-8111-111111111111",
+            "run_id": "11111111-1111-4111-8111-111111111111",
             "status": "completed",
             "project_id": "00000000-0000-4000-8000-000000000001",
             "target": {
@@ -59,6 +60,7 @@ export const RUNS_OPERATION_FIXTURES: { [K in RunsOperationId]: RunsOperationFix
       status: 202,
       body: {
         "id": "11111111-1111-4111-8111-111111111111",
+        "run_id": "11111111-1111-4111-8111-111111111111",
         "status": "pending",
         "project_id": "00000000-0000-4000-8000-000000000001",
         "target": {
@@ -87,6 +89,7 @@ export const RUNS_OPERATION_FIXTURES: { [K in RunsOperationId]: RunsOperationFix
       status: 200,
       body: {
         "id": "11111111-1111-4111-8111-111111111111",
+        "run_id": "11111111-1111-4111-8111-111111111111",
         "status": "completed",
         "project_id": "00000000-0000-4000-8000-000000000001",
         "target": {
@@ -128,6 +131,7 @@ export const RUNS_OPERATION_FIXTURES: { [K in RunsOperationId]: RunsOperationFix
       status: 200,
       body: {
         "id": "11111111-1111-4111-8111-111111111111",
+        "run_id": "11111111-1111-4111-8111-111111111111",
         "status": "completed",
         "project_id": "00000000-0000-4000-8000-000000000001",
         "target": {
@@ -180,6 +184,7 @@ export const RUNS_OPERATION_FIXTURES: { [K in RunsOperationId]: RunsOperationFix
       status: 202,
       body: {
         "id": "11111111-1111-4111-8111-111111111111",
+        "run_id": "11111111-1111-4111-8111-111111111111",
         "status": "running",
         "project_id": "00000000-0000-4000-8000-000000000001",
         "target": {
@@ -224,6 +229,7 @@ export const RUNS_OPERATION_FIXTURES: { [K in RunsOperationId]: RunsOperationFix
       status: 202,
       body: {
         "id": "11111111-1111-4111-8111-111111111111",
+        "run_id": "11111111-1111-4111-8111-111111111111",
         "status": "pending",
         "project_id": "00000000-0000-4000-8000-000000000001",
         "target": {
@@ -257,6 +263,7 @@ export const RUNS_OPERATION_FIXTURES: { [K in RunsOperationId]: RunsOperationFix
         "data": [
           {
             "id": "11111111-1111-4111-8111-111111111111",
+            "run_id": "11111111-1111-4111-8111-111111111111",
             "status": "completed",
             "project_id": "00000000-0000-4000-8000-000000000001",
             "target": {
@@ -299,6 +306,7 @@ export const RUNS_OPERATION_FIXTURES: { [K in RunsOperationId]: RunsOperationFix
         "data": [
           {
             "id": "11111111-1111-4111-8111-111111111111",
+            "run_id": "11111111-1111-4111-8111-111111111111",
             "status": "completed",
             "project_id": "00000000-0000-4000-8000-000000000001",
             "target": {
@@ -661,6 +669,8 @@ export const RUNS_OPERATION_FIXTURES: { [K in RunsOperationId]: RunsOperationFix
         "input_request_id": "00000000-0000-4000-8000-000000000001",
         "project_id": "00000000-0000-4000-8000-000000000001",
         "run_id": "11111111-1111-4111-8111-111111111111",
+        "kind": "form",
+        "delivery": "tool_result",
         "title": "Approve the result",
         "fields": [
           {
@@ -673,8 +683,6 @@ export const RUNS_OPERATION_FIXTURES: { [K in RunsOperationId]: RunsOperationFix
         "requested_responder_type": "human",
         "response": null,
         "created_at": "2026-10-02T10:00:00Z",
-        "kind": "form",
-        "delivery": "tool_result",
       },
     },
   },
@@ -730,6 +738,7 @@ export const RUNS_OPERATION_FIXTURES: { [K in RunsOperationId]: RunsOperationFix
         "data": [
           {
             "id": "11111111-1111-4111-8111-111111111111",
+            "run_id": "11111111-1111-4111-8111-111111111111",
             "status": "completed",
             "project_id": "00000000-0000-4000-8000-000000000001",
             "target": {
@@ -773,6 +782,7 @@ export const RUNS_OPERATION_FIXTURES: { [K in RunsOperationId]: RunsOperationFix
         "data": [
           {
             "id": "11111111-1111-4111-8111-111111111111",
+            "run_id": "11111111-1111-4111-8111-111111111111",
             "status": "completed",
             "project_id": "00000000-0000-4000-8000-000000000001",
             "target": {
@@ -831,6 +841,8 @@ export const RUNS_OPERATION_FIXTURES: { [K in RunsOperationId]: RunsOperationFix
         "input_request_id": "00000000-0000-4000-8000-000000000001",
         "project_id": "00000000-0000-4000-8000-000000000001",
         "run_id": "11111111-1111-4111-8111-111111111111",
+        "kind": "form",
+        "delivery": "tool_result",
         "title": "Approve the result",
         "fields": [
           {
@@ -844,8 +856,6 @@ export const RUNS_OPERATION_FIXTURES: { [K in RunsOperationId]: RunsOperationFix
         "requested_responder_type": "human",
         "response": null,
         "created_at": "2026-10-02T10:00:00Z",
-        "kind": "form",
-        "delivery": "tool_result",
       },
     },
   },
@@ -870,6 +880,8 @@ export const RUNS_OPERATION_FIXTURES: { [K in RunsOperationId]: RunsOperationFix
         "input_request_id": "00000000-0000-4000-8000-000000000001",
         "project_id": "00000000-0000-4000-8000-000000000001",
         "run_id": "11111111-1111-4111-8111-111111111111",
+        "kind": "form",
+        "delivery": "tool_result",
         "title": "Approve the result",
         "fields": [
           {
@@ -894,8 +906,6 @@ export const RUNS_OPERATION_FIXTURES: { [K in RunsOperationId]: RunsOperationFix
         },
         "created_at": "2026-10-02T10:00:00Z",
         "resolved_at": "2026-10-02T10:00:00Z",
-        "kind": "form",
-        "delivery": "tool_result",
       },
     },
   },
@@ -915,6 +925,8 @@ export const RUNS_OPERATION_FIXTURES: { [K in RunsOperationId]: RunsOperationFix
         "input_request_id": "00000000-0000-4000-8000-000000000001",
         "project_id": "00000000-0000-4000-8000-000000000001",
         "run_id": "11111111-1111-4111-8111-111111111111",
+        "kind": "form",
+        "delivery": "tool_result",
         "title": "Approve the result",
         "fields": [
           {
@@ -929,8 +941,6 @@ export const RUNS_OPERATION_FIXTURES: { [K in RunsOperationId]: RunsOperationFix
         "response": null,
         "created_at": "2026-10-02T10:00:00Z",
         "resolved_at": "2026-10-02T10:00:00Z",
-        "kind": "form",
-        "delivery": "tool_result",
       },
     },
   },
@@ -948,6 +958,7 @@ export const RUNS_OPERATION_FIXTURES: { [K in RunsOperationId]: RunsOperationFix
       status: 202,
       body: {
         "id": "11111111-1111-4111-8111-111111111111",
+        "run_id": "11111111-1111-4111-8111-111111111111",
         "status": "running",
         "project_id": "00000000-0000-4000-8000-000000000001",
         "target": {
@@ -994,6 +1005,7 @@ export const RUNS_OPERATION_FIXTURES: { [K in RunsOperationId]: RunsOperationFix
       status: 200,
       body: {
         "id": "11111111-1111-4111-8111-111111111111",
+        "run_id": "11111111-1111-4111-8111-111111111111",
         "status": "completed",
         "project_id": "00000000-0000-4000-8000-000000000001",
         "target": {
@@ -1069,6 +1081,7 @@ export const RUNS_OPERATION_FIXTURES: { [K in RunsOperationId]: RunsOperationFix
         "data": [
           {
             "id": "44444444-4444-4444-8444-444444444444",
+            "run_id": "44444444-4444-4444-8444-444444444444",
             "status": "completed",
             "project_id": "00000000-0000-4000-8000-000000000001",
             "target": {
@@ -1113,6 +1126,7 @@ export const RUNS_OPERATION_FIXTURES: { [K in RunsOperationId]: RunsOperationFix
         "data": [
           {
             "id": "44444444-4444-4444-8444-444444444444",
+            "run_id": "44444444-4444-4444-8444-444444444444",
             "status": "completed",
             "project_id": "00000000-0000-4000-8000-000000000001",
             "target": {
@@ -1163,6 +1177,7 @@ export const RUNS_OPERATION_FIXTURES: { [K in RunsOperationId]: RunsOperationFix
       status: 200,
       body: {
         "id": "11111111-1111-4111-8111-111111111111",
+        "run_id": "11111111-1111-4111-8111-111111111111",
         "status": "completed",
         "project_id": "00000000-0000-4000-8000-000000000001",
         "target": {
@@ -1207,6 +1222,7 @@ export const RUNS_OPERATION_FIXTURES: { [K in RunsOperationId]: RunsOperationFix
       status: 200,
       body: {
         "id": "11111111-1111-4111-8111-111111111111",
+        "run_id": "11111111-1111-4111-8111-111111111111",
         "status": "failed",
         "project_id": "00000000-0000-4000-8000-000000000001",
         "target": {
