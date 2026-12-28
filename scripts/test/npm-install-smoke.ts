@@ -2386,11 +2386,30 @@ async function checkWorkflowTimeout(
 
 async function checkBrowserClientBuild(workDir: string): Promise<void> {
   console.log("== packed browser exports and pages client build (#5165)");
+  const { JSDOM } = await import("npm:jsdom@28.0.0");
+  const { RUNS_OPERATION_FIXTURES } = await import(
+    `${ROOT_DIR}/src/runs/contract/runs-fixtures.generated.ts`
+  );
+  await Deno.writeTextFile(
+    `${workDir}/runs-browser-fixtures.json`,
+    JSON.stringify(RUNS_OPERATION_FIXTURES),
+  );
   const bundles = await runChecked("browser export bundles", "node", [
     `${ROOT_DIR}/scripts/test/npm-browser-exports-smoke.mjs`,
   ], { cwd: workDir, timeoutMs: 120_000 });
 
   console.log(bundles.stdout);
+  const dom = new JSDOM("", { runScripts: "outside-only" });
+  try {
+    dom.window.eval(
+      await Deno.readTextFile(`${workDir}/runs-contract-browser.js`),
+    );
+    console.log(
+      "Browser Runs contract execution OK: run, list, wait, input request, event history",
+    );
+  } finally {
+    dom.window.close();
+  }
   const fixture = `${workDir}/browser-client-build`;
   await writeFixtureTree({
     [`${fixture}/package.json`]: JSON.stringify({
