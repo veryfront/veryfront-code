@@ -68,6 +68,21 @@ function extractHydrationData(html: string): Record<string, unknown> {
 
 describe("html/html-injection", () => {
   describe("injectHTMLContent", () => {
+    it("wraps the real body for a local island and ignores tag-shaped script text", () => {
+      const script = '<script>const text = "<body></body>";</script>';
+      const html = injectHTMLContent(
+        `<html><head>${script}</head><body><header>Header</header></body></html>`,
+        "",
+        minMeta,
+        { mode: "development", slug: "index", wrapBodyInPageIsland: true },
+      );
+      assertEquals(html.includes(script), true);
+      assertEquals(
+        html.includes('<body><div id="veryfront-page-island"><header>Header</header></div>'),
+        true,
+      );
+    });
+
     it("should replace content placeholder", () => {
       const html = injectHTMLContent(
         "<div>{{ content }}</div>",

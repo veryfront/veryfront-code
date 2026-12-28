@@ -5,6 +5,14 @@ import type { ClientModuleStrategy } from "./client-module-strategy.ts";
 
 export const CLIENT_PAGE_ISLAND_ID = "veryfront-page-island";
 
+// This temporary tag carries the split through SSR until we know whether
+// the result is a document or a fragment. Keep authored markup distinct.
+let localIslandTag: string | undefined;
+export function getLocalIslandTag(): string {
+  localIslandTag ??= "vf-local-island-" + crypto.randomUUID();
+  return localIslandTag;
+}
+
 export interface ClientPageIslandLayout {
   kind: "mdx" | "tsx";
   path: string;
@@ -178,7 +186,7 @@ function isPathInside(path: string, directory: string): boolean {
     !isAbsolute(relativePath);
 }
 
-function isAppRouterPath(pagePath: string, projectDir: string, appDir: string): boolean {
+export function isAppRouterPath(pagePath: string, projectDir: string, appDir: string): boolean {
   const projectRoot = normalize(projectDir);
   const appRoot = normalize(isAbsolute(appDir) ? appDir : join(projectRoot, appDir));
   const pageFile = normalize(isAbsolute(pagePath) ? pagePath : join(projectRoot, pagePath));

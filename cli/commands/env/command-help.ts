@@ -4,13 +4,13 @@ import { ENV_SUBCOMMANDS } from "./subcommands.ts";
 export const envHelp: CommandHelp = {
   name: "env",
   category: "deploy",
-  description: "Mint a short-lived token for a protected environment",
-  usage: "veryfront env token --env <name> [options]",
+  description: "List project environments or mint a short-lived environment token",
+  usage: "veryfront env <list|token> [options]",
   subcommands: ENV_SUBCOMMANDS,
   options: [
     {
       flag: "-e, --env, --environment <name>",
-      description: "Environment the token can access",
+      description: "Environment the token can access (required for token)",
     },
     {
       flag: "-p, --project <ref>",
@@ -26,13 +26,16 @@ export const envHelp: CommandHelp = {
     },
   ],
   examples: [
+    "veryfront env list",
+    "veryfront env list --project my-app --json",
     "veryfront env token --env production",
     "veryfront env token --env staging --project my-app",
     "veryfront env token --env production --json",
   ],
   notes: [
     "Requires VERYFRONT_API_KEY or an authenticated Veryfront login",
+    "List shows each environment name, hostname if assigned, and active release ID",
     "The token is bound to one project and environment and expires after the API-provided lifetime",
-    "Human output contains only the credential. Capture it with command substitution instead of pasting it into another command",
+    "Human output for token contains only the credential. Capture it with command substitution instead of pasting it into another command",
   ],
 };

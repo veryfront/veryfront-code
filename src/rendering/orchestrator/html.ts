@@ -26,7 +26,12 @@ import { DEFAULT_DASHBOARD_PORT, rendererLogger } from "#veryfront/utils";
 import { injectElementSelectors } from "#veryfront/studio/element-selector-injector.ts";
 import { computeSourceHash } from "#veryfront/studio/hash-utils.ts";
 import { extractRelativePath } from "#veryfront/utils/route-path-utils.ts";
-import { hasUseClientDirective } from "#veryfront/rendering/rsc/page-island.ts";
+import {
+  CLIENT_PAGE_ISLAND_ID,
+  getLocalIslandTag,
+  hasUseClientDirective,
+  isAppRouterPath,
+} from "#veryfront/rendering/rsc/page-island.ts";
 import type { RenderEnvironment } from "#veryfront/rendering/context/render-context.ts";
 import { getReadyManifestForRenderAsync } from "#veryfront/release-assets/manifest-cache.ts";
 import type { ReleaseAssetManifest } from "#veryfront/release-assets/manifest-schema.ts";
@@ -278,7 +283,35 @@ export class HTMLGenerator {
     this.config = config;
   }
 
+  private resolveLocalIsland(context: HTMLGenerationContext): HTMLGenerationContext {
+    if (!this.config.isLocalProject || this.config.mode !== "development") return context;
+    const tag = getLocalIslandTag();
+    const prefix = `<${tag} data-start="`;
+    const offset = context.html.indexOf(prefix);
+    if (offset === -1) return context;
+    const start = Number.parseInt(context.html.slice(offset + prefix.length), 10);
+    const document = isFullHTMLDocument(context.html);
+    const html = context.html.replace(
+      `${prefix}${start}">`,
+      document ? `<div id="${CLIENT_PAGE_ISLAND_ID}">` : "",
+    )
+      .replace(`</${tag}>`, document ? "</div>" : "");
+    if (!document) return { ...context, html };
+    const clientLayoutPaths = context.nestedLayouts.slice(start).map((layout) =>
+      layout.componentPath ?? layout.path ?? ""
+    );
+    return {
+      ...context,
+      html,
+      options: {
+        ...context.options,
+        clientPageIsland: { clientLayoutPaths, hasServerLayouts: true },
+      },
+    };
+  }
+
   async generateFullHTML(context: HTMLGenerationContext): Promise<string> {
+    context = this.resolveLocalIsland(context);
     // Configured preview must reach every HTML path. Omitted production keeps
     // legacy behavior; an explicit production request still enables project CSS.
     const environment = context.options?.environment ??
@@ -334,12 +367,13 @@ export class HTMLGenerator {
     // Match generateFullHTML: inherit only the positive preview signal.
     const environment = context.options?.environment ??
       (this.config.environment === "preview" ? "preview" : undefined);
-    const fullContext = {
+    const fullContext = this.resolveLocalIsland({
       ...context,
       ...(environment === undefined ? {} : { options: { ...context.options, environment } }),
       html: reactContent,
       ...(committedHead ? { collectedHead: committedHead } : {}),
-    } as HTMLGenerationContext;
+    } as HTMLGenerationContext);
+    reactContent = fullContext.html;
 
     if (isFullHTMLDocument(reactContent)) {
       const encoder = new TextEncoder();
@@ -434,6 +468,18 @@ export class HTMLGenerator {
       releaseAssetManifest,
     });
 
+    // Only the rendered HTML tells us whether a local layout owns the document.
+    // Keep the entire layout tree in the local island, as in a framework shell,
+    // so providers in the root layout share the page's React tree.
+    const localDocumentIsland = !hasPageIsland && this.config.mode === "development" &&
+      this.config.isLocalProject === true && isClientPage && context.nestedLayouts.length > 0 &&
+      isAppRouterPath(
+        pagePath,
+        this.config.projectDir,
+        this.config.config.directories?.app ?? "app",
+      );
+    const hydrateIsland = hasPageIsland || localDocumentIsland;
+
     const themedHtml = injectThemePersistenceScript(
       applyExplicitThemeToDocument(
         context.html,
@@ -466,13 +512,14 @@ export class HTMLGenerator {
       dependencyPinningCacheKey: context.options?.dependencyPinningCacheKey,
       releaseAssetManifest,
       prodHydrationModulePath: htmlOptions.prodHydrationModulePath ??
-        (hasPageIsland ? PROD_HYDRATION_MODULE_PATH : undefined),
-      hydrationData: hasPageIsland
+        (hydrateIsland ? PROD_HYDRATION_MODULE_PATH : undefined),
+      wrapBodyInPageIsland: localDocumentIsland,
+      hydrationData: hydrateIsland
         ? generateHydrationData(
           context.slug,
           context.options?.params ?? {},
           context.options?.props ?? {},
-          { ...htmlOptions, releaseAssetManifest },
+          { ...htmlOptions, isolatedClientPage: true, releaseAssetManifest },
           { pretty: false, managedHeadPayload },
         )
         : undefined,
