@@ -344,6 +344,54 @@ describe("react/compat/ssr-adapter/string-renderer", () => {
     );
   });
 
+  it("streams only what the string renderer cannot finish", async () => {
+    const suspended = "A component suspended while responding to synchronous input.";
+    const render = async (failure?: string, options = {}) => {
+      const calls: string[] = [];
+      const observed: string[] = [];
+      __injectReactDOMServerForTests({
+        renderToString: () => {
+          calls.push("string");
+          if (failure) throw new Error(failure);
+          return "<p>string</p>";
+        },
+        renderToStaticMarkup: () => "",
+        // Compiled binaries use the string renderer first.
+        get renderToReadableStream() {
+          if (calls.length === 0) return undefined;
+          return async () => {
+            calls.push("stream");
+            return Object.assign(createReadableSSRStream("<p>stream</p>"), {
+              allReady: Promise.resolve(),
+            });
+          };
+        },
+      });
+      const result = await renderToStringAdapter(React.createElement("p"), {
+        ...options,
+        onError: (error) => observed.push(error.message),
+      }).catch((error) => error.name);
+      return { result, calls, observed };
+    };
+
+    assertEquals(await render(), { result: "<p>string</p>", calls: ["string"], observed: [] });
+    for (const failure of [suspended, "Minified React error #426; visit https://react.dev"]) {
+      assertEquals(await render(failure), {
+        result: "<p>stream</p>",
+        calls: ["string", "stream"],
+        observed: [],
+      });
+    }
+    assertEquals(await render("page failed"), {
+      result: "Error",
+      calls: ["string"],
+      observed: ["page failed"],
+    });
+    const limited = await render(suspended, { maxBufferedBytes: 4 });
+    assertEquals(limited.calls, ["string", "stream"]);
+    assertEquals(limited.observed.length, 1);
+  });
+
   it("does not invoke the string renderer after readable setup fails", async () => {
     const observed: string[] = [];
     let stringRenderCalls = 0;

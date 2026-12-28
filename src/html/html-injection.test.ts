@@ -204,6 +204,38 @@ describe("html/html-injection", () => {
       );
     });
 
+    it("uses prepared hydration data and its runtime", () => {
+      for (const mode of ["production", "development"]) {
+        const html = injectHTMLContent(baseTemplate, "<p>content</p>", minMeta, {
+          mode,
+          slug: "test",
+          pagePath: "/app/page.tsx",
+          isClientPage: true,
+          hydrationData: '{"slug":"prepared"}',
+          prodHydrationModulePath: "/_veryfront/hydration-runtime.js",
+        });
+
+        assertEquals(extractHydrationData(html), { slug: "prepared" });
+        assertEquals(html.includes('src="/_veryfront/hydration-runtime.js"'), true);
+        assertEquals(html.includes("/_veryfront/rsc/client.js"), false);
+      }
+    });
+
+    it("keeps placeholders in page data", () => {
+      const params = { id: "{{ prodScripts }} {{ devScripts }} {{ devStyles }} {{ content }}" };
+      for (const mode of ["production", "development"]) {
+        const options = { mode, slug: "test", pagePath: "/app/page.tsx", isClientPage: true };
+        const own = injectHTMLContent(baseTemplate, "", minMeta, { ...options, params });
+        assertEquals(extractHydrationData(own).params, params);
+
+        const prepared = injectHTMLContent(baseTemplate, "", minMeta, {
+          ...options,
+          hydrationData: JSON.stringify({ params }),
+        });
+        assertEquals(extractHydrationData(prepared), { params });
+      }
+    });
+
     it("injects a minimal dependency snapshot for non-client full documents", () => {
       const html = injectHTMLContent(
         baseTemplate,

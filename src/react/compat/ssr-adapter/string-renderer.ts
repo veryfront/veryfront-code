@@ -153,6 +153,78 @@ function notifyErrorObserver(observer: SSROptions["onError"], error: unknown): v
   }
 }
 
+/** Whether a component waits for data, which `renderToString` cannot do. */
+function isSuspendedRenderError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  return /\bReact error #426\b|suspended while responding to synchronous input/.test(error.message);
+}
+
+async function renderReadableStreamToString(
+  renderElement: React.ReactNode,
+  options: SSROptions,
+  server: Awaited<ReturnType<typeof resolveSSRRuntime>>["server"],
+  maxBufferedBytes: number,
+): Promise<string> {
+  const timeoutMs = getSSRAdapterTimeoutMs();
+  const deadline = createRenderDeadline(timeoutMs, options.signal);
+  const reportedErrors = new Set<unknown>();
+  const renderErrors = createSSRRenderErrorState();
+  try {
+    const setupPromise = withSpan(
+      SpanNames.SSR_REACT_RENDER_TO_STREAM,
+      () =>
+        server.renderToReadableStream!(renderElement, {
+          bootstrapModules: options.bootstrapModules,
+          bootstrapScripts: options.bootstrapScripts,
+          identifierPrefix: options.identifierPrefix,
+          namespaceURI: options.namespaceURI,
+          nonce: options.nonce,
+          onError: (error: unknown) => {
+            if (deadline.signal.aborted) return;
+            renderErrors.fail(error);
+            reportedErrors.add(error);
+            logger.error("SSR renderToReadableStream error", error);
+            notifyErrorObserver(options.onError, error);
+          },
+          progressiveChunkSize: options.progressiveChunkSize,
+          signal: deadline.signal,
+        }),
+      { "ssr.method": "renderToReadableStream" },
+    ) as Promise<ReadableStream<Uint8Array>>;
+
+    // A renderer that ignores AbortSignal may resolve after our deadline.
+    // Cancel that late stream instead of leaving its work detached.
+    setupPromise.then(
+      async (lateStream) => {
+        if (!deadline.signal.aborted) return;
+        try {
+          await lateStream.cancel(deadline.signal.reason);
+        } catch {
+          /* expected: a late stream may already be closed, or fail to cancel */
+        }
+      },
+      () => {
+        /* the awaited race below owns setup failures */
+      },
+    );
+
+    const stream = await Promise.race([setupPromise, deadline.promise]);
+
+    return await Promise.race([
+      streamToString(renderErrors.wrap(stream), deadline, maxBufferedBytes),
+      deadline.promise,
+    ]);
+  } catch (error) {
+    // A cancelled render is not an application failure.
+    throwIfAborted(options.signal);
+    logger.error("SSR renderToReadableStream failed", error);
+    if (!reportedErrors.has(error)) notifyErrorObserver(options.onError, error);
+    throw error;
+  } finally {
+    deadline.dispose();
+  }
+}
+
 export async function renderToStringAdapter(
   element: React.ReactNode,
   options: SSROptions = {},
@@ -171,67 +243,7 @@ export async function renderToStringAdapter(
   const canUseReadableStream = server.renderToReadableStream && !isCompiledBinary();
 
   if (canUseReadableStream) {
-    const timeoutMs = getSSRAdapterTimeoutMs();
-    const deadline = createRenderDeadline(timeoutMs, options.signal);
-    const reportedErrors = new Set<unknown>();
-    const renderErrors = createSSRRenderErrorState();
-    try {
-      const setupPromise = withSpan(
-        SpanNames.SSR_REACT_RENDER_TO_STREAM,
-        () =>
-          server.renderToReadableStream!(renderElement, {
-            bootstrapModules: options.bootstrapModules,
-            bootstrapScripts: options.bootstrapScripts,
-            identifierPrefix: options.identifierPrefix,
-            namespaceURI: options.namespaceURI,
-            nonce: options.nonce,
-            onError: (error: unknown) => {
-              if (deadline.signal.aborted) return;
-              renderErrors.fail(error);
-              reportedErrors.add(error);
-              logger.error("SSR renderToReadableStream error", error);
-              notifyErrorObserver(options.onError, error);
-            },
-            progressiveChunkSize: options.progressiveChunkSize,
-            signal: deadline.signal,
-          }),
-        { "ssr.method": "renderToReadableStream" },
-      ) as Promise<ReadableStream<Uint8Array>>;
-
-      // A renderer that ignores AbortSignal may resolve after our deadline.
-      // Cancel that late stream instead of leaving its work detached.
-      setupPromise.then(
-        (lateStream) => {
-          if (deadline.signal.aborted) {
-            try {
-              lateStream.cancel(deadline.signal.reason).catch(() => {
-                /* expected: a late stream may already be closed */
-              });
-            } catch {
-              /* expected: a non-conforming stream may throw during cancellation */
-            }
-          }
-        },
-        () => {
-          /* the awaited race below owns setup failures */
-        },
-      );
-
-      const stream = await Promise.race([setupPromise, deadline.promise]);
-
-      return await Promise.race([
-        streamToString(renderErrors.wrap(stream), deadline, maxBufferedBytes),
-        deadline.promise,
-      ]);
-    } catch (error) {
-      // A cancelled render is not an application failure.
-      throwIfAborted(options.signal);
-      logger.error("SSR renderToReadableStream failed", error);
-      if (!reportedErrors.has(error)) notifyErrorObserver(options.onError, error);
-      throw error;
-    } finally {
-      deadline.dispose();
-    }
+    return await renderReadableStreamToString(renderElement, options, server, maxBufferedBytes);
   }
 
   if (server.renderToPipeableStream) {
@@ -275,6 +287,9 @@ export async function renderToStringAdapter(
     return html;
   } catch (error) {
     throwIfAborted(options.signal);
+    if (server.renderToReadableStream && isSuspendedRenderError(error)) {
+      return await renderReadableStreamToString(renderElement, options, server, maxBufferedBytes);
+    }
     logger.error("SSR renderToString failed", error);
     notifyErrorObserver(options.onError, error);
     throw error;

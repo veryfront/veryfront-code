@@ -45,11 +45,15 @@ export function getDevStyles(nonce?: string): string {
   </style>`;
 }
 
-export function getDevScripts(_hmrPort?: number, nonce?: string): string {
+export function getDevScripts(
+  _hmrPort?: number,
+  nonce?: string,
+  clientScriptPath = "/_veryfront/rsc/client.js",
+): string {
   const nonceAttr = buildNonceAttribute(nonce);
 
   return `
-  <script type="module" src="/_veryfront/rsc/client.js"${nonceAttr}></script>
+  <script type="module" src="${clientScriptPath}"${nonceAttr}></script>
   <script type="module" src="/_veryfront/hmr.js"${nonceAttr}></script>`;
 }
 

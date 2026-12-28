@@ -92,6 +92,8 @@ export interface InjectHTMLContentOptions {
   releaseAssetManifest?: ReleaseAssetManifest | null;
   /** Production hydration runtime selected from the rendered artifact set */
   prodHydrationModulePath?: string;
+  /** Serialized hydration data of a page island, safe for an inline script */
+  hydrationData?: string;
   /** Configured route directories used to map physical page paths to route keys */
   directories?: ConfiguredRouteDirectories;
 }
@@ -192,15 +194,19 @@ export function injectHTMLContent(
     ? options.dependencyPinningCacheKey
     : undefined;
 
+  let hydrationScript = "";
   // Client pages need the full hydration payload. Other full documents still
   // need the immutable dependency token before client.js boots so any RSC
   // transport it starts remains on the document's snapshot.
-  if ((clientPagePath || dependencyPinningCacheKey) && hasBodyOpen && hasBodyClose) {
+  if (
+    (options.hydrationData || clientPagePath || dependencyPinningCacheKey) &&
+    hasBodyOpen && hasBodyClose
+  ) {
     // Serialize with jsonForInlineScript, not raw JSON.stringify: route params
     // (and slug) are URL-derived and decoded, so a segment like `%3C/script%3E`
     // would otherwise break out of the <script> tag (reflected XSS). This escapes
     // `<`, `>`, `&`, and line separators, matching the main shell hydration path.
-    const hydrationData = jsonForInlineScript({
+    const hydrationData = options.hydrationData ?? jsonForInlineScript({
       ...(clientPagePath
         ? {
           pagePath: toProjectRelativePath(clientPagePath, options.projectDir),
@@ -222,19 +228,20 @@ export function injectHTMLContent(
       ...(dependencyPinningCacheKey ? { dependencyPinningCacheKey } : {}),
     });
     const nonceAttr = buildNonceAttribute(options.nonce);
-    const hydrationScript =
+    hydrationScript =
       `<script id="veryfront-hydration-data" type="application/json"${nonceAttr}>${hydrationData}</script>`;
-    html = html.replace(
-      /<body\b[^>]*>/i,
-      (openingBody) => `${openingBody}${hydrationScript}`,
-    );
   }
 
   if (options.mode === "development") {
+    const devScripts = getDevScripts(
+      options.devPort,
+      options.nonce,
+      options.hydrationData ? options.prodHydrationModulePath : undefined,
+    );
     const hasDevScriptsPlaceholder = /{{\s*devScripts\s*}}/i.test(html);
 
     if (hasDevScriptsPlaceholder) {
-      html = html.replace(/{{\s*devScripts\s*}}/gi, getDevScripts(options.devPort, options.nonce));
+      html = html.replace(/{{\s*devScripts\s*}}/gi, devScripts);
     }
 
     html = html.replace(/{{\s*devStyles\s*}}/gi, getDevStyles(options.nonce));
@@ -242,7 +249,7 @@ export function injectHTMLContent(
     if (!hasDevScriptsPlaceholder && hasBodyClose) {
       html = html.replace(
         /<\/body>/i,
-        `${getDevStyles(options.nonce)}${getDevScripts(options.devPort, options.nonce)}</body>`,
+        `${getDevStyles(options.nonce)}${devScripts}</body>`,
       );
     }
   } else {
@@ -271,6 +278,11 @@ export function injectHTMLContent(
       yjsGuid: options.yjsGuid,
     });
     html = html.replace(/<\/body>/i, `${studioScripts}</body>`);
+  }
+
+  // Added last, so that a placeholder in the page data stays as it is.
+  if (hydrationScript) {
+    html = html.replace(/<body\b[^>]*>/i, (openingBody) => `${openingBody}${hydrationScript}`);
   }
 
   return html;
