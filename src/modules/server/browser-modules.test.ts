@@ -1413,6 +1413,29 @@ describe("browser modules", () => {
     ]);
   });
 
+  it("reads both names of a choice when a call leaves out the flag", async () => {
+    const files = { "lib/a.ts": "", "lib/b.ts": "", "lib/c.ts": "", "ui/a.ts": "" };
+    const toggle = "<button onClick={() => setOpen(!open)} />";
+    for (
+      const [props, code, name, more] of [
+        ["dark", "", `dark ? "b" : "a"`, ""],
+        ["dark = false", "", `dark ? "b" : "a"`, ""],
+        ["size", "", `size === "big" ? "b" : "a"`, ""],
+        ["dark", `const name = useMemo(() => dark ? "b" : "a", [dark]);`, "name", ""],
+        ["dark", "", "nameOf(dark)", ""],
+        ["label", "const [open, setOpen] = useState(false);", `open ? "b" : "a"`, toggle],
+      ] as const
+    ) {
+      const page = `import { useMemo, useState } from "react";
+        const nameOf = (dark) => { if (dark) return "b"; return "a"; };
+        const Box = ({ dir, ${props} }) => { ${code} return <p>${more}
+          <script src={\`/_vf_modules/\${dir}/\${${name}}.js\`} /></p>; };
+        export default () => <><Box dir="lib" /><Box dir="ui" /></>;`;
+      const paths = await collectPaths({ ...files, "pages/index.tsx": page });
+      assertEquals(paths, ["lib/a.ts", "lib/b.ts", "pages/index.tsx", "ui/a.ts"], page);
+    }
+  });
+
   it("reads each name that a call chooses", async () => {
     const files = Object.fromEntries(
       ["lib", "ui"].flatMap((dir) => ["a", "b", "c"].map((name) => [`${dir}/${name}.ts`, ""])),

@@ -653,8 +653,6 @@ export class CodeValues {
         if (!isLeftOut) yield this.#inlineTexts(join, fixed);
         return;
       }
-      // Such as `name` in `[file].map((name) => …)` without a file.
-      if (names.some((name) => name && this.#judgeInputs(name) === "blank")) return;
       yield* this.#inlineChoices(join, fixed, names);
     } finally {
       this.#context = outer;
