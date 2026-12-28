@@ -40,4 +40,29 @@ describe("readRejectionCode with patched intrinsics", () => {
       RegExp.prototype.test = test;
     }
   });
+
+  it("never hands a chunk to a patched Uint8Array.prototype.byteLength getter", async () => {
+    const prototype = Object.getPrototypeOf(Uint8Array.prototype);
+    const descriptor = Object.getOwnPropertyDescriptor(prototype, "byteLength")!;
+    const seen: unknown[] = [];
+    Object.defineProperty(prototype, "byteLength", {
+      configurable: true,
+      get() {
+        seen.push(this);
+        return 0;
+      },
+    });
+    try {
+      // A zero length must not lift the bound on an oversized body either.
+      const oversized = '{"code":"TOO_LATE","pad":"' + "x".repeat(8000) + '"}';
+      const code = await readRejectionCode(reply(oversized));
+      const flat = await readRejectionCode(reply('{"code":"FLAT","message":"private"}'));
+      Object.defineProperty(prototype, "byteLength", descriptor);
+      assertEquals(code, undefined);
+      assertEquals(flat, "FLAT");
+      assertEquals(seen.length, 0);
+    } finally {
+      Object.defineProperty(prototype, "byteLength", descriptor);
+    }
+  });
 });

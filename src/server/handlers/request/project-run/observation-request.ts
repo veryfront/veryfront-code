@@ -4,6 +4,7 @@
  * @module server/handlers/request/project-run/observation-request
  */
 
+import { privateByteLength } from "#veryfront/security/private-bytes.ts";
 import { privateJsonParse } from "#veryfront/security/private-json.ts";
 import { testPrivateRegExp } from "#veryfront/security/private-regexp.ts";
 import { readOwnDataProperty } from "#veryfront/security/project-locality.ts";
@@ -181,7 +182,7 @@ export async function readRejectionCode(reply: RunEgressReply): Promise<string |
     for (;;) {
       const chunk = await reader.read();
       if (chunk.done) break;
-      bytes += chunk.value.byteLength;
+      bytes += privateByteLength(chunk.value);
       if (bytes > REJECTION_BODY_MAX_BYTES) return undefined;
       text += decoder.decode(chunk.value, { stream: true });
     }
