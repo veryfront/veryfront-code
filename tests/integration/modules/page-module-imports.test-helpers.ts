@@ -16,7 +16,7 @@ import { registerManifestFetcherForRelease } from "#veryfront/release-assets/man
 import { transformToESM } from "#veryfront/transforms/pipeline/index.ts";
 import extTailwindFactory from "../../../extensions/ext-css-tailwind/src/index.ts";
 import extContentMdxFactory from "../../../extensions/ext-content-mdx/src/index.ts";
-import { serveModule } from "./module-server.ts";
+import { serveModule } from "#veryfront/modules/server/module-server.ts";
 
 export interface TestProject {
   config: VeryfrontConfig;
