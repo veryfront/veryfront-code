@@ -23,3 +23,28 @@ export function isHiddenPath(path: string): boolean {
   const decoded = path.replace(/%(?:25)*2e/gi, ".").replace(/%(?:25)*(?:2f|5c)/gi, "/");
   return decoded.split(/[\\/]/).some((name) => name.startsWith(".") && name !== ".well-known");
 }
+
+/** Decode a path until nothing in it is encoded. */
+function decodeFully(path: string): string | null {
+  try {
+    for (let decoded = decodeURIComponent(path); decoded !== path;) {
+      path = decoded;
+      decoded = decodeURIComponent(path);
+    }
+    return path;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether a project file is a snippet: Markdown or MDX that is not a page. */
+export function isSnippetFile(path: string, config: HandlerContext["config"]): boolean {
+  const toNames = (value: string) =>
+    value.toLowerCase().split(/[\\/]/).filter((name) => name !== "" && name !== ".");
+  const names = toNames(decodeFully(path) ?? "");
+  const { app = "app", pages = "pages" } = config?.directories ?? {};
+  return /\.mdx?$/.test(names.at(-1) ?? "") && !names.includes("..") &&
+    !["app", "pages", app, pages].some((directory) =>
+      toNames(directory).every((name, index) => name === names[index])
+    );
+}
