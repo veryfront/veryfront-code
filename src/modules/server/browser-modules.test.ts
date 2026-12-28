@@ -156,6 +156,32 @@ describe("browser modules", () => {
     assertEquals(await collectPaths(files), ["lib/b.ts", "lib/c.ts", "pages/index.tsx"]);
   });
 
+  it("uses every page scope for script elements", async () => {
+    const scopes = Object.fromEntries(
+      Array.from({ length: 5_000 }, (_, index) => [
+        `/${index}/`,
+        { [`only-${index}`]: "/_vf_modules/lib/a.js", "all/": `/_vf_modules/lib${index}/` },
+      ]),
+    );
+    const config = { resolve: { importMap: { scopes } } } as VeryfrontConfig;
+    const collectScript = (text: string) =>
+      collect({
+        "pages/index.tsx": `export default () => <script>{${JSON.stringify(text)}}</script>;`,
+        "lib/a.ts": `export {};`,
+        "lib4999/b.ts": `export {};`,
+      }, config);
+
+    const { paths, complete } = await collectScript('import "only-4999"; import "all/b.js";');
+    assertEquals([...paths].sort(), ["lib/a.ts", "lib4999/b.ts", "pages/index.tsx"]);
+    assertEquals(complete, true);
+
+    const start = performance.now();
+    const names = Array.from({ length: 20_000 }, (_, index) => `import "all/${index}.js";`);
+    assertEquals((await collectScript(names.join(""))).complete, false);
+    const seconds = (performance.now() - start) / 1000;
+    assertEquals(seconds < 5 ? "fast" : seconds, "fast");
+  });
+
   it("lists App Router files outside private folders", async () => {
     const files = {
       "app/page.tsx": `import { part } from "./_parts/part"; export default () => part;`,

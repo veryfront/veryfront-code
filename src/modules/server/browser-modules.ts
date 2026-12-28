@@ -79,8 +79,8 @@ const SCRIPT_TEXT_IMPORT = new RegExp(
     String.raw`([^\s"'\x60$\\<>?#.][^\s"'\x60$\\<>?#]*)(?:[?#][^\s"'\x60$\\]*)?\\?(?:\1|\$)`,
   "g",
 );
-/** Limits the work for each import in a script element. */
-const MAX_PAGE_SCOPES = 20;
+/** Limits the work for a project with very many page scopes. Beyond it the list is incomplete. */
+const MAX_PAGE_LOOKUPS = 20_000;
 /** Longer import paths name no project file. */
 const MAX_SPECIFIER_LENGTH = 2_000;
 /** A script element in HTML text, up to its end tag. */
@@ -635,6 +635,22 @@ function resolveBrowserAddress(
   return address.startsWith("@/") ? MODULE_ROOT + address.slice(2) : null;
 }
 
+/** Collect the targets of each alias that applies only to some pages. */
+function readPageAliases(
+  scopes: ReadonlyMap<string, ReadonlyMap<string, string>>,
+): ReadonlyMap<string, ReadonlySet<string>> {
+  const targets = new Map<string, Set<string>>();
+  for (const [scope, aliases] of scopes) {
+    if (!scope.startsWith("/") || scope === "/" || scope.startsWith(MODULE_ROOT)) continue;
+    for (const [key, target] of aliases) {
+      const known = targets.get(key);
+      if (known) known.add(target);
+      else targets.set(key, new Set([target]));
+    }
+  }
+  return targets;
+}
+
 /** Match one path segment with a pattern. A computed part never holds a `/`. */
 function matchesSegment(segment: string, pattern: string): boolean {
   const texts = pattern.split(COMPUTED_PART);
@@ -736,7 +752,8 @@ class BrowserModuleCollector {
   readonly #paths: ReadonlySet<string>;
   #aliases: ReadonlyMap<string, string> = new Map();
   #scopes: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map();
-  #pageAliases: ReadonlyMap<string, string>[] | undefined;
+  #pageAliases: ReadonlyMap<string, ReadonlySet<string>> | undefined;
+  #pageLookups = 0;
   readonly #scopedAliases = new Map<string, ReadonlyMap<string, string>>();
   #queue: Array<{ path: string; audience: Audience; folder: string }> = [];
   readonly #followed = new Set<string>();
@@ -947,16 +964,23 @@ class BrowserModuleCollector {
    */
   #resolveInPages(name: string): Set<string> {
     if (name.startsWith(MODULE_ROOT)) return new Set([name]);
-    this.#pageAliases ??= [
-      "/",
-      ...[...this.#scopes.keys()].filter((scope) =>
-        scope.startsWith("/") && !scope.startsWith(MODULE_ROOT)
-      ).slice(0, MAX_PAGE_SCOPES),
-    ].map((address) => this.#aliasesFor(address));
+    this.#pageAliases ??= readPageAliases(this.#scopes);
     const found = new Set<string>();
-    for (const aliases of this.#pageAliases) {
+    const add = (aliases: ReadonlyMap<string, string>) => {
       const address = resolveBrowserAddress(name, aliases);
       if (address !== null) found.add(address);
+    };
+    add(this.#aliasesFor("/"));
+    if (this.#pageAliases.size === 0 || name.length > MAX_SPECIFIER_LENGTH) return found;
+    const keys = [name, ...[...name.matchAll(/\//g)].map(({ index }) => name.slice(0, index + 1))];
+    for (const key of new Set(keys)) {
+      for (const target of this.#pageAliases.get(key) ?? []) {
+        if (++this.#pageLookups > MAX_PAGE_LOOKUPS) {
+          this.#complete = false;
+          return found;
+        }
+        add(new Map([[key, target]]));
+      }
     }
     return found;
   }
