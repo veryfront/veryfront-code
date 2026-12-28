@@ -107,20 +107,20 @@ function findSlashRedirect(
 }
 
 /**
- * A browser reads a relative redirect from the address it requested, middleware
- * wrote it for the address it saw. Start the target from the root if the two differ.
+ * The page and middleware write a relative redirect for the address they each saw.
+ * Start the target from the root if it would be another one from `otherAddress`.
  */
 function resolveRedirect(
   response: Response | undefined,
-  request: Request,
-  pageAddress: string,
+  seenAddress: string,
+  otherAddress: string,
 ): Response | undefined {
   const location = response?.headers.get("location");
   if (!response || !location || !REDIRECT_STATUSES.has(response.status)) return response;
-  if (!URL.canParse(location, pageAddress)) return response;
-  const target = new URL(location, pageAddress);
-  if (!URL.canParse(location, request.url)) return response;
-  if (new URL(location, request.url).href === target.href) return response;
+  if (!URL.canParse(location, seenAddress)) return response;
+  const target = new URL(location, seenAddress);
+  if (!URL.canParse(location, otherAddress)) return response;
+  if (new URL(location, otherAddress).href === target.href) return response;
   const headers = new Headers(response.headers);
   // Two slashes at the start would name another host.
   const pathname = target.pathname.replace(/^\/+/, "/");
@@ -148,24 +148,17 @@ export async function askForPageAddress(
   if (pageAddress === request.url) return await ask(request.url, next);
 
   let continued = false;
-  let pageLocation: string | null | undefined;
   const answer = await ask(pageAddress, async () => {
     continued = true;
-    const response = await next();
-    pageLocation = response?.headers.get("location");
-    return response;
+    return resolveRedirect(await next(), request.url, pageAddress);
   });
-  if (continued) {
-    // The request must not reach its handler twice. The page wrote its own redirect
-    // for the requested address, middleware wrote one for the address it saw.
-    const isFromPage = answer?.headers.get("location") === pageLocation;
-    return isFromPage ? answer : resolveRedirect(answer, request, pageAddress);
-  }
+  // The request must not reach its handler twice.
+  if (continued) return resolveRedirect(answer, pageAddress, request.url);
   const redirect = findSlashRedirect(answer, request, pageAddress);
   if (redirect?.changes.length) {
     onOtherRedirect?.(new URL(pageAddress).pathname, redirect.changes);
   }
-  if (!redirect?.isRequested) return resolveRedirect(answer, request, pageAddress);
+  if (!redirect?.isRequested) return resolveRedirect(answer, pageAddress, request.url);
   // Not awaited: a copy of a response can wait for whoever holds the other copy.
   answer?.body?.cancel().catch(() => {});
   return await ask(request.url, next);

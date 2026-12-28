@@ -9,11 +9,16 @@ versions are listed at
 ### Added: One address for each page in root middleware
 
 Set `middleware.normalizeUrl` to `true` in `veryfront.config.ts` to give root
-middleware the normal form of an address. `/docs/guide/`, `/docs//guide` and `/docs/%67uide` are
-then all `/docs/guide` in `c.request.url`, and the requested address is in
-`c.get("originalUrl")`. The setting is off by default, and middleware then gets
-the address as before. The middleware guide lists what to check before you turn
-it on.
+middleware the normal form of an address. `/docs/guide/`, `/docs//guide` and
+`/docs/%67uide` are then all `/docs/guide` in `c.request.url`, and the requested
+address is in `c.get("originalUrl")`. The setting is off by default, and
+middleware then gets the address as before. The middleware guide lists what to
+check before you turn it on.
+
+Affected exports
+
+- `src/config/schemas/config.schema#getVeryfrontConfigSchema changed`: the
+  project config accepts one more optional field. Existing config needs no change.
 
 ### Changed: Child runs and release manifests no longer need a setting
 

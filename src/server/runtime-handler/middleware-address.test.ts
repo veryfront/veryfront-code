@@ -325,7 +325,8 @@ for (const [place, run] of [["the server", inServer], ["the project worker", inW
       const pass: MiddlewareHandler = (_c, next) => next();
       const fromPage: Next = () =>
         Promise.resolve(new Response(null, { status: 302, headers: { location: "next" } }));
-      assertEquals(await open(pass, "/docs/guide/", fromPage), [302, "next"]);
+      assertEquals(await open(pass, "/docs/guide/", fromPage), [302, "/docs/guide/next"]);
+      assertEquals(await open(pass, "/docs/guide", fromPage), [302, "next"]);
     });
 
     it("keeps an answer that continues with another request", async () => {
@@ -394,9 +395,23 @@ for (const [place, run] of [["the server", inServer], ["the project worker", inW
         response.headers.set("x-seen", "1");
         return response;
       };
-      for (const middleware of [mark, ((_c, next) => next()) as MiddlewareHandler]) {
+      const pass: MiddlewareHandler = (_c, next) => next();
+      const addQuery: MiddlewareHandler = async (_c, next) => {
+        const response = new Response(null, await next());
+        response.headers.set("location", `${response.headers.get("location")}?from=1`);
+        return response;
+      };
+      for (
+        const [middleware, expected] of [
+          [pass, "/docs/guide/login"],
+          [mark, "/docs/guide/login"],
+          [addQuery, "/docs/guide/login?from=1"],
+          // Both write the same words, each for the address it saw.
+          [late, "/docs/login"],
+        ] as const
+      ) {
         const response = await run(middleware, new Request(`${SITE}/docs/guide/`), redirect);
-        assertEquals([response?.status, response?.headers.get("location")], [302, "login"]);
+        assertEquals([response?.status, response?.headers.get("location")], [302, expected]);
       }
     });
 
