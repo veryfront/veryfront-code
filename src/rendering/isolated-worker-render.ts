@@ -158,11 +158,12 @@ export interface WorkerRenderInput {
   signal?: AbortSignal;
 }
 
-/** What a project's component threw in its worker: its name and message. */
+/** What a project's component threw, including its sanitized worker stack. */
 export class ProjectRenderError extends Error {
-  constructor(error: { name: string; message: string }) {
+  constructor(error: { name: string; message: string; stack?: string }) {
     super(error.message);
     this.name = error.name;
+    if (error.stack !== undefined) this.stack = error.stack;
   }
 }
 
