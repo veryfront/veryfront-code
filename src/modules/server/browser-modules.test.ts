@@ -1905,6 +1905,35 @@ describe("browser modules", () => {
           rsc,
         );
         assertEquals([paths.has("lib/a.ts"), complete], [true, true], `${name}, ${rsc}`);
+  });
+
+  it("finds server helpers by the name that code imports", async () => {
+    for (const ext of ["mts", "cts", "cjs"]) {
+      for (
+        const [specifier, helper] of [
+          ["../server/shell", `server/shell.${ext}`],
+          ["../server/shell.js", `server/shell.${ext}`],
+          ["../server", `server/index.${ext}`],
+          ["../server/", `server/index.${ext}`],
+        ] as const
+      ) {
+        const code = ext === "cjs"
+          ? `exports.Shell = require("../ui/Counter").Counter;`
+          : `import { Counter } from "../ui/Counter"; export const Shell = Counter;`;
+        assertEquals(
+          await collectPaths(
+            {
+              "app/page.tsx":
+                `import { Shell } from "${specifier}"; export default () => <Shell />;`,
+              [helper]: code,
+              "ui/Counter.tsx": `"use client"; export const Counter = () => null;`,
+            },
+            {},
+            true,
+          ),
+          ["ui/Counter.tsx"],
+          `${specifier} -> ${helper}`,
+        );
       }
     }
   });

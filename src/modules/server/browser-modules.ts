@@ -72,6 +72,7 @@ const logger = serverLogger.component("browser-modules");
 /** Plain Markdown is not one: it compiles to a template without project imports. */
 const SCRIPT_FILE = /\.(?:tsx?|jsx?|mjs|mdx)$/;
 /** Server code can also import these, and reach client components through them. */
+const SERVER_ONLY_EXTENSIONS = [".mts", ".cts", ".cjs"];
 const SERVER_SCRIPT_FILE = /\.(?:[cm]?[jt]s|[jt]sx|mdx)$/;
 const IMPORTABLE_FILE = /(?<!\.d)\.(?:tsx?|jsx?|mjs|mdx|json)$/;
 /** Tests, configuration, type declarations and plain Markdown are never browser code. */
@@ -939,6 +940,13 @@ function searchFiles(path: string, { paths, stems }: ProjectFiles, audience: Aud
     .find((group) => group.length > 0) ?? [];
   // Server loaders prefer other extensions than the module server, so each can be the one.
   for (const match of audience === "server" ? matches : matches.slice(0, 1)) found.add(match);
+  if (audience === "server") {
+    for (const extension of SERVER_ONLY_EXTENSIONS) {
+      for (const file of [basePath + extension, `${basePath}/index${extension}`]) {
+        if (paths.has(file)) found.add(file);
+      }
+    }
+  }
   return [...found];
 }
 
