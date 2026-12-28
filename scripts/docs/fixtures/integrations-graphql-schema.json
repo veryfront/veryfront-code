@@ -1,23 +1,27 @@
 {
-  "_source": "Introspection of the integration query and mutation types served by the Veryfront API (captured 2026-09-27; integrationReadiness, integrationTools and runIntegrationTool added 2026-10-12 from the API type definitions). Refresh when those GraphQL types change. The deprecated executeIntegrationTool alias is left out so guide snippets must use runIntegrationTool.",
+  "_source": "Introspection of the integration query and mutation types served by the Veryfront API (captured 2026-09-27; integrationReadiness, integrationTools and runIntegrationTool added 2026-10-12 from the API type definitions; projectConnections and ConnectionPagination refreshed 2026-12-28 from the API schema at 0672d67d552ae8b24acba3798c3e4beb3a6a705c). Refresh when those GraphQL types change. The deprecated executeIntegrationTool alias is left out so guide snippets must use runIntegrationTool.",
   "Boolean": {
     "kind": "SCALAR"
   },
   "ConnectionPagination": {
     "fields": {
-      "first": {
+      "endCursor": {
         "args": {},
         "type": "String"
       },
-      "next": {
+      "hasNextPage": {
         "args": {},
-        "type": "String"
+        "type": "Boolean!"
+      },
+      "hasPreviousPage": {
+        "args": {},
+        "type": "Boolean!"
       },
       "prev": {
         "args": {},
         "type": "String"
       },
-      "self": {
+      "startCursor": {
         "args": {},
         "type": "String"
       }
@@ -288,6 +292,142 @@
   "JSON": {
     "kind": "SCALAR"
   },
+  "ManagedConnection": {
+    "fields": {
+      "canDisconnect": {
+        "args": {},
+        "type": "Boolean!"
+      },
+      "canReconnect": {
+        "args": {},
+        "type": "Boolean!"
+      },
+      "connectionGenerationId": {
+        "args": {},
+        "type": "ID!"
+      },
+      "createdAt": {
+        "args": {},
+        "type": "String"
+      },
+      "displayName": {
+        "args": {},
+        "type": "String"
+      },
+      "id": {
+        "args": {},
+        "type": "ID!"
+      },
+      "integration": {
+        "args": {},
+        "type": "String!"
+      },
+      "lastErrorAt": {
+        "args": {},
+        "type": "String"
+      },
+      "lastErrorCode": {
+        "args": {},
+        "type": "String"
+      },
+      "lastUsedAt": {
+        "args": {},
+        "type": "String"
+      },
+      "project": {
+        "args": {},
+        "type": "ManagedConnectionProject"
+      },
+      "refreshFailedAt": {
+        "args": {},
+        "type": "String"
+      },
+      "scope": {
+        "args": {},
+        "type": "String!"
+      },
+      "status": {
+        "args": {},
+        "type": "String!"
+      },
+      "updatedAt": {
+        "args": {},
+        "type": "String"
+      },
+      "userId": {
+        "args": {},
+        "type": "ID"
+      }
+    },
+    "kind": "OBJECT"
+  },
+  "ManagedConnectionCounts": {
+    "fields": {
+      "connected": {
+        "args": {},
+        "type": "Int!"
+      },
+      "disconnected": {
+        "args": {},
+        "type": "Int!"
+      },
+      "error": {
+        "args": {},
+        "type": "Int!"
+      },
+      "expired": {
+        "args": {},
+        "type": "Int!"
+      },
+      "integration": {
+        "args": {},
+        "type": "String!"
+      }
+    },
+    "kind": "OBJECT"
+  },
+  "ManagedConnectionList": {
+    "fields": {
+      "counts": {
+        "args": {},
+        "type": "[ManagedConnectionCounts!]!"
+      },
+      "data": {
+        "args": {},
+        "type": "[ManagedConnection!]!"
+      },
+      "pageInfo": {
+        "args": {},
+        "type": "ConnectionPagination!"
+      },
+      "total": {
+        "args": {},
+        "type": "Int!"
+      }
+    },
+    "kind": "OBJECT"
+  },
+  "ManagedConnectionProject": {
+    "fields": {
+      "accountId": {
+        "args": {},
+        "type": "ID"
+      },
+      "id": {
+        "args": {},
+        "type": "ID!"
+      },
+      "name": {
+        "args": {},
+        "type": "String!"
+      },
+      "slug": {
+        "args": {},
+        "type": "String!"
+      }
+    },
+    "kind": "OBJECT"
+  },
   "Mutation": {
     "fields": {
       "runIntegrationTool": {
@@ -298,6 +438,19 @@
       }
     },
     "kind": "OBJECT"
+  },
+  "ProjectConnectionsInput": {
+    "inputFields": {
+      "cursor": "String",
+      "integration": "String",
+      "limit": "Int",
+      "projectReference": "String!",
+      "search": "String",
+      "sortBy": "String",
+      "sortOrder": "String",
+      "status": "[String!]"
+    },
+    "kind": "INPUT_OBJECT"
   },
   "Query": {
     "fields": {
@@ -327,6 +480,12 @@
           "projectReference": "String"
         },
         "type": "IntegrationToolList!"
+      },
+      "projectConnections": {
+        "args": {
+          "input": "ProjectConnectionsInput!"
+        },
+        "type": "ManagedConnectionList!"
       }
     },
     "kind": "OBJECT"
