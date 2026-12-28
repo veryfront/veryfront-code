@@ -16,7 +16,9 @@ export async function resolveComponentPath(
 ): Promise<string | null> {
   const cleanPath = cleanPathname(pathname);
   const normalizedAppDir = appDir.replace(/^\/+|(?<!\/)\/+$/g, "") || "app";
-  const stems = cleanPath === "index" ? ["page", "index"] : getAppPageStems(cleanPath);
+  const stems = cleanPath === "index"
+    ? ["page", "index", "index/page"]
+    : getAppPageStems(cleanPath);
   const patterns = stems.flatMap((stem) =>
     PAGE_EXTENSIONS.map((extension) => `${normalizedAppDir}/${stem}.${extension}`)
   );

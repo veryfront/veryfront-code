@@ -42,6 +42,12 @@ describe("server/services/rsc/orchestrators/component-resolver", () => {
       }
     });
 
+    it("resolves a page of its own named index", async () => {
+      const fs = createMockFs(new Set(["/project/app/index/page.tsx"]));
+      const result = await resolveComponentPath("/index", "/project", fs);
+      assertEquals(result, "/project/app/index/page.tsx");
+    });
+
     it("should resolve page in subdirectory", async () => {
       const fs = createMockFs(new Set(["/project/app/about/page.tsx"]));
       const result = await resolveComponentPath("/about", "/project", fs);
