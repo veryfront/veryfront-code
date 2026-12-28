@@ -3238,6 +3238,19 @@ function validateReleaseSourceFiles(files: unknown[]): Map<string, string> {
   return sourceByPath;
 }
 
+/** Collect the start paths and everything that leads on from them. */
+function collectReachable(
+  start: readonly string[],
+  next: (path: string) => readonly string[],
+): Set<string> {
+  const reached = new Set(start);
+  // A set also visits what is added while it is read.
+  for (const path of reached) {
+    for (const target of next(path)) reached.add(target);
+  }
+  return reached;
+}
+
 async function runBuildInner(
   input: ReleaseAssetBuildInput,
   tempDir: string,
@@ -3609,10 +3622,12 @@ async function runBuildInner(
     // Route assembly selects the graph per edge after finalization, so a failed
     // browser publication cannot break an otherwise valid server-only path.
     transformedModules.set(logicalPath, { logicalPath, code, unvendoredCode });
+    browserModuleImports.set(logicalPath, [...imports.values()]);
     return [...imports.values()];
   }
 
   const serverModuleImports = new Map<string, readonly string[]>();
+  const browserModuleImports = new Map<string, readonly string[]>();
   // Logical paths outside the seeded browser locations that a server-module
   // edge reached. They default to server modules wherever they live on disk,
   // unless a client boundary also imports them.
@@ -3631,12 +3646,8 @@ async function runBuildInner(
   if (!browserModules.complete || browserModules.provisional) {
     throw new Error("Release browser modules could not be listed");
   }
-  // App Router entries seed the build even when they stay on the server: their
-  // imports lead to the client components that a page loads.
   const browserSeeds = [...sourceByPath.keys()].filter((logicalPath) =>
-    isBrowserModule(logicalPath, routeDirectories) &&
-    (browserModules.paths.has(logicalPath) ||
-      isConfiguredAppRouterBrowserEntry(logicalPath, routeDirectories))
+    isBrowserModule(logicalPath, routeDirectories)
   );
   const seedRank = (logicalPath: string): number => {
     const source = sourceByPath.get(logicalPath) ?? "";
@@ -3691,6 +3702,23 @@ async function runBuildInner(
   await drainModuleQueue();
   for (const logicalPath of browserSeeds) enqueueModule(logicalPath);
   await drainModuleQueue();
+
+  // Every file takes part in telling server code from browser code. After that, only
+  // what pages load stays. App Router entries can stay on the server, but their
+  // imports lead to the client components that a page loads.
+  const reachedModules = collectReachable(
+    browserSeeds.filter((logicalPath) =>
+      browserModules.paths.has(logicalPath) ||
+      isConfiguredAppRouterBrowserEntry(logicalPath, routeDirectories)
+    ),
+    (logicalPath) => [
+      ...(serverModuleImports.get(logicalPath) ?? []),
+      ...(browserModuleImports.get(logicalPath) ?? []),
+    ],
+  );
+  for (const logicalPath of [...transformedModules.keys()]) {
+    if (!reachedModules.has(logicalPath)) transformedModules.delete(logicalPath);
+  }
 
   if (typeof vendorHttpImports === "function") {
     try {

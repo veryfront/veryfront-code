@@ -5128,6 +5128,66 @@ describe("release asset build executor", () => {
     assertCoverageFailure(result, rec, "module-transform-failed:pages/index.tsx");
   });
 
+  for (
+    const [name, directory, path, source] of [
+      ["a server action", "", "lib/save.ts", `"use server"; IMPORT`],
+      ["an API route", "src/", "src/app/api/save/route.ts", "IMPORT"],
+      ["a file next to a page", "src/", "src/app/save.ts", "IMPORT"],
+      ["a file in a hidden folder", "", "lib/.data/save.ts", "IMPORT"],
+    ] as const
+  ) {
+    it(`does not publish what ${name} imports`, async () => {
+      const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
+      const files = [
+        {
+          path: `${directory}app/page.tsx`,
+          content:
+            `import Loader from "@/${directory}components/Loader.tsx"; export default () => <Loader />;`,
+        },
+        {
+          path: `${directory}components/Loader.tsx`,
+          content: `"use client"; export default function Loader({ name }) {
+            return <script type="module" src={"/_vf_modules/${directory}lib/" + name + ".js"} />;
+          }`,
+        },
+        { path: `${directory}lib/widget.ts`, content: "export {};" },
+        {
+          path,
+          content: source.replace(
+            "IMPORT",
+            `import { store } from "@/${directory}lib/store.ts";
+              export async function POST(value) { return store(value); }`,
+          ),
+        },
+        {
+          path: `${directory}lib/store.ts`,
+          content: `import { target } from "./target.ts"; export const store = (x) => [target, x];`,
+        },
+        { path: `${directory}lib/target.ts`, content: `export const target = "";` },
+      ];
+
+      const result = await runReleaseAssetBuild(
+        {
+          ...baseInput(makeClient(files, rec), (source) => Promise.resolve(source)),
+          loadConfig: () =>
+            Promise.resolve({
+              experimental: { rsc: true },
+              directories: { app: `${directory}app` },
+            }),
+        },
+        await tmp(),
+      );
+
+      assertEquals(result.success, true, result.error);
+      const manifest = parseReleaseAssetManifest(rec.manifest);
+      assertExists(manifest);
+      assertEquals(
+        Object.keys(manifest.modules).sort(),
+        [`${directory}components/Loader.tsx`, `${directory}lib/widget.ts`],
+      );
+    });
+  }
+
   it("builds the other pages when the browser cannot load one", async () => {
     const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
     const files = [
