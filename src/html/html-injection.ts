@@ -167,27 +167,27 @@ export function injectHTMLContent(
 ): string {
   let html = template;
 
-  html = html.replace(/{{\s*content\s*}}/gi, content);
+  html = html.replace(/{{\s*content\s*}}/gi, () => content);
   // Escape title and description: these come from user-authored frontmatter and
   // may appear in both text nodes and attribute values (e.g. <title> and <meta
   // content="">). escapeHTML handles &, <, >, ", and ' for both contexts.
-  html = html.replace(/{{\s*title\s*}}/gi, escapeHTML(metadata.title ?? ""));
-  html = html.replace(/{{\s*description\s*}}/gi, escapeHTML(metadata.description ?? ""));
+  html = html.replace(/{{\s*title\s*}}/gi, () => escapeHTML(metadata.title ?? ""));
+  html = html.replace(/{{\s*description\s*}}/gi, () => escapeHTML(metadata.description ?? ""));
 
   if (/{{\s*meta\s*}}/i.test(html)) {
-    html = html.replace(/{{\s*meta\s*}}/gi, generateMetaTags(metadata));
+    html = html.replace(/{{\s*meta\s*}}/gi, () => generateMetaTags(metadata));
   }
 
   if (/{{\s*links\s*}}/i.test(html)) {
-    html = html.replace(/{{\s*links\s*}}/gi, generateLinkTags(metadata));
+    html = html.replace(/{{\s*links\s*}}/gi, () => generateLinkTags(metadata));
   }
 
   if (/{{\s*scripts\s*}}/i.test(html)) {
-    html = html.replace(/{{\s*scripts\s*}}/gi, generateScriptTags(metadata));
+    html = html.replace(/{{\s*scripts\s*}}/gi, () => generateScriptTags(metadata));
   }
 
   if (/{{\s*styles\s*}}/i.test(html)) {
-    html = html.replace(/{{\s*styles\s*}}/gi, generateStyleTags(metadata));
+    html = html.replace(/{{\s*styles\s*}}/gi, () => generateStyleTags(metadata));
   }
 
   // Added once every placeholder is replaced, at positions that ignore tags in

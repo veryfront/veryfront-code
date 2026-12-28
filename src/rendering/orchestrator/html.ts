@@ -482,6 +482,7 @@ export class HTMLGenerator {
       metadata,
       head: emissionHead,
       nonce: context.options?.nonce,
+      adoptAuthoredTags: hasPageIsland,
     });
 
     if (fullDocument.trimStart().toLowerCase().startsWith("<!doctype")) return fullDocument;

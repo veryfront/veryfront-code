@@ -67,6 +67,18 @@ describe("html/document-structure", () => {
         [`<html><head></x'><body>'</head>`, `<html><head></x'>[H]<body>[B]'</head>`],
         [`<html><head><</head><body></body>`, `<html><head>[H][B]<</head><body>[E]</body>`],
         [`<html><head><!--></head><body></body>`, `<html><head><!-->[H]</head><body>[B][E]</body>`],
+        [
+          `<html><head><script>'</script\u00a0><body>'</script></head><body></body>`,
+          `<html><head><script>'</script\u00a0><body>'</script>[H]</head><body>[B][E]</body>`,
+        ],
+        [
+          `<html><head>\ufeff</head><body></body>`,
+          `<html><head>[H][B]\ufeff</head><body>[E]</body>`,
+        ],
+        [
+          `<html><head></head><body><svg><title/></svg></body><!-- </body> --></html>`,
+          `<html><head>[H]</head><body>[B]<svg><title/></svg>[E]</body><!-- </body> --></html>`,
+        ],
         [`<html><head><?x></head><body></body>`, `<html><head><?x>[H]</head><body>[B][E]</body>`],
       ] as const
     ) {
@@ -89,7 +101,7 @@ describe("html/document-structure", () => {
     );
     assertEquals(
       headElements.map(({ tagName, attributes }) => [tagName, attributes]),
-      [["title", {}], ["meta", { property: "og:title" }]],
+      [["title", {}], ["meta", { property: "og:title", content: "x" }]],
     );
   });
 

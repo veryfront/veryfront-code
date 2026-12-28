@@ -10,6 +10,7 @@ import {
   HEAD_PROVENANCE_ATTRIBUTE,
   HEAD_REACT_OWNER_ATTRIBUTE,
   HEAD_SERVER_COMMIT_ATTRIBUTE,
+  HEAD_SHELL_PROVENANCE_ATTRIBUTE,
   headLinkSingletonKeyFromRecord,
   headMetaSingletonKeyFromRecord,
   headScriptKeysIntersect,
@@ -21,7 +22,10 @@ import {
   scriptIdentityKeysFromRecord,
   serializeManagedHeadPayload,
 } from "#veryfront/html/managed-head-protocol.ts";
-import { readDocumentStructure } from "#veryfront/html/document-structure.ts";
+import {
+  type DocumentHeadElement,
+  readDocumentStructure,
+} from "#veryfront/html/document-structure.ts";
 import { DEFAULT_DOCUMENT_TITLE } from "#veryfront/html/metadata-extraction.ts";
 import {
   buildStructuredManagedHeadDescriptors,
@@ -451,8 +455,10 @@ export function moveHeadMarkersIntoBody(html: string): string {
   let markers = "";
   let rest = html;
   for (;;) {
-    const { bodyStart } = readDocumentStructure(rest);
+    const { headEnd, bodyStart } = readDocumentStructure(rest);
     if (bodyStart === undefined) return html;
+    // The body has its own opening tag, so the next marker is already inside it.
+    if (bodyStart !== headEnd) return rest.slice(0, bodyStart) + markers + rest.slice(bodyStart);
     HEAD_MARKER_PATTERN.lastIndex = bodyStart;
     const marker = HEAD_MARKER_PATTERN.exec(rest)?.[0];
     if (!marker) return rest.slice(0, bodyStart) + markers + rest.slice(bodyStart);
@@ -461,27 +467,51 @@ export function moveHeadMarkersIntoBody(html: string): string {
   }
 }
 
+function hasPlaceholder(template: string, name: string): boolean {
+  return new RegExp(`{{\\s*${name}\\s*}}`, "i").test(template);
+}
+
 /** Leave out the metadata that the document already shows through a placeholder. */
 function withoutPlacedMetadata(metadata: HTMLMetadata, template: string): HTMLMetadata {
-  const places = (name: string) => new RegExp(`{{\\s*${name}\\s*}}`, "i").test(template);
   return {
     ...metadata,
-    ...(places("meta") &&
+    ...(hasPlaceholder(template, "meta") &&
       { description: "", viewport: undefined, themeColor: undefined, meta: [] }),
-    ...(places("links") && { links: [], icons: [] }),
-    ...(places("styles") && { styles: [] }),
-    ...(places("scripts") && { scripts: [] }),
+    ...(hasPlaceholder(template, "links") && { links: [], icons: [] }),
+    ...(hasPlaceholder(template, "styles") && { styles: [] }),
+    ...(hasPlaceholder(template, "scripts") && { scripts: [] }),
   };
 }
 
-function headElementSingletonKey(
-  tagName: string,
-  attributes: HeadRecord,
-): string | undefined {
-  if (tagName === "title") return "title";
-  if (tagName === "meta") return headMetaSingletonKeyFromRecord(attributes);
-  if (tagName === "link") return headLinkSingletonKeyFromRecord(attributes);
-  return undefined;
+const ATTRIBUTE_ENTITIES: Readonly<Record<string, string>> = {
+  "&amp;": "&",
+  "&lt;": "<",
+  "&gt;": ">",
+  "&quot;": '"',
+  "&#x27;": "'",
+  "&#39;": "'",
+};
+
+/** Keys of an element that another element with the same key replaces. */
+function headElementKeys({ tagName, attributes }: DocumentHeadElement): readonly string[] {
+  if (tagName === "title") return ["title"];
+  const record = Object.fromEntries(
+    Object.entries(attributes).map(([name, value]) => [
+      name,
+      value.replace(/&(?:amp|lt|gt|quot|#x27|#39);/g, (entity) => ATTRIBUTE_ENTITIES[entity]!),
+    ]),
+  );
+  if (tagName === "script") return scriptIdentityKeysFromRecord(record);
+  const key = tagName === "meta"
+    ? headMetaSingletonKeyFromRecord(record)
+    : tagName === "link"
+    ? headLinkSingletonKeyFromRecord(record)
+    : undefined;
+  return key === undefined ? [] : [key];
+}
+
+function descriptorKeys(descriptor: ManagedHeadDescriptor): readonly string[] {
+  return descriptor.singletonKey === undefined ? descriptor.scriptKeys : [descriptor.singletonKey];
 }
 
 /**
@@ -497,6 +527,11 @@ export function applyHeadToDocument(
     readonly metadata: HTMLMetadata;
     readonly head: CollectedHead | undefined;
     readonly nonce?: string;
+    /**
+     * Let a `<Head>` that first appears in the browser take over the author's
+     * tags. Only for documents that React does not hydrate as a whole.
+     */
+    readonly adoptAuthoredTags: boolean;
   },
 ): string {
   const { headEnd, headElements } = readDocumentStructure(html);
@@ -505,25 +540,24 @@ export function applyHeadToDocument(
   const { head, nonce } = options;
   const metadata = withoutPlacedMetadata(options.metadata, options.template);
   const title = metadata.title ?? DEFAULT_DOCUMENT_TITLE;
-  const authored = headElements.map(({ tagName, attributes, start, end }) => ({
-    key: headElementSingletonKey(tagName, attributes),
-    start,
-    end,
-  }));
-  const authoredKeys = new Set(authored.map(({ key }) => key));
-  const headKeys = new Set(
-    buildCollectedHeadDescriptors(head).map((descriptor) => descriptor.singletonKey),
-  );
+  const authored = headElements.map((element) => ({ element, keys: headElementKeys(element) }));
+  const authoredKeys = new Set(authored.flatMap(({ keys }) => keys));
+  const headKeys = new Set(buildCollectedHeadDescriptors(head).flatMap(descriptorKeys));
   const replacedKeys = new Set(headKeys);
-  const isDefault = (key: string) =>
-    (key === "title" && title === DEFAULT_DOCUMENT_TITLE) ||
-    (key === "meta:viewport" && typeof metadata.viewport !== "string");
+  // The author's tag stays when it already shows the value, or when there is only a default.
+  const keepsAuthored = (key: string) => {
+    if (!authoredKeys.has(key)) return false;
+    if (key === "title") {
+      return title === DEFAULT_DOCUMENT_TITLE || hasPlaceholder(options.template, "title");
+    }
+    if (key === "meta:description") return hasPlaceholder(options.template, "description");
+    return key === "meta:viewport" && typeof metadata.viewport !== "string";
+  };
 
-  const metadataTags = generateSelectedHeadTags(metadata, title, ({ singletonKey }) => {
-    if (singletonKey === undefined) return true;
-    if (headKeys.has(singletonKey)) return false;
-    if (isDefault(singletonKey) && authoredKeys.has(singletonKey)) return false;
-    replacedKeys.add(singletonKey);
+  const metadataTags = generateSelectedHeadTags(metadata, title, (descriptor) => {
+    const keys = descriptorKeys(descriptor);
+    if (keys.some((key) => headKeys.has(key) || keepsAuthored(key))) return false;
+    for (const key of keys) replacedKeys.add(key);
     return true;
   });
   const { scripts, other } = buildHeadElements(head, nonce);
@@ -533,10 +567,16 @@ export function applyHeadToDocument(
 
   let result = "";
   let index = 0;
-  for (const { key, start, end } of authored) {
-    if (key === undefined || !replacedKeys.has(key)) continue;
-    result += html.slice(index, start);
-    index = end;
+  for (const { element, keys } of authored) {
+    const { tagName, start, end } = element;
+    if (keys.some((key) => replacedKeys.has(key))) {
+      result += html.slice(index, start);
+      index = end;
+    } else if (options.adoptAuthoredTags && tagName !== "script" && keys.length > 0) {
+      const nameEnd = start + 1 + tagName.length;
+      result += `${html.slice(index, nameEnd)} ${HEAD_SHELL_PROVENANCE_ATTRIBUTE}="true"`;
+      index = nameEnd;
+    }
   }
   const tags = [headTitle, metadataTags, scripts, other].filter(Boolean);
   return result + html.slice(index, headEnd) +

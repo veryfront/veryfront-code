@@ -545,6 +545,52 @@ describe("HTMLGenerator helpers", () => {
       assertEquals(titles(await generate("", {})), [`${shellTitle}Veryfront App`]);
     });
 
+    it("keeps the author's text around a placeholder", async () => {
+      const head = headOf(
+        await createHTMLGenerator().generateFullHTML(createHTMLContext({
+          html: documentWithHead(
+            '<title>{{title}} | Site</title><meta name="description" content="{{description}} on Site">',
+          ),
+          collectedMetadata: { title: "Page", description: "About $&" },
+        })),
+      );
+
+      assertEquals(head.match(/<title[^>]*>[^<]*/g), ["<title>Page | Site"]);
+      assertEquals(head.match(/name="description" content="[^"]*"/g), [
+        'name="description" content="About $&amp; on Site"',
+      ]);
+    });
+
+    it("replaces an authored script and theme color with the same identity", async () => {
+      const head = headOf(
+        await createHTMLGenerator().generateFullHTML(createHTMLContext({
+          html: documentWithHead(
+            '<script src="/a.js?x=1&amp;y=2"></script><script src="/b.js"></script><meta name="theme-color" media="(width &gt; 1px)" content="red">',
+          ),
+          collectedHead: {
+            ...emptyHead,
+            metas: [{ name: "theme-color", media: "(width > 1px)", content: "blue" }],
+            scripts: [{ src: "/a.js?x=1&y=2", async: "" }],
+          },
+        })),
+      );
+
+      assertEquals(head.match(/src="\/a\.js/g)?.length, 1);
+      assertEquals(head.match(/src="\/b\.js/g)?.length, 1);
+      assertEquals(head.match(/content="(?:red|blue)"/g), ['content="blue"']);
+    });
+
+    it("lets a page island take over authored tags in the browser", async () => {
+      const html = documentWithHead('<title>Layout</title><meta name="layout" content="kept">');
+      const generate = (options: Record<string, unknown>) =>
+        createHTMLGenerator().generateFullHTML(createHTMLContext({ html, options })).then(headOf);
+
+      const island = await generate({ clientPageIsland: { clientLayoutPaths: [] } });
+      assertStringIncludes(island, '<title data-vf-shell-head="true">Layout</title>');
+      assertStringIncludes(island, '<meta name="layout" content="kept">');
+      assertStringIncludes(await generate({}), "<title>Layout</title>");
+    });
+
     it("does not repeat metadata that a placeholder shows", async () => {
       const html = await createHTMLGenerator().generateFullHTML(createHTMLContext({
         html: documentWithHead("<title>{{title}}</title>{{meta}}{{links}}{{styles}}{{scripts}}"),
