@@ -359,7 +359,10 @@ export async function handleIntegrationCommand(
         console.log(text + marker);
       }
       if (unclassifiedCount > 0) {
-        console.log(`Excluded ${unclassifiedCount} tools with unknown read/write classification.`);
+        const noun = unclassifiedCount === 1 ? "tool" : "tools";
+        console.log(
+          `Excluded ${unclassifiedCount} ${noun} with unknown read/write classification.`,
+        );
       }
       if (listing.connected === false && listing.catalog_tools?.length) {
         console.log(

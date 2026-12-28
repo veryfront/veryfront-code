@@ -1135,6 +1135,49 @@ describe("integration tools kind filter", () => {
       });
     }
   }
+  for (const kind of ["read", "write"] as const) {
+    for (const json of [false, true]) {
+      it(`excludes registered MCP tools without a catalog (${kind}, json=${json})`, async () => {
+        const output: string[] = [];
+        const prior = console.log;
+        console.log = (value) => output.push(String(value));
+        setJsonMode(json);
+        try {
+          await handleIntegrationCommand({ _: ["integration", "tools", "acme"], kind }, {
+            resolveConfig: () =>
+              Promise.resolve({
+                apiUrl: "https://api.example.test",
+                apiToken: "synthetic-token",
+                projectSlug: "example",
+              }),
+            createClient: () =>
+              Promise.resolve({
+                listTools: async function* () {
+                  yield { name: "acme__delete_all", description: "Delete data" };
+                },
+                getIntegration: () => Promise.reject(new IntegrationApiError("http", 404, false)),
+              } as unknown as IntegrationClient),
+            registerSignals: () => () => {},
+          });
+          assertEquals(
+            output,
+            json
+              ? [
+                JSON.stringify(
+                  { success: true, command: "integration", data: { tools: [] } },
+                  null,
+                  2,
+                ),
+              ]
+              : ["No tools found.", "Excluded 1 tool with unknown read/write classification."],
+          );
+        } finally {
+          console.log = prior;
+          setJsonMode(false);
+        }
+      });
+    }
+  }
   for (const value of ["delete", "", true]) {
     it(`rejects invalid kind ${JSON.stringify(value)} before resolving config`, async () => {
       await assertRejects(
