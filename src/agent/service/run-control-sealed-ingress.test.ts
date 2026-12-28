@@ -7,6 +7,12 @@ import { createHostedAgentServiceRouteSet } from "./routes.ts";
 import { createDetachedRunTracker } from "./detached-run-tracker.ts";
 import type { AgUiResumeValue } from "../ag-ui/tool-shared.ts";
 import type { TokenPayload } from "#veryfront/extensions/auth/index.ts";
+import {
+  boundBearer,
+  RUN_BINDING,
+  RUN_CONTROL_BINDING,
+  withBindingAudience,
+} from "./token-binding.test-helpers.ts";
 import cancellation from "../../../tests/fixtures/contracts/api-run-cancellation-jwt-payload.json" with {
   type: "json",
 };
@@ -15,11 +21,14 @@ import resume from "../../../tests/fixtures/contracts/api-run-resume-jwt-payload
 };
 
 function fixture(operation: "cancel" | "resume") {
-  const claims = {
+  // The API binds a cancellation bearer to run control and a resume bearer,
+  // a run credential, to the run.
+  const binding = operation === "cancel" ? RUN_CONTROL_BINDING : RUN_BINDING;
+  const claims = withBindingAudience({
     ...(operation === "cancel" ? cancellation : resume).projectScoped.payload,
     exp: 4_000_000_000,
-  };
-  const token = "synthetic-signed-run-control-token";
+  }, binding);
+  const token = boundBearer(binding, "synthetic-signed-run-control-token");
   const auth = createHostedServiceAuth({
     getConfig: () => ({
       VERYFRONT_API_URL: "https://api.example.test",
