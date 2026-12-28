@@ -66,9 +66,16 @@ const IMPORTABLE_FILE = /(?<!\.d)\.(?:tsx?|jsx?|mjs|mdx|json)$/;
 const NEW_URL_START = /\bnew URL\(\s*(["'`])([^"'`$\\]{1,1000})\1\s*,\s*$/;
 /** A module address in a string, such as `<script src="/_vf_modules/lib/start.js">`. */
 const MODULE_ADDRESS = /\/_vf_modules\/[^\s"'`$\\<>?#]+/g;
+/** Space and a few short comments between the parts of an import. The limits keep it fast. */
+const IMPORT_GAP = String.raw`\s*(?:(?:/\*(?:[^*]|\*(?!/)){0,500}\*/|//[^\n]{0,500}\n)\s*){0,5}`;
 /** An import in the text of a script element. The import map of a page has `@/`. */
-const SCRIPT_TEXT_IMPORT =
-  /\b(?:from|import)\s*(?:\(\s*)?\\?(["'`])@\/([^\s"'`$\\<>?#]+)(?:[?#][^\s"'`$\\]*)?\\?\1/g;
+const SCRIPT_TEXT_IMPORT = new RegExp(
+  String.raw`\b(?:from|import)${IMPORT_GAP}(?:\(${IMPORT_GAP})?\\?(["'\x60])@/` +
+    String.raw`([^\s"'\x60$\\<>?#]+)(?:[?#][^\s"'\x60$\\]*)?\\?\1`,
+  "g",
+);
+/** Longer import paths name no project file. */
+const MAX_SPECIFIER_LENGTH = 2_000;
 /** A script element in HTML text, up to its end tag. */
 const HTML_SCRIPT = /<script\b/gi;
 const HTML_SCRIPT_END = /<\\?\/script/gi;
@@ -446,6 +453,7 @@ function resolveImport(
   aliases: ReadonlyMap<string, string>,
   audience: Audience,
 ): string[] {
+  if (specifier.length > MAX_SPECIFIER_LENGTH) return [];
   let mapped: string[] = [];
   const alias = resolveProjectImportAlias(specifier, aliases, new Set(), (address) => {
     mapped = resolveAddress(address, paths, audience);
@@ -474,6 +482,7 @@ function resolvePrefix(
   paths: ReadonlySet<string>,
   aliases: ReadonlyMap<string, string>,
 ): string[] | null {
+  if (prefix.length > MAX_SPECIFIER_LENGTH) return [];
   const folderEnd = prefix.lastIndexOf("/");
   const specifier = prefix.slice(0, folderEnd + 1);
   let mapped: string | null = null;
@@ -695,7 +704,7 @@ class BrowserModuleCollector {
       for (const target of files) this.#add(target, audience);
     }
     let hasComputedImport = imports.unknown > 0;
-    for (const prefix of imports.prefixes) {
+    for (const prefix of new Set(imports.prefixes)) {
       const files = resolvePrefix(prefix, path, this.#paths, this.#aliases);
       if (files !== null) hasComputedImport = true;
       for (const target of files ?? []) this.#add(target, audience);

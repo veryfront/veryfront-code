@@ -78,6 +78,9 @@ describe("browser modules", () => {
         `export default () => '<script type="module">${script}</script>';`,
         `export default () => "<script type='module'>import \\"@/lib/start.js\\"</script>";`,
         `export default () => <script type="module">{'${script}'}</script>;`,
+        `export default () => '<script type="module">import /* start */ "@/lib/start.js"</script>';`,
+        `export default () => '<script>import /* a */ ( /* b * c */ "@/lib/start.js")</script>';`,
+        `export default () => \`<script type="module">import // start\n"@/lib/start.js"</script>\`;`,
       ]
     ) {
       const source =
@@ -147,6 +150,9 @@ describe("browser modules", () => {
         `<script></script> from "@/lib/a" `,
         `/_vf_modules/`,
         `new URL(`,
+        `from /*`,
+        `from /**/`,
+        `//from\n`,
       ]
     ) {
       const content = JSON.stringify(text.repeat(Math.ceil(size / text.length)));
@@ -158,6 +164,23 @@ describe("browser modules", () => {
       const seconds = (performance.now() - start) / 1000;
       assertEquals([text.trim(), seconds < 5 ? "fast" : seconds], [text.trim(), "fast"]);
     }
+  });
+
+  it("reads long and repeated import paths quickly", async () => {
+    const files: Record<string, string> = {
+      "pages/index.tsx": `import "@/${"a/".repeat(200_000)}b"; export default () => null;`,
+      "pages/list.tsx": "export const load = (p) => [" +
+        "import(`../data/${p}`),".repeat(10_000) + "]; export default () => null;",
+    };
+    const data = Array.from({ length: 2_000 }, (_, index) => `data/${index}.ts`);
+    for (const path of data) files[path] = "export default 1;";
+    const start = performance.now();
+    const paths = await collectPaths(files, {
+      resolve: { importMap: { imports: { "@/": "./" } } },
+    });
+    const seconds = (performance.now() - start) / 1000;
+    assertEquals(paths, [...data, "pages/index.tsx", "pages/list.tsx"].sort());
+    assertEquals(seconds < 5 ? "fast" : seconds, "fast");
   });
 
   it("reads the layout of a page as the renderer does", async () => {
