@@ -1,3 +1,15 @@
+import { filterQueryParams } from "./keys/utils.ts";
+import type { QueryParamCacheOptions } from "./keys/prefixes.ts";
+
+/** Requests with inputs absent from their cache key must render independently. */
+export function urlHasUnkeyedQueryParams(
+  url: URL | undefined,
+  options?: QueryParamCacheOptions,
+): boolean {
+  return url !== undefined &&
+    filterQueryParams(url.searchParams, options).length !== url.searchParams.size;
+}
+
 const CACHE_NEUTRAL_COOKIES = new Set([
   "lb",
 ]);
