@@ -992,6 +992,38 @@ describe("VeryfrontAPIOperations", () => {
     });
   });
 
+  describe("file names", () => {
+    afterEach(() => restoreMockFetch());
+
+    it("does not ask for a name that contains an encoded character", async () => {
+      const requested: string[] = [];
+      installMockFetch((input) => {
+        requested.push(String(input));
+        return Promise.resolve(new Response("{}", { status: 404 }));
+      });
+      const ops = createOps();
+      for (const name of ["pages/%67uide.tsx", "pages%2Fguide.tsx"]) {
+        for (
+          const read of [
+            () => ops.getBranchFile("project", "main", name),
+            () => ops.getEnvironmentFile("project", "production", name),
+            () => ops.getReleaseFile("project", "release", name),
+            () => ops.getBranchFileContentBytesWithinLimit("project", "main", name, 10),
+            () => ops.getEnvironmentFileContentBytesWithinLimit("project", "production", name, 10),
+            () => ops.getReleaseFileContentBytesWithinLimit("project", "release", name, 10),
+          ]
+        ) {
+          const error = await assertRejects(read, VeryfrontError);
+          assertEquals(error.status, 404);
+        }
+      }
+      assertEquals(requested, []);
+
+      await assertRejects(() => ops.getReleaseFile("project", "release", "docs/100%.md"));
+      assertStringIncludes(requested[0] ?? "", "docs%2F100%25.md");
+    });
+  });
+
   describe("lookupProjectByDomain", () => {
     it("strips the port and matches environment domains case-insensitively", async () => {
       let requestedUrl = "";
