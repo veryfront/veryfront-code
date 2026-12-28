@@ -307,6 +307,54 @@ describe("Renderer helpers", () => {
   });
 });
 
+describe("Renderer omitted query inputs", () => {
+  for (const trackedFirst of [true, false]) {
+    it(`keeps request URLs independent (tracked first: ${trackedFirst})`, async () => {
+      const store = createInMemoryStore();
+      const renderer = new Renderer({ cache: { store } });
+      const internals = renderer as unknown as {
+        initialized: boolean;
+        createServicesForContext: () => {
+          pipeline: { renderPage: (slug: string, options: RenderOptions) => Promise<RenderResult> };
+        };
+      };
+      internals.initialized = true;
+      let calls = 0;
+      internals.createServicesForContext = () => ({
+        pipeline: {
+          renderPage: (_slug, options) => {
+            calls++;
+            return Promise.resolve({
+              html: options.url?.search || "plain",
+              frontmatter: {},
+              stream: null,
+            });
+          },
+        },
+      });
+      const plain = "https://example.test/search";
+      const tracked = `${plain}?utm_source=example`;
+      for (
+        const address of trackedFirst
+          ? [tracked, plain, tracked, plain]
+          : [plain, tracked, plain, tracked]
+      ) {
+        const url = new URL(address);
+        const result = await renderer.renderPage("search", makeRenderContext(), {
+          url,
+          request: new Request(url),
+          environment: "production",
+          releaseId: "rel-1",
+          releaseAssetManifest: null,
+        });
+        assertEquals(result.html, url.search || "plain");
+      }
+      assertEquals(calls, 3);
+      await renderer.destroy();
+    });
+  }
+});
+
 describe("Renderer response metadata", () => {
   for (
     const [kind, failure] of [
@@ -1868,7 +1916,7 @@ describe("Renderer release asset cache isolation", () => {
       ...makeRenderContext(),
       adapter: { fs: {} } as RenderContext["adapter"],
     };
-    const url = new URL("https://preview.example.test/?utm_source=smoke");
+    const url = new URL("https://preview.example.test/?page=smoke");
     const result = await renderer.renderPage("/", ctx, {
       environment: "production",
       releaseId: "rel-1",

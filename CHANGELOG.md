@@ -6,6 +6,21 @@ versions are listed at
 
 ## Unreleased
 
+### Breaking: Type exact worker claim and lease outcomes
+
+Exact worker claim and lease renewal responses now require `outcome`, matching
+the API and the numeric operations. When constructing typed response fixtures,
+set claim outcomes to `idle` or `claimed`, and lease renewal outcomes to `renewed`,
+`lease_lost` or `run_terminal`. Continue execution only after `renewed`.
+
+Affected exports
+
+- `src/api/contract/api.generated#operations changed`
+- `./api/agents#createAgentsApi changed`
+- `./api/execution#createExecutionApi changed`
+- `./api/identity-access#createIdentityAccessApi changed`
+- `./api/runtime#createRuntimeApi changed`
+
 ### Breaking: Environment variable response fixtures require `secret: true`
 
 Set `secret: true` on typed variable fixtures for create, get, update, write
