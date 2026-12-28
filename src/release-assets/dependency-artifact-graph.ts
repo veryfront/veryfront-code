@@ -315,7 +315,10 @@ interface StrictGraphInput extends
   maxTotalBytes?: number;
 }
 
-const compareIds = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
+function compareIds(a: string, b: string): number {
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
 const MODULE_REFERENCE = "vf-dependency:";
 
 // Tarjan's components depend only on edges, never on the requested root set.
@@ -354,7 +357,7 @@ async function cyclicComponents(input: StrictGraphInput): Promise<string[][]> {
       component.push(member);
     } while (member !== id);
     if (component.length > 1 || edges.get(id)?.includes(id)) {
-      components.push(component.sort(compareIds));
+      components.push(component.toSorted(compareIds));
     }
   }
   for (const id of [...input.modules.keys()].sort(compareIds)) if (!indices.has(id)) visit(id);
