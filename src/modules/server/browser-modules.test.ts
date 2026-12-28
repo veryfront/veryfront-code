@@ -343,13 +343,16 @@ describe("browser modules", () => {
 
   it("follows only the addresses in code that data functions share", async () => {
     for (
-      const shared of [
-        `const { a = 1 } = globalThis.settings;
-          export async function getServerData() {
-            return { props: { a, b: "/_vf_modules/lib/data.js" } };
-          }`,
-        `export const { getServerData } = globalThis.settings;`,
-      ]
+      const [shared, data] of [
+        [
+          `const { a = 1 } = globalThis.settings;
+            export async function getServerData() {
+              return { props: { a, b: "/_vf_modules/lib/data.js" } };
+            }`,
+          ["lib/data.ts"],
+        ],
+        [`export const { getServerData } = globalThis.settings;`, []],
+      ] as const
     ) {
       const files = {
         "components/Box.tsx": `"use client"; import { label } from "../lib/label"; ${shared}
@@ -363,9 +366,120 @@ describe("browser modules", () => {
       const page = `import Box from "../components/Box"; export default () => <Box />;`;
       assertEquals(
         await collectPaths({ ...files, "app/page.tsx": page }, {}, true),
-        ["components/Box.tsx", "lib/more.ts", "lib/start.ts"],
+        ["components/Box.tsx", ...data, "lib/more.ts", "lib/start.ts"],
       );
     }
+  });
+
+  it("follows module addresses that data functions name", async () => {
+    const loader = (value: string) =>
+      `import { read } from "../lib/read";
+       export async function getServerData() { return { props: await read(${value}) }; }
+       export default ({ src }) => <script type="module" src={src} />;`;
+    const files = {
+      "lib/read.ts": `export {};`,
+      "lib/start.ts": `import "./dep";`,
+      "lib/dep.ts": `export {};`,
+      "lib/other.ts": `export {};`,
+      "widgets/a.ts": `export {};`,
+      "agents/helper.ts": `export {};`,
+      ".private/a.ts": `export {};`,
+      "pages/api/a.ts": `export default () => null;`,
+    };
+    for (
+      const [value, listed] of [
+        [`"/_vf_modules/lib/start.js"`, ["lib/dep.ts", "lib/start.ts"]],
+        ["`/_vf_modules/widgets/${name}.js`", ["widgets/a.ts"]],
+        [`"lib/other.js"`, []],
+        [`"/_vf_modules/agents/helper.js"`, []],
+        [`"/_vf_modules/.private/a.js"`, []],
+        [`"/_vf_modules/pages/api/a.js"`, []],
+        [`"/_vf_modules/" + name + "lib/other.js"`, []],
+      ] as const
+    ) {
+      const { paths, hasComputedImport } = await collect({
+        ...files,
+        "pages/index.tsx": loader(value),
+      });
+      assertEquals([...paths].sort(), [...listed, "pages/index.tsx"].sort(), value);
+      assertEquals(hasComputedImport, false, value);
+    }
+  });
+
+  it("completes addresses with the paths that browser code names", async () => {
+    const page = (code: string) => `${code} export default ({ name }) => <p>{load(name)}</p>;`;
+    const files = {
+      "widgets/chart.ts": `import "../lib/dep";`,
+      "widgets/tabs/main.ts": `export {};`,
+      "widgets/unused.ts": `export {};`,
+      "lib/dep.ts": `export {};`,
+      "lib/data.ts": `export const path = "widgets/unused.js";`,
+      "agents/helper.ts": `export {};`,
+    };
+    const chart = ["lib/dep.ts", "widgets/chart.ts"];
+    for (
+      const [code, listed] of [
+        [
+          `const paths = { a: "widgets/chart.js" };
+          const load = (name) => fetch("/_vf_modules/" + paths[name]);`,
+          chart,
+        ],
+        [
+          `const paths = { a: "widgets/chart", b: "agents/helper" };
+          const load = (name) => fetch(\`/_vf_modules/\${paths[name]}.js\`);`,
+          chart,
+        ],
+        [
+          `const root = "/_vf_modules"; const paths = { a: "/widgets/chart.js" };
+          const load = (name) => fetch(root + paths[name]);`,
+          chart,
+        ],
+        [
+          `const paths = { a: "../widgets/chart" }; const load = (name) => import(paths[name]);`,
+          chart,
+        ],
+        // Without an address to complete, such a path is only text.
+        [`const load = (name) => "widgets/chart.js";`, []],
+        [
+          `import { path } from "../lib/data"; const load = (name) => fetch("/_vf_modules/" + name);
+           export async function getServerData() { return { props: { path } }; }`,
+          [],
+        ],
+      ] as const
+    ) {
+      const paths = await collectPaths({ ...files, "pages/index.tsx": page(code) });
+      assertEquals(paths, [...listed, "pages/index.tsx"].sort(), code);
+    }
+    assertEquals(
+      await collectPaths({
+        ...files,
+        "pages/index.tsx": page(
+          `const names = ["tabs/main"];
+           const load = (index) => fetch("/_vf_modules/widgets/" + names[index] + ".js");`,
+        ),
+      }),
+      [
+        "lib/dep.ts",
+        "pages/index.tsx",
+        "widgets/chart.ts",
+        "widgets/tabs/main.ts",
+        "widgets/unused.ts",
+      ],
+    );
+  });
+
+  it("follows script texts through several constants", async () => {
+    assertEquals(
+      await collectPaths({
+        "pages/index.tsx": `const start = globalThis.x ? 'import "@/lib/a.js";' : "";
+          export const first = start; export const second = first;
+          export const shown = 'import "@/lib/b.js";';
+          export default () => <script type="module">{second}</script>;`,
+        "lib/a.ts": `export {};`,
+        "lib/b.ts": `export {};`,
+      }),
+      ["lib/a.ts", "pages/index.tsx"],
+    );
   });
 
   it("lists the other files when the browser cannot load a page", async () => {

@@ -101,6 +101,13 @@ const JSX_SCRIPT = /["'`]script["'`]\s*,\s*(?=\{)/g;
 /** Text of a script in page metadata, or of one that code creates. */
 const SCRIPT_TEXT = /\b(?:content|textContent|innerHTML)["']?\s*[:=]\s*/g;
 /** A string, up to the end of the text when its quote is not closed, so no part is read twice. */
+const WRITTEN_PATH = /(["'`])([\w@~.-]*\/[\w@~./-]*)\1/g;
+const MAX_WRITTEN_PATHS = 1_000;
+const MAX_WRITTEN_PATH_LENGTH = 200;
+/** How many pairs of an address and such a path are tried in a project. */
+const MAX_COMBINED_ADDRESSES = 20_000;
+/** How many constants a script text is followed through. */
+const MAX_NAMED_STEPS = 5;
 const STRING_LITERAL = /"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)/gs;
 const IDENTIFIER = /[A-Za-z_$][\w$]*/g;
 const ASSIGNMENT = /(?<![\w$.])([A-Za-z_$][\w$]*)\s*=(?![=>])\s*/g;
@@ -186,6 +193,10 @@ interface FileImports {
   prefixes: readonly string[];
   /** Number of computed imports without any fixed start. */
   unknown: number;
+  /** Paths in strings, which code can use to complete an address. */
+  written: readonly string[];
+  /** Addresses that only the data functions of a page name. */
+  data?: Addresses;
 }
 
 type Audience = "browser" | "server";
@@ -197,6 +208,7 @@ const NO_IMPORTS: FileImports = Object.freeze({
   addressPatterns: [],
   prefixes: [],
   unknown: 0,
+  written: [],
 });
 const fileImportsCache = new LRUCache<string, FileImports>({ maxEntries: MAX_CACHED_FILES });
 registerLRUCache("browser-module-imports", fileImportsCache);
@@ -517,11 +529,30 @@ function findValues(code: string, pattern: RegExp, accepts?: (name: string) => b
 /** Find the values of the names that scripts use, as in `const start = "..."`. */
 function findNamedValues(code: string, scripts: readonly Range[]): Range[] {
   const names = new Set<string>();
-  for (const [start, end] of scripts) {
-    const used = code.slice(start, end).replace(STRING_LITERAL, " ").match(IDENTIFIER) ?? [];
-    for (const name of used) names.add(name);
+  let found: Range[] = [];
+  let added = scripts;
+  // A value can name another one, as in `const text = start`.
+  for (let step = 0; step < MAX_NAMED_STEPS; step++) {
+    const known = names.size;
+    for (const [start, end] of added) {
+      const used = code.slice(start, end).replace(STRING_LITERAL, " ").match(IDENTIFIER) ?? [];
+      for (const name of used) names.add(name);
+    }
+    if (names.size === known) break;
+    found = findValues(code, ASSIGNMENT, (name) => names.has(name));
+    added = found;
   }
-  return names.size === 0 ? [] : findValues(code, ASSIGNMENT, (name) => names.has(name));
+  return found;
+}
+
+/** Find the paths that code writes as whole strings, such as `"widgets/chart.js"`. */
+function findWrittenPaths(code: string): string[] {
+  const paths = new Set<string>();
+  for (const { 2: path } of code.matchAll(WRITTEN_PATH)) {
+    if (path!.length <= MAX_WRITTEN_PATH_LENGTH) paths.add(path!);
+    if (paths.size >= MAX_WRITTEN_PATHS) break;
+  }
+  return [...paths];
 }
 
 /** The end of the value that starts at `start`. Null when a quote or bracket is not closed. */
@@ -665,6 +696,7 @@ async function parseFileImports(source: string): Promise<FileImports> {
     ...joinAddresses(findModuleAddresses(source), findScriptTextImports(code, statements)),
     prefixes,
     unknown,
+    written: findWrittenPaths(source),
   };
 }
 
@@ -693,6 +725,15 @@ function stripForBundle(code: string, path: string): Promise<string> {
     preserveUnownedUnusedImports: /\.[cm]?tsx?$/i.test(path),
     dropServerDestructuring: true,
   });
+}
+
+/** Find the addresses that the data functions of a page name, which its script elements can use. */
+async function readDataAddresses(code: string, path: string): Promise<Addresses | undefined> {
+  if (!SERVER_ONLY_EXPORTS.some((name) => code.includes(name))) return undefined;
+  const { addresses, addressPatterns } = await parseFileImports(
+    await compileForBrowser(code, path),
+  );
+  return { addresses, addressPatterns };
 }
 
 async function analyzeFile(
@@ -730,6 +771,7 @@ async function analyzeFile(
     const { addresses, addressPatterns } = imports;
     imports = { ...NO_IMPORTS, addresses, addressPatterns };
   }
+  if (audience === "browser") imports = { ...imports, data: await readDataAddresses(code, path) };
   if (audience === "server") {
     const required = Array.from(compiled.matchAll(REQUIRE_CALL), (match) => match[2]!);
     imports = { ...imports, specifiers: [...imports.specifiers, ...required] };
@@ -744,11 +786,11 @@ async function analyzeFile(
   const startLengths = [...new Set([...starts].map((start) => start.length))];
   const isJoined = (address: string) =>
     startLengths.some((length) => starts.has(address.slice(0, length)));
-  return {
-    ...imports,
-    addresses: imports.addresses.filter((address) => addresses.has(address) || isJoined(address)),
-    addressPatterns: imports.addressPatterns.filter((pattern) => starts.has(fixedStart(pattern))),
-  };
+  const keepWritten = (found: Addresses): Addresses => ({
+    addresses: found.addresses.filter((address) => addresses.has(address) || isJoined(address)),
+    addressPatterns: found.addressPatterns.filter((pattern) => starts.has(fixedStart(pattern))),
+  });
+  return { ...imports, ...keepWritten(imports), data: imports.data && keepWritten(imports.data) };
 }
 
 async function readFileImports(
@@ -1083,6 +1125,12 @@ class BrowserModuleCollector {
   readonly #sortedPaths: readonly string[];
   readonly #addressPatterns = new Set<string>();
   readonly #computedStarts = new Set<string>();
+  /** How code completes addresses, and the paths in browser code that can be the missing part. */
+  readonly #completions = new Map<string, (path: string) => ResolvedAddress>();
+  readonly #written = new Set<string>();
+  /** How many of both have been combined. */
+  #combined = { completions: 0, written: 0, pairs: 0 };
+  readonly #fileStems: ReadonlySet<string>;
   readonly #protected = new Map<string, boolean>();
   #queue: Array<{ path: string; audience: Audience; folder: string }> = [];
   readonly #followed = new Set<string>();
@@ -1094,6 +1142,10 @@ class BrowserModuleCollector {
     this.#input = input;
     this.#paths = input.sources.paths;
     this.#sortedPaths = [...this.#paths].sort(compareCodeUnits);
+    this.#fileStems = new Set(this.#sortedPaths.flatMap((path) => {
+      const names = path.split("/").slice(-2);
+      return names.map((name) => name.replace(/\..*$/, ""));
+    }));
   }
 
   async collect(): Promise<BrowserModules> {
@@ -1104,7 +1156,7 @@ class BrowserModuleCollector {
     this.#addAppComponent();
     this.#addSharedLayouts();
     await forEachLimited(pages, (path) => this.#addPageLayout(path));
-    while (this.#queue.length > 0) {
+    while (this.#queue.length > 0 || this.#completeAddresses()) {
       const batch = this.#queue;
       this.#queue = [];
       await forEachLimited(
@@ -1296,6 +1348,62 @@ class BrowserModuleCollector {
     }
     if (hasComputedImport && audience === "browser") this.#hasComputedImport = true;
     this.#addAddresses(imports);
+    if (imports.data) this.#addDataAddresses(imports.data);
+    if (audience === "browser") this.#addWritten(imports.written);
+    if (audience === "browser" && imports.unknown > 0) {
+      this.#addCompletion(
+        `${COMPUTED_PART}${address}`,
+        (path) => resolveImport(path, address, this.#paths, aliases, "browser"),
+      );
+    }
+    // Server code can also name the parts of the addresses that it completes itself.
+    if (audience === "server" && imports.addressPatterns.length > 0) {
+      this.#addWritten(imports.written);
+    }
+  }
+
+  #addCompletion(key: string, complete: (path: string) => ResolvedAddress): void {
+    if (this.#completions.size < MAX_ADDRESS_PATTERNS && !this.#completions.has(key)) {
+      this.#completions.set(key, complete);
+    }
+  }
+
+  /** Keep the paths that can name a project file. */
+  #addWritten(paths: readonly string[]): void {
+    for (const path of paths) {
+      if (this.#written.size >= MAX_WRITTEN_PATHS) return;
+      const name = path.slice(path.lastIndexOf("/") + 1).replace(/\..*$/, "");
+      if (this.#fileStems.has(name)) this.#written.add(path);
+    }
+  }
+
+  /**
+   * Complete addresses with the paths that code names, as in `"/_vf_modules/" + chart`
+   * with `const chart = "widgets/chart.js"`. Returns whether more files must be read.
+   */
+  #completeAddresses(): boolean {
+    const { completions, written } = this.#combined;
+    let { pairs } = this.#combined;
+    const paths = [...this.#written];
+    for (const [index, complete] of [...this.#completions.values()].entries()) {
+      for (const path of index < completions ? paths.slice(written) : paths) {
+        if (++pairs > MAX_COMBINED_ADDRESSES) break;
+        const { files, folder } = complete(path);
+        for (const target of files) {
+          if (IMPORTABLE_FILE.test(target) && !NEVER_BROWSER_FILE.test(target)) {
+            this.#add(target, "browser", folder);
+          }
+        }
+      }
+    }
+    this.#combined = { completions: this.#completions.size, written: paths.length, pairs };
+    return this.#queue.length > 0;
+  }
+
+  /** The page can only use the addresses themselves, so other files stay unlisted. */
+  #addDataAddresses({ addresses, addressPatterns }: Addresses): void {
+    this.#addAddresses({ addresses, addressPatterns: [] });
+    for (const pattern of new Set(addressPatterns)) this.#addPatternFiles(pattern);
   }
 
   /** Add every file that a computed import can name. */
@@ -1317,6 +1425,11 @@ class BrowserModuleCollector {
 
   #addAddressPattern(pattern: string): void {
     this.#hasComputedImport = true;
+    this.#addPatternFiles(pattern);
+  }
+
+  #addPatternFiles(pattern: string): void {
+    this.#addPatternCompletion(pattern);
     let split = splitAddressPattern(pattern);
     if (split === null) return;
     // Matching is slow, so a project with very many patterns gets whole folders.
@@ -1327,6 +1440,19 @@ class BrowserModuleCollector {
     for (const target of resolveAddressPattern(split, this.#sortedPaths)) {
       this.#add(target, "browser");
     }
+  }
+
+  #addPatternCompletion(pattern: string): void {
+    if (pattern.length > MAX_SPECIFIER_LENGTH) return;
+    const start = fixedStart(pattern);
+    const end = pattern.slice(start.length + 1);
+    // Only an address with a single missing part can be completed as a whole.
+    const isWhole = pattern[start.length] === COMPUTED_PART &&
+      !end.includes(COMPUTED_PART) && !end.includes(UNREAD_REST);
+    this.#addCompletion(pattern, (path) => {
+      const address = start + path.replace(/^\//, "") + (isWhole ? end : "");
+      return resolveAddress(address, this.#paths, "browser");
+    });
   }
 
   async #readImports(

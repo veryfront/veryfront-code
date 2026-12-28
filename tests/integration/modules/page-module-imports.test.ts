@@ -756,7 +756,7 @@ describe("modules that pages import", () => {
         ].join("\n"),
         ...Object.fromEntries(["a", "b", "c", "d"].map((name) => [`lib/${name}.ts`, `export {};`])),
       }),
-      ["lib/d.ts", "pages/a.mdx"],
+      ["lib/c.ts", "lib/d.ts", "pages/a.mdx"],
     );
   });
 
