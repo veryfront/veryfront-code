@@ -979,7 +979,7 @@ export class EsbuildBundler implements Bundler {
       const rebuild = async () => {
         const context = await currentContext();
         const result = await context.rebuild().catch((error: unknown) => {
-          if (mapped.shortLines.hasLargeFiles) runInBuildContext(() => logLargeFileFailure(error));
+          if (mapped.shortLines.hasLargeFiles) runInBuildContext(logLargeFileFailure, error);
           throw error;
         });
         return {
