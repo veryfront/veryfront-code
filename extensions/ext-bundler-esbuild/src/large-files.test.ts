@@ -99,8 +99,11 @@ async function errorsOf(work: Promise<unknown>): Promise<string[]> {
   return (error as unknown as { errors: { text: string }[] }).errors.map(({ text }) => text);
 }
 
-const settle = <T>(result: PromiseSettledResult<T>): Promise<T> =>
-  result.status === "fulfilled" ? Promise.resolve(result.value) : Promise.reject(result.reason);
+// deno-lint-ignore require-await
+async function settle<T>(result: PromiseSettledResult<T>): Promise<T> {
+  if (result.status === "rejected") throw result.reason;
+  return result.value;
+}
 
 describe("large generated files", () => {
   afterAll(() => bundler.stop());

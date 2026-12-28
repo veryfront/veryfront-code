@@ -788,6 +788,16 @@ async function shortenStdin({ options, shortLines }: MappedBundleOptions): Promi
   if (options.stdin) options.stdin = await shortLines.ofOptions();
 }
 
+/** Transform a source, and check a very large one first. */
+async function transformSource(esbuild: EsbuildModule, options: TransformOptions) {
+  const { code, ...rest } = options;
+  if (needsSourceCheck(code)) {
+    await checkSource(await getEsbuildCommand(esbuild), code, rest);
+    rest.logOverride = withoutWarnings(rest.logOverride);
+  }
+  return await invokeEsbuild(() => esbuild.transform(code, rest));
+}
+
 /** Repeat work after the service was replaced. */
 async function retryAfterRefusedAnswer<T>(work: () => Promise<T>): Promise<T> {
   for (let attempt = 1;; attempt++) {
@@ -869,15 +879,7 @@ export class EsbuildBundler implements Bundler {
     return retryAfterRefusedAnswer(() =>
       runBundlerOperation(async () => {
         const esbuild = await getEsbuild();
-        const { code, ...rest } = options;
-        const compile = async () => {
-          if (needsSourceCheck(code)) {
-            await checkSource(await getEsbuildCommand(esbuild), code, rest);
-            rest.logOverride = withoutWarnings(rest.logOverride);
-          }
-          return await invokeEsbuild(() => esbuild.transform(code, rest));
-        };
-        const result = await compile().catch((error: unknown) => {
+        const result = await transformSource(esbuild, options).catch((error: unknown) => {
           markEsbuildSourceDiagnostic(error);
           throw error;
         });
@@ -928,19 +930,17 @@ export class EsbuildBundler implements Bundler {
         await contextRefresh;
         return ctx;
       };
+      const rebuild = async () => {
+        const result = await (await currentContext()).rebuild();
+        return {
+          outputFiles: (result.outputFiles ?? []).map(toOutput),
+          warnings: toMessages(result.warnings),
+          errors: toMessages(result.errors),
+          metafile: result.metafile as Metafile | undefined,
+        };
+      };
       return {
-        rebuild: () =>
-          retryAfterRefusedAnswer(() =>
-            runBundlerOperation(async () => {
-              const result = await (await currentContext()).rebuild();
-              return {
-                outputFiles: (result.outputFiles ?? []).map(toOutput),
-                warnings: toMessages(result.warnings),
-                errors: toMessages(result.errors),
-                metafile: result.metafile as Metafile | undefined,
-              };
-            }, contextScope)
-          ),
+        rebuild: () => retryAfterRefusedAnswer(() => runBundlerOperation(rebuild, contextScope)),
         cancel: () =>
           runBundlerOperation(async () => {
             await (await currentContext()).cancel();

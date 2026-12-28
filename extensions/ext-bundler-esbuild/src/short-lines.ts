@@ -25,8 +25,6 @@ import {
   SourceCheckError,
 } from "./source-check.ts";
 
-// deno-lint-ignore no-explicit-any
-type EsbuildPlugin = any;
 type Loader = NonNullable<OnLoadResult["loader"]>;
 type BuildSettings = BundleOptions & CheckOptions & {
   tsconfig?: string;
@@ -54,6 +52,8 @@ const DATA_URL_LOADERS: Record<string, Loader> = {
   "application/json": "json",
 };
 
+const LOADERS = new Map([["mjs", "js"], ["cjs", "js"], ["mts", "ts"], ["cts", "ts"]]);
+
 function loaderForPath(path: string, options: BundleOptions): string | undefined {
   const name = path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1);
   for (let dot = name.indexOf("."); dot !== -1; dot = name.indexOf(".", dot + 1)) {
@@ -62,11 +62,7 @@ function loaderForPath(path: string, options: BundleOptions): string | undefined
   }
   if (name.endsWith(".module.css")) return "local-css";
   const extension = name.slice(name.lastIndexOf(".") + 1);
-  return extension === "mjs" || extension === "cjs"
-    ? "js"
-    : extension === "mts" || extension === "cts"
-    ? "ts"
-    : extension;
+  return LOADERS.get(extension) ?? extension;
 }
 
 interface SourceFile {
@@ -113,7 +109,8 @@ export class ShortLines {
   }
 
   /** Rewrites files that no plugin loaded. Has to be the last plugin of a build. */
-  plugin(): EsbuildPlugin {
+  // deno-lint-ignore no-explicit-any
+  plugin(): any {
     return {
       name: "veryfront-short-lines",
       // deno-lint-ignore no-explicit-any
@@ -182,13 +179,14 @@ export class ShortLines {
       !COMMONJS.test(contents)
     ) contents += "\nexport {};";
     this.#messageSize += contents.length * LINE_LIMIT;
-    // Printed scripts have no types. They keep JSX when the build preserves it.
-    // Only in TypeScript may an exported name from another file turn out to be a type.
-    const isTypeScript = loader.startsWith("ts") && EXPORTED_NAMES.test(contents) &&
-      !LIKE_TYPE_ARGUMENTS.test(contents);
-    const script = isTypeScript ? "ts" : "js";
-    const jsx = script === "ts" ? "tsx" : "jsx";
-    const printed = SCRIPTS.has(loader) ? (loader.endsWith("x") ? jsx : script) : loader;
+    let printed = loader;
+    if (SCRIPTS.has(loader)) {
+      // Printed scripts have no types. They keep JSX when the build preserves it.
+      // Only in TypeScript may an exported name from another file turn out to be a type.
+      const isTypeScript = loader.startsWith("ts") && EXPORTED_NAMES.test(contents) &&
+        !LIKE_TYPE_ARGUMENTS.test(contents);
+      printed = (isTypeScript ? "ts" : "js") + (loader.endsWith("x") ? "x" : "");
+    }
     return { contents, loader: printed as Loader };
   }
 
@@ -283,10 +281,12 @@ function shortJson(code: string): string {
   const parts: string[] = [];
   let start = 0;
   let quote = "";
+  let isEscaped = false;
   for (let index = 0; index < code.length; index++) {
     const character = code[index]!;
-    if (quote) {
-      if (character === "\\") index += 1;
+    if (isEscaped) isEscaped = false;
+    else if (quote) {
+      if (character === "\\") isEscaped = true;
       else if (character === quote) quote = "";
     } else if (character === '"' || character === "'") quote = character;
     else if (character === "," || (character === "/" && code[index - 1] === "*")) {

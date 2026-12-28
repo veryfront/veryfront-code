@@ -19,8 +19,10 @@ const MAX_MESSAGES_SIZE = 4 * 1024 * 1024;
 const HEADER_BYTES = 8;
 const SHORTENED = new Set(["errors", "warnings"]);
 
-/** The types of the values in an answer. */
-const NOTHING = 0, BOOLEAN = 1, NUMBER = 2, TEXT = 3, BYTES = 4, LIST = 5, OBJECT = 6;
+/** The types of the values in an answer. The first three are nothing, booleans and numbers. */
+const TEXT = 3, BYTES = 4, LIST = 5, OBJECT = 6;
+/** The bytes of a type and its value, for the types that take fewer than the others. */
+const SMALL_VALUE_SIZES: readonly number[] = [1, 2];
 
 /** A list or an object that is not complete yet. */
 interface Container {
@@ -77,51 +79,48 @@ class AnswerShortener {
   #readToken(bytes: Buffer, offset: number): number {
     if (this.#isComplete) throw new Error("Unreadable esbuild answer");
     const container = this.#open.at(-1);
-    const available = bytes.length - offset;
-    if (container?.isKeyNext) {
-      if (available < 4) return 0;
-      const size = 4 + bytes.readUInt32LE(offset);
-      if (available < size) return 0;
-      if (this.#open.length === 1) {
-        container.key = bytes.toString("utf8", offset + 4, offset + size);
-      }
-      this.#keep(bytes.subarray(offset, offset + size));
-      container.isKeyNext = false;
-      return size;
-    }
+    return container?.isKeyNext
+      ? this.#readKey(container, bytes, offset)
+      : this.#readValue(bytes, offset);
+  }
 
+  #readKey(container: Container, bytes: Buffer, offset: number): number {
+    const available = bytes.length - offset;
+    if (available < 4) return 0;
+    const size = 4 + bytes.readUInt32LE(offset);
+    if (available < size) return 0;
+    if (this.#open.length === 1) container.key = bytes.toString("utf8", offset + 4, offset + size);
+    this.#keep(bytes.subarray(offset, offset + size));
+    container.isKeyNext = false;
+    return size;
+  }
+
+  #readValue(bytes: Buffer, offset: number): number {
     const type = bytes[offset]!;
     if (type > OBJECT) throw new Error("Unreadable esbuild answer");
-    const size = type === NOTHING ? 1 : type === BOOLEAN ? 2 : 5;
-    if (available < size) return 0;
+    const size = SMALL_VALUE_SIZES[type] ?? 5;
+    if (bytes.length - offset < size) return 0;
     const token = bytes.subarray(offset, offset + size);
-    if (type <= NUMBER) {
-      this.#keep(token);
-      this.#completeValue();
+    if (type === LIST || type === OBJECT) {
+      this.#openContainer(type, token);
       return size;
     }
-    const length = token.readUInt32LE(1);
-    if (type === TEXT || type === BYTES) {
-      this.#keep(token);
-      this.#textLeft = length;
-      if (length === 0) this.#completeValue();
-      return size;
-    }
+    this.#keep(token);
+    if (type === TEXT || type === BYTES) this.#textLeft = token.readUInt32LE(1);
+    if (this.#textLeft === 0) this.#completeValue();
+    return size;
+  }
 
-    const next: Container = {
-      remaining: length,
-      isObject: type === OBJECT,
-      isKeyNext: type === OBJECT,
-      key: "",
-    };
-    if (type === LIST && this.#open.length === 1 && SHORTENED.has(container!.key)) {
-      const own = Buffer.from(token);
-      this.#keep(own);
-      next.shortened = { length: own, kept: 0, start: this.#size };
-    } else this.#keep(token);
+  #openContainer(type: number, token: Buffer): void {
+    const length = token.readUInt32LE(1);
+    const isObject = type === OBJECT;
+    const next: Container = { remaining: length, isObject, isKeyNext: isObject, key: "" };
+    const isShortened = !isObject && this.#open.length === 1 && SHORTENED.has(this.#open[0]!.key);
+    const own = isShortened ? Buffer.from(token) : token;
+    this.#keep(own);
+    if (isShortened) next.shortened = { length: own, kept: 0, start: this.#size };
     if (length === 0) this.#completeValue();
     else this.#open.push(next);
-    return size;
   }
 
   #completeValue(): void {

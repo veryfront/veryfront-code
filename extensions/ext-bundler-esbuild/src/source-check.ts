@@ -129,19 +129,20 @@ let isOldestNext = false;
 /** Wait for a place. The smallest and the oldest file take turns, so that no file waits long. */
 async function takeCheckPlace(size: number, signal?: AbortSignal): Promise<() => void> {
   if (runningChecks >= MAX_CONCURRENT_CHECKS) {
-    await new Promise<void>((resolve, reject) => {
+    const hasPlace = await new Promise<boolean>((resolve) => {
       const start = () => {
         signal?.removeEventListener("abort", leave);
-        resolve();
+        resolve(true);
       };
       const check = { size, start };
       const leave = () => {
         waitingChecks.splice(waitingChecks.indexOf(check), 1);
-        reject(signal!.reason);
+        resolve(false);
       };
       signal?.addEventListener("abort", leave, { once: true });
       waitingChecks.push(check);
     });
+    if (!hasPlace) signal!.throwIfAborted();
   } else runningChecks += 1;
   return () => {
     let next = 0;
@@ -207,7 +208,7 @@ export async function runCheck(run: CheckRun): Promise<string> {
   let abort: (() => void) | undefined;
   try {
     signal?.throwIfAborted();
-    return await new Promise<string>((resolve, reject) => {
+    const printed = await new Promise<string | undefined>((resolve, reject) => {
       const output: Uint8Array[] = [];
       let message = "";
       const tooSlow = () =>
@@ -229,7 +230,7 @@ export async function runCheck(run: CheckRun): Promise<string> {
         leavePlace();
       }, SLOW_CHECK_MS);
       timeout = setTimeout(tooSlow, CHECK_TIMEOUT_MS + run.size / CHARACTERS_PER_MS);
-      abort = () => reject(signal!.reason);
+      abort = () => resolve(undefined);
       signal?.addEventListener("abort", abort, { once: true });
       child.once("error", reject);
       child.stdin!.on("error", () => {
@@ -252,6 +253,8 @@ export async function runCheck(run: CheckRun): Promise<string> {
       });
       child.stdin!.end(run.code ?? "");
     });
+    if (printed === undefined) signal!.throwIfAborted();
+    return printed!;
   } finally {
     clearTimeout(slowTimer);
     clearTimeout(timeout);
@@ -271,7 +274,8 @@ export async function checkSource(
   const { loader, format, platform, define, drop, dropLabels, logOverride, sourcefile } = options as
     & CheckOptions
     & { sourcefile?: unknown };
-  const args = [`--loader=${loader ?? "js"}`, ...parserArguments(options)];
+  const name = typeof loader === "string" ? loader : "js";
+  const args = [`--loader=${name}`, ...parserArguments(options)];
   if (format !== undefined) args.push(`--format=${format}`);
   if (platform !== undefined) args.push(`--platform=${platform}`);
   args.push(...keyedArguments("define", define));
