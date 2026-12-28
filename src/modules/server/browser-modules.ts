@@ -267,6 +267,8 @@ const UNREAD_REST = "\x01";
 const ADDRESS_IS_JOINED = /^(?:\\?\$|["'`]\s{0,20}\+)/;
 /** How much of the code that completes an address is read. */
 const MAX_JOINED_LENGTH = 1_000;
+/** A plain value in a template, such as `${item.name}`. */
+const TEMPLATE_NAME = /^\$\{[\w.]+\}/;
 const TEMPLATE_TEXT = /^[^\s"'`$\\<>?#]*/;
 const JOIN = /^\s{0,20}\+\s{0,20}/;
 const QUOTED_TEXT = /^(["'`])([^\s"'`$\\<>?#]*)/;
@@ -299,7 +301,8 @@ function readTemplateEnd(code: string): string | null {
   let end = "";
   let rest = code;
   while (rest.startsWith("${")) {
-    const close = findObjectEnd(rest, 1);
+    const name = TEMPLATE_NAME.exec(rest);
+    const close = name ? name[0].length - 1 : findObjectEnd(rest, 1);
     if (close === 1) return end + UNREAD_REST;
     const text = TEMPLATE_TEXT.exec(rest.slice(close + 1))![0];
     end += COMPUTED_PART + text;
