@@ -37,13 +37,14 @@ function decodeFully(path: string): string | null {
   }
 }
 
-/** Whether a project file is a snippet: Markdown or MDX that is not a page. */
+/** Whether a project file is a snippet: a `*.snippet.mdx` file outside the page directories. */
 export function isSnippetFile(path: string, config: HandlerContext["config"]): boolean {
+  // `@/` names the project directory.
   const toNames = (value: string) =>
-    value.toLowerCase().split(/[\\/]/).filter((name) => name !== "" && name !== ".");
+    value.toLowerCase().split(/[\\/]/).filter((name) => !["", ".", "@"].includes(name));
   const names = toNames(decodeFully(path) ?? "");
   const { app = "app", pages = "pages" } = config?.directories ?? {};
-  return /\.mdx?$/.test(names.at(-1) ?? "") && !names.includes("..") &&
+  return /\.snippet\.mdx$/.test(names.at(-1) ?? "") && !names.includes("..") &&
     !["app", "pages", app, pages].some((directory) =>
       toNames(directory).every((name, index) => name === names[index])
     );

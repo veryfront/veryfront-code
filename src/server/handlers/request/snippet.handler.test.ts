@@ -188,10 +188,14 @@ describe("SnippetHandler host-execution capability", () => {
     assertNotEquals(readPath, undefined, "the granted path must reach the source read");
   });
 
-  it("serves only Markdown and MDX files that are not pages", async () => {
+  it("serves only snippet files that are not pages", async () => {
     const adapter = createMockAdapter();
     const others = [
       "app/plan/page.mdx",
+      "app/plan/card.snippet.mdx",
+      "docs/notes.md",
+      "docs/card.mdx",
+      "docs/card.snippet.md",
       "app/plan/page.tsx",
       "pages/plan.md",
       "site/plan/page.mdx",
@@ -200,7 +204,7 @@ describe("SnippetHandler host-execution capability", () => {
       "package.json",
       "middleware.ts",
     ];
-    for (const file of [...others, "docs/notes.md", "elements/card.snippet.mdx"]) {
+    for (const file of [...others, "elements/card.snippet.mdx"]) {
       adapter.fs.files.set(`/project/${file}`, "# Text");
     }
     const handler = new SnippetHandler({
@@ -224,7 +228,6 @@ describe("SnippetHandler host-execution capability", () => {
         assertEquals(await status(`/@/docs/..%2f${name}`), 404, name);
       }
     }
-    assertEquals(await status("/@/docs/notes.md"), 200);
     assertEquals(await status("/@/elements/card.snippet.mdx"), 200);
   });
 
