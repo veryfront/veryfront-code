@@ -16,8 +16,9 @@ export async function runCheckSupervisor(command) {
   const stop = () => child.kill("SIGKILL");
   child.once("spawn", () => {
     try {
-      if (process.versions.deno || process.versions.bun) writeSync(3, new Uint8Array([1]));
-      else control.write(new Uint8Array([1]));
+      const ready = new TextEncoder().encode(`${child.pid}\n`);
+      if (process.versions.deno || process.versions.bun) writeSync(3, ready);
+      else control.write(ready);
     } catch {
       // The caller can disappear before the ready byte is sent.
       stop();

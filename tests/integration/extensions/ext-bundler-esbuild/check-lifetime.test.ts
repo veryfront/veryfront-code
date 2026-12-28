@@ -2,6 +2,7 @@
 import { assert, assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import process from "node:process";
+import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import { spawn } from "node:child_process";
 import { runCheckSupervisor } from "../../../../extensions/ext-bundler-esbuild/src/check-supervisor.js";
 import { runCheck } from "../../../../extensions/ext-bundler-esbuild/src/source-check.ts";
@@ -26,7 +27,7 @@ function alive(pid: number): boolean {
 
 describe("source check lifetime", () => {
   it("reaps a check after its parent is killed", async () => {
-    const dir = await Deno.makeTempDir();
+    const dir = await makeTempDir();
     const file = `${dir}/pid`;
     const fixture = `await Deno.writeTextFile(${
       JSON.stringify(file)
@@ -70,8 +71,56 @@ describe("source check lifetime", () => {
     }
   });
 
+  it("ends checks and releases admission when their supervisor exits first", async () => {
+    const dir = await makeTempDir();
+    const pids: number[] = [];
+    try {
+      for (let i = 0; i < 6; i++) {
+        const file = `${dir}/${i}`;
+        const fixture = `import process from "node:process";
+          await Deno.writeTextFile(${JSON.stringify(file)}, String(Deno.pid));
+          process.kill(process.ppid, "SIGKILL");
+          setInterval(() => {}, 1000);`;
+        const controller = new AbortController();
+        const pending = runCheck({
+          command: [Deno.execPath(), "eval", fixture],
+          args: [],
+          size: 0,
+          signal: controller.signal,
+          output: true,
+        }).catch(() => undefined);
+        assert(
+          await until(async () => {
+            try {
+              pids[i] = Number(await Deno.readTextFile(file));
+              return !!pids[i];
+            } catch {
+              return false;
+            }
+          }),
+          "fixture did not start or admission was not released",
+        );
+        controller.abort();
+        await pending;
+        assert(await until(() => !alive(pids[i]!)), "check survived its supervisor");
+      }
+      assertEquals(
+        await runCheck({
+          command: [Deno.execPath(), "eval", "console.log('done')"],
+          args: [],
+          size: 0,
+          output: true,
+        }),
+        "done\n",
+      );
+    } finally {
+      for (const pid of pids) if (alive(pid)) process.kill(pid, "SIGKILL");
+      await Deno.remove(dir, { recursive: true });
+    }
+  });
+
   it("runs a check from a compiled entry point", async () => {
-    const dir = await Deno.makeTempDir();
+    const dir = await makeTempDir();
     const entry = `${dir}/main.ts`;
     const binary = `${dir}/check${Deno.build.os === "windows" ? ".exe" : ""}`;
     const module =
@@ -141,7 +190,7 @@ describe("source check lifetime", () => {
   });
 
   it("ignores project runtime configuration", async () => {
-    const dir = await Deno.makeTempDir();
+    const dir = await makeTempDir();
     try {
       await Deno.writeTextFile(`${dir}/deno.json`, "invalid configuration");
       const command = [Deno.execPath(), "eval", "--no-config", "console.log('done')"];
@@ -155,7 +204,7 @@ describe("source check lifetime", () => {
   });
 
   it("rejects failed spawns without losing admission", async () => {
-    const dir = await Deno.makeTempDir();
+    const dir = await makeTempDir();
     await Deno.remove(dir);
     const command = [Deno.execPath(), "eval", "console.log('done')"];
     for (let i = 0; i < 6; i++) {
@@ -183,7 +232,7 @@ describe("source check lifetime", () => {
       "../../../../extensions/ext-bundler-esbuild/src/source-check.ts",
       import.meta.url,
     ).href;
-    const dir = await Deno.makeTempDir();
+    const dir = await makeTempDir();
     await Deno.remove(dir);
     const source = `import { runCheck } from ${JSON.stringify(module)};
         for (let i = 0; i < 6; i++) {

@@ -233,6 +233,16 @@ export async function runCheck(run: CheckRun): Promise<string> {
   let child: ChildProcess | undefined;
   let abort: (() => void) | undefined;
   let closed: Promise<void> | undefined;
+  let checkPid: number | undefined;
+  let exited = false;
+  const stop = () => {
+    if (!child?.pid) return;
+    try {
+      if (process.platform !== "win32" && !isDenoCompiled) process.kill(-child.pid, "SIGKILL");
+      else if (checkPid) process.kill(checkPid, "SIGKILL");
+    } catch { /* The check has already ended. */ }
+    if (!exited) child.kill("SIGKILL");
+  };
   try {
     signal?.throwIfAborted();
     const printed = await new Promise<string | undefined>((resolve, reject) => {
@@ -254,9 +264,15 @@ export async function runCheck(run: CheckRun): Promise<string> {
         {
           cwd: run.cwd,
           windowsHide: true,
+          // Keep the check addressable even if its supervisor exits first.
+          detached: process.platform !== "win32" && !isDenoCompiled,
           stdio: ["pipe", run.output ? "pipe" : "ignore", "pipe", "pipe"],
         },
       );
+      child.once("exit", () => {
+        exited = true;
+        stop();
+      });
       // Some runtimes emit error without close when spawn fails.
       closed = new Promise<void>((done) => {
         child!.once("error", (error) => {
@@ -281,7 +297,16 @@ export async function runCheck(run: CheckRun): Promise<string> {
       };
       // Startup is bounded separately. The ready byte starts the compiler's clock.
       startClock();
-      (child.stdio[3] as Duplex | undefined)?.once("data", startClock);
+      let ready = "";
+      (child.stdio[3] as Duplex | undefined)?.on("data", (chunk: Uint8Array) => {
+        ready += Buffer.from(chunk).toString("utf8");
+        if (!ready.includes("\n") || checkPid) return;
+        const pid = Number(ready.trim());
+        if (Number.isSafeInteger(pid) && pid > 0) {
+          checkPid = pid;
+          startClock();
+        }
+      });
       abort = () => resolve(undefined);
       signal?.addEventListener("abort", abort, { once: true });
       child.stdin?.on("error", () => {
@@ -316,8 +341,10 @@ export async function runCheck(run: CheckRun): Promise<string> {
     // Closing the control pipe asks the supervisor to kill and reap the check.
     // Killing the supervisor directly would leave its compiler behind.
     (child?.stdio[3] as Duplex | undefined)?.destroy();
-    if (isDenoCompiled) child?.kill("SIGKILL");
+    if (isDenoCompiled) stop();
+    const fallback = setTimeout(stop, 500);
     const release = () => {
+      clearTimeout(fallback);
       if (isSlow) slowChecks -= 1;
       if (hasPlace) leavePlace();
     };
