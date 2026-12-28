@@ -150,6 +150,19 @@ they point inside the project. When upgrading an existing project that uses an
 external wrapper or an in-project symlink to an external file, move the wrapper
 into the project and update `app` to that project-local path.
 
+### Root middleware
+
+```ts
+defineConfig({
+  middleware: {
+    normalizeUrl: true, // Give root middleware one address for each page (default: false)
+  },
+});
+```
+
+See [Get one address for each page](./middleware.md#get-one-address-for-each-page)
+before you turn it on.
+
 ### React version
 
 ```ts
