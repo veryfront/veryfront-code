@@ -8,17 +8,30 @@ import type { AgUiResumeValue } from "../ag-ui/tool-shared.ts";
 import type { TokenPayload } from "#veryfront/extensions/auth/index.ts";
 // The errors the default `ext-auth-jwt` provider throws, from the version it pins.
 import { errors as joseErrors } from "npm:jose@5.9.6";
+import {
+  boundBearer,
+  RUN_BINDING,
+  RUN_CONTROL_BINDING,
+  withBindingAudience,
+} from "./token-binding.test-helpers.ts";
 import apiRunCancellationContract from "../../../tests/fixtures/contracts/api-run-cancellation-jwt-payload.json" with {
   type: "json",
 };
 
 // veryfront-issue-inbox#1340 item 4: a refused cancel or resume must leave a
 // span and a log line naming the class of refusal, and never the token.
-const TOKEN = "header.payload.signature-that-must-not-be-logged";
+// The API binds a cancellation bearer to run control and a resume bearer, a
+// run credential, to the run.
+const TOKEN = boundBearer(RUN_CONTROL_BINDING, "signature-that-must-not-be-logged");
+const RESUME_TOKEN = boundBearer(RUN_BINDING, "resume-signature-that-must-not-be-logged");
 const FUTURE_EXP = 4_000_000_000;
 const runId = apiRunCancellationContract.projectScoped.payload.runId;
 const serverId = apiRunCancellationContract.projectScoped.payload.serviceAccountId;
-const projectClaims = { ...apiRunCancellationContract.projectScoped.payload, exp: FUTURE_EXP };
+const projectClaims = withBindingAudience(
+  { ...apiRunCancellationContract.projectScoped.payload, exp: FUTURE_EXP },
+  RUN_CONTROL_BINDING,
+);
+const resumeBoundClaims = withBindingAudience(projectClaims, RUN_BINDING);
 
 type Logged = { message: string; metadata?: Record<string, unknown> };
 
@@ -51,7 +64,9 @@ function deniedReasons(logs: Logged[]): unknown[] {
 }
 
 function assertTokenNotLogged(logs: Logged[]) {
-  assertEquals(JSON.stringify(logs).includes(TOKEN), false, "the token reached a log line");
+  for (const token of [TOKEN, RESUME_TOKEN]) {
+    assertEquals(JSON.stringify(logs).includes(token), false, "the token reached a log line");
+  }
 }
 
 describe("run control denial observability", () => {
@@ -67,7 +82,8 @@ describe("run control denial observability", () => {
         getConfig: () => ({ VERYFRONT_API_URL: "https://api.example.test", OAUTH_PUBLIC_KEY: "" }),
         logger,
       });
-      assertEquals(await auth[verify]({ token: TOKEN, runId }), false);
+      const token = verify === "verifyRunResumeToken" ? RESUME_TOKEN : TOKEN;
+      assertEquals(await auth[verify]({ token, runId }), false);
       assertEquals(deniedReasons(logs), ["config"]);
       assertTokenNotLogged(logs);
     });
@@ -115,6 +131,16 @@ describe("run control denial observability", () => {
       () => Promise.resolve({ ...projectClaims, aud: "someone-else" }),
       "binding",
     ],
+    [
+      "a missing audience",
+      () => Promise.resolve({ ...projectClaims, aud: undefined }),
+      "binding",
+    ],
+    [
+      "the run binding",
+      () => Promise.resolve(resumeBoundClaims),
+      "binding",
+    ],
     ["the wrong scope", () => Promise.resolve({ ...projectClaims, scope: ["write"] }), "scope"],
     ["a non-numeric exp", () => Promise.resolve({ ...projectClaims, exp: "soon" }), "malformed"],
     [
@@ -141,17 +167,20 @@ describe("run control denial observability", () => {
   }
 
   const resumeCases: Array<[string, Record<string, unknown>, string]> = [
-    ["another run", { ...projectClaims, runId: "other-run" }, "run_mismatch"],
-    ["a wrong audience", { ...projectClaims, aud: "someone-else" }, "binding"],
+    ["another run", { ...resumeBoundClaims, runId: "other-run" }, "run_mismatch"],
+    ["a wrong audience", { ...resumeBoundClaims, aud: "someone-else" }, "binding"],
+    ["a missing audience", { ...resumeBoundClaims, aud: undefined }, "binding"],
+    // Cancellation authority is not resume authority.
+    ["the run control binding", projectClaims, "binding"],
     // The cancellation scope is not the resume scope.
-    ["the cancellation scope", projectClaims, "scope"],
+    ["the cancellation scope", resumeBoundClaims, "scope"],
   ];
 
   for (const [label, claims, reason] of resumeCases) {
     it(`traces and logs a resume refused for ${label}`, async () => {
       const { auth, spans, logs } = observedAuth(() => Promise.resolve(claims));
 
-      assertEquals(await auth.verifyRunResumeToken({ token: TOKEN, runId }), false);
+      assertEquals(await auth.verifyRunResumeToken({ token: RESUME_TOKEN, runId }), false);
 
       assertEquals(spans, ["auth.verifyRunResumeToken"]);
       assertEquals(deniedReasons(logs), [reason]);
@@ -170,7 +199,7 @@ describe("run control denial observability", () => {
 
   it("logs a missing server identity as config on both operations", async () => {
     const resumeClaims = {
-      ...projectClaims,
+      ...resumeBoundClaims,
       scope: [
         "projects:read",
         "files:read",
@@ -198,7 +227,8 @@ describe("run control denial observability", () => {
         authProvider: { verifyWithPublicKey: () => Promise.resolve(claims as TokenPayload) },
         logger: { debug: (message, metadata) => logs.push({ message, metadata }) },
       });
-      const accepted = await auth[verify]({ token: TOKEN, runId });
+      const token = verify === "verifyRunResumeToken" ? RESUME_TOKEN : TOKEN;
+      const accepted = await auth[verify]({ token, runId });
       return { accepted, reasons: deniedReasons(logs) };
     };
 

@@ -10,6 +10,13 @@ import { createHostedRunControlHandler } from "#veryfront/agent/service/run-cont
 import { createCanonicalBrokerAuthorizer } from "#veryfront/agent/service/canonical-broker-authorization.ts";
 import { createDetachedRunTracker } from "#veryfront/agent/service/detached-run-tracker.ts";
 import type { AgUiResumeValue } from "#veryfront/agent/ag-ui/tool-shared.ts";
+import {
+  boundJwtHeader,
+  RUN_BINDING,
+  RUN_CONTROL_BINDING,
+  type TokenBinding,
+  withBindingAudience,
+} from "#veryfront/agent/service/token-binding.test-helpers.ts";
 import apiRunCancellationContract from "../../fixtures/contracts/api-run-cancellation-jwt-payload.json" with {
   type: "json",
 };
@@ -18,9 +25,15 @@ it("accepts the API's cancellation contracts and refuses the retired session sha
   const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const publicKeyPem = publicKey.export({ type: "spki", format: "pem" }).toString();
   const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
-  const header = encode({ alg: "RS256", typ: "JWT" });
-  const signContract = (payload: Record<string, unknown>) => {
-    const body = `${header}.${encode({ ...payload, exp: Math.floor(Date.now() / 1000) + 900 })}`;
+  // The API stamps every run cancellation bearer, whatever its `tokenUse`, with
+  // the run control binding. `legacy` signs a shape the way it was signed
+  // before that.
+  const signContract = (payload: Record<string, unknown>, legacy = false) => {
+    const header = encode(
+      legacy ? { alg: "RS256", typ: "JWT" } : boundJwtHeader(RUN_CONTROL_BINDING),
+    );
+    const claims = legacy ? payload : withBindingAudience(payload, RUN_CONTROL_BINDING);
+    const body = `${header}.${encode({ ...claims, exp: Math.floor(Date.now() / 1000) + 900 })}`;
     return `${body}.${sign("RSA-SHA256", Buffer.from(body), privateKey).toString("base64url")}`;
   };
 
@@ -45,6 +58,14 @@ it("accepts the API's cancellation contracts and refuses the retired session sha
       await auth.verifyRunCancellationToken({ token, runId: "run_other" }),
       false,
       `${shape} cancellation contract must stay bound to its own run`,
+    );
+    assertEquals(
+      await auth.verifyRunCancellationToken({
+        token: signContract(payload, true),
+        runId: payload.runId,
+      }),
+      false,
+      `${shape} cancellation contract without the run control binding must be refused`,
     );
   }
   // The retired projectless shape, a plain user session, is genuinely signed
@@ -132,12 +153,13 @@ it("accepts the API's cancellation contracts and refuses the retired session sha
 it("verifies cancellation signatures and exact run binding with the real JWT provider", async () => {
   const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
-  const header = encode({ alg: "RS256", typ: "JWT" });
+  const header = encode(boundJwtHeader(RUN_CONTROL_BINDING));
   const claims = {
     userId: "synthetic-user",
     tokenUse: "projectless_run_cancellation",
     scope: [],
     runId: "run-owned",
+    aud: RUN_CONTROL_BINDING.audience,
     exp: Math.floor(Date.now() / 1000) + 60,
   };
   const body = `${header}.${encode(claims)}`;
@@ -211,9 +233,12 @@ function createRouteRefusalFixture() {
   const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const publicKeyPem = publicKey.export({ type: "spki", format: "pem" }).toString();
   const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
-  const header = encode({ alg: "RS256", typ: "JWT" });
-  const signContract = (payload: Record<string, unknown>) => {
-    const body = `${header}.${encode({ ...payload, exp: Math.floor(Date.now() / 1000) + 300 })}`;
+  // A login session carries no binding. `binding` stamps a purpose-limited
+  // token the way the API does.
+  const signContract = (payload: Record<string, unknown>, binding?: TokenBinding) => {
+    const header = encode(binding ? boundJwtHeader(binding) : { alg: "RS256", typ: "JWT" });
+    const claims = binding ? withBindingAudience(payload, binding) : payload;
+    const body = `${header}.${encode({ ...claims, exp: Math.floor(Date.now() / 1000) + 300 })}`;
     return `${body}.${sign("RSA-SHA256", Buffer.from(body), privateKey).toString("base64url")}`;
   };
   const getConfig = () => ({
@@ -229,9 +254,18 @@ function createRouteRefusalFixture() {
     getConfig,
     auth: createHostedServiceAuth({ getConfig }),
     narrowRunId: apiRunCancellationContract.projectlessCancellationOnly.payload.runId,
-    narrowToken: signContract(apiRunCancellationContract.projectlessCancellationOnly.payload),
+    narrowToken: signContract(
+      apiRunCancellationContract.projectlessCancellationOnly.payload,
+      RUN_CONTROL_BINDING,
+    ),
     sessionToken: signContract(apiRunCancellationContract.projectless.payload),
-    projectToken: signContract(apiRunCancellationContract.projectScoped.payload),
+    // The project service account's run credential.
+    projectToken: signContract(apiRunCancellationContract.projectScoped.payload, RUN_BINDING),
+    // The same project service account's run cancellation bearer.
+    projectCancellationToken: signContract(
+      apiRunCancellationContract.projectScoped.payload,
+      RUN_CONTROL_BINDING,
+    ),
   };
 }
 
@@ -244,7 +278,8 @@ function routeRequest(method: string, path: string, token: string) {
 }
 
 it("refuses the cancellation-only bearer in the base authenticator", async () => {
-  const { auth, narrowToken, sessionToken, projectToken } = createRouteRefusalFixture();
+  const { auth, narrowToken, sessionToken, projectToken, projectCancellationToken } =
+    createRouteRefusalFixture();
 
   const refused = await auth.verifyJwt(narrowToken);
   assertEquals(refused.success, false);
@@ -280,6 +315,8 @@ it("refuses the cancellation-only bearer in the base authenticator", async () =>
     );
     assertEquals(admittedRequest instanceof Response, false);
   }
+  // The run control binding is cancellation authority only, whatever the use.
+  assertEquals((await auth.verifyJwt(projectCancellationToken)).success, false);
   const session = await auth.authenticateRequest(routeRequest("POST", "/api/ag-ui", sessionToken));
   assertEquals(session, {
     authToken: sessionToken,
