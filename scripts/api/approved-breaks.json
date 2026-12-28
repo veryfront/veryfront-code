@@ -363,6 +363,56 @@
     }
   },
   {
+    "reason": "Schedule responses add evaluated health, next run and nested cron, runtime target and concurrency fields alongside canonical flat fields. The declaration graph also preserves the reviewed REST SDK removals already on main.",
+    "migration": "Include health_status, next_run_at, cron, runtime_target and concurrency when constructing typed schedule response fixtures, including create reuse. Keep health.max_staleness_seconds. Apply the existing REST SDK removed-name migration described in the changelog.",
+    "breaks": [
+      "./api/agents#createAgentsApi changed"
+    ],
+    "digests": {
+      "./api/agents#createAgentsApi changed": "28c03b037a6e"
+    }
+  },
+  {
+    "reason": "Schedule responses add evaluated health, next run and nested cron, runtime target and concurrency fields alongside canonical flat fields. The declaration graph also preserves the reviewed REST SDK removals already on main.",
+    "migration": "Include health_status, next_run_at, cron, runtime_target and concurrency when constructing typed schedule response fixtures, including create reuse. Keep health.max_staleness_seconds. Apply the existing REST SDK removed-name migration described in the changelog.",
+    "breaks": [
+      "./api/execution#createExecutionApi changed"
+    ],
+    "digests": {
+      "./api/execution#createExecutionApi changed": "f09e3914c216"
+    }
+  },
+  {
+    "reason": "Schedule responses add evaluated health, next run and nested cron, runtime target and concurrency fields alongside canonical flat fields. The declaration graph also preserves the reviewed REST SDK removals already on main.",
+    "migration": "Include health_status, next_run_at, cron, runtime_target and concurrency when constructing typed schedule response fixtures, including create reuse. Keep health.max_staleness_seconds. Apply the existing REST SDK removed-name migration described in the changelog.",
+    "breaks": [
+      "./api/identity-access#createIdentityAccessApi changed"
+    ],
+    "digests": {
+      "./api/identity-access#createIdentityAccessApi changed": "9a8955406511"
+    }
+  },
+  {
+    "reason": "Schedule responses add evaluated health, next run and nested cron, runtime target and concurrency fields alongside canonical flat fields. The declaration graph also preserves the reviewed REST SDK removals already on main.",
+    "migration": "Include health_status, next_run_at, cron, runtime_target and concurrency when constructing typed schedule response fixtures, including create reuse. Keep health.max_staleness_seconds. Apply the existing REST SDK removed-name migration described in the changelog.",
+    "breaks": [
+      "./api/runtime#createRuntimeApi changed"
+    ],
+    "digests": {
+      "./api/runtime#createRuntimeApi changed": "bb2f8005d3ef"
+    }
+  },
+  {
+    "reason": "Schedule responses add evaluated health, next run and nested cron, runtime target and concurrency fields alongside canonical flat fields. The declaration graph also preserves the reviewed REST SDK removals already on main.",
+    "migration": "Include health_status, next_run_at, cron, runtime_target and concurrency when constructing typed schedule response fixtures, including create reuse. Keep health.max_staleness_seconds. Apply the existing REST SDK removed-name migration described in the changelog.",
+    "breaks": [
+      "src/api/contract/api.generated#operations changed"
+    ],
+    "digests": {
+      "src/api/contract/api.generated#operations changed": "0edf10d50268"
+    }
+  },
+  {
     "reason": "Exact worker claim and lease renewal responses require the outcome already returned by the API. Four client facades reference the shared operations declaration.",
     "migration": "Include outcome when constructing typed exact worker response fixtures: idle or claimed for claimExactAgentWorkerRun; renewed, lease_lost or run_terminal for renewExactAgentWorkerRunLease. Existing response readers can use the typed outcome directly.",
     "breaks": [
@@ -373,11 +423,11 @@
       "src/api/contract/api.generated#operations changed"
     ],
     "digests": {
-      "./api/agents#createAgentsApi changed": "79cc9943c5a8",
-      "./api/execution#createExecutionApi changed": "bfed5467d7a7",
-      "./api/identity-access#createIdentityAccessApi changed": "204563f41f0f",
-      "./api/runtime#createRuntimeApi changed": "f45ff039ef2e",
-      "src/api/contract/api.generated#operations changed": "ae80feb24c31"
+      "./api/agents#createAgentsApi changed": "07e5732caf0a",
+      "./api/execution#createExecutionApi changed": "a08873d6fa7a",
+      "./api/identity-access#createIdentityAccessApi changed": "a3a3db2a77f7",
+      "./api/runtime#createRuntimeApi changed": "433f410de6c1",
+      "src/api/contract/api.generated#operations changed": "39464db429eb"
     }
   }
 ]
