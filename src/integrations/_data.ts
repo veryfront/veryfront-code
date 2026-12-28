@@ -52781,6 +52781,134 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "outlook__list_child_folders",
+      "name": "List Child Folders",
+      "description": "List child mail folders",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://graph.microsoft.com/v1.0/me/mailFolders/{folderId}/childFolders",
+        "params": {
+          "folderId": {
+            "type": "string",
+            "in": "path",
+            "description": "Mail folder ID or well-known folder name",
+            "required": true,
+          },
+          "includeHiddenFolders": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Include hidden folders",
+            "default": false,
+          },
+          "$top": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum folders to return",
+            "default": 100,
+          },
+          "$skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of folders to skip for pagination",
+          },
+        },
+        "response": {
+          "transform": "value",
+          "historicalSummary": {
+            "collectionKeys": ["value", "folders", "data"],
+            "collectionName": "folders",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "displayName" },
+              { "name": "parentFolderId" },
+              { "name": "childFolderCount" },
+              { "name": "unreadItemCount" },
+              { "name": "totalItemCount" },
+            ],
+            "outputFields": [{ "name": "@odata.nextLink" }, { "name": "@odata.count" }],
+            "omitted": "folder provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "outlook__create_child_folder",
+      "name": "Create Child Folder",
+      "description": "Create child mail folder",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://graph.microsoft.com/v1.0/me/mailFolders/{folderId}/childFolders",
+        "params": {
+          "folderId": {
+            "type": "string",
+            "in": "path",
+            "description": "Mail folder ID or well-known folder name",
+            "required": true,
+          },
+        },
+        "body": {
+          "displayName": {
+            "type": "string",
+            "description": "Folder display name",
+            "required": true,
+          },
+          "isHidden": {
+            "type": "boolean",
+            "description": "Create a hidden folder; this property cannot be changed later",
+            "default": false,
+          },
+        },
+      },
+    }, {
+      "id": "outlook__copy_folder",
+      "name": "Copy Folder",
+      "description": "Copy mail folder",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://graph.microsoft.com/v1.0/me/mailFolders/{folderId}/copy",
+        "params": {
+          "folderId": {
+            "type": "string",
+            "in": "path",
+            "description": "Mail folder ID or well-known folder name",
+            "required": true,
+          },
+        },
+        "body": {
+          "destinationId": {
+            "type": "string",
+            "description": "Destination folder ID or well-known folder name",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "outlook__cancel_event",
+      "name": "Cancel Event",
+      "description": "Cancel meeting and notify attendees",
+      "requiresWrite": true,
+      "kind": "destructive",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://graph.microsoft.com/v1.0/me/events/{eventId}/cancel",
+        "params": {
+          "eventId": {
+            "type": "string",
+            "in": "path",
+            "description": "Organizer event ID or occurrence ID for a recurring meeting",
+            "required": true,
+          },
+        },
+        "body": {
+          "comment": { "type": "string", "description": "Cancellation message sent to attendees" },
+        },
+      },
     }],
     "prompts": [{
       "id": "check_emails",
