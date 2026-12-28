@@ -771,6 +771,14 @@ describe("release assets: scaffolded project build", () => {
             return <button onClick={() => setCount(count + 1)}>{count}</button>;
           }`,
       },
+      {
+        path: "pages/private.mdx",
+        content: 'import { privateValue } from "../server/private.ts";\n\n{privateValue}',
+      },
+      {
+        path: "server/private.ts",
+        content: '"use server"; export const privateValue = "private-fixture-marker";',
+      },
     ];
     const rec: Recorded = { uploads: [], manifest: null, states: [] };
     const result = await runReleaseAssetBuild({
@@ -790,6 +798,12 @@ describe("release assets: scaffolded project build", () => {
     const manifest = parseReleaseAssetManifest(rec.manifest);
     assertExists(manifest);
     assertEquals(Object.keys(manifest.routes).sort(), ["/alias", "/doc", "/explicit", "/relative"]);
+    assertEquals(manifest.modules["server/private.ts"], undefined);
+    assert(
+      rec.uploads.every((upload) =>
+        !new TextDecoder().decode(upload.bytes).includes("private-fixture-marker")
+      ),
+    );
     const counter = manifest.modules["lib/counter.tsx"];
     assertExists(counter);
     for (const [name, specifier] of Object.entries(imports)) {
