@@ -34,6 +34,8 @@ import { askForPageAddress, type AskMiddleware, normalizeReferer } from "./middl
 import { ProjectMiddlewareUnavailableError, runMiddlewareInWorker } from "./worker-middleware.ts";
 
 const DEFAULT_MAX_ENTRIES = 100;
+const MAX_WARNING_PROJECTS = 1_000;
+const MAX_WARNINGS_PER_PROJECT = 50;
 const logger = serverLogger.component("project-middleware");
 
 type MiddlewareLoader = (
@@ -147,6 +149,10 @@ export class ProjectMiddlewareRuntime {
   readonly #cache: LRUCache<string, Promise<readonly MiddlewareFunction[]>>;
   /** Middleware file of a release, or undefined for none. */
   readonly #workerFiles: LRUCache<string, { sourceFile: string | undefined }>;
+  /** Paths of each project that were already logged by `#warnAboutQuery`. */
+  readonly #queryWarnings = new LRUCache<string, Set<string>>({
+    maxEntries: MAX_WARNING_PROJECTS,
+  });
   readonly #loadMiddleware: MiddlewareLoader;
   readonly #prepareWorkerMiddleware: WorkerMiddlewarePreparer;
 
@@ -287,6 +293,7 @@ export class ProjectMiddlewareRuntime {
     const environment = resolvedEnvironment(ctx);
     const branch = resolvedBranch(ctx);
     const allowHostProjectCodeExecution = isHostProjectCodeExecutionAllowed(ctx);
+    const warnAboutQuery = (path: string) => this.#warnAboutQuery(ctx, path);
     const executeWorkerMiddleware = async (): Promise<Response | undefined> => {
       try {
         const sourceFile = await this.#findWorkerFile(ctx, environment, branch, isSharedProxy);
@@ -303,7 +310,7 @@ export class ProjectMiddlewareRuntime {
             identity: ctx.applicationIdentity ?? null,
             next,
           });
-        return await askForPageAddress(request, ask, next);
+        return await askForPageAddress(request, ask, next, warnAboutQuery);
       } catch (error) {
         if (!(error instanceof ProjectMiddlewareUnavailableError)) throw error;
         // Middleware may decide who can see a page, so no answer never means "continue".
@@ -362,7 +369,7 @@ export class ProjectMiddlewareRuntime {
         middlewareContext.set(ORIGINAL_URL_KEY, request.url);
         return await composed(middlewareContext, next);
       };
-      return await askForPageAddress(request, ask, next);
+      return await askForPageAddress(request, ask, next, warnAboutQuery);
     };
     const executeWithPreparedSnapshot = () =>
       runWithRetainedPreviewDocumentSourceSnapshot(ctx, executeMiddleware, {
@@ -370,6 +377,20 @@ export class ProjectMiddlewareRuntime {
       });
 
     return await runInFilesystemContext(executeWithPreparedSnapshot);
+  }
+
+  /** Once for each project and path. The query can hold personal data, so it stays out. */
+  #warnAboutQuery(ctx: HandlerContext, path: string): void {
+    const project = ctx.projectId ?? ctx.projectSlug ?? ctx.projectDir;
+    const paths = this.#queryWarnings.get(project) ?? new Set();
+    if (paths.has(path) || paths.size >= MAX_WARNINGS_PER_PROJECT) return;
+    this.#queryWarnings.set(project, paths.add(path));
+    logger.warn("Middleware adds a slash to the address and leaves out the query", {
+      projectSlug: ctx.projectSlug,
+      projectId: ctx.projectId,
+      releaseId: ctx.releaseId,
+      path,
+    });
   }
 
   async #findWorkerFile(

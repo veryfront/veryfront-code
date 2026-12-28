@@ -4,6 +4,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { MiddlewarePipeline } from "#veryfront/middleware/core/pipeline/index.ts";
 import type { MiddlewareHandler } from "#veryfront/middleware/core/types.ts";
 import type { HandlerContext } from "#veryfront/types";
+import { __subscribeLogRecordEmitter, type LogEntry } from "#veryfront/utils/logger/logger.ts";
 import { askForPageAddress, getPageAddress } from "./middleware-address.ts";
 import { ProjectMiddlewareRuntime } from "./project-middleware.ts";
 import { runMiddlewareInWorker } from "./worker-middleware.ts";
@@ -190,62 +191,103 @@ for (const [place, run] of [["the server", inServer], ["the project worker", inW
       assertEquals(await openFrom("https://other.example/a/"), "https://other.example/a");
     });
 
-    it("stays the page's own when the query names the redirect", async () => {
-      const goTo: MiddlewareHandler = (c, next) => {
-        const url = new URL(c.request.url);
-        if (url.pathname !== "/admin") return next();
-        return c.redirect(url.searchParams.get("next") ?? "/login");
-      };
-      for (const target of ["/admin/", "%2Fadmin%2F", "%5Cadmin%5C", "%23", "./"]) {
-        const [status] = await open(goTo, `/admin/?next=${target}`);
-        assertEquals(status, 302, target);
+    it("stays the page's own when the request names the redirect", async () => {
+      type Target = (url: URL, request: Request) => string | null | undefined;
+      const next: Target = (url) => url.searchParams.get("next");
+      const folder: Target = (url) => `/${url.searchParams.get("lang")}/`;
+      const rawQuery: Target = (url) => decodeURIComponent(url.search.slice(1));
+      const firstName: Target = (url) => [...url.searchParams.keys()][0];
+      const referer: Target = (_url, request) => request.headers.get("referer");
+      const cases: [own: string, requested: string, target: Target, referer?: string][] = [
+        ["/admin", "/admin/", referer, `${SITE}/admin/`],
+        ["/admin", "/admin/", referer, "/admin/"],
+        ["/admin", "/admin/", referer, "https:admin/"],
+        ["/admin", "/admin/", referer, "https:/admin/"],
+        ["/api/items/7", "/api/items/7/", referer, "https:7/"],
+        ["/admin", "/admin/?next=/admin/", next],
+        ["/admin", "/admin/?next=%2Fadmin%2F", next],
+        ["/admin", "/admin/?next=%5Cadmin%5C", next],
+        ["/admin", "/admin/?next=%23", next],
+        ["/admin", "/admin/?next=./", next],
+        ["/admin", "/admin/?signin=1", () => "?signin=1"],
+        ["/admin", "/admin/", () => "./"],
+        ["/admin", "/admin/", () => "http://example.com/admin/"],
+        ["/admin", "/admin/", () => "https://user:pass@example.com/admin/"],
+        ["/admin", "/admin/?lang=admin", folder],
+        ["/admin", "/admin/?lang=ad%09min", folder],
+        ["/7", "/%37/?lang=%2537", folder],
+        ["/admin", "/admin/?/admin/", rawQuery],
+        ["/admin", "/admin/?%2Fadmin%2F", rawQuery],
+        ["/admin", "/admin/?/admin/", firstName],
+        ["/api/items/7", "/api/items/%37?next=%2537", next],
+        ["/api/items/7", "/api/items/%37?next=%01%2537", next],
+        ["/api/items/7", "/api/items/%37?next=%01https:%2537", next],
+        ["/api/items/%C2%A07", "/api/items/%C2%A0%37?next=%C2%A0%2537", next],
+        [
+          "/api/items/https:7",
+          "/api/items/https:%37?next=https:%2537",
+          (url) => `./${next(url, new Request(url))}`,
+        ],
+        ["/api/items/x=7", "/api/items/x=%37?x=%2537", rawQuery],
+        ["/api/items/a+7", "/api/items/a+%37?a+%2537", rawQuery],
+      ];
+      const opened: string[] = [];
+      for (const [own, requested, target, from] of cases) {
+        const asked: string[] = [];
+        const redirect: MiddlewareHandler = (c, next) => {
+          const url = new URL(c.request.url);
+          asked.push(url.pathname);
+          return url.pathname === own ? c.redirect(target(url, c.request) ?? "/login") : next();
+        };
+        const headers: HeadersInit = from ? { referer: from } : {};
+        const response = await run(redirect, new Request(`${SITE}${requested}`, { headers }));
+        if (response?.status !== 302 || asked.length !== 1) {
+          opened.push(`${requested} ${from ?? ""}`);
+        }
       }
-
-      const toLanguage: MiddlewareHandler = (c, next) => {
-        const { pathname, searchParams } = new URL(c.request.url);
-        const [name, value] = [...searchParams][0] ?? [];
-        return pathname === "/admin" ? c.redirect(`/${value || name}/`) : next();
-      };
-      for (
-        const query of [
-          "lang=admin",
-          "lang=%61dmin",
-          "lang=%2561dmin",
-          "lang=ad%09min",
-          "lang=%20admin",
-          "lang=https:admin",
-          "admin",
-          "/admin",
-        ]
-      ) {
-        const [status] = await open(toLanguage, `/admin/?${query}`);
-        assertEquals(status, 302, query);
-      }
-      const item = "/items/%37?next=%2537";
-      const goToNext: MiddlewareHandler = (c, next) => {
-        const url = new URL(c.request.url);
-        if (url.pathname !== "/items/7") return next();
-        return c.redirect(url.searchParams.get("next") ?? "/login");
-      };
-      assertEquals((await open(goToNext, item))[0], 302);
-
-      const toTopic: MiddlewareHandler = (c, next) => {
-        const { pathname, searchParams } = new URL(c.request.url);
-        return pathname.endsWith("/") ? next() : c.redirect(`/${searchParams.get("topic")}/`);
-      };
-      for (const topic of ["a=b", "a+b", "a&b"]) {
-        const [status] = await open(toTopic, `/${topic}/?topic=${encodeURIComponent(topic)}`);
-        assertEquals(status, 302, topic);
-      }
+      assertEquals(opened, []);
     });
 
-    it("stays the page's own when middleware adds the slash without the query", async () => {
+    it("is the requested one only for the exact slash form with the same query", async () => {
+      const redirectTo = async (requested: string, target: string) => {
+        const redirect: MiddlewareHandler = (c, next) =>
+          pathOf(c.request.url).endsWith("/") ? next() : c.redirect(target);
+        return (await open(redirect, requested))[0];
+      };
+      assertEquals(await redirectTo("/search/?a=1&b=2", "/search/?a=1&b=2"), 200);
+      const queries = ["", "?b=2&a=1", "?a=1", "?a=1&b=2&c=3", "?a=1&b=2&b=2", "?a=%31&b=2"];
+      for (const query of queries) {
+        assertEquals(await redirectTo("/search/?a=1&b=2", `/search/${query}`), 302, query);
+      }
+      assertEquals(await redirectTo("/search/", "/search/?a=1"), 302);
+      assertEquals(await redirectTo("/search//", "/search//"), 302);
+    });
+
+    it("leads to one redirect when middleware adds the slash without the query", async () => {
       const dropQuery: MiddlewareHandler = (c, next) => {
         const path = pathOf(c.request.url);
         return path.endsWith("/") ? next() : c.redirect(`${path}/`, 308);
       };
-      assertEquals((await open(dropQuery, "/search/?q=x"))[0], 308);
+      assertEquals(await open(dropQuery, "/search/?q=x"), [308, "/search/"]);
       assertEquals(await open(dropQuery, "/search/"), [200, "page /search/"]);
+      assertEquals(await open(addSlash, "/search/?q=x"), [200, "page /search/"]);
+    });
+
+    it("gets a final answer the second time", async () => {
+      for (const target of ["/login", "/guide/", "/guide"]) {
+        const asked: string[] = [];
+        const redirect: MiddlewareHandler = (c) => {
+          const path = pathOf(c.request.url);
+          asked.push(path);
+          return c.redirect(path === "/guide" ? "/guide/" : target);
+        };
+        assertEquals(await open(redirect, "/guide/"), [302, target]);
+        assertEquals(asked, ["/guide", "/guide/"]);
+      }
+      const refuseSlash = refuse((path) => path === "/guide/");
+      const both: MiddlewareHandler = (c, next) =>
+        addSlash(c, () => refuseSlash(c, next) as Promise<Response | undefined>);
+      assertEquals(await open(both, "/guide/"), [403, "refused"]);
     });
 
     it("is the requested one when middleware adds the slash to the last segment", async () => {
@@ -343,3 +385,46 @@ for (const [place, run] of [["the server", inServer], ["the project worker", inW
     });
   });
 }
+
+describe("redirect that leaves out the query", () => {
+  it("is logged once for each project and path, without the query", async () => {
+    const entries: LogEntry[] = [];
+    const unsubscribe = __subscribeLogRecordEmitter((entry) => entries.push(entry));
+    try {
+      const runtime = new ProjectMiddlewareRuntime({
+        loadMiddleware: () =>
+          Promise.resolve([
+            (c, next) => {
+              const path = pathOf(c.request.url);
+              return path.endsWith("/") ? next() : c.redirect(`${path}/`);
+            },
+          ]),
+      });
+      const open = (projectId: string, address: string) =>
+        runtime.execute({
+          request: new Request(`${SITE}${address}`),
+          handlerContext: {
+            projectDir: "/app",
+            projectId,
+            adapter: { fs: {}, env: { toObject: () => ({}) } },
+            isLocalProject: true,
+          } as unknown as HandlerContext,
+          isSharedProxy: false,
+          next: () => Promise.resolve(new Response("page")),
+        });
+      await open("one", "/search/?q=private");
+      await open("one", "/search/?q=private");
+      await open("one", "/search/");
+      await open("one", "/list/?q=private");
+      await open("two", "/search/?q=private");
+      for (let index = 0; index < 60; index++) await open("many", `/${index}/?q=private`);
+    } finally {
+      unsubscribe();
+    }
+    const warnings = entries.filter((entry) => entry.message.includes("leaves out the query"));
+    const logged = warnings.map(({ context }) => `${context?.projectId} ${context?.path}`);
+    assertEquals(logged.slice(0, 3), ["one /search", "one /list", "two /search"]);
+    assertEquals(logged.length, 53);
+    assertEquals(JSON.stringify(warnings).includes("private"), false);
+  });
+});
