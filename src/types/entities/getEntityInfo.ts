@@ -1150,9 +1150,7 @@ async function resolveAdapterPageCandidate(
   }
 
   if (
-    discoveredPaths.size === 0 &&
-    (candidate.virtualRoot === ".veryfront" ||
-      isPageFileOf(resolvedPath, candidate.path, candidate.root))
+    discoveredPaths.size === 0 && isPageFileOf(resolvedPath, candidate.path, candidate.root)
   ) discoveredPaths.add(resolvedPath);
   assertMatchingCandidateLimit(discoveredPaths.size);
 

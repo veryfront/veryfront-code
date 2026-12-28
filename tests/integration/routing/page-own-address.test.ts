@@ -34,6 +34,7 @@ const FILES: Record<"app" | "pages", Record<string, string>> = {
 };
 const OTHER_FILES = {
   "components/card.snippet.mdx": "# Page snippet",
+  ".veryfront/chat.mdx": "# Page chat",
   "lib/data.ts": 'export const name = "Page data";',
   "public/files/note.txt": "Page note",
 };
@@ -75,13 +76,15 @@ const dataAddresses = (name: string) => [
 
 describe("a page opens only at its own address", () => {
   it("opens a dynamic page for the name index", async () => {
-    const files = { ...LAYOUT, "app/[id]/page.tsx": page("item") };
-    const site = { name: "index-name", router: "app", environment: "production", files } as const;
-    await withStoredSite(site, async (request) => {
-      const response = await request("/index");
-      assertEquals(response.status, 200);
-      assertStringIncludes(await response.text(), "Page item");
-    });
+    for (const [name, segment] of [["one", "[id]"], ["all", "[[...id]]"]] as const) {
+      const files = { ...LAYOUT, [`app/${segment}/page.tsx`]: page("item") };
+      const site = { name, router: "app", environment: "production", files } as const;
+      await withStoredSite(site, async (request) => {
+        const response = await request("/index");
+        assertEquals(response.status, 200, segment);
+        assertStringIncludes(await response.text(), "Page item");
+      });
+    }
   });
 
   for (const router of ["app", "pages"] as const) {
@@ -147,6 +150,11 @@ describe("a page opens only at its own address", () => {
           for (const name of ["7", "guide.tsx", "(team)", "@side", "_x", "index", "page"]) {
             assertEquals(await opens(`/items/${name}`), "Page item", name);
             assertEquals(await opens(`/_veryfront/data/items/${name}.json`), "Page item", name);
+          }
+          if (router === "pages" && environment === "preview") {
+            assertEquals(await opens("/.veryfront/chat"), "Page chat");
+            assertEquals(await opens("/.veryfront/chat.js"), false);
+            assertEquals(await opens("/.veryfront/chat.mdx"), false);
           }
           if (router === "pages") assertEquals(await opens("/docs"), "Page docs");
           if (router === "app") {

@@ -193,13 +193,21 @@ export class SSRHandler extends BaseHandler {
     );
   }
 
-  private pageExists(req: Request, ctx: HandlerContext, slug: string): Promise<boolean> {
+  private pageResolver(ctx: HandlerContext): PageResolver {
     return new PageResolver({
       projectDir: ctx.projectDir,
       projectId: ctx.projectId,
       config: ctx.config ?? {},
       adapter: ctx.adapter,
-    }).pageExists(slug, { signal: req.signal });
+    });
+  }
+
+  /** Whether the project has a page for `/` itself, not a dynamic page that takes any name. */
+  private async hasHomePage(req: Request, ctx: HandlerContext): Promise<boolean> {
+    const resolver = this.pageResolver(ctx);
+    const options = { signal: req.signal };
+    if (!await resolver.pageExists("", options)) return false;
+    return !(await resolver.resolvePage("", options)).entity.path.includes("[");
   }
 
   private setupContextAndRender(
@@ -325,7 +333,7 @@ export class SSRHandler extends BaseHandler {
             () => ensurePreviewDocumentSourceSnapshot(ctx),
           );
           if (reclassified) return reclassified;
-          if (!await this.pageExists(req, ctx, slug)) {
+          if (!await this.pageResolver(ctx).pageExists(slug, { signal: req.signal })) {
             endRequest(requestId);
             return this.continue();
           }
@@ -360,7 +368,7 @@ export class SSRHandler extends BaseHandler {
         if (reclassified) return reclassified;
 
         // Where a dynamic page takes any name, `index` can be one of them.
-        if (slug === "index" && await this.pageExists(req, ctx, "")) {
+        if (slug === "index" && await this.hasHomePage(req, ctx)) {
           endRequest(requestId);
           return this.redirectToAddress(req, ctx, `/${url.search}`);
         }

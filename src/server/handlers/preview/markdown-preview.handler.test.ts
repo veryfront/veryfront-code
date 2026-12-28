@@ -125,6 +125,23 @@ it("MarkdownPreviewHandler does not read a hidden file the resolver returns", as
   assertEquals((await request("docs/.notes.md")).includes("Hidden"), false);
 });
 
+it("MarkdownPreviewHandler leaves files of the page directories to page rendering", async () => {
+  const adapter = createMockAdapter();
+  for (const file of ["content/notes.md", "docs/notes.md"]) {
+    adapter.fs.files.set(`/project/${file}`, "# Notes");
+  }
+  const request = (pathname: string, directories: Record<string, string>) =>
+    new MarkdownPreviewHandler().handle(
+      new Request(`https://tenant.example${pathname}`),
+      makeCtx({ adapter, isLocalProject: true, securityConfig: null, config: { directories } }),
+    );
+  for (const pages of ["content", "./content/"]) {
+    assertEquals((await request("/content/notes.md", { pages })).continue, true, pages);
+    assertEquals((await request("/docs/notes.md", { pages })).response?.status, 200, pages);
+  }
+  assertEquals((await request("/docs/notes.md", { pages: "." })).response?.status, 200);
+});
+
 it("MarkdownPreviewHandler does not hand a hidden file to page rendering", async () => {
   const adapter = createMockAdapter();
   const files = ["pages/.notes.md", ".veryfront/notes.md", "pages/docs/shown.md"];

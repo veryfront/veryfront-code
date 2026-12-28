@@ -25,7 +25,7 @@ import { validateLexicalPath, validatePath, ValidationPresets } from "#veryfront
 import { isPageFileOf } from "#veryfront/utils/route-path-utils.ts";
 import { requiresIsolatedProjectRuntime } from "#veryfront/security/project-locality.ts";
 import { createSourceSnapshotChangedError } from "#veryfront/errors/source-snapshot-change.ts";
-import { isHiddenPath } from "../request/route-visibility-policy.ts";
+import { isHiddenPath, isInPageDirectory } from "../request/route-visibility-policy.ts";
 import { markdownPreviewOwnsDocumentPathname } from "../request/ssr/document-ownership.ts";
 import {
   ensurePreviewDocumentSourceSnapshot,
@@ -67,6 +67,7 @@ export class MarkdownPreviewHandler extends BaseHandler {
     }
 
     const filePath = pathname.replace(/^\//, "");
+    if (isInPageDirectory(filePath, ctx.config)) return this.continue();
 
     const pathResult = validateLexicalPath(filePath, {
       baseDir: ctx.projectDir,
