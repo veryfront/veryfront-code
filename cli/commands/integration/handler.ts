@@ -10,6 +10,7 @@ import {
   createIntegrationErrorContext,
   IntegrationApiError,
   type IntegrationClientConnection,
+  type IntegrationDetails,
   MAX_REMOTE_INTEGRATION_TOOL_NAME_LENGTH,
   parseIntegrationToolIdentity,
 } from "veryfront/integrations";
@@ -56,6 +57,35 @@ function outputConnections(connections: IntegrationClientConnection[], command: 
   for (const connection of connections) {
     console.log(`${connection.id}  ${connection.scope}  ${connection.status}`);
   }
+}
+
+function outputIntegrationDetails(details: IntegrationDetails): void {
+  const line = (value: string) => value.replace(/[\p{Cc}\s]+/gu, " ").trim();
+  const name = line(details.name);
+  const description = typeof details.description === "string" ? line(details.description) : "";
+  console.log(description ? `${name} - ${description}` : name);
+  const guide = details.setup_guide;
+  if (guide && typeof guide === "object" && !Array.isArray(guide) && Array.isArray(guide.steps)) {
+    if (guide.steps.length) console.log("Setup:");
+    for (const [index, step] of guide.steps.entries()) {
+      if (
+        step && typeof step === "object" && !Array.isArray(step) && typeof step.title === "string"
+      ) {
+        console.log(`${index + 1}. ${line(step.title)}`);
+      }
+    }
+  }
+  if (Array.isArray(details.env_vars)) {
+    const names = details.env_vars.flatMap((variable) =>
+      variable && typeof variable === "object" && !Array.isArray(variable) &&
+        typeof variable.name === "string"
+        ? [line(variable.name)]
+        : []
+    ).filter(Boolean);
+    if (names.length) console.log(`Environment variables: ${names.join(", ")}`);
+  }
+  const count = Array.isArray(details.tools) ? details.tools.length : 0;
+  console.log(`Tools: ${count}. Run veryfront integration tools ${name} to list tools.`);
 }
 
 export async function handleIntegrationCommand(
@@ -212,6 +242,8 @@ export async function handleIntegrationCommand(
         );
       }
       if (listing.next_step) console.log(listing.next_step);
+    } else if (options.subcommand === "get") {
+      outputIntegrationDetails(result as IntegrationDetails);
     } else if (options.subcommand === "call") console.log(formatIntegrationCallOutput(result));
     else console.log(JSON.stringify(result, null, 2));
   } catch (error) {
