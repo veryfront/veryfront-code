@@ -570,6 +570,27 @@ export const { getServerData, other } = loaders;`;
       }
     });
 
+    it("warns with the file name when a hook stays in a shared value", async () => {
+      const warnings: string[] = [];
+      const original = console.warn;
+      console.warn = (...args: unknown[]) => warnings.push(args.map(String).join(" "));
+      try {
+        const own = `export const getServerData = () => 1;\nexport default function Page() {}`;
+        await stripServerOnlyExports(own, "pages/own.tsx");
+        assertEquals(warnings, []);
+
+        const shared = `const { getServerData, Page } = create("server value");
+export { getServerData, Page as default };`;
+        await stripServerOnlyExports(shared, "pages/shared.tsx");
+      } finally {
+        console.warn = original;
+      }
+
+      assertEquals(warnings.length, 1);
+      assertStringIncludes(warnings[0] ?? "", "pages/shared.tsx");
+      assertNotIncludes(warnings[0] ?? "", "server value");
+    });
+
     it("takes a hook out of a literal that browser code also reads", async () => {
       const result = await stripServerOnlyExports(
         `import { load } from "./loader.ts";

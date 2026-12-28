@@ -64,7 +64,10 @@ import { isParserSourceDiagnostic } from "../../shared/source-diagnostics.ts";
 import { isTypeScript } from "../context.ts";
 import type { TransformContext, TransformPlugin } from "../types.ts";
 import { TransformStage } from "../types.ts";
+import { rendererLogger } from "#veryfront/utils";
 import { compareStrings } from "#veryfront/utils/compare.ts";
+
+const logger = rendererLogger.component("browser-server-exports-strip");
 
 /** Exports that only ever execute on the server. */
 export const SERVER_ONLY_EXPORTS = ["getServerData", "getStaticData", "getStaticPaths"];
@@ -2546,6 +2549,13 @@ export async function stripServerOnlyExports(
     shared.some((name) => SERVER_ONLY_EXPORTS.includes(name) && inline.has(name))
   ) {
     throw new ServerExportStripError(filePath, "it is exported as `export const { … } = …`");
+  }
+  if (shared.length > 0) {
+    logger.warn(
+      "A server data function shares a value with browser code, so that value is sent to the browser. " +
+        "Declare the function on its own to keep it on the server.",
+      { file: filePath },
+    );
   }
 
   for (const name of forwarded) hookClosure.add(name);
