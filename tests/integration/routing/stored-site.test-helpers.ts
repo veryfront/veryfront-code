@@ -21,17 +21,21 @@ export interface StoredSite {
   router: "app" | "pages";
   environment: "production" | "preview";
   files: Record<string, string>;
+  /** Release ID or preview branch. */
+  source?: string;
 }
 
 export type SiteRequest = (address: string, method?: string) => Promise<Response>;
 
 /** Serve a project stored in the API through the request handlers that open pages. */
 export async function withStoredSite(
-  { name, router, environment, files }: StoredSite,
+  { name, router, environment, files, source }: StoredSite,
   run: (request: SiteRequest) => Promise<void>,
 ): Promise<void> {
   const projectSlug = `${name}-${router}-${environment}`;
   const projectDir = `/${projectSlug}`;
+  const releaseId = source ?? "release-1";
+  const branch = source ?? "main";
   const adapter = createAdapter({
     projectDir,
     veryfront: {
@@ -75,8 +79,8 @@ export async function withStoredSite(
   });
   adapter.setContentContext(
     environment === "production"
-      ? { sourceType: "release", projectSlug, releaseId: "release-1" }
-      : { sourceType: "branch", projectSlug, branch: "main" },
+      ? { sourceType: "release", projectSlug, releaseId }
+      : { sourceType: "branch", projectSlug, branch },
   );
   await adapter.initialize();
   const ctx: HandlerContext = {
@@ -89,7 +93,8 @@ export async function withStoredSite(
     isLocalProject: false,
     allowHostProjectCodeExecution: true,
     resolvedEnvironment: environment,
-    releaseId: environment === "production" ? "release-1" : undefined,
+    releaseId: environment === "production" ? releaseId : undefined,
+    requestContext: { mode: environment, branch } as HandlerContext["requestContext"],
   };
   try {
     await run(async (address, method = "GET") => {

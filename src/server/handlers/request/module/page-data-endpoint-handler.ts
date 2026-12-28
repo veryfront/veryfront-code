@@ -19,6 +19,7 @@ import {
   urlHasUnkeyedQueryParams,
 } from "#veryfront/cache/request-cacheability.ts";
 import {
+  getPageCacheName,
   type QueryParamCacheOptions,
   sanitizeQueryParamsForCacheKey,
 } from "#veryfront/cache/keys.ts";
@@ -603,7 +604,7 @@ function buildPageDataCacheKey(
     projectKey,
     environment,
     contentSource,
-    slug || "index",
+    getPageCacheName(slug),
     query,
   ].join("|");
   return dependencyPinningCacheKey.startsWith("on:")
