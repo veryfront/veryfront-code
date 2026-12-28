@@ -8,6 +8,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { afterAll, afterEach, beforeAll, describe, it } from "#veryfront/testing/bdd.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
+import { makeTempDirWithOptions } from "#veryfront/testing/deno-compat.ts";
 import { DenoFileSystemAdapter } from "#veryfront/platform/adapters/runtime/deno/filesystem-adapter.ts";
 import { createSecureFs } from "#veryfront/security/secure-fs.ts";
 import { validatePath, type ValidationOptions } from "#veryfront/security/path-validation/index.ts";
@@ -55,7 +56,7 @@ async function outcomeOf(
  * a symlink to the base itself.
  */
 async function createFixture(): Promise<{ root: string; base: string; linkedBase: string }> {
-  const root = await Deno.makeTempDir({ prefix: "vf-path-fast-" });
+  const root = await makeTempDirWithOptions({ prefix: "vf-path-fast-" });
   const base = `${root}/project`;
   const outside = `${root}/outside`;
   for (const dir of [`${base}/public/sub/deep`, `${base}/app`, `${base}/Mixed`, outside]) {
@@ -270,7 +271,7 @@ describe("path validation fast path", () => {
   it("is off unless enabled", { ignore: isWindows }, async () => {
     __setPathValidationFastPathModeForTests(undefined);
     const calls: string[] = [];
-    const root = await Deno.makeTempDir({ prefix: "vf-path-fast-off-" });
+    const root = await makeTempDirWithOptions({ prefix: "vf-path-fast-off-" });
     try {
       const fs = new DenoFileSystemAdapter();
       const realPath = fs.realPath.bind(fs);
