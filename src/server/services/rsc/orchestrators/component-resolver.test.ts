@@ -51,6 +51,7 @@ describe("server/services/rsc/orchestrators/component-resolver", () => {
       }
       const alone = createMockFs(new Set([page]));
       assertEquals(await resolveComponentPath("/index", "/project", alone), page);
+      assertEquals(await resolveComponentPath("/", "/project", alone), null);
     });
 
     it("should resolve page in subdirectory", async () => {

@@ -34,7 +34,7 @@ import {
   createCtx,
 } from "#veryfront/server/handlers/request/internal-agent-run.test-helpers.ts";
 import { runWithVerifiedCacheApiCredential } from "./verified-api-credential-context.ts";
-import { buildQueryAwareCacheKey, isValidCacheKey } from "./keys.ts";
+import { isValidCacheKey } from "./keys.ts";
 import { runWithRequestContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 import {
   deleteHostSecret,
@@ -1941,7 +1941,7 @@ it("ApiCacheBackend uses custom keyPrefix", async () => {
   assertEquals(cache.type, "api");
 });
 
-it("ApiCacheBackend safely maps query-aware keys without logging key-derived data", async () => {
+it("ApiCacheBackend safely maps keys with other characters without logging key-derived data", async () => {
   const { ApiCacheBackend } = await importBackend();
   const globals = globalThis as Record<string, unknown>;
   const originalAdapter = globals.__vf_multi_project_adapter;
@@ -1987,14 +1987,8 @@ it("ApiCacheBackend safely maps query-aware keys without logging key-derived dat
       keyPrefix: "prefix",
       circuitBreakerName: "api-cache-malformed-key-test",
     });
-    const rawKey = buildQueryAwareCacheKey(
-      "/reset/token/secret123",
-      new URL(
-        "https://example.test/reset/token/secret123?access_token=secret%20value",
-      ),
-      { policy: "include-all" },
-    );
-    assertEquals(rawKey.includes("*"), true);
+    const rawKey = "/reset/token/secret123:q:access_token-secret*20value";
+    assertEquals(isValidCacheKey(rawKey), false);
 
     await cache.get(rawKey);
     await cache.getBatch([rawKey]);

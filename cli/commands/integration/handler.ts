@@ -6,6 +6,7 @@ import { resolveManagementConfigNoModule } from "#cli/shared/config";
 import { projectApiReference } from "#cli/shared/project-resolution";
 import { getEnvironmentConfig } from "veryfront/config";
 import {
+  type ConnectionStatus,
   createIntegrationClient,
   createIntegrationErrorContext,
   IntegrationApiError,
@@ -32,7 +33,7 @@ import {
   runIntegrationOperation,
 } from "./command.ts";
 import { connectIntegration, type IntegrationConnectDependencies } from "./connect.ts";
-import { formatIntegrationCallOutput } from "./call-output.ts";
+import { formatIntegrationCallErrorOutput, formatIntegrationCallOutput } from "./call-output.ts";
 
 const INTEGRATION_INTERRUPTED = defineError({
   slug: "integration-operation-interrupted",
@@ -49,8 +50,9 @@ export interface IntegrationCommandDependencies extends IntegrationConnectDepend
   registerSignals?: typeof registerTerminationSignals;
   exit?: (code: number) => void;
 }
-function outputConnections(connections: IntegrationClientConnection[], command: string): void {
-  if (connections.length === 0) {
+
+function outputConnections(connections: IntegrationClientConnection[], command?: string): void {
+  if (connections.length === 0 && command) {
     console.log(`No connections found. Run ${command} to connect.`);
     return;
   }
@@ -92,6 +94,23 @@ function outputIntegrationDetails(details: IntegrationDetails): void {
   }
   const count = Array.isArray(details.tools) ? details.tools.length : 0;
   console.log(`Tools: ${count}. Run veryfront integration tools ${name} to list tools.`);
+}
+
+interface StatusOutput {
+  status: Pick<ConnectionStatus, "integration" | "scope" | "connected">;
+  connections: IntegrationClientConnection[];
+  selected_connection?: IntegrationClientConnection;
+  next_step?: string;
+}
+
+function outputStatus(result: StatusOutput): void {
+  const { integration, scope, connected } = result.status;
+  console.log(`${integration} (${scope}): ${connected ? "connected" : "not connected"}`);
+  outputConnections(result.connections);
+  if (result.selected_connection) {
+    console.log(`Selected connection: ${result.selected_connection.id}`);
+  }
+  if (result.next_step) console.log(result.next_step);
 }
 
 export async function handleIntegrationCommand(
@@ -215,7 +234,7 @@ export async function handleIntegrationCommand(
         ...(nextStep ? { next_step: nextStep } : {}),
       };
       if (isJsonMode()) await outputJson(envelope);
-      else console.log(JSON.stringify(envelope, null, 2));
+      else console.log(formatIntegrationCallErrorOutput(result, envelope.error.message, nextStep));
       (dependencies.exit ?? exitProcess)(1);
       return;
     }
@@ -225,6 +244,8 @@ export async function handleIntegrationCommand(
         (result as { connections: IntegrationClientConnection[] }).connections,
         connectCommand(client, requireIntegrationTarget(options)),
       );
+    } else if (options.subcommand === "status" && !options.toolName) {
+      outputStatus(result as StatusOutput);
     } else if (options.subcommand === "list" || options.subcommand === "tools") {
       const listing = result as {
         integrations?: { name: string; description: string }[];

@@ -34,7 +34,8 @@ export function handleModuleServer(
             projectDir: ctx.projectDir,
             adapter: ctx.adapter,
             dev: !!ctx.isLocalProject,
-            projectUUID: dependencyIdentity.projectId,
+            // The enriched dependency identity can fall back to a slug.
+            projectUUID: ctx.projectId,
             projectSlug: dependencyIdentity.projectSlug,
             branch: dependencyIdentity.branch ?? null,
             releaseId: dependencyIdentity.releaseId ?? null,

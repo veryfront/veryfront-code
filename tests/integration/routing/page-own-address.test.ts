@@ -190,6 +190,99 @@ describe("a page opens only at its own address", () => {
     }
   });
 
+  it("shows the home page and a page named index apart, in any order", async () => {
+    const data = "/_veryfront/page-data";
+    const home = "app/page.tsx";
+    for (const environment of ["production", "preview"] as const) {
+      for (const [name, segment] of [["own", "index"], ["one", "[id]"], ["all", "[...id]"]]) {
+        const own = `app/${segment}/page.tsx`;
+        const shown: Array<[string, string]> = [
+          ["/", "Page home"],
+          ["/index", "Page item"],
+          [`${data}/.json`, `"pagePath":"${home}"`],
+          [`${data}/index.json`, `"pagePath":"${own}"`],
+        ];
+        const files = { ...LAYOUT, [home]: page("home"), [own]: page("item") };
+        for (const [order, addresses] of [["up", shown], ["down", shown.toReversed()]] as const) {
+          const site = {
+            name: `order-${name}-${order}`,
+            router: "app",
+            environment,
+            files,
+          } as const;
+          await withStoredSite(site, async (request) => {
+            for (const [address, text] of [...addresses, ...addresses]) {
+              await request(address, "HEAD");
+              assertStringIncludes(
+                await (await request(address)).text(),
+                text,
+                `${name} ${address}`,
+              );
+            }
+          });
+        }
+      }
+    }
+  });
+
+  it("never shows one page for another, in any order", async () => {
+    const pairs = [
+      ["/guide", "/page:guide"],
+      ["/guide?a=1", "/guide:q:a-1"],
+      ["/?a=1", "/index:q:a-1"],
+      ["/", "/page:index"],
+      ["/", "/page:/index"],
+    ];
+    const files = {
+      ...LAYOUT,
+      "app/page.tsx": page("home"),
+      "app/guide/page.tsx": page("guide"),
+    };
+    const withDynamic = { ...files, "app/[...id]/page.tsx": page("item") };
+    for (const environment of ["production", "preview"] as const) {
+      for (const [index, [own = "", other = ""]] of pairs.entries()) {
+        const text = own.startsWith("/guide") ? "Page guide" : "Page home";
+        const alone = { name: `alone-${index}`, router: "app", environment, files } as const;
+        await withStoredSite(alone, async (request) => {
+          assertStringIncludes(await (await request(own)).text(), text, own);
+          const { status } = await request(other);
+          assertEquals(status, 404, `${other} after ${own}`);
+        });
+        const dynamic = { ...alone, name: `dynamic-${index}`, files: withDynamic };
+        await withStoredSite(dynamic, async (request) => {
+          assertStringIncludes(await (await request(other)).text(), "Page item", other);
+          assertStringIncludes(await (await request(own)).text(), text, `${own} after ${other}`);
+        });
+      }
+    }
+  });
+
+  it("keeps page data of releases and preview branches apart", async () => {
+    const item = (segment: string) => `app/[...${segment}]/page.tsx`;
+    for (const environment of ["production", "preview"] as const) {
+      const site = { name: "apart", router: "app", environment } as const;
+      const short = { ...site, source: "main", files: { ...LAYOUT, [item("one")]: page("one") } };
+      const long = {
+        ...site,
+        source: "main|guide",
+        files: { ...LAYOUT, [item("two")]: page("two") },
+      };
+      const shown = async (request: SiteRequest, name: string, segment: string) =>
+        assertStringIncludes(
+          await (await request(`/_veryfront/page-data/${name}.json`)).text(),
+          `"pagePath":"${item(segment)}"`,
+          `${environment} ${name}`,
+        );
+      await withStoredSite(short, (one) =>
+        withStoredSite(long, async (two) => {
+          await shown(one, "guide|x", "one");
+          await shown(two, "x", "two");
+          await shown(two, "y", "two");
+          await shown(one, "guide|y", "one");
+        }));
+    }
+  });
+
   for (const router of ["app", "pages"] as const) {
     for (const environment of ["production", "preview"] as const) {
       it(`${router} router, ${environment}`, async () => {

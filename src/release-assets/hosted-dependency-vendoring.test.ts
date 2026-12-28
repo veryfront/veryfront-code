@@ -293,6 +293,88 @@ describe("release-assets/hosted-dependency-vendoring", () => {
       }]);
     });
 
+    it("gate on: builds in source mode when the immutable build publishes nothing", async () => {
+      const calls: string[] = [];
+      const metrics: MetricInput[] = [];
+      const seen: ReleaseAssetBuildInput[] = [];
+      const result = await runHostedReleaseAssetBuild(hostedInput(makeClient(calls)), TEMP_DIR, {
+        enabled: true,
+        resolveVendor: () => fakeVendor,
+        now: () => 0,
+        run: async (input) => {
+          seen.push(input);
+          await input.client.beginReleaseAssetManifestBuild("v");
+          if (input.dependencyMode === "source") {
+            await input.client.putReleaseAssetManifest("v", { dependencies: {} });
+            return READY;
+          }
+          await input.client.reportReleaseAssetManifestState("v", "failed", "graph_cycle");
+          return { ...READY, success: false, state: "failed", error: "graph_cycle" };
+        },
+        record: (metric) => metrics.push(metric),
+      });
+
+      assertEquals(result, READY);
+      assertEquals(seen.map((input) => input.dependencyMode), ["immutable", "source"]);
+      assertEquals(Object.hasOwn(seen[1]!, "vendorHttpImports"), false);
+      // One build for the API: begun once, and never reported as failed.
+      assertEquals(calls, ["begin", "put"]);
+      assertEquals(metrics, [{
+        dependencyMode: "immutable",
+        outcome: "failure",
+        durationMs: 0,
+        failureCode: "release-asset-build-failed",
+      }, {
+        dependencyMode: "source",
+        outcome: "success",
+        durationMs: 0,
+        dependencyCount: 0,
+      }]);
+    });
+
+    it("gate on: reports the failure when the source build fails too", async () => {
+      const calls: string[] = [];
+      const result = await runHostedReleaseAssetBuild(hostedInput(makeClient(calls)), TEMP_DIR, {
+        enabled: true,
+        resolveVendor: () => fakeVendor,
+        run: async (input) => {
+          await input.client.beginReleaseAssetManifestBuild("v");
+          await input.client.reportReleaseAssetManifestState("v", "failed", "broken page");
+          return {
+            ...READY,
+            success: false,
+            state: "failed",
+            error: `${input.dependencyMode}: broken page`,
+          };
+        },
+        record: () => {},
+      });
+
+      assertEquals(result.error, "source: broken page");
+      assertEquals(calls, ["begin", "report"]);
+    });
+
+    it("gate on: does not build again once publication has started", async () => {
+      const calls: string[] = [];
+      let runs = 0;
+      const result = await runHostedReleaseAssetBuild(hostedInput(makeClient(calls)), TEMP_DIR, {
+        enabled: true,
+        resolveVendor: () => fakeVendor,
+        run: async (input) => {
+          runs++;
+          await input.client.beginReleaseAssetManifestBuild("v");
+          await input.client.uploadReleaseAsset("v", "h", "text/javascript", new Uint8Array());
+          await input.client.reportReleaseAssetManifestState("v", "failed", "upload rejected");
+          return { ...READY, success: false, state: "failed", error: "upload rejected" };
+        },
+        record: () => {},
+      });
+
+      assertEquals(result.success, false);
+      assertEquals(runs, 1);
+      assertEquals(calls, ["begin", "upload", "report"]);
+    });
+
     it("records and rethrows an untyped error from the build", async () => {
       const metrics: MetricInput[] = [];
       await assertRejects(

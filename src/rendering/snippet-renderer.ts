@@ -149,6 +149,7 @@ export function buildSnippetModuleUrl(
 }
 
 interface SnippetCacheEntry {
+  projectId: string;
   code: string;
   frontmatter: Record<string, unknown>;
   projectSlug?: string;
@@ -194,23 +195,44 @@ async function getDistributedSnippetCache(): Promise<CacheBackend> {
   return distributedCacheInitPromise;
 }
 
-export function getCompiledSnippet(hash: string): string | undefined {
-  return snippetCache.get(hash)?.code;
+function snippetCacheKey(projectId: string, hash: string): string {
+  return `${projectId}:${hash}`;
+}
+
+async function cacheCompiledSnippet(hash: string, entry: SnippetCacheEntry): Promise<void> {
+  const key = snippetCacheKey(entry.projectId, hash);
+  snippetCache.set(key, entry);
+  try {
+    const cache = await getDistributedSnippetCache();
+    await cache.set(key, JSON.stringify(entry), SNIPPET_DISTRIBUTED_CACHE_TTL_SECONDS);
+  } catch (error) {
+    logger.debug("[SnippetRenderer] Failed to store in distributed cache", { hash, error });
+  }
+}
+
+export function getCompiledSnippet(hash: string, projectId: string): string | undefined {
+  if (!projectId) return undefined;
+  const entry = snippetCache.get(snippetCacheKey(projectId, hash));
+  return entry?.projectId === projectId ? entry.code : undefined;
 }
 
 export async function getCompiledSnippetAsync(
   hash: string,
+  projectId: string,
 ): Promise<string | undefined> {
-  const local = snippetCache.get(hash);
-  if (local) return local.code;
+  if (!projectId) return undefined;
+  const local = getCompiledSnippet(hash, projectId);
+  if (local !== undefined) return local;
 
   try {
     const cache = await getDistributedSnippetCache();
-    const cached = await cache.get(hash);
+    const key = snippetCacheKey(projectId, hash);
+    const cached = await cache.get(key);
     if (!cached) return undefined;
 
     const entry = JSON.parse(cached) as SnippetCacheEntry;
-    snippetCache.set(hash, entry);
+    if (entry.projectId !== projectId || typeof entry.code !== "string") return undefined;
+    snippetCache.set(key, entry);
     logger.debug("Snippet cache hit from distributed cache", {
       hash,
     });
@@ -397,35 +419,22 @@ export function renderSnippet(
 
         const hash = (await computeHash(mdxContent + (options.projectSlug ?? ""))).slice(0, 16);
         const frontmatter = bundle.frontmatter ?? {};
-        const cacheEntry: SnippetCacheEntry = {
-          code: bundle.compiledCode,
-          frontmatter,
-          projectSlug: options.projectSlug,
-        };
+        const cacheProjectId = options.projectId ??
+          (isExplicitlyLocalProject(options) ? options.projectDir : undefined);
+        if (cacheProjectId) {
+          void cacheCompiledSnippet(hash, {
+            projectId: cacheProjectId,
+            code: bundle.compiledCode,
+            frontmatter,
+            projectSlug: options.projectSlug,
+          });
 
-        snippetCache.set(hash, cacheEntry);
-
-        void (async () => {
-          try {
-            const cache = await getDistributedSnippetCache();
-            await cache.set(
-              hash,
-              JSON.stringify(cacheEntry),
-              SNIPPET_DISTRIBUTED_CACHE_TTL_SECONDS,
-            );
-          } catch (error) {
-            logger.debug(
-              "[SnippetRenderer] Failed to store in distributed cache",
-              { hash, error },
-            );
-          }
-        })();
-
-        logger.debug("Snippet cached", {
-          hash,
-          projectSlug: options.projectSlug,
-          codePreview: bundle.compiledCode.substring(0, 300),
-        });
+          logger.debug("Snippet cached", {
+            hash,
+            projectSlug: options.projectSlug,
+            codePreview: bundle.compiledCode.substring(0, 300),
+          });
+        }
 
         const moduleServerBase = getModuleServerBase(options.moduleServerUrl);
         let modulePath = options.filePath ?? join(options.projectDir, "_snippets", `${hash}.tsx`);

@@ -272,7 +272,7 @@ function getBoundedEnvNumber(
 
 function normalizeComparableSlug(slug: string): string {
   const trimmed = slug.trim();
-  if (!trimmed || trimmed === "index" || trimmed === "/index") return "/";
+  if (!trimmed) return "/";
   const withoutTrailingSlash = trimmed.replace(/(?<!\/)\/+$/, "");
   const normalized = withoutTrailingSlash.startsWith("/")
     ? withoutTrailingSlash

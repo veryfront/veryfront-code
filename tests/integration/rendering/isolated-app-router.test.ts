@@ -216,6 +216,12 @@ export default function Page() {
       assertEquals(mainOf(isolated.html), mainOf(host.html));
       assertStringIncludes(mainOf(host.html), "TypeError<!-- -->: <!-- -->no data");
       assertEquals(isolated.html, host.html);
+      assertEquals(host.error.name, "TypeError");
+      assertEquals(host.error.message, "no data");
+      assertEquals(isolated.error.name, "TypeError");
+      assertEquals(isolated.error.message, "no data");
+      assertStringIncludes(isolated.error.stack ?? "", "vf-api:");
+      assertEquals(isolated.error.stack?.includes("isolated-worker-render.ts"), false);
     });
   });
 

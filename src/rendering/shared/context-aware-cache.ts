@@ -1,4 +1,5 @@
 import { hashString } from "#veryfront/cache/hash.ts";
+import { getPageCacheName } from "#veryfront/cache/keys.ts";
 import { rendererLogger } from "#veryfront/utils";
 import { markRequestProfilePhase, metrics, SpanNames } from "#veryfront/observability";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
@@ -363,11 +364,11 @@ export class ContextAwareCacheCoordinator {
       );
       if (!this.store.deleteByPrefix) {
         this.legacyKeys.delete(cacheKey);
-        this.legacyKeys.set(cacheKey, createCacheKey(ctx, `page:${slug}`));
+        this.legacyKeys.set(cacheKey, createCacheKey(ctx, `page:${getPageCacheName(slug)}`));
       }
     })();
     if (!this.store.deleteByPrefix) this.legacyWriteBarrier = write.then(() => {}, () => {});
-    const entry = { slugKey: createCacheKey(ctx, `page:${slug}`), write };
+    const entry = { slugKey: createCacheKey(ctx, `page:${getPageCacheName(slug)}`), write };
     this.writes.set(cacheKey, entry);
     try {
       await write;
@@ -526,7 +527,7 @@ export class ContextAwareCacheCoordinator {
   }
 
   clearSlug(slug: string, ctx: RenderContext): Promise<void> {
-    const slugKey = createCacheKey(ctx, `page:${slug}`);
+    const slugKey = createCacheKey(ctx, `page:${getPageCacheName(slug)}`);
     // Alias keys intentionally erase route identity. Drain this context before
     // revoking its alias generation so pending writes cannot restore old data.
     return this.invalidate((key) => key.startsWith(`${ctx.cachePrefix}:`), async () => {
@@ -635,7 +636,9 @@ export class ContextAwareCacheCoordinator {
       const digest = pairedRenderHash("render-variant", identity);
       return createCacheKey(ctx, `${scopedSlugPrefix(slug)}${digest}${themeKey}`);
     }
-    const baseKey = cacheKeyOverride && cacheKeyOverride.length > 0 ? cacheKeyOverride : slug;
+    const baseKey = cacheKeyOverride && cacheKeyOverride.length > 0
+      ? cacheKeyOverride
+      : getPageCacheName(slug);
     const contentKey = baseKey.startsWith("page:") ? baseKey : `page:${baseKey}`;
     const themedKey = themeKey && !/:theme-(light|dark)$/.test(contentKey)
       ? `${contentKey}${themeKey}`
