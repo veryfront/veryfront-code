@@ -115,16 +115,15 @@ export function extractRequestHeaders(
   req: Request,
   url: URL,
   proxyTrusted?: boolean,
-  identityHeadersTrusted = trustForwardedHeaders(),
+  identityHeadersTrusted = proxyTrusted === true,
 ): RequestHeaders {
   const host = getEffectiveHost(req, url, proxyTrusted);
   const parsedDomain = parseProjectDomain(host);
   const projectSlugHeader = normalizeIdentityLabel(req.headers.get("x-project-slug"));
-  // Routing identity supplied in a header or query is meaningful only behind
-  // the operator-declared sanitising edge. WebSocket query parameters are
-  // browser-controlled and must not independently unlock preview behavior.
-  const environment = (proxyTrusted ?? trustForwardedHeaders())
-    ? req.headers.get("x-environment") ?? url.searchParams.get("x-environment") ?? undefined
+  // The Veryfront proxy sends the resolved mode in a header on both HTTP
+  // and WebSocket hops. Standalone forwarding only affects host resolution.
+  const environment = proxyTrusted === true
+    ? req.headers.get("x-environment") ?? undefined
     : undefined;
 
   // `x-release-id`, `x-content-source-id`, and `x-project-path` are read

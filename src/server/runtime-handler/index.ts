@@ -938,6 +938,7 @@ export function createVeryfrontHandler(
         if (requiresApplicationAuth) {
           const preparedMonitoringRequest = await prepareProjectRequest({
             installedProject,
+            defaultEnvironment: opts.defaultEnvironment,
             req,
             url,
             isProxyMode,
@@ -1039,6 +1040,7 @@ export function createVeryfrontHandler(
 
     const preparedRequest = await prepareProjectRequest({
       installedProject,
+      defaultEnvironment: opts.defaultEnvironment,
       req,
       url,
       isProxyMode,

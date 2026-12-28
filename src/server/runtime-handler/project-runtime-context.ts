@@ -59,6 +59,7 @@ export interface PrepareProjectRequestInput {
   req: Request;
   url: URL;
   isProxyMode: boolean;
+  defaultEnvironment?: "preview" | "production";
   trustProxy?: ProxyTrustVerifier;
   installedProject?: InstalledProjectHttpBinding;
 }
@@ -233,17 +234,18 @@ export async function prepareProjectRequest(
     });
   }
   const proxyTrusted = isProxyMode ? await (input.trustProxy ?? isProxyTrusted)(req) : undefined;
-  // In shared mode, only the same operator-owned proxy decision that admits
-  // the request may authorize canonical cache and secret-fetch identity.
-  // Standalone runtimes retain their existing direct-header contract.
-  const identityHeadersTrusted = !isProxyMode || proxyTrusted === true;
+  // Local development and evaluation can supply project metadata directly.
+  // A standalone production listener keeps its configured runtime settings.
+  const standaloneProduction = !isProxyMode && input.defaultEnvironment === "production";
+  const identityHeadersTrusted = isProxyMode ? proxyTrusted === true : !standaloneProduction;
   const forwardedHeadersTrusted = proxyTrusted ??
     (getHostEnv("VERYFRONT_TRUST_FORWARDED_HEADERS") === "1");
-  const headers = extractRequestHeaders(req, url, forwardedHeadersTrusted, identityHeadersTrusted);
+  const headers = extractRequestHeaders(req, url, proxyTrusted, identityHeadersTrusted);
   const requestContext = createRequestContext(req, {
     proxyTrusted: forwardedHeadersTrusted,
     allowHostTokenFallback: !isProxyMode,
   });
+  if (standaloneProduction) requestContext.mode = "production";
 
   const hostHeader = getEffectiveRequestHost(req, url, forwardedHeadersTrusted);
   const previewIds = requestContext.mode === "preview"
