@@ -54,7 +54,7 @@ async function materializeNode(
   runtime: ClientBoundaryElementRuntime,
   resolveClientComponent: ClientBoundaryComponentResolver,
 ): Promise<unknown> {
-  if (node.type === "html") return node.text ?? node.html ?? "";
+  if (node.type === "html") return node.value ?? node.text ?? node.html ?? "";
 
   const children = await materializeClientBoundaryChildren(
     node.children ?? [],
@@ -90,6 +90,7 @@ function isRSCNode(value: unknown, depth: number): value is RSCNode {
   if (
     value.type === "html" && typeof value.html !== "string" && typeof value.text !== "string"
   ) return false;
+  if (value.value !== undefined && !Number.isFinite(value.value)) return false;
   if (
     value.type === "client" &&
     typeof value.component !== "string"

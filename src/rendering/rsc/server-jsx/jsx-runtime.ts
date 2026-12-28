@@ -98,8 +98,9 @@ function strictProps(
 function childrenPayload(value: unknown, scope: string, depth = 0): RSCNode[] | null {
   if (depth > 100) return null;
   if (value == null || typeof value === "boolean") return [];
-  if (typeof value === "string" || typeof value === "number") {
-    return [{ type: "html", text: String(value) }];
+  if (typeof value === "string") return [{ type: "html", text: value }];
+  if (typeof value === "number") {
+    return [{ type: "html", text: String(value), ...(Number.isFinite(value) ? { value } : {}) }];
   }
   if (Array.isArray(value)) {
     const nodes = value.map((child) => childrenPayload(child, scope, depth + 1));

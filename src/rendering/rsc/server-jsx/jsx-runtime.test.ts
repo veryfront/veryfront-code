@@ -4,6 +4,10 @@ import * as React from "react";
 import { renderToString } from "react-dom/server";
 import { wrapWithServerRenderContext } from "#veryfront/react/server-render-context.ts";
 import { jsx, registerClientComponent } from "./jsx-runtime.ts";
+import {
+  materializeClientBoundaryChildren,
+  parseClientBoundaryChildren,
+} from "../client-boundary-payload.ts";
 
 it("selects a client reference from the current project's source scope", () => {
   function SharedComponent() {
@@ -115,4 +119,20 @@ it("uses an authored table body root for several client rows and static siblings
     "<tr><td>Row</td></tr><tr><td>Row</td></tr><tr><td>Static</td></tr></tbody>",
   );
   assertStringIncludes(html, "&quot;key&quot;:&quot;a&quot;");
+});
+
+it("keeps a numeric child a number through the boundary payload", async () => {
+  function Count({ children }: { children: number }) {
+    return React.createElement("output", null, children + 1);
+  }
+  registerClientComponent(Count, "/_vf_modules/count.js#Count", "regression");
+  const html = renderBoundary(jsx(Count, { children: 1 }));
+  const encoded = html.match(/data-rsc-children="([^"]*)"/)?.[1] ?? "";
+  const nodes = parseClientBoundaryChildren(encoded.replaceAll("&quot;", '"'));
+  const children = await materializeClientBoundaryChildren(
+    nodes,
+    { Fragment: React.Fragment, createElement: () => null },
+    () => Promise.resolve(null),
+  );
+  assertEquals(children, [1]);
 });

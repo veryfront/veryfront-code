@@ -209,7 +209,11 @@ export function createHydrationRenderer(deps: HydrationRendererDeps): HydrationR
   const { loadComponent, pathToModuleUrl } = componentLoader;
   const { importSnapshotBoundModule } = snapshotModules;
 
+  let rendered = false;
+
   async function renderPage(pathname: string): Promise<void> {
+    const rerender = rendered;
+    rendered = true;
     const resolvedPathname = (() => {
       const input = typeof pathname === "string" ? pathname : window.location.pathname;
       try {
@@ -263,6 +267,11 @@ export function createHydrationRenderer(deps: HydrationRendererDeps): HydrationR
         isAppRouterPath(normalizedPagePath, normalizedAppRouterRoot);
 
       if (isServerOwnedAppRouterPage(data)) {
+        if (rerender) {
+          // HMR re-renders cannot rebuild server-owned HTML in the browser.
+          window.location.reload();
+          return;
+        }
         log("Initial App Router page is server-owned; skipping client hydration");
         window.__veryfrontHydrationComplete?.();
         return;

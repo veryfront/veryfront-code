@@ -1,5 +1,6 @@
 import {
   serverClientBoundaryCacheScope,
+  serverClientBoundaryScope,
   usesServerClientBoundaries,
 } from "#veryfront/rendering/rsc/server-jsx/config.ts";
 import type { LocalReactPeerSnapshot } from "#veryfront/platform/compat/react-paths.ts";
@@ -235,10 +236,8 @@ export async function transformModuleCodeWithCache(
   const reactPeers = input.reactPeers ?? captured!.peers;
   const reactVersion = input.reactVersion ?? reactPeers.versions.react ??
     resolveInstalledReactRange() ?? REACT_DEFAULT_VERSION;
-  const runtimeScope = serverClientBoundaryCacheScope(
-    capturedRuntimeScope,
-    usesServerClientBoundaries(input.dependencyPinningSource),
-  );
+  const clientBoundaries = usesServerClientBoundaries(input.dependencyPinningSource);
+  const runtimeScope = serverClientBoundaryCacheScope(capturedRuntimeScope, clientBoundaries);
   const cacheVariant = buildDependencyPinningCacheVariant(
     input.dependencyPinningCacheKey,
     input.moduleServerOrigin,
@@ -249,6 +248,10 @@ export async function transformModuleCodeWithCache(
     input.mode,
     reactVersion,
     runtimeScope,
+    // Compiled code embeds the boundary scope its client registrations belong to.
+    ...(clientBoundaries
+      ? [serverClientBoundaryScope(input.dependencyPinningSource, input.effectiveProjectId)]
+      : []),
   ];
   const serverExternalPackagesIdentity = buildServerExternalPackagesIdentity(
     input.serverExternalPackages,

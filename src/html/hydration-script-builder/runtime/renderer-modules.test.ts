@@ -470,12 +470,16 @@ describe("hydration-script-builder/runtime/renderer", () => {
       };
       const body = { firstElementChild: hydrationElement };
       let hydrationCompletions = 0;
+      let reloads = 0;
       const window = {
         location: {
           origin: "https://veryfront.test",
           pathname: "/",
           search: "",
           href: "https://veryfront.test/",
+          reload: () => {
+            reloads += 1;
+          },
         },
         __veryfrontHydrationComplete: () => {
           hydrationCompletions += 1;
@@ -514,8 +518,16 @@ describe("hydration-script-builder/runtime/renderer", () => {
       await renderer.renderPage("/");
 
       assertEquals(hydrationCompletions, 1);
+      assertEquals(reloads, 0);
       assertEquals(importedModules, []);
       assertEquals(errors, []);
+
+      // An HMR re-render must fetch fresh server HTML instead of keeping the stale document.
+      await renderer.renderPage("/");
+
+      assertEquals(hydrationCompletions, 1);
+      assertEquals(reloads, 1);
+      assertEquals(importedModules, []);
     });
   });
 
