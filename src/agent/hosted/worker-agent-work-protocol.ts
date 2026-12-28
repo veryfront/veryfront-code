@@ -13,6 +13,10 @@
 import type { InferSchema } from "#veryfront/extensions/schema/index.ts";
 import { defineSchema, getJsonValueSchema } from "#veryfront/schemas/index.ts";
 import { getPromptMCPConfigSchema } from "#veryfront/prompt/schemas/prompt.schema.ts";
+import {
+  ACTS_FOR_PERSON_NAME_MAX_LENGTH,
+  ACTS_FOR_PERSON_NAMES_MAX,
+} from "#veryfront/tool/acts-for-person.ts";
 import { getExecutorProjectCallContextSchema } from "./executor-project-context.ts";
 
 /** Host service that receives the data events a tool publishes while it runs. */
@@ -131,7 +135,8 @@ const getToolDescriptionSchema = defineSchema((v) => {
     ).max(1024).optional(),
     delegatedPlatformTools: names().optional(),
     /** Declaration metadata only; person access is not sent to project code. */
-    actsForPerson: names().optional(),
+    actsForPerson: v.array(v.string().min(1).max(ACTS_FOR_PERSON_NAME_MAX_LENGTH))
+      .max(ACTS_FOR_PERSON_NAMES_MAX).optional(),
     /** The approval policy the tool declares. */
     approval: record().optional(),
     /** Settings of the tool that only work in the project's process. */

@@ -101,6 +101,10 @@ delegated integration tools.
 If an agent names an unknown tool, check the server log for the available tool
 names. Visitors receive a general configuration error in the AG-UI stream.
 
+The worker accepts `actsForPeople` on agents and `actsForPerson` on tools.
+These declarations grant no access. In a project worker, `context.asPerson`
+is absent. Check for it before acting on someone's behalf.
+
 Use project-specific names such as `lookup.progress` for tool data events.
 The worker rejects event types and names reserved for the server, including
 `veryfront.*`, AG-UI run events and native event names such as `tool-call-status`.

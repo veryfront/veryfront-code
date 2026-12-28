@@ -6,11 +6,14 @@ import { agent } from "#veryfront/agent/factory.ts";
 import type { Agent } from "#veryfront/agent/types.ts";
 import { createRuntimeAgentDefinitionFromAgent } from "#veryfront/agent/project/agent-runtime.ts";
 import { runWorkerAgentWork } from "./worker-agent-work.ts";
-import { assertWorkerAgentSupported, describeWorkerToolRefusal } from "./worker-agent-stand-ins.ts";
+import {
+  assertWorkerAgentSupported,
+  describeWorkerToolRefusal,
+  loadWorkerAgentModule,
+} from "./worker-agent-stand-ins.ts";
 import { tool } from "#veryfront/tool";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import type { Tool, ToolExecutionDataEvent } from "#veryfront/tool/types.ts";
-import { loadWorkerAgentModule } from "./worker-agent-stand-ins.ts";
 import { AGENT_TOOL_DATA_EVENT_SERVICE } from "./worker-agent-work-protocol.ts";
 
 async function publishFromWorker(
@@ -83,7 +86,45 @@ describe("project worker tool data events", () => {
   }
 });
 
+function loadFromWorker(module: Record<string, unknown>) {
+  return loadWorkerAgentModule(async (work) => {
+    const output = await runWorkerAgentWork({
+      module,
+      moduleId: "declarations",
+      input: work,
+      signal: new AbortController().signal,
+    });
+    return JSON.parse(JSON.stringify(output));
+  });
+}
+
 describe("project worker delegated declarations", () => {
+  it("preserves a maximum-length audience scope across module discovery", async () => {
+    const prefix = "https://example.com/";
+    const audience = `${prefix}${"a".repeat(2048 - prefix.length)}` as const;
+    const scope = "r".repeat(128);
+    const reference = `${audience}#${scope}` as const;
+    const lookup = tool({
+      id: "worker-audience-lookup",
+      description: "Look up a record.",
+      inputSchema: defineSchema((v) => v.object({}))(),
+      actsForPerson: [reference],
+      execute: () => "done",
+    });
+    const actsForPeople = { audiences: { [audience]: { read: [scope] } } };
+    const helper = agent({
+      id: "worker-audience-agent",
+      model: "test/model",
+      system: "Help.",
+      actsForPeople,
+      tools: { lookup },
+    });
+    const loaded = await loadFromWorker({ helper, lookup });
+    const definition = await createRuntimeAgentDefinitionFromAgent(loaded.helper as Agent);
+    assertEquals(definition.actsForPeople, actsForPeople);
+    assertEquals((loaded.lookup as Tool).actsForPerson, [reference]);
+  });
+
   it("keeps agent metadata and starts its ordinary prompt without granting person access", async () => {
     const search = tool({
       id: "worker-declared-search",
@@ -100,15 +141,7 @@ describe("project worker delegated declarations", () => {
       actsForPeople: { read: ["projects.search"] },
       tools: { search },
     });
-    const module = { helper, search };
-    const loaded = await loadWorkerAgentModule(async (work) => {
-      const output = await runWorkerAgentWork({
-        module,
-        input: work,
-        signal: new AbortController().signal,
-      } as never);
-      return JSON.parse(JSON.stringify(output));
-    });
+    const loaded = await loadFromWorker({ helper, search });
     const standIn = loaded.helper as Agent;
     assertWorkerAgentSupported(standIn);
     const definition = await createRuntimeAgentDefinitionFromAgent(standIn);
