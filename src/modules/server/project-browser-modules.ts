@@ -14,6 +14,7 @@ import {
   type BrowserModuleSources,
   collectBrowserModules,
   NEVER_BROWSER_FILE,
+  UNCHECKED_FILE_RETRY_MS,
 } from "./browser-modules.ts";
 import { readServableModuleSource } from "./module-source-reader.ts";
 
@@ -179,12 +180,14 @@ export async function getBrowserModules(
   const key = buildKey(scope, version);
   const cached = cache.get(key);
   if (cached) {
-    const settled = Boolean(scope.releaseId) && cached.modules.complete;
+    const { complete, provisional } = cached.modules;
+    const settled = Boolean(scope.releaseId) && complete && !provisional;
+    const interval = provisional ? UNCHECKED_FILE_RETRY_MS : REFRESH_INTERVAL_MS;
     const age = Date.now() - cached.collectedAt;
     const found = wanted !== undefined &&
       acceptsModule(cached.modules, wanted, Boolean(scope.releaseId)) &&
       (Boolean(scope.releaseId) || version !== null || age < UNVERSIONED_LIST_TTL_MS);
-    if (settled || found || age < REFRESH_INTERVAL_MS) {
+    if (settled || found || age < interval) {
       return cached.modules;
     }
   }
@@ -235,7 +238,7 @@ async function limitManifestToBrowserModules(
   scope: BrowserModuleScope,
 ): Promise<ReleaseAssetManifest> {
   const collected = hasTrustedBuilder(manifest) ? await getBrowserModules(scope) : null;
-  if (!collected?.complete) return withoutModules(manifest);
+  if (!collected?.complete || collected.provisional) return withoutModules(manifest);
 
   let limited = manifests.get(manifest)?.get(collected);
   if (!limited) {

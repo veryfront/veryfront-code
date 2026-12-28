@@ -2,6 +2,8 @@ import "#veryfront/schemas/_test-setup.ts";
 import "../../transforms/plugins/__tests__/code-parser-setup.ts";
 
 import type { VeryfrontConfig } from "#veryfront/config";
+import type { Bundler } from "#veryfront/extensions/bundler/bundler.ts";
+import { register, resolve } from "#veryfront/extensions/contracts.ts";
 import { stop as stopEsbuild } from "#veryfront/platform/compat/esbuild.ts";
 import { denoAdapter } from "#veryfront/platform/adapters/runtime/deno/index.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
@@ -778,6 +780,7 @@ describe("browser modules", () => {
       paths: new Set(["pages/index.tsx", "pages/note.md"]),
       hasComputedImport,
       complete: true,
+      provisional: false,
     });
     const accepted = (path: string) =>
       [[false, false], [true, false], [true, true]].map(([hasComputedImport, isRelease]) =>
@@ -1049,5 +1052,58 @@ describe("browser modules", () => {
     files["pages/index.tsx"] = `export default () => null;`;
     time.tick(31_000);
     assertEquals(await has(), false);
+  });
+
+  it("reads a file again when its check did not finish", async () => {
+    const files: Record<string, string> = {
+      "pages/index.tsx": `import "../lib/large"; export default () => null;`,
+      "pages/other.tsx": `import "../lib/b"; export default () => null;`,
+      "lib/large.ts": `import "./a"; export const large = "SLOW";`,
+      "lib/a.ts": `export {};`,
+      "lib/b.ts": `export {};`,
+    };
+    const adapter = {
+      ...denoAdapter,
+      fs: {
+        getUnderlyingAdapter: () => ({
+          getAllSourceFiles: () =>
+            Promise.resolve(Object.entries(files).map(([path, content]) => ({ path, content }))),
+        }),
+      },
+    } as unknown as typeof denoAdapter;
+    const bundler = resolve<Bundler>("Bundler");
+    let checks = 0;
+    let isSlow = true;
+    register<Bundler>("Bundler", {
+      bundle: (options) => bundler.bundle(options),
+      transform: (options) => {
+        if (!options.code.includes("SLOW")) return bundler.transform(options);
+        checks++;
+        if (!isSlow) return bundler.transform(options);
+        const error = new Error("The file takes too long to compile.");
+        error.name = "SourceCheckError";
+        return Promise.reject(new Error("Build failed", { cause: error }));
+      },
+    });
+    using time = new FakeTime();
+    const list = async (releaseId: string, wanted?: string) => {
+      const scope = { adapter, projectDir: "/project", projectId: "unchecked", releaseId };
+      const { paths, complete, provisional } = (await getBrowserModules(scope, wanted))!;
+      return [paths.has("lib/a.ts"), paths.has("lib/b.ts"), complete, provisional];
+    };
+    try {
+      assertEquals(await list("one", "lib/a.ts"), [false, true, true, true]);
+      time.tick(30_000);
+      assertEquals(await list("one", "lib/a.ts"), [false, true, true, true]);
+      assertEquals(await list("two", "lib/a.ts"), [false, true, true, true]);
+      assertEquals(checks, 1);
+
+      isSlow = false;
+      time.tick(30_001);
+      assertEquals(await list("one", "lib/a.ts"), [true, true, true, false]);
+      assertEquals(checks, 2);
+    } finally {
+      register("Bundler", bundler);
+    }
   });
 });

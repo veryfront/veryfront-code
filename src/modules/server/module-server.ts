@@ -1077,7 +1077,7 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
             !(productionAdmissionManifest &&
               isRouteModule(productionAdmissionManifest, exactSourceKey))
           ) {
-            if (!browserModules?.complete) {
+            if (!browserModules?.complete || browserModules.provisional) {
               return moduleServiceUnavailable(method, "Browser module list unavailable");
             }
             logger.warn("Rejected a file that no page loads", { modulePath, exactSourceKey });

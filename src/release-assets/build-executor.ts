@@ -3628,7 +3628,9 @@ async function runBuildInner(
     config: releaseConfig,
     rscEnabled: releaseRscEnabled,
   });
-  if (!browserModules.complete) throw new Error("Release browser modules could not be listed");
+  if (!browserModules.complete || browserModules.provisional) {
+    throw new Error("Release browser modules could not be listed");
+  }
   // App Router entries seed the build even when they stay on the server: their
   // imports lead to the client components that a page loads.
   const browserSeeds = [...sourceByPath.keys()].filter((logicalPath) =>

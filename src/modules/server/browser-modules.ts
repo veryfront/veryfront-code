@@ -163,6 +163,8 @@ export interface BrowserModules {
   hasComputedImport: boolean;
   /** False when a file could not be read, so files may be missing from `paths`. */
   complete: boolean;
+  /** True when the check of a file did not finish. A later list can hold what it imports. */
+  provisional: boolean;
 }
 
 /** What one file imports, before the imports are matched to project files. */
@@ -195,6 +197,23 @@ const NO_IMPORTS: FileImports = Object.freeze({
 });
 const fileImportsCache = new LRUCache<string, FileImports>({ maxEntries: MAX_CACHED_FILES });
 registerLRUCache("browser-module-imports", fileImportsCache);
+
+/** How soon a file is read again after its check did not finish. */
+export const UNCHECKED_FILE_RETRY_MS = 60_000;
+/** Files whose check did not finish, with the time of the last attempt. */
+const uncheckedFiles = new LRUCache<string, number>({ maxEntries: MAX_CACHED_FILES });
+registerLRUCache("browser-module-unchecked-files", uncheckedFiles);
+
+/** The check of a very large file did not finish, which says nothing about its source. */
+class UncheckedFileError extends Error {}
+
+function isUncheckedFile(error: unknown): boolean {
+  for (let current = error, depth = 0; current instanceof Error && depth < 4; depth++) {
+    if (current.name === "SourceCheckError") return !isEsbuildSourceDiagnostic(current);
+    current = current.cause;
+  }
+  return false;
+}
 
 function isSourceProblem(error: unknown): boolean {
   for (let current = error, depth = 0; current && depth < 4; depth++) {
@@ -693,14 +712,23 @@ async function readFileImports(
   path: string,
   audience: Audience,
 ): Promise<FileImports> {
-  const key = `${audience}\0${path}\0${await computeHash(source)}`;
+  const file = `${path}\0${await computeHash(source)}`;
+  const key = `${audience}\0${file}`;
   const cached = fileImportsCache.get(key);
   if (cached) return cached;
+  if (Date.now() - (uncheckedFiles.get(file) ?? -Infinity) < UNCHECKED_FILE_RETRY_MS) {
+    throw new UncheckedFileError();
+  }
 
   let imports: FileImports;
   try {
     imports = await analyzeFile(source, path, audience);
   } catch (error) {
+    if (isUncheckedFile(error)) {
+      uncheckedFiles.set(file, Date.now());
+      logger.warn("Skipped the imports of a file whose check did not finish", { path });
+      throw new UncheckedFileError();
+    }
     if (!isSourceProblem(error)) throw error;
     // The browser cannot load this file either, so nothing is reached through it.
     logger.debug("Skipped the imports of a file that does not compile", { path });
@@ -980,6 +1008,7 @@ class BrowserModuleCollector {
   #queue: Array<{ path: string; audience: Audience; folder: string }> = [];
   readonly #followed = new Set<string>();
   #complete = true;
+  #provisional = false;
   #hasComputedImport = false;
 
   constructor(input: BrowserModuleInput) {
@@ -1008,6 +1037,7 @@ class BrowserModuleCollector {
       paths: this.#browser,
       hasComputedImport: this.#hasComputedImport,
       complete: this.#complete,
+      provisional: this.#provisional,
     };
   }
 
@@ -1224,7 +1254,8 @@ class BrowserModuleCollector {
     try {
       return await readFileImports(source, path, audience);
     } catch (error) {
-      this.#reportFailure("Imports could not be read", path, error);
+      if (error instanceof UncheckedFileError) this.#provisional = true;
+      else this.#reportFailure("Imports could not be read", path, error);
       return null;
     }
   }
