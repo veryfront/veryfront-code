@@ -17,7 +17,11 @@ function fixture(enabled = true) {
   const names: string[] = [];
   const noop = api.getTracer("test");
   const tracer: api.Tracer = {
-    startActiveSpan: noop.startActiveSpan.bind(noop),
+    startActiveSpan: ((name: string, ...args: unknown[]) => {
+      const callback = args[args.length - 1] as (span: api.Span) => unknown;
+      const span = tracer.startSpan(name);
+      return context.with(context.active().setValue(spanKey, span), () => callback(span));
+    }) as api.Tracer["startActiveSpan"],
     startSpan: (name) => {
       names.push(name);
       return noop.startSpan(name);
@@ -63,6 +67,36 @@ describe("standalone Node runtime tracing bridge", () => {
       api.trace.getTracer("framework").startSpan("chat.appendRunEvents").end();
     });
     assertEquals(names, ["parent", "chat.appendRunEvents"]);
+  });
+
+  it("shares the embedded Node fallback without initializing a second SDK", async () => {
+    let initializations = 0;
+    register(NodeTelemetryProviderName, {
+      initialize: () => {
+        initializations++;
+        return Promise.resolve(true);
+      },
+    });
+    const { infrastructure, tracer, nodeTracingAPI, names, root } = fixture();
+    assertEquals(api.isGlobalTracerProviderInstalled(), false);
+    const parent = tracer.startSpan("embedded.parent");
+    const ctx = nodeTracingAPI.trace.setSpan(root, parent);
+    await nodeTracingAPI.context.with(ctx, async () => {
+      await infrastructure.tracer.trace("embedded.service", async () => {
+        await Promise.resolve();
+        assertEquals(api.isGlobalTracerProviderInstalled(), true);
+        assertStrictEquals(api.getTracer("framework"), tracer);
+        assertStrictEquals(api.context.active(), nodeTracingAPI.context.active());
+        assertEquals(api.trace.getActiveSpan() !== undefined, true);
+        assertStrictEquals(
+          api.trace.getActiveSpan(),
+          nodeTracingAPI.trace.getSpan(nodeTracingAPI.context.active()),
+        );
+        api.trace.getTracer("framework").startSpan("chat.appendRunEvents").end();
+      });
+    });
+    assertEquals(initializations, 0);
+    assertEquals(names, ["embedded.parent", "embedded.service", "chat.appendRunEvents"]);
   });
 
   it("leaves disabled or failed initialization without a shim provider", async () => {

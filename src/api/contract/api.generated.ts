@@ -57927,6 +57927,8 @@ export interface operations {
           "application/problem+json": components["schemas"]["Problem"];
         };
       };
+      /** @description A delegated grant exceeded its run or user limit before the permission check. Retry-After gives the wait in whole seconds. This limit does not apply to worker tokens. */
+      429: components["responses"]["RateLimited"];
       /** @description Server error */
       500: {
         headers: {
@@ -58600,6 +58602,8 @@ export interface operations {
           "application/problem+json": components["schemas"]["Problem"];
         };
       };
+      /** @description A delegated grant exceeded its run or user limit before the permission check. Retry-After gives the wait in whole seconds. This limit does not apply to worker tokens. */
+      429: components["responses"]["RateLimited"];
       /** @description Server error */
       500: {
         headers: {
@@ -58634,6 +58638,11 @@ export interface operations {
       content: {
         "application/json": {
           lease_duration_seconds?: number;
+          /**
+           * Format: uuid
+           * @description Send the execution_id from the claim to reject writes after the same worker reclaims the run.
+           */
+          execution_id?: string;
         };
       };
     };
@@ -59269,6 +59278,8 @@ export interface operations {
           "application/problem+json": components["schemas"]["Problem"];
         };
       };
+      /** @description A delegated grant exceeded its run or user limit before the permission check. Retry-After gives the wait in whole seconds. This limit does not apply to worker tokens. */
+      429: components["responses"]["RateLimited"];
       /** @description Server error */
       500: {
         headers: {
@@ -59423,6 +59434,8 @@ export interface operations {
           "application/problem+json": components["schemas"]["Problem"];
         };
       };
+      /** @description A delegated grant exceeded its run or user limit before the permission check. Retry-After gives the wait in whole seconds. This limit does not apply to worker tokens. */
+      429: components["responses"]["RateLimited"];
       /** @description Server error */
       500: {
         headers: {
@@ -59462,6 +59475,11 @@ export interface operations {
           metadata?: {
             [key: string]: unknown;
           } | null;
+          /**
+           * Format: uuid
+           * @description Send the execution_id from the claim to reject writes after the same worker reclaims the run.
+           */
+          execution_id?: string;
         };
       };
     };
@@ -59660,6 +59678,11 @@ export interface operations {
       content: {
         "application/json": {
           lease_duration_seconds?: number;
+          /**
+           * Format: uuid
+           * @description Send the execution_id from the claim to reject writes after the same worker reclaims the run.
+           */
+          execution_id?: string;
         };
       };
     };
@@ -60293,6 +60316,8 @@ export interface operations {
           "application/problem+json": components["schemas"]["Problem"];
         };
       };
+      /** @description A delegated grant exceeded its run or user limit before the permission check. Retry-After gives the wait in whole seconds. This limit does not apply to worker tokens. */
+      429: components["responses"]["RateLimited"];
       /** @description Server error */
       500: {
         headers: {
