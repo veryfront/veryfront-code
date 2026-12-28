@@ -48,13 +48,17 @@ describe("installed HTTP application runtime capabilities", () => {
       `${projectDir}/pages${pagePath}.tsx`,
       "export default function Guide() { return <h1>Installed capabilities guide</h1>; }",
     );
-    runtime = await withEnv({ PROXY_MODE: "0" }, () =>
-      createExecutorHttpApplicationRuntime({
-        installation,
-        configuration,
-        projectDir,
-        signal: new AbortController().signal,
-      }));
+    // Keep background route discovery from racing removal of the single-page fixture.
+    runtime = await withEnv(
+      { PROXY_MODE: "0", VERYFRONT_RENDER_PREWARM_MAX_ROUTES: "0" },
+      () =>
+        createExecutorHttpApplicationRuntime({
+          installation,
+          configuration,
+          projectDir,
+          signal: new AbortController().signal,
+        }),
+    );
   });
 
   afterAll(async () => {
