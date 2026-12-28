@@ -60,7 +60,7 @@ function outputConnections(connections: IntegrationClientConnection[], command: 
 }
 
 function outputSetupSteps(
-  guide: IntegrationDetails["setup_guide"],
+  guide: IntegrationDetails["setup_guide"] | undefined,
   line: (value: string) => string,
 ): void {
   if (guide && typeof guide === "object" && !Array.isArray(guide) && Array.isArray(guide.steps)) {
