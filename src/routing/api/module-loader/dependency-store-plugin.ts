@@ -290,7 +290,8 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
   }
 
   function reactVersion(): Promise<string> {
-    return selectedReactVersion ??= resolveReactVersion();
+    selectedReactVersion ??= resolveReactVersion();
+    return selectedReactVersion;
   }
 
   /**
@@ -328,15 +329,17 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
 
     const declared = declaredDependencies.get(name);
     if (!inlineVersion && declared !== undefined && !isRegistryVersion(declared)) return null;
+    // A bare React name receives a default from resolveBareSpecifier. The
+    // project declaration takes precedence over that generated default.
+    let version = declared ?? parsed.version ?? null;
+    if (inlineVersion) {
+      version = parsed.version;
+    } else if (REACT_IMPORT.test(name)) {
+      version = await reactVersion();
+    }
     return {
       name,
-      // A bare React name receives a default from resolveBareSpecifier. The
-      // project declaration takes precedence over that generated default.
-      version: inlineVersion
-        ? parsed.version
-        : REACT_IMPORT.test(name)
-        ? await reactVersion()
-        : declared ?? parsed.version ?? null,
+      version,
       subpath: parsed.subpath,
       query: queryWithLinkedPackages("", name, declaredDependencies),
     };

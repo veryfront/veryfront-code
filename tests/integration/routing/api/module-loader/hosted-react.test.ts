@@ -27,6 +27,12 @@ export function jsx(type, props) { return { type, props: read({ value: props }, 
 export const jsxs = jsx;
 export const Fragment = "fragment";`;
 
+function expectedReactVersion(version: string): string {
+  if (version === "^18.0.0") return "18.3.1";
+  if (version.startsWith("^")) return REACT_DEFAULT_VERSION;
+  return version;
+}
+
 describe("hosted React API imports", () => {
   afterAll(async () => {
     const { stop } = await import("veryfront/extensions/bundler");
@@ -38,11 +44,7 @@ describe("hosted React API imports", () => {
       for (const version of ["19.1.1", "^19.0.0", "^18.0.0"]) {
         for (const renderer of [false, true]) {
           it(`links the project's React version for ${mode} API routes (direct=${direct}, ${version}, renderer=${renderer})`, async () => {
-            const expectedVersion = version === "^18.0.0"
-              ? "18.3.1"
-              : version.startsWith("^")
-              ? REACT_DEFAULT_VERSION
-              : version;
+            const expectedVersion = expectedReactVersion(version);
             const projectDir = await makeTempDir();
             const adapter = createMockAdapter();
             adapter.fs.files.set(
