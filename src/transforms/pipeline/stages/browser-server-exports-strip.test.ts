@@ -525,6 +525,27 @@ export default function Page() { return null; }`;
       assertStringIncludes(used, "settings()");
     });
 
+    it("drops destructuring that a local of the same name seemed to use", async () => {
+      const taken = `const { rows, count } = { rows: ["server value"], count: 1 };`;
+      for (
+        const helpers of [
+          `function load() { return rows; }`,
+          `const read = () => rows;\nfunction load() { return read(); }`,
+          `function load(again) { return again ? load(false) : rows; }`,
+        ]
+      ) {
+        const code = `${taken}
+${helpers}
+export function getServerData() { return { props: { load: load(true) } }; }
+export default function Page({ load }) { return load; }`;
+
+        const result = await stripServerOnlyExports(code, "pages/x.tsx");
+
+        assertNotIncludes(result, "server value");
+        assertStringIncludes(result, "function Page");
+      }
+    });
+
     it("exports a stub for a hook that is taken out of a value", async () => {
       for (
         const hook of [

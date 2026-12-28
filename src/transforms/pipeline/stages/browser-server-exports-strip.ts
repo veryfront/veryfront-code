@@ -1016,25 +1016,23 @@ function isNamespace({ type }: Node): boolean {
   return type === "TSModuleDeclaration";
 }
 
-/** The names that functions, classes and blocks of `body` declare for themselves. */
-function localNames(body: Node[]): Set<string> {
-  const topLevel = body.flatMap((statement) => [statement, ...declarationsIn(statement)]);
-  const own = new Set<unknown>(
-    topLevel.flatMap((node) => [
-      node,
-      ...declaratorsOf(node),
-    ]),
-  );
-  const patterns: unknown[] = [];
+/** Every name written in `body`, also one that only a local of that name uses. */
+function namesWritten(body: Node[], excluded: WeakSet<Node>): Set<string> {
+  const written = new Set<string>();
+  const labels = new WeakSet<Node>();
   for (const statement of body) {
     walk(statement, (node) => {
-      if (Array.isArray(node.params)) patterns.push(...node.params);
-      if (node.type === "CatchClause") patterns.push(node.param);
-      const declares = /^(VariableDeclarator|(Function|Class)(Declaration|Expression))$/;
-      if (!own.has(node) && declares.test(node.type)) patterns.push(node.id);
+      const label = /MemberExpression$/.test(node.type)
+        ? node.property
+        : /(Property|Method)$/.test(node.type)
+        ? node.key
+        : undefined;
+      if (node.computed !== true && isNode(label)) labels.add(label);
+      const name = labels.has(node) || excluded.has(node) ? null : nodeName(node);
+      if (name && /^(JSX)?Identifier$/.test(node.type)) written.add(name);
     });
   }
-  return new Set(patterns.flatMap(boundNames));
+  return written;
 }
 
 /** A top-level declaration and the binding names / binding-id nodes it owns. */
@@ -1855,6 +1853,7 @@ function failOnAmbiguousCompilerNameHelperDuplicates(
   body: Node[],
   hookClosure: Set<string>,
   filePath: string | undefined,
+  seemedUsed: Set<string>,
 ): void {
   const duplicates = duplicateCompilerNameHelperBindings(body);
   const duplicateAliases = compilerNameHelpersWithDuplicateDefinePropertyAliases(body);
@@ -1870,10 +1869,15 @@ function failOnAmbiguousCompilerNameHelperDuplicates(
   const excluded = new WeakSet<Node>();
   for (const registration of compilerNameRegistrations(body)) excluded.add(registration.target);
   for (const candidate of candidates) excluded.add(candidate.target);
-  const referenced = moduleBindingsRead(body, excluded);
+  const { declarations, destructured } = analyzeModuleScopeDeclarations(body);
+  for (const { bindingIds } of [...declarations, ...destructured]) {
+    for (const id of bindingIds) excluded.add(id);
+  }
+  const used = new Set([...seemedUsed, ...namesWritten(body, excluded)]);
+  for (const name of moduleBindingsRead(body, excluded)) used.add(name);
 
   for (const candidate of candidates) {
-    if (hookClosure.has(candidate.targetName) && !referenced.has(candidate.targetName)) {
+    if (hookClosure.has(candidate.targetName) && !used.has(candidate.targetName)) {
       throw new ServerExportStripError(
         filePath,
         candidate.reason,
@@ -2078,7 +2082,6 @@ function moduleScopeDestructuringDecisions(
   pinned: Set<string>,
   filePath: string | undefined,
   mayDrop: (names: string[]) => boolean,
-  locals: Set<string>,
 ): Map<Node, DestructuringDisposition> {
   const destructuringDecisions = new Map<Node, DestructuringDisposition>();
   for (const decl of destructured) {
@@ -2091,8 +2094,7 @@ function moduleScopeDestructuringDecisions(
         trustedBindings,
       ),
       pinned,
-      dropUnread: mayDrop([...decl.analysis.possibleNames]) ||
-        [...decl.analysis.possibleNames].some((name) => locals.has(name)),
+      dropUnread: mayDrop([...decl.analysis.possibleNames]),
     });
     if (disposition === "reject-initializer" || disposition === "reject-pattern") {
       throwUnsafeServerDestructuring(
@@ -2211,11 +2213,14 @@ function dropUnusedModuleScopeBindings(
 ): Node[] {
   let current = body;
   const trustedBindings = knownServerImportBindings(body);
+  // What only code under a name that is written elsewhere uses. Such a value can
+  // look used, so it is dropped once it proves unused and never fails the build.
+  const seemedUsed = new Set<string>();
 
   for (;;) {
     const { declarations: decls, destructured } = analyzeModuleScopeDeclarations(current);
     if (decls.length === 0 && destructured.length === 0) return current;
-    failOnAmbiguousCompilerNameHelperDuplicates(current, hookClosure, filePath);
+    failOnAmbiguousCompilerNameHelperDuplicates(current, hookClosure, filePath, seemedUsed);
 
     const excluded = new WeakSet<Node>();
 
@@ -2227,6 +2232,11 @@ function dropUnusedModuleScopeBindings(
     for (const registration of nameRegistrations) excluded.add(registration.target);
 
     const referenced = moduleBindingsRead(current, excluded);
+    for (const { bindingIds } of [...decls, ...destructured]) {
+      for (const id of bindingIds) excluded.add(id);
+    }
+    const written = namesWritten(current, excluded);
+    const seemsUsed = (name: string): boolean => written.has(name) || seemedUsed.has(name);
     const destructuringDecisions = moduleScopeDestructuringDecisions(
       destructured,
       referenced,
@@ -2234,8 +2244,7 @@ function dropUnusedModuleScopeBindings(
       trustedBindings,
       pinned,
       filePath,
-      mayDrop,
-      localNames(current),
+      (names) => mayDrop(names) || names.some(seemsUsed),
     );
 
     const { removableStatements, removableDeclarators, removedDecls } = planModuleScopeRemovals(
@@ -2252,8 +2261,10 @@ function dropUnusedModuleScopeBindings(
     // chain that only fed the hook (`const RAW = getEnv(); const TOKEN = RAW…`)
     // is pruned end to end while unrelated declarations stay outside it.
     for (const decl of removedDecls) {
+      const looksUsed = decl.names.some(seemsUsed);
       for (const name of freeReferencedIdentifiers(decl.declarator ?? decl.statement)) {
         hookClosure.add(name);
+        if (looksUsed) seemedUsed.add(name);
       }
     }
 
