@@ -430,11 +430,14 @@ describe("BareStrategy", () => {
     });
 
     it("applies an exact package.json pin to a bare SSR import", async () => {
+      const observed: string[] = [];
       const context = makeCtx({
         target: "ssr",
         dependencyPinningCacheKey: "on:snapshot-ssr-pin",
+        onDependencyResolutionObserved: ({ packageName }) => observed.push(packageName),
         dependencyPinningDependencies: {
           "react-resizable-panels": "2.1.7",
+          "@tanstack/react-query": "5.62.0",
           "date-fns": "3.6.0",
           lodash: "^4.17.0",
         },
@@ -442,6 +445,7 @@ describe("BareStrategy", () => {
       const afterPipeline = await rewriteImports(
         `import { Panel } from "react-resizable-panels";
 import { de } from "date-fns/locale";
+const query = import("@tanstack/react-query");
 import lodash from "lodash";`,
         context,
       );
@@ -450,8 +454,11 @@ import lodash from "lodash";`,
         afterPipeline,
         `import { Panel } from "https://esm.sh/react-resizable-panels@2.1.7?external=react&target=node";
 import { de } from "https://esm.sh/date-fns@3.6.0/locale?external=react&target=node";
+const query = import("https://esm.sh/@tanstack/react-query@5.62.0?external=react&target=node");
 import lodash from "lodash";`,
       );
+      // Only the range still needs the resolver, and it is reported once.
+      assertEquals(observed, ["lodash"]);
     });
 
     it("keeps import map, npm, server-only and flag-off SSR imports out of the package.json pin", () => {
