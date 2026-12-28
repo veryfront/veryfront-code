@@ -21,6 +21,8 @@ const MAX_SLOW_CHECKS = 4;
 /** Files without errors take less than a second per 1,000,000 characters. */
 const CHECK_TIMEOUT_MS = 5_000;
 const CHARACTERS_PER_MS = 250;
+/** Lets a check that ended while this process was busy still report its result. */
+const LATE_RESULT_MS = 500;
 const MAX_CHECK_MESSAGE = 16 * 1024;
 
 /** Every warning that esbuild 0.28 can report. */
@@ -229,7 +231,9 @@ export async function runCheck(run: CheckRun): Promise<string> {
         hasPlace = false;
         leavePlace();
       }, SLOW_CHECK_MS);
-      timeout = setTimeout(tooSlow, CHECK_TIMEOUT_MS + run.size / CHARACTERS_PER_MS);
+      timeout = setTimeout(() => {
+        timeout = setTimeout(tooSlow, LATE_RESULT_MS);
+      }, CHECK_TIMEOUT_MS + run.size / CHARACTERS_PER_MS);
       abort = () => resolve(undefined);
       signal?.addEventListener("abort", abort, { once: true });
       child.once("error", reject);

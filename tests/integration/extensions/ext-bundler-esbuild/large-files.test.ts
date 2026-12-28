@@ -638,6 +638,15 @@ describe("large generated files", () => {
     assertEquals(location, { file: "a.js", line: 2, column: 6, lineText: "" });
   });
 
+  it("accepts a check that ended while the process was busy", async () => {
+    const command = [Deno.execPath(), "eval", "console.log('done')"];
+    const check = runCheck({ command, args: [], size: 0, output: true });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const start = performance.now();
+    while (performance.now() - start < 5_500);
+    assertEquals(await check, "done\n");
+  });
+
   it("does not count a check that takes too long as an error in the source", async () => {
     const isAboutSource = async (work: () => Promise<unknown>) => {
       const error = await assertRejects(work);
