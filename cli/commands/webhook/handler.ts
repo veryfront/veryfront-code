@@ -50,7 +50,8 @@ export function toWebhookAgentOptions(
   const webhook = invocation.definition;
   if (webhook.target.kind !== "agent") return {};
   const conversationMode = webhook.target.conversationMode ??
-    webhook.agentMessage?.conversationMode;
+    // Webhooks written before 0.1.1296 set it on the message.
+    (webhook.agentMessage as { conversationMode?: string } | undefined)?.conversationMode;
   if (conversationMode === "existing") {
     throw INVALID_ARGUMENT.create({
       detail: "Local agent webhook runs cannot attach to an existing cloud conversation.",

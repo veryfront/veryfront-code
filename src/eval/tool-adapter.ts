@@ -1,3 +1,4 @@
+import { signalFields } from "#veryfront/utils/legacy-signal.ts";
 import type { Tool, ToolExecutionContext } from "#veryfront/tool/types.ts";
 import { isErroredToolExecutionResult } from "#veryfront/tool/result.ts";
 import { getRemoteToolProvenance } from "#veryfront/tool/remote-tool-provenance.ts";
@@ -38,7 +39,7 @@ export function createToolAdapter(tool: Tool, baseContext: ToolExecutionContext 
         runId: context.runId,
         toolCallId,
         // The runner aborts this when the case passes --record-timeout.
-        ...(context.signal ? { abortSignal: context.signal } : {}),
+        ...(context.signal ? { ...signalFields(context.signal) } : {}),
       });
     } catch (thrown) {
       // A remote tool returns its own error as a result, so whatever it throws is a

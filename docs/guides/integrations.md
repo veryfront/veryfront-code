@@ -345,7 +345,7 @@ the shell variables:
 import { createIntegrationClient, type IntegrationClientConnection } from "veryfront/integrations";
 
 const client = await createIntegrationClient({
-  apiBaseUrl: "<API_BASE_URL>",
+  apiUrl: "<API_BASE_URL>",
   authToken: "<TOKEN>",
   projectReference: "<PROJECT_SLUG>",
 });

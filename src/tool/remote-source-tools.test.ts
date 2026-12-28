@@ -115,7 +115,7 @@ describe("tool/remote-source-tools", () => {
         return [];
       },
       async executeTool(_toolName, _args, context) {
-        executedAbortSignal = context?.abortSignal;
+        executedAbortSignal = context?.signal;
         await context?.publishDataEvent?.({
           type: "tool-lifecycle",
           data: { phase: "started" },
@@ -138,7 +138,7 @@ describe("tool/remote-source-tools", () => {
     const result = await tools.search_docs?.execute(
       {},
       {
-        abortSignal: abortController.signal,
+        signal: abortController.signal,
         publishDataEvent,
       },
     );

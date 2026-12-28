@@ -67,7 +67,6 @@ export type {
   IntegrationClientContext,
   IntegrationClientTool,
   IntegrationConfig,
-  IntegrationConnectionStatus,
   IntegrationConnectionWaitOptions,
   IntegrationConnectionWaitOutcome,
   IntegrationConnectOptions,

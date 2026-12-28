@@ -1,6 +1,6 @@
 import type {
+  ConnectionStatus,
   IntegrationClient,
-  IntegrationConnectionStatus,
   IntegrationConnectionWaitOptions,
   IntegrationConnectionWaitOutcome,
 } from "./client-types.ts";
@@ -11,11 +11,22 @@ const INITIAL_POLL_DELAY_MS = 250;
 const MAX_POLL_DELAY_MS = 2000;
 
 /** UUIDs compare case-insensitively; the response validators accept either casing. */
-function identity(status: IntegrationConnectionStatus): { id?: string; generation?: string } {
+function identity(status: ConnectionStatus): { id?: string; generation?: string } {
+  // A baseline stored by a deployed project can use the ID names from before 0.1.1296.
+  const legacy = status as { connection_id?: string; connection_generation_id?: string };
   return {
-    id: (status.connection_id ?? status.connectionId)?.toLowerCase(),
-    generation: (status.connection_generation_id ?? status.connectionGenerationId)?.toLowerCase(),
+    id: (status.connectionId ?? legacy.connection_id)?.toLowerCase(),
+    generation: (status.connectionGenerationId ?? legacy.connection_generation_id)?.toLowerCase(),
   };
+}
+
+/** Deployed projects read the ID names from before 0.1.1296, which the types no longer declare. */
+function withLegacyIds(status: ConnectionStatus): ConnectionStatus {
+  return Object.freeze({
+    ...status,
+    connection_id: status.connectionId,
+    connection_generation_id: status.connectionGenerationId,
+  });
 }
 
 function delay(ms: number, signal: AbortSignal): Promise<void> {
@@ -35,11 +46,11 @@ function delay(ms: number, signal: AbortSignal): Promise<void> {
 
 /** @internal Implementation of `IntegrationClient.waitForConnection`. */
 export async function waitForIntegrationConnection(
-  client: Pick<IntegrationClient, "status" | "listConnections">,
+  client: Pick<IntegrationClient, "getConnectionStatus" | "listConnections">,
   integration: string,
   options: IntegrationConnectionWaitOptions,
 ): Promise<IntegrationConnectionWaitOutcome> {
-  const { scope, before, timeoutMs, abortSignal } = options;
+  const { scope, before, timeoutMs, signal: callerSignal } = options;
   if (scope !== "user" && scope !== "project") {
     throw new TypeError("Connection wait requires an explicit user or project scope");
   }
@@ -60,24 +71,24 @@ export async function waitForIntegrationConnection(
   if (before?.connected && (!baseline?.id || !baseline.generation)) {
     throw new TypeError("A connected baseline must include its connection id and generation");
   }
-  abortSignal?.throwIfAborted();
+  callerSignal?.throwIfAborted();
   // A disconnected baseline still names its row; the same id and generation is not new consent.
   const previous = baseline;
   const deadline = new AbortController();
   const timer = setTimeout(() => deadline.abort(), timeoutMs);
-  const signal = abortSignal ? AbortSignal.any([abortSignal, deadline.signal]) : deadline.signal;
+  const signal = callerSignal ? AbortSignal.any([callerSignal, deadline.signal]) : deadline.signal;
   const timedOut = { status: "timed_out", integration, scope } as const;
   let pollDelay = INITIAL_POLL_DELAY_MS;
   try {
     while (true) {
       try {
-        const status = await client.status(integration, scope, { abortSignal: signal });
+        const status = await client.getConnectionStatus(integration, scope, { signal });
         const current = identity(status);
         const replaced = !previous?.id || !previous.generation ||
           current.id !== previous.id || current.generation !== previous.generation;
         if (status.connected && current.id && current.generation && replaced) {
           for await (
-            const connection of client.listConnections(integration, { abortSignal: signal })
+            const connection of client.listConnections(integration, { signal })
           ) {
             if (
               connection.id.toLowerCase() === current.id &&
@@ -89,14 +100,14 @@ export async function waitForIntegrationConnection(
                 integration,
                 scope,
                 connection,
-                connection_status: status,
+                connection_status: withLegacyIds(status),
               };
             }
           }
         }
         await delay(pollDelay, signal);
       } catch (error) {
-        if (abortSignal?.aborted) throw abortSignal.reason;
+        if (callerSignal?.aborted) throw callerSignal.reason;
         if (deadline.signal.aborted) return timedOut;
         throw error;
       }

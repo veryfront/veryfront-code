@@ -22,7 +22,7 @@ describe("rendering/rsc/actions/helpers", () => {
     });
 
     it("should use custom ttl", () => {
-      const { setCookie } = generateCsrfToken({ ttlSec: 3600 });
+      const { setCookie } = generateCsrfToken({ ttlSeconds: 3600 });
       assertEquals(setCookie.includes("Max-Age=3600"), true);
     });
 

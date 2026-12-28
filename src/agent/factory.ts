@@ -1,3 +1,5 @@
+import { readSignal } from "#veryfront/utils/legacy-signal.ts";
+import type { RuntimeResolvedAgentConfig } from "./runtime-agent-config.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import {
   type NormalizedProjectKnowledgeScopeSelector,
@@ -244,7 +246,7 @@ function createAgentInstance(deps: AgentInstanceDeps): Agent {
           ),
           input.model,
           input.maxOutputTokens,
-          input.abortSignal,
+          readSignal(input),
           {
             toolReplacements: input.tools,
             retainSkillLoaderTools: input.retainSkillLoaderTools,
@@ -285,7 +287,7 @@ function createAgentInstance(deps: AgentInstanceDeps): Agent {
             },
             input.model,
             input.maxOutputTokens,
-            input.abortSignal,
+            readSignal(input),
             { outputSchema: input.outputSchema },
           );
 
@@ -693,7 +695,7 @@ function createAgent<TOutput = never>(
   // The disabled-tools public config intentionally omits knowledge. Capture
   // its source declaration separately before normalizing the runtime view.
   const disabledSelector = config.tools === false ? observeSelector(authoredConfig) : undefined;
-  const publicConfig: ResolvedAgentConfig = {
+  const publicConfig: RuntimeResolvedAgentConfig = {
     ...config,
     ...(config.tools === false
       ? {

@@ -72,12 +72,12 @@ describe("interactive observed connection", () => {
         let reads = 0, stopped = 0, opens = 0;
         const client = {
           project: { id: "project", slug: "project" },
-          status: () =>
+          getConnectionStatus: () =>
             Promise.resolve({
               connected: true,
               integration: "github",
-              connection_id: "account",
-              connection_generation_id: reads++ === 0 || !changed ? "old" : "new",
+              connectionId: "account",
+              connectionGenerationId: reads++ === 0 || !changed ? "old" : "new",
             }),
           listConnections: async function* () {
             yield {
@@ -128,7 +128,7 @@ describe("interactive observed connection", () => {
     let reads = 0, stopped = 0;
     const client = {
       project: { id: "project" },
-      status: () => {
+      getConnectionStatus: () => {
         reads++;
         return Promise.resolve({ connected: false });
       },
@@ -170,17 +170,21 @@ describe("connection metadata propagation", () => {
       let reads = 0, connects = 0, stopped = 0, clock = 0;
       const client = {
         project: { id: "project", slug: "project" },
-        status: (_: string, _scope: string, readOptions?: { abortSignal?: AbortSignal }) => {
+        getConnectionStatus: (
+          _: string,
+          _scope: string,
+          readOptions?: { signal?: AbortSignal },
+        ) => {
           reads++;
           if (reads > 1 && outcome === "aborted") {
             controller.abort(new DOMException("cancelled", "AbortError"));
-            readOptions?.abortSignal?.throwIfAborted();
+            readOptions?.signal?.throwIfAborted();
           }
           return Promise.resolve({
             connected: true,
             integration: "github",
-            connection_id: "account",
-            connection_generation_id: reads >= 3 ? "new" : "old",
+            connectionId: "account",
+            connectionGenerationId: reads >= 3 ? "new" : "old",
           });
         },
         listConnections: async function* () {
@@ -239,7 +243,7 @@ describe("local consent launch deadline", () => {
     let clock = 0, opens = 0, stopped = 0;
     const client = {
       project: { id: "project" },
-      status: () => Promise.resolve({ connected: false }),
+      getConnectionStatus: () => Promise.resolve({ connected: false }),
       connect: async (_: string, input: IntegrationConnectOptions) => {
         await (input.redirectUri as () => Promise<string>)();
         clock = 2000;
@@ -283,7 +287,7 @@ describe("cancellable browser launch", () => {
       let stopped = 0, launcherStopped = false;
       const client = {
         project: { id: "project" },
-        status: () => Promise.resolve({ connected: false }),
+        getConnectionStatus: () => Promise.resolve({ connected: false }),
         connect: async (_: string, input: IntegrationConnectOptions) => {
           await (input.redirectUri as () => Promise<string>)();
           return {

@@ -1,3 +1,4 @@
+import { legacyFields } from "#veryfront/testing/legacy-fields.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { installMockFetch, restoreMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd";
@@ -12,11 +13,12 @@ import { withEnv } from "#veryfront/testing/deno-compat.ts";
 import { runWithVeryfrontCloudContext } from "#veryfront/provider/veryfront-cloud/context.ts";
 import {
   createRunsClient,
+  type ListRunEventsOptions,
   VeryfrontRunsClient,
   type VeryfrontRunsClientConfig,
 } from "./runs-client.ts";
 
-import type { CreateRunResponse } from "./schemas.ts";
+import type { CreateRunResponse, Run } from "./schemas.ts";
 
 let fetchCalls: Array<{ url: string; init?: RequestInit }> = [];
 let fetchResponses: Array<Response | (() => Response)> = [];
@@ -164,12 +166,9 @@ function namedRunCreators(
   };
 }
 
-/**
- * Read through the deprecated compatibility adapter, which these tests cover on
- * purpose: `get` is the flat-run surface whose title handling is under test.
- */
-function compatibilityRead(client: VeryfrontRunsClient, runId: string) {
-  return client.get(runId); // NOSONAR: the deprecated adapter is the surface under test.
+/** `get` still answers deployed projects with the flat run, though the types don't declare it. */
+function compatibilityRead(client: VeryfrontRunsClient, runId: string): Promise<Run> {
+  return (client as unknown as { get(runId: string): Promise<Run> }).get(runId);
 }
 
 describe("VeryfrontRunsClient", () => {
@@ -215,7 +214,10 @@ describe("VeryfrontRunsClient", () => {
       ] as const
     ) {
       mockFetch([jsonResponse({ ...makeRun(), trigger })]);
-      const run = await createTestClient().get("11111111-1111-4111-8111-111111111111");
+      const run = await compatibilityRead(
+        createTestClient(),
+        "11111111-1111-4111-8111-111111111111",
+      );
       assertEquals(run.trigger_kind, expected);
       assertEquals(run.trigger_id, trigger?.id ?? null);
     }
@@ -229,7 +231,7 @@ describe("VeryfrontRunsClient", () => {
         target: { type: "task", id: null },
       }),
     ]);
-    const run = await createTestClient().get("11111111-1111-4111-8111-111111111111");
+    const run = await compatibilityRead(createTestClient(), "11111111-1111-4111-8111-111111111111");
     assertEquals(run.metadata, { source_key: "archive" });
     assertEquals(run.target, null);
   });
@@ -244,7 +246,7 @@ describe("VeryfrontRunsClient", () => {
         },
       }),
     ]);
-    const run = await createTestClient().get("11111111-1111-4111-8111-111111111111");
+    const run = await compatibilityRead(createTestClient(), "11111111-1111-4111-8111-111111111111");
     assertEquals(run.error?.detail, { step: "ingest", retryable: false });
   });
 
@@ -353,7 +355,7 @@ describe("VeryfrontRunsClient", () => {
     mockFetch([jsonResponse(makeRun())]);
     const client = createTestClient({ apiUrl: "https://93.184.216.34/" });
 
-    await client.get("11111111-1111-4111-8111-111111111111");
+    await compatibilityRead(client, "11111111-1111-4111-8111-111111111111");
 
     assertEquals(
       call(0).url,
@@ -512,7 +514,7 @@ describe("VeryfrontRunsClient", () => {
       })),
     ]);
 
-    const run = await createTestClient().get("11111111-1111-4111-8111-111111111111");
+    const run = await compatibilityRead(createTestClient(), "11111111-1111-4111-8111-111111111111");
 
     assertEquals(run.kind, "task");
     assertEquals(run.target, "task:eval");
@@ -1233,7 +1235,7 @@ describe("VeryfrontRunsClient", () => {
     mockFetch([jsonResponse(makeRun())]);
     const client = createTestClient();
 
-    const run = await client.get("11111111-1111-4111-8111-111111111111");
+    const run = await compatibilityRead(client, "11111111-1111-4111-8111-111111111111");
 
     assertEquals(run.output, null);
     assertEquals(run.artifacts, []);
@@ -1258,7 +1260,7 @@ describe("VeryfrontRunsClient", () => {
 
     const events = await client.events(
       "11111111-1111-4111-8111-111111111111",
-      { afterEventId: 1, limit: 10 },
+      { ...legacyFields({ afterEventId: 1 }), limit: 10 },
     );
 
     assertEquals(events.data[0]?.event_type, "RUN_STARTED");
@@ -1272,7 +1274,9 @@ describe("VeryfrontRunsClient", () => {
 
   it("sends afterEventId 0 as an ascending page without a cursor", async () => {
     mockFetch([jsonResponse({ data: [], page_info: { next: null } })]);
-    await createTestClient().events("11111111-1111-4111-8111-111111111111", { afterEventId: 0 });
+    await createTestClient().events("11111111-1111-4111-8111-111111111111", {
+      afterEventId: 0,
+    } as ListRunEventsOptions);
     const query = new URL(call(0).url).searchParams;
     assertEquals(query.get("cursor"), null);
     assertEquals(query.get("sort_order"), "asc");
@@ -1282,7 +1286,10 @@ describe("VeryfrontRunsClient", () => {
   it("rejects an afterEventId that is not a non-negative integer before fetching", async () => {
     for (const afterEventId of [-1, 1.5, Number.NaN]) {
       await assertRejects(
-        () => createTestClient().events("11111111-1111-4111-8111-111111111111", { afterEventId }),
+        () =>
+          createTestClient().events("11111111-1111-4111-8111-111111111111", {
+            afterEventId,
+          } as ListRunEventsOptions),
         Error,
         "afterEventId must be a non-negative integer.",
       );
@@ -1339,7 +1346,7 @@ describe("VeryfrontRunsClient", () => {
       () =>
         createTestClient().events(
           "11111111-1111-4111-8111-111111111111",
-          { cursor: "7", afterEventId: 0 },
+          { cursor: "7", ...legacyFields({ afterEventId: 0 }) },
         ),
       Error,
       "Use cursor or afterEventId, not both.",
@@ -1374,7 +1381,7 @@ describe("VeryfrontRunsClient", () => {
       },
       async () => {
         const client = new VeryfrontRunsClient();
-        await client.get("11111111-1111-4111-8111-111111111111");
+        await compatibilityRead(client, "11111111-1111-4111-8111-111111111111");
       },
     );
 
@@ -1399,14 +1406,14 @@ describe("VeryfrontRunsClient", () => {
           async () => {
             const unpaired = new VeryfrontRunsClient();
             await assertRejects(
-              () => unpaired.get("11111111-1111-4111-8111-111111111111"),
+              () => compatibilityRead(unpaired, "11111111-1111-4111-8111-111111111111"),
               Error,
               "Runs auth not configured",
             );
 
             const requestScoped = new VeryfrontRunsClient();
             requestScoped.setRequestToken("request-token");
-            await requestScoped.get("11111111-1111-4111-8111-111111111111");
+            await compatibilityRead(requestScoped, "11111111-1111-4111-8111-111111111111");
           },
         );
       },
@@ -1428,7 +1435,7 @@ describe("VeryfrontRunsClient", () => {
     });
 
     await assertRejects(
-      () => client.get("11111111-1111-4111-8111-111111111111"),
+      () => compatibilityRead(client, "11111111-1111-4111-8111-111111111111"),
       Error,
       "Outbound network egress blocked for internal host",
     );
@@ -1447,7 +1454,7 @@ describe("VeryfrontRunsClient", () => {
       return "https://project-controlled.example";
     };
     try {
-      await createTestClient().get("11111111-1111-4111-8111-111111111111");
+      await compatibilityRead(createTestClient(), "11111111-1111-4111-8111-111111111111");
     } finally {
       String.prototype.replace = originalReplace;
     }

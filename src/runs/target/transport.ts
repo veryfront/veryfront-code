@@ -1,6 +1,7 @@
 /**
  * Canonical Veryfront API transport for the Runs SDK, configured with one options object.
  */
+import { type ApiConnection, readApiConnection } from "#veryfront/api/connection.ts";
 import {
   createCanonicalVeryfrontApiTransport,
   type TransportRetryConfig,
@@ -8,11 +9,7 @@ import {
 } from "#veryfront/platform/adapters/veryfront-api-transport.ts";
 
 /** Options for {@link createRunsApiTransport}. */
-export interface RunsApiTransportOptions {
-  /** API origin, for example `https://api.veryfront.com`. */
-  baseUrl: string;
-  /** Returns the credential for each request: a user token, a run execution token or a project API key. */
-  getToken: () => string;
+export interface RunsApiTransportOptions extends ApiConnection {
   /**
    * How the credential is sent: `bearer` (default) as `Authorization: Bearer`, `api-key` as
    * `X-API-Key`, or `none` for anonymous operations.
@@ -35,9 +32,10 @@ const DEFAULT_RUNS_API_RETRY: TransportRetryConfig = {
 export function createRunsApiTransport(
   options: RunsApiTransportOptions,
 ): VeryfrontApiTransport<unknown> {
+  const { baseUrl, getToken } = readApiConnection(options);
   return createCanonicalVeryfrontApiTransport(
-    options.baseUrl,
-    options.getToken,
+    baseUrl,
+    getToken,
     options.retry ?? DEFAULT_RUNS_API_RETRY,
     undefined,
     options.authMode,

@@ -1,3 +1,4 @@
+import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import { withSpan, withSpanSync } from "#veryfront/observability/tracing/otlp-setup.ts";
 import {
   readRegisteredMcpServer,
@@ -1842,7 +1843,7 @@ function createRemoteMCPToolSourceWithFetch(
           ...(Object.keys(params).length > 0 ? { params } : {}),
         },
         requestFetch: getRequestFetch(endpoint),
-        signal: context?.abortSignal,
+        signal: readSignal(context),
         maxBytes: MAX_REMOTE_MCP_TOOL_LIST_RESPONSE_BYTES,
         operation: cursor === undefined ? "discovery" : "discovery-page",
         runId: context?.runId,
@@ -1904,7 +1905,7 @@ function createRemoteMCPToolSourceWithFetch(
         requestFetch: ready && transport === guardedOutboundFetch
           ? (url, init) => guardedOutboundFetchWithUploadObserver(url, init, ready)
           : transport,
-        signal: context?.abortSignal,
+        signal: readSignal(context),
         maxBytes: MAX_REMOTE_MCP_CALL_RESPONSE_BYTES,
         operation: "execution",
         runId: context?.runId,

@@ -474,7 +474,7 @@ describe("createCachedVeryfrontApiToolVisibility", () => {
     const { source, fetches } = profileSource({
       onFetch: async (context) => {
         if (fetches() === 1) await gate;
-        context?.abortSignal?.throwIfAborted();
+        context?.signal?.throwIfAborted();
       },
     });
     const filter = createFilter();
@@ -483,7 +483,7 @@ describe("createCachedVeryfrontApiToolVisibility", () => {
       source,
       toolDefinitions: tools,
       projectId: "project-1",
-      context: { abortSignal: controller.signal },
+      context: { signal: controller.signal },
     });
     const waiting = filter({ source, toolDefinitions: tools, projectId: "project-1" });
     controller.abort(new Error("step cancelled"));

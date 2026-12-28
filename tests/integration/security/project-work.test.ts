@@ -191,6 +191,7 @@ workerSuite("project work in a project worker", () => {
       "publishDataEvent",
       "requestToolApproval",
       "runId",
+      "signal",
       "toolCallId",
     ]);
     // A run's calls share the module, so state a tool keeps lasts between them.

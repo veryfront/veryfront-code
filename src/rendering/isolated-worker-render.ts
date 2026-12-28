@@ -20,9 +20,11 @@ import type {
 } from "#veryfront/security/sandbox/worker-types.ts";
 import type { DataWorkerAdmission } from "#veryfront/data/server-data-fetcher.ts";
 import type { PreparedRenderModule } from "#veryfront/routing/api/module-loader/loader.ts";
-import { UNSUPPORTED_RENDER_IMPORT_PREFIX } from "#veryfront/routing/api/module-loader/worker-render-plugin.ts";
+import { UNSUPPORTED_RENDER_PREFIX } from "#veryfront/routing/api/module-loader/isolated-page-entry.ts";
 import { TimeoutError, withTimeoutThrow } from "./utils/stream-utils.ts";
 
+/** How the worker reports router or page context values it cannot receive. */
+const INVALID_RENDER_DATA = "Invalid worker request render data";
 /** How the worker reports a prepared module that failed to evaluate. */
 const MODULE_LOAD_FAILURE = "Prepared API route module import failed";
 const PREPARED_MODULE_CAPACITY_MESSAGE = "prepared-module retention capacity";
@@ -65,10 +67,10 @@ export async function ensureIsolatedSsrRendererProvider(): Promise<void> {
  */
 export function unsupportedImportRefusal(error: unknown): Error | undefined {
   const message = error instanceof Error ? error.message : String(error);
-  const unsupported = message.indexOf(UNSUPPORTED_RENDER_IMPORT_PREFIX);
+  const unsupported = message.indexOf(UNSUPPORTED_RENDER_PREFIX);
   if (unsupported === -1) return undefined;
   // "Isolated page rendering does not support <what> yet": name <what>.
-  const feature = message.slice(unsupported + UNSUPPORTED_RENDER_IMPORT_PREFIX.length)
+  const feature = message.slice(unsupported + UNSUPPORTED_RENDER_PREFIX.length)
     .replace(/ yet[\s\S]*$/, "").trim();
   return isolatedRenderUnsupported(feature);
 }
@@ -230,9 +232,14 @@ export async function renderPreparedModuleInWorker(
   throwIfAborted(signal);
   if (response.type === "error") {
     const { message } = response.error;
+    if (message === INVALID_RENDER_DATA) {
+      throw isolatedRenderUnsupported("frontmatter values other than plain data");
+    }
     // The module never loaded, so no component threw: a server error, which
     // the route's error component does not present.
     if (message.startsWith(MODULE_LOAD_FAILURE)) {
+      const refusal = unsupportedImportRefusal(message);
+      if (refusal !== undefined) throw refusal;
       throw new Error(`The page failed to load${message.slice(MODULE_LOAD_FAILURE.length)}`);
     }
     // The component threw while rendering: an application error, as on the host.

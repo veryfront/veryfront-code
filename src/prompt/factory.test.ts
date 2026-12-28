@@ -291,7 +291,7 @@ describe("prompt factory", () => {
       });
 
       await assertRejects(
-        () => p.getContent({}, { abortSignal: controller.signal }),
+        () => p.getContent({}, { signal: controller.signal }),
         DOMException,
         "Prompt rendering aborted",
       );
@@ -311,14 +311,14 @@ describe("prompt factory", () => {
         },
       });
       const rendering = p.getContent({}, {
-        abortSignal: controller.signal,
+        signal: controller.signal,
         deadline,
       });
 
       const context = await started.promise;
       assertEquals(context?.deadline, deadline);
       assertNotStrictEquals(
-        context?.abortSignal,
+        context?.signal,
         controller.signal,
         "a deadline and caller abort share a derived signal",
       );
@@ -329,7 +329,7 @@ describe("prompt factory", () => {
         DOMException,
         "Prompt rendering aborted",
       );
-      assertStrictEquals(context?.abortSignal?.aborted, true);
+      assertStrictEquals(context?.signal?.aborted, true);
     });
 
     it("should reject generated content completed after its absolute deadline", async () => {
@@ -357,7 +357,7 @@ describe("prompt factory", () => {
         assertEquals(invoked, true, "the generator crossed the live deadline");
         assertEquals(error.name, "TimeoutError");
         assertEquals(
-          context?.abortSignal?.aborted,
+          context?.signal?.aborted,
           false,
           "the inert timer did not supply the deadline rejection",
         );
@@ -387,7 +387,7 @@ describe("prompt factory", () => {
       const p = prompt({ id: "aborted", description: "desc", content: "Hello" });
 
       const error = await assertRejects(
-        () => p.getContent({}, { abortSignal: AbortSignal.abort() }),
+        () => p.getContent({}, { signal: AbortSignal.abort() }),
         DOMException,
       );
       assertEquals(
@@ -419,7 +419,7 @@ describe("prompt factory", () => {
         },
       });
 
-      const pending = p.getContent({}, { abortSignal: controller.signal });
+      const pending = p.getContent({}, { signal: controller.signal });
       await withTestTimeout(generateCalled, "prompt generator start signal");
       controller.abort();
       releaseGenerator?.();

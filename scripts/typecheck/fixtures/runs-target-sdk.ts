@@ -11,8 +11,8 @@ type Run = RunsContractComponents["schemas"]["Run"];
 
 const runs = createRunsSdk({
   transport: createRunsApiTransport({
-    baseUrl: "https://api.veryfront.com",
-    getToken: () => "<TOKEN>",
+    apiUrl: "https://api.veryfront.com",
+    authToken: "<TOKEN>",
     authMode: "api-key",
   }),
 });

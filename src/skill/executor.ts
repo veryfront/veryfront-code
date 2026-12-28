@@ -672,8 +672,7 @@ class CloudScriptExecutor implements SkillScriptExecutor {
       sandboxCredential
         ? {
           apiUrl: sandboxCredential.apiUrl,
-          authToken: sandboxCredential.authToken,
-          getAuthToken: () => requireVerifiedSkillScriptExecutionCredential().authToken,
+          authToken: () => requireVerifiedSkillScriptExecutionCredential().authToken,
           projectReference: sandboxCredential.projectId,
           signal: input.abortSignal,
         }
