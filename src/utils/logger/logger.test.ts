@@ -1761,7 +1761,7 @@ describe("logger", () => {
 
         assertEquals(componentCalls.count(), 1);
         assertEquals(entries.map((entry) => entry.message), ["emitted error"]);
-        assertEquals(entries[0]?.requestId, "req-enabled");
+        assertEquals(entries[0]?.request_id, "req-enabled");
       } finally {
         console.error = originalError;
         unsubscribe();

@@ -39,14 +39,13 @@ export function memoizeFrameworkProviderSources(
 ): () => Promise<FrameworkProviderSources> {
   let cached: Promise<FrameworkProviderSources> | undefined;
   return () => {
-    if (!cached) {
-      const pending = read();
-      cached = pending;
-      pending.catch(() => {
-        if (cached === pending) cached = undefined;
-      });
-    }
-    return cached;
+    if (cached !== undefined) return cached;
+    const pending = read();
+    cached = pending;
+    pending.catch(() => {
+      if (cached === pending) cached = undefined;
+    });
+    return pending;
   };
 }
 
