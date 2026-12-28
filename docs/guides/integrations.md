@@ -123,6 +123,10 @@ override is needed, and other outbound requests keep their existing restrictions
 
 ### Discover the tool
 
+Use `veryfront integration get gmail --project "$VERYFRONT_PROJECT"` to read
+its description, setup step titles, environment variable names and tool count.
+Add `--json` for full catalog details, including setup instructions and tool metadata.
+
 Tool discovery works before any connection exists. The response lists each
 tool's `name`, `description`, and `inputSchema`. Its `x-veryfront-project-id`
 header carries the project UUID that Veryfront resolved from the slug; the
@@ -816,10 +820,10 @@ For credential types, scopes, and recovery that apply to every provider, see
 Browse the built-in connector catalog to find supported integrations. Whether you can use one
 depends on its package release and runtime configuration.
 
-| State                   | Meaning                                                                                 | Decided by                                        |
-| ----------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------- |
-| Package-declared        | The package ships the connector template and lists its name.                            | The `veryfront` package version                   |
-| Environment-enabled     | The running process publishes the connector in its catalog, CLI, and MCP catalog tools. | Environment variables of that process             |
+| State               | Meaning                                                                                 | Decided by                            |
+| ------------------- | --------------------------------------------------------------------------------------- | ------------------------------------- |
+| Package-declared    | The package ships the connector template and lists its name.                            | The `veryfront` package version       |
+| Environment-enabled | The running process publishes the connector in its catalog, CLI, and MCP catalog tools. | Environment variables of that process |
 
 ### Package-declared
 
