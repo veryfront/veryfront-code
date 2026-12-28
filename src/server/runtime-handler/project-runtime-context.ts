@@ -240,12 +240,22 @@ export async function prepareProjectRequest(
   const identityHeadersTrusted = isProxyMode ? proxyTrusted === true : !standaloneProduction;
   const forwardedHeadersTrusted = proxyTrusted ??
     (getHostEnv("VERYFRONT_TRUST_FORWARDED_HEADERS") === "1");
-  const headers = extractRequestHeaders(req, url, proxyTrusted, identityHeadersTrusted);
+  const headers = extractRequestHeaders(
+    req,
+    url,
+    proxyTrusted,
+    identityHeadersTrusted,
+    !standaloneProduction,
+  );
   const requestContext = createRequestContext(req, {
     proxyTrusted: forwardedHeadersTrusted,
     allowHostTokenFallback: !isProxyMode,
   });
-  if (standaloneProduction) requestContext.mode = "production";
+  if (standaloneProduction) {
+    requestContext.mode = "production";
+    requestContext.branch = null;
+    requestContext.slug = headers.projectSlug ?? "";
+  }
 
   const hostHeader = getEffectiveRequestHost(req, url, forwardedHeadersTrusted);
   const previewIds = requestContext.mode === "preview"

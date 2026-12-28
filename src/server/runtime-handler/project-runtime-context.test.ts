@@ -348,7 +348,11 @@ describe("prepareProjectRequest", () => {
   it("keeps standalone production settings independent of forwarding", async () => {
     const req = new Request("http://runtime.internal/page", {
       headers: {
-        "x-forwarded-host": "demo.preview.localhost",
+        "x-forwarded-host": "demo--topic.preview.localhost",
+        "x-project-slug": "other",
+        "x-release-id": "rel-other",
+        "x-content-source-id": "source-other",
+        "x-project-path": "/other",
         "x-environment": "preview",
         "x-project-id": "project-id",
         "x-branch-id": "branch-id",
@@ -367,6 +371,12 @@ describe("prepareProjectRequest", () => {
         defaultEnvironment: "production",
       });
       assertEquals(prepared.requestContext.mode, "production");
+      assertEquals(prepared.requestContext.branch, null);
+      assertEquals(prepared.headers.releaseId, undefined);
+      assertEquals(prepared.headers.contentSourceId, undefined);
+      assertEquals(prepared.headers.projectPath, undefined);
+      assertEquals(prepared.headers.projectSlug === "other", false);
+      assertEquals(prepared.requestContext.slug, prepared.headers.projectSlug ?? "");
       assertEquals(prepared.headers.environment, undefined);
       assertEquals(prepared.headers.projectId, undefined);
       assertEquals(prepared.headers.branchId, undefined);
@@ -376,7 +386,7 @@ describe("prepareProjectRequest", () => {
       assertEquals(prepared.headers.environmentName, undefined);
       assertEquals(
         prepared.loggerFacts.domain,
-        forwarding === "1" ? "demo.preview.localhost" : "runtime.internal",
+        forwarding === "1" ? "demo--topic.preview.localhost" : "runtime.internal",
       );
     }
   });

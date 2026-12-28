@@ -116,27 +116,25 @@ export function extractRequestHeaders(
   url: URL,
   proxyTrusted?: boolean,
   identityHeadersTrusted = proxyTrusted === true,
+  directMetadataTrusted = true,
 ): RequestHeaders {
   const host = getEffectiveHost(req, url, proxyTrusted);
   const parsedDomain = parseProjectDomain(host);
-  const projectSlugHeader = normalizeIdentityLabel(req.headers.get("x-project-slug"));
+  const projectSlugHeader = directMetadataTrusted
+    ? normalizeIdentityLabel(req.headers.get("x-project-slug"))
+    : undefined;
   // The Veryfront proxy sends the resolved mode in a header on both HTTP
   // and WebSocket hops. Standalone forwarding only affects host resolution.
   const environment = proxyTrusted === true
     ? req.headers.get("x-environment") ?? undefined
     : undefined;
 
-  // `x-release-id`, `x-content-source-id`, and `x-project-path` are read
-  // without the identity-trust gate deliberately: local single-project and
-  // eval flows supply them directly, `x-project-path` is re-guarded by the
-  // adapter factory behind the same proxy trust check, and proxy mode rejects
-  // every untrusted request outright in createProxyGuard before these values
-  // can select tenant identity. Do not add tenant-identity headers here
-  // without gating them on identityHeadersTrusted.
+  // Local and eval callers supply direct metadata. A configured standalone
+  // production listener uses operator settings instead of request metadata.
   return {
     projectSlug: projectSlugHeader ?? parsedDomain.slug ?? undefined,
     projectId: identityHeadersTrusted ? req.headers.get("x-project-id") ?? undefined : undefined,
-    releaseId: req.headers.get("x-release-id") ?? undefined,
+    releaseId: directMetadataTrusted ? req.headers.get("x-release-id") ?? undefined : undefined,
     branchId: identityHeadersTrusted ? req.headers.get("x-branch-id") ?? undefined : undefined,
     branchName: identityHeadersTrusted
       ? normalizeIdentityLabel(decodeIdentityHeaderValue(req.headers.get("x-branch-name")))
@@ -152,8 +150,10 @@ export function extractRequestHeaders(
       ? parseIdentityLabelHeader(req.headers.get("x-environment-name"))
       : undefined,
     token: undefined, // Extracted separately from request context
-    contentSourceId: req.headers.get("x-content-source-id") ?? undefined,
-    projectPath: req.headers.get("x-project-path") ?? undefined,
+    contentSourceId: directMetadataTrusted
+      ? req.headers.get("x-content-source-id") ?? undefined
+      : undefined,
+    projectPath: directMetadataTrusted ? req.headers.get("x-project-path") ?? undefined : undefined,
   };
 }
 
