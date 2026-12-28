@@ -1,7 +1,7 @@
 import "../../_helpers/context.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { getAdapter } from "#veryfront/platform/adapters/detect.ts";
+import { runtime } from "#veryfront/platform/adapters/detect.ts";
 import { createAdapter } from "#veryfront/platform/adapters/fs/veryfront/adapter.test-helpers.ts";
 import { wrapFSAdapter } from "#veryfront/platform/adapters/fs/wrapper.ts";
 import { ApiHandlerWrapper } from "#veryfront/server/handlers/request/api/index.ts";
@@ -93,7 +93,7 @@ async function withSite(
     projectDir,
     projectSlug,
     projectId: projectSlug,
-    adapter: { ...await getAdapter(), fs: wrapFSAdapter(adapter) },
+    adapter: { ...await runtime.get(), fs: wrapFSAdapter(adapter) },
     securityConfig: null,
     config: { router },
     isLocalProject: false,
@@ -114,9 +114,8 @@ async function withSite(
         const { response } = await handler.handle(req, ctx);
         if (!response) continue;
         const body = await response.text();
-        const shown = (body.match(/Page (guide|literal|item)/) ??
-          body.match(/(?:app|pages)\/guide/))?.[0];
-        return `${response.status} ${shown ?? "none"}`;
+        const shown = /Page (guide|literal|item)/.exec(body) ?? /(?:app|pages)\/guide/.exec(body);
+        return `${response.status} ${shown?.[0] ?? "none"}`;
       }
       return "404 none";
     });
