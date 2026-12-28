@@ -159,11 +159,12 @@ interface WireEnvironmentDeployment {
   } | null;
 }
 
-interface WireEnvironment {
+export interface WireEnvironment {
   id: string;
   name: string;
   protected: boolean;
   project_id?: string;
+  hostname?: string | null;
   deployment?: WireEnvironmentDeployment | null;
   active_deployment?: {
     id: string;
@@ -197,7 +198,7 @@ interface WireDeployment {
 interface ListEnvironmentsResponse {
   data: WireEnvironment[];
   page_info?: {
-    next?: string;
+    next?: string | null;
   };
 }
 
@@ -310,6 +311,30 @@ function getErrorStatus(error: unknown): number | undefined {
   return typeof status === "number" ? status : undefined;
 }
 
+/** Yield the environment records as served, following all cursor pages. */
+export async function* readEnvironments(
+  client: Pick<ApiClient, "get">,
+  reference: string,
+  name?: string,
+  signal?: AbortSignal,
+): AsyncIterable<WireEnvironment> {
+  let cursor: string | null | undefined;
+  do {
+    signal?.throwIfAborted();
+    const params: Record<string, string> = { limit: "100" };
+    if (name !== undefined) params.name = name;
+    if (cursor) params.cursor = cursor;
+
+    const response = await client.get<ListEnvironmentsResponse>(
+      `/projects/${reference}/environments`,
+      params,
+      signal ? { signal, retryPolicy: "none" } : undefined,
+    );
+    yield* response.data;
+    cursor = response.page_info?.next;
+  } while (cursor);
+}
+
 export function createHttpDeployControlPlane(
   config: ResolvedConfig,
   client: ApiClient = createApiClient(config),
@@ -357,30 +382,15 @@ export function createHttpDeployControlPlane(
     },
 
     async getEnvironment(reference, name, signal) {
-      let cursor: string | undefined;
       let match: WireEnvironment | undefined;
       let count = 0;
 
-      do {
-        signal?.throwIfAborted();
-        const params: Record<string, string> = { limit: "100", name };
-        if (cursor) params.cursor = cursor;
-
-        const response = await client.get<ListEnvironmentsResponse>(
-          `/projects/${reference}/environments`,
-          params,
-          signal ? { signal, retryPolicy: "none" } : undefined,
-        );
-
-        // Older APIs can ignore the filter. Check every page before choosing a target.
-        for (const environment of response.data) {
-          if (environment.name !== name) continue;
-          match = environment;
-          count++;
-        }
-
-        cursor = response.page_info?.next;
-      } while (cursor);
+      // Older APIs can ignore the filter. Check every page before choosing a target.
+      for await (const environment of readEnvironments(client, reference, name, signal)) {
+        if (environment.name !== name) continue;
+        match = environment;
+        count++;
+      }
 
       if (count > 1) {
         const quotedName = JSON.stringify(name);

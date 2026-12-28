@@ -4,7 +4,20 @@ import "#veryfront/schemas/_test-setup.ts";
 // needs a real cache directory, a real project directory and the esbuild
 // child process, none of which belong at the unit boundary.
 
-import { assertEquals, assertExists } from "#veryfront/testing/assert.ts";
+import { getLocalReactVersions } from "#veryfront/platform/compat/react-paths.ts";
+import {
+  getProjectReact,
+  resetReactCache,
+} from "#veryfront/react/compat/ssr-adapter/server-loader.ts";
+import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
+import { getErrorCollector } from "#veryfront/observability/error-collector.ts";
+import {
+  assertEquals,
+  assertExists,
+  assertRejects,
+  assertStrictEquals,
+  assertStringIncludes,
+} from "#veryfront/testing/assert.ts";
 import { afterAll, describe, it } from "#veryfront/testing/bdd.ts";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
 import {
@@ -105,6 +118,85 @@ describe("esm-module-loader/loader loadModuleESM", () => {
       "loaded-through-loader",
       "the loader must evaluate the compiled program and return its module namespace",
     );
+  });
+
+  it("reports a missing MDX import once and stops before evaluating the page", async () => {
+    const errors: string[] = [];
+    const unsubscribe = getErrorCollector().subscribe((error) => errors.push(error.message));
+    try {
+      const missing = `file:///project/lib/missing-${crypto.randomUUID()}`;
+      const failure = await assertRejects(
+        () =>
+          loadCompiledModule(`
+            import Counter from "${missing}";
+            export default function MDXContent() { return Counter(); }
+          `),
+        Error,
+        "Module not found",
+      );
+      assertStringIncludes(failure.message, missing);
+      assertEquals(errors.length, 1);
+      assertExists(errors[0]);
+      assertStringIncludes(errors[0], "Module not found");
+      assertEquals(errors[0].includes("useState"), false);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("shares the SSR hook dispatcher with a TSX component imported by file URL", async () => {
+    const dir = await makeTempDir({ prefix: "vf-mdx-hook-" });
+    const path = join(dir, "Counter.tsx");
+    const adapter = await getLocalAdapter();
+    try {
+      await writeTextFile(
+        path,
+        `
+          import { useState } from "react";
+          export function Counter() { return useState(0)[0]; }
+          export const hook = useState;
+        `,
+      );
+      // Each cached React module exports a distinct function. Loading the same
+      // source for another version must also select a new component artifact.
+      const localVersion = getLocalReactVersions().react;
+      const versions = localVersion ? [localVersion] : ["19.1.1", "19.2.4"];
+      await runWithCacheDir(dir, () =>
+        withMockFetch(
+          () =>
+            Promise.resolve(
+              new Response(
+                "export const useState = value => [value]; export default { useState };",
+                { headers: { "content-type": "application/javascript" } },
+              ),
+            ),
+          async () => {
+            for (const reactVersion of versions) {
+              const react = await getProjectReact(reactVersion);
+              const mod = await loadModuleESM(
+                `export { Counter as default, hook } from "file://${path}";`,
+                {
+                  moduleCache: new LRUCache({ maxEntries: 10 }),
+                  adapter,
+                  projectId: "mdx-hook",
+                  projectDir: dir,
+                  projectSlug: "mdx-hook",
+                  contentSourceId: "release-1",
+                  reactVersion,
+                  esmCacheDir: dir,
+                },
+              );
+              assertExists(react.useState);
+              assertStrictEquals(mod.hook, react.useState);
+            }
+          },
+        ));
+    } finally {
+      resetReactCache();
+      __jsxCacheInternals.cancelScheduledJsxCachePrunes();
+      await __jsxCacheInternals.waitForJsxCacheMaintenance();
+      await remove(dir, { recursive: true });
+    }
   });
 
   it("recovers a lazy JSX artifact after the real parent loader releases its scope", async () => {

@@ -140,6 +140,84 @@ function shellFailureDiagnostics(
   }\nstderr:\n${bound(sanitize(decoder.decode(output.stderr)))}`;
 }
 
+describe("stable root publication", () => {
+  for (
+    const scenario of [
+      "available",
+      "missing",
+      "missing-optional",
+      "wrong-name",
+      "lookup-failed",
+      "wrong-version",
+      "wrong-pin",
+    ]
+  ) {
+    it(`stable root publication checks pinned extensions: ${scenario}`, async () => {
+      await withTempDir(async (stateDir) => {
+        const root = `${stateDir}/npm`;
+        await Deno.mkdir(root);
+        await Deno.writeTextFile(
+          `${root}/package.json`,
+          JSON.stringify({
+            name: "veryfront",
+            dependencies: {
+              "@veryfront/ext-yaml": scenario === "wrong-pin"
+                ? "0.1.1"
+                : "0.1.0",
+            },
+            optionalDependencies: { "@veryfront/ext-parser-babel": "0.1.0" },
+          }),
+        );
+        const log = `${stateDir}/log`;
+        await Deno.writeTextFile(log, "");
+        const output = await runBash(
+          [
+            "set -euo pipefail",
+            'source "$SCRIPT_PATH"',
+            "verify_npm_compatibility_artifact() { :; }",
+            'package_dirs() { echo "$ROOT"; }',
+            "canonical_tarball_for_package_dir() { echo package.tgz; }",
+            'publish_npm_package_with_retry() { echo publish >> "$LOG"; }',
+            "wait_for_stable_npm_git_heads() { :; }",
+            "fetch_npm_abbreviated_packument() {",
+            '  echo "lookup:$1" >> "$LOG"',
+            '  if [ "$SCENARIO" = lookup-failed ]; then return 1; fi',
+            `  if [ "$SCENARIO" = missing ]; then echo '{"versions":{}}'; return; fi`,
+            `  if [ "$SCENARIO" = missing-optional ] && [ "$1" = @veryfront/ext-parser-babel ]; then echo '{"versions":{}}'; return; fi`,
+            '  if [ "$SCENARIO" = wrong-name ]; then set -- @veryfront/ext-other; fi',
+            '  version=0.1.0; if [ "$SCENARIO" = wrong-version ]; then version=0.1.1; fi',
+            `  jq -n --arg name "$1" --arg version "$version" '{versions:{"0.1.0":{name:$name,version:$version}}}'`,
+            "}",
+            "run_release_publish",
+          ].join("\n"),
+          {
+            ROOT: root,
+            LOG: log,
+            SCENARIO: scenario,
+            VERSION: "0.1.0",
+            GITHUB_SHA: "expected-head",
+            NPM_PACK_DIR: "artifact",
+          },
+        );
+        const lines = (await Deno.readTextFile(log)).trim().split("\n");
+        assertEquals(
+          output.code,
+          scenario === "available" ? 0 : 1,
+          decoder.decode(output.stderr),
+        );
+        assertEquals(lines.includes("publish"), scenario === "available");
+        if (scenario === "available") {
+          assertEquals(lines, [
+            "lookup:@veryfront/ext-yaml",
+            "lookup:@veryfront/ext-parser-babel",
+            "publish",
+          ]);
+        }
+      });
+    });
+  }
+});
+
 describe("npm package publishing", () => {
   for (
     const [current, candidate, expectedTag] of [

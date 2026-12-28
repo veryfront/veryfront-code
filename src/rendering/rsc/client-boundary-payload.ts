@@ -1,6 +1,8 @@
 import type { RSCChildrenPayload, RSCNode } from "./types.ts";
 
 const PAYLOAD_VERSION = 1 as const;
+/** A server-authored host can own several client children without a wrapper. */
+export const CLIENT_BOUNDARY_FRAGMENT_REF = "veryfront:fragment";
 const MAX_PAYLOAD_DEPTH = 100;
 const NODE_TYPES = new Set<RSCNode["type"]>([
   "server",
@@ -52,7 +54,7 @@ async function materializeNode(
   runtime: ClientBoundaryElementRuntime,
   resolveClientComponent: ClientBoundaryComponentResolver,
 ): Promise<unknown> {
-  if (node.type === "html") return node.text ?? node.html ?? "";
+  if (node.type === "html") return node.value ?? node.text ?? node.html ?? "";
 
   const children = await materializeClientBoundaryChildren(
     node.children ?? [],
@@ -61,7 +63,7 @@ async function materializeNode(
   );
 
   if (node.type === "fragment" || (node.type === "server" && !node.component)) {
-    return runtime.createElement(runtime.Fragment, {}, ...children);
+    return runtime.createElement(runtime.Fragment, node.props ?? {}, ...children);
   }
 
   if (node.type === "server") {
@@ -88,6 +90,7 @@ function isRSCNode(value: unknown, depth: number): value is RSCNode {
   if (
     value.type === "html" && typeof value.html !== "string" && typeof value.text !== "string"
   ) return false;
+  if (value.value !== undefined && !Number.isFinite(value.value)) return false;
   if (
     value.type === "client" &&
     typeof value.component !== "string"

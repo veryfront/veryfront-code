@@ -1,3 +1,4 @@
+import { usesServerClientBoundaries } from "#veryfront/rendering/rsc/server-jsx/config.ts";
 import { getModuleFetcherReactRuntimeIdentity } from "./react-runtime-identity.ts";
 /**
  * Process-wide single-flight for entry module fetches.
@@ -127,6 +128,7 @@ export async function getSharedModuleFetchKey(
     context.projectDir,
     context.isLocalProject === true,
     context.dev === true,
+    usesServerClientBoundaries(context.dependencyPinningSource),
     identity.reactVersion,
     await identity.scope,
     context.dependencyPinningCacheKey ?? "off",

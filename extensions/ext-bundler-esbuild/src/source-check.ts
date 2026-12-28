@@ -85,14 +85,8 @@ export function withoutWarnings(logOverride: unknown): Record<string, string> {
 
 /** The settings of a transform or build that decide how esbuild reads a file. */
 export interface CheckOptions {
-  loader?: unknown;
-  format?: unknown;
   target?: unknown;
-  platform?: unknown;
   supported?: unknown;
-  define?: unknown;
-  drop?: unknown;
-  dropLabels?: unknown;
   jsx?: unknown;
   jsxFactory?: unknown;
   jsxFragment?: unknown;
@@ -102,6 +96,15 @@ export interface CheckOptions {
   logOverride?: unknown;
   tsconfigRaw?: unknown;
 }
+
+/**
+ * The settings of a transform that a check leaves out. They decide how the
+ * output and the messages look, but not whether a file has an error.
+ */
+export const UNCHECKED_SETTINGS: ReadonlySet<string> = new Set(
+  ("absPaths color logLevel logLimit sourcefile banner charset footer legalComments lineLimit " +
+    "mangleCache sourceRoot sourcemap sourcesContent").split(" "),
+);
 
 function longestLine(code: string): number {
   let longest = 0;
@@ -181,6 +184,52 @@ export function parserArguments(options: CheckOptions): string[] {
   if (options.jsxSideEffects === true) args.push("--jsx-side-effects");
   args.push(...keyedArguments("supported", options.supported));
   add("tsconfig-raw", typeof tsconfigRaw === "object" ? JSON.stringify(tsconfigRaw) : tsconfigRaw);
+  return args;
+}
+
+/**
+ * The command line options for a transform. esbuild reports some errors only
+ * with certain settings, such as `minify`.
+ */
+export function compileArguments(options: Readonly<Record<string, unknown>>): string[] {
+  const args = parserArguments(options);
+  const texts = {
+    loader: "loader",
+    format: "format",
+    globalName: "global-name",
+    platform: "platform",
+  };
+  for (const [key, name] of Object.entries(texts)) {
+    if (typeof options[key] === "string") args.push(`--${name}=${options[key]}`);
+  }
+  const switches = {
+    ignoreAnnotations: "ignore-annotations",
+    keepNames: "keep-names",
+    minify: "minify",
+    minifyIdentifiers: "minify-identifiers",
+    minifySyntax: "minify-syntax",
+    minifyWhitespace: "minify-whitespace",
+  };
+  for (const [key, name] of Object.entries(switches)) {
+    if (options[key] === true) args.push(`--${name}`);
+  }
+  for (const [key, name] of [["mangleProps", "mangle-props"], ["reserveProps", "reserve-props"]]) {
+    const pattern = options[key!];
+    if (!(pattern instanceof RegExp)) continue;
+    const flags = pattern.flags && `(?${pattern.flags})`;
+    args.push(`--${name}=${flags}${pattern.source}`);
+  }
+  const { drop, dropLabels, mangleQuoted, pure } = options;
+  if (mangleQuoted !== undefined) args.push(`--mangle-quoted=${mangleQuoted}`);
+  // This keeps the check fast and doesn't change which errors it finds.
+  const treeShaking = options.minify === true || options.minifySyntax === true ||
+    options.treeShaking;
+  if (treeShaking !== undefined) args.push(`--tree-shaking=${treeShaking}`);
+  for (const name of (drop ?? []) as string[]) args.push(`--drop:${name}`);
+  for (const name of (pure ?? []) as string[]) args.push(`--pure:${name}`);
+  const labels = (dropLabels ?? []) as string[];
+  if (labels.length > 0) args.push(`--drop-labels=${labels.join(",")}`);
+  args.push(...keyedArguments("define", options.define));
   return args;
 }
 
@@ -358,20 +407,13 @@ export async function runCheck(run: CheckRun): Promise<string> {
 export async function checkSource(
   command: readonly string[],
   code: string,
-  options: CheckOptions,
+  options: Readonly<Record<string, unknown>>,
 ): Promise<void> {
-  const { loader, format, platform, define, drop, dropLabels, logOverride, sourcefile } = options as
-    & CheckOptions
-    & { sourcefile?: unknown };
-  const name = typeof loader === "string" ? loader : "js";
-  const args = [`--loader=${name}`, ...parserArguments(options)];
-  if (format !== undefined) args.push(`--format=${format}`);
-  if (platform !== undefined) args.push(`--platform=${platform}`);
-  args.push(...keyedArguments("define", define));
-  for (const name of (drop ?? []) as string[]) args.push(`--drop:${name}`);
-  const labels = (dropLabels ?? []) as string[];
-  if (labels.length > 0) args.push(`--drop-labels=${labels.join(",")}`);
-  args.push(...keyedArguments("log-override", withoutWarnings(logOverride)));
+  const { logOverride, sourcefile } = options;
+  const args = [
+    ...compileArguments({ ...options, loader: options.loader ?? "js" }),
+    ...keyedArguments("log-override", withoutWarnings(logOverride)),
+  ];
   const file = typeof sourcefile === "string" ? sourcefile : undefined;
   await runCheck({ command, args, code, size: code.length, file });
 }

@@ -794,6 +794,25 @@ describe("configSchema", () => {
     );
   });
 
+  it("accepts only a boolean for middleware.normalizeUrl", () => {
+    for (const normalizeUrl of [true, false]) {
+      const config = validateVeryfrontConfig({ middleware: { normalizeUrl } });
+      assertEquals(config.middleware?.normalizeUrl, normalizeUrl);
+    }
+    for (const normalizeUrl of ["true", "false", 1, 0, null, {}, "on"]) {
+      assertThrows(
+        () => validateVeryfrontConfig({ middleware: { normalizeUrl } }),
+        Error,
+        "Invalid veryfront.config at middleware.normalizeUrl:",
+      );
+    }
+    assertThrows(
+      () => validateVeryfrontConfig({ middleware: { normalizeURL: true } }),
+      Error,
+      "Invalid veryfront.config at middleware:",
+    );
+  });
+
   it("accepts bare package names in build.serverExternalPackages", () => {
     const config = validateVeryfrontConfig({
       build: {

@@ -7,6 +7,7 @@
  * @module module-system/react-loader/ssr-module-loader/ssr-cache-manager
  */
 
+import { usesServerClientBoundaries } from "#veryfront/rendering/rsc/server-jsx/config.ts";
 import { RUNTIME_VERSION } from "#veryfront/utils/version.ts";
 import { dirname } from "#veryfront/compat/path/index.ts";
 import { INVALID_ARGUMENT } from "#veryfront/errors";
@@ -73,9 +74,10 @@ export class SSRCacheManager {
       // an otherwise identical production compile. `dev` is already in
       // baseConfigHash; the request environment is not, so without this the two
       // would share a cache entry whenever they share a contentSourceId.
-      this.cachedConfigHash = this.options.mode === "preview"
-        ? `${withExternals}:preview`
+      const withRSC = usesServerClientBoundaries(this.options.dependencyPinningSource)
+        ? `${withExternals}:rsc-boundaries`
         : withExternals;
+      this.cachedConfigHash = this.options.mode === "preview" ? `${withRSC}:preview` : withRSC;
     }
     return this.cachedConfigHash;
   }

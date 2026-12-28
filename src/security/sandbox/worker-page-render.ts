@@ -135,6 +135,7 @@ export function composeIsolatedPage(
   if (registry) {
     const serverRenderContext = freeze({
       ...(render.nonce ? { nonce: render.nonce } : {}),
+      clientBoundaryScope: render.clientBoundaries ? "worker" : undefined,
       registerHeadPayload(payload: string): string {
         if (typeof payload !== "string") throw new TypeError("Head payload must be a string");
         const existing = registrations.get(payload);

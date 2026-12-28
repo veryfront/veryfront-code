@@ -504,6 +504,10 @@ export function createWorkerRenderPlugin(
         loader: "js",
       }));
 
+      build.onResolve({ filter: /^veryfront\/head\/jsx-runtime$/ }, () => ({
+        path: renderedFrameworkKey("veryfront/head")!,
+        namespace: FRAMEWORK_NAMESPACE,
+      }));
       build.onResolve({ filter: /^veryfront(?:\/|$)/ }, (args) => {
         const key = renderedFrameworkKey(args.path);
         if (key === undefined) return unsupported(`the framework import "${args.path}"`);

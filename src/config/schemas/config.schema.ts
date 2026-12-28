@@ -910,6 +910,8 @@ export const getVeryfrontConfigSchema = defineSchema((v) =>
       middleware: v
         .object({
           custom: v.array(v.any()).optional(),
+          /** Give root middleware one address for each page, however it was requested. */
+          normalizeUrl: v.boolean().optional(),
         })
         .partial()
         .strict()

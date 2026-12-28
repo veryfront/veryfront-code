@@ -284,6 +284,42 @@ describe("module-loader/module-transform-cache", () => {
     assertEquals(cacheKeys[1], cacheKeys[0]);
   });
 
+  it("isolates outer transform cache keys by client boundary source scope", async () => {
+    const cacheKeys: string[] = [];
+    const deps = createDeps({
+      getOrComputeTransform: async (key, compute) => {
+        cacheKeys.push(key);
+        return { code: await compute(), cacheHit: false };
+      },
+      transformToESM: (code) => Promise.resolve(code),
+    });
+    const baseInput = {
+      fileContent: "export const page = 1;",
+      filePath: "/project/app/page.tsx",
+      projectDir: "/project",
+      effectiveProjectId: "project-1",
+      mode: "production" as const,
+      reactVersion: "19.0.0",
+      runtimeScope: "runtime",
+      adapter: {} as RuntimeAdapter,
+      deps,
+    };
+    const source = (contentSourceId: string) => ({
+      projectDir: "/project",
+      projectId: "project-1",
+      serverClientBoundaries: true,
+      contentSourceId,
+    });
+
+    await transformModuleCodeWithCache({ ...baseInput, dependencyPinningSource: source("a") });
+    await transformModuleCodeWithCache({ ...baseInput, dependencyPinningSource: source("a") });
+    await transformModuleCodeWithCache({ ...baseInput, dependencyPinningSource: source("b") });
+
+    assertEquals(cacheKeys.length, 3);
+    assertEquals(cacheKeys[1], cacheKeys[0]);
+    assertEquals(cacheKeys[2] === cacheKeys[0], false);
+  });
+
   it("re-transforms cached code when HTTP bundle validation fails", async () => {
     let transformCalls = 0;
     let validatorCalls = 0;
