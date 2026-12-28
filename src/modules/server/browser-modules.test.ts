@@ -9,7 +9,7 @@ import { afterAll, describe, it } from "#veryfront/testing/bdd.ts";
 import { MAX_SERVABLE_MODULE_SOURCE_BYTES } from "./module-limits.ts";
 import { FakeTime } from "#std/testing/time";
 import { type BrowserModules, collectBrowserModules } from "./browser-modules.ts";
-import { getBrowserModules } from "./project-browser-modules.ts";
+import { acceptsModule, getBrowserModules } from "./project-browser-modules.ts";
 
 function collect(
   files: Record<string, string>,
@@ -67,6 +67,28 @@ describe("browser modules", () => {
     assertEquals(await collectPaths(files), ["app/page.tsx", ...listed]);
   });
 
+  it("follows imports in the text of script elements", async () => {
+    const files = {
+      "lib/start.ts": `export {};`,
+      "lib/db.ts": `export const db = 1;`,
+    };
+    const script = `import("@/lib/start.js?v=1")`;
+    for (
+      const page of [
+        `export default () => '<script type="module">${script}</script>';`,
+        `export default () => "<script type='module'>import \\"@/lib/start.js\\"</script>";`,
+        `export default () => <script type="module">{'${script}'}</script>;`,
+      ]
+    ) {
+      const source =
+        `import { db } from "@/lib/db"; export const getServerData = () => ({ props: { db } }); ${page}`;
+      assertEquals(
+        await collectPaths({ ...files, "pages/index.tsx": source }),
+        ["lib/start.ts", "pages/index.tsx"],
+      );
+    }
+  });
+
   it("reads the layout of a page as the renderer does", async () => {
     for (
       const [layout, isListed] of [
@@ -88,7 +110,14 @@ describe("browser modules", () => {
 
   it("tells a folder from a file with the same name", async () => {
     const files = { "ui/b.tsx": `export {};`, "ui/b/index.ts": `export {};` };
-    for (const [name, file] of [["ui/b/", "ui/b/index.ts"], ["ui/b", "ui/b.tsx"]] as const) {
+    for (
+      const [name, file] of [
+        ["ui/b", "ui/b.tsx"],
+        ["ui/b/", "ui/b/index.ts"],
+        ["ui/b//", "ui/b/index.ts"],
+        ["ui/b/.", "ui/b/index.ts"],
+      ] as const
+    ) {
       assertEquals(
         await collectPaths({ ...files, "pages/index.tsx": `import "../${name}";` }),
         ["pages/index.tsx", file],
@@ -108,254 +137,63 @@ describe("browser modules", () => {
     );
   });
 
-  describe("computed imports", () => {
-    const project = {
-      "pages/index.tsx": [
-        `import { load } from "../lib/load";`,
-        `export async function getServerData() { return { props: { path: await load() } }; }`,
-        `export default ({ path }) => <i onClick={() => import(path)} />;`,
-      ].join("\n"),
-      "pages/api/items.ts": `import { db } from "../../lib/db"; export const GET = () => db;`,
-      "tools/find.ts": `import { find } from "../lib/find"; export default find;`,
-      "middleware.ts": `import { check } from "./lib/check"; export default check;`,
-      "lib/load.ts": `import { db } from "./db"; export const load = () => db;`,
-      "lib/db.ts": `import data from "./data.json"; export const db = data;`,
-      "lib/data.json": `{}`,
-      "lib/find.ts": `export const find = 1;`,
-      "lib/check.ts": `export const check = 1;`,
-      "lib/save.ts": `"use server"; import { key } from "./key"; export const save = () => key;`,
-      "lib/key.ts": `export const key = 1;`,
-      "lib/stats.ts": `export const stats = 1;`,
-      "widgets/Chart.tsx": [
-        `import { stats } from "../lib/stats"; import labels from "./labels.json"; import "../lib/db";`,
-        `import { size } from "./size";`,
-        `export async function getServerData() { return stats; }`,
-        `export default () => labels.a + size;`,
-      ].join("\n"),
-      "widgets/size.ts": `export const size = 1;`,
-      "widgets/labels.json": `{"a":1}`,
-      "widgets/other.json": `{}`,
-      "widgets/Chart.test.tsx": `export {};`,
-      "widgets/notes.md": `# Notes`,
-      "vite.config.ts": `export default {};`,
-      ".hidden/a.ts": `export {};`,
-    };
-    const listed = [
-      "pages/index.tsx",
-      "widgets/Chart.tsx",
-      "widgets/labels.json",
-      "widgets/size.ts",
-    ];
-
-    it("lists the scripts that no server code imports", async () => {
-      const modules = await collect(project);
-      assertEquals([...modules.paths].sort(), listed);
-      assertEquals([...modules.loose].sort(), listed.slice(1));
-    });
-
+  it("tells whether a computed import can name other files", async () => {
     for (
-      const [name, expression] of [
-        ["a variable folder", "import(`../${path}/Chart.js`)"],
-        ["a variable worker", "new Worker(new URL(path, import.meta.url))"],
+      const [expression, expected] of [
+        ["import(path)", true],
+        ["import(`../${path}/Chart.js`)", true],
+        ["import(`../widgets/${path}.js`)", true],
+        ['import("../wid" + "gets/" + path)', true],
+        ["new Worker(new URL(path, import.meta.url))", true],
+        ['import("../widgets/Chart")', false],
+        ["import(`https://a.b/${path}`)", false],
+        ["import(`some-package/${path}`)", false],
       ] as const
     ) {
-      it(`covers ${name}`, async () => {
-        const page = project["pages/index.tsx"].replace("import(path)", expression);
-        assertEquals(await collectPaths({ ...project, "pages/index.tsx": page }), listed);
+      const { hasComputedImport } = await collect({
+        "pages/index.tsx": `export default ({ path }) => <i onClick={() => ${expression}} />;`,
+        "widgets/Chart.tsx": `export default () => null;`,
       });
+      assertEquals([expression, hasComputedImport], [expression, expected]);
     }
+  });
 
-    it("lists only named files when every import names a folder or another site", async () => {
-      for (
-        const expression of ["import(`../widgets/s${path}.js`)", "import(`https://a.b/${path}`)"]
-      ) {
-        const page = project["pages/index.tsx"].replace("import(path)", expression);
-        const { paths, loose } = await collect({ ...project, "pages/index.tsx": page });
-        assertEquals([loose.size, paths.has("widgets/Chart.tsx")], [0, false]);
-      }
+  it("ignores computed imports in code that only the server runs", async () => {
+    const { hasComputedImport } = await collect({
+      "pages/index.tsx":
+        `export const getServerData = ({ path }) => import(path); export default () => null;`,
+      "pages/api/load.ts": `export const GET = ({ path }) => import(path);`,
+      "tools/find.ts": `export default (path) => import(path);`,
     });
+    assertEquals(hasComputedImport, false);
+  });
 
-    it("loads files from a folder that a constant names", async () => {
-      const files = {
-        "pages/index.tsx": [
-          `export default ({ n }) => {`,
-          `  const base = "../components/w/";`,
-          `  return <i onClick={() => import(base + n + ".js")} />;`,
-          `};`,
-        ].join("\n"),
-        "components/w/x.tsx": `export default () => null;`,
-        "components/w/db.ts": `export const db = 1;`,
-        "tools/find.ts": `import { db } from "../components/w/db"; export default db;`,
-      };
-      assertEquals(await collectPaths(files), ["components/w/x.tsx", "pages/index.tsx"]);
+  it("accepts files that are not listed only for computed imports outside releases", () => {
+    const list = (hasComputedImport: boolean) => ({
+      paths: new Set(["pages/index.tsx", "pages/note.md"]),
+      hasComputedImport,
+      complete: true,
     });
-
-    it("follows every import of a loose file", async () => {
-      const paths = await collectPaths({
-        ...project,
-        "widgets/size.ts": `import Note from "./Note.mdx"; export const size = Note;`,
-        "widgets/Note.mdx": `# Note`,
-      });
-      assertEquals(paths, [...listed, "widgets/Note.mdx"].sort());
-    });
-
-    it("lists no loose files when server code has a computed import", async () => {
-      const tool = `export default (name) => import(name);`;
-      assertEquals(await collectPaths({ ...project, "tools/find.ts": tool }), ["pages/index.tsx"]);
-    });
-
-    for (
-      const [name, load, files] of [
-        ["deno.json", `import v from "#s";`, {
-          "deno.json": `{"imports":{"#s":"./lib/secret.ts"}}`,
-        }],
-        ["a scope", `import v from "s";`, {
-          "deno.json": `{"imports":{},"scopes":{"./tools/":{"s":"./lib/secret.ts"}}}`,
-        }],
-        ["deno.jsonc", `import v from "s/secret.ts";`, {
-          "deno.jsonc": `{\n// Names\n"imports":{"s/":"./lib/",},}`,
-        }],
-        ["tsconfig.json", `import v from "~lib/secret";`, {
-          "tsconfig.json": `{"compilerOptions":{"paths":{"~lib/*":["lib/*"]}}}`,
-        }],
-        ["package.json", `import v from "#s";`, {
-          "package.json": `{"imports":{"#s":{"default":"./lib/secret.ts"}}}`,
-        }],
-        ["an import map", `import v from "s";`, {
-          "deno.json": `{"importMap":"./maps/a.json"}`,
-          "maps/a.json": `{"imports":{"s":"../lib/secret.ts"}}`,
-        }],
-        ["an alias that also matches another file", `import v from "~/secret";`, {
-          "tsconfig.json": `{"compilerOptions":{"baseUrl":"./lib","paths":{"~/*":["./*"]}}}`,
-          "components/secret.tsx": `export default () => null;`,
-        }],
-        ["an alias to one file", `import v from "s";`, {
-          "tsconfig.json": `{"compilerOptions":{"baseUrl":"./lib","paths":{"s":["secret.ts"]}}}`,
-          "components/secret.tsx": `export default () => null;`,
-        }],
-        ["an overriding scope", `import v from "#s";`, {
-          "deno.json":
-            `{"imports":{"#s":"@/lib/find.ts"},"scopes":{"./tools/":{"#s":"./lib/secret.ts"}}}`,
-        }],
-        ["import equals", `import v = require("../lib/secret");`, {}],
-        ["require", `const v = require("../lib/secret");`, {}],
-        ["import.meta.resolve", `const v = import.meta.resolve("../lib/secret.ts");`, {}],
-        ["a CommonJS module", `import v from "../lib/load.cjs";`, {
-          "lib/load.cjs": `module.exports = require("./secret");`,
-        }],
-      ] as const
-    ) {
-      it(`leaves out files that server code imports through ${name}`, async () => {
-        const paths = await collectPaths({
-          ...project,
-          ...files,
-          "tools/find.ts": `${load} export default v;`,
-          "lib/secret.ts": `export default 1;`,
-        });
-        assertEquals(paths.includes("lib/secret.ts"), false);
-        // Conditional package imports are not followed, so nothing loose is listed.
-        assertEquals(paths.includes("widgets/Chart.tsx"), name !== "package.json");
-      });
+    const accepted = (path: string) =>
+      [[false, false], [true, false], [true, true]].map(([hasComputedImport, isRelease]) =>
+        acceptsModule(list(hasComputedImport!), path, isRelease!)
+      );
+    for (const path of ["pages/index.tsx", "pages/note.md"]) {
+      assertEquals(accepted(path), [true, true, true]);
     }
-
+    for (const path of ["lib/a.ts", "widgets/Note.mdx", "widgets/labels.json"]) {
+      assertEquals(accepted(path), [false, true, false]);
+    }
     for (
-      const load of [
-        `import v from "#unknown";`,
-        `import v from "server/db";`,
-        `import v from "@core/db";`,
-        `import v from "mapped";`,
-        `const here = import.meta.url; const v = new URL("../lib/secret.ts", here);`,
-        "const v = `${import.meta.dirname}/../lib/secret.ts`;",
-        `import v from "../lib/%73ecret.ts";`,
-        `import v from "lib2/secret";`,
-        "const v = (n) => import(`file://${Deno.cwd()}/lib/${n}.ts`);",
-        `import { createRequire } from "node:module"; const v = createRequire(import.meta.url)("../lib/secret");`,
-        `const v = (r) => new Worker(new URL(pick(r), import.meta.url));`,
-        `import { lazy as v } from "../lib/lazy";`,
+      const path of [
+        "docs/a.md",
+        "lib/a.test.ts",
+        "tests/a.ts",
+        "lib/__mocks__/a.ts",
+        "vite.config.ts",
+        "types/a.d.ts",
       ]
-    ) {
-      it(`lists no loose files when a tool has ${load}`, async () => {
-        const modules = await collect({
-          ...project,
-          "pages/lazy.tsx":
-            `import { lazy } from "../lib/lazy"; export default ({ p }) => <i onClick={() => lazy(p)} />;`,
-          "lib/lazy.ts": `export const lazy = (path) => import(path);`,
-          "lib2/other.ts": `export default 1;`,
-          "src/server/db.ts": `export default 1;`,
-          "tsconfig.json":
-            `{"compilerOptions":{"paths":{"@core\\/*":[/* a */ "packages/core/*"]}}}`,
-          "veryfront.config.ts": `export default { resolve: { importMap: mapFor("mapped") } };`,
-          "lib/secret.ts": `export default 1;`,
-          "tools/find.ts": `${load} export default v;`,
-        });
-        assertEquals([...modules.loose], []);
-      });
-    }
-
-    it("leaves out files that the configured import map names", async () => {
-      const paths = await collectPaths(
-        {
-          ...project,
-          "tools/find.ts": `import v from "s"; export default v;`,
-          "lib/secret.ts": "",
-        },
-        { resolve: { importMap: { imports: { s: "./lib/secret.ts" } } } } as VeryfrontConfig,
-      );
-      assertEquals(
-        [paths.includes("lib/secret.ts"), paths.includes("widgets/Chart.tsx")],
-        [false, true],
-      );
-    });
-
-    it("trusts only declared packages when a config extends another", async () => {
-      const files = {
-        ...project,
-        "tsconfig.json": `{"extends":"./config/base.json"}`,
-        "package.json": `{"name":"myapp","dependencies":{"zod":"^4.0.0","db":"file:./lib"}}`,
-      };
-      for (const [name, isListed] of [["zod", true], ["other", false], ["db", false]] as const) {
-        const { loose } = await collect({
-          ...files,
-          "tools/find.ts": `import v from "${name}"; export default v;`,
-        });
-        assertEquals([name, loose.size > 0], [name, isListed]);
-      }
-    });
-
-    it("accepts packages in server code", async () => {
-      const { loose } = await collect({
-        ...project,
-        "deno.json": `{"imports":{"#pg":"npm:pg@8"}}`,
-        "tools/find.ts":
-          `import { z } from "zod"; import { tool } from "veryfront/tool"; import fs from "node:fs"; import pg from "#pg"; import a from "@scope/a/b"; import h from "https://a.b/c.js"; export default [z, tool, fs, pg, a, h];`,
-      });
-      assertEquals(loose.has("widgets/Chart.tsx"), true);
-    });
-
-    it("keeps loose files while a server file does not compile", async () => {
-      const broken = {
-        ...project,
-        "tools/find.ts": `export default (`,
-        "lib/new.ts": `export const added = 1;`,
-      };
-      const input = {
-        sources: {
-          paths: new Set(Object.keys(broken)),
-          read: (path: string) => Promise.resolve(broken[path as keyof typeof broken]),
-        },
-        rscEnabled: false,
-      };
-      assertEquals([...(await collectBrowserModules(input)).paths], ["pages/index.tsx"]);
-      const previous = await collect(project);
-      const modules = await collectBrowserModules({ ...input, previous });
-      assertEquals([modules.complete, [...modules.paths].sort()], [true, listed]);
-
-      broken["tools/find.ts"] = `import Chart from "../widgets/Chart"; export default (`;
-      assertEquals(
-        (await collectBrowserModules({ ...input, previous })).paths.has("widgets/Chart.tsx"),
-        false,
-      );
-    });
+    ) assertEquals([path, ...accepted(path)], [path, false, false, false]);
   });
 
   it("keeps the list when one file does not compile", async () => {

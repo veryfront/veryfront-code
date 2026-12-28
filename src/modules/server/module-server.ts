@@ -114,7 +114,7 @@ import {
   classifyBrowserModuleAbsoluteSourcePath,
   isProtectedBrowserModulePath,
 } from "./browser-module-admission.ts";
-import { getBrowserModules, isRouteModule } from "./project-browser-modules.ts";
+import { acceptsModule, getBrowserModules, isRouteModule } from "./project-browser-modules.ts";
 import { isRSCEnabled } from "#veryfront/utils/feature-flags.ts";
 import { isCanonicalDependencyPinningCacheKey } from "#veryfront/cache/keys/dependency-pinning.ts";
 
@@ -1063,8 +1063,13 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
                 config,
               }, exactSourceKey),
           );
+          const isAccepted = browserModules && acceptsModule(
+            browserModules,
+            exactSourceKey,
+            requiresProductionManifestAdmission,
+          );
           if (
-            !browserModules?.paths.has(exactSourceKey) &&
+            !isAccepted &&
             !(productionAdmissionManifest &&
               isRouteModule(productionAdmissionManifest, exactSourceKey))
           ) {
@@ -1073,9 +1078,6 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
             }
             logger.warn("Rejected a file that no page loads", { modulePath, exactSourceKey });
             return moduleRejected(method);
-          }
-          if (browserModules?.loose.has(exactSourceKey)) {
-            logger.info("Served a file for a computed import");
           }
         }
 

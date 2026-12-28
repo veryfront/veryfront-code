@@ -62,24 +62,20 @@ const logger = serverLogger.component("browser-modules");
 
 /** Plain Markdown is not one: it compiles to a template without project imports. */
 const SCRIPT_FILE = /\.(?:tsx?|jsx?|mjs|mdx)$/;
-/** Server code can also be in files that no browser address is answered with. */
-const SERVER_SCRIPT_FILE = /\.(?:tsx?|jsx?|[cm][jt]s|mdx)$/;
 const IMPORTABLE_FILE = /(?<!\.d)\.(?:tsx?|jsx?|mjs|mdx|json)$/;
 /** `new URL("./worker.js", import.meta.url)` */
 const IMPORT_META_URL = /\bnew URL\(\s*["'`]([^"'`$\\]+)["'`]\s*,\s*import\.meta\.url/g;
 /** A module address in a string, such as `<script src="/_vf_modules/lib/start.js">`. */
 const MODULE_ADDRESS = /\/_vf_modules\/[^\s"'`$\\<>?#]+/g;
+/** An import in the text of a script element. The import map of a page has `@/`. */
+const SCRIPT_TEXT_IMPORT =
+  /\b(?:from|import)\s*\(?\s*\\?(["'`])@\/([^\s"'`$\\<>?#]+)(?:[?#][^\s"'`$\\]*)?\\?\1/g;
+/** `<script>` in HTML text, or a compiled script element. */
+const SCRIPT_ELEMENT = /<script\b|["'`]script["'`]/i;
 /** The end of any `new URL(path, import.meta.url)`. */
 const IMPORT_META_URL_BASE = /,\s*import\.meta\.url\s*,?\s*\)/g;
-const IMPORT_META_PATH = /\bimport\.meta\b(?!\.(?:main|env|resolve)\b)/g;
-/** `require("./a")` and `import.meta.resolve("./a")`, which only server code can use. */
-const REQUIRE_CALL = /(?<![\w$])(?:require|import\.meta\.resolve)\s*\(/g;
-const REQUIRE_LITERAL =
-  /(?<![\w$])(?:require|import\.meta\.resolve)\s*\(\s*(["'`])([^"'`$\\]+)\1\s*\)/g;
 /** The fixed start of `import(`../widgets/${name}.js`)` or `import("../widgets/" + name)`. */
 const COMPUTED_IMPORT_START = /^\s*(?:`([^`$\\]*)\$\{|"([^"\\]*)"\s*\+)/;
-/** A string that starts like a project path: `./`, `../`, `/` or `@/`. */
-const MODULE_PATH_STRING = /(["'`])((?:\.{1,2}|@)?\/[^"'`$\\\n]{1,500})\1/g;
 /** `import(`, `import.meta` or either with a comment or space in between. */
 const IMPORT_EXPRESSION = /\bimport\s*[(./]/;
 const MDX_FRONTMATTER = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---[^\S\n]*(?:\n|$)/;
@@ -89,12 +85,6 @@ const LAYOUT_FILE = /(?:^|\/)layout\.(?:mdx|md|tsx|jsx|ts|js)$/;
 const APP_ROUTER_FILE =
   /(?:^|\/)(?:page|layout|template|loading|error|global-error|not-found|default)\.(?:mdx|md|tsx|jsx|ts|js)$/;
 const MDX_PROJECT_DIR = "/project";
-/** App Router files that only the server runs. */
-const APP_METADATA_FILE =
-  /(?:^|\/)(?:sitemap|robots|manifest|icon|apple-icon|opengraph-image|twitter-image)\d*\.(?:tsx?|jsx?)$/;
-/** Tests, configuration, type declarations and MDX are never loose files. */
-const NEVER_LOOSE_FILE =
-  /(?:^|\/)(?:tests?|__tests__|__mocks__)\/|\.(?:test|spec|config)\.[^/]+$|\.d\.ts$|\.mdx$/;
 const READ_CONCURRENCY = 16;
 const MAX_CACHED_FILES = 20_000;
 
@@ -109,14 +99,12 @@ export interface BrowserModuleInput {
   sources: BrowserModuleSources;
   config?: VeryfrontConfig;
   rscEnabled: boolean;
-  /** The project's last list. Keeps its loose files while a server file does not compile. */
-  previous?: BrowserModules;
 }
 
 export interface BrowserModules {
   paths: ReadonlySet<string>;
-  /** The files in `paths` that are listed only because of a computed import. */
-  loose: ReadonlySet<string>;
+  /** True when browser code has a computed import, which can name files that `paths` lacks. */
+  hasComputedImport: boolean;
   /** False when a file could not be read, so files may be missing from `paths`. */
   complete: boolean;
 }
@@ -132,10 +120,6 @@ interface FileImports {
   prefixes: readonly string[];
   /** Number of computed imports without any fixed start. */
   unknown: number;
-  /** Uses of `import.meta` that can build a path to another file. */
-  metaPaths: number;
-  /** True when the file does not compile, so what it imports is not known. */
-  unread?: boolean;
 }
 
 type Audience = "browser" | "server";
@@ -146,9 +130,7 @@ const NO_IMPORTS: FileImports = Object.freeze({
   addresses: [],
   prefixes: [],
   unknown: 0,
-  metaPaths: 0,
 });
-const UNREAD_IMPORTS: FileImports = Object.freeze({ ...NO_IMPORTS, unread: true });
 const fileImportsCache = new LRUCache<string, FileImports>({ maxEntries: MAX_CACHED_FILES });
 registerLRUCache("browser-module-imports", fileImportsCache);
 
@@ -226,12 +208,22 @@ function findModuleAddresses(text: string): string[] {
     .map(([address]) => address);
 }
 
-async function parseFileImports(code: string, audience: Audience): Promise<FileImports> {
+/** Find `import "@/lib/start.js"` in strings, where the browser resolves it. */
+function findScriptTextImports(code: string, statements: readonly [number, number][]): string[] {
+  if (!SCRIPT_ELEMENT.test(code)) return [];
+  return [...code.matchAll(SCRIPT_TEXT_IMPORT)]
+    .filter(({ index }) => !statements.some(([start, end]) => index >= start && index < end))
+    .map((match) => `/_vf_modules/${match[2]}`);
+}
+
+async function parseFileImports(code: string): Promise<FileImports> {
   const specifiers: string[] = [];
   const named = [...code.matchAll(IMPORT_META_URL)].map((match) => match[1]!);
   const prefixes: string[] = [];
   let unknown = Math.max(0, [...code.matchAll(IMPORT_META_URL_BASE)].length - named.length);
+  const statements: [number, number][] = [];
   for (const entry of await parseImports(code)) {
+    statements.push([entry.ss, entry.se]);
     if (entry.n !== undefined) {
       specifiers.push(decodeMdxImport(entry.n));
       continue;
@@ -242,25 +234,12 @@ async function parseFileImports(code: string, audience: Audience): Promise<FileI
     if (start.includes("/")) prefixes.push(start);
     else unknown++;
   }
-  if (audience === "server") {
-    const literals = [...code.matchAll(REQUIRE_LITERAL)].map((match) => match[2]!);
-    specifiers.push(...literals);
-    unknown += [...code.matchAll(REQUIRE_CALL)].length - literals.length;
-    if (code.includes("createRequire")) unknown++;
-  }
-  if (unknown > 0) {
-    // `import(path)` often loads the files that this code names in a string.
-    for (const match of code.matchAll(MODULE_PATH_STRING)) named.push(match[2]!);
-  }
-  const metaPaths = [...code.matchAll(IMPORT_META_PATH)].length -
-    [...code.matchAll(IMPORT_META_URL)].length;
   return {
     specifiers,
     named,
-    addresses: findModuleAddresses(code),
+    addresses: [...findModuleAddresses(code), ...findScriptTextImports(code, statements)],
     prefixes,
     unknown,
-    metaPaths,
   };
 }
 
@@ -273,7 +252,7 @@ async function analyzeFile(
   if (statements !== null) {
     if (statements === "") return NO_IMPORTS;
     try {
-      return await parseFileImports(await compileForBrowser(statements, path), audience);
+      return await parseFileImports(await compileForBrowser(statements, path));
     } catch {
       // The statements do not stand alone, so compile the whole file.
     }
@@ -297,7 +276,7 @@ async function analyzeFile(
       preserveUnownedUnusedImports: /\.tsx?$/.test(path),
     });
   }
-  const imports = await parseFileImports(await compileForBrowser(code, path), audience);
+  const imports = await parseFileImports(await compileForBrowser(code, path));
   if (!path.endsWith(".mdx")) return imports;
   // The MDX compiler also turns imports in code blocks into addresses.
   const written = new Set(findModuleAddresses(source));
@@ -320,20 +299,33 @@ async function readFileImports(
     if (!isSourceProblem(error)) throw error;
     // The browser cannot load this file either, so nothing is reached through it.
     logger.debug("Skipped the imports of a file that does not compile", { path });
-    imports = UNREAD_IMPORTS;
+    imports = NO_IMPORTS;
   }
   fileImportsCache.set(key, imports);
   return imports;
 }
 
-/** Files one address may be answered with: the named file and the lookup's choice. */
-function resolveAddress(address: string, paths: ReadonlySet<string>): string[] {
+/**
+ * Files one address may be answered with: the named file and the lookup's choice.
+ * Browsers read a name that ends in a slash as a folder, even next to a file with
+ * the same name. Server loaders can pick either, so both count.
+ */
+function resolveAddress(
+  address: string,
+  paths: ReadonlySet<string>,
+  audience: Audience,
+): string[] {
   const name = address.replace(/[?#].*$/s, "").replace(/^\/?_vf_modules\//, "")
     .replace(/^\/+/, "");
-  // A name that ends in a slash is a folder, even next to a file with the same name.
-  const path = normalizeLogicalPath(/[^/]\/$/.test(name) ? `${name}index` : name);
+  const path = normalizeLogicalPath(name);
   if (!path || path.startsWith("_veryfront/") || path.startsWith("_cross/")) return [];
+  if (!/(?:^|\/)\.{0,2}$/.test(name)) return findFiles(path, paths);
 
+  const files = findFiles(`${path}/index`, paths);
+  return audience === "server" ? [...files, ...findFiles(path, paths)] : files;
+}
+
+function findFiles(path: string, paths: ReadonlySet<string>): string[] {
   const found = new Set<string>();
   if (paths.has(path)) found.add(path);
 
@@ -357,15 +349,16 @@ function resolveImport(
   importer: string,
   paths: ReadonlySet<string>,
   aliases: ReadonlyMap<string, string>,
+  audience: Audience,
 ): string[] {
   let mapped: string[] = [];
   const alias = resolveProjectImportAlias(specifier, aliases, new Set(), (address) => {
-    mapped = resolveAddress(address, paths);
+    mapped = resolveAddress(address, paths, audience);
     return mapped[0] ?? null;
   });
   if (alias.matched) return mapped;
   const address = normalizeProjectSpecifier(specifier, importer);
-  return address === null ? [] : resolveAddress(address, paths);
+  return address === null ? [] : resolveAddress(address, paths, audience);
 }
 
 const EXTERNAL_ADDRESS = /^(?:(?:https?|npm|node|jsr|data|bun):|\/\/)/i;
@@ -376,50 +369,9 @@ function isExternalSpecifier(specifier: string): boolean {
   return EXTERNAL_ADDRESS.test(specifier) || PACKAGE_NAME.test(specifier);
 }
 
-/** Files that hold import aliases for server code. */
-const ALIAS_FILE =
-  /(?:^|\/)(?:deno\.jsonc?|import_?map\.json|package\.json|[jt]sconfig[^/]*\.json)$/;
-/** A dependency's version in package.json. Local folders are not versions. */
-const PACKAGE_VERSION = /^(?:npm:|[\^~<>=v\s]*\d|\*|latest$|next$)/;
-const FRAMEWORK_PACKAGE = /^(?:veryfront|@veryfront\/.+|react|react-dom)$/;
-/** Settings that can declare aliases in files or ways this module does not read. */
-const INDIRECT_ALIASES = /"(?:extends|workspaces?|links|references)"\s*:|\\u/;
-const ALIAS_ENTRY = /"([^"\n]+)"\s*:\s*(?:\[\s*)?"([^"\n]+)"/g;
-
-interface ServerAlias {
-  key: string;
-  target: string;
-  /** Folder of the file that declares the alias, with a trailing slash. */
-  base: string;
-}
-
-/** Read every pair that can be an alias, in any section and with or without comments. */
-function readServerAliases(source: string, path: string): ServerAlias[] {
-  const base = path.slice(0, path.lastIndexOf("/") + 1);
-  return [...source.matchAll(ALIAS_ENTRY)].map((match) => ({
-    key: match[1]!,
-    target: match[2]!,
-    base,
-  }));
-}
-
-/** Apply one alias. Returns null when it does not cover the specifier. */
-function applyServerAlias(alias: ServerAlias, specifier: string): string | null {
-  const [start, end] = alias.key.split("*") as [string, string?];
-  if (end !== undefined) {
-    if (!specifier.startsWith(start) || !specifier.endsWith(end)) return null;
-    const rest = specifier.slice(start.length, specifier.length - end.length);
-    return alias.target.replaceAll("*", () => rest);
-  }
-  if (specifier === alias.key) return alias.target;
-  return alias.key.endsWith("/") && specifier.startsWith(alias.key)
-    ? alias.target + specifier.slice(alias.key.length)
-    : null;
-}
-
 /**
- * Files a computed import can name: those below its fixed folder. Null when it
- * loads project files but has no fixed folder.
+ * Files below the fixed folder of a computed import. Null when the import loads
+ * from another site or a package.
  */
 function resolvePrefix(
   prefix: string,
@@ -428,7 +380,6 @@ function resolvePrefix(
   aliases: ReadonlyMap<string, string>,
 ): string[] | null {
   const folderEnd = prefix.lastIndexOf("/");
-  if (folderEnd < 0) return null;
   const specifier = prefix.slice(0, folderEnd + 1);
   let mapped: string | null = null;
   const alias = resolveProjectImportAlias(specifier, aliases, new Set(), (target) => {
@@ -438,9 +389,9 @@ function resolvePrefix(
   const address: string | null = alias.matched
     ? mapped
     : normalizeProjectSpecifier(specifier, importer);
-  if (address === null) return isExternalSpecifier(specifier) ? [] : null;
+  if (address === null) return isExternalSpecifier(specifier) ? null : [];
   const folder = normalizeLogicalPath(address.replace(/^\/_vf_modules\//, "").replace(/^\/+/, ""));
-  if (!folder) return null;
+  if (!folder) return [];
   const start = `${folder}/${prefix.slice(folderEnd + 1)}`;
   return [...paths].filter((path) => path.startsWith(start) && IMPORTABLE_FILE.test(path));
 }
@@ -484,13 +435,6 @@ export async function collectBrowserModules(input: BrowserModuleInput): Promise<
   return await new BrowserModuleCollector(input).collect();
 }
 
-interface ServerFiles {
-  paths: Set<string>;
-  /** Sources that do not compile, so what they import is not known. */
-  unread: string[];
-  computed: boolean;
-}
-
 class BrowserModuleCollector {
   readonly #browser = new Set<string>();
   readonly #server = new Set<string>();
@@ -500,25 +444,7 @@ class BrowserModuleCollector {
   #aliases: ReadonlyMap<string, string> = new Map();
   #queue: Array<{ path: string; audience: Audience }> = [];
   #complete = true;
-  /** True when a file was too large to read, so what it imports is not known. */
-  #hasUnservableFile = false;
-  /** Computed imports that no fixed folder limits, by browser file. */
-  readonly #computed = new Map<string, number>();
-  /** Imports that name no known file, by browser file. */
-  readonly #unresolved = new Map<string, ReadonlySet<string>>();
-  #serverAliases: readonly ServerAlias[] = [];
-  readonly #serverNames = {
-    /** Packages that package.json declares. */
-    packages: new Set<string>(),
-    /** Names of every folder and file, without extensions. */
-    files: new Set<string>(),
-    /** Text of every file that can declare aliases. */
-    config: "",
-    /** Files by the end of their path. */
-    matches: new Map<string, readonly string[]>(),
-  };
-  /** Files that must not be added as loose files. Null while entries are followed. */
-  #notLoose: ReadonlySet<string> | null = null;
+  #hasComputedImport = false;
 
   constructor(input: BrowserModuleInput) {
     this.#input = input;
@@ -535,248 +461,16 @@ class BrowserModuleCollector {
     this.#addAppComponent();
     this.#addSharedLayouts();
     await forEachLimited(pages, (path) => this.#addPageLayout(path));
-    const entries = this.#queue.map(({ path }) => path);
-    await this.#followQueue();
-
-    const linked = new Set(this.#browser);
-    if (this.#computed.size > 0) await this.#addLooseFiles(entries);
-    const loose = new Set([...this.#browser].filter((path) => !linked.has(path)));
-    return { paths: this.#browser, loose, complete: this.#complete };
-  }
-
-  async #followQueue(): Promise<void> {
     while (this.#queue.length > 0) {
       const batch = this.#queue;
       this.#queue = [];
       await forEachLimited(batch, ({ path, audience }) => this.#follow(path, audience));
     }
-  }
-
-  async #addLooseFiles(entries: readonly string[]): Promise<void> {
-    const server = await this.#collectServerFiles(entries);
-    let candidates = [...this.#paths].filter((path) =>
-      SCRIPT_FILE.test(path) && !NEVER_LOOSE_FILE.test(path)
-    );
-    if (server.unread.length > 0) {
-      const previous = this.#input.previous?.loose;
-      if (!previous) logger.warn("A server file does not compile, so computed imports may fail");
-      // A broken file may have just started to import a file that was loose before.
-      candidates = candidates.filter((path) => {
-        const name = path.slice(path.lastIndexOf("/") + 1).replace(SCRIPT_FILE, "");
-        return previous?.has(path) && !server.unread.some((source) => source.includes(name));
-      });
-    }
-    if (server.computed || this.#hasUnservableFile || !this.#complete) candidates = [];
-    this.#notLoose = server.paths;
-    for (const path of candidates) this.#add(path, "browser");
-    await this.#followQueue();
-    logger.info("Listed files for computed imports", { files: candidates.length });
-  }
-
-  /**
-   * Collect every file that server code imports, including through data
-   * functions. `computed` is true when some of them can't be known.
-   */
-  async #collectServerFiles(entries: readonly string[]): Promise<ServerFiles> {
-    const files: ServerFiles = { paths: new Set(), unread: [], computed: false };
-    const scripts = [...this.#paths].filter((path) => SERVER_SCRIPT_FILE.test(path));
-    await this.#readServerAliases();
-
-    const roots = new Set<string>();
-    await forEachLimited(scripts, async (path) => {
-      const source = await this.#read(path);
-      if (source === null) return;
-      const isServerFile = (this.#isProtected(path) && !path.endsWith(".mdx")) ||
-        APP_METADATA_FILE.test(path) || hasUseServerDirective(source);
-      if (isServerFile) {
-        roots.add(path);
-      } else if (SERVER_ONLY_EXPORTS.some((name) => source.includes(name))) {
-        const inBrowser = await this.#loadTargets(path, "browser", files, false);
-        for (const target of await this.#loadTargets(path, "server", files, false)) {
-          if (!inBrowser.has(target)) roots.add(target);
-        }
-      }
-    });
-    await this.#walkServerFiles(roots, files, true);
-    // The server also renders pages, whose computed imports are the browser's own.
-    await this.#walkServerFiles(entries, files, false);
-    return files;
-  }
-
-  async #walkServerFiles(
-    roots: Iterable<string>,
-    files: ServerFiles,
-    serverOnly: boolean,
-  ): Promise<void> {
-    const reached = new Set(roots);
-    let queue = [...reached];
-    while (queue.length > 0) {
-      const batch = queue.filter((path) => SERVER_SCRIPT_FILE.test(path));
-      queue = [];
-      await forEachLimited(batch, async (path) => {
-        for (const target of await this.#loadTargets(path, "server", files, serverOnly)) {
-          if (reached.has(target)) continue;
-          reached.add(target);
-          queue.push(target);
-        }
-      });
-    }
-    for (const path of reached) files.paths.add(path);
-  }
-
-  async #loadTargets(
-    path: string,
-    audience: Audience,
-    files: ServerFiles,
-    serverOnly: boolean,
-  ): Promise<Set<string>> {
-    const source = await this.#read(path);
-    const imports = source === null ? null : await this.#readImports(source, path, audience);
-    if (source === null || !imports) return new Set();
-    const { targets, computed, unresolved } = this.#resolveImports(imports, path);
-    if (audience === "browser") return targets;
-    if (imports.unread) {
-      files.unread.push(source);
-      this.#addNamedFiles(source, path, targets);
-    }
-
-    const missing = imports.specifiers.filter((specifier) =>
-      !this.#addServerTargets(specifier, targets) && unresolved.has(specifier) &&
-      !this.#isPackage(specifier)
-    );
-    // A page may contain the same computed imports as its browser code.
-    const known = serverOnly ? undefined : this.#unresolved.get(path);
-    const unknown = missing.find((specifier) => !known?.has(specifier));
-    const hasUnknownPath = serverOnly
-      ? computed + imports.metaPaths > 0
-      : computed > (this.#computed.get(path) ?? 0);
-    if (hasUnknownPath || unknown !== undefined) {
-      files.computed = true;
-      logger.warn("Computed imports can only load listed files because of a server file", {
-        path,
-        specifier: unknown ?? null,
-      });
-    }
-    return targets;
-  }
-
-  /** Any string in a file that does not compile may be an import. */
-  #addNamedFiles(source: string, path: string, targets: Set<string>): void {
-    for (const [, , text] of source.matchAll(/(["'`])([^"'`\n]{1,500})\1/g)) {
-      for (const file of resolveImport(text!, path, this.#paths, this.#aliases)) {
-        targets.add(file);
-      }
-      this.#resolveServerAliases(text!, targets);
-    }
-  }
-
-  /** Add the files a server import can name besides the usual lookup. Returns true for an alias. */
-  #addServerTargets(specifier: string, targets: Set<string>): boolean {
-    const hasAlias = this.#resolveServerAliases(specifier, targets);
-    const isRelative = /^\.{0,2}\//.test(specifier);
-    if (!isRelative && specifier.includes("/") && !this.#isPackage(specifier)) {
-      const name = specifier.slice(specifier.indexOf("/") + 1);
-      for (const file of this.#findByName(name)) targets.add(file);
-    }
-    return hasAlias;
-  }
-
-  async #readServerAliases(): Promise<void> {
-    const configured = this.#input.config?.resolve?.importMap;
-    const aliases: ServerAlias[] = [
-      configured?.imports ?? {},
-      ...Object.values(configured?.scopes ?? {}),
-    ].flatMap((imports) =>
-      Object.entries(imports).map(([key, target]) => ({ key, target, base: "" }))
-    );
-    const texts: string[] = [];
-    const readAliasFile = async (path: string) => {
-      const source = await this.#read(path);
-      if (source === null) return;
-      texts.push(source);
-      aliases.push(...readServerAliases(source, path));
-      const { packages } = this.#serverNames;
-      for (const [, name, version] of source.matchAll(ALIAS_ENTRY)) {
-        if (/(?:^|\/)package\.json$/.test(path) && PACKAGE_VERSION.test(version!)) {
-          packages.add(name!);
-        }
-      }
+    return {
+      paths: this.#browser,
+      hasComputedImport: this.#hasComputedImport,
+      complete: this.#complete,
     };
-    for (const path of this.#paths) if (ALIAS_FILE.test(path)) await readAliasFile(path);
-    // `"importMap": "./maps/server.json"` names one more file.
-    const importMaps = aliases.filter(({ key }) => key === "importMap");
-    for (const { target, base } of importMaps) {
-      const path = normalizeLogicalPath(base + target);
-      if (path && this.#paths.has(path)) await readAliasFile(path);
-    }
-    for (const path of this.#paths) {
-      if (path.startsWith("veryfront.config.")) texts.push(await this.#read(path) ?? "");
-      for (const name of path.split("/")) this.#serverNames.files.add(name.replace(/\..*$/, ""));
-    }
-    this.#serverAliases = aliases;
-    this.#serverNames.config = texts.join("\n");
-  }
-
-  /**
-   * Add the files that aliases map a specifier to. An alias can depend on the
-   * importing file, so every match counts. Returns false when none is found.
-   */
-  #resolveServerAliases(specifier: string, targets: Set<string>): boolean {
-    let found = false;
-    for (const alias of this.#serverAliases) {
-      const target = applyServerAlias(alias, specifier);
-      if (target === null) continue;
-      const path = /^(?:@?\/|_vf_modules\/)/.test(target)
-        ? target.replace(/^@/, "")
-        : alias.base + target;
-      // `baseUrl` can move the target to another folder.
-      if (!/^(?:npm|jsr|node|https?|data):/.test(target)) {
-        const name = target.replace(/^(?:\.{0,2}\/)+/, "");
-        for (const file of this.#findByName(name)) targets.add(file);
-      }
-      for (const file of resolveAddress(path, this.#paths)) {
-        targets.add(file);
-        found = true;
-      }
-    }
-    return found;
-  }
-
-  /**
-   * Every file whose path ends with this one. An alias may stand for a
-   * different folder than the one a lookup finds first.
-   */
-  #findByName(path: string): readonly string[] {
-    const name = path.replace(SERVER_SCRIPT_FILE, "");
-    if (name === "") return [];
-    let files = this.#serverNames.matches.get(name);
-    if (!files) {
-      files = [...this.#paths].filter((path) => {
-        const stem = `/${path.replace(SERVER_SCRIPT_FILE, "")}`;
-        return stem.endsWith(`/${name}`) || stem.endsWith(`/${name}/index`);
-      });
-      this.#serverNames.matches.set(name, files);
-    }
-    return files;
-  }
-
-  /** True when a specifier is known not to name a project file. */
-  #isPackage(specifier: string): boolean {
-    if (/^(?:(?:https?|npm|node|jsr|data|bun):|\/\/)/.test(specifier)) return true;
-    const targets = this.#serverAliases.flatMap((alias) =>
-      applyServerAlias(alias, specifier) ?? []
-    );
-    if (targets.some((target) => /^(?:\.{0,2}\/|@\/|file:)/.test(target))) return false;
-    if (targets.some((target) => /^(?:npm|jsr|node|https?):/.test(target))) return true;
-    if (!isExternalSpecifier(specifier)) return false;
-
-    const parts = specifier.split("/");
-    const name = parts.slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
-    const { packages, files, config } = this.#serverNames;
-    if (packages.has(name) || FRAMEWORK_PACKAGE.test(name)) return true;
-    // Without a declaration, nothing in the project may hint at an alias or folder.
-    return !files.has(parts[0]!.replace(/^@/, "")) && !config.includes(parts[0]!) &&
-      !INDIRECT_ALIASES.test(config);
   }
 
   /** Add pages and the files that routes load by name. Returns the pages. */
@@ -836,7 +530,6 @@ class BrowserModuleCollector {
 
   #add(path: string, audience: Audience): void {
     if (!this.#paths.has(path)) return;
-    if (this.#notLoose?.has(path)) return;
     const isScript = SCRIPT_FILE.test(path);
     if (audience === "server") {
       if (!isScript || this.#server.has(path)) return;
@@ -876,7 +569,6 @@ class BrowserModuleCollector {
 
   /** The module server refuses this file, so nothing is reached through it. */
   #skipUnservableFile(path: string): void {
-    this.#hasUnservableFile = true;
     logger.warn("Skipped a file that is too large or not UTF-8", { path });
   }
 
@@ -900,14 +592,21 @@ class BrowserModuleCollector {
 
     const imports = await this.#readImports(source, path, audience);
     if (!imports) return;
-    const { targets, computed, unresolved } = this.#resolveImports(imports, path);
-    if (audience === "browser") {
-      if (computed > 0) this.#computed.set(path, computed);
-      if (unresolved.size > 0) this.#unresolved.set(path, unresolved);
+    for (const specifier of [...imports.specifiers, ...imports.named]) {
+      const files = resolveImport(specifier, path, this.#paths, this.#aliases, audience);
+      for (const target of files) this.#add(target, audience);
     }
-    for (const target of targets) this.#add(target, audience);
+    let hasComputedImport = imports.unknown > 0;
+    for (const prefix of imports.prefixes) {
+      const files = resolvePrefix(prefix, path, this.#paths, this.#aliases);
+      if (files !== null) hasComputedImport = true;
+      for (const target of files ?? []) this.#add(target, audience);
+    }
+    if (hasComputedImport && audience === "browser") this.#hasComputedImport = true;
     for (const address of imports.addresses) {
-      for (const target of resolveAddress(address, this.#paths)) this.#add(target, "browser");
+      for (const target of resolveAddress(address, this.#paths, "browser")) {
+        this.#add(target, "browser");
+      }
     }
   }
 
@@ -922,31 +621,6 @@ class BrowserModuleCollector {
       this.#reportFailure("Imports could not be read", path, error);
       return null;
     }
-  }
-
-  #resolveImports(
-    imports: FileImports,
-    path: string,
-  ): { targets: Set<string>; computed: number; unresolved: Set<string> } {
-    const targets = new Set<string>();
-    const unresolved = new Set<string>();
-    for (const specifier of imports.specifiers) {
-      const files = resolveImport(specifier, path, this.#paths, this.#aliases);
-      if (files.length === 0) unresolved.add(specifier);
-      for (const file of files) targets.add(file);
-    }
-    for (const specifier of imports.named) {
-      for (const file of resolveImport(specifier, path, this.#paths, this.#aliases)) {
-        targets.add(file);
-      }
-    }
-    let computed = imports.unknown;
-    for (const prefix of imports.prefixes) {
-      const files = resolvePrefix(prefix, path, this.#paths, this.#aliases);
-      if (files === null) computed++;
-      for (const file of files ?? []) targets.add(file);
-    }
-    return { targets, computed, unresolved };
   }
 }
 

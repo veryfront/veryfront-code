@@ -292,6 +292,55 @@ describe("modules that pages import", () => {
     }
   });
 
+  it("limits previews to listed files unless a page has a computed import", async () => {
+    for (const [expression, status] of [["import(path)", 200], ["null", 404]] as const) {
+      const files: Record<string, string> = {
+        "pages/index.tsx": `export default ({ path }) => <i onClick={() => ${expression}} />;`,
+        "widgets/Chart.tsx": `export default () => null;`,
+        "widgets/Chart.test.tsx": `export default () => null;`,
+        "widgets/notes.md": `# Notes`,
+        "vite.config.ts": `export default {};`,
+        "tools/find.ts": `export default 1;`,
+      };
+      const dir = await Deno.realPath(await makeTempDir({ prefix: "vf-page-imports-" }));
+      try {
+        for (const [path, content] of Object.entries(files)) {
+          await Deno.mkdir(`${dir}/${path}`.replace(/\/[^/]+$/, ""), { recursive: true });
+          await Deno.writeTextFile(`${dir}/${path}`, content);
+        }
+        const statuses: Record<string, number> = {};
+        for (const path of Object.keys(files)) {
+          const address = path.replace(/\.tsx?$/, ".js");
+          const response = await serveModule(
+            new Request(`http://localhost/_vf_modules/${address}`),
+            {
+              projectId: `computed-${status}`,
+              projectDir: dir,
+              adapter: denoAdapter,
+              dev: false,
+              mode: "preview",
+              isLocalProject: false,
+              isProxyMode: true,
+              config: {} as VeryfrontConfig,
+            },
+          );
+          await response.body?.cancel();
+          statuses[path] = response.status;
+        }
+        assertEquals(statuses, {
+          "pages/index.tsx": 200,
+          "widgets/Chart.tsx": status,
+          "widgets/Chart.test.tsx": 404,
+          "widgets/notes.md": 404,
+          "vite.config.ts": 404,
+          "tools/find.ts": 404,
+        });
+      } finally {
+        await Deno.remove(dir, { recursive: true });
+      }
+    }
+  });
+
   it("checks a stored response of a standalone server again", async () => {
     const files: Record<string, string> = {
       "pages/index.tsx": `import { a } from "../lib/a"; export default () => a;`,

@@ -57,9 +57,6 @@ interface SourceListing {
 
 const cache = new LRUCache<string, CacheEntry>({ maxEntries: MAX_CACHED_PROJECTS });
 registerLRUCache("project-browser-modules", cache);
-/** The last complete list of each project whose files can change. */
-const latest = new LRUCache<string, BrowserModules>({ maxEntries: MAX_CACHED_PROJECTS });
-registerLRUCache("project-browser-modules-latest", latest);
 const pending = new Map<string, Promise<CacheEntry | null>>();
 const manifests = new WeakMap<
   ReleaseAssetManifest,
@@ -97,7 +94,6 @@ async function listProjectFiles(
 }
 
 async function collect(scope: BrowserModuleScope): Promise<CacheEntry | null> {
-  const latestKey = scope.releaseId ? null : buildKey(scope, null);
   const startedAt = Date.now();
   try {
     const { fs } = scope.adapter;
@@ -117,9 +113,7 @@ async function collect(scope: BrowserModuleScope): Promise<CacheEntry | null> {
       sources,
       config: scope.config,
       rscEnabled: isRSCEnabled(scope.config),
-      previous: latestKey === null ? undefined : latest.get(latestKey),
     });
-    if (latestKey !== null && modules.complete) latest.set(latestKey, modules);
     logger.debug("Collected browser modules", {
       projectId: scope.projectId,
       releaseId: scope.releaseId,
@@ -160,6 +154,20 @@ function startCollection(key: string, scope: BrowserModuleScope): Promise<CacheE
   return collection;
 }
 
+/** Tests, configuration, type declarations and plain Markdown are never browser code. */
+const NEVER_BROWSER_FILE =
+  /(?:^|\/)(?:tests?|__tests__|__mocks__)\/|\.(?:test|spec|config)\.[^/]+$|\.d\.ts$|\.md$/;
+
+/**
+ * True when the browser may load a file. Outside releases, a computed import may
+ * name any browser file, so then the list does not limit them. Release builds
+ * accept no computed imports.
+ */
+export function acceptsModule(modules: BrowserModules, path: string, isRelease: boolean): boolean {
+  return modules.paths.has(path) ||
+    (!isRelease && modules.hasComputedImport && !NEVER_BROWSER_FILE.test(path));
+}
+
 /**
  * Get the files that pages load in the browser, or null when they can't be
  * listed. `wanted` is collected again if it is missing from a list that can
@@ -177,7 +185,8 @@ export async function getBrowserModules(
   if (cached) {
     const settled = Boolean(scope.releaseId) && cached.modules.complete;
     const age = Date.now() - cached.collectedAt;
-    const found = wanted !== undefined && cached.modules.paths.has(wanted) &&
+    const found = wanted !== undefined &&
+      acceptsModule(cached.modules, wanted, Boolean(scope.releaseId)) &&
       (Boolean(scope.releaseId) || version !== null || age < UNVERSIONED_LIST_TTL_MS);
     if (settled || found || age < REFRESH_INTERVAL_MS) {
       return cached.modules;
