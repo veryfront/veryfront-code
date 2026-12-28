@@ -74,6 +74,8 @@ describe("page address", () => {
       ["/a%2fb%5c%20%25%3f%23%00%7b", "/a%2Fb%5C%20%25%3F%23%00%7B"],
       ["/%2537", "/%2537"],
       ["/100%", "/100%25"],
+      ["/%FF/%ff/%25FF", "/%25FF/%25ff/%25FF"],
+      ["/%37%/%37", "/%2537%25/7"],
       ["/a^b", "/a%5Eb"],
       ["/?q=%37", "/?q=%37"],
     ];
@@ -183,6 +185,8 @@ for (const [place, run] of [["the server", inServer], ["the project worker", inW
       };
       assertEquals(await openFrom(`${SITE}/admin/`), `${SITE}/admin`);
       assertEquals(await openFrom("/admin/"), "/login");
+      assertEquals(await openFrom("https:admin/"), "https://admin/");
+      assertEquals(await openFrom("https:/admin/"), "https://admin/");
       assertEquals(await openFrom("https://other.example/a/"), "https://other.example/a");
     });
 
@@ -202,10 +206,29 @@ for (const [place, run] of [["the server", inServer], ["the project worker", inW
         const [name, value] = [...searchParams][0] ?? [];
         return pathname === "/admin" ? c.redirect(`/${value || name}/`) : next();
       };
-      for (const query of ["lang=admin", "lang=%61dmin", "admin", "/admin"]) {
+      for (
+        const query of [
+          "lang=admin",
+          "lang=%61dmin",
+          "lang=%2561dmin",
+          "lang=ad%09min",
+          "lang=%20admin",
+          "lang=https:admin",
+          "admin",
+          "/admin",
+        ]
+      ) {
         const [status] = await open(toLanguage, `/admin/?${query}`);
         assertEquals(status, 302, query);
       }
+      const item = "/items/%37?next=%2537";
+      const goToNext: MiddlewareHandler = (c, next) => {
+        const url = new URL(c.request.url);
+        if (url.pathname !== "/items/7") return next();
+        return c.redirect(url.searchParams.get("next") ?? "/login");
+      };
+      assertEquals((await open(goToNext, item))[0], 302);
+
       const toTopic: MiddlewareHandler = (c, next) => {
         const { pathname, searchParams } = new URL(c.request.url);
         return pathname.endsWith("/") ? next() : c.redirect(`/${searchParams.get("topic")}/`);

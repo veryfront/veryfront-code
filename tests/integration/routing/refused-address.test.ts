@@ -144,3 +144,39 @@ describe("a refused address", () => {
     }
   }
 });
+
+/** Ways to write one character or a part of one. Pairs of them make up the params. */
+const PIECES = [
+  ...["7", "%37", "%", "%25", "%2", "%2f", "%FF", "%ff", "%25FF", "%C3", "%c3%a9", "%C3%A9", "é"],
+  ...["^", "%5e", "|", "%7C", "[", "%5B", "{", "%7b", '"', "%22", "'", "%27", "+", "%2B", "%20"],
+  ...["%00", "%0a", ".", "%2e", "\\", "%5C", ";", "%3b", "@", "%40", "~", "%7E", "%F0%9F%98%80"],
+];
+
+describe("an address with a param", () => {
+  for (const router of ["app", "pages"] as const) {
+    it(`is the same for middleware whenever the param is the same: ${router}`, async () => {
+      const body = "return new Response(JSON.stringify(params));";
+      const files = {
+        "app/api/items/[...id]/route.ts": `export function GET(_request, { params }) { ${body} }`,
+        "pages/api/items/[...id].ts": `export function GET({ params }) { ${body} }`,
+      };
+      let seen = "";
+      const site = { name: "params", router, environment: "production" as const, files };
+      const middleware: MiddlewareHandler = (c, next) => {
+        seen = c.request.url;
+        return next();
+      };
+      await withStoredSite({ ...site, middleware }, async (request) => {
+        const addressOf = new Map<string, string>();
+        for (const param of PIECES.flatMap((a) => PIECES.map((b) => a + b))) {
+          const response = await request(`/api/items/${param}`);
+          const params = await response.text();
+          if (response.status !== 200) continue;
+          assertEquals(seen, addressOf.get(params) ?? seen, param);
+          addressOf.set(params, seen);
+        }
+        assertEquals(addressOf.size > 500, true);
+      });
+    });
+  }
+});

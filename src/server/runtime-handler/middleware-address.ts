@@ -25,16 +25,30 @@ function normalizeEncoding(encoded: string): string {
   return PLAIN_CHARACTER.test(character) ? character : encoded.toUpperCase();
 }
 
-/** The address as it is normally written, without the slashes that routes ignore. */
-export function getPageAddress(requestUrl: string): string {
-  const url = new URL(requestUrl);
-  let pathname = url.pathname
-    .replace(/%(?![0-9a-f]{2})/gi, "%25")
+/** A route gets a segment that can't be decoded as it is, so its `%` is plain text. */
+function normalizeSegment(segment: string): string {
+  try {
+    decodeURIComponent(segment);
+    return segment;
+  } catch {
+    return segment.replaceAll("%", "%25");
+  }
+}
+
+function normalizePath(pathname: string): string {
+  const normalized = pathname
+    .split("/").map(normalizeSegment).join("/")
     .replaceAll("^", "%5E")
     .replace(/%[0-9a-f]{2}/gi, normalizeEncoding)
     .replace(/\/{2,}/g, "/");
-  if (pathname !== "/" && pathname.endsWith("/")) pathname = pathname.slice(0, -1);
-  if (pathname === url.pathname) return requestUrl;
+  return normalized !== "/" && normalized.endsWith("/") ? normalized.slice(0, -1) : normalized;
+}
+
+/** The address as it is normally written, without the slashes that routes ignore. */
+export function getPageAddress(requestUrl: string): string {
+  const url = new URL(requestUrl);
+  const pathname = normalizePath(url.pathname);
+  if (pathname === url.pathname) return url.href;
   url.pathname = pathname;
   return url.href;
 }
@@ -51,13 +65,17 @@ export function normalizeReferer(headers: Headers): void {
   else headers.delete("referer");
 }
 
-/** Whether the query names an address or a part of the path, for example a page to go back to. */
+/**
+ * Whether the query names an address or a part of the path, for example a page to go
+ * back to. The text is read as the path of a redirect would be.
+ */
 function isAddressInQuery(url: URL): boolean {
-  // Decodes a segment the way the query is decoded, which never throws.
-  const query = url.pathname.replace(/[&=+]/g, encodeURIComponent).replace(/\/+/g, "&");
-  const segments = new URLSearchParams(query);
+  const segments = new Set(normalizePath(url.pathname).split("/"));
   for (const text of [...url.searchParams].flat()) {
-    if (text.includes("/") || text.includes("\\") || segments.has(text)) return true;
+    if (text.includes("/") || text.includes("\\")) return true;
+    const segment = text.replace(/[\t\r\n]/g, "").trim().replace(/^https?:/i, "");
+    const { pathname } = new URL(`http://localhost/${segment}`);
+    if (segment !== "" && segments.has(normalizePath(pathname).slice(1))) return true;
   }
   return false;
 }
