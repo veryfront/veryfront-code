@@ -171,19 +171,20 @@ describe("server/runtime-handler/request-tracker", () => {
   });
 
   describe("server-wide status line", () => {
-    function startFor(project: string): void {
-      runWithRequestContext(
+    function inRequestOf<T>(project: string, run: () => T): T {
+      return runWithRequestContext(
         {
           logger: serverLogger.child({ project_id: project, project_slug: project }),
           requestId: `request-${project}`,
           projectId: project,
           projectSlug: project,
         },
-        () => requestTracker.start(`request-${project}`, project, `/page-of-${project}`, "GET"),
+        run,
       );
     }
 
-    it("belongs to no request and names no project or path", () => {
+    /** What is logged when `alpha` starts the status line and `beta` has a request running. */
+    function logTwoRequests(tracker: typeof requestTracker): LogEntry[] {
       using time = new FakeTime();
       const entries = captureLogs();
       // Like a real timer, run the callback in the context that scheduled it.
@@ -192,13 +193,20 @@ describe("server/runtime-handler/request-tracker", () => {
         ((callback: () => void, delay?: number) =>
           schedule(AsyncLocalStorage.bind(callback), delay)) as typeof setInterval;
       try {
-        startFor("alpha");
-        startFor("beta");
+        for (const project of ["alpha", "beta"]) {
+          inRequestOf(
+            project,
+            () => tracker.start(`request-${project}`, project, `/page-of-${project}`, "GET"),
+          );
+        }
       } finally {
         globalThis.setInterval = schedule;
       }
       time.tick(30_000);
+      return entries;
+    }
 
+    function assertStatusLine(entries: LogEntry[]): void {
       const lines = entries.filter((entry) => entry.message === "In-flight requests status");
       assertEquals(lines.length, 1);
       assertEquals(lines[0]!.project_id, undefined);
@@ -211,12 +219,30 @@ describe("server/runtime-handler/request-tracker", () => {
       for (const request of requests) {
         assertEquals(Object.keys(request).sort(), ["elapsedMs", "requestId"]);
       }
+    }
+
+    it("belongs to no request and names no project or path", () => {
+      const entries = logTwoRequests(requestTracker);
+      assertStatusLine(entries);
 
       // Every line that carries a project names only that project.
       for (const [own, other] of [["alpha", "beta"], ["beta", "alpha"]] as const) {
         const ownLines = entries.filter((entry) => entry.project_id === own);
         assertEquals(ownLines.length > 0, true);
         assertEquals(ownLines.filter((entry) => JSON.stringify(entry).includes(other)), []);
+      }
+    });
+
+    it("belongs to no request when a request loads the module", async () => {
+      const loaded = await inRequestOf(
+        "alpha",
+        () => import(new URL("./request-tracker.ts?loaded-in-a-request", import.meta.url).href),
+      );
+      const tracker = loaded.requestTracker as typeof requestTracker;
+      try {
+        assertStatusLine(logTwoRequests(tracker));
+      } finally {
+        tracker.shutdown();
       }
     });
   });

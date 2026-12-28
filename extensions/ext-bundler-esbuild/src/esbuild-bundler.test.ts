@@ -1071,6 +1071,36 @@ describe("EsbuildBundler plugin context", () => {
       await bundler.stop();
     }
   });
+
+  it("keeps that context when another service takes over the build context", async () => {
+    const observation = observeEsbuildServices();
+    const bundler = new EsbuildBundler();
+    try {
+      const seen: string[] = [];
+      const context = await owner.run("second", () => bundler.context(recording(seen)));
+      await owner.run("first", () => context.rebuild());
+      const service = observation.services[0]!;
+      service.child.ref();
+      service.child.kill("SIGKILL");
+      await service.close;
+      await owner.run("first", () => context.rebuild());
+      await owner.run("first", () => context.dispose());
+      await bundler.stop();
+      assertEquals(observation.services.length, 2);
+      assertEquals(
+        seen,
+        [...callbacks, ...callbacks].map((callback) => `${callback}: second`),
+      );
+    } finally {
+      await bundler.stop().catch(() => undefined);
+      __resetServiceRecoveryForTests();
+      try {
+        await bundler.stop();
+      } finally {
+        observation.restore();
+      }
+    }
+  });
 });
 
 describe("ownership error cause", () => {

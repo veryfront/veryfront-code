@@ -767,10 +767,13 @@ async function getEsbuildCommand(esbuild: EsbuildModule): Promise<readonly strin
   return esbuildCommand;
 }
 
+type RunInContext = ReturnType<typeof AsyncLocalStorage.snapshot>;
+
 function mapOptions(
   options: BundleOptions,
   scope: OperationScope,
   esbuild: EsbuildModule,
+  runInBuildContext: RunInContext,
 ): MappedBundleOptions {
   // These fields belong to the framework contract, not esbuild's BuildOptions.
   const {
@@ -785,7 +788,6 @@ function mapOptions(
   // esbuild answers every build from one long-lived process, whose messages
   // arrive in the context of the build that started it. Plugins run in the
   // context of their own build instead.
-  const runInBuildContext = AsyncLocalStorage.snapshot();
   const runInOperationScope = <T>(callback: () => T): T =>
     runInBuildContext(() => operationScopes.run(scope, callback));
   mapped.plugins = [
@@ -876,7 +878,7 @@ export class EsbuildBundler implements Bundler {
     return retryAfterRefusedAnswer(() =>
       runBundlerOperation(async (scope) => {
         const esbuild = await getEsbuild();
-        const mapped = mapOptions(options, scope, esbuild);
+        const mapped = mapOptions(options, scope, esbuild, AsyncLocalStorage.snapshot());
         const signal = options.signal;
         try {
           signal?.throwIfAborted();
@@ -936,7 +938,10 @@ export class EsbuildBundler implements Bundler {
   async context(options: BundleOptions): Promise<BuildContext> {
     return runBundlerOperation(async (contextScope) => {
       const esbuild = await getEsbuild();
-      let mapped = mapOptions(options, contextScope, esbuild);
+      // Later generations keep the context of the caller that created the first.
+      const runInBuildContext = AsyncLocalStorage.snapshot();
+      const mapContextOptions = () => mapOptions(options, contextScope, esbuild, runInBuildContext);
+      let mapped = mapContextOptions();
       const start = async (current: EsbuildModule, next: MappedBundleOptions) => {
         await shortenStdin(next);
         return await invokeEsbuild(() => current.context(next.options));
@@ -954,12 +959,12 @@ export class EsbuildBundler implements Bundler {
         contextRefresh ??= (async () => {
           if (contextGeneration === esbuildServiceGeneration) return;
           await mapped.disposePluginGeneration();
-          const nextMapped = mapOptions(options, contextScope, esbuild);
+          const nextMapped = mapContextOptions();
           const currentEsbuild = await getEsbuild();
           ctx = await start(currentEsbuild, nextMapped).catch(
             async (error: unknown) => {
               await finalizePluginDisposals(nextMapped);
-              mapped = mapOptions(options, contextScope, esbuild);
+              mapped = mapContextOptions();
               throw error;
             },
           );
@@ -974,7 +979,7 @@ export class EsbuildBundler implements Bundler {
       const rebuild = async () => {
         const context = await currentContext();
         const result = await context.rebuild().catch((error: unknown) => {
-          if (mapped.shortLines.hasLargeFiles) logLargeFileFailure(error);
+          if (mapped.shortLines.hasLargeFiles) runInBuildContext(() => logLargeFileFailure(error));
           throw error;
         });
         return {

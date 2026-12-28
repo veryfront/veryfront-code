@@ -7,6 +7,7 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { serverLogger } from "#veryfront/utils";
+import { requestContextStore } from "#veryfront/utils/logger/request-context.ts";
 import { unrefTimer } from "#veryfront/compat/process.ts";
 import { isLightweightPath, isWebSocketPath } from "./request-utils.ts";
 import type { RequestProfileRecord } from "#veryfront/observability";
@@ -15,8 +16,8 @@ import { isProduction } from "#veryfront/platform/environment.ts";
 
 const logger = serverLogger.component("request-tracker");
 
-/** Runs work of the whole server outside the request that happens to start it. */
-const runOutsideRequests = AsyncLocalStorage.snapshot();
+/** Runs work of the whole server outside the request that starts it or loads this module. */
+const runOutsideRequests = requestContextStore.exit(() => AsyncLocalStorage.snapshot());
 
 interface TrackedRequest {
   requestId: string;
