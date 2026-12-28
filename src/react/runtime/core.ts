@@ -328,6 +328,9 @@ function splitHref(href: string): { pathname: string; search: string } {
  * `PageContextProvider`, which derives its live location from this router.
  */
 export function RouterProvider(
+  { router, children }: RouterProviderProps,
+): React.ReactElement;
+export function RouterProvider(
   { router, watchQuery, children }: ServerRouterProviderProps,
 ): React.ReactElement {
   const store = getNavigationStore();
