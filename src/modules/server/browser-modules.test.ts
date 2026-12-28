@@ -226,6 +226,15 @@ describe("browser modules", () => {
         [text, { scopes: { "/": { widget: map } } }, ["widgets/Map.ts"]],
         [text, { scopes: { "/_vf_modules/pages/": { widget: map } } }, []],
         [
+          text,
+          {
+            imports: { widget: "/_vf_modules/widgets/Chart.js" },
+            scopes: { "/blog/": { widget: map } },
+          },
+          ["widgets/Chart.ts", "widgets/Map.ts"],
+        ],
+        [code, { scopes: { "/blog/": { widget: map } } }, []],
+        [
           `export default () => <script>{'import("ui/" + name + ".js")'}</script>;`,
           { imports: { "ui/": "/_vf_modules/widgets/" } },
           ["widgets/Chart.ts", "widgets/Map.ts"],

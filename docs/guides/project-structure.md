@@ -192,7 +192,7 @@ Update the import to the suggested specifier before the fallback is removed.
 
 When a page completes a module address in code, such as
 `"/_vf_modules/widgets/" + name + ".js"`, the matching files in that folder are
-public, so keep server code in another folder.
+public.
 
 ## Generated directories
 

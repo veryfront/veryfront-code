@@ -79,6 +79,8 @@ const SCRIPT_TEXT_IMPORT = new RegExp(
     String.raw`([^\s"'\x60$\\<>?#.][^\s"'\x60$\\<>?#]*)(?:[?#][^\s"'\x60$\\]*)?\\?(?:\1|\$)`,
   "g",
 );
+/** Limits the work for each import in a script element. */
+const MAX_PAGE_SCOPES = 20;
 /** Longer import paths name no project file. */
 const MAX_SPECIFIER_LENGTH = 2_000;
 /** A script element in HTML text, up to its end tag. */
@@ -734,6 +736,7 @@ class BrowserModuleCollector {
   readonly #paths: ReadonlySet<string>;
   #aliases: ReadonlyMap<string, string> = new Map();
   #scopes: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map();
+  #pageAliases: ReadonlyMap<string, string>[] | undefined;
   readonly #scopedAliases = new Map<string, ReadonlyMap<string, string>>();
   #queue: Array<{ path: string; audience: Audience; folder: string }> = [];
   readonly #followed = new Set<string>();
@@ -920,23 +923,42 @@ class BrowserModuleCollector {
     this.#addAddresses(imports);
   }
 
-  /** Add what strings and script elements name. Their addresses do not depend on the file. */
+  /** Add what strings and script elements name. */
   #addAddresses({ addresses, addressPatterns }: FileImports): void {
-    const aliases = this.#aliasesFor("/");
     for (const pattern of new Set(addressPatterns)) {
       const start = fixedStart(pattern);
-      const address = resolveBrowserAddress(start, aliases);
-      if (address === null) continue;
-      this.#hasComputedImport = true;
-      const files = resolveAddressPattern(address + pattern.slice(start.length), this.#paths);
-      for (const target of files) this.#add(target, "browser");
+      for (const address of this.#resolveInPages(start)) {
+        this.#hasComputedImport = true;
+        const files = resolveAddressPattern(address + pattern.slice(start.length), this.#paths);
+        for (const target of files) this.#add(target, "browser");
+      }
     }
     for (const name of new Set(addresses)) {
-      const address = resolveBrowserAddress(name, aliases);
-      if (address === null) continue;
-      const { files, folder } = resolveAddress(address, this.#paths, "browser");
-      for (const target of files) this.#add(target, "browser", folder);
+      for (const address of this.#resolveInPages(name)) {
+        const { files, folder } = resolveAddress(address, this.#paths, "browser");
+        for (const target of files) this.#add(target, "browser", folder);
+      }
     }
+  }
+
+  /**
+   * Resolve what a script element imports. It uses the aliases for the address of the
+   * page, and a component can be on any page, so the aliases of every page scope count.
+   */
+  #resolveInPages(name: string): Set<string> {
+    if (name.startsWith(MODULE_ROOT)) return new Set([name]);
+    this.#pageAliases ??= [
+      "/",
+      ...[...this.#scopes.keys()].filter((scope) =>
+        scope.startsWith("/") && !scope.startsWith(MODULE_ROOT)
+      ).slice(0, MAX_PAGE_SCOPES),
+    ].map((address) => this.#aliasesFor(address));
+    const found = new Set<string>();
+    for (const aliases of this.#pageAliases) {
+      const address = resolveBrowserAddress(name, aliases);
+      if (address !== null) found.add(address);
+    }
+    return found;
   }
 
   /** The import aliases for a file, by its browser address: those of its scopes come first. */
