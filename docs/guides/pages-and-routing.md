@@ -48,6 +48,25 @@ export default function Home() {
 
 Run `veryfront dev` and open [http://localhost:3000](http://localhost:3000). The page should render `Welcome`.
 
+## Route groups
+
+In the app router, wrap a folder name in parentheses to share a layout without adding a URL segment.
+
+```text
+app/
+  (team)/
+    layout.tsx
+    plan/page.tsx           # /plan
+    [id]/page.tsx           # /7 sets params.id to "7"
+    (reports)/notes/page.tsx # /notes
+```
+
+All three pages use the team layout. The literal page at `/plan` takes priority over `[id]`.
+The address `/(team)/plan` returns 404. Static builds write the plan page to `plan/index.html`.
+
+Give each page a distinct address. For example, `app/(sales)/plan/page.tsx` conflicts with
+`app/(team)/plan/page.tsx` because both define `/plan`.
+
 ## Layouts
 
 Layouts wrap pages and persist across navigation. Create `layout.tsx` at any level:

@@ -24,6 +24,12 @@ export function containsPathControlCharacters(value: string): boolean {
   return false;
 }
 
+/** App Router groups organize source files without consuming a URL segment. */
+export function isRouteGroup(name: string): boolean {
+  return name.startsWith("(") && name.endsWith(")") && !name.includes("/") &&
+    !name.includes("\\") && !containsPathControlCharacters(name);
+}
+
 export type RouteParameterKind =
   | "dynamic"
   | "catch-all"
@@ -184,11 +190,12 @@ export function extractRouteParams(
 ): ExtractedRouteParams {
   const params: Record<string, string | string[]> = Object.create(null);
 
-  const { relativePath } = extractRouterBasePath(pageEntityId, directories);
+  const { type, relativePath } = extractRouterBasePath(pageEntityId, directories);
   if (!relativePath) return { params, matched: false };
 
   const pathSegments = relativePath
     .split("/")
+    .filter((segment) => type !== "app" || !isRouteGroup(segment))
     .map(removeFileExtension)
     .filter((segment) => segment.length > 0 && segment !== "page" && segment !== "route");
 

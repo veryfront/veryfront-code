@@ -9,12 +9,14 @@ import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { isCanonicalNotFoundError } from "#veryfront/platform/compat/not-found-error.ts";
 import type { EntityInfo, Frontmatter } from "#veryfront/types";
 import {
+  type EntityResolutionDirectoryEntry,
   type EntityResolutionOptions,
   type EntityResolutionSession,
   withEntityResolutionAdmission,
 } from "#veryfront/types/entities/getEntityInfo.ts";
 import {
   containsPathControlCharacters,
+  isRouteGroup,
   parseRouteParameterSegment,
   type RouteParameterKind,
 } from "#veryfront/utils/route-path-utils.ts";
@@ -23,8 +25,8 @@ import { ROUTE_CONFLICT } from "#veryfront/errors/error-registry/route.ts";
 import { isAbsolute, join } from "#veryfront/compat/path";
 
 interface RouteDirectory {
-  readonly name: string;
-  readonly kind: RouteParameterKind | "literal";
+  readonly path: string;
+  readonly entries: readonly EntityResolutionDirectoryEntry[];
 }
 
 const APP_PAGE_EXTENSION_PRIORITY = [
@@ -70,13 +72,15 @@ export async function appRouteExists(
     true;
 }
 
-async function findAppRoutePage<T>(
+/** @internal Resolve the same public address for SSR, metadata and RSC. */
+export async function findAppRoutePage<T>(
   projectDir: string,
   slug: string,
   adapter: RuntimeAdapter,
   appDirName: string,
   options: EntityResolutionOptions,
   loadPage: PageFileLoader<T>,
+  resolveExact?: () => Promise<T | null>,
 ): Promise<T | null> {
   const normalizedSlug = normalizeRouteSlug(slug);
   const normalizedAppDir = normalizeProjectDirectory(appDirName);
@@ -94,16 +98,16 @@ async function findAppRoutePage<T>(
     adapter,
     options,
     async (session) => {
-      const exactMatch = await tryExactMatch(
-        appRoot,
-        normalizedSlug,
-        normalizedAppDir,
-        session,
-        loadPage,
-      );
-      if (exactMatch) return exactMatch;
-
-      return await tryDynamicMatch(
+      // Exact probes still work when a listing lags a newly created file.
+      // Check the grouped siblings too before accepting an exact hit.
+      let exactMatch: T | null = null;
+      if (!normalizedSlug.split("/").some(isRouteGroup)) {
+        exactMatch = resolveExact
+          ? await session.awaitOperation(resolveExact)
+          : await tryExactMatch(appRoot, normalizedSlug, normalizedAppDir, session, loadPage);
+      }
+      return await matchDirectories(
+        exactMatch,
         appRoot,
         normalizedSlug,
         normalizedAppDir,
@@ -151,7 +155,28 @@ async function tryExactMatch<T>(
   return null;
 }
 
-async function tryDynamicMatch<T>(
+// A group and its parent share one URL position. Keep all physical directories
+// until a page matches: two groups can share a prefix and own different children.
+async function expandGroups(
+  paths: string[],
+  session: EntityResolutionSession,
+): Promise<RouteDirectory[]> {
+  const directories: RouteDirectory[] = [];
+  const pending = new Set(paths);
+  for (const path of pending) {
+    if (!isBoundedPath(path)) continue;
+    const entries = await readDirectoryOrNull(path, session);
+    if (!entries) continue;
+    directories.push({ path, entries });
+    for (const entry of entries) {
+      if (entry.isDirectory && isRouteGroup(entry.name)) pending.add(join(path, entry.name));
+    }
+  }
+  return directories;
+}
+
+async function matchDirectories<T>(
+  exact: T | null,
   appRoot: string,
   slug: string,
   virtualRoot: string,
@@ -159,100 +184,84 @@ async function tryDynamicMatch<T>(
   loadPage: PageFileLoader<T>,
 ): Promise<T | null> {
   const segments = slug === "" ? [] : slug.split("/");
-  let currentDir = appRoot;
+  const directPath = join(appRoot, slug);
 
-  for (let index = 0; index < segments.length; index++) {
-    const routeDirectory = await findRouteDirectory(
-      currentDir,
-      segments[index]!,
-      session,
-    );
-    if (!routeDirectory) return null;
-
-    currentDir = join(currentDir, routeDirectory.name);
-    if (
-      routeDirectory.kind === "catch-all" ||
-      routeDirectory.kind === "optional-catch-all"
-    ) break;
-  }
-
-  const directPage = await loadPageFromDirectory(
-    currentDir,
-    slug,
-    appRoot,
-    virtualRoot,
-    session,
-    loadPage,
-  );
-  if (directPage) return directPage;
-
-  const optionalDirectory = await findOptionalCatchAllDirectory(currentDir, session);
-  if (optionalDirectory) {
-    return await loadPageFromDirectory(
-      join(currentDir, optionalDirectory),
-      slug,
-      appRoot,
-      virtualRoot,
-      session,
-      loadPage,
-    );
-  }
-
-  return null;
-}
-
-async function findRouteDirectory(
-  directory: string,
-  segment: string,
-  session: EntityResolutionSession,
-): Promise<RouteDirectory | null> {
-  const entries = await readDirectoryOrNull(directory, session);
-  if (!entries) return null;
-
-  const literal = entries.find((entry) => entry.isDirectory && entry.name === segment);
-  if (literal) return { name: literal.name, kind: "literal" };
-
-  for (const kind of ["dynamic", "catch-all", "optional-catch-all"] as const) {
-    const candidates = entries
-      .filter((entry) => entry.isDirectory)
-      .map((entry) => ({
-        entry,
-        parameter: parseRouteParameterSegment(entry.name),
-      }))
-      .filter((candidate) =>
-        candidate.parameter?.kind === kind && candidate.parameter.suffix === ""
-      );
-    if (candidates.length > 1) {
-      throw ROUTE_CONFLICT.create({
-        detail: `Multiple ${kind} App Router directories match the same route segment`,
-        context: { candidateCount: candidates.length },
-      });
+  async function visit(paths: string[], index: number, catchAll = false): Promise<T | null> {
+    const directories = await expandGroups(paths, session);
+    const segment = segments[index];
+    if (segment === undefined) {
+      let match = exact;
+      for (const directory of directories) {
+        if (exact && directory.path === directPath) continue;
+        const page = await loadPageFromDirectory(
+          directory,
+          slug,
+          appRoot,
+          virtualRoot,
+          session,
+          loadPage,
+        );
+        if (!page) continue;
+        if (match) {
+          throw ROUTE_CONFLICT.create({
+            detail: "Multiple App Router pages match the same address",
+          });
+        }
+        match = page;
+      }
+      if (match || catchAll) return match;
     }
-    const candidate = candidates[0];
-    if (candidate) return { name: candidate.entry.name, kind };
+
+    for (const next of matchingDirectories(directories, segment)) {
+      if (exact && next.kind !== "literal") break;
+      const rest = next.kind === "catch-all" || next.kind === "optional-catch-all";
+      const page = await visit(next.paths, rest ? segments.length : index + 1, rest);
+      if (page) return page;
+      // Preserve the single-directory precedence outside route groups.
+      if (directories.length === 1) break;
+    }
+    return exact;
   }
 
-  return null;
+  return await visit([appRoot], 0);
 }
 
-async function findOptionalCatchAllDirectory(
-  directory: string,
-  session: EntityResolutionSession,
-): Promise<string | null> {
-  const entries = await readDirectoryOrNull(directory, session);
-  if (!entries) return null;
-  const candidates = entries.filter((entry) => {
-    if (!entry.isDirectory) return false;
-    const parameter = parseRouteParameterSegment(entry.name);
-    return parameter?.kind === "optional-catch-all" && parameter.suffix === "";
-  });
-  if (candidates.length > 1) {
-    throw ROUTE_CONFLICT.create({
-      detail: "Multiple optional catch-all App Router directories match the same route",
-      context: { candidateCount: candidates.length },
-    });
+function* matchingDirectories(
+  directories: RouteDirectory[],
+  segment: string | undefined,
+): Generator<{ kind: RouteParameterKind | "literal"; paths: string[] }> {
+  // An actual group name cannot become an alias via a parameter fallback.
+  if (
+    segment && isRouteGroup(segment) &&
+    directories.some(({ entries }) =>
+      entries.some((entry) => entry.isDirectory && entry.name === segment)
+    )
+  ) return;
+
+  const kinds = segment === undefined
+    ? ["optional-catch-all"] as const
+    : ["literal", "dynamic", "catch-all", "optional-catch-all"] as const;
+  for (const kind of kinds) {
+    const paths: string[] = [];
+    for (const { path, entries } of directories) {
+      const candidates = entries.filter((entry) => {
+        if (!entry.isDirectory || isRouteGroup(entry.name)) return false;
+        if (kind === "literal") return entry.name === segment;
+        const parameter = parseRouteParameterSegment(entry.name);
+        return parameter?.kind === kind && parameter.suffix === "";
+      });
+      if (candidates.length > 1) {
+        throw ROUTE_CONFLICT.create({
+          detail: segment === undefined
+            ? "Multiple optional catch-all App Router directories match the same route"
+            : `Multiple ${kind} App Router directories match the same route segment`,
+          context: { candidateCount: candidates.length },
+        });
+      }
+      for (const candidate of candidates) paths.push(join(path, candidate.name));
+    }
+    if (paths.length) yield { paths, kind };
   }
-  return candidates[0]?.name ?? null;
 }
 
 async function readDirectoryOrNull(
@@ -268,7 +277,7 @@ async function readDirectoryOrNull(
 }
 
 async function loadPageFromDirectory<T>(
-  directory: string,
+  { path, entries }: RouteDirectory,
   slug: string,
   appRoot: string,
   virtualRoot: string,
@@ -278,8 +287,6 @@ async function loadPageFromDirectory<T>(
   // Choose from the directory listing instead of probing each extension: an
   // adapter may answer a read for a missing extension with a sibling file,
   // which would label that file's source with the wrong extension.
-  const entries = await readDirectoryOrNull(directory, session);
-  if (!entries) return null;
   const fileNames = new Set(
     entries.filter((entry) => !entry.isDirectory).map((entry) => entry.name),
   );
@@ -288,7 +295,7 @@ async function loadPageFromDirectory<T>(
     const fileName = `page${extension}`;
     if (!fileNames.has(fileName)) continue;
     const entity = await loadPage(
-      join(directory, fileName),
+      join(path, fileName),
       slug,
       appRoot,
       virtualRoot,

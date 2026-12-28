@@ -622,6 +622,7 @@ export async function withEntityResolutionAdmission<T>(
 ): Promise<T> {
   const context = createResolutionContext(adapter, options);
   const { resolveFile, stat } = context.authority;
+  const budget = { directoriesVisited: 0, entriesInspected: 0 };
   const session: EntityResolutionSession = Object.freeze({
     throwIfCancelled: context.throwIfCancelled,
     awaitOperation: context.awaitOperation,
@@ -641,7 +642,7 @@ export async function withEntityResolutionAdmission<T>(
       return resolvedPath;
     },
     readDirectory(path: string): Promise<readonly DirectoryEntry[]> {
-      return readDirectoryEntries(path, context);
+      return readRouteDirectory(path, context, budget);
     },
     fileExistsWithinRoot: stat && (async (
       filePath: string,
@@ -1189,6 +1190,28 @@ async function findDynamicPageEntity(
   );
 }
 
+async function readRouteDirectory(
+  directoryPath: string,
+  context: ResolutionContext,
+  budget: DynamicTraversalBudget,
+): Promise<DirectoryEntry[]> {
+  budget.directoriesVisited += 1;
+  if (budget.directoriesVisited > MAX_DYNAMIC_DIRECTORIES) {
+    throw DYNAMIC_ROUTE_ERROR.create({
+      detail:
+        `Dynamic route directory traversal exceeds the ${MAX_DYNAMIC_DIRECTORIES}-directory limit`,
+    });
+  }
+  const rawEntries = await readDirectoryEntries(directoryPath, context);
+  budget.entriesInspected += rawEntries.length;
+  if (budget.entriesInspected > MAX_DYNAMIC_ENTRIES) {
+    throw DYNAMIC_ROUTE_ERROR.create({
+      detail: `Dynamic route traversal exceeds the ${MAX_DYNAMIC_ENTRIES}-entry limit`,
+    });
+  }
+  return rawEntries.filter((entry) => isSafeDirectoryEntryName(entry.name));
+}
+
 async function findPageInDirectory(
   directoryPath: string,
   projectDir: string,
@@ -1201,26 +1224,12 @@ async function findPageInDirectory(
   context: ResolutionContext,
 ): Promise<EntityInfo | null> {
   context.throwIfCancelled();
-  budget.directoriesVisited += 1;
-  if (budget.directoriesVisited > MAX_DYNAMIC_DIRECTORIES) {
-    throw DYNAMIC_ROUTE_ERROR.create({
-      detail:
-        `Dynamic route directory traversal exceeds the ${MAX_DYNAMIC_DIRECTORIES}-directory limit`,
-    });
-  }
   if (dynamicDirectoryDepth > slugParts.length + 1) return null;
   if (!isLexicallyWithinRoot(directoryPath, projectDir, pagesDirectory)) return null;
 
   let entries: DirectoryEntry[];
   try {
-    const rawEntries = await readDirectoryEntries(directoryPath, context);
-    budget.entriesInspected += rawEntries.length;
-    if (budget.entriesInspected > MAX_DYNAMIC_ENTRIES) {
-      throw DYNAMIC_ROUTE_ERROR.create({
-        detail: `Dynamic route traversal exceeds the ${MAX_DYNAMIC_ENTRIES}-entry limit`,
-      });
-    }
-    entries = rawEntries.filter((entry) => isSafeDirectoryEntryName(entry.name));
+    entries = await readRouteDirectory(directoryPath, context, budget);
   } catch (error) {
     if (isFileNotFoundError(error)) return null;
     throw error;

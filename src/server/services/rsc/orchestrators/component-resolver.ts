@@ -1,11 +1,33 @@
 import { createFileSystem, realPath } from "#veryfront/platform/compat/fs.ts";
 import * as pathHelper from "#veryfront/compat/path";
-import type { FileSystemAdapter } from "#veryfront/platform/adapters/base.ts";
+import { findAppRoutePage } from "#veryfront/rendering/app-route-resolver.ts";
+import { extractRouteParams, isRouteGroup } from "#veryfront/utils/route-path-utils.ts";
+import type { FileSystemAdapter, RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { isWithinDirectory } from "#veryfront/security/path-validation.ts";
 
 const fs = createFileSystem();
 
 const PAGE_EXTENSIONS = ["mdx", "md", "tsx", "ts", "jsx", "js"] as const;
+
+export function resolveRenderComponent(
+  pathname: string,
+  projectDir: string,
+  adapter: RuntimeAdapter,
+  appDir: string,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  const cleanPath = cleanPathname(pathname);
+  return findAppRoutePage(
+    projectDir,
+    cleanPath === "index" ? "" : cleanPath,
+    adapter,
+    appDir,
+    { signal },
+    (path, _slug, _root, _virtualRoot, session) =>
+      session.awaitOperation(() => existingComponent(projectDir, path, adapter.fs)),
+    () => resolveComponentPath(pathname, projectDir, adapter.fs, appDir),
+  );
+}
 
 export async function resolveComponentPath(
   pathname: string,
@@ -14,6 +36,7 @@ export async function resolveComponentPath(
   appDir: string = "app",
 ): Promise<string | null> {
   const cleanPath = cleanPathname(pathname);
+  if (cleanPath.split("/").some(isRouteGroup)) return null;
   const normalizedAppDir = appDir.replace(/^\/+|(?<!\/)\/+$/g, "") || "app";
   const rootPatterns = PAGE_EXTENSIONS.map((extension) => `${normalizedAppDir}/page.${extension}`);
 
@@ -39,14 +62,25 @@ async function findFirstExistingPath(
   patterns: string[],
   fsAdapter?: FileSystemAdapter,
 ): Promise<string | null> {
-  const projectRoot = pathHelper.resolve(projectDir);
   for (const pattern of patterns) {
-    const fullPath = pathHelper.join(projectDir, pattern);
-    if (!isWithinDirectory(projectRoot, pathHelper.resolve(fullPath))) continue;
-    if (!await isCanonicalCandidateContained(projectDir, fullPath, fsAdapter)) continue;
-    if (await fileExists(fullPath, fsAdapter)) return fullPath;
+    const path = await existingComponent(
+      projectDir,
+      pathHelper.join(projectDir, pattern),
+      fsAdapter,
+    );
+    if (path) return path;
   }
   return null;
+}
+
+async function existingComponent(
+  projectDir: string,
+  path: string,
+  fsAdapter?: FileSystemAdapter,
+): Promise<string | null> {
+  if (!isWithinDirectory(pathHelper.resolve(projectDir), pathHelper.resolve(path))) return null;
+  if (!await isCanonicalCandidateContained(projectDir, path, fsAdapter)) return null;
+  return await fileExists(path, fsAdapter) ? path : null;
 }
 
 /**
@@ -87,6 +121,11 @@ async function fileExists(filePath: string, fsAdapter?: FileSystemAdapter): Prom
   }
 }
 
-export function extractParams(_pathname: string): Record<string, string> {
-  return {};
+export function extractParams(
+  pathname: string,
+  componentPath?: string,
+  app = "app",
+): Record<string, string | string[]> {
+  if (!componentPath) return {};
+  return extractRouteParams(componentPath, cleanPathname(pathname), { app }).params;
 }

@@ -78,6 +78,88 @@ function createMockAdapter(
 
 describe("rendering/app-route-resolver", () => {
   describe("getAppRouteEntity", () => {
+    it("keeps group paths for layout lookup while matching public segments", async () => {
+      const adapter = createMockAdapter(
+        new Map([
+          ["/project/app/(home)/page.mdx", "# Home"],
+          ["/project/app/(one)/docs/(guide)/page.mdx", "# Guide"],
+          ["/project/app/(two)/docs/[id]/(detail)/page.mdx", "# Detail"],
+          ["/project/app/(three)/[id]/page.mdx", "# Fallback"],
+        ]),
+      );
+      for (
+        const [slug, expected] of [
+          ["", "(home)"],
+          ["docs", "(one)/docs/(guide)"],
+          ["docs/7", "(two)/docs/[id]/(detail)"],
+          ["7", "(three)/[id]"],
+        ] as const
+      ) {
+        const page = await getAppRouteEntity("/project", slug, adapter);
+        assertEquals(page?.entity.path, `/project/app/${expected}/page.mdx`);
+        assertEquals(page?.entity.slug, slug);
+      }
+      assertEquals(await getAppRouteEntity("/project", "(two)/docs/7", adapter), null);
+    });
+
+    it("rejects equally specific pages across groups, including exact hits", async () => {
+      for (
+        const [first, second] of [
+          ["(a)/plan", "(b)/plan"],
+          ["plan", "(b)/plan"],
+          ["(a)/[id]", "(b)/[name]"],
+        ] as const
+      ) {
+        const adapter = createMockAdapter(
+          new Map([
+            [`/project/app/${first}/page.mdx`, "# First"],
+            [`/project/app/${second}/page.mdx`, "# Second"],
+          ]),
+        );
+        await assertRejects(
+          () => getAppRouteEntity("/project", "plan", adapter),
+          Error,
+          "Multiple App Router pages",
+        );
+      }
+    });
+
+    it("does not expose the group path through a catch-all fallback", async () => {
+      const adapter = createMockAdapter(
+        new Map([
+          ["/project/app/(team)/plan/page.mdx", "# Team plan"],
+          ["/project/app/(team)/[...rest]/page.mdx", "# Other"],
+          ["/project/app/items/[id]/page.mdx", "# Item"],
+        ]),
+      );
+      assertEquals(await getAppRouteEntity("/project", "(team)/plan", adapter), null);
+      assertEquals(
+        (await getAppRouteEntity("/project", "items/(team)", adapter))?.entity.content,
+        "# Item",
+      );
+      assertEquals(
+        (await getAppRouteEntity("/project", "foo/bar", adapter))?.entity.content,
+        "# Other",
+      );
+    });
+
+    it("matches the most specific complete route across groups", async () => {
+      const adapter = createMockAdapter(
+        new Map([
+          ["/project/app/(team)/[id]/page.mdx", "# Member"],
+          ["/project/app/(other)/help/faq/page.mdx", "# FAQ"],
+        ]),
+      );
+      assertEquals(
+        (await getAppRouteEntity("/project", "help", adapter))?.entity.content,
+        "# Member",
+      );
+      assertEquals(
+        (await getAppRouteEntity("/project", "help/faq", adapter))?.entity.content,
+        "# FAQ",
+      );
+    });
+
     it("should resolve an exact page.mdx match", async () => {
       const files = new Map([
         ["/project/app/page.mdx", "---\ntitle: Home\n---\n# Hello"],

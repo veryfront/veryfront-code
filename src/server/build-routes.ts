@@ -8,7 +8,12 @@ import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { join, relative } from "#veryfront/compat/path/index.ts";
 import type { AppRouteInfo, RouteInfo } from "./build-types.ts";
 import { discoverFiles } from "#veryfront/utils/file-discovery.ts";
-import { isDynamicRoute, isDynamicSegment } from "#veryfront/utils/route-path-utils.ts";
+import { ROUTE_CONFLICT } from "#veryfront/errors/error-registry/route.ts";
+import {
+  isDynamicRoute,
+  isDynamicSegment,
+  isRouteGroup,
+} from "#veryfront/utils/route-path-utils.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 
 const PAGE_EXTENSIONS = [".mdx", ".md", ".tsx", ".jsx", ".ts", ".js"];
@@ -118,9 +123,24 @@ export async function collectAppRoutes(
 
   logger.debug(`Found ${collected.length} App Router static routes`);
 
-  return collected
-    .filter((r) => shouldIncludeRoute(r.path, include, exclude))
-    .sort(byAppRoute);
+  const routes = collected.filter((r) => shouldIncludeRoute(r.path, include, exclude)).sort(
+    byAppRoute,
+  );
+  for (const [index, route] of routes.entries()) {
+    const previous = routes[index - 1];
+    if (
+      previous?.path === route.path &&
+      [previous, route].some((item) =>
+        relative(appRoot, item.pageFile).split(/[\\/]/).some(isRouteGroup)
+      )
+    ) {
+      throw ROUTE_CONFLICT.create({
+        detail: `Multiple App Router pages match ${route.path}`,
+        context: { route: route.path },
+      });
+    }
+  }
+  return routes;
 }
 
 function isForceDynamic(source: string): boolean {
@@ -171,7 +191,7 @@ async function walkAppSSG(
     await walkAppSSG(
       adapter,
       nextDir,
-      entry.name === "app" ? [] : [...segs, entry.name],
+      entry.name === "app" ? [] : isRouteGroup(entry.name) ? segs : [...segs, entry.name],
       [...segDirs, nextDir],
       collected,
     );

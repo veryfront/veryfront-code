@@ -65,9 +65,11 @@ describe("StreamHandler", () => {
   });
 
   describe("handle", () => {
-    for (const status of [409, 503]) {
+    for (const status of [404, 409, 503]) {
       it(`preserves a ${status} render response instead of starting a fallback stream`, async () => {
-        const body = status === 409
+        const body = status === 404
+          ? "Page not found"
+          : status === 409
           ? "Unknown dependency snapshot"
           : "Dependency snapshot storage is unavailable";
         const failure = new Response(body, {
