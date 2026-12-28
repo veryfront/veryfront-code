@@ -10,7 +10,7 @@
 import { VERSION } from "#veryfront/utils/version.ts";
 import { CacheKeyPrefix } from "../prefixes.ts";
 import type { QueryParamCacheOptions } from "../prefixes.ts";
-import { encodeCacheKeyPart, sanitizeQueryParamsForCacheKey } from "../utils.ts";
+import { boundCacheKeyPart, encodeCacheKeyPart, sanitizeQueryParamsForCacheKey } from "../utils.ts";
 import { CACHE_INVARIANT_VIOLATION } from "#veryfront/errors";
 import { encodeCacheSourceIdentity } from "../source-identity.ts";
 import { buildDependencyPinningCacheVariant } from "../dependency-pinning.ts";
@@ -163,7 +163,7 @@ export function buildProxyManagerCacheKey(
  */
 export function getPageCacheName(slug: string): string {
   if (slug === "index") return "/index";
-  return encodeCacheKeyPart(slug, /[^a-zA-Z0-9./-]/gu) || "index";
+  return boundCacheKeyPart(encodeCacheKeyPart(slug, /[^a-zA-Z0-9./-]/gu)) || "index";
 }
 
 /**

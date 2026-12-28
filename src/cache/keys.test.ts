@@ -647,6 +647,19 @@ describe("cache/keys", () => {
       }
     });
 
+    it("should keep long names and queries short and apart", () => {
+      const url = (length: number) => new URL(`https://example.com/?q=${"a".repeat(length)}`);
+      const keys = [
+        buildQueryAwareCacheKey("a".repeat(600)),
+        buildQueryAwareCacheKey("a".repeat(601)),
+        buildQueryAwareCacheKey("a", url(600)),
+        buildQueryAwareCacheKey("a", url(601)),
+      ];
+      assertEquals(new Set(keys).size, keys.length);
+      assertEquals(keys.filter((key) => key.length > 128), []);
+      assertEquals(buildQueryAwareCacheKey("a".repeat(128)), "a".repeat(128));
+    });
+
     it("should return slug when URL has no query params", () => {
       const url = new URL("https://example.com/blog");
       assertEquals(buildQueryAwareCacheKey("/blog", url), "/blog");

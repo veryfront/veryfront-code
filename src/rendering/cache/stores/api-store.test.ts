@@ -387,6 +387,8 @@ describe("rendering/cache/stores/api-store", () => {
         ["list", "?q=a%20b:c*"],
         ["my_page", ""],
         ["a:b*c [1]", ""],
+        ["list", `?${"a=1&".repeat(300)}`],
+        ["_".repeat(300), `?q=${"_".repeat(300)}`],
       ] as const;
       const keys = addresses.map(([slug, query]) =>
         `project:page:${buildQueryAwareCacheKey(slug, new URL(`https://example.com/${query}`))}`

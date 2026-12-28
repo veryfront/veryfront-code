@@ -6,6 +6,7 @@
  * @module core/cache/keys/utils
  ********************************************************************************/
 
+import { createHash } from "node:crypto";
 import { VERSION } from "#veryfront/utils/version.ts";
 import { computeHash } from "#veryfront/utils";
 import { type Span, SpanNames } from "#veryfront/observability";
@@ -192,7 +193,7 @@ export function sanitizeQueryParamsForCacheKey(
     })
     .join("__");
 
-  return sanitized;
+  return boundCacheKeyPart(sanitized);
 }
 
 function sortQueryParamsForCacheKey(entries: Array<[string, string]>): Array<[string, string]> {
@@ -211,6 +212,18 @@ function sortQueryParamsForCacheKey(entries: Array<[string, string]>): Array<[st
   return [...grouped.keys()]
     .sort((leftKey, rightKey) => leftKey.localeCompare(rightKey))
     .flatMap((key) => grouped.get(key)!);
+}
+
+/** Longest page name or query that a key holds as it is. */
+const CACHE_KEY_PART_MAX_LENGTH = 128;
+
+/**
+ * Replace a long encoded part with its hash. A key over the length limit of a cache store
+ * could not be cleared by its start. No encoded part starts with `_x`.
+ */
+export function boundCacheKeyPart(part: string): string {
+  if (part.length <= CACHE_KEY_PART_MAX_LENGTH) return part;
+  return `_x${createHash("sha256").update(part).digest("hex")}`;
 }
 
 /**
