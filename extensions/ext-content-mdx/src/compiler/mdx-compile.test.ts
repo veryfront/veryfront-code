@@ -1,4 +1,4 @@
-import { assertEquals, assertExists } from "@std/assert";
+import { assertEquals, assertExists, assertRejects } from "@std/assert";
 import { describe, it } from "@std/testing/bdd";
 import { compileMdx } from "./mdx-compile.ts";
 
@@ -111,5 +111,40 @@ describe("compileMdx frontmatter binding", () => {
     const evaluate = new Function(result.compiledCode);
     const mod = evaluate({ ...runtime, baseUrl: "file:///tmp/" });
     assertEquals(collectText(mod.default({})), "Questions");
+  });
+});
+
+describe("compileMdx code fences", () => {
+  it("preserves a large HTML sample without token expansion", async () => {
+    const sample = "<script ".repeat(6000);
+    const { code, text } = await compileAndRender("```html\n" + sample + "\n```");
+    assertEquals(text, sample + "\n");
+    assertEquals(code.includes("no-highlight"), true);
+    assertEquals(code.length < sample.length * 2, true);
+  });
+});
+
+describe("compileMdx source bounds", () => {
+  it("preserves source at the character boundary", async () => {
+    const source = "x".repeat(65536);
+    const { text } = await compileAndRender(source);
+    assertEquals(text, source);
+  });
+
+  it("refuses dense trees even when source fits the character boundary", async () => {
+    await assertRejects(
+      () =>
+        compileMdx({ mode: "production", projectDir: "/project", content: "`a` ".repeat(6000) }),
+      Error,
+      "MDX document exceeds 10000 nodes",
+    );
+  });
+
+  it("refuses source past the character boundary before parsing", async () => {
+    await assertRejects(
+      () => compileMdx({ mode: "production", projectDir: "/project", content: "x".repeat(65537) }),
+      Error,
+      "MDX source exceeds 65536 characters",
+    );
   });
 });

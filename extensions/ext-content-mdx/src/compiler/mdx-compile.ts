@@ -14,6 +14,10 @@ import { recmaLocalDefaultExport } from "../plugins/recma-local-default-export.t
 
 type PluggableList = Pluggable[];
 
+// The Markdown parser runs before remark transformers, so its work must be
+// bounded independently of the syntax tree budget.
+const MAX_MDX_SOURCE_CHARACTERS = 64 * 1024;
+
 export async function compileMdx(options: ContentCompileOptions): Promise<ContentProcessingResult> {
   const {
     projectDir,
@@ -28,6 +32,12 @@ export async function compileMdx(options: ContentCompileOptions): Promise<Conten
     remarkPlugins: additionalRemarkPlugins = [],
     rehypePlugins: additionalRehypePlugins = [],
   } = options;
+
+  if (content.length > MAX_MDX_SOURCE_CHARACTERS) {
+    throw new Error(
+      `MDX source exceeds ${MAX_MDX_SOURCE_CHARACTERS} characters. Split the content into smaller documents.`,
+    );
+  }
 
   const remarkPlugins = [
     ...getRemarkPlugins(),

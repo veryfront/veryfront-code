@@ -185,3 +185,12 @@ The former `module-loader/` MDX helper paths were consolidated under
 Import these APIs through
 `#veryfront/transforms/mdx/esm-module-loader/index.ts` where they are exported,
 rather than recreating the removed legacy path.
+
+### Large module inputs
+
+Import-map prefix matching accepts unresolved specifiers up to 8,192 characters.
+Longer unresolved specifiers return a transform error. Exact import-map entries
+are resolved before prefix matching.
+
+MDX code fences keep their text when syntax highlighting reaches its per-block
+or per-document limit. See the MDX content extension for those limits.
