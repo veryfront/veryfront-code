@@ -251,7 +251,8 @@ export function selectTopLevelClientBoundaries(doc: Document): HTMLElement[] {
 function isHydratableComponent(value: unknown): boolean {
   if (typeof value === "function") return true;
   const type = value && typeof value === "object" && (value as { $$typeof?: symbol }).$$typeof;
-  return type === Symbol.for("react.memo") || type === Symbol.for("react.forward_ref");
+  return type === Symbol.for("react.memo") || type === Symbol.for("react.forward_ref") ||
+    type === Symbol.for("react.lazy");
 }
 
 export async function hydrateAllClientBoundaries(doc: Document = document): Promise<void> {

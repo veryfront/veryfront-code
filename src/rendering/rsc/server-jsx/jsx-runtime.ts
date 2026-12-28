@@ -5,7 +5,11 @@ import {
   type ServerRenderContextValue,
   useServerRenderContext,
 } from "#veryfront/react/server-render-context.ts";
-import { isJsonBoundaryValue, serializeProps, stringifyProps } from "../serializable-props.ts";
+import {
+  isJsonBoundaryValue,
+  isSafeSerializedPropName,
+  stringifyProps,
+} from "../serializable-props.ts";
 import {
   CLIENT_BOUNDARY_FRAGMENT_REF,
   encodeClientBoundaryChildren,
@@ -42,7 +46,8 @@ function isComponent(value: unknown): value is ComponentType {
   if (typeof value === "function") return true;
   if (typeof value !== "object" || !value) return false;
   const type = (value as { $$typeof?: symbol }).$$typeof;
-  return type === Symbol.for("react.memo") || type === Symbol.for("react.forward_ref");
+  return type === Symbol.for("react.memo") || type === Symbol.for("react.forward_ref") ||
+    type === Symbol.for("react.lazy");
 }
 
 export function registerClientComponent(value: unknown, reference: string, scope: string): void {
@@ -86,13 +91,33 @@ function clientReference(type: ComponentType, scope: string): string | undefined
 function strictProps(
   props: Record<string, unknown>,
   reference: string,
+  host = false,
 ): Record<string, unknown> | null {
-  let valid = true;
-  const serialized = serializeProps(props, (message) => {
-    valid = false;
-    rscLogger.warn(`Cannot hydrate ${reference}: ${message}. Keeping server HTML.`);
-  }, isJsonBoundaryValue);
-  return valid ? serialized : null;
+  const serialized: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(props)) {
+    if (key === "children") continue;
+    // Host props become HTML attributes, so event-handler names stay blocked.
+    // Component props are JSON data: names such as `online` are valid.
+    const safeName = host ? isSafeSerializedPropName(key) : key !== "__proto__";
+    if (!safeName || !isJsonBoundaryValue(value)) {
+      rscLogger.warn(`Cannot hydrate ${reference}: unsupported prop ${key}. Keeping server HTML.`);
+      return null;
+    }
+    serialized[key] = value;
+  }
+  return serialized;
+}
+
+/** The browser spreads materialized children, so only an array of two or more
+ * plain entries keeps its authored shape. */
+function preservesChildrenShape(value: unknown): boolean {
+  if (!Array.isArray(value)) return true;
+  return value.length > 1 &&
+    value.every((child) => !Array.isArray(child) && child != null && typeof child !== "boolean");
+}
+
+function propChildrenPayload(value: unknown, scope: string, depth = 0): RSCNode[] | null {
+  return preservesChildrenShape(value) ? childrenPayload(value, scope, depth) : null;
 }
 
 function childrenPayload(value: unknown, scope: string, depth = 0): RSCNode[] | null {
@@ -117,12 +142,12 @@ function elementPayload(
 ): RSCNode[] | null {
   const { props } = value;
   const type = originalType(value.type);
-  const children = childrenPayload(props.children, scope, depth + 1);
+  const children = propChildrenPayload(props.children, scope, depth + 1);
   if (!children) return null;
   const key = value.key == null ? {} : { key: value.key };
   if (type === React.Fragment) return [{ type: "fragment", props: key, children }];
   if (typeof type === "string") {
-    const serialized = strictProps(props, type);
+    const serialized = strictProps(props, type, true);
     if (serialized) {
       return [{ type: "server", component: type, props: { ...serialized, ...key }, children }];
     }
@@ -197,7 +222,7 @@ function boundaryAttributes(type: ElementType, props: Record<string, unknown>, s
   const reference = clientReference(type, scope);
   if (!reference) return null;
   const serialized = strictProps(props, reference);
-  const children = childrenPayload(props.children, scope);
+  const children = propChildrenPayload(props.children, scope);
   if (!serialized || !children) {
     if (!children) {
       rscLogger.warn(`Cannot hydrate ${reference}: unsupported children. Keeping server HTML.`);

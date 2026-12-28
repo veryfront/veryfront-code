@@ -136,3 +136,39 @@ it("keeps a numeric child a number through the boundary payload", async () => {
   );
   assertEquals(children, [1]);
 });
+
+it("keeps server HTML when array children would lose their shape in the browser", () => {
+  function Rows({ children }: { children: string[] }) {
+    return React.createElement(
+      "ul",
+      null,
+      children.map((c) => React.createElement("li", { key: c }, c)),
+    );
+  }
+  registerClientComponent(Rows, "/_vf_modules/rows.js#Rows", "regression");
+  for (const children of [[], ["only"], [["nested"]], ["a", null]]) {
+    const html = renderBoundary(jsx(Rows, { children } as never));
+    assertEquals(html.includes("data-client-ref"), false, JSON.stringify(children));
+  }
+  assertStringIncludes(
+    renderBoundary(jsx(Rows, { children: ["a", "b"] } as never)),
+    'data-client-ref="/_vf_modules/rows.js#Rows"',
+  );
+});
+
+it("hydrates a client component whose prop name starts with on", () => {
+  function Status({ online }: { online: boolean }) {
+    return React.createElement("b", null, String(online));
+  }
+  registerClientComponent(Status, "/_vf_modules/status.js#Status", "regression");
+  const html = renderBoundary(jsx(Status, { online: true }));
+  assertStringIncludes(html, 'data-client-ref="/_vf_modules/status.js#Status"');
+  assertStringIncludes(html, "&quot;online&quot;:true");
+});
+
+it("registers a lazy client export", () => {
+  const Lazy = React.lazy(() => Promise.resolve({ default: () => React.createElement("i") }));
+  registerClientComponent(Lazy, "/_vf_modules/lazy.js#Lazy", "regression");
+  // A registered export is wrapped in a boundary; an ignored one keeps its type.
+  assertEquals(jsx(Lazy as never, {}).type === Lazy, false);
+});
