@@ -2045,12 +2045,12 @@ export class RenderPipeline {
     const cachedCss = canShareCss ? getCachedPageCss(cssCacheKey) : undefined;
     if (cachedCss) {
       resolvePageDataLog.debug("CSS cache hit", { slug, cssLength: cachedCss.length });
-      // The cached styles don't say what the page read.
+      // Only styles that don't depend on the request are stored.
       return {
         css: cachedCss,
         cssAction: undefined,
         cssError: undefined,
-        ignoresLeftOutParams: false,
+        ignoresLeftOutParams: true,
       };
     }
 
@@ -2177,7 +2177,9 @@ export class RenderPipeline {
     }
 
     throwIfAborted(signal);
-    if (css && cssCacheKey !== null) cachePageCss(cssCacheKey, css);
+    // The key names neither the query nor the visitor whose server data the page shows.
+    const canStoreCss = !dataResolution.serverData && queryReads.ignoresLeftOutParams;
+    if (css && cssCacheKey !== null && canStoreCss) cachePageCss(cssCacheKey, css);
     return {
       css,
       cssAction,

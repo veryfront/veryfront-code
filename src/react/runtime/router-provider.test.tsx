@@ -610,4 +610,25 @@ describe("a watched query", () => {
       assertEquals(render(read), taken);
     });
   }
+
+  it("gives a nested page context the replaced query", () => {
+    const Provider = RouterProvider as unknown as React.ComponentType<Record<string, unknown>>;
+    const Page = () => <p>{usePageContext().query.q}</p>;
+    const App = () => {
+      useRouter().query = { q: "replaced" };
+      return (
+        <PageContextProvider pageContext={seedPage()}>
+          <Page />
+        </PageContextProvider>
+      );
+    };
+    for (const watchQuery of [undefined, () => () => {}]) {
+      const html = renderToStaticMarkup(
+        <Provider router={seed} watchQuery={watchQuery}>
+          <App />
+        </Provider>,
+      );
+      assertEquals(html, "<p>replaced</p>");
+    }
+  });
 });

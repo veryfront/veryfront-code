@@ -262,8 +262,9 @@ function withWatchedQuery<T extends { query: Record<string, string> }>(
   onTaken: (() => void) | undefined,
 ): T {
   if (!onTaken) return value;
-  const { query } = value;
+  const watched: WatchedQuery = { query: value.query, onTaken };
   const setQuery = (next: Record<string, string>) => {
+    watched.query = next;
     Object.defineProperty(value, "query", {
       value: next,
       writable: true,
@@ -275,13 +276,13 @@ function withWatchedQuery<T extends { query: Record<string, string> }>(
     query: {
       get: () => {
         onTaken();
-        return query;
+        return watched.query;
       },
       set: setQuery,
       enumerable: true,
       configurable: true,
     },
-    [WATCHED_QUERY]: { value: { query, onTaken } satisfies WatchedQuery },
+    [WATCHED_QUERY]: { value: watched },
     // An inspected value prints the query, not the accessor.
     [INSPECT]: { value: () => ({ ...value }) },
   });

@@ -29,6 +29,18 @@ const visitorData = (outcome: string) =>
   await new Promise((resolve) => setTimeout(resolve, 200));
   ${outcome}
 }`;
+/** What a site may use to tell its visitors apart. */
+const VISITORS: Array<[string, (visitor: string) => Record<string, string>]> = [
+  ["custom header", (visitor) => ({ "x-visitor": visitor })],
+  ["cookie", (visitor) => ({ cookie: `visitor=${visitor}` })],
+];
+const VISITOR_PAGE = `export async function getServerData({ request }) {
+  const { headers } = request;
+  const top = headers.get("x-visitor") ?? headers.get("cookie").split("=")[1];
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  return { props: { top: top + "px" } };
+}
+export default ({ top }) => <p className={"pt-[" + top + "]"}>Hello</p>;`;
 /** Outcomes of server data that end the render. */
 const FAILURES: Array<[string, string]> = [
   [
@@ -37,6 +49,7 @@ const FAILURES: Array<[string, string]> = [
 export default () => <p>Page</p>;`,
   ],
   ["error", `${visitorData("throw new Error(to);")}\nexport default () => <p>Page</p>;`],
+  ["thrown text", `${visitorData("throw to;")}\nexport default () => <p>Page</p>;`],
   [
     "error of the page",
     `${visitorData("return { props: { to } };")}
@@ -184,6 +197,30 @@ export default function Page() {
         }
       });
     });
+
+    for (const [name, header] of VISITORS) {
+      it(`gives each visitor their own page: ${name}, ${environment}`, async () => {
+        const files = { "pages/list.tsx": VISITOR_PAGE };
+        const site = { name: "visitor", router: "pages", environment, files } as const;
+        await withStoredSite(site, async (request) => {
+          for (const address of ["/_veryfront/page-data/list.json", "/list"]) {
+            const visit = async (visitor: string, query: string) => {
+              const seen = await (await request(address + query, "GET", header(visitor))).text();
+              for (const other of ["51", "52", "53"]) {
+                assertEquals(
+                  seen.includes(`${other}px`),
+                  other === visitor,
+                  `${address}: ${visitor}`,
+                );
+              }
+            };
+            await Promise.all([visit("51", "?utm_source=a"), visit("52", ""), visit("53", "")]);
+            await visit("51", "");
+            await visit("52", "?utm_source=a");
+          }
+        });
+      });
+    }
 
     for (const [name, page] of FAILURES) {
       it(`gives each visitor their own outcome: ${name}, ${environment}`, async () => {

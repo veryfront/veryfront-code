@@ -39,10 +39,12 @@ export class QueryReads {
     try {
       return await work();
     } catch (error) {
-      if (this.serverData && typeof error === "object" && error !== null) {
-        requestFailures.add(error);
-      }
-      throw error;
+      if (!this.serverData) throw error;
+      const failure = typeof error === "object" && error !== null
+        ? error
+        : new Error(String(error), { cause: error });
+      requestFailures.add(failure);
+      throw failure;
     }
   }
 
