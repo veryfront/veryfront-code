@@ -305,13 +305,15 @@ export class ProjectMiddlewareRuntime {
     const allowHostProjectCodeExecution = isHostProjectCodeExecutionAllowed(ctx);
     // Middleware runs for the requested address, or for the page's own if the project says so.
     const url = isUrlNormalizationEnabled(ctx.config) ? getPageAddress(request.url) : undefined;
-    let continued = false;
-    const continueToPage = () => {
-      continued = true;
-      return next();
+    let pageLocation: string | null | undefined;
+    const continueToPage = async () => {
+      const response = await next();
+      pageLocation = response?.headers.get("location");
+      return response;
     };
     const checkAnswer = (answer: Response | undefined): Response | undefined => {
-      if (url !== undefined && !continued && addsSlash(answer, url)) {
+      const isFromPage = Boolean(pageLocation) && answer?.headers.get("location") === pageLocation;
+      if (url !== undefined && !isFromPage && addsSlash(answer, request.url)) {
         this.#warnAboutRedirect(ctx, new URL(url).pathname);
       }
       return answer;
@@ -330,7 +332,7 @@ export class ProjectMiddlewareRuntime {
             url,
             denyHeaders: ctx.applicationIdentityHeaderNames,
             identity: ctx.applicationIdentity ?? null,
-            next: continueToPage,
+            next: url === undefined ? next : continueToPage,
           }),
         );
       } catch (error) {
@@ -385,7 +387,9 @@ export class ProjectMiddlewareRuntime {
         ctx.applicationIdentity ?? null,
       );
       if (url !== undefined) middlewareContext.set(ORIGINAL_URL_KEY, request.url);
-      return checkAnswer(await composed(middlewareContext, continueToPage));
+      return checkAnswer(
+        await composed(middlewareContext, url === undefined ? next : continueToPage),
+      );
     };
     const executeWithPreparedSnapshot = () =>
       runWithRetainedPreviewDocumentSourceSnapshot(ctx, executeMiddleware, {

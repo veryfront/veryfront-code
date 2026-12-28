@@ -274,10 +274,16 @@ describe("redirect that adds the slash", () => {
       const runtime = new ProjectMiddlewareRuntime({
         loadMiddleware: () =>
           Promise.resolve([
-            (c, next) => {
+            async (c, next) => {
               const path = pathOf(c.request.url);
               if (path === "/") return c.redirect("/?lang=en");
               if (path === "/away") return c.redirect("/login/");
+              if (path === "/www") return c.redirect("https://www.example.com/www/");
+              if (path === "/folder") return c.redirect("./");
+              if (path === "/late") {
+                await next();
+                return c.redirect("/late/");
+              }
               if (path === "/bare") return c.redirect("/bare");
               if (path === "/page") return next();
               return c.redirect(`${path}/?q=private`);
@@ -307,21 +313,25 @@ describe("redirect that adds the slash", () => {
       await open("two", "/search/?q=private");
       await open("long", `/${"a".repeat(1_000)}/?q=private`);
       await open("three", "/list");
-      for (const path of ["/", "/away/", "/bare/", "/page"]) await open("three", path);
+      for (
+        const path of ["/", "/away/", "/bare/", "/page", "/www/", "/folder", "/folder/", "/late"]
+      ) await open("three", path);
       for (let index = 0; index < 60; index++) await open("many", `/${index}/?q=private`);
     } finally {
       unsubscribe();
     }
     const warnings = entries.filter((entry) => entry.message.includes("Middleware adds a slash"));
     const logged = warnings.map(({ context }) => `${context?.projectId} ${context?.path}`);
-    assertEquals(logged.slice(0, 5), [
+    assertEquals(logged.slice(0, 7), [
       "one /search",
       "one /list",
       "two /search",
       `long /${"a".repeat(199)}`,
       "three /list",
+      "three /folder",
+      "three /late",
     ]);
-    assertEquals(logged.length, 55);
+    assertEquals(logged.length, 57);
     assertEquals(JSON.stringify(warnings).includes("private"), false);
   });
 });

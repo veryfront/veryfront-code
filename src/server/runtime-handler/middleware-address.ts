@@ -49,14 +49,16 @@ export function getPageAddress(requestUrl: string): string {
 }
 
 /**
- * Whether middleware answers with the page's own address plus a slash. Middleware sees
- * the same address again for that one, so the redirect repeats without end.
+ * Whether a redirect leads to the page's own address plus a slash. Middleware sees the
+ * same address again for that one, so the redirect repeats without end. A browser reads
+ * a relative redirect from the address it requested.
  */
-export function addsSlash(response: Response | undefined, pageAddress: string): boolean {
+export function addsSlash(response: Response | undefined, requestUrl: string): boolean {
   const location = response?.headers.get("location");
   if (!response || !location || !REDIRECT_STATUSES.has(response.status)) return false;
-  if (!URL.canParse(location, pageAddress)) return false;
-  const target = new URL(location, pageAddress).pathname;
-  const { pathname } = new URL(pageAddress);
-  return pathname !== "/" && target.endsWith("/") && normalizePath(target) === pathname;
+  if (!URL.canParse(location, requestUrl)) return false;
+  const target = new URL(location, requestUrl);
+  const page = new URL(getPageAddress(requestUrl));
+  return page.pathname !== "/" && target.origin === page.origin &&
+    target.pathname.endsWith("/") && normalizePath(target.pathname) === page.pathname;
 }
