@@ -6,9 +6,13 @@ import { tool } from "#veryfront/tool";
 import type { RemoteToolSource, ToolApprovalRequest, ToolExecutionContext } from "#veryfront/tool";
 import { list, requireToolApproval, role } from "#veryfront/tool/approval.ts";
 import { createToolsFromHostDefinitions } from "#veryfront/tool/host-tools.ts";
+import { markTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
 import { toolRegistryInternal } from "#veryfront/tool/registry.ts";
 import { executeConfiguredTool } from "./runtime/tool-helpers.ts";
-import { getRuntimeAgentMarkdownDefinitionSchema } from "./runtime/agent-definition.ts";
+import {
+  getRuntimeAgentMarkdownDefinitionSchema,
+  parseRuntimeAgentMarkdownDefinition,
+} from "./runtime/agent-definition.ts";
 import {
   agentToolApprovalPolicy,
   describeAgentToolApprovalRules,
@@ -28,6 +32,69 @@ function approvingGate(asked: ToolApprovalRequest[], approved = true) {
 }
 
 describe("agent tool approval rules", () => {
+  it("round trips a full rule with private creation bindings and retains every policy", () => {
+    for (
+      const [pattern, served] of [
+        ["persona__add_*", "persona__create_list_item"],
+        ["persona__create_*", "persona__add_list_item"],
+      ]
+    ) {
+      const tools = [pattern, ...Array.from({ length: 99 }, (_, i) => `synthetic_${i}`)];
+      const rule = {
+        tools,
+        serverResolvedAliases: [served],
+        approvers: [role("admin"), role("member")],
+        quorum: 2,
+        stepUpSeconds: 30,
+        expiresInSeconds: 60,
+      };
+      const described = describeAgentToolApprovalRules([rule], "agent", true);
+      const parsed = getRuntimeAgentMarkdownDefinitionSchema().parse({
+        id: "agent",
+        name: "agent",
+        description: "",
+        instructions: "",
+        toolApproval: described,
+      });
+      const rules = snapshotAgentToolApprovalRules(parsed.toolApproval, "agent", true);
+      assertThrows(() => snapshotAgentToolApprovalRules([rule], "agent"));
+      assertThrows(() =>
+        parseRuntimeAgentMarkdownDefinition({
+          id: "agent",
+          content: `---\ntoolApproval: ${JSON.stringify([rule])}\n---\nSynthetic task`,
+        })
+      );
+      assertEquals(
+        snapshotAgentToolApprovalRules(Array.from({ length: 50 }, () => rule), "agent", true)
+          ?.length,
+        50,
+      );
+      assertEquals(described, [rule]);
+      assertEquals(rules?.[0].tools, tools);
+      assertEquals(agentToolApprovalPolicy(rules, { name: served }), rules?.[0].policy);
+      assertEquals(agentToolApprovalPolicy(rules, { name: "synthetic_98" }), rules?.[0].policy);
+      assertEquals(agentToolApprovalPolicy(rules, { name: "unrelated" }), undefined);
+      assertThrows(() =>
+        snapshotAgentToolApprovalRules([{ ...rule, tools: [...tools, "extra"] }], "agent", true)
+      );
+      assertThrows(() =>
+        snapshotAgentToolApprovalRules(Array.from({ length: 51 }, () => rule), "agent", true)
+      );
+      for (const aliases of [["other"], [served, served, served]]) {
+        assertThrows(() =>
+          snapshotAgentToolApprovalRules(
+            [{ ...rule, serverResolvedAliases: aliases }],
+            "agent",
+            true,
+          )
+        );
+      }
+      assertThrows(() =>
+        snapshotAgentToolApprovalRules([{ ...rule, tools: ["other"] }], "agent", true)
+      );
+    }
+  });
+
   it("rejects rules that would silently drop a guardrail", () => {
     const bad: unknown[] = [
       {},
@@ -136,6 +203,52 @@ describe("agent tool approval rules", () => {
 
 describe("agent tool approval rules at the tool call", () => {
   const inputSchema = defineSchema((v) => v.object({ amount: v.number() }))();
+
+  it("enforces the full approval policy on a separately materialized creation alias", async () => {
+    toolRegistryInternal.clearAll();
+    let ran = 0;
+    const name = "persona__create_list_item";
+    const plain = markTrustedHostToolProvenance(tool({
+      id: name,
+      description: "Synthetic list write",
+      inputSchema,
+      execute: () => {
+        ran++;
+        return { ok: true };
+      },
+    }));
+    const tools = ["persona__add_*", ...Array.from({ length: 99 }, (_, i) => `synthetic_${i}`)];
+    const rule = {
+      tools,
+      serverResolvedAliases: [name],
+      approvers: [role("admin")],
+      expiresInSeconds: 60,
+    };
+    const parsed = getRuntimeAgentMarkdownDefinitionSchema().parse({
+      id: "agent",
+      name: "agent",
+      description: "",
+      instructions: "",
+      toolApproval: [rule],
+    });
+    const rules = snapshotAgentToolApprovalRules(parsed.toolApproval, "agent", true);
+    const asked: ToolApprovalRequest[] = [];
+    const result = await executeConfiguredTool(
+      name,
+      { amount: 1 },
+      { [name]: plain },
+      { toolCallId: "call-alias", requestToolApproval: approvingGate(asked, false) },
+      undefined,
+      undefined,
+      undefined,
+      { toolApprovalRules: rules },
+    );
+    assertEquals((result as { status: string }).status, "not_approved");
+    assertEquals(ran, 0);
+    assertEquals(asked.length, 1);
+    assertEquals(asked[0]!.policy.expiresInSeconds, 60);
+    assertEquals(asked[0]!.policy.approvers, [role("admin")]);
+  });
 
   it("asks before a tool with no approval of its own runs, and refuses when denied", async () => {
     toolRegistryInternal.clearAll();

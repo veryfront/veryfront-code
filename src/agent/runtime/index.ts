@@ -3749,6 +3749,8 @@ export type AgentRuntimeRecoveryBoundary = {
 
 /** @internal Framework-only AgentRuntime construction options. */
 export type AgentRuntimeInternalOptions = {
+  /** Accept bounded creation aliases only on server-prepared runtime definitions. */
+  allowServerResolvedApprovalAliases?: boolean;
   /** Original host callback only; never read from authored agent config or context. */
   persistRecoveryBoundary?: (boundary: AgentRuntimeRecoveryBoundary) => Promise<void>;
   recoveryContinuation?: unknown;
@@ -3956,7 +3958,11 @@ export class AgentRuntime {
     this.#runtimeObservationCapability = internalOptions.runtimeObservationCapability;
     this.#shouldEndTurn = internalOptions.shouldEndTurn;
     this.#permanentToolFailures = internalOptions.permanentToolFailures;
-    this.#toolApprovalRules = snapshotAgentToolApprovalRules(config.toolApproval, id);
+    this.#toolApprovalRules = snapshotAgentToolApprovalRules(
+      config.toolApproval,
+      id,
+      internalOptions.allowServerResolvedApprovalAliases === true,
+    );
     this.#finalAnswerStep = internalOptions.finalAnswerStep === true;
     this.#modelResolverState = internalOptions.resolveModelRuntime
       ? { status: "available", resolver: internalOptions.resolveModelRuntime }
