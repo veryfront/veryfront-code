@@ -636,7 +636,7 @@ export class ContextAwareCacheCoordinator {
       const digest = pairedRenderHash("render-variant", identity);
       return createCacheKey(ctx, `${scopedSlugPrefix(slug)}${digest}${themeKey}`);
     }
-    const baseKey = cacheKeyOverride && cacheKeyOverride.length > 0 ? cacheKeyOverride : slug;
+    const baseKey = cacheKeyOverride || getPageCacheName(slug);
     const contentKey = baseKey.startsWith("page:") ? baseKey : `page:${baseKey}`;
     const themedKey = themeKey && !/:theme-(light|dark)$/.test(contentKey)
       ? `${contentKey}${themeKey}`

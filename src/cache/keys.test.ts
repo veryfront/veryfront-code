@@ -610,6 +610,14 @@ describe("cache/keys", () => {
       assertEquals(buildQueryAwareCacheKey("docs/index"), "docs/index");
     });
 
+    it("should encode the characters that separate the parts of a key", () => {
+      assertEquals(buildQueryAwareCacheKey("page:blog"), "page*3Ablog");
+      assertEquals(buildQueryAwareCacheKey("blog:q:a-1"), "blog*3Aq*3Aa-1");
+      assertEquals(buildQueryAwareCacheKey("blog:theme-dark"), "blog*3Atheme-dark");
+      assertEquals(buildQueryAwareCacheKey("blog|a-1"), "blog*7Ca-1");
+      assertEquals(buildQueryAwareCacheKey("page*3Ablog"), "page*2A3Ablog");
+    });
+
     it("should return slug when URL has no query params", () => {
       const url = new URL("https://example.com/blog");
       assertEquals(buildQueryAwareCacheKey("/blog", url), "/blog");

@@ -593,6 +593,30 @@ describe("rendering/shared/context-aware-cache", () => {
       }
     }
 
+    it("keeps color schemes apart from pages that carry their name", async () => {
+      const cache = new ContextAwareCacheCoordinator({ store: createInMemoryStore() });
+      const ctx = makeMockCtx();
+      for (const named of [true, false]) {
+        const key = (slug: string) => named ? buildQueryAwareCacheKey(slug) : undefined;
+        const result = { html: "page", frontmatter: {}, stream: null };
+        await cache.persistResult(
+          result as any,
+          "blog",
+          ctx,
+          "dark",
+          key("blog"),
+          undefined,
+          "route",
+        );
+        for (const slug of ["blog:theme-dark", "page:blog:theme-dark"]) {
+          for (const scheme of ["dark", undefined] as const) {
+            const found = await cache.checkCache(slug, ctx, scheme, key(slug), undefined, "route");
+            assertEquals(found.hit, false, `${slug} ${scheme} ${named}`);
+          }
+        }
+      }
+    });
+
     it("should clear slug without deleteByPrefix (fallback to individual deletes)", async () => {
       // Create a store WITHOUT deleteByPrefix
       const data = new Map<string, CachePayload>();

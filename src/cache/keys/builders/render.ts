@@ -157,9 +157,14 @@ export function buildProxyManagerCacheKey(
   return `${CacheKeyPrefix.PROXY}:${projectSlug}:${mode}:${source.qualifier}${environmentQualifier}${authorityKey}`;
 }
 
-/** Name a page in a cache key. The home page is `index`, so a page called `index` is `/index`. */
+/**
+ * Name a page in a cache key. The home page is `index`, so a page called `index` is `/index`.
+ * Characters that separate the parts of a key are encoded, so no two pages share a name.
+ */
 export function getPageCacheName(slug: string): string {
-  return slug === "index" ? "/index" : slug || "index";
+  if (slug === "index") return "/index";
+  return slug.replace(/[*:|]/g, (char) => `*${char.charCodeAt(0).toString(16).toUpperCase()}`) ||
+    "index";
 }
 
 /**

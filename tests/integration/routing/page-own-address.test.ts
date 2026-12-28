@@ -171,7 +171,7 @@ describe("a page opens only at its own address", () => {
     for (const environment of ["production", "preview"] as const) {
       for (const [name, segment] of [["own", "index"], ["one", "[id]"], ["all", "[...id]"]]) {
         const own = `app/${segment}/page.tsx`;
-        const shown: Opened = [
+        const shown: Array<[string, string]> = [
           ["/", "Page home"],
           ["/index", "Page item"],
           [`${data}/.json`, `"pagePath":"${home}"`],
@@ -196,6 +196,38 @@ describe("a page opens only at its own address", () => {
             }
           });
         }
+      }
+    }
+  });
+
+  it("never shows one page for another, in any order", async () => {
+    const pairs = [
+      ["/guide", "/page:guide"],
+      ["/guide?a=1", "/guide:q:a-1"],
+      ["/?a=1", "/index:q:a-1"],
+      ["/", "/page:index"],
+      ["/", "/page:/index"],
+    ];
+    const files = {
+      ...LAYOUT,
+      "app/page.tsx": page("home"),
+      "app/guide/page.tsx": page("guide"),
+    };
+    const withDynamic = { ...files, "app/[...id]/page.tsx": page("item") };
+    for (const environment of ["production", "preview"] as const) {
+      for (const [index, [own = "", other = ""]] of pairs.entries()) {
+        const text = own.startsWith("/guide") ? "Page guide" : "Page home";
+        const alone = { name: `alone-${index}`, router: "app", environment, files } as const;
+        await withStoredSite(alone, async (request) => {
+          assertStringIncludes(await (await request(own)).text(), text, own);
+          const { status } = await request(other);
+          assertEquals(status, 404, `${other} after ${own}`);
+        });
+        const dynamic = { ...alone, name: `dynamic-${index}`, files: withDynamic };
+        await withStoredSite(dynamic, async (request) => {
+          assertStringIncludes(await (await request(other)).text(), "Page item", other);
+          assertStringIncludes(await (await request(own)).text(), text, `${own} after ${other}`);
+        });
       }
     }
   });
