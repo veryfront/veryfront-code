@@ -38,12 +38,34 @@ veryfront integration call "<TOOL>" --project "<PROJECT_SLUG>" \
   --args '<ARGS_JSON>' --json
 ```
 
+Use inline `--args` for small arguments. For large or nested arguments, save the
+JSON object in a UTF-8 file named `args.json` to avoid shell quoting:
+
+```bash
+veryfront integration call "<TOOL>" --project "<PROJECT_SLUG>" \
+  --connection "<CONNECTION_ID>" --expected-generation "<CONNECTION_GENERATION_ID>" \
+  --args-file args.json --json
+```
+
+To read the JSON object from standard input, use `--args-file -`:
+
+```bash
+cat args.json | veryfront integration call "<TOOL>" --project "<PROJECT_SLUG>" \
+  --connection "<CONNECTION_ID>" --expected-generation "<CONNECTION_GENERATION_ID>" \
+  --args-file - --json
+```
+
+`--args` and `--args-file` are mutually exclusive. Use only one per call.
+
 1. Discover the tool and its input schema with `integration tools`.
 2. Read `integration connections`. Use a row with `status: "connected"`. If
    several rows qualify, ask the person which account to use.
 3. Check readiness with `integration status --tool`. Continue only when
    `selection.state` is `selected` and `local_eligibility.state` is `eligible`.
 4. Call once with `--connection` and `--expected-generation` from that row.
+   Pass small arguments with `--args '<ARGS_JSON>'`, or use `--args-file args.json`
+   for a file and `--args-file -` for standard input. Never combine `--args` and
+   `--args-file`.
 
 When no connection exists, ask the person to run
 `veryfront integration connect "<NAME>" --project "<PROJECT_SLUG>"` (add
