@@ -49,7 +49,7 @@ import {
   type IsolatedRenderSupportInput,
 } from "./isolated-render-blockers/index.ts";
 import { findAppRouterComponents } from "./isolated-app-router.ts";
-import { errorBoundaryRendered, isSSRControlOutcome } from "../ssr-outcome.ts";
+import { errorBoundaryRendered, isSSRControlOutcome, resolveSSRFailure } from "../ssr-outcome.ts";
 import type { SSROrchestrator, SSRRenderingResult } from "./ssr-orchestrator.ts";
 import { projectExecutionUnavailableDetail } from "../ssr-isolation-gate.ts";
 import type { PageRenderer } from "../page-renderer.ts";
@@ -248,9 +248,14 @@ export function renderPageInProjectWorker(
       } catch (failure) {
         throwIfAborted(signal);
         if (isSSRControlOutcome(failure)) throw failure;
+        const unavailable = projectExecutionUnavailableDetail(failure);
+        // A full pool or a stopped worker is not a fault of the page: it keeps
+        // its own status. A component the worker cannot render is no such case.
+        const { kind } = resolveSSRFailure(failure, { isLocalProject: false });
+        if (kind === "overloaded" && !unavailable) throw failure;
         logger.warn("Failed to render the route's error component", {
           errorName: failure instanceof Error ? failure.name : typeof failure,
-          reason: projectExecutionUnavailableDetail(failure),
+          reason: unavailable,
         });
         throw error;
       }
