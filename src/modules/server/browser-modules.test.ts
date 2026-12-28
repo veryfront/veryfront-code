@@ -311,6 +311,36 @@ describe("browser modules", () => {
     ]);
   });
 
+  it("follows script texts in imported JSON files", async () => {
+    const page = `import scripts from "../data/scripts.json" with { type: "json" };
+      export const generateMetadata = () => ({ scripts }); export default () => null;`;
+    const text = (name: string) => `import "@/lib/${name}.js";`;
+    for (
+      const [json, listed] of [
+        [[{ type: "module", content: text("a") }], ["a"]],
+        [{ scripts: [{ content: `import("@/lib/a.js")` }, { content: text("b") }] }, ["a", "b"]],
+        [{ metadata: { scripts: { content: text("b") } } }, ["b"]],
+        [{ html: `<script type="module">${text("a")}</script>` }, ["a"]],
+        // Code that is only shown.
+        [{ title: "Imports", content: text("a") }, []],
+        [["<script>", text("a"), "</script>", text("b")], []],
+        [{ scripts: { build: text("a") } }, []],
+      ] as const
+    ) {
+      const paths = await collectPaths(
+        {
+          "app/page.tsx": page,
+          "data/scripts.json": JSON.stringify(json),
+          "lib/a.ts": `export {};`,
+          "lib/b.ts": `export {};`,
+        },
+        {},
+        true,
+      );
+      assertEquals(paths, listed.map((name) => `lib/${name}.ts`), JSON.stringify(json));
+    }
+  });
+
   it("lists the other files when the browser cannot load a page", async () => {
     const loader = `export async function getServerData() { return { props: { a } }; }
       export default () => null;`;

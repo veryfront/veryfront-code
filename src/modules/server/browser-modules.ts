@@ -216,6 +216,17 @@ function isUncheckedFile(error: unknown): boolean {
   return false;
 }
 
+/** The browser cannot load the code either, as other errors than a syntax error say. */
+function isUnloadableCode(error: Error): boolean {
+  return error.name === "ServerExportStripError" ||
+    // A data function shares values with the page in a way that cannot be taken apart.
+    (isVeryfrontError(error) && error.slug === SERVER_ONLY_IN_CLIENT.slug) ||
+    // Code nested too deeply for the module lexer, which reports a position, or the parser.
+    typeof (error as { idx?: unknown }).idx === "number" ||
+    (error instanceof RangeError && /call stack/i.test(error.message)) ||
+    MDX_LIMIT_ERROR.test(error.message);
+}
+
 function isSourceProblem(error: unknown): boolean {
   for (let current = error, depth = 0; current && depth < 4; depth++) {
     if (
@@ -223,13 +234,7 @@ function isSourceProblem(error: unknown): boolean {
       isMdxSourceDiagnostic(current)
     ) return true;
     if (!(current instanceof Error)) return false;
-    if (current.name === "ServerExportStripError") return true;
-    // A data function shares values with the page in a way that cannot be taken apart.
-    if (isVeryfrontError(current) && current.slug === SERVER_ONLY_IN_CLIENT.slug) return true;
-    // The code is nested too deeply for the module lexer, which reports a position, or the parser.
-    if (typeof (current as { idx?: unknown }).idx === "number") return true;
-    if (current instanceof RangeError && /call stack/i.test(current.message)) return true;
-    if (MDX_LIMIT_ERROR.test(current.message)) return true;
+    if (isUnloadableCode(current)) return true;
     current = current.cause;
   }
   return false;
@@ -961,14 +966,9 @@ function readFrontmatter(source: string): Record<string, unknown> {
   }
 }
 
-/** Find what the scripts load that a Markdown file adds to the head of a page. */
-function findFrontmatterScripts(source: string): Addresses {
-  if (!/\bscripts\b/.test(source)) return sortAddresses(source, []);
-  const { scripts, metadata } = readFrontmatter(source);
-  const nested = metadata && typeof metadata === "object" && "scripts" in metadata
-    ? metadata.scripts
-    : [];
-  const html = [scripts, nested].flat()
+/** Write the scripts of page metadata as HTML. */
+function scriptsToHtml(scripts: readonly unknown[]): string {
+  return scripts
     .filter((script) => script !== null && typeof script === "object")
     .map((script) => {
       const { src, content } = script as { src?: unknown; content?: unknown };
@@ -976,6 +976,46 @@ function findFrontmatterScripts(source: string): Addresses {
       return `<script src="${address}">${text}</script>`;
     })
     .join("\n");
+}
+
+/** Find what the scripts load that a page can take from a JSON file. */
+function findJsonScripts(source: string): Addresses {
+  let root: unknown;
+  try {
+    root = JSON.parse(source.replace(/^\uFEFF/, ""));
+  } catch {
+    // Such a file cannot be imported.
+    return sortAddresses(source, []);
+  }
+  const texts: string[] = [];
+  const scripts: unknown[] = [];
+  const queue = [root];
+  while (queue.length > 0) {
+    const value = queue.pop();
+    if (typeof value === "string") texts.push(value);
+    if (value === null || typeof value !== "object") continue;
+    if ("type" in value && value.type === "module") scripts.push(value);
+    if ("scripts" in value) scripts.push(value.scripts);
+    for (const [key, item] of Object.entries(value)) queue.push(key, item);
+  }
+  // Other text can show code that nothing runs. An element ends with its string.
+  const html = texts.filter((text) => /<script\b/i.test(text)).map((text) => `${text}</script>`);
+  html.push(scriptsToHtml(scripts.flat()));
+  const { addresses } = findModuleAddresses(texts.join("\n"));
+  return joinAddresses(
+    { addresses, addressPatterns: [] },
+    findScriptTextImports(html.join("\n"), []),
+  );
+}
+
+/** Find what the scripts load that a Markdown file adds to the head of a page. */
+function findFrontmatterScripts(source: string): Addresses {
+  if (!/\bscripts\b/.test(source)) return sortAddresses(source, []);
+  const { scripts, metadata } = readFrontmatter(source);
+  const nested = metadata && typeof metadata === "object" && "scripts" in metadata
+    ? metadata.scripts
+    : [];
+  const html = scriptsToHtml([scripts, nested].flat());
   return joinAddresses(findModuleAddresses(html), findScriptTextImports(html, []));
 }
 
@@ -1183,9 +1223,7 @@ class BrowserModuleCollector {
     if (/\.mdx?$/.test(path)) this.#addAddresses(findFrontmatterScripts(source));
     if (path.endsWith(".md")) return;
     if (path.endsWith(".json")) {
-      // Page metadata can take its scripts from here.
-      const { addresses } = findModuleAddresses(source.replaceAll("\\/", "/"));
-      this.#addAddresses({ addresses, addressPatterns: [] });
+      this.#addAddresses(findJsonScripts(source));
       return;
     }
     if (audience === "server" && hasUseClientDirective(source, path)) {
