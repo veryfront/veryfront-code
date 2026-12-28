@@ -252,7 +252,8 @@ refetches the remote dependencies it needs.
   `src/`. See [Customizing discovery paths](#customizing-discovery-paths).
 - Start a component that uses state, effects, or event handlers with
   `"use client"`. With React Server Components on, a component without it renders
-  only on the server and its handlers never run. See
+  only on the server and its handlers never run, unless a client component
+  imports it. See
   [Pages and routing](./pages-and-routing.md#client-components).
 - Without an `id`, an agent, tool or prompt is named after its file in camelCase:
   `tools/get-weather.ts` registers as `getWeather`.
