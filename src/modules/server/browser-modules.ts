@@ -61,6 +61,8 @@ const SERVER_SCRIPT_FILE = /\.(?:tsx?|jsx?|[cm][jt]s|mdx)$/;
 const IMPORTABLE_FILE = /(?<!\.d)\.(?:tsx?|jsx?|mjs|mdx|json)$/;
 /** `new URL("./worker.js", import.meta.url)` */
 const IMPORT_META_URL = /\bnew URL\(\s*["'`]([^"'`$\\]+)["'`]\s*,\s*import\.meta\.url/g;
+/** A module address in a string, such as `<script src="/_vf_modules/lib/start.js">`. */
+const MODULE_ADDRESS = /\/_vf_modules\/[^\s"'`$\\<>?#]+/g;
 /** The end of any `new URL(path, import.meta.url)`. */
 const IMPORT_META_URL_BASE = /,\s*import\.meta\.url\s*,?\s*\)/g;
 const IMPORT_META_PATH = /\bimport\.meta\b(?!\.(?:main|env|resolve)\b)/g;
@@ -119,6 +121,8 @@ interface FileImports {
   specifiers: readonly string[];
   /** Paths in strings and `new URL()` calls. They may name something else than a project file. */
   named: readonly string[];
+  /** Browser addresses written in strings. The browser loads them, also from server code. */
+  addresses: readonly string[];
   /** Fixed starts of computed imports, such as `../widgets/`. */
   prefixes: readonly string[];
   /** Number of computed imports without any fixed start. */
@@ -134,6 +138,7 @@ type Audience = "browser" | "server";
 const NO_IMPORTS: FileImports = Object.freeze({
   specifiers: [],
   named: [],
+  addresses: [],
   prefixes: [],
   unknown: 0,
   metaPaths: 0,
@@ -161,7 +166,10 @@ function isSourceProblem(error: unknown): boolean {
  * from a comment, a code block or text.
  */
 function readMdxStatements(source: string): string | null {
-  if (IMPORT_EXPRESSION.test(source) || SERVER_ONLY_EXPORTS.some((name) => source.includes(name))) {
+  if (
+    IMPORT_EXPRESSION.test(source) || source.includes("/_vf_modules/") ||
+    SERVER_ONLY_EXPORTS.some((name) => source.includes(name))
+  ) {
     return null;
   }
   const lines = source.replace(MDX_FRONTMATTER, "").split(/\r?\n/);
@@ -204,6 +212,10 @@ function decodeMdxImport(specifier: string): string {
     : specifier;
 }
 
+function findModuleAddresses(text: string): string[] {
+  return [...text.matchAll(MODULE_ADDRESS)].map(([address]) => address);
+}
+
 async function parseFileImports(code: string, audience: Audience): Promise<FileImports> {
   const specifiers: string[] = [];
   const named = [...code.matchAll(IMPORT_META_URL)].map((match) => match[1]!);
@@ -232,7 +244,14 @@ async function parseFileImports(code: string, audience: Audience): Promise<FileI
   }
   const metaPaths = [...code.matchAll(IMPORT_META_PATH)].length -
     [...code.matchAll(IMPORT_META_URL)].length;
-  return { specifiers, named, prefixes, unknown, metaPaths };
+  return {
+    specifiers,
+    named,
+    addresses: findModuleAddresses(code),
+    prefixes,
+    unknown,
+    metaPaths,
+  };
 }
 
 async function analyzeFile(
@@ -268,7 +287,9 @@ async function analyzeFile(
       preserveUnownedUnusedImports: /\.tsx?$/.test(path),
     });
   }
-  return await parseFileImports(await compileForBrowser(code, path), audience);
+  const imports = await parseFileImports(await compileForBrowser(code, path), audience);
+  // The MDX compiler also turns imports in code blocks into addresses, so read the source.
+  return path.endsWith(".mdx") ? { ...imports, addresses: findModuleAddresses(source) } : imports;
 }
 
 async function readFileImports(
@@ -750,7 +771,7 @@ class BrowserModuleCollector {
 
   #add(path: string, audience: Audience): void {
     if (!this.#paths.has(path)) return;
-    if (this.#notLoose && (this.#notLoose.has(path) || NEVER_LOOSE_FILE.test(path))) return;
+    if (this.#notLoose?.has(path)) return;
     const isScript = SCRIPT_FILE.test(path);
     if (audience === "server") {
       if (!isScript || this.#server.has(path)) return;
@@ -805,6 +826,9 @@ class BrowserModuleCollector {
       if (unresolved.size > 0) this.#unresolved.set(path, unresolved);
     }
     for (const target of targets) this.#add(target, audience);
+    for (const address of imports.addresses) {
+      for (const target of resolveAddress(address, this.#paths)) this.#add(target, "browser");
+    }
   }
 
   async #readImports(

@@ -48,6 +48,22 @@ describe("browser modules", () => {
     );
   });
 
+  it("follows module addresses in script elements", async () => {
+    const files = {
+      "pages/index.tsx":
+        `export default () => <script type="module" src="/_vf_modules/lib/start.js?v=1" />;`,
+      "app/page.tsx":
+        `export default () => <script type="module" src="/_vf_modules/lib/island.js" />;`,
+      "lib/start.ts": `import "./dep";`,
+      "lib/dep.ts": `export {};`,
+      "lib/island.ts": `export {};`,
+      "lib/other.ts": `export {};`,
+    };
+    const listed = ["lib/dep.ts", "lib/island.ts", "lib/start.ts", "pages/index.tsx"];
+    assertEquals(await collectPaths(files, {}, true), listed);
+    assertEquals(await collectPaths(files), ["app/page.tsx", ...listed]);
+  });
+
   describe("computed imports", () => {
     const project = {
       "pages/index.tsx": [
@@ -113,6 +129,15 @@ describe("browser modules", () => {
         const { paths, loose } = await collect({ ...project, "pages/index.tsx": page });
         assertEquals([loose.size, paths.has("widgets/Chart.tsx")], [0, false]);
       }
+    });
+
+    it("follows every import of a loose file", async () => {
+      const paths = await collectPaths({
+        ...project,
+        "widgets/size.ts": `import Note from "./Note.mdx"; export const size = Note;`,
+        "widgets/Note.mdx": `# Note`,
+      });
+      assertEquals(paths, [...listed, "widgets/Note.mdx"].sort());
     });
 
     it("lists no loose files when server code has a computed import", async () => {
