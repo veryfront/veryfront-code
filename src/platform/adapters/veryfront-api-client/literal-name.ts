@@ -1,8 +1,10 @@
 /**
- * Whether a file found by a pattern search is named by `name` itself. The
- * search reads `*` as any characters, while a file name is literal text.
- * Stored paths may start with a slash.
+ * Whether `path` is the file `name` plus one extension. A pattern search reads
+ * `*` as any characters and its `.*` also matches longer names, while a file
+ * name is literal text. Stored paths may start with a slash.
  */
-export function startsWithLiteralName(path: string, name: string): boolean {
-  return path.replace(/^\//, "").startsWith(name.replace(/^\//, ""));
+export function isNameWithExtension(path: string, name: string): boolean {
+  const prefix = `${name.replace(/^\//, "")}.`;
+  const stored = path.replace(/^\//, "");
+  return stored.startsWith(prefix) && /^(?:d\.ts|[^./]+)$/.test(stored.slice(prefix.length));
 }

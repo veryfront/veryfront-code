@@ -12,7 +12,7 @@ import {
 } from "#veryfront/platform/adapters/veryfront-api-client/ambient-abort.ts";
 import { logger as baseLogger } from "#veryfront/utils";
 import { isFrameworkSourcePath } from "#veryfront/utils/path-utils.ts";
-import { startsWithLiteralName } from "#veryfront/platform/adapters/veryfront-api-client/literal-name.ts";
+import { isNameWithExtension } from "#veryfront/platform/adapters/veryfront-api-client/literal-name.ts";
 import type { FileInfo, ResolveFileOptions } from "../../base.ts";
 import type { ProjectFile } from "../../veryfront-api-client/index.ts";
 import { VeryfrontOperationsBase } from "./base-operations.ts";
@@ -85,8 +85,8 @@ function hasVerifiedListingRefresh(
 
 /**
  * Match one resolve search pattern against an index as the API search does:
- * an exact path, or a prefix followed by one trailing `*` that spans any
- * characters. Matches are taken newest first, then by extension priority.
+ * an exact path, or a name followed by `.*` for its extension. Matches are
+ * taken newest first, then by extension priority.
  * Returns `undefined` for any other pattern shape.
  */
 function matchIndexedSearchPattern(
@@ -95,11 +95,13 @@ function matchIndexedSearchPattern(
 ): string | null | undefined {
   const wildcard = pattern.indexOf("*");
   if (wildcard === -1) return fileIndex.has(pattern) ? pattern : null;
-  if (wildcard !== pattern.length - 1) return undefined;
-  const prefix = pattern.slice(0, -1);
+  if (wildcard !== pattern.length - 1 || !pattern.endsWith(".*")) return undefined;
+  const name = pattern.slice(0, -2);
   const candidates: Array<{ path: string; updatedAt: string }> = [];
   for (const [path, file] of fileIndex) {
-    if (path.startsWith(prefix)) candidates.push({ path, updatedAt: file.updated_at ?? "" });
+    if (isNameWithExtension(path, name)) {
+      candidates.push({ path, updatedAt: file.updated_at ?? "" });
+    }
   }
   candidates.sort((a, b) =>
     compareStrings(b.updatedAt, a.updatedAt) || compareStrings(a.path, b.path)
@@ -109,9 +111,13 @@ function matchIndexedSearchPattern(
 
 /** Whether a cached resolution names the requested file, not one a wildcard matched. */
 function isResolutionOf(cached: string, normalizedPath: string): boolean {
-  if (cached === NOT_FOUND_SENTINEL || !normalizedPath.includes("*")) return true;
+  if (cached === NOT_FOUND_SENTINEL || cached === normalizedPath) return true;
   const name = stripKnownExtension(normalizedPath, EXTENSION_PRIORITY);
-  return startsWithLiteralName(cached, name) || startsWithLiteralName(cached, `pages/${name}`);
+  return [normalizedPath, name].some((base) =>
+    [base, `pages/${base}`, `${base}/index`, `pages/${base}/index`].some((candidate) =>
+      isNameWithExtension(cached, candidate)
+    )
+  );
 }
 
 interface StatIndexSnapshot {
@@ -1048,9 +1054,11 @@ export class StatOperations extends VeryfrontOperationsBase {
         this.apiSearchCircuitBreaker.recordSuccess();
 
         // Every pattern is a literal name, followed by `.*` unless it is exact.
-        const literalName = pattern === normalizedPath ? pattern : pattern.slice(0, -1);
-        const normalizedMatches = this.normalizeMatchedPaths(matches)
-          .filter((match) => startsWithLiteralName(match.path, literalName));
+        const normalizedMatches = this.normalizeMatchedPaths(matches).filter((match) =>
+          pattern === normalizedPath
+            ? match.path === pattern
+            : isNameWithExtension(match.path, pattern.slice(0, -2))
+        );
         const selected = selectMatch(normalizedMatches, pattern);
         if (selected.found) return selected.path;
         if (selected.exact) continue;

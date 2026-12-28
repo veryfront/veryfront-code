@@ -1272,7 +1272,9 @@ describe("StatOperations", () => {
     assertEquals(searchedTokens, ["token-b"]);
   });
   it("treats the requested name as literal text", async () => {
-    const files = ["pages/docs/intro.tsx", "pages/a*b.tsx"].map((path) => makeFile(path));
+    const files = ["pages/docs/intro.tsx", "pages/a*b.tsx", "pages/notes.old.tsx"].map((path) =>
+      makeFile(path)
+    );
     // The API reads `*` as any characters.
     const searchFiles = (pattern: string) => {
       const source = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*");
@@ -1283,11 +1285,21 @@ describe("StatOperations", () => {
       new PathNormalizer(),
     );
 
-    for (const name of ["pages/docs/*tro", "pages/*tro", "*tro", "pages/*tro.tsx"]) {
+    for (
+      const name of [
+        "pages/docs/*tro",
+        "pages/*tro",
+        "*tro",
+        "pages/*tro.tsx",
+        "pages/notes",
+        "notes",
+      ]
+    ) {
       assertEquals(await statOps.resolveFile(name), null, name);
     }
     assertEquals(await statOps.resolveFile("pages/docs/intro"), "pages/docs/intro.tsx");
     assertEquals(await statOps.resolveFile("pages/a*b"), "pages/a*b.tsx");
+    assertEquals(await statOps.resolveFile("pages/notes.old"), "pages/notes.old.tsx");
   });
 
   it("treats the requested name as literal text in cached resolutions", async () => {
@@ -1316,6 +1328,8 @@ describe("StatOperations", () => {
     await cache.setAsync(`${prefix}a*b`, "pages/a*b.tsx");
     assertEquals(await statOps.resolveFile("pages/docs/*tro"), null);
     assertEquals(await statOps.resolveFile("a*b"), "pages/a*b.tsx");
+    await cache.setAsync(`${prefix}pages/docs/int`, "pages/docs/int.old.tsx");
+    assertEquals(await statOps.resolveFile("pages/docs/int"), null);
   });
 
   describe("class", () => {
