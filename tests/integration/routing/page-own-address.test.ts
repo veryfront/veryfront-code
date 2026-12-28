@@ -83,7 +83,7 @@ describe("a page opens only at its own address", () => {
             const response = await request(address);
             const body = await response.text();
             const shown = /Page \w+/.exec(body) ?? /"pagePath"/.exec(body);
-            return response.ok && shown !== null && shown[0];
+            return (response.ok && shown?.[0]) || false;
           };
 
           for (const name of [...OTHER_NAMES[router], ...OTHER_NAMES_IN_BOTH]) {
