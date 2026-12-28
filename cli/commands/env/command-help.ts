@@ -9,12 +9,12 @@ export const envHelp: CommandHelp = {
   subcommands: ENV_SUBCOMMANDS,
   options: [
     {
-      flag: "--name <name>",
-      description: "Filter the list by exact environment name",
-    },
-    {
       flag: "-e, --env, --environment <name>",
       description: "Environment the token can access (required for token)",
+    },
+    {
+      flag: "--name <name>",
+      description: "Filter the list by exact environment name",
     },
     {
       flag: "-p, --project <ref>",

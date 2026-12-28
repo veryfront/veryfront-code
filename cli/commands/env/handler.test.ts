@@ -245,6 +245,41 @@ describe("veryfront env list", () => {
     }
   });
 
+  it("matches case exactly across pages when the API ignores the name filter", async () => {
+    const preview = { ...environments[1]!, name: "preview" };
+    const { calls, listDependencies } = mockList([
+      { ...environments[0]!, name: "Preview" },
+      preview,
+    ]);
+    setJsonMode(false);
+    const human = await captureConsole(() =>
+      handleEnvCommand(parseCliArgs(["env", "list", "--name", "preview"]), listDependencies)
+    );
+    assertEquals(human, { stdout: ["preview  no active deployment"], stderr: [] });
+    assertEquals(calls.at(-1), {
+      path: "/projects/linked-id/environments",
+      params: { limit: "100", name: "preview", cursor: "env-1" },
+    });
+
+    setJsonMode(true);
+    try {
+      const json = await captureConsole(() =>
+        handleEnvCommand(
+          parseCliArgs(["env", "list", "--name", "missing", "--json"]),
+          listDependencies,
+        )
+      );
+      assertEquals(json.stderr, []);
+      assertEquals(JSON.parse(json.stdout.join("\n")), {
+        success: true,
+        command: "env",
+        data: { environments: [] },
+      });
+    } finally {
+      setJsonMode(false);
+    }
+  });
+
   it("succeeds with an empty list for an unknown name", async () => {
     const { calls, listDependencies } = mockList([]);
     setJsonMode(false);
