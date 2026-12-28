@@ -22,7 +22,7 @@ import { COMMANDS } from "../help/command-definitions.ts";
 import type { ParsedArgs } from "./types.ts";
 import { parseDeployArgs } from "../commands/deploy/command.ts";
 import { parsePushArgs } from "../commands/push/command.ts";
-import { parseEnvironmentTokenArgs } from "../commands/env/command.ts";
+import { parseEnvironmentListArgs, parseEnvironmentTokenArgs } from "../commands/env/command.ts";
 
 if (!tryResolve<SchemaValidator>("SchemaValidator")) {
   register<SchemaValidator>("SchemaValidator", createZodAdapter());
@@ -205,6 +205,7 @@ describe("cli/shared/args", () => {
     }[] = [
       { name: "deploy", argv: ["deploy"], parser: parseDeployArgs },
       { name: "push", argv: ["push"], parser: parsePushArgs },
+      { name: "env list", argv: ["env", "list"], parser: parseEnvironmentListArgs },
       { name: "env token", argv: ["env", "token"], parser: parseEnvironmentTokenArgs },
     ];
     // A blank value may instead fail the command's own schema rule first;

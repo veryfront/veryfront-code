@@ -72,6 +72,32 @@ function extractCachedJsxPath(code: string): string {
 }
 
 describe("ensureCachedJsxModulePatched", () => {
+  it("keeps cached exports readable while patching relative dnt imports", async () => {
+    const tempDir = await makeTempDir({ prefix: "vf-jsx-patch-publication-" });
+    const cachedPath = join(tempDir, "jsx-patch.mjs");
+    const original = 'import "../../../_dnt.polyfills.js"; export const useRouter = () => null;';
+    await writeTextFile(cachedPath, original);
+    const fs = getLocalFs();
+    const originalWrite = fs.writeTextFile.bind(fs);
+    const observed: string[] = [];
+    fs.writeTextFile = async (path, code) => {
+      await originalWrite(path, "");
+      observed.push(await readTextFile(cachedPath));
+      await originalWrite(path, code);
+    };
+    try {
+      assertEquals(
+        await ensureCachedJsxModulePatched(cachedPath, join(FRAMEWORK_ROOT, "src/react/core.ts")),
+        true,
+      );
+      assertEquals(observed.length, 1);
+      assertEquals(observed[0], original, "patching must not truncate an already published module");
+    } finally {
+      fs.writeTextFile = originalWrite;
+      await remove(tempDir, { recursive: true });
+    }
+  });
+
   it("rewrites relative _dnt imports inside cached JSX modules", async () => {
     const tempDir = await makeTempDir({ prefix: "vf-jsx-cache-test-" });
 
@@ -190,6 +216,56 @@ describe("transformJsxImports", () => {
     // never depends on a future write); drop it so no test observes a
     // neighbour's pending cleanup.
     __jsxCacheInternals.cancelScheduledJsxCachePrunes();
+  });
+
+  it("never exposes partial framework modules during concurrent publication", async () => {
+    const tempDir = await makeTempDir({ prefix: "vf-jsx-publication-" });
+    const sourcePath = "/tmp/source/core.ts";
+    const source =
+      "export const useRouter = () => null; export const PageContextProvider = () => null;";
+    const adapter = {
+      fs: { readFile: () => Promise.resolve(source) },
+    } as unknown as RuntimeAdapter;
+    const publicPath = join(tempDir, buildMdxJsxCacheFileName(sourcePath, source));
+    const fs = getLocalFs();
+    const originalWrite = fs.writeTextFile.bind(fs);
+    const observed: string[] = [];
+    fs.writeTextFile = async (path, code) => {
+      if (path.startsWith(tempDir) && path.includes("jsx-")) {
+        // Observe the truncate/write boundary as an importer without a writer lock.
+        await originalWrite(path, "");
+        if (await fs.exists(publicPath)) observed.push(await readTextFile(publicPath));
+      }
+      await originalWrite(path, code);
+    };
+    try {
+      const results = await Promise.all(
+        Array.from({ length: 4 }, () =>
+          transformJsxImports(
+            `import { useRouter } from "file://${sourcePath}";`,
+            adapter,
+            tempDir,
+          )),
+      );
+      assertEquals(results.every((result) => extractCachedJsxPath(result) === publicPath), true);
+      assertEquals(
+        observed.every((code) =>
+          code.includes("useRouter") && code.includes("PageContextProvider")
+        ),
+        true,
+        "an importer must see a complete module or no published file, never a partial module",
+      );
+      const code = await readTextFile(publicPath);
+      assert(code.includes("useRouter") && code.includes("PageContextProvider"));
+      for await (const entry of readDir(tempDir)) {
+        assertEquals(entry.name.includes(".pending-"), false);
+      }
+    } finally {
+      fs.writeTextFile = originalWrite;
+      const { stop } = await import("veryfront/extensions/bundler");
+      await stop();
+      await remove(tempDir, { recursive: true });
+    }
   });
 
   it("uses a distinct cached JSX module when source content changes at the same path", async () => {

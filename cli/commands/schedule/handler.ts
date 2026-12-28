@@ -42,6 +42,7 @@ import {
 } from "veryfront/trigger";
 import { handleSchedulesCommand, listStoredSchedules } from "../schedules/handler.ts";
 import { outputTriggerRun, readJsonFile } from "../trigger-utils.ts";
+import { deleteStoredSchedule } from "./delete.ts";
 import { SCHEDULE_SUBCOMMANDS } from "./subcommands.ts";
 
 const REMOTE_SCHEDULE_POLL_INTERVAL_MS = 1_000;
@@ -543,8 +544,9 @@ async function showStoredScheduleRuns(
 
 async function manageStoredSchedule(
   projectDir: string,
-  action: "pause" | "resume" | "runs",
+  action: "pause" | "resume" | "runs" | "delete",
   id: string,
+  yes: boolean,
 ): Promise<void> {
   const config = await resolveConfigWithAuthNoModule(projectDir);
   const client = createApiClient(config, createVeryfrontApiOriginBoundOutboundFetch(config.apiUrl));
@@ -577,9 +579,18 @@ async function manageStoredSchedule(
   if (action === "runs") {
     return await showStoredScheduleRuns(client, path, scheduleId, id);
   }
+  const schedulePath = `${path}/${scheduleId}`;
+  if (action === "delete") {
+    return await deleteStoredSchedule(client, schedulePath, {
+      projectSlug: config.projectSlug,
+      scheduleId,
+      sourceTriggerId: id,
+      yes,
+    });
+  }
   const status = action === "pause" ? "paused" : "active";
   const updated = await client.patch<{ id: string; status: string }>(
-    `${path}/${scheduleId}`,
+    schedulePath,
     { status },
     { retryPolicy: "none" },
   );
@@ -632,8 +643,13 @@ export async function handleScheduleCommand(args: ParsedArgs): Promise<void> {
   if (!isTriggerId(opts.id)) {
     throw INVALID_ARGUMENT.create({ detail: `Invalid schedule id: "${opts.id}".` });
   }
-  if (opts.action === "pause" || opts.action === "resume" || opts.action === "runs") {
-    return await manageStoredSchedule(projectDir, opts.action, opts.id);
+  if (opts.action !== "run") {
+    return await manageStoredSchedule(
+      projectDir,
+      opts.action,
+      opts.id,
+      args.yes === true || args.y === true,
+    );
   }
 
   if (opts.remote && opts.input !== undefined) {

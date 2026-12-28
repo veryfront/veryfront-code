@@ -20,10 +20,20 @@ import {
 } from "./cross-project-import-loader.ts";
 
 function createMockCacheFs(overrides: Partial<FileSystem> = {}): FileSystem {
+  const files = new Map<string, string>();
   return {
-    readTextFile: () => Promise.resolve(""),
+    readTextFile: (path) => Promise.resolve(files.get(path) ?? ""),
     readFile: () => Promise.resolve(new Uint8Array()),
-    writeTextFile: () => Promise.resolve(),
+    writeTextFile: (path, code) => {
+      files.set(path, code);
+      return Promise.resolve();
+    },
+    rename: (from, to) => {
+      assert(files.has(from), "rename requires a completed staged file");
+      files.set(to, files.get(from)!);
+      files.delete(from);
+      return Promise.resolve();
+    },
     writeFile: () => Promise.resolve(),
     exists: () => Promise.resolve(true),
     stat: () =>
@@ -36,7 +46,10 @@ function createMockCacheFs(overrides: Partial<FileSystem> = {}): FileSystem {
       }),
     mkdir: () => Promise.resolve(),
     readDir: () => (async function* () {})(),
-    remove: () => Promise.resolve(),
+    remove: (path) => {
+      files.delete(path);
+      return Promise.resolve();
+    },
     makeTempDir: () => Promise.resolve("/tmp/test"),
     chmod: () => Promise.resolve(),
     ...overrides,
@@ -174,6 +187,10 @@ describe("modules/react-loader/ssr-module-loader/cross-project-import-loader", (
     let mkdirPath = "";
     let writePath = "";
     let writeCode = "";
+    let renamedFrom = "";
+    let durablePath = "";
+    let durableCode = "";
+    let cleanedPath = "";
     const debugLogs: string[] = [];
 
     const result = await transformCrossProjectImportFlow({
@@ -203,6 +220,15 @@ describe("modules/react-loader/ssr-module-loader/cross-project-import-loader", (
             writeTextFile: async (path: string, data: string) => {
               writePath = path;
               writeCode = data;
+            },
+            rename: async (from, to) => {
+              assertEquals(from, writePath);
+              renamedFrom = from;
+              durablePath = to;
+              durableCode = writeCode;
+            },
+            remove: async (path) => {
+              cleanedPath = path;
             },
           }),
       },
@@ -274,7 +300,11 @@ describe("modules/react-loader/ssr-module-loader/cross-project-import-loader", (
       "runtime adapter must be forwarded to the transform",
     );
     assertEquals(mkdirPath, "/tmp");
-    assertEquals(writePath, "/tmp/cross-project-transformed.mjs");
+    assertEquals(writePath.startsWith("/tmp/cross-project-transformed.mjs.pending-"), true);
+    assertEquals(renamedFrom, writePath);
+    assertEquals(durablePath, "/tmp/cross-project-transformed.mjs");
+    assertEquals(durableCode, "export const transformed = true;");
+    assertEquals(cleanedPath, writePath);
     assertEquals(writeCode, "export const transformed = true;");
 
     const cached = globalCrossProjectCache.get(expectedCacheKey);
@@ -306,12 +336,15 @@ describe("modules/react-loader/ssr-module-loader/cross-project-import-loader", (
           content.includes("registry-a") ? "hash-registry-a" : "hash-registry-b",
         getTempPath: async (_filePath: string, contentHash?: string) =>
           `/tmp/${contentHash ?? "missing"}.mjs`,
-        getFs: () =>
-          createMockCacheFs({
-            writeTextFile: async () => {
-              writeCount++;
-            },
-          }),
+        getFs: () => {
+          const fs = createMockCacheFs();
+          const write = fs.writeTextFile;
+          fs.writeTextFile = async (path, code) => {
+            writeCount++;
+            await write(path, code);
+          };
+          return fs;
+        },
       },
       withTransformCapacity: async <T>(_syntheticFilePath: string, operation: () => Promise<T>) =>
         await operation(),

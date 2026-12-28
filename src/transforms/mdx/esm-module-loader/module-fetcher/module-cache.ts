@@ -11,6 +11,7 @@ import { join, posix } from "#veryfront/compat/path";
 import type { Logger } from "#veryfront/utils";
 import { REACT_DEFAULT_VERSION } from "#veryfront/utils/constants/cdn.ts";
 import { LOG_PREFIX_MDX_LOADER } from "../constants.ts";
+import { publishLocalModule } from "../cache/local-fs.ts";
 import { getLocalFs, saveModulePathCache } from "../cache/index.ts";
 import { hashString } from "../utils/hash.ts";
 import { buildMdxEsmModuleFileName, buildMdxEsmPathCacheKey } from "../cache-format.ts";
@@ -104,7 +105,7 @@ export async function cacheModule(
   }
 
   await localFs.mkdir(esmCacheDir, { recursive: true });
-  await localFs.writeTextFile(cachePath, moduleCode);
+  await publishLocalModule(cachePath, moduleCode);
   pathCache.set(pathCacheKey, cachePath);
   await saveModulePathCache(esmCacheDir);
   log.debug(`${LOG_PREFIX_MDX_LOADER} Cached vf_module: ${normalizedPath} -> ${cachePath}`);

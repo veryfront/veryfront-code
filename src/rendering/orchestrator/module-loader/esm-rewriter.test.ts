@@ -217,9 +217,20 @@ describe("rendering/orchestrator/module-loader/esm-rewriter", () => {
   describe("fetchEsmModule", () => {
     const tmpDir = "/tmp/esm-rewriter-test";
     const files = new Map<string, string>();
+    const writes = new Set<string>();
     const localAdapter = {
       fs: {
+        rename(from: string, to: string) {
+          files.set(to, files.get(from)!);
+          files.delete(from);
+          return Promise.resolve();
+        },
+        remove(path: string) {
+          files.delete(path);
+          return Promise.resolve();
+        },
         writeFile(path: string, content: string) {
+          writes.add(path);
           files.set(path, content);
           return Promise.resolve();
         },
@@ -227,6 +238,7 @@ describe("rendering/orchestrator/module-loader/esm-rewriter", () => {
     } as unknown as RuntimeAdapter;
     beforeEach(() => {
       files.clear();
+      writes.clear();
     });
 
     afterEach(() => {
@@ -239,6 +251,14 @@ describe("rendering/orchestrator/module-loader/esm-rewriter", () => {
         headers: { "Content-Type": "application/javascript" },
       });
     }
+
+    it("never truncates the ESM path that another graph can import", async () => {
+      const code = "export const page = 1;";
+      installMockFetch(() => Promise.resolve(jsonResponse(code)));
+      const path = await fetchEsmModule("https://esm.sh/page", tmpDir, localAdapter, new Map());
+      assertEquals(writes.has(path), false);
+      assertEquals([...files], [[path, code]]);
+    });
 
     it("resolves the top-level URL when all nested URLs succeed", async () => {
       const esmCache = new Map<string, string>();
@@ -545,6 +565,7 @@ describe("rendering/orchestrator/module-loader/esm-rewriter", () => {
       const dWritten = Promise.withResolvers<void>();
       const gatedAdapter = {
         fs: {
+          ...localAdapter.fs,
           writeFile(path: string, content: string) {
             files.set(path, content);
             if (content.includes("export const d = 1")) dWritten.resolve();
@@ -604,6 +625,7 @@ describe("rendering/orchestrator/module-loader/esm-rewriter", () => {
       const bWritten = Promise.withResolvers<void>();
       const gatedAdapter = {
         fs: {
+          ...localAdapter.fs,
           writeFile(path: string, content: string) {
             files.set(path, content);
             if (content.includes("export const b = d")) bWritten.resolve();
@@ -670,6 +692,7 @@ describe("rendering/orchestrator/module-loader/esm-rewriter", () => {
       const dWritten = Promise.withResolvers<void>();
       const gatedAdapter = {
         fs: {
+          ...localAdapter.fs,
           writeFile(path: string, content: string) {
             files.set(path, content);
             if (content.includes("export const d = 1")) dWritten.resolve();
@@ -738,6 +761,7 @@ describe("rendering/orchestrator/module-loader/esm-rewriter", () => {
       const dWritten = Promise.withResolvers<void>();
       const gatedAdapter = {
         fs: {
+          ...localAdapter.fs,
           writeFile(path: string, content: string) {
             files.set(path, content);
             if (content.includes("export const d = a")) dWritten.resolve();
@@ -806,6 +830,7 @@ describe("rendering/orchestrator/module-loader/esm-rewriter", () => {
       const dWritten = Promise.withResolvers<void>();
       const gatedAdapter = {
         fs: {
+          ...localAdapter.fs,
           writeFile(path: string, content: string) {
             files.set(path, content);
             if (content.includes("export const d = root")) dWritten.resolve();
@@ -883,6 +908,7 @@ describe("rendering/orchestrator/module-loader/esm-rewriter", () => {
       const dWritten = Promise.withResolvers<void>();
       const gatedAdapter = {
         fs: {
+          ...localAdapter.fs,
           writeFile(path: string, content: string) {
             files.set(path, content);
             if (content.includes("export const d = a")) dWritten.resolve();

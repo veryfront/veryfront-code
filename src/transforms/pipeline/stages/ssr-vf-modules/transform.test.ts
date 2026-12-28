@@ -13,6 +13,7 @@ import { VeryfrontError } from "#veryfront/errors";
 import { stop as stopEsbuild } from "veryfront/extensions/bundler";
 import { fromFileUrl, join, toFileUrl } from "#veryfront/compat/path/index.ts";
 import {
+  cacheTransformedCode,
   isCyclePlaceholder,
   reactReExportToEsmUrl,
   resolveAndTransformVeryfrontImport,
@@ -30,6 +31,35 @@ import {
 import { buildReactUrl } from "#veryfront/transforms/import-rewriter/url-builder.ts";
 import { resolveVeryfrontSourcePath } from "./path-resolver.ts";
 import { fnv1aHash, hashCodeHex } from "#veryfront/utils/hash-utils.ts";
+
+describe("cacheTransformedCode", () => {
+  it("exposes a framework module only after all exports have been written", async () => {
+    const files = new Map<string, string>();
+    const fs = Object.create(createFileSystem()) as ReturnType<typeof createFileSystem>;
+    fs.mkdir = () => Promise.resolve();
+    fs.exists = (path) => Promise.resolve(files.has(path));
+    fs.remove = (path) => {
+      files.delete(path);
+      return Promise.resolve();
+    };
+    fs.rename = (from, to) => {
+      files.set(to, files.get(from)!);
+      files.delete(from);
+      return Promise.resolve();
+    };
+    const visibleDuringWrite = new Set<string>();
+    fs.writeTextFile = (path, code) => {
+      files.set(path, "");
+      for (const name of files.keys()) visibleDuringWrite.add(name);
+      files.set(path, code);
+      return Promise.resolve();
+    };
+    const code = "export const useRouter = () => null;";
+    const path = await cacheTransformedCode(code, "core.ts", fs);
+    assertEquals(visibleDuringWrite.has(path), false);
+    assertEquals([...files], [[path, code]]);
+  });
+});
 
 describe("root-bundled npm source edges", () => {
   it("restores exact bundled entry and SDK imports without opening relative traversal", async () => {
