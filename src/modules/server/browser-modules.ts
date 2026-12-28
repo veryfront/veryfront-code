@@ -71,8 +71,9 @@ const logger = serverLogger.component("browser-modules");
 
 /** Plain Markdown is not one: it compiles to a template without project imports. */
 const SCRIPT_FILE = /\.(?:tsx?|jsx?|mjs|mdx)$/;
-/** Server code can also import these, and reach client components through them. */
+/** Only server code can import these without naming the extension. */
 const SERVER_ONLY_EXTENSIONS = [".mts", ".cts", ".cjs"];
+/** Server code can also import these, and reach client components through them. */
 const SERVER_SCRIPT_FILE = /\.(?:[cm]?[jt]s|[jt]sx|mdx)$/;
 const IMPORTABLE_FILE = /(?<!\.d)\.(?:tsx?|jsx?|mjs|mdx|json)$/;
 /** Tests, configuration, type declarations and plain Markdown are never browser code. */
