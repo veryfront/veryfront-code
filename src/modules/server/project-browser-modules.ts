@@ -129,6 +129,12 @@ async function buildKey(scope: BrowserModuleScope): Promise<string> {
   ]);
 }
 
+function startCollection(key: string, scope: BrowserModuleScope): Promise<CacheEntry | null> {
+  const collection = collect(scope).finally(() => pending.delete(key));
+  pending.set(key, collection);
+  return collection;
+}
+
 /**
  * Get the files that pages load in the browser, or null when they can't be
  * listed. `wanted` is collected again if it is missing from a list that can
@@ -148,12 +154,12 @@ export async function getBrowserModules(
     }
   }
 
-  let collection = pending.get(key);
-  if (!collection) {
-    collection = collect(scope).finally(() => pending.delete(key));
-    pending.set(key, collection);
+  const shared = pending.get(key);
+  let entry = await (shared ?? startCollection(key, scope));
+  // The request that started a shared collection may have been cancelled.
+  if (shared && !entry?.modules.complete) {
+    entry = await (pending.get(key) ?? startCollection(key, scope));
   }
-  const entry = await collection;
   if (entry) cache.set(key, entry);
   return entry?.modules ?? null;
 }

@@ -326,6 +326,25 @@ describe("modules that pages import", { sanitizeResources: false, sanitizeOps: f
     );
   });
 
+  it("lists the files again when the request that started the list fails", async () => {
+    let lists = 0;
+    const adapter = {
+      ...denoAdapter,
+      fs: {
+        readFile: () => Promise.resolve(`export default () => null;`),
+        getUnderlyingAdapter: () => ({
+          getAllSourceFiles: () =>
+            lists++ === 0
+              ? Promise.reject(new Error("cancelled"))
+              : Promise.resolve([{ path: "pages/index.tsx" }]),
+        }),
+      },
+    } as unknown as typeof denoAdapter;
+    const scope = { adapter, projectDir: "/project", projectId: "cancelled" };
+    const [first, second] = await Promise.all([getBrowserModules(scope), getBrowserModules(scope)]);
+    assertEquals([first, [...second!.paths]], [null, ["pages/index.tsx"]]);
+  });
+
   it("follows an edit in a preview", async () => {
     const files: Record<string, string> = {
       "pages/index.tsx": `export default () => null;`,
