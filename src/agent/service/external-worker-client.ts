@@ -67,6 +67,8 @@ export interface ExternalAgentWorkerSession {
 /** Public API contract for external agent worker run. */
 export interface ExternalAgentWorkerRun {
   run_id: string;
+  /** Execution fence returned by the claim. Older APIs omit it. */
+  execution_id?: string;
   conversation_id: string;
   message_id: string;
   project_id: string | null;
@@ -206,6 +208,7 @@ export const ExternalAgentWorkerSessionSchema = lazySchema(
 function externalAgentWorkerRun(v: SchemaValidator): Schema<ExternalAgentWorkerRun> {
   return v.object({
     run_id: v.string(),
+    execution_id: v.string().optional(),
     conversation_id: v.string().uuid(),
     message_id: v.string().uuid(),
     project_id: v.string().uuid().nullable(),
@@ -786,6 +789,7 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
       workerId: string;
       runId: string;
       leaseDurationSeconds: number;
+      executionId?: string;
     },
   ): Promise<R | null> {
     const response = await this.#request(
@@ -795,7 +799,10 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
       routes.leaseSchema,
       {
         method: "POST",
-        body: JSON.stringify({ lease_duration_seconds: input.leaseDurationSeconds }),
+        body: JSON.stringify({
+          lease_duration_seconds: input.leaseDurationSeconds,
+          execution_id: input.executionId,
+        }),
       },
       { workerId: input.workerId },
     );
@@ -872,6 +879,7 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
           workerId: input.workerId,
           runId,
           leaseDurationSeconds: input.leaseDurationSeconds,
+          executionId: response.run.execution_id,
         }).catch(() => null);
         if (recovered) return recovered;
         apply(mapDelete, this.#runCredentials, [runId]);
@@ -943,7 +951,10 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
       routes.leaseSchema,
       {
         method: "POST",
-        body: JSON.stringify({ lease_duration_seconds: input.leaseDurationSeconds }),
+        body: JSON.stringify({
+          lease_duration_seconds: input.leaseDurationSeconds,
+          execution_id: this.#executionIdFor(input.runId),
+        }),
       },
       { workerId: input.workerId },
     );
@@ -974,6 +985,7 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
           workerId: input.workerId,
           runId,
           leaseDurationSeconds: input.leaseDurationSeconds,
+          executionId: response.run.execution_id,
         }).catch(() => null);
         if (recovered) return { outcome, run: recovered };
         apply(mapDelete, this.#runCredentials, [runId]);
@@ -1027,6 +1039,7 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
       {
         method: "PUT",
         body: JSON.stringify({
+          execution_id: this.#executionIdFor(input.runId),
           session_key: input.sessionKey,
           status: input.status,
           metadata: input.metadata,
@@ -1035,6 +1048,13 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
       { workerId: input.workerId, sessionUpdate: true },
     );
     return response.session;
+  }
+
+  #executionIdFor(runId: string): string | undefined {
+    const claim = apply(mapGet, this.#runClaims, [runId]) as
+      | { workerId: string; run: ExternalAgentWorkerClaimedRun }
+      | undefined;
+    return claim?.run.execution_id;
   }
 
   #credentialsFor(runId: string): RunCredentials {

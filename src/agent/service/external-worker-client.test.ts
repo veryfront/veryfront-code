@@ -84,6 +84,67 @@ for (const connection_status of ["online", "offline", "disabled", undefined] as 
   });
 }
 
+for (const exact of [false, true]) {
+  const family = exact ? "exact" : "numeric";
+  for (const execution_id of ["execution-one", undefined]) {
+    it(`${family} claims retain and send ${execution_id ?? "no execution_id"}`, async () => {
+      const claimed = {
+        ...run,
+        ...(exact ? { event_id_encoding: "postgres-bigint-decimal-v1", latest_event_id: "2" } : {}),
+        ...(execution_id === undefined ? {} : { execution_id }),
+      };
+      const session = {
+        id,
+        run_id: runId,
+        implementation_kind: "external",
+        worker_id: id,
+        session_key: "session",
+        status: "active",
+      };
+      const replies = [
+        { outcome: "claimed", run: claimed, credentials },
+        { outcome: "renewed", run: claimed, credentials },
+        { session },
+        { outcome: "lease_lost", run: null },
+        { session },
+      ];
+      const bodies: unknown[] = [];
+      const client = createExternalAgentWorkerClient({
+        apiUrl: "https://api.example.test",
+        authToken: "owner",
+        fetch: async (_url, init) => {
+          bodies.push(JSON.parse(String(init?.body)));
+          return Response.json(replies.shift());
+        },
+      });
+      assertEquals(await (exact ? client.claimExactRun(input) : client.claimRun(input)), claimed);
+      assertEquals(
+        await (exact ? client.renewExactRunLease(input) : client.renewRunLease(input)),
+        claimed,
+      );
+      const sessionInput = { workerId: id, runId, sessionKey: "session", status: "active" };
+      assertEquals(await client.updateRunSession(sessionInput), session);
+      const fence = execution_id === undefined ? {} : { execution_id };
+      assertEquals(bodies[1], { lease_duration_seconds: 30, ...fence });
+      assertEquals(bodies[2], { session_key: "session", status: "active", ...fence });
+      assertEquals(
+        await (exact
+          ? client.renewExactRunLeaseWithOutcome(input)
+          : client.renewRunLeaseWithOutcome(input)),
+        { outcome: "lease_lost", run: null },
+      );
+      assertEquals(bodies[3], { lease_duration_seconds: 30, ...fence });
+      await assertRejects(
+        () => client.appendRunEvents({ runId, conversationId: id, events: [] }),
+        Error,
+        "claim authority",
+      );
+      await client.updateRunSession(sessionInput);
+      assertEquals(bodies[4], { session_key: "session", status: "active" });
+    });
+  }
+}
+
 const storedTimestamps = {
   created_at: "2026-12-27T10:00:00.000Z",
   started_at: "2026-12-27T10:01:00.000Z",
@@ -282,19 +343,22 @@ for (const exact of [false, true]) {
 
     for (const phase of ["claim", "renewal"]) {
       it(`${family} ${phase} recovery does not restore a lease with ${outcome}`, async () => {
+        const fencedRun = { ...claimedRun, execution_id: "execution-recovery" };
         const responses = [
-          { outcome: "claimed", run: claimedRun, credentials },
-          ...(phase === "renewal" ? [{ outcome: "renewed", run: claimedRun, credentials }] : []),
-          { outcome, run: { ...claimedRun, status: "completed" }, credentials },
+          { outcome: "claimed", run: fencedRun, credentials },
+          ...(phase === "renewal" ? [{ outcome: "renewed", run: fencedRun, credentials }] : []),
+          { outcome, run: { ...fencedRun, status: "completed" }, credentials },
         ];
         const cursorFailure = async () => {
           throw new Error("ownership probe append cursor is unavailable");
         };
         let requests = 0;
+        const bodies: unknown[] = [];
         const client = createExternalAgentWorkerClient({
           apiUrl: "https://api.example.test",
           authToken: "owner",
-          fetch: () => {
+          fetch: (_url, init) => {
+            bodies.push(JSON.parse(String(init?.body)));
             requests++;
             return Promise.resolve(Response.json(responses.shift()));
           },
@@ -307,7 +371,7 @@ for (const exact of [false, true]) {
         });
         const claim = () => exact ? client.claimExactRun(input) : client.claimRun(input);
         const renew = () => exact ? client.renewExactRunLease(input) : client.renewRunLease(input);
-        if (phase === "renewal") assertEquals(await claim(), claimedRun);
+        if (phase === "renewal") assertEquals(await claim(), fencedRun);
         await assertRejects(
           phase === "claim" ? claim : renew,
           Error,
@@ -319,6 +383,10 @@ for (const exact of [false, true]) {
           "claim authority",
         );
         assertEquals(requests, phase === "claim" ? 2 : 3);
+        assertEquals(bodies.at(-1), {
+          lease_duration_seconds: 30,
+          execution_id: "execution-recovery",
+        });
       });
     }
   }
