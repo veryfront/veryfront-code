@@ -1,11 +1,12 @@
 // @veryfront-test runtime-guarded-deno
 import "#veryfront/schemas/_test-setup.ts";
-import { assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { withEnv } from "#veryfront/testing/deno-compat.ts";
+import { withEnv, withTempDir } from "#veryfront/testing/deno-compat.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { join } from "#veryfront/compat/path";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
+import { denoAdapter } from "#veryfront/platform/adapters/runtime/deno/index.ts";
 import {
   __clearTranspiledModuleSourceCacheForTests,
   loadHandlerModule,
@@ -148,6 +149,55 @@ describe("integration/routing/api variable keys", () => {
       );
     }
     await withEnv(OWN_PROCESS, () => prepareHandlerModule(options(adapter, ROUTE)));
+  });
+
+  it("keeps the check for an installed package, also behind a link", async () => {
+    await withTempDir(async (directory) => {
+      const root = await Deno.realPath(directory);
+      const write = async (path: string, source: string) => {
+        await Deno.mkdir(join(root, path, ".."), { recursive: true });
+        await Deno.writeTextFile(join(root, path), source);
+      };
+      const helper = "export const pick = (table: any, key: string) => table[key];";
+      await write("node_modules/picker/index.ts", helper);
+      await write("lib/own.ts", helper);
+      await Deno.symlink(join(root, "node_modules/picker/index.ts"), join(root, "lib/linked.ts"));
+      await Deno.symlink(join(root, "node_modules/picker"), join(root, "lib/folder"));
+      const prepare = async (specifier: string) => {
+        __clearTranspiledModuleSourceCacheForTests();
+        await write(
+          ROUTE,
+          `import { pick } from "${specifier}";
+export function GET() { return new Response(pick({ a: "b" }, "a")); }`,
+        );
+        await prepareHandlerModule({
+          projectDir: root,
+          modulePath: join(root, ROUTE),
+          adapter: denoAdapter,
+          config: undefined,
+        });
+      };
+      await withEnv(OWN_PROCESS, async () => {
+        await prepare("../../../lib/own.ts");
+        for (
+          const specifier of [
+            "../../../lib/linked.ts",
+            "../../../lib/folder/index.ts",
+            "../../../node_modules/picker/index.ts",
+          ]
+        ) {
+          await assertRejects(() => prepare(specifier), Error, REFUSED);
+        }
+      });
+    });
+  });
+
+  it("marks a build for the project's process, and no other", async () => {
+    const adapter = project({ [ROUTE]: `export function GET() { return new Response("ok"); }` });
+    const mark = async () => (await prepareHandlerModule(options(adapter, ROUTE))).runsIn;
+    assertEquals(await withEnv(OWN_PROCESS, mark), "project-process");
+    assertEquals(await withEnv({ ...OWN_PROCESS, WORKER_ISOLATION_PROCESS: "0" }, mark), undefined);
+    assertEquals(await withEnv(OWN_PROCESS, mark), "project-process");
   });
 
   it("keeps the check for a remote module", () =>

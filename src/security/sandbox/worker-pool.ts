@@ -129,6 +129,7 @@ import {
   ISOLATED_API_PREPARATION_UNSUPPORTED_REASON,
 } from "./isolation-capability.ts";
 import type {
+  PreparedWorkerModule,
   ProjectWorkKind,
   RenderSSRRequest,
   RouteStreamBreach,
@@ -489,6 +490,8 @@ interface PoolEntry {
   rendererModuleUrl: string | null;
   /** Runs work in the context of the request the worker was started for. */
   runInContext: RunInContext;
+  /** Whether the worker is a process of its own that cannot import remote code. */
+  isProjectProcess: boolean;
   activeRequests: number;
   /** Active requests that were cancelled and whose project code did not stop in time. */
   overdueRequests: number;
@@ -953,6 +956,35 @@ function isCancellableRequest(request: WorkerRequest): boolean {
     request.type === "run-work";
 }
 
+/** The module as a worker takes it, or an error when it may not run on that worker. */
+function admitModule(
+  { runsIn, ...module }: PreparedWorkerModule,
+  isProjectProcess: boolean,
+): PreparedWorkerModule {
+  if (runsIn !== undefined && !(runsIn === "project-process" && isProjectProcess)) {
+    throw SECURITY_VIOLATION.create({
+      detail: "This module runs only in a process of its project, and this server started none",
+    });
+  }
+  return module;
+}
+
+/** The request with every module admitted to the worker of `entry`. */
+function admitModules<T extends WorkerRequest>(request: T, entry: PoolEntry): T {
+  const admit = (module: PreparedWorkerModule) => admitModule(module, entry.isProjectProcess);
+  const { module, pageModule, layoutModules } = request as {
+    module?: PreparedWorkerModule;
+    pageModule?: PreparedWorkerModule;
+    layoutModules?: PreparedWorkerModule[];
+  };
+  return {
+    ...request,
+    ...(module ? { module: admit(module) } : {}),
+    ...(pageModule ? { pageModule: admit(pageModule) } : {}),
+    ...(layoutModules ? { layoutModules: layoutModules.map(admit) } : {}),
+  };
+}
+
 function hasPreparedModule(request: WorkerRequest): boolean {
   return request.type === "execute-app-route" ||
     request.type === "execute-pages-route" ||
@@ -1271,6 +1303,7 @@ export class WorkerPool {
       readPaths: normalizedReadPaths,
       rendererModuleUrl,
       runInContext: captureRequestContext(),
+      isProjectProcess: runner === "process" && permissions.import === false,
       activeRequests: 0,
       overdueRequests: 0,
       retirementRequested: false,
@@ -1479,7 +1512,7 @@ export class WorkerPool {
     try {
       // Streams are admitted at once or refused; they never queue, because
       // callers receive the stream synchronously.
-      source = entry.worker.executeStream(request);
+      source = entry.worker.executeStream(admitModules(request, entry));
       reader = source.getReader();
     } catch (error) {
       clearTimeout(wallTimeBudget);
@@ -2513,7 +2546,7 @@ export class WorkerPool {
       }
     };
     const run = () => {
-      const pending = entry.worker.execute(request, {
+      const pending = entry.worker.execute(admitModules(request, entry), {
         hostServices,
         ...(workerCancels
           ? {

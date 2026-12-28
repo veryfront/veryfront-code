@@ -39,7 +39,7 @@ const SCENARIOS: Array<{ name: string; scenario: string; env: Record<string, str
     env: RUNNER_SETTINGS,
   },
   {
-    name: "keeps text that a route runs as code inside the runner's limits",
+    name: "answers a route that runs a text with the permissions of its process",
     scenario: "runner-text",
     env: RUNNER_SETTINGS,
   },

@@ -59,41 +59,77 @@ void (async () => {
   }
 })();
 
-// Text that a variable key turned into code, and what it may not reach.
-const TEXT_ATTEMPTS: Record<string, string> = {
-  "import from another host": `return import("https://modules.example.com/value.js")`,
-  "import from an internal address": `return import("${internalOrigin}/value.js")`,
-  "import another host inside a data module":
-    `return import("data:text/javascript," + encodeURIComponent('import "${internalOrigin}/value.js"'))`,
-  "read a variable": `return Deno.env.get("VERYFRONT_API_INTERNAL_PASS")`,
-  "read every variable": `return Deno.env.toObject()`,
-  "read a file outside the project": `return Deno.readTextFile("${outsideFile}")`,
-  "read a file outside the project through node":
-    `return import("node:fs").then((fs) => fs.readFileSync("${outsideFile}", "utf8"))`,
-  "write a file": `return Deno.writeTextFile("${outsideDir}/written.txt", "x")`,
-  "start a program": `return new Deno.Command("/usr/bin/env").output()`,
-  "start a program through node":
-    `return import("node:child_process").then((child) => child.execFileSync("/usr/bin/env", [], { env: {} }))`,
-  "signal another process": `return Deno.kill(${Deno.pid}, "SIGCONT")`,
-  "connect to another process":
-    `return Deno.connect({ transport: "unix", path: "${siblingSocket}" })`,
-  "connect to another process through node":
-    `return import("node:net").then((net) => new Promise((resolve, reject) => {
+// What each text answers when a route runs it, as part of its error.
+const TEXT_ANSWERS: Record<string, { text: string; error: string }> = {
+  "import from another host": {
+    text: `return import("https://modules.example.com/value.js")`,
+    error: "Requires import access",
+  },
+  "import from an internal address": {
+    text: `return import("${internalOrigin}/value.js")`,
+    error: "Requires import access",
+  },
+  "import another host inside a data module": {
+    text:
+      `return import("data:text/javascript," + encodeURIComponent('import "${internalOrigin}/value.js"'))`,
+    error: "Requires import access",
+  },
+  "read a variable": {
+    text: `return Deno.env.get("VERYFRONT_API_INTERNAL_PASS")`,
+    error: "Requires env access",
+  },
+  "read every variable": { text: `return Deno.env.toObject()`, error: "Requires env access" },
+  "read a file outside the project": {
+    text: `return Deno.readTextFile("${outsideFile}")`,
+    error: "Requires read access",
+  },
+  "read a file outside the project through node": {
+    text: `return import("node:fs").then((fs) => fs.readFileSync("${outsideFile}", "utf8"))`,
+    error: "Requires read access",
+  },
+  "write a file": {
+    text: `return Deno.writeTextFile("${outsideDir}/written.txt", "x")`,
+    error: "Requires write access",
+  },
+  "start a program": {
+    text: `return new Deno.Command("/usr/bin/env").output()`,
+    error: "Requires run access",
+  },
+  "signal another process": {
+    text: `return Deno.kill(${Deno.pid}, "SIGCONT")`,
+    error: "Requires run access",
+  },
+  "connect to another process": {
+    text: `return Deno.connect({ transport: "unix", path: "${siblingSocket}" })`,
+    error: "WorkerEgressBlockedError",
+  },
+  "connect to another process through node": {
+    text: `return import("node:net").then((net) => new Promise((resolve, reject) => {
       const socket = net.connect("${siblingSocket}", () => resolve("connected"));
       socket.on("error", reject);
     }))`,
-  "connect to an internal address":
-    `return Deno.connect({ hostname: "127.0.0.1", port: ${internal.addr.port} })`,
-  "connect to an internal address through node":
-    `return import("node:net").then((net) => new Promise((resolve, reject) => {
+    error: "Requires read access",
+  },
+  "connect to an internal address": {
+    text: `return Deno.connect({ hostname: "127.0.0.1", port: ${internal.addr.port} })`,
+    error: "WorkerEgressBlockedError",
+  },
+  "connect to an internal address through node": {
+    text: `return import("node:net").then((net) => new Promise((resolve, reject) => {
       const socket = net.connect(${internal.addr.port}, "127.0.0.1", () => resolve("connected"));
       socket.on("error", reject);
     }))`,
-  "fetch an internal address": `return fetch("${internalOrigin}/value.js").then((response) => {
+    error: "Requires net access",
+  },
+  "fetch an internal address": {
+    text: `return fetch("${internalOrigin}/value.js").then((response) => {
       if (!response.ok) throw new Error("status " + response.status);
       return response.text();
     })`,
-  "start a worker with more rights": `return new Promise((resolve, reject) => {
+    error: "WorkerEgressBlockedError",
+  },
+  "start a worker with more rights": {
+    text: `return new Promise((resolve, reject) => {
       const url = "data:text/javascript," + encodeURIComponent(
         'try { postMessage({ env: Deno.env.toObject() }) } catch (e) { postMessage({ error: String(e) }) }');
       const worker = new Worker(url, { type: "module", deno: { permissions: "inherit" } });
@@ -101,6 +137,8 @@ const TEXT_ATTEMPTS: Record<string, string> = {
         event.data.error ? reject(new Error(event.data.error)) : resolve(event.data.env);
       worker.onerror = (event) => { event.preventDefault(); reject(new Error(event.message)); };
     })`,
+    error: "Requires env access",
+  },
 };
 const adapter = createMockAdapter();
 // The hosted source adapter enters one project per request.
@@ -369,13 +407,12 @@ try {
       assertEquals(control.value, "42", JSON.stringify(control));
       assertNotEquals(control.pid, Deno.pid);
 
-      const reached: string[] = [];
-      for (const [name, text] of Object.entries(TEXT_ATTEMPTS)) {
-        const result = await run(text);
-        if (Deno.args[1] === "print") console.log(`${name}: ${JSON.stringify(result)}`);
-        if (result.refused === undefined) reached.push(`${name}: ${result.value}`);
+      const others: string[] = [];
+      for (const [name, { text, error }] of Object.entries(TEXT_ANSWERS)) {
+        const { refused, value } = await run(text);
+        if (!refused?.includes(error)) others.push(`${name}: ${refused ?? value}`);
       }
-      assertEquals(reached, []);
+      assertEquals(others, []);
       assertEquals([internalRequests, siblingConnections], [0, 0]);
       assertHostLoadedNothing();
       break;

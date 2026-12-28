@@ -357,6 +357,7 @@ function prepareWorkerModule(
         );
       }
 
+      const acceptVariableKeys = startsProjectProcesses();
       try {
         const source = await getProjectBuildLimiter().run(
           buildProjectKey(projectDir),
@@ -371,7 +372,7 @@ function prepareWorkerModule(
               frameworkLinkage: "worker",
               inertComponentImports: kind === "data",
               workerRender: kind === "render" || kind === "component",
-              acceptVariableKeys: startsProjectProcesses(),
+              acceptVariableKeys,
               ...render,
             }),
         );
@@ -385,6 +386,7 @@ function prepareWorkerModule(
         return Object.freeze({
           source,
           sha256: await computeHash(source),
+          ...(acceptVariableKeys ? { runsIn: "project-process" as const } : {}),
         });
       } catch (error: unknown) {
         if (error instanceof ProjectBuildLimitError || error instanceof PreparedHandlerSizeError) {
@@ -982,9 +984,16 @@ async function canonicalDirectGraphPath(path: string): Promise<string | null> {
   }
 }
 
-/** Whether a file is the project's own source and not an installed package. */
-function isProjectOwnFile(filePath: string): boolean {
-  return !/(^|[\\/])node_modules[\\/]/.test(filePath);
+/**
+ * Whether a file is the project's own source and not an installed package,
+ * also when a link inside the project leads to the package.
+ */
+async function isProjectOwnFile(
+  sourceSnapshot: ProjectSourceSnapshot,
+  path: string,
+): Promise<boolean> {
+  const { logicalPath, readPath } = await sourceSnapshot.read(path);
+  return ![logicalPath, readPath].some((file) => /(^|[\\/])node_modules[\\/]/i.test(file));
 }
 
 /**
@@ -1746,7 +1755,8 @@ function createNamespaceOnLoadHandler(options: {
           commonJS: mayBeCommonJSDependency(filePath),
           path: projectModuleLabel(filePath, projectDir),
           analyze,
-          acceptVariableKeys: acceptVariableKeys && isProjectOwnFile(filePath),
+          acceptVariableKeys: acceptVariableKeys &&
+            await isProjectOwnFile(sourceSnapshot, filePath),
         });
         await validateBundledLocalWorkerEntries({
           sourceSnapshot,
@@ -2467,7 +2477,8 @@ function createProjectBoundaryPlugin(
               commonJS: mayBeCommonJSDependency(source.logicalPath),
               path: projectModuleLabel(source.logicalPath, projectDir),
               analyze,
-              acceptVariableKeys: acceptVariableKeys && isProjectOwnFile(source.logicalPath),
+              acceptVariableKeys: acceptVariableKeys &&
+                await isProjectOwnFile(sourceSnapshot, source.logicalPath),
             });
             await validateBundledLocalWorkerEntries({
               sourceSnapshot,
@@ -2688,7 +2699,10 @@ function buildTranspiledModuleSourceUncached(options: {
     renderStylesheets = [],
     renderDependencies,
   } = options;
-  const acceptVariableKeys = options.acceptVariableKeys === true && frameworkLinkage === "worker";
+  const acceptVariableKeys = options.acceptVariableKeys === true;
+  if (acceptVariableKeys && frameworkLinkage !== "worker") {
+    throw new TypeError("A module for a process of its project cannot be loaded by the server");
+  }
   // The bundler resolves a relative entry `sourcefile` against the entry's
   // `resolveDir`, so a relative module path ("app/page.tsx") would claim to
   // live at "app/app/page.tsx" and its relative imports would resolve one
@@ -2765,7 +2779,8 @@ function buildTranspiledModuleSourceUncached(options: {
         commonJS: mayBeCommonJSDependency(resolvedPath),
         path: projectModuleLabel(resolvedPath, projectDir),
         analyze,
-        acceptVariableKeys: acceptVariableKeys && isProjectOwnFile(resolvedPath),
+        acceptVariableKeys: acceptVariableKeys &&
+          await isProjectOwnFile(sourceSnapshot, resolvedPath),
       });
       await validateBundledLocalWorkerEntries({
         sourceSnapshot,
