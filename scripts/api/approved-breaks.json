@@ -233,7 +233,7 @@
     }
   },
   {
-    "reason": "The runtime SDK supports masked key lookup and models secret and stored timestamps on environment variable responses. The combined declarations retain the removed-name REST SDK changes from main; factory digests include the shared operations type.",
+    "reason": "The runtime SDK supports masked key lookup and models secret and stored timestamps on environment variable responses. The combined declarations retain the removed-name REST SDK changes and optional worker snapshot aliases from main; factory digests include the shared operations type.",
     "migration": "Set secret to true on typed variable fixtures, keep values masked and allow absent timestamps. Add lookupEnvironmentVariables returning data and missing to full runtime client mocks. Follow the REST SDK removed-name table and API key replay guidance in the changelog for the carried changes.",
     "breaks": [
       "./api/agents#createAgentsApi changed",
@@ -243,11 +243,11 @@
       "src/api/contract/api.generated#operations changed"
     ],
     "digests": {
-      "./api/agents#createAgentsApi changed": "0bfc27634271",
-      "./api/execution#createExecutionApi changed": "7481c2447460",
-      "./api/identity-access#createIdentityAccessApi changed": "0c1b24a5d682",
-      "./api/runtime#createRuntimeApi changed": "f73ab9eb5529",
-      "src/api/contract/api.generated#operations changed": "d6b336e4429c"
+      "./api/agents#createAgentsApi changed": "d61838d86a2d",
+      "./api/execution#createExecutionApi changed": "488451d849d8",
+      "./api/identity-access#createIdentityAccessApi changed": "2d19d386f790",
+      "./api/runtime#createRuntimeApi changed": "780e5d067466",
+      "src/api/contract/api.generated#operations changed": "d0601c945d2b"
     }
   },
   {
