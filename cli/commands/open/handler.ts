@@ -9,7 +9,7 @@ import {
   isJsonMode,
   outputJson,
 } from "../../shared/json-output.ts";
-import { buildUrl, parseOpenArgs } from "./command.ts";
+import { buildUrl, type OpenOptions, parseOpenArgs } from "./command.ts";
 
 const PROJECT_NOT_FOUND_HINT =
   "Run from a project directory or set --project / VERYFRONT_PROJECT_SLUG";
@@ -92,6 +92,60 @@ export async function reportProjectNotFound(): Promise<void> {
   logUsageError(PROJECT_NOT_FOUND_ERROR.message, PROJECT_NOT_FOUND_HINT);
 }
 
+/** Resolve an environment name without prompting or making offline open fail. */
+export async function resolveOpenUrl(
+  projectDir: string,
+  projectSlug: string,
+  options: OpenOptions,
+): Promise<{ url: string; note?: string }> {
+  const cloudDomain = await resolveOpenCloudDomain(projectDir);
+  const url = buildUrl(projectSlug, options, cloudDomain);
+  if (!options.env || options.site || options.studio) return { url };
+
+  const { resolveManagementConfigNoModule, isUntrustedApiUrlCredentialError } = await import(
+    "#cli/shared/config"
+  );
+  const { VeryfrontError } = await import("veryfront/errors");
+  let config;
+  try {
+    const { getEnvironmentConfig } = await import("veryfront/config");
+    config = await resolveManagementConfigNoModule(projectDir, {
+      ...getEnvironmentConfig(),
+      projectSlug,
+    });
+  } catch (error) {
+    let note = "Could not prepare the environment lookup; opening the environments list.";
+    if (isUntrustedApiUrlCredentialError(error)) {
+      note = "Set VERYFRONT_API_URL to trust the API endpoint; opening the environments list.";
+    } else if (error instanceof VeryfrontError && error.slug === "authentication-required") {
+      note = "No saved login or usable API key; opening the environments list.";
+    }
+    return { url, note };
+  }
+
+  const signal = AbortSignal.timeout(5_000);
+  try {
+    const { createHttpDeployControlPlane } = await import(
+      "../../shared/deployment/control-plane.ts"
+    );
+    const environment = await createHttpDeployControlPlane(config).getEnvironment(
+      projectSlug,
+      options.env,
+      signal,
+    );
+    if (environment) return { url: `${url}/${encodeURIComponent(environment.id)}` };
+    return { url, note: "No matching environment found; opening the environments list." };
+  } catch {
+    // Do not expose API errors, which can include credentials or server details.
+    return {
+      url,
+      note: signal.aborted
+        ? "Environment lookup timed out; opening the environments list."
+        : "Could not look up a unique environment; opening the environments list.",
+    };
+  }
+}
+
 export async function handleOpenCommand(args: ParsedArgs): Promise<void> {
   const opts = parseArgsOrThrow(parseOpenArgs, "open", args);
 
@@ -103,12 +157,14 @@ export async function handleOpenCommand(args: ParsedArgs): Promise<void> {
     return exitProcessAfterOutput(1);
   }
 
-  const url = buildUrl(projectSlug, opts, await resolveOpenCloudDomain(cwd()));
+  const { url, note } = await resolveOpenUrl(cwd(), projectSlug, opts);
 
   if (isJsonMode()) {
     await outputJson(createSuccessEnvelope("open", { url }));
     return;
   }
+
+  if (note) console.log("  " + note);
 
   const { openBrowser } = await import("../../auth/browser.ts");
   await openBrowser(url);

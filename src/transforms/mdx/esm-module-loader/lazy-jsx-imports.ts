@@ -1,3 +1,4 @@
+import { publishLocalModule } from "./cache/local-fs.ts";
 import { captureBoundedTextReader } from "#veryfront/platform/adapters/bounded-text-reader.ts";
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
 import { CACHE_ERROR } from "#veryfront/errors";
@@ -155,7 +156,7 @@ function createLoader(path: string, snapshotKey: string, cacheDir: string): Lazy
             }
             await assertCapacityOwned();
             await assertArtifactOwned();
-            await fs.writeTextFile(path, source);
+            await publishLocalModule(path, source);
           }
           await refreshJsxArtifactMtime(path, 0, hostNow(), true);
           markJsxArtifactServed(path);

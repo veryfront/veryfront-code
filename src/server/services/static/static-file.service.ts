@@ -25,6 +25,7 @@ import {
   joinPath,
   normalizePath,
 } from "#veryfront/utils/path-utils.ts";
+import { isHiddenPath } from "../../handlers/request/route-visibility-policy.ts";
 import { normalizeChunkPath } from "../../utils/chunk-utils.ts";
 import { computeEtag } from "../../handlers/utils/etag.ts";
 import {
@@ -199,6 +200,13 @@ export class StaticFileService {
     requestPath: string,
     options: StaticFileOptions,
   ): Promise<StaticFileResult | null> {
+    // Generated image URLs are a public framework address. Apply the same
+    // segment policy to the rest of that address before probing any source.
+    const address = requestPath.startsWith("/.veryfront/optimized-images/")
+      ? requestPath.slice("/.veryfront/optimized-images".length)
+      : requestPath;
+    if (isHiddenPath(address)) return null;
+
     const fileSystems = this.getFileSystems(options);
     const normalizedPath = requestPath === "/" ? "/index.html" : requestPath;
     const candidates = await this.buildCandidates(normalizedPath, options, fileSystems.buildOutput);

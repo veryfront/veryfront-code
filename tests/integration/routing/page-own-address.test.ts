@@ -133,9 +133,11 @@ const OPENED_IN: Record<"app" | "pages", Opened> = {
   ],
   pages: [["/docs", "Page docs"]],
 };
-const OPENED_IN_PAGES_PREVIEW: Opened = [
-  ["/.veryfront/chat", "Page chat"],
-  ["/.veryfront/help", "Page help"],
+// Dot-named pages render only in local development, so a stored release and
+// a stored Preview both refuse them.
+const DOT_NAMED_PAGES: Opened = [
+  ["/.veryfront/chat", false],
+  ["/.veryfront/help", false],
   ["/.veryfront/help/index", false],
   ["/.veryfront/chat.js", false],
   ["/.veryfront/chat.mdx", false],
@@ -291,7 +293,7 @@ describe("a page opens only at its own address", () => {
         const opened = [
           ...OPENED,
           ...OPENED_IN[router],
-          ...(router === "pages" && environment === "preview" ? OPENED_IN_PAGES_PREVIEW : []),
+          ...(router === "pages" ? DOT_NAMED_PAGES : []),
         ];
         await withStoredSite(site, async (request) => {
           for (const address of refusedAddresses(router)) {

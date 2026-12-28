@@ -10,12 +10,7 @@ import {
   getEntityBySlug,
   withEntityResolutionAdmission,
 } from "#veryfront/types/entities/getEntityInfo.ts";
-import {
-  appRouteExists,
-  detectAppRouter,
-  getAppRouteEntity,
-  primeRouterDetectionCache,
-} from "../router-detection.ts";
+import { appRouteExists, detectAppRouter, getAppRouteEntity } from "../router-detection.ts";
 
 const PAGE_EXTENSIONS = /\.(mdx|md|tsx|jsx|ts|js)$/;
 const APP_ROUTER_PAGE_PATTERN = /^page\.(mdx|md|tsx|jsx|ts|js)$/;
@@ -112,7 +107,6 @@ export class PageResolver {
         throwIfAborted(resolutionOptions.signal);
         const appDirName = this.config.directories?.app ?? "app";
         const pagesDirName = this.config.directories?.pages ?? "pages";
-        const cacheKey = this.projectId ?? this.projectDir;
 
         let pageInfo: T | EntityInfo | null | undefined;
 
@@ -124,9 +118,6 @@ export class PageResolver {
             appDirName,
             resolutionOptions,
           );
-          if (pageInfo) {
-            primeRouterDetectionCache(cacheKey, "app");
-          }
         } else if (this.config.router === "pages") {
           pageInfo = await getEntityBySlug(
             this.projectDir,
@@ -135,9 +126,6 @@ export class PageResolver {
             pagesDirName,
             resolutionOptions,
           );
-          if (pageInfo) {
-            primeRouterDetectionCache(cacheKey, "pages");
-          }
         } else {
           // Auto mode stays structural: detect the dominant router once, then keep
           // pages fallback available for mixed or in-transition projects.

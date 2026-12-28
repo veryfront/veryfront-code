@@ -13,6 +13,7 @@ import {
 } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { createRequire } from "node:module";
+import { Buffer } from "node:buffer";
 import type { BuildContext } from "veryfront/extensions/bundler";
 
 import {
@@ -1074,6 +1075,171 @@ describe("EsbuildBundler service crash recovery", () => {
     __resetServiceRecoveryForTests();
   });
 
+  it("keeps serving independent work after spaced service exits", async () => {
+    const observation = observeEsbuildServices();
+    const bundler = new EsbuildBundler();
+    const otherBundler = new EsbuildBundler();
+    const original = Object.getOwnPropertyDescriptor(performance, "now");
+    let clock = Math.ceil(performance.now());
+    Object.defineProperty(performance, "now", { configurable: true, value: () => clock });
+    try {
+      await bundler.transform({ code: "export const seed = 0;" });
+      for (let index = 0; index < MAX_SERVICE_RESTARTS + 2; index++) {
+        clock += 5 * 60_000;
+        const service = observation.services.at(-1)!;
+        service.child.ref();
+        service.child.kill("SIGKILL");
+        await service.close;
+        const result = await otherBundler.bundle({
+          stdin: { contents: "export const healthy = 1;" },
+          write: false,
+          format: "esm",
+        });
+        assertStringIncludes(result.outputFiles[0]!.text, "healthy = 1");
+      }
+      assertEquals(observation.services.length, MAX_SERVICE_RESTARTS + 3);
+    } finally {
+      if (original) Object.defineProperty(performance, "now", original);
+      else Reflect.deleteProperty(performance, "now");
+      await bundler.stop().catch(() => undefined);
+      __resetServiceRecoveryForTests();
+      await bundler.stop();
+      observation.restore();
+    }
+  });
+
+  it("resumes after the restart cooldown without clearing lifecycle state", async () => {
+    const observation = observeEsbuildServices();
+    const bundler = new EsbuildBundler();
+    const original = Object.getOwnPropertyDescriptor(performance, "now");
+    let clock = Math.ceil(performance.now());
+    Object.defineProperty(performance, "now", { configurable: true, value: () => clock });
+    try {
+      await bundler.transform({ code: "export const seed = 0;" });
+      for (let index = 0; index <= MAX_SERVICE_RESTARTS; index++) {
+        const service = observation.services.at(-1)!;
+        service.child.ref();
+        service.child.kill("SIGKILL");
+        await service.close;
+        if (index < MAX_SERVICE_RESTARTS) {
+          await bundler.transform({ code: "export const next = 1;" });
+        }
+      }
+      await assertRejects(() => bundler.transform({ code: "export const refused = 1;" }));
+      assertEquals(observation.services.length, MAX_SERVICE_RESTARTS + 1);
+      const stopError = await assertRejects(() => bundler.stop());
+      assertStringIncludes((stopError as Error).message, "restart cooldown");
+      clock += 5 * 60_000 - 1;
+      await assertRejects(() => bundler.transform({ code: "export const early = 1;" }));
+      assertEquals(observation.services.length, MAX_SERVICE_RESTARTS + 1);
+      clock += 1;
+      const result = await bundler.transform({ code: "export const resumed = 1;" });
+      assertStringIncludes(result.code, "resumed = 1");
+      assertEquals(observation.services.length, MAX_SERVICE_RESTARTS + 2);
+      // The first recovery already spent one restart from the replenished burst.
+      for (let index = 1; index <= MAX_SERVICE_RESTARTS; index++) {
+        const service = observation.services.at(-1)!;
+        service.child.ref();
+        service.child.kill("SIGKILL");
+        await service.close;
+        if (index < MAX_SERVICE_RESTARTS) {
+          await bundler.transform({ code: "export const next = 1;" });
+        }
+      }
+      await assertRejects(() => bundler.transform({ code: "export const bounded = 1;" }));
+      assertEquals(observation.services.length, 2 * MAX_SERVICE_RESTARTS + 1);
+    } finally {
+      if (original) Object.defineProperty(performance, "now", original);
+      else Reflect.deleteProperty(performance, "now");
+      await bundler.stop().catch(() => undefined);
+      __resetServiceRecoveryForTests();
+      await bundler.stop();
+      observation.restore();
+    }
+  });
+
+  for (const recoverThroughStop of [false, true]) {
+    it(`restores a full burst after delayed recovery through ${recoverThroughStop ? "stop" : "transform"}`, async () => {
+      const observation = observeEsbuildServices();
+      const bundler = new EsbuildBundler();
+      const original = Object.getOwnPropertyDescriptor(performance, "now");
+      let clock = Math.ceil(performance.now());
+      Object.defineProperty(performance, "now", { configurable: true, value: () => clock });
+      const killService = async () => {
+        const service = observation.services.at(-1)!;
+        service.child.ref();
+        service.child.kill("SIGKILL");
+        await service.close;
+      };
+      try {
+        await bundler.transform({ code: "export const seed = 0;" });
+        await killService();
+        clock += 5 * 60_000;
+        if (recoverThroughStop) await bundler.stop();
+        await bundler.transform({ code: "export const delayed = 1;" });
+        clock += 24 * 60 * 60_000;
+        for (let index = 0; index < MAX_SERVICE_RESTARTS; index++) {
+          await killService();
+          const result = await new EsbuildBundler().transform({
+            code: "export const healthy = 1;",
+          });
+          assertStringIncludes(result.code, "healthy = 1");
+        }
+        await killService();
+        const error = await assertRejects(() =>
+          bundler.transform({ code: "export const bounded = 1;" })
+        );
+        assertStringIncludes((error as Error).message, "restart cooldown");
+      } finally {
+        if (original) Object.defineProperty(performance, "now", original);
+        else Reflect.deleteProperty(performance, "now");
+        await bundler.stop().catch(() => undefined);
+        __resetServiceRecoveryForTests();
+        await bundler.stop();
+        observation.restore();
+      }
+    });
+  }
+
+  it("does not postpone burst recovery when an answer is refused", async () => {
+    const observation = observeEsbuildServices();
+    const bundler = new EsbuildBundler();
+    const original = Object.getOwnPropertyDescriptor(performance, "now");
+    let clock = Math.ceil(performance.now());
+    Object.defineProperty(performance, "now", { configurable: true, value: () => clock });
+    try {
+      await bundler.transform({ code: "export const seed = 0;" });
+      for (let index = 0; index < MAX_SERVICE_RESTARTS; index++) {
+        const service = observation.services.at(-1)!;
+        service.child.ref();
+        service.child.kill("SIGKILL");
+        await service.close;
+        await bundler.transform({ code: "export const next = 1;" });
+      }
+      clock += 4 * 60_000;
+      const refused = observation.services.at(-1)!;
+      refused.child.ref();
+      // An unreadable, tiny answer exercises the real guard without a large input.
+      refused.child.stdout!.emit("data", Buffer.from([5, 0, 0, 0, 0, 0, 0, 0, 255]));
+      await refused.close;
+      await bundler.transform({ code: "export const afterAnswer = 1;" });
+      clock += 60_000;
+      const service = observation.services.at(-1)!;
+      service.child.ref();
+      service.child.kill("SIGKILL");
+      await service.close;
+      const result = await new EsbuildBundler().transform({ code: "export const healthy = 1;" });
+      assertStringIncludes(result.code, "healthy = 1");
+    } finally {
+      if (original) Object.defineProperty(performance, "now", original);
+      else Reflect.deleteProperty(performance, "now");
+      await bundler.stop().catch(() => undefined);
+      __resetServiceRecoveryForTests();
+      await bundler.stop();
+      observation.restore();
+    }
+  });
+
   it("recovers with a fresh service after the managed service is killed externally", async () => {
     const observation = observeEsbuildServices();
     const { services } = observation;
@@ -1563,7 +1729,7 @@ describe("EsbuildBundler service crash recovery", () => {
     }
   });
 
-  it("latches the ownership error once the restart budget is exhausted", async () => {
+  it("refuses further restarts while the burst budget is exhausted", async () => {
     const observation = observeEsbuildServices();
     const { services } = observation;
     const bundler = new EsbuildBundler();
@@ -1593,10 +1759,10 @@ describe("EsbuildBundler service crash recovery", () => {
       const error = await assertRejects(() =>
         bundler.transform({ code: "export const exhausted = true;", loader: "ts" })
       );
-      assertStringIncludes((error as Error).message, "module-wide adapter");
+      assertStringIncludes((error as Error).message, "restart cooldown");
       assertStringIncludes((error as Error).message, "exited unexpectedly");
 
-      // The latch is sticky: later operations keep rejecting without respawns.
+      // Further calls in the same burst keep rejecting without respawns.
       await assertRejects(() =>
         bundler.transform({ code: "export const still = true;", loader: "ts" })
       );
@@ -1640,7 +1806,7 @@ describe("EsbuildBundler service crash recovery", () => {
       await exhausted.close;
 
       const stopError = await assertRejects(() => bundler.stop());
-      assertStringIncludes((stopError as Error).message, "module-wide adapter");
+      assertStringIncludes((stopError as Error).message, "restart cooldown");
       assertStringIncludes((stopError as Error).message, "exited unexpectedly");
 
       await assertRejects(() =>
@@ -1706,7 +1872,7 @@ describe("EsbuildBundler service crash recovery", () => {
       await exhausted.close;
 
       const stopError = await assertRejects(() => bundler.stop());
-      assertStringIncludes((stopError as Error).message, "module-wide adapter");
+      assertStringIncludes((stopError as Error).message, "restart cooldown");
       assertStringIncludes((stopError as Error).message, "exited unexpectedly");
     } finally {
       await finalStop?.catch(() => undefined);
@@ -1720,7 +1886,7 @@ describe("EsbuildBundler service crash recovery", () => {
     }
   });
 
-  it("latches exhaustion when stop observes a closed lost service", async () => {
+  it("preserves exhaustion when stop observes a closed lost service", async () => {
     const observation = observeEsbuildServices();
     const { services } = observation;
     const bundler = new EsbuildBundler();
@@ -1746,7 +1912,7 @@ describe("EsbuildBundler service crash recovery", () => {
       await exhausted.close;
 
       const stopError = await assertRejects(() => bundler.stop());
-      assertStringIncludes((stopError as Error).message, "module-wide adapter");
+      assertStringIncludes((stopError as Error).message, "restart cooldown");
       assertStringIncludes((stopError as Error).message, "exited unexpectedly");
 
       await assertRejects(() =>

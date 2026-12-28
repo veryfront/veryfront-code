@@ -3,7 +3,7 @@
 import type { VeryfrontConfig } from "#veryfront/config";
 import { ensureDefaultParserContracts } from "#veryfront/extensions/parser/defaults.ts";
 import { hasClientFileName, hasUseClientDirective } from "#veryfront/rendering/rsc/page-island.ts";
-import { stripServerOnlyExports } from "#veryfront/transforms/pipeline/stages/browser-server-exports-strip.ts";
+import { stripServerOnlyExportsWhereSupported } from "#veryfront/transforms/pipeline/stages/browser-server-exports-strip.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { PageResolver } from "#veryfront/rendering/page-resolution/index.ts";
 import type { RenderResult } from "#veryfront/types";
@@ -42,8 +42,13 @@ export async function getBrowserPageCode(
 ): Promise<string> {
   if (pageModule.type !== "mdx") return pageModule.code;
   await ensureDefaultParserContracts();
-  return await stripServerOnlyExports(pageModule.code, `${pageModule.slug || "index"}.mdx`, {
-    dropServerDestructuring: true,
-    dropContentExports: true,
-  });
+  return await stripServerOnlyExportsWhereSupported(
+    pageModule.code,
+    // Only the ending matters. The slug can hold what a visitor typed, so it stays out of the log.
+    "page.mdx",
+    {
+      dropServerDestructuring: true,
+      dropContentExports: true,
+    },
+  );
 }

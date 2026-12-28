@@ -137,6 +137,7 @@ function createPageData(slug: string, sequence: number): PageDataResponse {
     params: {},
     layoutProps: {},
     buildVersion: { framework: "test", serverStart: 1 },
+    ignoresLeftOutParams: true,
   };
 }
 
@@ -261,6 +262,25 @@ describe("server/handlers/request/module/page-data-endpoint-handler", () => {
     assertEquals(second.status, 200);
     assertEquals(calls, 1);
     assertEquals(await first.text(), await second.text());
+  });
+
+  it("separates cached page data by public origin", async () => {
+    let calls = 0;
+    setRendererInitializer(
+      createInitializer((slug) => Promise.resolve(createPageData(slug, ++calls))),
+    );
+    const ctx = makeCtx();
+    for (const host of ["site.example.test", "custom.example.test", "site.example.test"]) {
+      const response = await callPageDataEndpoint(
+        new Request(`https://${host}/_veryfront/page-data/about.json`),
+        ctx,
+      );
+      assertEquals(
+        (await response.json()).frontmatter.sequence,
+        host === "site.example.test" ? 1 : 2,
+      );
+    }
+    assertEquals(calls, 2);
   });
 
   it("does not share page-data cache entries for admitted application identity", async () => {
@@ -920,36 +940,100 @@ describe("server/handlers/request/module/page-data-endpoint-handler", () => {
   });
 
   for (const trackedFirst of [true, false]) {
-    it(`bypasses page-data sharing for omitted query inputs (tracked first: ${trackedFirst})`, async () => {
-      let calls = 0;
+    it(`shares the page data of the address without params that the key leaves out (tracked first: ${trackedFirst})`, async () => {
+      const resolved: string[] = [];
       setRendererInitializer(createInitializer((slug, _ctx, options) => {
-        calls++;
-        return Promise.resolve({
-          ...createPageData(slug, calls),
-          frontmatter: { query: options?.url?.search },
-        });
+        const query = options?.url?.search ?? "";
+        resolved.push(query);
+        return Promise.resolve({ ...createPageData(slug, 1), frontmatter: { query } });
       }));
       const ctx = makeCtx();
       const plain = "http://localhost/_veryfront/page-data/index.json?page=1";
       const tracked = `${plain}&utm_source=example&cb=abc`;
-      for (
-        const url of trackedFirst
-          ? [tracked, plain, tracked, plain]
-          : [plain, tracked, plain, tracked]
-      ) {
+      for (const url of trackedFirst ? [tracked, plain] : [plain, tracked]) {
         const response = await callPageDataEndpoint(new Request(url), ctx);
         assertEquals(response.status, 200);
-        assertEquals((await response.json()).frontmatter.query, new URL(url).search);
-        if (url === tracked) {
-          assertEquals(
-            response.headers.get("cache-control"),
-            "no-cache, no-store, must-revalidate",
-          );
-        }
+        assertEquals((await response.json()).frontmatter.query, "?page=1");
       }
-      assertEquals(calls, 3);
+      assertEquals(resolved, ["?page=1"]);
     });
   }
+
+  for (
+    const [page, kind] of [
+      ["own-data", "server data"],
+      ["own-error", "an error without the param"],
+      ["own-read", "data that depends on the param"],
+    ]
+  ) {
+    it(`resolves the full address of a page with ${kind}`, async () => {
+      const resolved: string[] = [];
+      setRendererInitializer(createInitializer((slug, _ctx, options) => {
+        const query = options?.url?.search ?? "";
+        resolved.push(query);
+        if (page === "own-error" && !query) throw new Error("no source");
+        return Promise.resolve({
+          ...createPageData(slug, 1),
+          frontmatter: { query },
+          ...(kind === "server data" ? { serverData: true } : {}),
+          ignoresLeftOutParams: kind === "data that depends on the param" ? undefined : true,
+        });
+      }));
+      const ctx = makeCtx();
+      const address = `http://localhost/_veryfront/page-data/${page}.json`;
+      for (const query of ["?utm_source=a", "?utm_source=b"]) {
+        const response = await callPageDataEndpoint(new Request(address + query), ctx);
+        assertEquals((await response.json()).frontmatter.query, query);
+        assertEquals(
+          response.headers.get("cache-control"),
+          "no-cache, no-store, must-revalidate",
+        );
+      }
+      assertEquals(resolved, ["", "?utm_source=a", "?utm_source=b"]);
+    });
+  }
+
+  for (
+    const [outcome, attempts] of [["server data", 7], ["a full server", 1]] as const
+  ) {
+    it(`tries the shared address once for visits that arrive together (${outcome})`, async () => {
+      const resolved: string[] = [];
+      setRendererInitializer(createInitializer(async (slug, _ctx, options) => {
+        resolved.push(options?.url?.search ?? "");
+        await Promise.resolve();
+        if (outcome === "a full server") {
+          throw new WorkerPoolLimitError("project_queue_full", "full");
+        }
+        return { ...createPageData(slug, 1), serverData: true };
+      }));
+      const ctx = makeCtx();
+      const address = `http://localhost/_veryfront/page-data/together-${attempts}.json`;
+      const responses = await Promise.all(
+        Array.from(
+          { length: 6 },
+          (_, index) => callPageDataEndpoint(new Request(`${address}?utm_source=${index}`), ctx),
+        ),
+      );
+      assertEquals(new Set(responses.map(({ status }) => status)).size, 1);
+      assertEquals(resolved.filter((query) => query === ""), [""]);
+      assertEquals(resolved.length, attempts);
+    });
+  }
+
+  it("stores only data that ignores a left-out param when a request has one", async () => {
+    const resolved: string[] = [];
+    setRendererInitializer(createInitializer((slug, _ctx, options) => {
+      resolved.push(options?.url?.search ?? "");
+      return Promise.resolve({ ...createPageData(slug, 1), ignoresLeftOutParams: undefined });
+    }));
+    const ctx = makeCtx();
+    const address = "http://localhost/_veryfront/page-data/unfinished.json";
+    for (const query of ["?utm_source=a", "", ""]) {
+      const response = await callPageDataEndpoint(new Request(address + query), ctx);
+      await response.body?.cancel();
+    }
+    assertEquals(resolved, ["", "?utm_source=a", ""]);
+  });
 
   it("keeps distinct page-data cache entries for meaningful query params", async () => {
     let calls = 0;
@@ -1448,6 +1532,34 @@ describe("server/handlers/request/module/page-data-endpoint-handler", () => {
       branch: null,
       environmentName: "production",
     });
+  });
+
+  it("answers 404 for a dot-segment slug outside local development", async () => {
+    const statuses: Record<string, number> = {};
+    let resolved = 0;
+    setRendererInitializer(createInitializer(() => {
+      resolved++;
+      return Promise.reject(new Error("resolved"));
+    }));
+    for (
+      const [name, overrides] of Object.entries(
+        {
+          production: { resolvedEnvironment: "production" },
+          preview: { resolvedEnvironment: "preview" },
+          local: { resolvedEnvironment: "preview", isLocalProject: true },
+        } satisfies Record<string, Partial<HandlerContext>>,
+      )
+    ) {
+      const response = await callPageDataEndpoint(
+        new Request("http://localhost/_veryfront/page-data/.veryfront/notes.json"),
+        { ...makeCtx(), ...overrides },
+      );
+      await response.body?.cancel();
+      __clearPageDataEndpointCacheForTests();
+      statuses[name] = response.status;
+    }
+    assertEquals(statuses, { production: 404, preview: 404, local: 500 });
+    assertEquals(resolved, 1, "only local development resolves the page");
   });
 
   describe("404-vs-500 classification", () => {

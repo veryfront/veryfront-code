@@ -35,7 +35,7 @@ const createdDirs = new Set<string>();
 type ModulePathCacheSave = (cacheDir: string) => Promise<void>;
 
 const pendingModulePathCacheSaves = new Set<Promise<void>>();
-const cycleArtifactPublications = new Map<string, Promise<void>>();
+const artifactPublications = new Map<string, Promise<void>>();
 let modulePathCacheSave: ModulePathCacheSave = saveModulePathCache;
 
 /** Prune oldest entries when cache exceeds limit. */
@@ -103,7 +103,7 @@ async function ensureDir(
   pruneCreatedDirs();
 }
 
-async function readExistingCycleArtifact(
+async function readExistingArtifact(
   adapter: RuntimeAdapter,
   artifactPath: string,
 ): Promise<string | undefined> {
@@ -115,52 +115,53 @@ async function readExistingCycleArtifact(
   }
 }
 
-async function publishCycleArtifact(
+async function publishModuleArtifact(
   adapter: RuntimeAdapter,
   artifactPath: string,
   code: string,
+  kind: "Cycle" | "Module",
 ): Promise<void> {
   const stagedPath = `${artifactPath}.pending-${crypto.randomUUID()}`;
   try {
     await adapter.fs.writeFile(stagedPath, code);
-    const previous = cycleArtifactPublications.get(artifactPath) ?? Promise.resolve();
+    const previous = artifactPublications.get(artifactPath) ?? Promise.resolve();
     const publication = previous.catch(() => undefined).then(async () => {
-      const existing = await readExistingCycleArtifact(adapter, artifactPath);
-      if (existing !== undefined) {
-        if (existing !== code) {
-          throw CACHE_ERROR.create({
-            detail: "Cycle artifact path contains conflicting content",
-          });
-        }
-        return;
+      const existing = await readExistingArtifact(adapter, artifactPath);
+      if (existing === code) return;
+      // Only cycle paths bind an immutable graph. Ordinary paths must allow
+      // edits to authored JS and repair truncated files left by older writers.
+      if (kind === "Cycle" && existing !== undefined) {
+        throw CACHE_ERROR.create({
+          detail: "Cycle artifact path contains conflicting content",
+        });
       }
       if (!adapter.fs.rename) {
         throw CACHE_ERROR.create({
-          detail: "Cycle artifact filesystem cannot publish an atomic replacement",
+          detail: `${kind} artifact filesystem cannot publish an atomic replacement`,
         });
       }
       try {
         await adapter.fs.rename(stagedPath, artifactPath);
       } catch (error) {
         // A different process can win after the read above. Reuse only the
-        // complete artifact with the exact immutable bytes this path denotes.
-        const raced = await readExistingCycleArtifact(adapter, artifactPath);
+        // complete artifact with the exact bytes we intended to publish.
+        const raced = await readExistingArtifact(adapter, artifactPath);
         if (raced === code) return;
         throw error;
       }
     }).finally(() => {
-      if (cycleArtifactPublications.get(artifactPath) === publication) {
-        cycleArtifactPublications.delete(artifactPath);
+      if (artifactPublications.get(artifactPath) === publication) {
+        artifactPublications.delete(artifactPath);
       }
     });
-    cycleArtifactPublications.set(artifactPath, publication);
+    artifactPublications.set(artifactPath, publication);
     await publication;
   } finally {
     try {
       await adapter.fs.remove(stagedPath);
     } catch (error) {
       if (!isNotFoundError(error)) {
-        logger.debug("Failed to remove a staged cycle artifact", { error });
+        logger.debug("Failed to remove a staged module artifact", { error });
       }
     }
   }
@@ -201,9 +202,8 @@ type ModuleOutputInput = Pick<
 >;
 
 /**
- * Artifact filenames carry a hash of the transformed code, so the two compile
- * modes cannot collide on disk and the directory layout leaves the compile mode
- * out. The cache keys that point at these artifacts do carry it.
+ * Transpiled filenames carry a hash of the transformed code. Plain JavaScript
+ * keeps its authored path. The cache keys include compile mode in both cases.
  */
 function getOutputRelativePath(input: ModuleOutputInput): string {
   const relativePath = input.filePath.startsWith(input.projectDir)
@@ -643,10 +643,15 @@ export async function persistTransformedModule(
     // Fall through to the write, which retries the mkdir on failure.
   });
 
+  // Readers can already hold this path, even when another worker
+  // transforms the same source. Never truncate the published module in place.
   const writeArtifact = () =>
-    input.cycleArtifactPath
-      ? publishCycleArtifact(input.localAdapter, tempFilePath, input.transformedCode)
-      : input.localAdapter.fs.writeFile(tempFilePath, input.transformedCode);
+    publishModuleArtifact(
+      input.localAdapter,
+      tempFilePath,
+      input.transformedCode,
+      input.cycleArtifactPath ? "Cycle" : "Module",
+    );
 
   try {
     await writeArtifact();

@@ -1,0 +1,338 @@
+/**
+ * Keeps esbuild's messages short for very large generated files.
+ *
+ * Such files first go through a short-lived esbuild process that reports one
+ * error at most.
+ *
+ * @module extensions/ext-bundler-esbuild/source-check
+ */
+
+import { Buffer } from "node:buffer";
+import { type ChildProcess, spawn } from "node:child_process";
+
+/** The most that the messages of one unchecked file may take. */
+const MAX_MESSAGE_SIZE = 64 * 1024 * 1024;
+/** What a message takes besides its source line. */
+const MESSAGE_OVERHEAD = 200;
+const MAX_CONCURRENT_CHECKS = 4;
+/** A check that takes longer gives its place to the next one. */
+const SLOW_CHECK_MS = 2_000;
+const MAX_SLOW_CHECKS = 4;
+/** Files without errors take less than a second per 1,000,000 characters. */
+const CHECK_TIMEOUT_MS = 5_000;
+const CHARACTERS_PER_MS = 250;
+/** Lets a check that ended while this process was busy still report its result. */
+const LATE_RESULT_MS = 500;
+const MAX_CHECK_MESSAGE = 16 * 1024;
+
+/** Every warning that esbuild 0.28 can report. */
+const WARNINGS =
+  "assert-to-with assert-type-json assign-to-constant assign-to-define assign-to-import bigint " +
+  "call-import-namespace class-name-will-throw commonjs-variable-in-esm delete-super-property " +
+  "direct-eval duplicate-case duplicate-class-member duplicate-object-key empty-import-meta " +
+  "equals-nan equals-negative-zero equals-new-object html-comment-in-js impossible-typeof " +
+  "indirect-require private-name-will-throw semicolon-after-return suspicious-boolean-not " +
+  "suspicious-define suspicious-logical-operator suspicious-nullish-coalescing " +
+  "this-is-undefined-in-esm unsupported-dynamic-import unsupported-jsx-comment unsupported-regexp " +
+  "unsupported-require-call css-syntax-error invalid-@charset invalid-@import invalid-@layer " +
+  "invalid-calc js-comment-in-css undefined-composes-from unsupported-@charset " +
+  "unsupported-@namespace unsupported-css-property unsupported-css-nesting ambiguous-reexport " +
+  "different-path-case empty-glob ignored-bare-import ignored-dynamic-import import-is-undefined " +
+  "require-resolve-not-external invalid-source-mappings missing-source-map " +
+  "unsupported-source-map-comment package.json tsconfig.json";
+
+/** Leaves out all warnings. */
+const NO_WARNINGS: Readonly<Record<string, "silent">> = Object.fromEntries(
+  WARNINGS.split(" ").map((name) => [name, "silent" as const]),
+);
+
+/**
+ * A file that esbuild must not compile. Shaped like esbuild's own failure.
+ *
+ * Without a place in the source, the file itself may be fine. Callers then try
+ * again later, as they do when esbuild itself fails.
+ */
+export class SourceCheckError extends Error {
+  readonly errors: {
+    text: string;
+    location: { file: string; line: number; column: number; lineText: string } | null;
+    notes: [];
+  }[];
+  readonly warnings: [] = [];
+
+  constructor(text: string, file = "<stdin>", place?: { line: number; column: number }) {
+    const position = place ? `${place.line}:${place.column}:` : "";
+    super(`${file}:${position} ERROR: ${text}`);
+    this.name = "SourceCheckError";
+    this.errors = [{ text, location: place ? { file, ...place, lineText: "" } : null, notes: [] }];
+  }
+}
+
+/** The messages that the caller made an error. */
+export function onlyErrors(logOverride: unknown): Record<string, string> {
+  const levels = Object.entries((logOverride ?? {}) as Record<string, string>);
+  return Object.fromEntries(levels.filter(([, level]) => level === "error"));
+}
+
+/** Leave out warnings, and keep what the caller made an error. */
+export function withoutWarnings(logOverride: unknown): Record<string, string> {
+  return { ...NO_WARNINGS, ...onlyErrors(logOverride) };
+}
+
+/** The settings of a transform or build that decide how esbuild reads a file. */
+export interface CheckOptions {
+  target?: unknown;
+  supported?: unknown;
+  jsx?: unknown;
+  jsxFactory?: unknown;
+  jsxFragment?: unknown;
+  jsxImportSource?: unknown;
+  jsxDev?: unknown;
+  jsxSideEffects?: unknown;
+  logOverride?: unknown;
+  tsconfigRaw?: unknown;
+}
+
+/**
+ * The settings of a transform that a check leaves out. They decide how the
+ * output and the messages look, but not whether a file has an error.
+ */
+export const UNCHECKED_SETTINGS: ReadonlySet<string> = new Set(
+  ("absPaths color logLevel logLimit sourcefile banner charset footer legalComments lineLimit " +
+    "mangleCache sourceRoot sourcemap sourcesContent").split(" "),
+);
+
+function longestLine(code: string): number {
+  let longest = 0;
+  let start = 0;
+  for (let end = code.indexOf("\n"); end !== -1; end = code.indexOf("\n", start)) {
+    longest = Math.max(longest, end - start);
+    start = end + 1;
+  }
+  return Math.max(longest, code.length - start);
+}
+
+/**
+ * About the most that messages for this file can take. A statement with an
+ * error has two characters or more, and its message can hold two lines.
+ */
+export function messageSize(code: string): number {
+  return code.length * longestLine(code);
+}
+
+/** Whether the messages for this file could get very large. */
+export function needsSourceCheck(code: string): boolean {
+  if (code.length * (code.length + MESSAGE_OVERHEAD) <= MAX_MESSAGE_SIZE) return false;
+  return messageSize(code) + code.length * MESSAGE_OVERHEAD > MAX_MESSAGE_SIZE;
+}
+
+let runningChecks = 0;
+let slowChecks = 0;
+const waitingChecks: { size: number; start: () => void }[] = [];
+
+let isOldestNext = false;
+
+/** Wait for a place. The smallest and the oldest file take turns, so that no file waits long. */
+async function takeCheckPlace(size: number, signal?: AbortSignal): Promise<() => void> {
+  if (runningChecks >= MAX_CONCURRENT_CHECKS) {
+    const hasPlace = await new Promise<boolean>((resolve) => {
+      const start = () => {
+        signal?.removeEventListener("abort", leave);
+        resolve(true);
+      };
+      const check = { size, start };
+      const leave = () => {
+        waitingChecks.splice(waitingChecks.indexOf(check), 1);
+        resolve(false);
+      };
+      signal?.addEventListener("abort", leave, { once: true });
+      waitingChecks.push(check);
+    });
+    if (!hasPlace) signal!.throwIfAborted();
+  } else runningChecks += 1;
+  return () => {
+    let next = 0;
+    if (!isOldestNext) {
+      waitingChecks.forEach(({ size }, index) => {
+        if (size < waitingChecks[next]!.size) next = index;
+      });
+    }
+    isOldestNext = !isOldestNext;
+    const [check] = waitingChecks.splice(next, 1);
+    if (check) check.start();
+    else runningChecks -= 1;
+  };
+}
+
+/** The command line options that decide how esbuild reads a file. */
+export function parserArguments(options: CheckOptions): string[] {
+  const args: string[] = [];
+  const { target, tsconfigRaw } = options;
+  const add = (name: string, value: unknown) => {
+    if (typeof value === "string") args.push(`--${name}=${value}`);
+  };
+  add("target", Array.isArray(target) ? target.join(",") : target);
+  add("jsx", options.jsx);
+  add("jsx-factory", options.jsxFactory);
+  add("jsx-fragment", options.jsxFragment);
+  add("jsx-import-source", options.jsxImportSource);
+  if (options.jsxDev === true) args.push("--jsx-dev");
+  if (options.jsxSideEffects === true) args.push("--jsx-side-effects");
+  args.push(...keyedArguments("supported", options.supported));
+  add("tsconfig-raw", typeof tsconfigRaw === "object" ? JSON.stringify(tsconfigRaw) : tsconfigRaw);
+  return args;
+}
+
+/**
+ * The command line options for a transform. esbuild reports some errors only
+ * with certain settings, such as `minify`.
+ */
+export function compileArguments(options: Readonly<Record<string, unknown>>): string[] {
+  const args = parserArguments(options);
+  const texts = {
+    loader: "loader",
+    format: "format",
+    globalName: "global-name",
+    platform: "platform",
+  };
+  for (const [key, name] of Object.entries(texts)) {
+    if (typeof options[key] === "string") args.push(`--${name}=${options[key]}`);
+  }
+  const switches = {
+    ignoreAnnotations: "ignore-annotations",
+    keepNames: "keep-names",
+    minify: "minify",
+    minifyIdentifiers: "minify-identifiers",
+    minifySyntax: "minify-syntax",
+    minifyWhitespace: "minify-whitespace",
+  };
+  for (const [key, name] of Object.entries(switches)) {
+    if (options[key] === true) args.push(`--${name}`);
+  }
+  for (const [key, name] of [["mangleProps", "mangle-props"], ["reserveProps", "reserve-props"]]) {
+    const pattern = options[key!];
+    if (!(pattern instanceof RegExp)) continue;
+    const flags = pattern.flags && `(?${pattern.flags})`;
+    args.push(`--${name}=${flags}${pattern.source}`);
+  }
+  const { drop, dropLabels, mangleQuoted, pure } = options;
+  if (mangleQuoted !== undefined) args.push(`--mangle-quoted=${mangleQuoted}`);
+  // This keeps the check fast and doesn't change which errors it finds.
+  const treeShaking = options.minify === true || options.minifySyntax === true ||
+    options.treeShaking;
+  if (treeShaking !== undefined) args.push(`--tree-shaking=${treeShaking}`);
+  for (const name of (drop ?? []) as string[]) args.push(`--drop:${name}`);
+  for (const name of (pure ?? []) as string[]) args.push(`--pure:${name}`);
+  const labels = (dropLabels ?? []) as string[];
+  if (labels.length > 0) args.push(`--drop-labels=${labels.join(",")}`);
+  args.push(...keyedArguments("define", options.define));
+  return args;
+}
+
+export function keyedArguments(name: string, values: unknown): string[] {
+  return Object.entries(values ?? {}).map(([key, value]) => `--${name}:${key}=${value}`);
+}
+
+export interface CheckRun {
+  command: readonly string[];
+  args: string[];
+  /** The source, unless the arguments name a file. */
+  code?: string;
+  /** The number of characters. */
+  size: number;
+  file?: string;
+  cwd?: string;
+  signal?: AbortSignal;
+  /** Return what esbuild prints. */
+  output?: boolean;
+}
+
+/** Run esbuild for one file in a process of its own. */
+export async function runCheck(run: CheckRun): Promise<string> {
+  const { command: [executable, ...prefix], file, signal } = run;
+  signal?.throwIfAborted();
+  const leavePlace = await takeCheckPlace(run.size, signal);
+  let hasPlace = true;
+  let isSlow = false;
+  let slowTimer: ReturnType<typeof setTimeout> | undefined;
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  let child: ChildProcess | undefined;
+  let abort: (() => void) | undefined;
+  try {
+    signal?.throwIfAborted();
+    const printed = await new Promise<string | undefined>((resolve, reject) => {
+      const output: Uint8Array[] = [];
+      let message = "";
+      const tooSlow = () =>
+        reject(new SourceCheckError("The file takes too long to compile.", file));
+      child = spawn(
+        executable!,
+        [...prefix, "--log-level=error", "--log-limit=1", "--color=false", ...run.args],
+        {
+          cwd: run.cwd,
+          windowsHide: true,
+          stdio: ["pipe", run.output ? "pipe" : "ignore", "pipe"],
+        },
+      );
+      slowTimer = setTimeout(() => {
+        if (slowChecks >= MAX_SLOW_CHECKS) return;
+        slowChecks += 1;
+        isSlow = true;
+        hasPlace = false;
+        leavePlace();
+      }, SLOW_CHECK_MS);
+      timeout = setTimeout(() => {
+        timeout = setTimeout(tooSlow, LATE_RESULT_MS);
+      }, CHECK_TIMEOUT_MS + run.size / CHARACTERS_PER_MS);
+      abort = () => resolve(undefined);
+      signal?.addEventListener("abort", abort, { once: true });
+      child.once("error", reject);
+      child.stdin!.on("error", () => {
+        // The process ended before it read everything. Its exit code tells why.
+      });
+      child.stdout?.on("data", (chunk: Uint8Array) => output.push(chunk));
+      child.stderr!.on("data", (chunk: Uint8Array) => {
+        if (message.length < MAX_CHECK_MESSAGE) message += Buffer.from(chunk).toString("utf8");
+      });
+      child.once("close", (exitCode, signalName) => {
+        if (exitCode === 0) return resolve(Buffer.concat(output).toString("utf8"));
+        // The command line adds the id of the message, such as "[assign-to-constant]".
+        const text = /\[ERROR\] ([^\n]{1,300})/.exec(message)?.[1]?.replace(/ \[[\w@.-]+\]$/, "");
+        const place = /\n {4}[^\n]*:(\d+):(\d+):\n/.exec(message);
+        if (!text) {
+          reject(
+            new Error(`[ext-bundler-esbuild] Source check ended with ${exitCode ?? signalName}`),
+          );
+          return;
+        }
+        const position = place && { line: Number(place[1]), column: Number(place[2]) };
+        reject(new SourceCheckError(text, file, position ?? undefined));
+      });
+      child.stdin!.end(run.code ?? "");
+    });
+    if (printed === undefined) signal!.throwIfAborted();
+    return printed!;
+  } finally {
+    clearTimeout(slowTimer);
+    clearTimeout(timeout);
+    if (abort) signal?.removeEventListener("abort", abort);
+    if (child && child.exitCode === null) child.kill("SIGKILL");
+    if (isSlow) slowChecks -= 1;
+    if (hasPlace) leavePlace();
+  }
+}
+
+/** Reject a file with errors, without the cost of reporting all of them. */
+export async function checkSource(
+  command: readonly string[],
+  code: string,
+  options: Readonly<Record<string, unknown>>,
+): Promise<void> {
+  const { logOverride, sourcefile } = options;
+  const args = [
+    ...compileArguments({ ...options, loader: options.loader ?? "js" }),
+    ...keyedArguments("log-override", withoutWarnings(logOverride)),
+  ];
+  const file = typeof sourcefile === "string" ? sourcefile : undefined;
+  await runCheck({ command, args, code, size: code.length, file });
+}

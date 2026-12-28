@@ -33,7 +33,7 @@ export default function Page() { return <p>Page text <Button /></p>; }`,
     "app/client/button.tsx": `${LOADER}\nexport const Button = () => <button>Button text</button>;`,
     "app/actions/page.tsx":
       `export default function Page() { const query = "server component"; return <p>Page text {query}</p>; }`,
-    "app/shared/helper.ts": `const { NAME = "server constant", OTHER } = globalThis.settings ?? {};
+    "app/shared/helper.ts": `const { NAME, OTHER } = { NAME: "server constant", OTHER: 1 };
 export { load as getServerData } from "../../lib/data.ts";
 export const getStaticData = () => NAME;
 export const label = "Button text";`,

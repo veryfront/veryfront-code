@@ -2704,6 +2704,231 @@ export default function ClientPage() {
     });
   });
 
+  it("hydrates a page rendered in the project worker inside an html layout", async () => {
+    const projectDir = await createTestProject("app-worker-html-layout", "", {
+      "app/layout.tsx": `export const metadata = { title: "Worker layout" };
+export default function RootLayout({ children }: { children: React.ReactNode }) {
+  return (
+    <html lang="de">
+      <body className="own">
+        <header id="layout-header">Header</header>
+        <main id="layout-main">{children}</main>
+        <footer id="layout-footer">Footer</footer>
+      </body>
+    </html>
+  );
+}
+`,
+      "app/page.tsx": `"use client";
+import { useEffect, useState } from "react";
+export function getServerData() {
+  return { props: { greeting: "hello-from-server-data" } };
+}
+export default function ClientPage({ greeting }: { greeting?: string }) {
+  const [count, setCount] = useState(0);
+  const [hydrated, setHydrated] = useState(false);
+  useEffect(() => setHydrated(true), []);
+  return (
+    <section>
+      <p id="greeting">{greeting ?? "MISSING"}</p>
+      <button
+        id="counter"
+        data-hydrated={hydrated ? "yes" : "no"}
+        onClick={() => setCount((value) => value + 1)}
+      >
+        Count: {count}
+      </button>
+    </section>
+  );
+}
+`,
+    });
+    await Deno.remove(join(projectDir, "pages"), { recursive: true });
+    await configureBrowserEsmProject(projectDir, { router: "app" });
+
+    await withServer(
+      projectDir,
+      async (server) => {
+        await withBrowserPageAgainstServer(server, async ({ page, diagnostics }) => {
+          const assertLayoutAndData = async () => {
+            assertEquals(await page.textContent("#layout-header"), "Header");
+            assertEquals(await page.textContent("#layout-footer"), "Footer");
+            assertEquals(await page.textContent("#greeting"), "hello-from-server-data");
+            assertEquals(await page.locator("#layout-main #counter").count(), 1);
+            assertEquals(await page.getAttribute("html", "lang"), "de");
+          };
+          await assertCounterHydration(page, {
+            expectedCounterCount: 1,
+            assertBeforeClick: assertLayoutAndData,
+            assertAfterClick: assertLayoutAndData,
+          });
+          assertNoBrowserHydrationErrors(diagnostics);
+        });
+      },
+      "production",
+      {
+        WORKER_ISOLATION_ENABLED: "1",
+        WORKER_ISOLATION_DATA: "1",
+        WORKER_ISOLATION_SSR: "1",
+      },
+    );
+  });
+
+  it("shows Head entries and metadata inside an html layout", async () => {
+    const projectDir = await createTestProject("app-worker-html-head", "", {
+      "app/layout.tsx": `import { Head } from "veryfront/head";
+const sample = "'</head><body class=sample></body>'";
+export default function RootLayout({ children }: { children: React.ReactNode }) {
+  return (
+    <html lang="de">
+      <head>
+        <title>Authored</title>
+        <Head><meta name="from-layout" content="yes" /></Head>
+        <script type="text/plain" dangerouslySetInnerHTML={{ __html: sample }} />
+      </head>
+      <body className="own"><main id="layout-main">{children}</main></body>
+    </html>
+  );
+}
+`,
+      "app/page.tsx": `"use client";
+import { useEffect, useState } from "react";
+import { Head } from "veryfront/head";
+export default function ClientPage() {
+  const [count, setCount] = useState(0);
+  const [hydrated, setHydrated] = useState(false);
+  useEffect(() => setHydrated(true), []);
+  return (
+    <section>
+      <Head><title>{"Clicks " + count}</title></Head>
+      <button
+        id="counter"
+        data-hydrated={hydrated ? "yes" : "no"}
+        onClick={() => setCount((value) => value + 1)}
+      >
+        Count: {count}
+      </button>
+    </section>
+  );
+}
+`,
+      "app/plain/page.tsx": `export default function Page() { return <p id="plain">plain</p>; }\n`,
+      "app/about/page.mdx": `---
+title: About us
+description: Who we are
+---
+
+# About
+`,
+    });
+    await Deno.remove(join(projectDir, "pages"), { recursive: true });
+    await configureBrowserEsmProject(projectDir, { router: "app" });
+
+    await withServer(
+      projectDir,
+      async (server) => {
+        await withBrowserPageAgainstServer(server, async ({ page, diagnostics }) => {
+          const assertHead = async (title: string) => {
+            await page.waitForFunction((expected: string) => document.title === expected, title);
+            assertEquals(await page.locator("title").count(), 1);
+            assertEquals(await page.locator('head > meta[name="from-layout"]').count(), 1);
+            assertEquals(await page.getAttribute("body", "class"), "own");
+            assertEquals(
+              await page.locator("head > script").first().textContent(),
+              "'</head><body class=sample></body>'",
+            );
+          };
+          await assertCounterHydration(page, {
+            expectedCounterCount: 1,
+            assertBeforeClick: () => assertHead("Clicks 0"),
+            assertAfterClick: () => assertHead("Clicks 1"),
+          });
+          await page.goto(new URL("/plain", page.url()).href);
+          await assertHead("Authored");
+          await page.goto(new URL("/about", page.url()).href);
+          await assertHead("About us");
+          assertEquals(
+            await page.getAttribute('head > meta[name="description"]', "content"),
+            "Who we are",
+          );
+          assertNoBrowserHydrationErrors(diagnostics);
+        });
+      },
+      "production",
+      {
+        WORKER_ISOLATION_ENABLED: "1",
+        WORKER_ISOLATION_DATA: "1",
+        WORKER_ISOLATION_SSR: "1",
+      },
+    );
+  });
+
+  it("renders async server components", async () => {
+    const page = (body: string) =>
+      `import { Head } from "veryfront/head";
+const load = () => new Promise<string>((resolve) => setTimeout(() => resolve("loaded"), 5));
+${body}`;
+    const projectDir = await createTestProject("app-async-components", "", {
+      "app/layout.tsx": `export default function RootLayout({ children }) {
+  return <div id="layout">{children}</div>;
+}
+`,
+      "app/page.tsx": page(
+        `export default async function Page() {
+  return <p id="page">page {await load()}</p>;
+}
+`,
+      ),
+      "app/child/page.tsx": page(
+        `async function Child() {
+  return <b id="child">child {await load()}</b>;
+}
+export default function Page() {
+  return <main><Head><title>Async child</title></Head><Child /></main>;
+}
+`,
+      ),
+      "app/suspense/page.tsx": page(
+        `import { Suspense } from "react";
+async function Child() {
+  return <b id="suspense-child">suspense {await load()}</b>;
+}
+export default function Page() {
+  return <Suspense fallback={<p>Loading</p>}><Child /></Suspense>;
+}
+`,
+      ),
+      "app/sync/page.tsx": `export default function Page() { return <p id="sync">sync</p>; }\n`,
+      "app/broken/page.tsx": page(
+        `export default async function Page() {
+  await load();
+  throw new Error("page failed");
+}
+`,
+      ),
+    });
+    await Deno.remove(join(projectDir, "pages"), { recursive: true });
+
+    await withServer(projectDir, async (server) => {
+      const [index, child, suspense, sync] = await Promise.all(
+        ["/", "/child", "/suspense", "/sync"].map((path) => fetchOkHtml(server, path)),
+      );
+      assertStringIncludes(stripReactSSRMarkers(index!), '<p id="page">page loaded</p>');
+      assertStringIncludes(stripReactSSRMarkers(child!), '<b id="child">child loaded</b>');
+      assertStringIncludes(
+        stripReactSSRMarkers(suspense!),
+        '<b id="suspense-child">suspense loaded</b>',
+      );
+      assertEquals(child!.match(/<title\b/g)?.length, 1);
+      assertMatch(child!, /<title[^>]*>Async child<\/title>/);
+      assertStringIncludes(sync!, '<p id="sync">sync</p>');
+
+      const broken = await fetch(`http://127.0.0.1:${server.port}/broken`);
+      await broken.text();
+      assertEquals(broken.status, 500);
+    }, "production");
+  });
+
   it("should render app-router layouts using veryfront/router and veryfront/context in the compiled binary", async () => {
     const projectDir = await makeTempDir({ prefix: "vf-e2e-binary-app-router-hooks-" });
 

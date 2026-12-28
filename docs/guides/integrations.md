@@ -149,6 +149,11 @@ veryfront integration list --search gmail --project "$VERYFRONT_PROJECT" --json
 veryfront integration tools gmail --project "$VERYFRONT_PROJECT" --json
 ```
 
+Without `--json`, `integration tools` prints one line per tool and appends
+`[write]` to tools classified as changing data. Read tools remain unmarked. Tools without catalog classification, including registered
+MCP server tools, show `[unknown]`. JSON output preserves discovery rows; use
+`integration get <integration> --json` to inspect catalog write flags.
+
 Before you connect Gmail, the second command returns `tools: []` under `data`
 because the project lists only tools from connected integrations. Look for
 `connected: false`, read the tool definitions in `catalog_tools`, and follow
@@ -431,10 +436,32 @@ veryfront integration call gmail__list_emails --project "$VERYFRONT_PROJECT" \
   --args '{"q":"in:inbox","maxResults":1}' --json
 ```
 
-Without `--json`, `veryfront integration connections` prints one line per connection
+Without `--json`, `veryfront integration connect` prints the integration, scope,
+and connection outcome, followed by a next command. Setup requirements are reported
+without claiming a connection. Text output excludes consent URLs and credential
+details. An OAuth `--no-browser --redirect-uri` handoff requires `--json` before a
+connect session is created. Use `--json` to receive the one-time URL. JSON output
+retains the complete envelope.
+
+`veryfront integration connections` lists all visible connections by default.
+Use `--scope user` or `--scope project` to list only that scope in either output format.
+
+Without `--json`, the command prints one line per connection
 with its ID, scope (`user` or `project`), and status (`connected`, `expired`, or
 `disconnected`). An empty list points you to `veryfront integration connect`.
 Use `--json` for the complete connection rows, including connection generation IDs.
+
+To remove one connection, use the ID and scope from `integration connections`.
+
+```bash
+veryfront integration disconnect gmail --project "$VERYFRONT_PROJECT" \
+  --connection "$CONNECTION_ID" --scope user
+```
+
+Disconnect prints the integration, connection ID, scope, and deletion outcome.
+If the provider does not confirm revocation, the CLI warns you on the same line.
+Check access in your provider account. Use `--json` for the result envelope,
+which reports the provider confirmation in `providerRevoked`.
 
 Without `--json`, a successful `integration call` prints readable fields,
 record rows, and text content. A failed call prints the error message, available

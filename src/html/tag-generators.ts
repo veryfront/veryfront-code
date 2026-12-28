@@ -2,6 +2,7 @@ import { INPUT_VALIDATION_FAILED } from "#veryfront/errors/error-registry/genera
 import type { HTMLMetadata } from "#veryfront/transforms/mdx/types.ts";
 import {
   buildAttributes,
+  escapeHTML,
   escapeInlineScriptContent,
   escapeInlineStyleContent,
 } from "./html-escape.ts";
@@ -435,6 +436,12 @@ function descriptorsFromStructuredHeadTags(
   return descriptors;
 }
 
+function escapeElementText(tagName: StructuredHeadTagName, text: string): string {
+  if (tagName === "script") return escapeInlineScriptContent(text);
+  if (tagName === "style") return escapeInlineStyleContent(text);
+  return escapeHTML(text);
+}
+
 function serializeStructuredHeadTags(
   tags: readonly StructuredHeadTag[],
   nonce?: string,
@@ -450,26 +457,46 @@ function serializeStructuredHeadTags(
     if (tag.tagName === "meta" || tag.tagName === "link") {
       return `<${tag.tagName} ${serializedAttributes}>`;
     }
-    const content = tag.tagName === "script"
-      ? escapeInlineScriptContent(tag.content ?? "")
-      : tag.tagName === "style"
-      ? escapeInlineStyleContent(tag.content ?? "")
-      : tag.content ?? "";
+    const content = escapeElementText(tag.tagName, tag.content ?? "");
     return `<${tag.tagName} ${serializedAttributes}>${content}</${tag.tagName}>`;
   }).join("\n  ");
 }
 
-export function buildStructuredManagedHeadDescriptors(
+function buildStructuredHeadTags(
   metadata: HTMLMetadata,
   effectiveTitle: string,
-): ManagedHeadDescriptor[] {
+): StructuredHeadTag[] {
   const record = metadataRecord(metadata);
-  const tags: StructuredHeadTag[] = [
+  return [
     { tagName: "title", attributes: {}, content: effectiveTitle, managed: true },
     ...buildMetaTagSpecs(record),
     ...buildLinkTagSpecs(record),
     ...buildStyleTagSpecs(record),
     ...buildScriptTagSpecs(record),
   ];
-  return descriptorsFromStructuredHeadTags(tags);
+}
+
+export function buildStructuredManagedHeadDescriptors(
+  metadata: HTMLMetadata,
+  effectiveTitle: string,
+): ManagedHeadDescriptor[] {
+  return descriptorsFromStructuredHeadTags(buildStructuredHeadTags(metadata, effectiveTitle));
+}
+
+export interface SelectedHeadTag {
+  readonly descriptor: ManagedHeadDescriptor;
+  readonly html: string;
+}
+
+/** Serialize the metadata tags that `include` keeps, for a head that the author wrote. */
+export function generateSelectedHeadTags(
+  metadata: HTMLMetadata,
+  effectiveTitle: string,
+  include: (descriptor: ManagedHeadDescriptor) => boolean,
+): SelectedHeadTag[] {
+  return buildStructuredHeadTags(metadata, effectiveTitle).flatMap((tag) => {
+    const descriptor = descriptorFromStructuredHeadTag(tag);
+    if (descriptor === null || !include(descriptor)) return [];
+    return [{ descriptor, html: serializeStructuredHeadTags([tag]) }];
+  });
 }

@@ -6,6 +6,7 @@ import { resolveManagementConfigNoModule } from "#cli/shared/config";
 import { projectApiReference } from "#cli/shared/project-resolution";
 import { getEnvironmentConfig } from "veryfront/config";
 import {
+  type ConnectionDeletion,
   type ConnectionStatus,
   createIntegrationClient,
   createIntegrationErrorContext,
@@ -30,6 +31,7 @@ import {
   INTEGRATION_SUBCOMMANDS,
   parseIntegrationArgs,
   readIntegrationCallArguments,
+  requireDisconnectConnectionId,
   requireIntegrationTarget,
   runIntegrationOperation,
 } from "./command.ts";
@@ -50,6 +52,29 @@ export interface IntegrationCommandDependencies extends IntegrationConnectDepend
   createClient?: typeof createIntegrationClient;
   registerSignals?: typeof registerTerminationSignals;
   exit?: (code: number) => void;
+}
+
+async function toolListingMarkers(
+  client: Awaited<ReturnType<typeof createIntegrationClient>>,
+  target: string,
+): Promise<Map<string, string>> {
+  const markers = new Map<string, string>();
+  let catalog: IntegrationDetails;
+  try {
+    catalog = await client.getIntegration(target);
+  } catch (error) {
+    // Registered MCP servers are discoverable without a catalog entry.
+    if (error instanceof IntegrationApiError && error.httpStatus === 404) return markers;
+    throw error;
+  }
+  for (const tool of Array.isArray(catalog.tools) ? catalog.tools : []) {
+    if (!tool || typeof tool !== "object" || Array.isArray(tool)) continue;
+    if (typeof tool.id !== "string") continue;
+    const name = tool.id.startsWith(`${target}__`) ? tool.id : `${target}__${tool.id}`;
+    if (tool.requires_write === true) markers.set(name, " [write]");
+    else if (tool.requires_write === false) markers.set(name, "");
+  }
+  return markers;
 }
 
 function outputConnections(connections: IntegrationClientConnection[], command?: string): void {
@@ -169,7 +194,7 @@ export async function handleIntegrationCommand(
       });
     }
   };
-  allowed(options.connectionId !== undefined, ["call", "status"], "--connection");
+  allowed(options.connectionId !== undefined, ["call", "status", "disconnect"], "--connection");
   allowed(options.toolName !== undefined, ["status"], "--tool");
   allowed(
     options.expectedConnectionGenerationId !== undefined,
@@ -201,7 +226,8 @@ export async function handleIntegrationCommand(
   allowed(options.noBrowser || options.redirectUri !== undefined || args.timeout !== undefined, [
     "connect",
   ], "Connect options");
-  allowed(args.scope !== undefined, ["connect", "status"], "--scope");
+  allowed(args.scope !== undefined, ["connect", "connections", "status", "disconnect"], "--scope");
+  if (options.subcommand === "disconnect") requireDisconnectConnectionId(options);
   // Validate local input before resolving credentials or contacting the project API.
   const callArguments = options.subcommand === "call"
     ? await readIntegrationCallArguments(options, dependencies.getStdinReader)
@@ -255,12 +281,48 @@ export async function handleIntegrationCommand(
       (dependencies.exit ?? exitProcess)(1);
       return;
     }
+    if (options.subcommand === "connections") {
+      const { connections } = result as { connections: IntegrationClientConnection[] };
+      // Only an explicit --scope filters the inventory. Other operations default to user.
+      const rows = args.scope === undefined
+        ? connections
+        : connections.filter((row) => row.scope === options.scope);
+      if (isJsonMode()) {
+        await outputJson(createSuccessEnvelope("integration", { connections: rows }));
+      } else {
+        outputConnections(
+          rows,
+          connectCommand(client, requireIntegrationTarget(options), options.scope),
+        );
+      }
+      return;
+    }
     if (isJsonMode()) await outputJson(createSuccessEnvelope("integration", result));
-    else if (options.subcommand === "connections") {
-      outputConnections(
-        (result as { connections: IntegrationClientConnection[] }).connections,
-        connectCommand(client, requireIntegrationTarget(options)),
+    else if (options.subcommand === "disconnect") {
+      const { id, status, providerRevoked } = result as ConnectionDeletion;
+      const warning = providerRevoked
+        ? ""
+        : "  Provider revocation unconfirmed. Check access in your provider account.";
+      console.log(
+        `${requireIntegrationTarget(options)}  ${id}  ${options.scope}  ${status}${warning}`,
       );
+    } else if (options.subcommand === "connect") {
+      const target = requireIntegrationTarget(options);
+      const status = (result as { status: string }).status;
+      const messages: Record<string, string> = {
+        connection_observed: "connected",
+        setup_required: "setup required",
+        unsupported_auth: "connection method not supported",
+      };
+      console.log(
+        `${target} (${options.scope}): ${messages[status] ?? "connection not confirmed"}`,
+      );
+      const slug = client.project?.slug;
+      const project = slug && /^[a-z0-9][a-z0-9-]*$/.test(slug) ? ` --project ${slug}` : "";
+      const next = status === "setup_required" || status === "unsupported_auth"
+        ? `get ${target}${project}`
+        : `status ${target}${project} --scope ${options.scope}`;
+      console.log(`Next: veryfront integration ${next}`);
     } else if (options.subcommand === "status" && options.toolName) {
       const { selected_readiness } = result as { selected_readiness: IntegrationSelectedReadiness };
       outputToolStatus(selected_readiness);
@@ -278,10 +340,15 @@ export async function handleIntegrationCommand(
       if (rows.length === 0) {
         console.log(options.subcommand === "list" ? "No integrations found." : "No tools found.");
       }
+      const markers = options.subcommand === "tools" && rows.length > 0
+        ? await toolListingMarkers(client, requireIntegrationTarget(options))
+        : new Map<string, string>();
       for (const row of rows) {
         const name = line(row.name);
         const description = line(row.description);
-        console.log(description ? `${name} - ${description}` : name);
+        const marker = options.subcommand === "tools" ? markers.get(row.name) ?? " [unknown]" : "";
+        const text = description ? `${name} - ${description}` : name;
+        console.log(text + marker);
       }
       if (listing.connected === false && listing.catalog_tools?.length) {
         console.log(

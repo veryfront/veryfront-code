@@ -11,6 +11,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createFileSystem, exists } from "#veryfront/platform/compat/fs.ts";
 import { join } from "#veryfront/compat/path/index.ts";
+import { publishCacheFile } from "#veryfront/utils/cache-file-ops.ts";
 import { rendererLogger } from "#veryfront/utils";
 import { BundleGraphReader, httpBundleCache } from "./http-cache-wrapper.ts";
 import { unbrand } from "./http-cache-types.ts";
@@ -156,7 +157,7 @@ export async function recoverHttpBundleByHash(
         );
 
         await fs.mkdir(absoluteCacheDir, { recursive: true });
-        await fs.writeTextFile(cachePath, cachedCode);
+        await publishCacheFile(fs, cachePath, cachedCode);
 
         if (recoveryIdentity.originalUrl) {
           await rememberRecoveredPath(
@@ -222,7 +223,7 @@ export async function recoverHttpBundleByHash(
         const recoveredBundle = await readCachedHttpBundleFile(fs, result);
         if (!recoveredBundle || isDegradedArtifact(recoveredBundle.code)) return false;
         await fs.mkdir(absoluteCacheDir, { recursive: true });
-        await fs.writeTextFile(cachePath, recoveredBundle.code);
+        await publishCacheFile(fs, cachePath, recoveredBundle.code);
         logger.info("Materialized re-fetched bundle at legacy cache path", {
           hash,
           sourcePath: result,
@@ -542,7 +543,7 @@ async function fetchMissingBundles(
 
       try {
         await fs.mkdir(absoluteCacheDir, { recursive: true });
-        await fs.writeTextFile(canonicalPath, code);
+        await publishCacheFile(fs, canonicalPath, code);
         logger.debug("Wrote bundle to disk", { hash, path: canonicalPath });
 
         if (identity?.originalUrl) {

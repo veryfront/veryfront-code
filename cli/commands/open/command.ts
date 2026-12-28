@@ -58,9 +58,9 @@ function assertSiteHostnameLabel(value: string, label: string): void {
 /**
  * The canonical Veryfront Cloud address of a deployed environment, the same
  * `https://<slug>.<environment>.<cloud domain>` form `deploy` falls back to when
- * an environment carries no custom domain. `open` has no API token, so it
- * cannot look a custom domain up; a project that has one reaches the same
- * deployment through both names.
+ * an environment carries no custom domain. `open --site` builds this address
+ * without an API lookup; a project with a custom domain reaches the same deployment
+ * through both names.
  */
 function buildSiteUrl(projectSlug: string, environment: string, cloudDomain: string): string {
   assertSiteHostnameLabel(projectSlug, "project slug");
@@ -85,13 +85,9 @@ export function buildUrl(
   if (options.studio) {
     return `${dashboardBase}/studio/${projectSlug}`;
   }
-  // Environments are a panel on the project page, not a route of their own —
-  // `/projects/<slug>/environments/<name>` is a hard 404. The panel is opened
-  // with `?panels=<panelId>`. The panel's own deep link seeds a selection by
-  // environment *id* (`?environments=edit:<id>`), which `open` cannot resolve
-  // from a name without an API token, so the env name selects the panel only.
+  // Resolve a name to an id in the handler; offline callers use the list route.
   if (options.env) {
-    return `${dashboardBase}/projects/${projectSlug}?panels=environments`;
+    return `${dashboardBase}/projects/${projectSlug}/environments`;
   }
   return `${dashboardBase}/projects/${projectSlug}`;
 }

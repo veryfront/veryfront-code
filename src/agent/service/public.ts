@@ -15,6 +15,7 @@ export {
   ConversationRunEventEncoder,
   createExternalAgentWorkerClient,
   createHostedFormInputTool,
+  ExternalAgentWorkerRunLeaseLostError,
   startNodeVeryfrontCloudAgentService,
 } from "../index.ts";
 export type {

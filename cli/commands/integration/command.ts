@@ -86,6 +86,13 @@ export function requireIntegrationTarget(options: IntegrationCommandOptions): st
   return options.target;
 }
 
+export function requireDisconnectConnectionId(options: IntegrationCommandOptions): string {
+  if (!options.connectionId) {
+    throw INVALID_ARGUMENT.create({ detail: "Disconnect requires --connection <uuid>." });
+  }
+  return options.connectionId;
+}
+
 /** The `connect` command for the project the client resolved, by slug, never by local path. */
 export function connectCommand(
   client: IntegrationClient,
@@ -220,6 +227,8 @@ export async function runIntegrationOperation(
   switch (options.subcommand) {
     case "get":
       return client.getIntegration(target);
+    case "disconnect":
+      return client.deleteConnection(target, requireDisconnectConnectionId(options), options.scope);
     case "connections":
       return { connections: await collectIntegrationRows(client.listConnections(target)) };
     case "tools": {

@@ -19,7 +19,11 @@ import {
 } from "#veryfront/transforms/esm/import-parser.ts";
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
 import { unrefTimer } from "#veryfront/platform/compat/process.ts";
-import { verifyCacheFileExists, writeCacheFile } from "#veryfront/utils/cache-file-ops.ts";
+import {
+  publishCacheFile,
+  verifyCacheFileExists,
+  writeCacheFile,
+} from "#veryfront/utils/cache-file-ops.ts";
 import { createError, toError } from "#veryfront/errors";
 import { rendererLogger, throwIfAborted } from "#veryfront/utils";
 import { SpanNames } from "#veryfront/observability";
@@ -729,7 +733,7 @@ export class SSRModuleLoader {
             if (recovered.missing.length === 0 && recovered.recovered.length > 0) {
               const retryTempPath = cacheEntry.tempPath.replace(/\.mjs$/, "") +
                 `-recovered-${cacheEntry.contentHash}.mjs`;
-              await this.cache.getFs().writeTextFile(retryTempPath, cachedCode);
+              await publishCacheFile(this.cache.getFs(), retryTempPath, cachedCode);
               logger.info("Recovered vfmod dependencies for cached SSR module, retrying import", {
                 file: logPath(filePath),
                 recovered: recovered.recovered.slice(0, 5),

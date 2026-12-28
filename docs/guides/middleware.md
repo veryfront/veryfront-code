@@ -239,6 +239,55 @@ export default requireAccess;
 
 Root middleware has the same ordering and short-circuit contract in local development, dedicated production servers, and the shared hosted runtime. The shared runtime resolves and compiles the file only after it has authenticated the project and selected its release or preview branch. Middleware receives only that request's project environment through `c.env`.
 
+On hosted sites, `c.request.url` uses the public scheme and host, including your custom domain or Preview address. Use `new URL("/about", c.request.url)` to build a redirect that stays on the same site. API routes and page data functions receive the same public origin.
+
+### Check a path with and without the final slash
+
+A page opens at `/admin` and at `/admin/`, and middleware gets the address as the visitor wrote it. A check on a path should cover both, and everything below the path if that belongs to it:
+
+```ts
+// middleware.ts
+import type { MiddlewareHandler } from "veryfront/middleware";
+
+const protectAdmin: MiddlewareHandler = (c, next) => {
+  const { pathname } = new URL(c.request.url);
+  const isAdmin = pathname === "/admin" || pathname.startsWith("/admin/");
+  if (isAdmin && !c.request.headers.has("authorization")) {
+    return new Response("Unauthorized", { status: 401 });
+  }
+  return next();
+};
+
+export default protectAdmin;
+```
+
+API route params are decoded, and page params are as the visitor wrote them. Check a param in the route itself before you use it, for example to open a file.
+
+### Get one address for each page
+
+An address can also have doubled slashes, or characters that are encoded without need. With `middleware.normalizeUrl`, root middleware gets the normal form of an address, however the visitor wrote it:
+
+```ts
+// veryfront.config.ts
+import { defineConfig } from "veryfront";
+
+export default defineConfig({
+  middleware: { normalizeUrl: true },
+});
+```
+
+The setting is off by default. When it is on, `/docs/guide/`, `/docs//guide` and `/docs/%67uide` are all `/docs/guide` in `c.request.url`. Middleware runs once for each request, and its answer is final.
+
+Don't turn it on if your middleware adds a slash, for example to redirect `/guide` to `/guide/`. Middleware also gets `/guide` for `/guide/`, so the redirect would repeat without end. Veryfront logs a warning with the path when that happens.
+
+Before you turn it on, check your root middleware:
+
+- Compare addresses without a trailing slash: `/admin`, not `/admin/`. For a prefix such as `/en/`, also check for `/en`.
+- The address the visitor requested is in `c.get("originalUrl")`. Use it to verify a signature over the full address.
+- To redirect `/guide/` to `/guide`, look for the slash in `c.get("originalUrl")` and redirect to `c.request.url`.
+- Start redirects with `/`. A browser reads a relative redirect such as `login` from the address the visitor requested.
+- API routes still get the address as it was requested.
+
 Production middleware is cached by project, environment, and immutable release or preview branch. Preview cache invalidation reloads the file after source changes, and the cache has a fixed entry limit. A missing file passes through normally.
 
 Use root middleware for your project's application routes. Platform-managed operations can bypass project middleware and use their own access checks. Do not rely on project middleware to authorize those operations.

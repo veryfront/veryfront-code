@@ -70,6 +70,18 @@ describe("hydration-script-builder/runtime/component-loader", () => {
       );
     });
 
+    it("keeps local document module paths relative to the project root", async () => {
+      const { loader, importedUrls } = createLoaderHarness();
+      const data = { clientModuleStrategy: "fs", isolatedClientPage: true } as const;
+      assertEquals(
+        loader.pathToModuleUrl("knowledge/app/page.tsx", false, data),
+        "/_vf_modules/knowledge/app/page.js",
+      );
+      loader.setHMRRefreshTimestamp("123");
+      await loader.loadComponent("knowledge/app/(team)/layout.tsx", data);
+      assertEquals(importedUrls, ["/_vf_modules/knowledge/app/(team)/layout.js?t=123"]);
+    });
+
     it("falls back to the raw path for unrecognised directories", () => {
       const { loader } = createLoaderHarness();
       assertEquals(loader.pathToModuleUrl("custom/thing.tsx"), "/_vf_modules/custom/thing.js");

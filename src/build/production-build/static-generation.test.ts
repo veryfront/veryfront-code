@@ -563,6 +563,57 @@ describe(
         assertEquals(stats.totalSize > 0, true);
       });
 
+      it("writes only the code of a page that a browser may receive", async () => {
+        const adapter = createMemoryAdapter();
+        const source = {
+          "app/server/page.tsx": `export default function Page() { return "server"; }`,
+          "app/client/page.tsx":
+            `"use client";\nexport default function Page() { return "client"; }`,
+          "app/notes/page.mdx": "# Notes",
+        };
+        for (const [path, content] of Object.entries(source)) {
+          adapter.fs.files.set(`/project/${path}`, content);
+        }
+        const code: Record<string, string> = {
+          server: source["app/server/page.tsx"],
+          client: source["app/client/page.tsx"],
+          notes: `export function getServerData() { return "server value"; }
+export default function MDXContent() { return "notes"; }`,
+        };
+        const rendered = {
+          html: "<html><head></head><body></body></html>",
+          frontmatter: {},
+          headings: [],
+        };
+        const renderer = {
+          renderPage: (slug: string) =>
+            Promise.resolve({
+              ...rendered,
+              pageModule: { slug, code: code[slug], type: slug === "notes" ? "mdx" : "component" },
+            }),
+        } as unknown as VeryfrontRenderer;
+
+        await buildPagesRoutes(
+          Object.keys(code).map((slug) => ({ slug, path: `/${slug}`, file: `app/${slug}/page` })),
+          {
+            adapter,
+            projectDir: "/project",
+            outputDir: "/output",
+            renderer,
+            config: { router: "app", experimental: { rsc: true } },
+            enablePrefetch: false,
+            chunkManifest: null,
+          },
+        );
+
+        const written = (slug: string) =>
+          adapter.fs.files.get(`/output/_veryfront/pages/${slug}.js`);
+        assertEquals(written("server"), undefined);
+        assertStringIncludes(written("client") ?? "", `return "client"`);
+        assertStringIncludes(written("notes") ?? "", `return "notes"`);
+        assertEquals(written("notes")?.includes("server value"), false);
+      });
+
       it("writes the index slug to the output root", async () => {
         const adapter = createMemoryAdapter();
         await buildPagesRoutes(
