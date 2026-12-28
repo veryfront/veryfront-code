@@ -3,6 +3,8 @@ import { isPageAddress, shouldHideRoute } from "../route-visibility-policy.ts";
 import { computeEtag, hasMatchingEtag } from "../../utils/etag.ts";
 import { ResponseBuilder } from "#veryfront/security/index.ts";
 import { getRendererForProject, type RendererAdapter } from "../../../shared/renderer-factory.ts";
+import { isCapacityError } from "#veryfront/rendering/capacity-error.ts";
+import { isRequestFailure } from "#veryfront/rendering/query-reads.ts";
 import { TimeoutError, withTimeoutThrow } from "#veryfront/rendering/utils/stream-utils.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { markRequestProfilePhase } from "#veryfront/observability";
@@ -13,10 +15,11 @@ import {
   isClientDisconnectedError,
 } from "#veryfront/platform/compat/http/client-disconnect.ts";
 import { WorkerPoolLimitError } from "#veryfront/security/sandbox/worker-pool.ts";
+import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
 import { Singleflight, waitForSharedPromise } from "#veryfront/utils/singleflight.ts";
 import {
+  getSharedCacheRequest,
   requestHasCacheSensitiveState,
-  urlHasUnkeyedQueryParams,
 } from "#veryfront/cache/request-cacheability.ts";
 import {
   getPageCacheName,
@@ -71,10 +74,14 @@ interface PageDataCacheEntry {
   staleUntil: number;
   /** False when the payload came from `getServerData`: it must not be reused. */
   cacheable: boolean;
+  /** The payload is the same whatever the params are that the key leaves out. */
+  ignoresLeftOutParams: boolean;
 }
 
 const pageDataCache = new Map<string, PageDataCacheEntry>();
 const pageDataFlight = new Singleflight<PageDataCacheEntry>();
+/** Pages whose shared data was no use lately: their requests resolve their own. */
+const ownDataPages = new LRUCache<string, true>({ maxEntries: 1_000, ttlMs: 60_000 });
 
 const RELEASE_PAGE_DATA_CACHE_POLICY: PageDataCachePolicy = {
   ttlMs: PAGE_DATA_CACHE_TTL_MS,
@@ -117,6 +124,7 @@ async function resolvePageDataWithinDeadline(
   dependencySnapshot: DependencyPinningSnapshot,
   dependencyPinningSource: DependencyPinningSourceInput,
   applicationIdentity: RenderOptions["applicationIdentity"],
+  repeatsFailure: boolean,
 ): Promise<PageDataResponse> {
   const controller = new AbortController();
   const workRequest = callerSignal ? request : new Request(request, { signal: controller.signal });
@@ -131,6 +139,7 @@ async function resolvePageDataWithinDeadline(
       dependencyPinningConfiguredVersions: dependencySnapshot.configuredVersions,
       dependencyPinningSource,
       applicationIdentity,
+      repeatsFailure,
     }),
     PAGE_DATA_TIMEOUT_MS,
     `resolvePageData for ${slug}`,
@@ -208,48 +217,84 @@ export function handlePageDataEndpoint(
         const hasApplicationIdentity = ctx.applicationIdentity != null;
         const canUsePageDataCache = isPageDataCacheEnabled() &&
           !requestHasCacheSensitiveState(applicationRequest) && !isSpeculativePrefetch &&
-          !hasApplicationIdentity &&
-          !urlHasUnkeyedQueryParams(
+          !hasApplicationIdentity;
+        // An entry holds the data of the address without the params that its key leaves out.
+        const sharedAddress = canUsePageDataCache
+          ? getSharedCacheRequest(
+            applicationRequest,
             url,
             ctx.config?.cache?.queryParams as QueryParamCacheOptions | undefined,
-          );
-        const cacheKey = canUsePageDataCache
-          ? buildPageDataCacheKey(ctx, slug, url, resolvedDependencySnapshot.cacheKey)
+          )
           : null;
+        const entryKey = canUsePageDataCache
+          ? buildPageDataCacheKey(
+            ctx,
+            slug,
+            sharedAddress?.url ?? url,
+            resolvedDependencySnapshot.cacheKey,
+          )
+          : null;
+        const ownPageKey = sharedAddress
+          ? buildPageDataCacheKey(ctx, slug, new URL(url.pathname, url.origin))
+          : null;
+        const isOwnPage = entryKey !== null && ownPageKey !== null &&
+          !(getCachedPageData(entryKey)?.entry.ignoresLeftOutParams ??
+            !ownDataPages.has(ownPageKey));
+        const cacheKey = isOwnPage ? null : entryKey;
         const cachePolicy = cacheKey ? getPageDataCachePolicy(ctx) : null;
-
-        const payload = cacheKey
-          ? await waitForSharedPromise(
+        const resolveFor = (
+          request: Request,
+          address: URL,
+          signal: AbortSignal | undefined,
+          repeatsFailure = false,
+        ) =>
+          resolvePageDataWithinDeadline(
+            renderer,
+            slug,
+            request,
+            address,
+            signal,
+            resolvedDependencySnapshot,
+            dependencySource,
+            ctx.applicationIdentity ?? null,
+            repeatsFailure,
+          );
+        let sharedFailed = false;
+        const resolveOwn = () =>
+          resolveUncachedPageData(() =>
+            resolveFor(applicationRequest, url, req.signal, sharedFailed)
+          );
+        const resolveShared = (key: string) =>
+          waitForSharedPromise(
             resolveCachedPageData(
-              cacheKey,
-              () =>
-                resolvePageDataWithinDeadline(
-                  renderer,
-                  slug,
-                  applicationRequest,
-                  url,
+              key,
+              (repeatsFailure) =>
+                resolveFor(
+                  sharedAddress?.request ?? applicationRequest,
+                  sharedAddress?.url ?? url,
                   undefined,
-                  resolvedDependencySnapshot,
-                  dependencySource,
-                  ctx.applicationIdentity ?? null,
+                  repeatsFailure,
                 ),
               cachePolicy!,
+              sharedAddress === null,
             ),
             req.signal,
-          )
-          : await resolveUncachedPageData(() =>
-            resolvePageDataWithinDeadline(
-              renderer,
-              slug,
-              applicationRequest,
-              url,
-              req.signal,
-              resolvedDependencySnapshot,
-              dependencySource,
-              ctx.applicationIdentity ?? null,
-            )
           );
-        const cacheStrategy = cacheKey && payload.cacheable &&
+
+        let shared = cacheKey === null ? null : await resolveShared(cacheKey).catch((error) => {
+          if (!sharedAddress || isCapacityError(error) || req.signal.aborted) throw error;
+          sharedFailed = true;
+          return null;
+        });
+        if (
+          cacheKey !== null && ownPageKey !== null &&
+          !(shared?.cacheable && shared.ignoresLeftOutParams)
+        ) {
+          ownDataPages.set(ownPageKey, true);
+          shared = null;
+        }
+        const payload = shared ?? await resolveOwn();
+        const cacheStrategy = shared?.cacheable &&
             resolvedDependencySnapshot.cacheKey === "off"
           ? {
             maxAge: cachePolicy!.maxAgeSeconds,
@@ -423,8 +468,11 @@ export function handlePageDataEndpoint(
 
 async function resolveCachedPageData(
   cacheKey: string,
-  resolve: () => Promise<PageDataResponse>,
+  resolve: (repeatsFailure?: boolean) => Promise<PageDataResponse>,
   cachePolicy: PageDataCachePolicy,
+  // False for a request with left-out params: it handles a request-specific payload of a
+  // joined flight itself, and it stores only data that doesn't depend on the params.
+  isEntryAddress: boolean,
 ): Promise<PageDataCacheEntry> {
   const cached = getCachedPageData(cacheKey);
   if (cached?.state === "fresh") {
@@ -454,13 +502,17 @@ async function resolveCachedPageData(
     }
 
     const payload = await resolveUncachedPageData(resolve, cachePolicy);
-    setCachedPageData(cacheKey, payload);
+    if (isEntryAddress || payload.ignoresLeftOutParams) setCachedPageData(cacheKey, payload);
     return payload;
+  }).catch((error) => {
+    const isOwn = isFollower && isEntryAddress && isRequestFailure(error);
+    if (isOwn && !isCapacityError(error)) return null;
+    throw error;
   });
-  // A getServerData payload belongs to the request that produced it; a
+  // A getServerData outcome belongs to the request that produced it; a
   // request that joined that flight resolves its own.
-  if (isFollower && !shared.cacheable) {
-    return await resolveUncachedPageData(resolve, cachePolicy);
+  if (shared === null || (isFollower && isEntryAddress && !shared.cacheable)) {
+    return await resolveUncachedPageData(() => resolve(shared === null), cachePolicy);
   }
   return shared;
 }
@@ -474,7 +526,7 @@ async function resolveUncachedPageData(
   markRequestProfilePhase("page_data.resolve", performance.now() - startedAt);
 
   const bodyStart = performance.now();
-  const { serverData, ...clientPageData } = pageData;
+  const { serverData, ignoresLeftOutParams, ...clientPageData } = pageData;
   const body = JSON.stringify(clientPageData);
   const etag = computeEtag(body);
   markRequestProfilePhase("page_data.serialize", performance.now() - bodyStart);
@@ -485,6 +537,7 @@ async function resolveUncachedPageData(
     expiresAt: Date.now() + cachePolicy.ttlMs,
     staleUntil: Date.now() + cachePolicy.ttlMs + cachePolicy.staleMs,
     cacheable: serverData !== true,
+    ignoresLeftOutParams: ignoresLeftOutParams === true,
   };
 }
 

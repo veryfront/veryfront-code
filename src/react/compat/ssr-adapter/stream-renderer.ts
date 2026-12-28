@@ -13,6 +13,7 @@ import {
   getSSRAdapterTimeoutMs,
   resetSSRAdapterTimeoutForTests,
   setSSRAdapterTimeoutForTests,
+  SSRTimeoutError,
 } from "./timeout.ts";
 import { wrapWithServerRenderContext } from "../../server-render-context.ts";
 
@@ -34,7 +35,7 @@ function createAbsoluteSetupDeadline(
   onExpire: (error: Error) => void,
   abortSignal?: AbortSignal,
 ): AbsoluteSetupDeadline {
-  let error = new Error(message);
+  let error: Error = new SSRTimeoutError(message);
   const expiresAt = performance.now() + timeoutMs;
   let expired = false;
   let timeoutId: ReturnType<typeof setTimeout> | undefined;

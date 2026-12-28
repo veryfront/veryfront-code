@@ -1,4 +1,5 @@
 import { COMPONENT_ERROR } from "#veryfront/errors";
+import type { QueryReads } from "../query-reads.ts";
 import type { LocalReactPeerSnapshot } from "#veryfront/platform/compat/react-paths.ts";
 import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/dependency-snapshot.ts";
 import { dirname, join } from "#veryfront/compat/path";
@@ -89,6 +90,8 @@ export interface LayoutApplicationOptions {
   signal?: AbortSignal;
   /** The providers, when `loadFrameworkProviders` already ran for this render. */
   frameworkProviders?: FrameworkProviders;
+  /** Notes the query params that the page and its layouts read. */
+  queryReads?: QueryReads;
 }
 
 interface LayoutApplicatorDependencies {
@@ -123,6 +126,7 @@ export class LayoutApplicator {
   private readonly componentSourceLoader?: typeof loadComponentFromSource;
   private reactVersionPromise: Promise<string> | null = null;
   private readonly frameworkProviders?: FrameworkProviders;
+  private readonly queryReads?: QueryReads;
   private frameworkProviderModulesPromise?: Promise<FrameworkProviders>;
 
   constructor(
@@ -154,6 +158,7 @@ export class LayoutApplicator {
     this.isLocalProject = options.isLocalProject === true;
     this.signal = options.signal;
     this.frameworkProviders = options.frameworkProviders;
+    this.queryReads = options.queryReads;
     this.componentSourceLoader = dependencies.loadComponentFromSource;
   }
 
@@ -305,8 +310,8 @@ export class LayoutApplicator {
 
         wrappedElement = React.createElement(RouterProvider, {
           router: ssrRouter,
-          children: wrappedElement,
-        }) as BundledReact.ReactElement;
+          watchQuery: this.queryReads?.watchQuery,
+        }, wrappedElement) as BundledReact.ReactElement;
 
         logger.debug("Wrapped element with RouterProvider for SSR");
 
