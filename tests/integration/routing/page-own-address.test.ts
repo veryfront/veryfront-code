@@ -1,13 +1,16 @@
 import "../../_helpers/context.ts";
-import { assertEquals } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { withStoredSite } from "./stored-site.test-helpers.ts";
 
 const page = (name: string) => `export default function Page() { return <p>Page ${name}</p>; }`;
+const LAYOUT = {
+  "app/layout.tsx":
+    "export default function Layout({ children }) { return <html><body>{children}</body></html>; }",
+};
 const FILES: Record<"app" | "pages", Record<string, string>> = {
   app: {
-    "app/layout.tsx":
-      "export default function Layout({ children }) { return <html><body>{children}</body></html>; }",
+    ...LAYOUT,
     "app/page.tsx": page("home"),
     "app/guide/page.tsx": page("guide"),
     "app/guide/layout.tsx": "export default ({ children }) => <section>{children}</section>;",
@@ -17,6 +20,8 @@ const FILES: Record<"app" | "pages", Record<string, string>> = {
     "app/_parts/page.tsx": page("parts"),
     "app/items/[id]/page.tsx": page("item"),
     "app/text/page.mdx": "# Page text",
+    "app/error/index.tsx": page("failure"),
+    "app/start/index.tsx": page("start"),
   },
   pages: {
     "pages/index.tsx": page("home"),
@@ -29,6 +34,8 @@ const FILES: Record<"app" | "pages", Record<string, string>> = {
 };
 const OTHER_FILES = {
   "components/card.snippet.mdx": "# Page snippet",
+  ".veryfront/chat.mdx": "# Page chat",
+  ".veryfront/help/index.mdx": "# Page help",
   "lib/data.ts": 'export const name = "Page data";',
   "public/files/note.txt": "Page note",
 };
@@ -69,6 +76,26 @@ const dataAddresses = (name: string) => [
 ];
 
 describe("a page opens only at its own address", () => {
+  it("opens a page of its own for the name index", async () => {
+    const home = { "app/page.tsx": page("home") };
+    for (
+      const [name, segment, others] of [
+        ["one", "[id]", {}],
+        ["all", "[[...id]]", {}],
+        ["one-home", "[id]", home],
+        ["own-home", "index", home],
+      ] as const
+    ) {
+      const files = { ...LAYOUT, ...others, [`app/${segment}/page.tsx`]: page("item") };
+      const site = { name, router: "app", environment: "production", files } as const;
+      await withStoredSite(site, async (request) => {
+        const response = await request("/index");
+        assertEquals(response.status, 200, segment);
+        assertStringIncludes(await response.text(), "Page item");
+      });
+    }
+  });
+
   for (const router of ["app", "pages"] as const) {
     for (const environment of ["production", "preview"] as const) {
       it(`${router} router, ${environment}`, async () => {
@@ -105,7 +132,7 @@ describe("a page opens only at its own address", () => {
               ["/guide//", "/guide/"],
               ["/index", "/"],
               ["/index/", "/"],
-              ["//index?a=1", "/?a=1"],
+              ["//index?a=1", "/index?a=1"],
               ["/files//note.txt", "/files/note.txt"],
             ] as const
           ) {
@@ -133,10 +160,23 @@ describe("a page opens only at its own address", () => {
             assertEquals(await opens(`/items/${name}`), "Page item", name);
             assertEquals(await opens(`/_veryfront/data/items/${name}.json`), "Page item", name);
           }
+          if (router === "pages" && environment === "preview") {
+            assertEquals(await opens("/.veryfront/chat"), "Page chat");
+            assertEquals(await opens("/.veryfront/help"), "Page help");
+            assertEquals(await opens("/.veryfront/help/index"), false);
+            assertEquals(await opens("/.veryfront/chat.js"), false);
+            assertEquals(await opens("/.veryfront/chat.mdx"), false);
+          }
           if (router === "pages") assertEquals(await opens("/docs"), "Page docs");
           if (router === "app") {
             assertEquals(await opens("/_veryfront/rsc/render/guide"), "Page guide");
             assertEquals(await opens("/_veryfront/rsc/stream/x?page=/guide"), "Page guide");
+            assertEquals(await opens("/_veryfront/rsc/stream/x?page=/guide%5C"), false);
+            assertEquals(await opens("/_veryfront/rsc/stream/x?page=%5Cguide"), false);
+            for (const [name, shown] of [["error", "failure"], ["start", "start"]]) {
+              assertEquals(await opens(`/${name}`), `Page ${shown}`, name);
+              assertEquals(await opens(`/_veryfront/rsc/render/${name}`), `Page ${shown}`, name);
+            }
           }
         });
       });

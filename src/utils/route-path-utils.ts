@@ -326,8 +326,9 @@ export function isOrganizingDirectory(name: string): boolean {
 
 /** File stems, from the app directory, that hold the App Router page of an address. */
 export function getAppPageStems(slug: string): string[] {
-  if (slug === "") return ["page", ""];
+  if (slug === "") return ["page", "", "index"];
   const segments = slug.split("/");
   if (segments.some(isOrganizingDirectory)) return [];
-  return APP_ROLE_FILE_NAMES.has(segments.at(-1)!) ? [`${slug}/page`] : [`${slug}/page`, slug];
+  const flat = APP_ROLE_FILE_NAMES.has(segments.at(-1)!) ? [] : [slug];
+  return [`${slug}/page`, ...flat, `${slug}/index`];
 }
