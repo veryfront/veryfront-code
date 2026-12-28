@@ -1218,7 +1218,7 @@ function isInert(value: unknown, isBinding = (_name: string): boolean => true): 
       return parts(isNode(node.body) ? node.body.members : node.members);
     case "TSEnumMember":
       // The value also becomes a key, which can run code of an object.
-      return !isNode(node.initializer) || /Literal$/.test(node.initializer.type) &&
+      return !isNode(node.initializer) || node.initializer.type.endsWith("Literal") &&
           isInert(node.initializer);
     default:
       // Types and index signatures are erased.
