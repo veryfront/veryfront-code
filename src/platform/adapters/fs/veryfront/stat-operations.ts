@@ -1039,7 +1039,12 @@ export class StatOperations extends VeryfrontOperationsBase {
         sawSuccessfulSearch = true;
         this.apiSearchCircuitBreaker.recordSuccess();
 
-        const normalizedMatches = this.normalizeMatchedPaths(matches);
+        const matchedPaths = this.normalizeMatchedPaths(matches);
+        // The search reads a glob character in the name as a wildcard. A file name is literal.
+        const literalPrefix = pattern.replace(/\*$/, "");
+        const normalizedMatches = /[*?]/.test(normalizedPath)
+          ? matchedPaths.filter((match) => match.path.startsWith(literalPrefix))
+          : matchedPaths;
         const selected = selectMatch(normalizedMatches, pattern);
         if (selected.found) return selected.path;
         if (selected.exact) continue;

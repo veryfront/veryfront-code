@@ -1271,6 +1271,25 @@ describe("StatOperations", () => {
     assertEquals(await request("token-b", "components/private.tsx"), true);
     assertEquals(searchedTokens, ["token-b"]);
   });
+  it("does not resolve a name with a glob character to another file", async () => {
+    const files = ["pages/docs/intro.tsx", "pages/a*b.tsx"].map((path) => makeFile(path));
+    // The API reads `*` as any characters.
+    const searchFiles = (pattern: string) => {
+      const source = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*");
+      return Promise.resolve(files.filter((file) => new RegExp(`^${source}$`).test(file.path)));
+    };
+    const statOps = createStatOps(
+      createMockClient({ listAllFiles: () => Promise.resolve(files), searchFiles }),
+      new PathNormalizer(),
+    );
+
+    for (const name of ["pages/docs/*tro", "pages/*tro", "*tro", "pages/*tro.tsx"]) {
+      assertEquals(await statOps.resolveFile(name), null, name);
+    }
+    assertEquals(await statOps.resolveFile("pages/docs/intro"), "pages/docs/intro.tsx");
+    assertEquals(await statOps.resolveFile("pages/a*b"), "pages/a*b.tsx");
+  });
+
   describe("class", () => {
     it("should export StatOperations class", () => {
       assertExists(StatOperations);
