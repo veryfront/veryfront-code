@@ -210,27 +210,29 @@ describe("VeryfrontFSAdapter", () => {
   });
 
   describe("published config file", () => {
-    const openRelease = async (files: Array<{ path: string; content: string }>) => {
-      const adapter = createAdapter({
-        veryfront: {
-          apiBaseUrl: "https://api.example.com",
-          apiToken: "test-token",
-          projectSlug: "test-project",
-          cache: { enabled: true, ttl: 60_000 },
-        },
-      });
+    const openRelease = async (listed: string[], releaseId = "rel_1") => {
+      const adapter = createAdapter();
       const internals = adapter as unknown as {
-        initialized: boolean;
-        contentContext: unknown;
+        client: {
+          initialize(): Promise<void>;
+          getProjectSlug(): string;
+          getProjectId(): string;
+          getCachedProject(): { provider: string; layout: string };
+          listPublishedFiles(): Promise<Array<{ path: string; content: string }>>;
+        };
         readOps: { readTextFile(path: string): Promise<string> };
       };
-      internals.initialized = true;
-      internals.contentContext = {
-        sourceType: "release",
-        projectSlug: "test-project",
-        releaseId: "rel_1",
-      };
-      seedCachedFiles(adapter, files);
+      const { client } = internals;
+      client.initialize = () => Promise.resolve();
+      client.getProjectSlug = () => "test-project";
+      client.getProjectId = () => "project-123";
+      client.getCachedProject = () => ({ provider: "veryfront", layout: "default" });
+      client.listPublishedFiles = () =>
+        Promise.resolve(listed.map((path) => ({ path, content: "" })));
+      const release = { sourceType: "release", projectSlug: "test-project" } as const;
+      adapter.setContentContext({ ...release, releaseId: "rel_1" });
+      await adapter.initialize();
+      adapter.setContentContext({ ...release, releaseId });
       let reads = 0;
       internals.readOps.readTextFile = () => {
         reads++;
@@ -242,13 +244,18 @@ describe("VeryfrontFSAdapter", () => {
     };
 
     it("is read twice and then refused when the release lists it", async () => {
-      const { reads, error } = await openRelease([{ path: "veryfront.config.ts", content: "" }]);
+      const { reads, error } = await openRelease(["veryfront.config.ts"]);
       assertEquals([reads, error.status, error.cause], [2, 502, undefined]);
     });
 
     it("is missing when the release doesn't list it", async () => {
-      const { reads, error } = await openRelease([{ path: "pages/index.tsx", content: "" }]);
+      const { reads, error } = await openRelease(["pages/index.tsx"]);
       assertEquals([reads, error.code], [1, "ENOENT"]);
+    });
+
+    it("isn't judged by the list of another release", async () => {
+      const { reads, error } = await openRelease(["pages/index.tsx"], "rel_2");
+      assertEquals([reads, error.status], [2, 502]);
     });
   });
 

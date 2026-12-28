@@ -130,6 +130,8 @@ async function open(
         clearConfigCache();
         cache = new ProjectDiscoveryCache();
         elapsed += 6 * 60_000;
+        // The cache doesn't follow the clock above.
+        await new Promise((resolve) => setTimeout(resolve, 10));
         for (const state of after) {
           api = state;
           results.push(await request());
@@ -163,17 +165,17 @@ describe("hosted project config", () => {
     assertEquals(results, [OWN, OWN]);
   });
 
-  it("stays absent for a release without a config file", async () => {
-    const broken: Api = { list: fails(404), file: fails(404) };
-    const { results, calls } = await open("production", without, without);
-    assertEquals(results, [DEFAULTS, DEFAULTS]);
+  for (const status of [404, 500]) {
+    it(`stays absent for a release without one while the file list answers ${status}`, async () => {
+      const broken: Api = { list: fails(status), file: fails(404) };
+      const { results } = await open("production", without, broken, without);
+      assertEquals(results, [DEFAULTS, DEFAULTS, DEFAULTS]);
+    });
+  }
+
+  it("asks only for the file list when a release has no config file", async () => {
+    const { calls } = await open("production", without, without);
     assertEquals(calls.map((path) => path.split("/").at(-1)), ["files"]);
-    // Without a list nobody can tell, so the defaults have to wait.
-    assertEquals((await open("production", without, broken, without)).results, [
-      DEFAULTS,
-      REFUSED,
-      DEFAULTS,
-    ]);
   });
 
   it("follows a config file that is added to or deleted from a Preview", async () => {

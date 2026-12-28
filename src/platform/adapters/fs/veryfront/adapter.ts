@@ -114,6 +114,7 @@ function sourceObservationDescriptor(value: unknown) {
 const SourceObservationBufferCompare = Buffer.compare;
 const SourceObservationBufferFrom = Buffer.from;
 const ArrayPrototypeSome = Array.prototype.some;
+const ArrayPrototypeFilter = Array.prototype.filter;
 const IntrinsicReflectApply = Reflect.apply;
 const IntrinsicPerformance = performance;
 const PerformanceNow = IntrinsicPerformance.now;
@@ -909,6 +910,12 @@ interface VerifiedListingRead {
   listing: SourceListingStart;
 }
 
+function includesPath(paths: readonly string[], path: string): boolean {
+  return IntrinsicReflectApply(ArrayPrototypeSome, paths, [
+    (candidate: string) => candidate === path,
+  ]) === true;
+}
+
 function toSnapshotProjectPath(file: SourceSnapshotFile): string | undefined {
   const path = getOwnSourceSnapshotValue(file, "path");
   return typeof path === "string" ? normalizeSourceSnapshotRetainPath(path) : undefined;
@@ -1131,6 +1138,11 @@ export class VeryfrontFSAdapter implements FSAdapter {
   /** Last successful source check and generation of the materialized snapshot. */
   private sourceSnapshotCheckedAt = 0;
   #sourceSnapshotVersion = nextSourceSnapshotGeneration();
+  /**
+   * The config files in the last complete list of a release. A release's files
+   * never change, so this holds after the list itself has expired.
+   */
+  #releaseConfig?: { releaseId: string; configPaths: readonly string[] };
   #sourceRevision?: { cacheKey: string; version: number; dataGeneration: number; etag: string };
   #sourceSnapshotIdentity: string | undefined;
   #sourceSnapshotFiles: SourceSnapshotFile[] | undefined;
@@ -1245,7 +1257,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
     return `${this.apiBaseUrl}|${this.#getSourceSnapshotIdentity(context)}`;
   }
 
-  #fetchSourceListing(
+  async #fetchSourceListing(
     context: ResolvedContentContext,
     signal?: AbortSignal,
     revalidateKey?: string,
@@ -1258,13 +1270,23 @@ export class VeryfrontFSAdapter implements FSAdapter {
         revision.dataGeneration === this.#reservedDataGeneration && this.#sourceSnapshotFiles
       ? { etag: revision.etag, files: this.#sourceSnapshotFiles }
       : undefined;
-    return fetchSourceListingForContext(
+    const listing = await fetchSourceListingForContext(
       this.client,
       context,
       this.#getSourceContentKey(context),
       signal,
       previous,
     );
+    if (context.sourceType !== "branch" && context.releaseId) {
+      const configPaths = IntrinsicReflectApply(ArrayPrototypeFilter, VERYFRONT_CONFIG_FILES, [
+        (configPath: string) =>
+          IntrinsicReflectApply(ArrayPrototypeSome, listing.files, [
+            (file: SourceSnapshotFile) => toSnapshotProjectPath(file) === configPath,
+          ]),
+      ]) as string[];
+      this.#releaseConfig = { releaseId: context.releaseId, configPaths };
+    }
+    return listing;
   }
 
   /**
@@ -2040,42 +2062,30 @@ export class VeryfrontFSAdapter implements FSAdapter {
    * read alone would replace the project's own config with the defaults.
    */
   async #readPublishedConfig<T>(path: string, read: () => Promise<T>): Promise<T> {
+    const releaseId = this.getEffectiveContentContext()?.releaseId;
+    const configPath = this.normalizer.normalize(path);
+    // Only a read may load the first list, so ask again after each one.
+    const isAbsent = () =>
+      this.#releaseConfig !== undefined && this.#releaseConfig.releaseId === releaseId &&
+      !includesPath(this.#releaseConfig.configPaths, configPath);
     try {
       return await read();
     } catch (error) {
-      const context = this.getEffectiveContentContext();
-      const configPath = this.normalizer.normalize(path);
       if (
-        !context || context.sourceType === "branch" || !isNotFoundLikeError(error) ||
-        !IntrinsicReflectApply(ArrayPrototypeSome, VERYFRONT_CONFIG_FILES, [
-          (candidate: string) => candidate === configPath,
-        ])
+        !releaseId || !isNotFoundLikeError(error) ||
+        !includesPath(VERYFRONT_CONFIG_FILES, configPath) || isAbsent()
       ) {
         throw error;
       }
-
-      const files = (await this.getCachedFileListAsync<{ path: string }>(
-        "No file list for a published config read",
-        "Published config file list",
-        "published-config-miss",
-        { waitForWarmup: true, contentContext: context },
-      ))?.files;
-      const isListed = files && IntrinsicReflectApply(ArrayPrototypeSome, files, [
-        (file: { path: string }) => file.path === configPath,
-      ]);
-      if (isListed === false) throw error;
-      if (isListed) {
-        try {
-          return await read();
-        } catch (retryError) {
-          if (!isNotFoundLikeError(retryError)) throw retryError;
-        }
+      try {
+        return await read();
+      } catch (retryError) {
+        if (!isNotFoundLikeError(retryError) || isAbsent()) throw retryError;
       }
       logger.error("Published config could not be read", {
         projectSlug: this.projectSlug,
-        releaseId: context.releaseId,
+        releaseId,
         configPath,
-        isListed: isListed === true,
       });
       // Without the 404 as its cause: callers take that for a missing config.
       throw NETWORK_ERROR.create({ detail: `Could not read ${configPath}` });
