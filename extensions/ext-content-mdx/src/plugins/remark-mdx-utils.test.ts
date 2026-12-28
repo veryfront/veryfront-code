@@ -120,6 +120,38 @@ describe("remark-mdx-utils", () => {
   });
 
   describe("remarkCodeBlocks", () => {
+    it("keeps large code fences as plain code with their metadata", () => {
+      const value = "<script ".repeat(100000);
+      const tree = createTree(createCode("html", value, "{1-3}"));
+      remarkCodeBlocks()(tree);
+      const code = tree.children[0] as Code & {
+        data: { hProperties: { className: string[]; "data-line-numbers": string } };
+      };
+      assertEquals(code.value, value);
+      assertEquals(code.data.hProperties.className, ["language-html", "no-highlight"]);
+      assertEquals(code.data.hProperties["data-line-numbers"], "1-3");
+    });
+
+    it("bounds cumulative highlighting and resets its budget for each document", () => {
+      const value = "x".repeat(16 * 1024);
+      const transform = remarkCodeBlocks();
+      const tree = createTree(...Array.from({ length: 5 }, () => createCode("html", value)));
+      transform(tree);
+      const classes = tree.children.map((node) =>
+        (node as Code & { data: { hProperties: { className: string[] } } }).data.hProperties
+          .className
+      );
+      assertEquals(classes.slice(0, 4), Array.from({ length: 4 }, () => ["language-html"]));
+      assertEquals(classes[4], ["language-html", "no-highlight"]);
+      const next = createTree(createCode("html", value));
+      transform(next);
+      assertEquals(
+        (next.children[0] as Code & { data: { hProperties: { className: string[] } } }).data
+          .hProperties.className,
+        ["language-html"],
+      );
+    });
+
     it("adds language class", () => {
       const tree = createTree(createCode("javascript", "const x = 1"));
 

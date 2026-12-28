@@ -1057,6 +1057,35 @@ it("ApiCacheBackend reports deadline timing for a stalled entry body without req
   }
 });
 
+it("ApiCacheBackend surfaces a pattern delete 503 and accepts a later successful invalidation", async () => {
+  const { ApiCacheBackend } = await importBackend();
+  let requests = 0;
+  installMockFetch((_url, init) => {
+    assertEquals(init?.method, "DELETE");
+    requests++;
+    return Promise.resolve(
+      requests === 1
+        ? Response.json({ slug: "service-unavailable" }, { status: 503 })
+        : Response.json({ ok: true }),
+    );
+  });
+  try {
+    const cache = new ApiCacheBackend({
+      apiBaseUrl: "https://93.184.216.34",
+      apiToken: "test-explicit-token",
+      circuitBreakerName: "api-cache-invalidation-503-test",
+    });
+    await inProject("project-123", async () => {
+      await assertRejects(() => cache.delByPattern("dir:*"), Error, "HTTP 503");
+      assertEquals(requests, 1);
+      assertEquals(await cache.delByPattern("dir:*"), 0);
+      assertEquals(requests, 2);
+    });
+  } finally {
+    restoreMockFetch();
+  }
+});
+
 it("ApiCacheBackend del-pattern timeouts do not open the read breaker", async () => {
   const { ApiCacheBackend } = await importBackend();
   const reads: string[] = [];

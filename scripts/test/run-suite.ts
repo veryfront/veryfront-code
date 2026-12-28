@@ -111,8 +111,7 @@ const RUN_STREAM_PREVIEW_CONTEXT =
   "tests/integration/semantic-unit-boundary/internal-agents/run-stream-preview-context.test.ts";
 const RUNTIME_PATTERNS = {
   node: [
-    "tests/integration/server/installed-http-application-surfaces.test.ts",
-    "tests/integration/server/installed-http-application-rsc.test.ts",
+    "tests/integration/server/installed-http-application-*.test.ts",
     "src/**/*.test.ts",
     "tests/integration/runtime/compat/react-paths.test.ts",
     "tests/integration/runtime/compat/renderer-peer-cache.test.ts",

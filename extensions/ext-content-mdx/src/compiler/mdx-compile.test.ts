@@ -1,4 +1,4 @@
-import { assertEquals, assertExists } from "@std/assert";
+import { assertEquals, assertExists, assertRejects } from "@std/assert";
 import { describe, it } from "@std/testing/bdd";
 import { compileMdx } from "./mdx-compile.ts";
 
@@ -111,5 +111,57 @@ describe("compileMdx frontmatter binding", () => {
     const evaluate = new Function(result.compiledCode);
     const mod = evaluate({ ...runtime, baseUrl: "file:///tmp/" });
     assertEquals(collectText(mod.default({})), "Questions");
+  });
+});
+
+describe("compileMdx code fences", () => {
+  it("preserves a large HTML sample without token expansion", async () => {
+    const sample = "<script ".repeat(6000);
+    const { code, text } = await compileAndRender("```html\n" + sample + "\n```");
+    assertEquals(text, sample + "\n");
+    assertEquals(code.includes("no-highlight"), true);
+    assertEquals(code.length < sample.length * 2, true);
+  });
+});
+
+describe("compileMdx source bounds", () => {
+  it("preserves source at the character boundary", async () => {
+    const source = "x".repeat(262144);
+    const { text } = await compileAndRender(source);
+    assertEquals(text, source);
+  });
+
+  it("refuses dense trees even when source fits the character boundary", async () => {
+    await assertRejects(
+      () =>
+        compileMdx({ mode: "production", projectDir: "/project", content: "`a` ".repeat(15000) }),
+      Error,
+      "MDX document exceeds 25000 nodes",
+    );
+  });
+
+  it("refuses source past the character boundary before parsing", async () => {
+    await assertRejects(
+      () => compileMdx({ mode: "production", projectDir: "/project", content: "x".repeat(262145) }),
+      Error,
+      "MDX source exceeds 262144 characters",
+    );
+  });
+});
+
+describe("compileMdx reference pages", () => {
+  it("preserves a 200 KB reference page with links and inline code", async () => {
+    const paragraph =
+      "Read the [guide](https://example.org/guide) and use `example` for details.\n\n";
+    const content = paragraph.repeat(Math.ceil(200000 / paragraph.length));
+    const result = await compileMdx({ mode: "production", projectDir: "/project", content });
+    assertEquals(result.compiledCode.includes("example.org/guide"), true);
+  });
+
+  it("preserves a 1500-row four-column reference table", async () => {
+    const content = "| A | B | C | D |\n| - | - | - | - |\n" +
+      "| one | two | three | four |\n".repeat(1500);
+    const result = await compileMdx({ mode: "production", projectDir: "/project", content });
+    assertEquals(result.compiledCode.includes("three"), true);
   });
 });

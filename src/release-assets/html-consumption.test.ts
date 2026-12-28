@@ -2,7 +2,6 @@ import "#veryfront/schemas/_test-setup.ts";
 
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
-import { getHostEnv, setEnv } from "#veryfront/platform/compat/process.ts";
 import {
   finalizeRequestProfiling,
   resetRequestProfiles,
@@ -20,10 +19,7 @@ import {
   getReadyManifestForRenderAsync,
   registerManifestFetcherForRelease,
 } from "./manifest-cache.ts";
-import {
-  RELEASE_ASSET_MANIFEST_ENV_FLAG,
-  RELEASE_ASSET_MANIFEST_SCHEMA_VERSION,
-} from "./constants.ts";
+import { RELEASE_ASSET_MANIFEST_SCHEMA_VERSION } from "./constants.ts";
 import type { ReleaseAssetManifest } from "./manifest-schema.ts";
 
 const MOD_HASH = "a".repeat(64);
@@ -143,34 +139,17 @@ describe("html consumption helpers", () => {
 });
 
 describe("manifest cache gating", () => {
-  const originalFlag = getHostEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG);
-
   afterEach(() => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, originalFlag ?? "");
     Deno.env.delete("VERYFRONT_ENABLE_SERVER_TIMING");
     clearReleaseAssetManifestCache();
     resetRequestProfiles();
   });
 
-  it("returns null when the flag is off (byte-identical fallback)", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "");
-    let fetchCount = 0;
-    registerManifestFetcherForRelease("r", () => {
-      fetchCount++;
-      return Promise.resolve(readyManifestResponse());
-    });
-    assertEquals(getReadyManifestForRender("r"), null);
-    await Promise.resolve();
-    assertEquals(fetchCount, 0, "a disabled flag must not reach the control plane");
-  });
-
   it("returns null when no fetcher is registered", () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     assertEquals(getReadyManifestForRender("r"), null);
   });
 
   it("marks the no-fetcher fallback reason during profiled async reads", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     Deno.env.set("VERYFRONT_ENABLE_SERVER_TIMING", "1");
 
     const record = await runWithRequestProfiling(
@@ -185,7 +164,6 @@ describe("manifest cache gating", () => {
   });
 
   it("marks ready manifest fetches during profiled async reads", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     Deno.env.set("VERYFRONT_ENABLE_SERVER_TIMING", "1");
     registerManifestFetcherForRelease("r", () => Promise.resolve(readyManifestResponse()));
 
@@ -201,7 +179,6 @@ describe("manifest cache gating", () => {
   });
 
   it("rejects partial manifests even when they include a manifest body", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     Deno.env.set("VERYFRONT_ENABLE_SERVER_TIMING", "1");
     registerManifestFetcherForRelease(
       "r",
@@ -222,7 +199,6 @@ describe("manifest cache gating", () => {
   });
 
   it("marks manifest fetch failures during profiled async reads", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     Deno.env.set("VERYFRONT_ENABLE_SERVER_TIMING", "1");
     registerManifestFetcherForRelease("r", () => Promise.reject(new Error("boom")));
 
@@ -238,7 +214,6 @@ describe("manifest cache gating", () => {
   });
 
   it("caches a ready manifest after a background fetch", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     let resolveFetch: () => void = () => {};
     const gate = new Promise<void>((r) => (resolveFetch = r));
     registerManifestFetcherForRelease("r", async () => {
@@ -257,7 +232,6 @@ describe("manifest cache gating", () => {
   });
 
   it("awaits a ready manifest on the first async read", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     registerManifestFetcherForRelease("r", () => Promise.resolve(readyManifestResponse()));
 
     const ready = await getReadyManifestForRenderAsync("r");
@@ -267,7 +241,6 @@ describe("manifest cache gating", () => {
   });
 
   it("dedupes concurrent async ready-manifest reads", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     let resolveFetch: () => void = () => {};
     const gate = new Promise<void>((resolve) => (resolveFetch = resolve));
     let fetchCount = 0;
@@ -291,7 +264,6 @@ describe("manifest cache gating", () => {
   });
 
   it("revalidates cached non-ready entries on awaited refresh reads", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     let now = 1_000;
     const originalDateNow = Date.now;
     Date.now = () => now;
@@ -323,7 +295,6 @@ describe("manifest cache gating", () => {
   });
 
   it("ignores stale in-flight manifest fetches after the cache is cleared", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     const firstHash = "a".repeat(64);
     const secondHash = "b".repeat(64);
     let resolveFirst: () => void = () => {};
@@ -368,7 +339,6 @@ describe("manifest cache gating", () => {
   });
 
   it("refreshes cached ready manifests so same-release rebuilds are discovered", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     const firstHash = "a".repeat(64);
     const secondHash = "b".repeat(64);
     let now = 1_000;
@@ -421,7 +391,6 @@ describe("manifest cache gating", () => {
 
   for (const invalidatingRefresh of invalidatingRefreshes) {
     it(`evicts a cached ready manifest after ${invalidatingRefresh.name}`, async () => {
-      setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
       let now = 1_000;
       const originalDateNow = Date.now;
       Date.now = () => now;
@@ -452,7 +421,6 @@ describe("manifest cache gating", () => {
   }
 
   it("throttles failed ready-manifest revalidation while serving the stale ready manifest", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     let now = 1_000;
     const originalDateNow = Date.now;
     Date.now = () => now;

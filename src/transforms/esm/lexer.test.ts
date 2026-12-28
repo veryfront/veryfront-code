@@ -211,3 +211,41 @@ const url = "https://example.com/api";
     });
   });
 });
+
+describe("large import lists", () => {
+  it("parses and rewrites a large HTTP import list within one second per pass", async () => {
+    await initLexer();
+    const count = 16000;
+    const code = Array.from(
+      { length: count },
+      (_, i) => `import "https://example.test/modules/component-${i}.js";`,
+    ).join("\n");
+    let started = performance.now();
+    const imports = await parseImports(code);
+    assertEquals(imports.length, count);
+    assertEquals(imports[count - 1]!.n, `https://example.test/modules/component-${count - 1}.js`);
+    assertEquals(performance.now() - started < 1000, true, "HTTP import parsing stays bounded");
+    started = performance.now();
+    const rewritten = await replaceSpecifiers(
+      code,
+      (specifier) => specifier.replace("example.test", "cdn.test"),
+    );
+    assertEquals(rewritten, code.replaceAll("example.test", "cdn.test"));
+    assertEquals(performance.now() - started < 1000, true, "HTTP import rewriting stays bounded");
+  });
+});
+
+it("rewrites nested import statements in callback order with the outer edit taking precedence", async () => {
+  const code = `const p = import("react", { with: { type: import("react-dom") } });`;
+  const order: string[] = [];
+  const result = await rewriteImports(code, (imp) => {
+    order.push(imp.n!);
+    return imp.n === "react" ? "Promise.resolve(null)" : `import("other")`;
+  });
+  assertEquals(order, ["react-dom", "react"]);
+  assertEquals(result, "const p = Promise.resolve(null);");
+  assertEquals(
+    await rewriteImports(code, (imp) => imp.n === "react" ? null : `import("other")`),
+    `const p = import("react", { with: { type: import("other") } });`,
+  );
+});

@@ -1143,8 +1143,7 @@ async function collectLegacyTestFiles(
 async function legacyRuntimeFiles(runtime: "node" | "bun"): Promise<string[]> {
   const patterns = runtime === "node"
     ? [
-      "tests/integration/server/installed-http-application-surfaces.test.ts",
-      "tests/integration/server/installed-http-application-rsc.test.ts",
+      "tests/integration/server/installed-http-application-*.test.ts",
       "src/**/*.test.ts",
       "tests/integration/runtime/compat/react-paths.test.ts",
       "tests/integration/runtime/compat/renderer-peer-cache.test.ts",

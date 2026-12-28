@@ -6741,10 +6741,6 @@ describe("manifest fetcher registry (B1 multi-project isolation)", () => {
       return null;
     });
 
-    // Simulate enabling the flag and triggering fetches.
-    const origEnv = Deno.env.get("VERYFRONT_RELEASE_ASSET_MANIFEST");
-    Deno.env.set("VERYFRONT_RELEASE_ASSET_MANIFEST", "1");
-
     const { getReadyManifestForRender } = await import("./manifest-cache.ts");
     getReadyManifestForRender("rel-A");
     getReadyManifestForRender("rel-B");
@@ -6759,7 +6755,6 @@ describe("manifest fetcher registry (B1 multi-project isolation)", () => {
     assertEquals(calls.filter((c) => c === "fetcher-A").length, 1);
     assertEquals(calls.filter((c) => c === "fetcher-B").length, 1);
 
-    Deno.env.set("VERYFRONT_RELEASE_ASSET_MANIFEST", origEnv ?? "");
     clearReleaseAssetManifestCache();
   });
 });
