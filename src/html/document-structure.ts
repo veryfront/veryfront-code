@@ -42,6 +42,7 @@ const TEXT_ELEMENTS = new Set([
   "title",
   "xmp",
 ]);
+const FOREIGN_ELEMENTS = new Set(["math", "svg"]);
 /** End tags that start an empty body when none was opened. */
 const BODY_END_TAGS = new Set(["body", "br", "html"]);
 const MARKUP = /<[a-z/!?]/gi;
@@ -69,6 +70,20 @@ function skipTo(html: string, from: number, character: RegExp): number {
   return index;
 }
 
+/** Read the attribute value at `from`, or nothing if its quote never closes. */
+function readAttributeValue(
+  html: string,
+  from: number,
+): { readonly value: string; readonly end: number } | undefined {
+  const quote = html[from];
+  if (quote !== '"' && quote !== "'") {
+    const end = skipTo(html, from, ATTRIBUTE_VALUE_END);
+    return { value: html.slice(from, end), end };
+  }
+  const end = html.indexOf(quote, from + 1);
+  return end < 0 ? undefined : { value: html.slice(from + 1, end), end: end + 1 };
+}
+
 /**
  * End of the tag whose name ends at `from`, or -1. Only attribute values can be
  * quoted. The attributes are added to `attributes`, without decoding them.
@@ -78,21 +93,15 @@ function readTagEnd(html: string, from: number, attributes?: Map<string, string>
   while (index < html.length) {
     const start = skipTo(html, index, NOT_SPACE_OR_SLASH);
     if (html[start] === ">") return start + 1;
-    index = skipTo(html, start + 1, ATTRIBUTE_NAME_END);
-    const name = toAsciiLowerCase(html.slice(start, index));
+    const nameEnd = skipTo(html, start + 1, ATTRIBUTE_NAME_END);
+    const name = toAsciiLowerCase(html.slice(start, nameEnd));
+    index = skipTo(html, nameEnd, NOT_SPACE);
     let value = "";
-    index = skipTo(html, index, NOT_SPACE);
     if (html[index] === "=") {
-      index = skipTo(html, index + 1, NOT_SPACE);
-      const quote = html[index];
-      const quoted = quote === '"' || quote === "'";
-      const valueStart = quoted ? index + 1 : index;
-      index = quoted
-        ? html.indexOf(quote, valueStart)
-        : skipTo(html, valueStart, ATTRIBUTE_VALUE_END);
-      if (index < 0) return -1;
-      value = html.slice(valueStart, index);
-      if (quoted) index++;
+      const attribute = readAttributeValue(html, skipTo(html, index + 1, NOT_SPACE));
+      if (!attribute) return -1;
+      value = attribute.value;
+      index = attribute.end;
     }
     if (attributes && !attributes.has(name)) attributes.set(name, value);
   }
@@ -179,25 +188,56 @@ function readMarkup(html: string, start: number, isForeign: boolean): Tag | numb
   return { name, isEnd, isSelfClosing, attributes: Object.fromEntries(attributes), start, end };
 }
 
+/** Number of open elements after a start or end tag of that element. */
+function depthAfter(tag: Tag, depth: number): number {
+  return Math.max(0, depth + (tag.isEnd ? -1 : 1));
+}
+
 /** Find the end tag of the body whose content starts at `from`. */
 function findBodyEnd(html: string, from: number): number | undefined {
   let templates = 0;
   let foreign = 0;
-  for (let index = findMarkup(html, from); index < html.length;) {
+  let index = findMarkup(html, from);
+  while (index < html.length) {
     const tag = readMarkup(html, index, foreign > 0);
     if (tag === undefined) return undefined;
-    if (typeof tag !== "number") {
-      const change = tag.isEnd ? -1 : 1;
-      if (tag.name === "template") {
-        templates = Math.max(0, templates + change);
-      } else if ((tag.name === "svg" || tag.name === "math") && !tag.isSelfClosing) {
-        foreign = Math.max(0, foreign + change);
-      } else if (tag.name === "body" && tag.isEnd && templates === 0) {
-        return tag.start;
-      }
+    if (typeof tag === "number") {
+      index = findMarkup(html, tag);
+      continue;
     }
-    index = findMarkup(html, typeof tag === "number" ? tag : tag.end);
+    if (tag.name === "body" && tag.isEnd && templates === 0) return tag.start;
+    if (tag.name === "template") templates = depthAfter(tag, templates);
+    if (FOREIGN_ELEMENTS.has(tag.name) && !tag.isSelfClosing) foreign = depthAfter(tag, foreign);
+    index = findMarkup(html, tag.end);
   }
+  return undefined;
+}
+
+interface HeadState {
+  readonly elements: DocumentHeadElement[];
+  hasHead: boolean;
+  end: number | undefined;
+  templates: number;
+}
+
+/** Add a tag before the body to `head`. Returns where the body starts if the tag starts it. */
+function readHeadTag(head: HeadState, tag: Tag): number | undefined {
+  const { name, isEnd, attributes, start, end } = tag;
+  if (name === "template") {
+    head.templates = depthAfter(tag, head.templates);
+    return undefined;
+  }
+  if (head.templates > 0) return undefined;
+  if (name === "head") {
+    head.hasHead = true;
+    if (isEnd) head.end ??= start;
+    return undefined;
+  }
+  if (isEnd) return BODY_END_TAGS.has(name) ? start : undefined;
+  if (name === "html") return undefined;
+  if (name === "body") return end;
+  if (!HEAD_ELEMENTS.has(name)) return start;
+  if (head.end === undefined) head.elements.push({ tagName: name, attributes, start, end });
   return undefined;
 }
 
@@ -207,54 +247,40 @@ function findBodyEnd(html: string, from: number): number | undefined {
  * element that does not belong in the head ends it, as it does in a browser.
  */
 export function readDocumentStructure(html: string): DocumentStructure {
-  const headElements: DocumentHeadElement[] = [];
-  let hasHead = false;
-  let headEnd: number | undefined;
-  let templates = 0;
-  // A byte order mark can only start the document.
-  let index = html.startsWith("\ufeff") ? 1 : 0;
-
+  const head: HeadState = { elements: [], hasHead: false, end: undefined, templates: 0 };
   const withBody = (contentEnd: number, bodyStart: number): DocumentStructure => ({
-    hasHead,
-    headEnd: headEnd ?? contentEnd,
+    hasHead: head.hasHead,
+    headEnd: head.end ?? contentEnd,
     bodyStart,
     bodyEnd: findBodyEnd(html, bodyStart),
-    headElements,
+    headElements: head.elements,
   });
 
+  // A byte order mark can only start the document.
+  let index = html.startsWith("\ufeff") ? 1 : 0;
   while (index < html.length) {
     const start = findMarkup(html, index);
-    if (templates === 0) {
-      const text = skipTo(html, index, NOT_SPACE);
-      if (text < start) return withBody(text, text);
-    }
-    const tag = start < html.length ? readMarkup(html, start, false) : undefined;
+    const text = head.templates > 0 ? start : skipTo(html, index, NOT_SPACE);
+    if (text < start) return withBody(text, text);
+
+    const tag = readMarkup(html, start, false);
     if (tag === undefined) break;
     if (typeof tag === "number") {
       index = tag;
       continue;
     }
+    const bodyStart = readHeadTag(head, tag);
+    if (bodyStart !== undefined) return withBody(start, bodyStart);
     index = tag.end;
-
-    if (tag.name === "template") {
-      templates = Math.max(0, templates + (tag.isEnd ? -1 : 1));
-    } else if (templates > 0 || (tag.name === "html" && !tag.isEnd)) {
-      continue;
-    } else if (tag.name === "head") {
-      hasHead = true;
-      if (tag.isEnd) headEnd ??= start;
-    } else if (tag.isEnd) {
-      if (BODY_END_TAGS.has(tag.name)) return withBody(start, start);
-    } else if (tag.name === "body") {
-      return withBody(start, tag.end);
-    } else if (!HEAD_ELEMENTS.has(tag.name)) {
-      return withBody(start, start);
-    } else if (headEnd === undefined) {
-      headElements.push({ tagName: tag.name, attributes: tag.attributes, start, end: tag.end });
-    }
   }
 
-  return { hasHead, headEnd, bodyStart: undefined, bodyEnd: undefined, headElements };
+  return {
+    hasHead: head.hasHead,
+    headEnd: head.end,
+    bodyStart: undefined,
+    bodyEnd: undefined,
+    headElements: head.elements,
+  };
 }
 
 /** Add markup at the end of the document's own head. */

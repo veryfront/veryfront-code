@@ -11,7 +11,10 @@ import {
 } from "#veryfront/html";
 import { insertAtHeadEnd } from "#veryfront/html/document-structure.ts";
 import { buildNonceAttribute } from "#veryfront/html/html-escape.ts";
-import { DEFAULT_DOCUMENT_TITLE } from "#veryfront/html/metadata-extraction.ts";
+import {
+  DEFAULT_DOCUMENT_TITLE,
+  resolveDocumentTitle,
+} from "#veryfront/html/metadata-extraction.ts";
 import {
   HEAD_PROVENANCE_ATTRIBUTE,
   HEAD_SHELL_PROVENANCE_ATTRIBUTE,
@@ -572,13 +575,13 @@ export class HTMLGenerator {
 
     const completeManagedHeadPayload = buildManagedHeadPayload(
       extractHTMLMetadata(enrichedFrontmatter, layoutFrontmatter),
-      enrichedFrontmatter.title || DEFAULT_DOCUMENT_TITLE,
+      resolveDocumentTitle(enrichedFrontmatter.title),
       emissionHead,
     );
 
     const { start, end } = await generateHTMLShellParts(
       {
-        title: enrichedFrontmatter.title || DEFAULT_DOCUMENT_TITLE,
+        title: resolveDocumentTitle(enrichedFrontmatter.title),
         description: enrichedFrontmatter.description || "",
         slug: context.slug,
         frontmatter: toShellFrontmatter(enrichedFrontmatter),

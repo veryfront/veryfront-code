@@ -436,6 +436,12 @@ function descriptorsFromStructuredHeadTags(
   return descriptors;
 }
 
+function escapeElementText(tagName: StructuredHeadTagName, text: string): string {
+  if (tagName === "script") return escapeInlineScriptContent(text);
+  if (tagName === "style") return escapeInlineStyleContent(text);
+  return escapeHTML(text);
+}
+
 function serializeStructuredHeadTags(
   tags: readonly StructuredHeadTag[],
   nonce?: string,
@@ -451,11 +457,7 @@ function serializeStructuredHeadTags(
     if (tag.tagName === "meta" || tag.tagName === "link") {
       return `<${tag.tagName} ${serializedAttributes}>`;
     }
-    const content = tag.tagName === "script"
-      ? escapeInlineScriptContent(tag.content ?? "")
-      : tag.tagName === "style"
-      ? escapeInlineStyleContent(tag.content ?? "")
-      : escapeHTML(tag.content ?? "");
+    const content = escapeElementText(tag.tagName, tag.content ?? "");
     return `<${tag.tagName} ${serializedAttributes}>${content}</${tag.tagName}>`;
   }).join("\n  ");
 }
