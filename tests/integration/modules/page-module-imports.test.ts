@@ -5,7 +5,11 @@ import type { VeryfrontConfig } from "#veryfront/config";
 import { denoAdapter } from "#veryfront/platform/adapters/runtime/deno/index.ts";
 import { getHostEnv, setEnv } from "#veryfront/platform/compat/process.ts";
 import { stop as stopEsbuild } from "#veryfront/platform/compat/esbuild.ts";
-import { RELEASE_ASSET_MANIFEST_ENV_FLAG } from "#veryfront/release-assets/constants.ts";
+import {
+  RELEASE_ASSET_MANIFEST_ENV_FLAG,
+  RELEASE_MODULE_RUNTIME_VERSION_PARAM,
+  RELEASE_MODULE_VERSION_PARAM,
+} from "#veryfront/release-assets/constants.ts";
 import {
   clearReleaseAssetManifestCache,
   registerManifestFetcherForRelease,
@@ -26,10 +30,6 @@ import {
   collectBrowserModules,
 } from "#veryfront/modules/server/browser-modules.ts";
 import { serveModule } from "#veryfront/modules/server/module-server.ts";
-import {
-  RELEASE_MODULE_RUNTIME_VERSION_PARAM,
-  RELEASE_MODULE_VERSION_PARAM,
-} from "#veryfront/release-assets/constants.ts";
 import { VERSION } from "#veryfront/utils/version.ts";
 import { FakeTime } from "#std/testing/time";
 import { getReleaseManifestForPage } from "#veryfront/modules/server/project-browser-modules.ts";

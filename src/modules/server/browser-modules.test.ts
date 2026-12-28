@@ -6,6 +6,7 @@ import { stop as stopEsbuild } from "#veryfront/platform/compat/esbuild.ts";
 import { denoAdapter } from "#veryfront/platform/adapters/runtime/deno/index.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { afterAll, describe, it } from "#veryfront/testing/bdd.ts";
+import { MAX_SERVABLE_MODULE_SOURCE_BYTES } from "./module-limits.ts";
 import { FakeTime } from "#std/testing/time";
 import { type BrowserModules, collectBrowserModules } from "./browser-modules.ts";
 import { getBrowserModules } from "./project-browser-modules.ts";
@@ -31,6 +32,8 @@ function collect(
 async function collectPaths(...args: Parameters<typeof collect>): Promise<string[]> {
   return [...(await collect(...args)).paths].sort();
 }
+
+const encode = (text: string) => new TextEncoder().encode(text);
 
 describe("browser modules", () => {
   afterAll(() => stopEsbuild());
@@ -416,12 +419,56 @@ describe("browser modules", () => {
     );
   });
 
+  it("reads no more of a file than the module server serves", async () => {
+    const files: Record<string, Uint8Array> = {
+      "pages/index.tsx": encode(
+        `import "../lib/a"; import "../lib/large"; import "../lib/binary";`,
+      ),
+      "pages/lazy.tsx": encode(`export default ({ path }) => <i onClick={() => import(path)} />;`),
+      "lib/a.ts": encode(`export {};`),
+      "lib/large.ts": encode(`import "./b";`),
+      "lib/binary.ts": new Uint8Array([0xff, 0xfe]),
+      "lib/b.ts": encode(`export {};`),
+      "widgets/unused.tsx": encode(`export default () => null;`),
+    };
+    const limits = new Set<number>();
+    const adapter = {
+      ...denoAdapter,
+      fs: {
+        readFile: () => Promise.reject(new Error("unbounded read")),
+        readFileBytesWithinLimit: (path: string, limit: number) => {
+          limits.add(limit);
+          return path.endsWith("large.ts")
+            ? Promise.reject(new RangeError("too large"))
+            : Promise.resolve(files[path.replace("/project/", "")]!);
+        },
+        getUnderlyingAdapter: () => ({
+          getAllSourceFiles: () => Promise.resolve(Object.keys(files).map((path) => ({ path }))),
+        }),
+      },
+    } as unknown as typeof denoAdapter;
+    const modules = await getBrowserModules({
+      adapter,
+      projectDir: "/project",
+      projectId: "large",
+    });
+    assertEquals([...limits], [MAX_SERVABLE_MODULE_SOURCE_BYTES]);
+    assertEquals(modules!.complete, true);
+    assertEquals([...modules!.paths].sort(), [
+      "lib/a.ts",
+      "lib/binary.ts",
+      "lib/large.ts",
+      "pages/index.tsx",
+      "pages/lazy.tsx",
+    ]);
+  });
+
   it("lists the files again when the request that started the list fails", async () => {
     let lists = 0;
     const adapter = {
       ...denoAdapter,
       fs: {
-        readFile: () => Promise.resolve(`export default () => null;`),
+        readFileBytesWithinLimit: () => Promise.resolve(encode(`export default () => null;`)),
         getUnderlyingAdapter: () => ({
           getAllSourceFiles: () =>
             lists++ === 0
@@ -446,7 +493,8 @@ describe("browser modules", () => {
       ...denoAdapter,
       fs: {
         getSourceSnapshotVersion: () => version,
-        readFile: (path: string) => Promise.resolve(files[path.replace("/project/", "")]),
+        readFileBytesWithinLimit: (path: string) =>
+          Promise.resolve(encode(files[path.replace("/project/", "")]!)),
         getUnderlyingAdapter: () => ({
           getAllSourceFiles: () => {
             lists++;
@@ -472,7 +520,8 @@ describe("browser modules", () => {
     const adapter = {
       ...denoAdapter,
       fs: {
-        readFile: (path: string) => Promise.resolve(files[path.replace("/project/", "")]),
+        readFileBytesWithinLimit: (path: string) =>
+          Promise.resolve(encode(files[path.replace("/project/", "")]!)),
         getUnderlyingAdapter: () => ({
           getAllSourceFiles: () => Promise.resolve(Object.keys(files).map((path) => ({ path }))),
         }),

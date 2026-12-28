@@ -14,6 +14,7 @@ import {
   type BrowserModuleSources,
   collectBrowserModules,
 } from "./browser-modules.ts";
+import { readServableModuleSource } from "./module-source-reader.ts";
 
 const logger = serverLogger.component("browser-modules");
 
@@ -93,11 +94,16 @@ async function collect(scope: BrowserModuleScope): Promise<CacheEntry | null> {
   const latestKey = scope.releaseId ? null : buildKey(scope, null);
   const startedAt = Date.now();
   try {
+    const { fs } = scope.adapter;
     const paths = await listProjectFiles(scope);
     if (paths.size === 0) return null;
     const sources: BrowserModuleSources = {
       paths,
-      read: (path) => scope.adapter.fs.readFile(join(scope.projectDir, path)),
+      read: (path) =>
+        readServableModuleSource(
+          fs.readFileBytesWithinLimit?.bind(fs),
+          join(scope.projectDir, path),
+        ),
     };
     const modules = await collectBrowserModules({
       sources,

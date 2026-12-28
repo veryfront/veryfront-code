@@ -1046,6 +1046,11 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
       entryPaths.map((_, index) => `import "./client-${index}";`).join("\n"),
     );
 
+    // The list of page modules has its own reads, shared by every request.
+    const config = { experimental: { rsc: true } };
+    const { getBrowserModules } = await import("./project-browser-modules.ts");
+    await getBrowserModules({ adapter, projectDir, projectId, releaseId: null, config });
+
     const exactRead = adapter.fs.readFileBytesWithinLimit!;
     const snapshotRead = adapter.fs.readFileSnapshotWithinLimit!;
     const bypassDetected = Promise.withResolvers<void>();
@@ -1108,7 +1113,7 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
             isLocalProject: false,
             isProxyMode: true,
             mode: "preview",
-            config: { experimental: { rsc: true } },
+            config,
           },
         );
       const controller = new AbortController();

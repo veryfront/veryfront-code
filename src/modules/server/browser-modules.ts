@@ -51,6 +51,7 @@ import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
 import { registerLRUCache } from "#veryfront/cache";
 import { classifyBrowserModuleSourcePath } from "./browser-module-admission.ts";
 import { MAX_SERVABLE_MODULE_SOURCE_BYTES } from "./module-limits.ts";
+import { UnservableModuleSourceError } from "./module-source-reader.ts";
 import { listModuleSourceCandidates } from "./module-source-candidates.ts";
 
 const logger = serverLogger.component("browser-modules");
@@ -96,7 +97,7 @@ const MAX_CACHED_FILES = 20_000;
 export interface BrowserModuleSources {
   /** Every project file, relative to the project root. */
   paths: ReadonlySet<string>;
-  /** Read one listed file. */
+  /** Read one listed file. Fails with `UnservableModuleSourceError` when it is too large. */
   read(path: string): Promise<string>;
 }
 
@@ -304,8 +305,6 @@ async function readFileImports(
   path: string,
   audience: Audience,
 ): Promise<FileImports> {
-  // The module server refuses a file this large, so nothing is reached through it.
-  if (source.length > MAX_SERVABLE_MODULE_SOURCE_BYTES) return UNREAD_IMPORTS;
   const key = `${audience}\0${path}\0${await computeHash(source)}`;
   const cached = fileImportsCache.get(key);
   if (cached) return cached;
@@ -364,10 +363,12 @@ function resolveImport(
   return address === null ? [] : resolveAddress(address, paths);
 }
 
+const EXTERNAL_ADDRESS = /^(?:(?:https?|npm|node|jsr|data|bun):|\/\/)/i;
+const PACKAGE_NAME = /^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*(?:\/|$)/i;
+
 /** True for packages and other sites. Project aliases such as `#db` are not external. */
 function isExternalSpecifier(specifier: string): boolean {
-  return /^(?:(?:https?|npm|node|jsr|data|bun):|\/\/|(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*(?:\/|$))/i
-    .test(specifier);
+  return EXTERNAL_ADDRESS.test(specifier) || PACKAGE_NAME.test(specifier);
 }
 
 /** Files that hold import aliases for server code. */
@@ -489,6 +490,8 @@ class BrowserModuleCollector {
   #aliases: ReadonlyMap<string, string> = new Map();
   #queue: Array<{ path: string; audience: Audience }> = [];
   #complete = true;
+  /** True when a file was too large to read, so what it imports is not known. */
+  #hasUnservableFile = false;
   /** Computed imports that no fixed folder limits, by browser file. */
   readonly #computed = new Map<string, number>();
   /** Imports that name no known file, by browser file. */
@@ -553,7 +556,7 @@ class BrowserModuleCollector {
         return previous?.has(path) && !server.unread.some((source) => source.includes(name));
       });
     }
-    if (server.computed || !this.#complete) candidates = [];
+    if (server.computed || this.#hasUnservableFile || !this.#complete) candidates = [];
     this.#notLoose = server.paths;
     for (const path of candidates) this.#add(path, "browser");
     await this.#followQueue();
@@ -624,33 +627,20 @@ class BrowserModuleCollector {
     if (audience === "browser") return targets;
     if (imports.unread) {
       files.unread.push(source);
-      // Any string in a file that does not compile may be an import.
-      for (const [, , text] of source.matchAll(/(["'`])([^"'`\n]{1,500})\1/g)) {
-        for (const file of resolveImport(text!, path, this.#paths, this.#aliases)) {
-          targets.add(file);
-        }
-        this.#resolveServerAliases(text!, targets);
-      }
+      this.#addNamedFiles(source, path, targets);
     }
 
-    const missing: string[] = [];
-    for (const specifier of imports.specifiers) {
-      const hasAlias = this.#resolveServerAliases(specifier, targets);
-      if (!/^\.{0,2}\//.test(specifier) && !this.#isPackage(specifier)) {
-        const name = specifier.slice(specifier.indexOf("/") + 1);
-        if (specifier.includes("/")) {
-          for (const file of this.#findByName(name)) targets.add(file);
-        }
-      }
-      if (unresolved.has(specifier) && !hasAlias && !this.#isPackage(specifier)) {
-        missing.push(specifier);
-      }
-    }
-    const shared = serverOnly ? 0 : this.#computed.get(path) ?? 0;
+    const missing = imports.specifiers.filter((specifier) =>
+      !this.#addServerTargets(specifier, targets) && unresolved.has(specifier) &&
+      !this.#isPackage(specifier)
+    );
+    // A page may contain the same computed imports as its browser code.
     const known = serverOnly ? undefined : this.#unresolved.get(path);
-    const metaPaths = serverOnly ? imports.metaPaths : 0;
     const unknown = missing.find((specifier) => !known?.has(specifier));
-    if (computed + metaPaths > shared || unknown !== undefined) {
+    const hasUnknownPath = serverOnly
+      ? computed + imports.metaPaths > 0
+      : computed > (this.#computed.get(path) ?? 0);
+    if (hasUnknownPath || unknown !== undefined) {
       files.computed = true;
       logger.warn("Computed imports can only load listed files because of a server file", {
         path,
@@ -658,6 +648,27 @@ class BrowserModuleCollector {
       });
     }
     return targets;
+  }
+
+  /** Any string in a file that does not compile may be an import. */
+  #addNamedFiles(source: string, path: string, targets: Set<string>): void {
+    for (const [, , text] of source.matchAll(/(["'`])([^"'`\n]{1,500})\1/g)) {
+      for (const file of resolveImport(text!, path, this.#paths, this.#aliases)) {
+        targets.add(file);
+      }
+      this.#resolveServerAliases(text!, targets);
+    }
+  }
+
+  /** Add the files a server import can name besides the usual lookup. Returns true for an alias. */
+  #addServerTargets(specifier: string, targets: Set<string>): boolean {
+    const hasAlias = this.#resolveServerAliases(specifier, targets);
+    const isRelative = /^\.{0,2}\//.test(specifier);
+    if (!isRelative && specifier.includes("/") && !this.#isPackage(specifier)) {
+      const name = specifier.slice(specifier.indexOf("/") + 1);
+      for (const file of this.#findByName(name)) targets.add(file);
+    }
+    return hasAlias;
   }
 
   async #readServerAliases(): Promise<void> {
@@ -683,12 +694,13 @@ class BrowserModuleCollector {
     };
     for (const path of this.#paths) if (ALIAS_FILE.test(path)) await readAliasFile(path);
     // `"importMap": "./maps/server.json"` names one more file.
-    for (const { key, target, base } of [...aliases]) {
-      const path = key === "importMap" ? normalizeLogicalPath(base + target) : null;
+    const importMaps = aliases.filter(({ key }) => key === "importMap");
+    for (const { target, base } of importMaps) {
+      const path = normalizeLogicalPath(base + target);
       if (path && this.#paths.has(path)) await readAliasFile(path);
     }
     for (const path of this.#paths) {
-      if (/^veryfront\.config\./.test(path)) texts.push(await this.#read(path) ?? "");
+      if (path.startsWith("veryfront.config.")) texts.push(await this.#read(path) ?? "");
       for (const name of path.split("/")) this.#serverNames.files.add(name.replace(/\..*$/, ""));
     }
     this.#serverAliases = aliases;
@@ -834,7 +846,18 @@ class BrowserModuleCollector {
   #read(path: string): Promise<string | null> {
     let content = this.#contents.get(path);
     if (!content) {
-      content = this.#input.sources.read(path).catch((error) => {
+      content = this.#input.sources.read(path).then((source) => {
+        if (source.length > MAX_SERVABLE_MODULE_SOURCE_BYTES) {
+          throw new UnservableModuleSourceError("Module source can't be served");
+        }
+        return source;
+      }).catch((error) => {
+        if (error instanceof UnservableModuleSourceError) {
+          // The module server refuses this file, so nothing is reached through it.
+          this.#hasUnservableFile = true;
+          logger.warn("Skipped a file that is too large or not UTF-8", { path });
+          return null;
+        }
         this.#reportFailure("Project file could not be read", path, error);
         return null;
       });
