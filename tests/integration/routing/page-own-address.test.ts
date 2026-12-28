@@ -15,7 +15,7 @@ const FILES: Record<"app" | "pages", Record<string, string>> = {
     "app/guide/page.tsx": page("guide"),
     "app/guide/layout.tsx": "export default ({ children }) => <section>{children}</section>;",
     "app/(team)/plan/page.tsx": page("plan"),
-    "app/(team)/[id]/page.tsx": page("member"),
+    "app/(team)/members/[id]/page.tsx": page("member"),
     "app/@side/page.tsx": page("side"),
     "app/_parts/page.tsx": page("parts"),
     "app/items/[id]/page.tsx": page("item"),
@@ -49,6 +49,7 @@ const OTHER_NAMES = {
     "page",
     "(team)/plan",
     "(team)/7",
+    "(team)/members/7",
     "@side",
   ],
   pages: ["docs/index", "docs/index.tsx", "docs.tsx"],
@@ -75,6 +76,9 @@ const dataAddresses = (name: string) => [
   `/_veryfront/rsc/stream/${name}`,
 ];
 
+const sourceAddresses = (file: string) =>
+  [file, `/${file}`, `./${file}`, file.replace("p", "%70")].map((path) => `/@/${path}`);
+
 /** Addresses that name no page, for every spelling of the site's pages and files. */
 function refusedAddresses(router: "app" | "pages"): string[] {
   const names = [...OTHER_NAMES[router], ...OTHER_NAMES_IN_BOTH];
@@ -82,9 +86,7 @@ function refusedAddresses(router: "app" | "pages"): string[] {
   return [
     ...names.map((name) => `/${name}`),
     ...[...names, ...DOUBLED, ...UNDERSCORED].flatMap(dataAddresses),
-    ...sources.flatMap((file) =>
-      [file, `/${file}`, `./${file}`, file.replace("p", "%70")].map((path) => `/@/${path}`)
-    ),
+    ...sources.flatMap(sourceAddresses),
   ];
 }
 
@@ -118,6 +120,8 @@ const OPENED: Opened = [
 ];
 const OPENED_IN: Record<"app" | "pages", Opened> = {
   app: [
+    ["/plan", "Page plan"],
+    ["/members/7", "Page member"],
     ["/_veryfront/rsc/render/guide", "Page guide"],
     ["/_veryfront/rsc/stream/x?page=/guide", "Page guide"],
     ["/_veryfront/rsc/stream/x?page=/guide%5C", false],
@@ -145,6 +149,27 @@ async function shownAt(request: SiteRequest, address: string): Promise<string | 
 }
 
 describe("a page opens only at its own address", () => {
+  // A root parameter also owns /layout and /index, which must be unclaimed
+  // in the address and redirect checks below.
+  for (const environment of ["production", "preview"] as const) {
+    it(`opens a grouped parameter at the root in ${environment}`, async () => {
+      const files = { ...FILES.app, "app/(team)/[id]/page.tsx": page("member") };
+      const site = { name: "grouped-member", router: "app", environment, files } as const;
+      await withStoredSite(site, async (request) => {
+        for (const address of ["/7", "/index", "/layout"]) {
+          assertEquals(await shownAt(request, address), "Page member", address);
+        }
+        assertEquals(await shownAt(request, "/plan"), "Page plan");
+        for (const address of sourceAddresses("app/(team)/[id]/page.tsx")) {
+          assertEquals(await shownAt(request, address), false, address);
+        }
+        for (const address of ["/(team)/7", ...dataAddresses("(team)/7")]) {
+          assertEquals((await request(address)).status, 404, address);
+        }
+      });
+    });
+  }
+
   it("opens a page of its own for the name index", async () => {
     const home = { "app/page.tsx": page("home") };
     for (
