@@ -95,28 +95,6 @@ export function createRuntimeApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
-    /** @deprecated Legacy name, kept until its callers have moved. Use Create server (`createServer`) instead. */
-    createEnvironmentServer: (
-      ...args: ApiArgs<"createEnvironmentServer">
-    ): Promise<ApiResult<"createEnvironmentServer", false>> =>
-      callOperation<"createEnvironmentServer", false>(
-        config,
-        {
-          "route": "/projects/{project_reference}/environments/{environment_id}/servers",
-          "method": "POST",
-          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
-            "name": "environment_id",
-            "in": "path",
-            "required": true,
-          }, { "name": "max_purchase_quantity", "in": "query", "required": false }],
-          "bodyRequired": true,
-          "media": ["application/json"],
-          "raw": false,
-          "emptyStatuses": [],
-        },
-        args[0],
-        args[1],
-      ),
     createEnvironmentVariable: (
       ...args: ApiArgs<"createEnvironmentVariable">
     ): Promise<ApiResult<"createEnvironmentVariable", false>> =>

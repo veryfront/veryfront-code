@@ -180,7 +180,7 @@ const GUARDED_SURFACES: Record<
   },
   "src/server/handlers/request/api/project-agents.ts": {
     surface: "Descriptions of a project's agents, tools and prompts",
-    guards: 1,
+    guards: 2,
   },
   "src/server/handlers/request/project-run-execute.handler.ts": {
     surface: "Project run execution capability",

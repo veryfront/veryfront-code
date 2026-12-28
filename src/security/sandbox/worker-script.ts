@@ -87,6 +87,7 @@ import {
 } from "node:path";
 import { types as nodeUtilTypes } from "node:util";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
+import { validateDataResult } from "#veryfront/data/data-result-validation.ts";
 import { isDataControlResult, toDataControlResult } from "#veryfront/data/helpers.ts";
 import type { SourceIntegrationPolicyManifest } from "#veryfront/integrations/source-policy.ts";
 import { createBodyReader } from "#veryfront/routing/api/context-builder.ts";
@@ -3933,13 +3934,24 @@ async function processSSRWorkerRequest(
       };
       sendControlMessage(outputLimit);
     } else {
+      let failureError = error;
+      let controlResult: WorkerSSRWireError["controlResult"];
+      try {
+        if (isDataControlResult(error)) {
+          controlResult = validateDataResult(toDataControlResult(error), "getServerData");
+        }
+      } catch (validationError) {
+        // Invalid page results fail this request, not the worker protocol.
+        failureError = validationError;
+      }
       const failure: WorkerSSRWireError = {
         type: "ssr-wire-error",
         id: execution.id,
         generation: execution.generation,
         token: execution.token,
         sequence: execution.sequence,
-        error: serializeError(error),
+        error: serializeError(failureError),
+        ...(controlResult ? { controlResult } : {}),
       };
       sendControlMessage(failure);
     }
