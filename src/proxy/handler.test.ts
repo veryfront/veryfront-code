@@ -458,10 +458,14 @@ describe("Proxy Handler", () => {
 
   describe("historical environment name collisions", () => {
     const staging = { id: "env-1", name: "staging", active_release_id: "rel-1", protected: true };
-    const siblings = [
-      { id: "env-2", name: "preview", protected: false, domains: ["example.com"] },
-      { id: "env-3", name: "PREVIEW", protected: true },
-    ];
+    const publicPreview = {
+      id: "env-2",
+      name: "preview",
+      protected: false,
+      domains: ["example.com"],
+    };
+    const protectedPreview = { id: "env-3", name: "PREVIEW", protected: true };
+    const siblings = [publicPreview, protectedPreview];
     function request(host: string) {
       return new Request(`https://${host}/robots.txt`, { headers: { host } });
     }
@@ -515,8 +519,8 @@ describe("Proxy Handler", () => {
     });
 
     it("confirms by ID and recovers on the next request after a name collision is fixed", async () => {
-      const target = { ...siblings[1], active_release_id: "rel-2" };
-      let environments = [{ ...siblings[0], active_release_id: "rel-1" }, target];
+      const target = { ...protectedPreview, active_release_id: "rel-2" };
+      let environments = [{ ...publicPreview, active_release_id: "rel-1" }, target];
       let routingReads = 0;
       const project = { id: "proj-123", slug: "my-project" };
       const { server, port } = createMockServer((req: Request) => {
@@ -585,7 +589,7 @@ describe("Proxy Handler", () => {
         if (pathname === "/auth/token") return createTokenResponse();
         const project = { id: "proj-123", slug: "my-project" };
         if (pathname.startsWith("/projects/-/proxy-routing/")) {
-          return Response.json({ ...project, environments: [siblings[0]] });
+          return Response.json({ ...project, environments: [publicPreview] });
         }
         if (fallback && pathname.startsWith("/projects/-/proxy-access/")) {
           return createNotFoundResponse();
