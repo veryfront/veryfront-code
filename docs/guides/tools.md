@@ -336,8 +336,10 @@ For example, a preview for `send message` ranks `send_message_draft` ahead of
 still loads the second. A shorter description also cannot hide a deferred tool
 that matches the same words in the same fields.
 
-Ties favor deferred tools, then ASCII tool-name order. A phrase query returns up to five
-matches. A group query returns up to ten and reports how many remain.
+Ties favor deferred tools, then ASCII tool-name order. A `search` preview
+returns up to ten matches. If more tools match, `remaining` counts the
+additional distinct names. A loading `query` returns up to five phrase
+matches or ten group members. Group queries report how many members remain.
 The `search`, `query` and `names` modes return the tool name, description,
 loading status and, when available, a `signature` such as
 `(id: string, limit?: integer)`.

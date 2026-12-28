@@ -161,7 +161,7 @@ describe("veryfront env list", () => {
     return { calls, listDependencies };
   }
 
-  it("prints names, hostnames and active release IDs across both pages", async () => {
+  it("prints each environment ID after its name across both pages", async () => {
     setJsonMode(false);
     const { calls, listDependencies } = mockList(environments);
     const output = await captureConsole(() =>
@@ -172,8 +172,8 @@ describe("veryfront env list", () => {
     );
     assertEquals(output, {
       stdout: [
-        "production  app.example.test  release release-1",
-        "staging  no active deployment",
+        "production  env-1  app.example.test  release release-1",
+        "staging  env-2  no active deployment",
       ],
       stderr: [],
     });
@@ -196,12 +196,9 @@ describe("veryfront env list", () => {
         handleEnvCommand(parseCliArgs(["env", "list", "--json"]), listDependencies)
       );
       assertEquals(output.stderr, []);
-      assertEquals(output.stdout.length, 1);
-      assertEquals(JSON.parse(output.stdout[0]!), {
-        success: true,
-        command: "env",
-        data: { environments },
-      });
+      assertEquals(output.stdout, [
+        JSON.stringify({ success: true, command: "env", data: { environments } }, null, 2),
+      ]);
       assertEquals(calls, [
         { dir: undefined },
         { projectSlug: "linked-project", projectId: "linked-id" },

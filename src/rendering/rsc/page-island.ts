@@ -198,7 +198,7 @@ export function isAppRouterPath(pagePath: string, projectDir: string, appDir: st
   return isPathInside(projectRelativePage, appRoot);
 }
 
-async function isClientLayout(
+export async function isClientLayout(
   layout: ClientPageIslandLayout,
   fs: FileSystemAdapter,
 ): Promise<boolean> {
@@ -217,6 +217,29 @@ function projectRelativePath(path: string, projectDir: string): string {
   return normalized.startsWith("../") || isAbsolute(normalized)
     ? path.split(/[\\/]/).at(-1) ?? path
     : normalized;
+}
+
+/** An error fallback replaces the failed page. Only its client module can
+ * run in the browser, and the original exception stays on the server. */
+export async function clientErrorBoundaryProps(
+  path: string,
+  projectDir: string,
+  fs: FileSystemAdapter,
+  signal?: AbortSignal,
+) {
+  if (!isPathInside(path, projectDir)) return;
+  try {
+    if (!hasUseClientDirective(await fs.readFile(path, { signal }), path)) return;
+  } catch {
+    // When the directive cannot be established, retain the server fallback.
+    return;
+  }
+  const modulePath = projectRelativePath(path, projectDir).replace(SCRIPT_EXTENSION_PATTERN, ".js");
+  return {
+    "data-client-ref": `/_vf_modules/${modulePath}#default`,
+    "data-rsc-error": "true",
+    style: { display: "contents" },
+  };
 }
 
 /**

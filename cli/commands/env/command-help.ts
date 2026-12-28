@@ -36,7 +36,7 @@ export const envHelp: CommandHelp = {
   ],
   notes: [
     "Requires VERYFRONT_API_KEY or an authenticated Veryfront login",
-    "List shows each environment name, hostname if assigned, and active release ID",
+    "List shows the name, environment ID, hostname if assigned, and active release ID",
     'Vars shows each variable key, "no value" when it has none, and its last update time. Values are never printed',
     "The token is bound to one project and environment and expires after the API-provided lifetime",
     "Human output for token contains only the credential. Capture it with command substitution instead of pasting it into another command",

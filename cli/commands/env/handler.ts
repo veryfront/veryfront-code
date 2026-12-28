@@ -48,7 +48,11 @@ export async function handleEnvCommand(
       const release = environment.active_deployment
         ? `release ${environment.active_deployment.release_id}`
         : "no active deployment";
-      console.log([environment.name, environment.hostname, release].filter(Boolean).join("  "));
+      console.log(
+        [environment.name, environment.id, environment.hostname, release].filter(Boolean).join(
+          "  ",
+        ),
+      );
     }
     return;
   }

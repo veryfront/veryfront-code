@@ -150,11 +150,27 @@ veryfront integration tools gmail --project "$VERYFRONT_PROJECT" --json
 ```
 
 Without `--json`, `integration tools` prints one line per tool and appends
-`[write]` to tools classified as changing data. Read tools remain unmarked. Tools without catalog classification, including registered
-MCP server tools, show `[unknown]`. JSON output preserves discovery rows; use
+`[write]` to tools classified as changing data. Read tools remain unmarked. Tools
+without catalog classification, including registered MCP server tools, show
+`[unknown]`. Use `--kind read` or `--kind write` to list only tools with that catalog
+classification:
+
+```bash
+veryfront integration tools github --kind write
+veryfront integration tools github --kind read --json
+```
+
+Both filters exclude tools without a classification, including registered MCP
+server tools without a catalog entry. Readable output reports how many unclassified
+tools were excluded. JSON output filters only `data.tools` and adds no exclusion
+count. An empty filtered array does not prove that unclassified tools are read-only.
+List tools without `--kind` to see all discovery rows, or use
 `integration get <integration> --json` to inspect catalog write flags.
 
-Before you connect Gmail, the second command returns `tools: []` under `data`
+For an unconnected integration, `--kind` leaves `catalog_tools`, `connected`, and
+`next_step` unchanged. The filter applies only to discovered `tools`.
+
+Before you connect Gmail, `integration tools gmail --json` returns `tools: []` under `data`
 because the project lists only tools from connected integrations. Look for
 `connected: false`, read the tool definitions in `catalog_tools`, and follow
 `next_step` to connect Gmail and run the command again.
@@ -443,10 +459,13 @@ details. An OAuth `--no-browser --redirect-uri` handoff requires `--json` before
 connect session is created. Use `--json` to receive the one-time URL. JSON output
 retains the complete envelope.
 
-Without `--json`, `veryfront integration connections` prints one line per connection
-with its ID, scope (`user` or `project`), and status (`connected`, `expired`, or
-`disconnected`). An empty list points you to `veryfront integration connect`.
-Use `--json` for the complete connection rows, including connection generation IDs.
+`veryfront integration connections` lists all visible connections by default.
+Use `--scope user` or `--scope project` to list only that scope in either output format.
+
+Without `--json`, the command prints one line per connection
+with its ID, scope (`user` or `project`), status (`connected`, `expired`, or
+`disconnected`), and connection generation ID. An empty list points you to
+`veryfront integration connect`. Use `--json` for the complete connection rows.
 
 To remove one connection, use the ID and scope from `integration connections`.
 

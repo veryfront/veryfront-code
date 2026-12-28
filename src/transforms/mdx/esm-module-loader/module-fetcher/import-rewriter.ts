@@ -98,7 +98,7 @@ function findBoundedStaticSideEffectImportSpans(source: string, matcher: Specifi
   );
 }
 
-function rewriteVeryfrontModuleSpecifier(specifier: string): string | null {
+export function rewriteVeryfrontModuleSpecifier(specifier: string): string | null {
   const result = veryfrontStrategy.rewrite(
     {
       specifier,

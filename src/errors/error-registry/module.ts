@@ -64,8 +64,35 @@ export const LOCKFILE_READ_ERROR = defineError({
   suggestion: "Check file access or restore a valid lockfile before retrying",
 });
 
+export const MDX_SOURCE_LIMIT = defineError({
+  slug: "mdx-source-limit",
+  category: "MODULE",
+  status: 500,
+  title: "MDX source exceeds 262144 characters",
+  suggestion: "Split the content into smaller documents",
+});
+
+export const MDX_DOCUMENT_LIMIT = defineError({
+  slug: "mdx-document-limit",
+  category: "MODULE",
+  status: 500,
+  title: "MDX document exceeds 25000 nodes",
+  suggestion: "Split the content into smaller documents",
+});
+
+export const IMPORT_SPECIFIER_LIMIT = defineError({
+  slug: "import-specifier-limit",
+  category: "MODULE",
+  status: 500,
+  title: "Import specifier exceeds 8192 characters",
+});
+
 /** Registry fragment for MODULE errors (slug → definition). */
 export const MODULE_REGISTRY = {
+  "mdx-source-limit": MDX_SOURCE_LIMIT,
+  "mdx-document-limit": MDX_DOCUMENT_LIMIT,
+  "import-specifier-limit": IMPORT_SPECIFIER_LIMIT,
+
   "module-not-found": MODULE_NOT_FOUND,
   "import-resolution-error": IMPORT_RESOLUTION_ERROR,
   "circular-dependency": CIRCULAR_DEPENDENCY,

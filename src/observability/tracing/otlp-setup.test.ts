@@ -909,14 +909,159 @@ describe("observability/tracing/otlp-setup", () => {
     assertEquals(starts.length, 2);
     assertEquals(starts[1]?.parentSpan, starts[0]?.span);
   });
+  describe("spans with an invalid (all-zero) context", () => {
+    const invalidContext: SpanContext = {
+      traceId: "00000000000000000000000000000000",
+      spanId: "0000000000000000",
+      traceFlags: 0,
+    };
+
+    function installSpan(span: Span): void {
+      setGlobalTracerProvider({
+        getTracer: () => ({
+          startSpan: () => span,
+          startActiveSpan: (() => span) as never,
+        }),
+      });
+    }
+
+    function recordingSpan(spanContext?: SpanContext) {
+      const calls: string[] = [];
+      const span = createTestSpan({
+        setStatus: () => {
+          calls.push("setStatus");
+          return span;
+        },
+        recordException: () => {
+          calls.push("recordException");
+        },
+        end: () => {
+          calls.push("end");
+        },
+      }, spanContext);
+      return { span, calls };
+    }
+
+    it("withSpan skips failure reporting but still ends the span and rethrows", async () => {
+      const { withSpan } = await import("./otlp-setup.ts");
+      const { span, calls } = recordingSpan(invalidContext);
+      installSpan(span);
+      const applicationError = new Error("not found");
+      const mapped: unknown[] = [];
+
+      const caught = await withSpan(
+        "static.pathname",
+        async () => {
+          throw applicationError;
+        },
+        {},
+        { errorStatus: (error) => void mapped.push(error) },
+      ).catch((error) => error);
+
+      assertStrictEquals(caught, applicationError);
+      assertEquals(calls, ["end"]);
+      assertEquals(mapped, [applicationError], "the caller's mapper must still run");
+    });
+
+    it("withSpanSync skips failure reporting but still ends the span and rethrows", async () => {
+      const { withSpanSync } = await import("./otlp-setup.ts");
+      const { span, calls } = recordingSpan(invalidContext);
+      installSpan(span);
+      const applicationError = new Error("not found");
+      let caught: unknown;
+
+      try {
+        withSpanSync("sync.op", () => {
+          throw applicationError;
+        });
+      } catch (error) {
+        caught = error;
+      }
+
+      assertStrictEquals(caught, applicationError);
+      assertEquals(calls, ["end"]);
+    });
+
+    it("still reports failures on sampled-out spans with real ids", async () => {
+      const { withSpan } = await import("./otlp-setup.ts");
+      const { span, calls } = recordingSpan();
+      installSpan(span);
+
+      await withSpan("static.pathname", async () => {
+        throw new Error("not found");
+      }).catch(() => undefined);
+
+      assertEquals(calls.includes("setStatus"), true);
+      assertEquals(calls.includes("recordException"), true);
+      assertEquals(calls.at(-1), "end");
+    });
+
+    it("still reports failures when only one of the ids is all zeros", async () => {
+      const { withSpan } = await import("./otlp-setup.ts");
+      const { span, calls } = recordingSpan({ ...invalidContext, spanId: "b7ad6b7169203331" });
+      installSpan(span);
+
+      await withSpan("static.pathname", async () => {
+        throw new Error("not found");
+      }).catch(() => undefined);
+
+      assertEquals(calls.includes("setStatus"), true);
+      assertEquals(calls.includes("recordException"), true);
+    });
+
+    it("reports failures normally when the span context cannot be read", async () => {
+      const { withSpan } = await import("./otlp-setup.ts");
+      const { span, calls } = recordingSpan();
+      span.spanContext = () => {
+        throw new Error("span context unavailable");
+      };
+      installSpan(span);
+      const applicationError = new Error("not found");
+
+      const caught = await withSpan("static.pathname", async () => {
+        throw applicationError;
+      }).catch((error) => error);
+
+      assertStrictEquals(caught, applicationError);
+      assertEquals(calls.includes("setStatus"), true);
+      assertEquals(calls.includes("recordException"), true);
+      assertEquals(calls.at(-1), "end");
+    });
+
+    it("contains a throwing error mapper on an invalid span", async () => {
+      const { withSpan } = await import("./otlp-setup.ts");
+      const { span, calls } = recordingSpan(invalidContext);
+      installSpan(span);
+      const applicationError = new Error("not found");
+
+      const caught = await withSpan(
+        "static.pathname",
+        async () => {
+          throw applicationError;
+        },
+        {},
+        {
+          errorStatus: () => {
+            throw new Error("mapper failed");
+          },
+        },
+      ).catch((error) => error);
+
+      assertStrictEquals(caught, applicationError, "the application error must win");
+      assertEquals(calls, ["end"]);
+    });
+  });
 });
 
-function createTestSpan(overrides: Partial<Span> = {}): Span {
-  const spanContext: SpanContext = {
-    traceId: "00000000000000000000000000000000",
-    spanId: "0000000000000000",
+/** A sampled-out span with real ids, so failures take the full reporting path. */
+function createTestSpan(
+  overrides: Partial<Span> = {},
+  spanContext: SpanContext = {
+    traceId: "0af7651916cd43dd8448eb211c80319c",
+    spanId: "b7ad6b7169203331",
     traceFlags: 0,
-  };
+  },
+): Span {
   const span: Span = {
     setAttribute: () => span,
     setAttributes: () => span,
