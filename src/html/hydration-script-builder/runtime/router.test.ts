@@ -1009,6 +1009,23 @@ describe("hydration-script-builder/runtime/router", () => {
     assertEquals(harness.replacedHrefs(), ["https://veryfront.test/next"]);
   });
 
+  it("uses the current document URL for relative local island navigation", async () => {
+    const harness = createRouterHarness({
+      pathname: "/docs/item",
+      search: "?page=1",
+      hydrationData: { clientModuleStrategy: "fs", isolatedClientPage: true },
+    });
+    await harness.runtime.navigateSPA("?page=2", "replace");
+    await harness.runtime.navigateSPA("next", "replace");
+    await harness.runtime.navigateSPA("#details");
+    assertEquals(harness.replacedHrefs(), [
+      "https://veryfront.test/docs/item?page=2",
+      "https://veryfront.test/docs/next",
+    ]);
+    assertEquals(harness.window.location.href, "https://veryfront.test/docs/item?page=1#details");
+    assertEquals(harness.fetchCalls, []);
+  });
+
   describe("server-layout routes", () => {
     it("falls back to a document navigation when the route needs the server layout", async () => {
       const harness = createRouterHarness();

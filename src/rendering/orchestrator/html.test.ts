@@ -1,3 +1,4 @@
+import { getLocalIslandTag } from "#veryfront/rendering/rsc/page-island.ts";
 import { isBun, isNode } from "#veryfront/platform/compat/runtime.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { registerTailwindExtension } from "#veryfront/html/styles-builder/__tests__/css-processor-setup.ts";
@@ -441,9 +442,8 @@ describe("HTMLGenerator helpers", () => {
 
       assertStringIncludes(html, '<body class="own"><script id="veryfront-hydration-data"');
       assertStringIncludes(html, '<div id="veryfront-page-island"><main>Hello</main></div>');
-      const payload = html.match(
-        /<script id="veryfront-hydration-data"[^>]*>([\s\S]*?)<\/script>/,
-      )?.[1];
+      const payload = /<script id="veryfront-hydration-data"[^>]*>([\s\S]*?)<\/script>/.exec(html)
+        ?.[1];
       assertExists(payload);
       const data = JSON.parse(payload);
       assertEquals(data.clientModuleStrategy, "fs");
@@ -453,6 +453,52 @@ describe("HTMLGenerator helpers", () => {
       assertEquals(data.layoutProps, { "app/layout.tsx": { theme: "docs" } });
       assertStringIncludes(html, 'src="/_veryfront/hmr.js"');
       assertEquals(html.includes("/_veryfront/rsc/client.js"), false);
+    });
+
+    it("keeps async layout markup and data outside the streamed client island", async () => {
+      const generator = createHTMLGenerator({
+        mode: "development",
+        isLocalProject: true,
+        readFile: async () => "'use client';",
+      });
+      const tag = getLocalIslandTag();
+      const island = `<${tag} data-start="1"><main>Hello</main></${tag}>`;
+      const context = createHTMLContext({
+        nestedLayouts: ["app/layout.tsx", "app/docs/layout.tsx"].map((path) => ({
+          kind: "tsx",
+          componentPath: "/project/" + path,
+        })),
+        options: {
+          layoutProps: {
+            "app/layout.tsx": { title: "outer data" },
+            "app/docs/layout.tsx": { title: "inner data" },
+          },
+        },
+      });
+      const stream = await generator.generateHTMLStream(
+        createSingleChunkStream(
+          `<!DOCTYPE html><html><head></head><body><header>Server</header>${island}</body></html>`,
+        ),
+        context,
+      );
+      const html = await new Response(stream).text();
+      assertStringIncludes(
+        html,
+        '<header>Server</header><div id="veryfront-page-island"><main>Hello</main></div>',
+      );
+      assertEquals(html.includes(tag), false);
+      assertEquals(html.includes("outer data"), false);
+      assertStringIncludes(html, "inner data");
+      assertStringIncludes(html, '"layouts":[{"kind":"tsx","path":"app/docs/layout.tsx"}]');
+
+      const fragment = await generator.generateFullHTML({
+        ...context,
+        html: `<div>${island}</div>`,
+      });
+      assertStringIncludes(fragment, "<div><main>Hello</main></div>");
+      assertEquals(fragment.includes(tag), false);
+      assertEquals(fragment.includes('id="veryfront-page-island"'), false);
+      assertStringIncludes(fragment, "outer data");
     });
 
     it("starts a page island in a full document with the hydration runtime", async () => {

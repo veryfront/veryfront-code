@@ -163,6 +163,19 @@ export function isRootAppLayoutPath(
   return pathWithoutExtension === appRouterRoot + "/layout";
 }
 
+/** Keep context providers between html and body when lifting the body contents. */
+function findBodyContents(children: unknown, React: ReactLike): { children: unknown } | undefined {
+  for (const child of React.Children.toArray(children)) {
+    if (!React.isValidElement(child)) continue;
+    const { type, props } = child as { type: unknown; props: Record<string, unknown> };
+    if (type === "body") return { children: props.children };
+    if (typeof type === "string") continue;
+    const body = findBodyContents(props.children, React);
+    if (body) return { children: React.createElement(type, { ...props, children: body.children }) };
+  }
+  return undefined;
+}
+
 /**
  * A root app/layout.tsx renders <html><body>. Hydrating that inside #root would
  * nest a second document, so the body's children are lifted out.
@@ -175,10 +188,7 @@ function unwrapAppRouterDocumentLayout(LayoutComponent: unknown, React: ReactLik
       return element;
     }
 
-    const body = React.Children.toArray(asElement.props?.children).find((child) =>
-      React.isValidElement(child) && (child as { type?: unknown }).type === "body"
-    ) as { props?: { children?: unknown } } | undefined;
-    return body?.props?.children ?? props.children;
+    return findBodyContents(asElement.props?.children, React)?.children ?? props.children;
   };
 }
 
@@ -339,10 +349,19 @@ export function createHydrationRenderer(deps: HydrationRendererDeps): HydrationR
             layout.path,
             shouldRenderRscClientPage,
           );
+          const localDocument = isLocalDocumentIsland(data);
+          if (localDocument && !LayoutComponent) {
+            throw new Error(
+              "Cannot load layout " + layout.path +
+                " in the browser. Move server-only imports to an async server layout.",
+            );
+          }
           if (LayoutComponent) {
             const WrappedLayoutComponent =
-              (shouldRenderRscClientPage || isLocalDocumentIsland(data)) &&
-                isRootAppLayoutPath(layout.path, normalizedAppRouterRoot)
+              (localDocument && typeof LayoutComponent === "function" &&
+                  !LayoutComponent.prototype?.isReactComponent) ||
+                (shouldRenderRscClientPage &&
+                  isRootAppLayoutPath(layout.path, normalizedAppRouterRoot))
                 ? unwrapAppRouterDocumentLayout(LayoutComponent, React)
                 : LayoutComponent;
             const layoutProps = data.layoutProps?.[layout.path] || {};

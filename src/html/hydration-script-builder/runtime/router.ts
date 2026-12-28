@@ -137,7 +137,10 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
    * broken SPA state, without the runtime executing a URL it could not vet.
    */
   function navigateDocument(target: string, options: { replace?: boolean } = {}): void {
-    const safeUrl = resolveDocumentNavigationUrl(target, window.location.origin);
+    const safeUrl = resolveDocumentNavigationUrl(
+      target,
+      documentNavigation ? window.location.href : window.location.origin,
+    );
     if (safeUrl) {
       if (options.replace && window.location.replace) {
         window.location.replace(safeUrl);

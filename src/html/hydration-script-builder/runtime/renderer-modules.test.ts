@@ -1,4 +1,6 @@
 import "#veryfront/schemas/_test-setup.ts";
+import * as React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type {
@@ -457,6 +459,84 @@ describe("hydration-script-builder/runtime/renderer", () => {
   });
 
   describe("createHydrationRenderer", () => {
+    it("hydrates the body through providers in a route group document", async () => {
+      const Pass = ({ children }: { children: React.ReactNode }) => children;
+      const label = React.createContext("missing");
+      const Page = () => React.createElement("button", null, React.useContext(label));
+      const Layout = ({ children }: { children: React.ReactNode }) =>
+        React.createElement(
+          "html",
+          null,
+          React.createElement("head"),
+          React.createElement(
+            label.Provider,
+            { value: "provided" },
+            React.createElement(
+              "body",
+              null,
+              React.createElement("header", null, "Header"),
+              children,
+              React.createElement("footer", null, "Footer"),
+            ),
+          ),
+        );
+      const script = {
+        tagName: "SCRIPT",
+        textContent: JSON.stringify({
+          clientModuleStrategy: "fs",
+          isolatedClientPage: true,
+          pagePath: "app/(team)/page.tsx",
+          layouts: [{ kind: "tsx", path: "app/(team)/layout.tsx" }],
+        }),
+        getAttribute: () => "application/json",
+      };
+      let markup = "";
+      const island = {
+        __reactRoot: {
+          render(tree: React.ReactElement) {
+            markup = renderToStaticMarkup(React.createElement("div", null, tree));
+          },
+        },
+      };
+      const renderer = createHydrationRenderer({
+        env: {
+          React,
+          RouterProvider: Pass,
+          PageContextProvider: Pass,
+          window: { location: { origin: "https://veryfront.test", search: "" } },
+          document: {
+            body: { firstElementChild: script },
+            querySelectorAll: () => [script],
+            getElementById: (id: string) => id === "veryfront-page-island" ? island : null,
+          },
+        } as unknown as HydrationRuntimeEnv,
+        logging: {
+          DEBUG: false,
+          log: () => {},
+          logError(...args) {
+            throw new Error(String(args));
+          },
+          logBackgroundFetchFailure: () => {},
+          perfStart: () => {},
+          perfEnd: () => 0,
+        },
+        componentLoader: {
+          pathToModuleUrl: (path: string) => path,
+          loadComponent: async () => Layout,
+        } as unknown as ComponentLoader,
+        snapshotModules: {
+          importSnapshotBoundModule: async () => ({ default: Page }),
+        } as unknown as SnapshotModuleImporter,
+        moduleServerUrl: "/_vf_modules",
+        router: {} as ClientRouter,
+      });
+      await renderer.renderPage("/");
+      assertEquals(
+        markup,
+        "<div><header>Header</header><button>provided</button><footer>Footer</footer></div>",
+      );
+    });
+
     it("preserves the server document without importing a server-owned App Router page", async () => {
       const hydrationElement = {
         id: "veryfront-hydration-data",

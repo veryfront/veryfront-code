@@ -15,7 +15,7 @@ import {
 
 export { findServerHydrationDataElement, HYDRATION_DATA_ELEMENT_ID };
 
-/** Local islands own the body contents of an authored document, without a shell root. */
+/** Local islands use the authored document instead of a framework shell root. */
 export function isLocalDocumentIsland(data: PageDataPayload): boolean {
   return data.isolatedClientPage === true && data.clientModuleStrategy === "fs";
 }

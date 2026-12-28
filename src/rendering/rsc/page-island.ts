@@ -5,6 +5,13 @@ import type { ClientModuleStrategy } from "./client-module-strategy.ts";
 
 export const CLIENT_PAGE_ISLAND_ID = "veryfront-page-island";
 
+// This temporary tag carries the split through SSR until we know whether
+// the result is a document or a fragment. Keep authored markup distinct.
+let localIslandTag: string | undefined;
+export function getLocalIslandTag(): string {
+  return localIslandTag ??= "vf-local-island-" + crypto.randomUUID();
+}
+
 export interface ClientPageIslandLayout {
   kind: "mdx" | "tsx";
   path: string;

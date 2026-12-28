@@ -1,6 +1,6 @@
 // Regression for veryfront/veryfront-issue-inbox#7064. The page-only boot
 // used to replace every layout after a successful server render.
-// Run from the repository root with deno run -A scripts/test/dev-document-e2e.ts.
+// Run from the repository root with deno task test:e2e:dev-document.
 // Requires agent-browser and its headless browser.
 import { runCommand } from "../../src/platform/compat/process/command.ts";
 import {
@@ -27,7 +27,7 @@ export default function Page({ text, params }) {
   </button>;
 }`;
 
-async function checkLayout(documentLayout: boolean) {
+async function checkLayout(documentLayout: boolean, asyncLayout = false) {
   const project = await Deno.makeTempDir();
   const port = allocatePort();
   const session = "vf-doc-" + crypto.randomUUID().slice(0, 8);
@@ -36,8 +36,9 @@ async function checkLayout(documentLayout: boolean) {
       timeoutMs: 45000,
     }))
       .stdout.trim();
+  const app = asyncLayout ? "knowledge/app" : "app";
   const write = async (path: string, source: string) => {
-    const file = project + "/" + path;
+    const file = project + "/" + path.replace(/^app\//, app + "/");
     await Deno.mkdir(file.slice(0, file.lastIndexOf("/")), { recursive: true });
     await Deno.writeTextFile(file, source);
   };
@@ -45,21 +46,28 @@ async function checkLayout(documentLayout: boolean) {
   const contents = `<Label.Provider value="provided">
     <header>Header</header>{children}<footer>Footer</footer>
   </Label.Provider>`;
-  await write("veryfront.config.ts", 'export default { router: "app" };');
+  await write(
+    "veryfront.config.ts",
+    `export default { router: "app", directories: { app: "${app}" } };`,
+  );
   await write(
     "app/label.ts",
     'import {createContext} from "react"; export const Label = createContext("missing");',
   );
+  const layout = documentLayout
+    ? `<html lang="de"><body>${contents}</body></html>`
+    : `<div>${contents}</div>`;
   await write(
     "app/layout.tsx",
-    `
+    asyncLayout
+      ? `
+      export default async function Layout({ children }) {
+        return <html><body><header>Header</header>{children}<footer>Footer</footer></body></html>;
+      }`
+      : `
     import { Label } from "./label.ts";
     export default function Layout({ children }) {
-      return ${
-      documentLayout
-        ? `<html lang="de"><body>${contents}</body></html>`
-        : `<div>${contents}</div>`
-    };
+      return ${layout};
     }`,
   );
   await write(
@@ -69,7 +77,13 @@ async function checkLayout(documentLayout: boolean) {
   await write(pageFile, page);
   await write(
     "app/client/layout.tsx",
-    '"use client"; export default function Client({ children }) { return <main>{children}</main>; }',
+    asyncLayout
+      ? `"use client";
+      import { Label } from "../label.ts";
+      export default function Client({ children }) {
+        return <Label.Provider value="provided"><main>{children}</main></Label.Provider>;
+      }`
+      : '"use client"; export default function Client({ children }) { return <main>{children}</main>; }',
   );
   await write("app/client/page.tsx", page.replace("../../label", "../label"));
   await write("app/page.tsx", page.replace("../../label", "./label"));
@@ -111,11 +125,12 @@ async function checkLayout(documentLayout: boolean) {
       `["header", "${selector}", "footer"].map(
       selector => document.querySelector(selector)?.textContent).join("|")`,
     );
-    console.log({ documentLayout, path, version, result });
+    console.log({ documentLayout, asyncLayout, path, version, result });
+    const label = asyncLayout && path !== "/client" ? "missing" : "provided";
     const id = path === "/item/42" ? "42" : "";
     assertCondition(
       result ===
-        JSON.stringify(`Header|${version}/from-server/${id}/provided/1|Footer`),
+        JSON.stringify(`Header|${version}/from-server/${id}/${label}/1|Footer`),
       "Expected both layouts, server data, route params, context and a working counter",
     );
   }
@@ -145,10 +160,20 @@ async function checkLayout(documentLayout: boolean) {
     }
     for (const path of ["/", "/client", "/item/42"]) {
       await browser("open", origin + path);
+      if (asyncLayout) {
+        const paths = await browser(
+          "eval",
+          'JSON.parse(document.getElementById("veryfront-hydration-data").textContent).layouts.map(l => l.path)',
+        );
+        assertCondition(
+          !paths.includes('"knowledge/app/layout.tsx"'),
+          "Async root sent to browser: " + paths,
+        );
+      }
       await checkPage(path, "initial");
     }
-    await Deno.writeTextFile(
-      project + "/" + pageFile,
+    await write(
+      pageFile,
       page.replace('"initial"', '"edited"'),
     );
     await browser("wait", "--text", "edited");
@@ -161,5 +186,6 @@ async function checkLayout(documentLayout: boolean) {
   }
 }
 
+await checkLayout(true, true);
 await checkLayout(false);
 await checkLayout(true);
