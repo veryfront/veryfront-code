@@ -31,7 +31,7 @@ describe("installed HTTP application generated stylesheet", () => {
     await writeTextFile(`${projectDir}/globals.css`, '@import "tailwindcss";');
     await writeTextFile(
       `${projectDir}/pages/index.tsx`,
-      "export default function Home() { return <h1 className='text-center'>Home</h1>; }",
+      'export default function Home() { return <h1 className="text-justify">Home</h1>; }',
     );
     runtime = await withEnv(
       { PROXY_MODE: "0", VERYFRONT_RENDER_PREWARM_MAX_ROUTES: "0" },
@@ -78,12 +78,13 @@ describe("installed HTTP application generated stylesheet", () => {
     assertMatch(response.headers.get("content-type") ?? "", /^text\/css(?:;|$)/i);
     const etag = response.headers.get("etag");
     assert(etag, "Generated stylesheet must have an ETag");
-    assertMatch(await response.text(), /\.text-center\s*\{\s*text-align:\s*center\s*;?\s*\}/);
+    assertMatch(await response.text(), /\.text-justify\s*\{\s*text-align:\s*justify\s*;?\s*\}/);
 
     const revalidated = await runtime.handle(
       new Request(url, { headers: { "If-None-Match": etag } }),
     );
     assertEquals(revalidated.status, 304);
+    assertEquals(revalidated.headers.get("etag"), etag);
     assertEquals(await revalidated.text(), "");
   });
 });
