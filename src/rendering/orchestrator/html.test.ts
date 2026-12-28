@@ -2,6 +2,7 @@ import { isBun, isNode } from "#veryfront/platform/compat/runtime.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { registerTailwindExtension } from "#veryfront/html/styles-builder/__tests__/css-processor-setup.ts";
 import {
+  assert,
   assertEquals,
   assertExists,
   assertMatch,
@@ -578,6 +579,21 @@ describe("HTMLGenerator helpers", () => {
       // The replacement stays before the script that may depend on it.
       assertEquals(head.match(/src="\/[ab]\.js/g), ['src="/a.js', 'src="/b.js']);
       assertEquals(head.match(/content="(?:red|blue)"/g), ['content="blue"']);
+    });
+
+    it("adds a module that replaces an authored script after the import map", async () => {
+      const head = headOf(
+        await createHTMLGenerator().generateFullHTML(createHTMLContext({
+          html: documentWithHead('<script id="start"></script>'),
+          collectedHead: {
+            ...emptyHead,
+            scripts: [{ id: "start", type: "module", content: 'import "react";' }],
+          },
+        })),
+      );
+
+      assertEquals(head.match(/id="start"/g)?.length, 1);
+      assert(head.indexOf('type="importmap"') < head.indexOf('id="start"'));
     });
 
     it("lets a page island take over authored tags in the browser", async () => {

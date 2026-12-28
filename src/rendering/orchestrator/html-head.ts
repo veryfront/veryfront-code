@@ -574,12 +574,17 @@ export function applyHeadToDocument(
   let tags = [...metadataTags, ...scripts, ...other].map(({ descriptor, html }) => ({
     keys: descriptorKeys(descriptor),
     html,
+    // A module runs after the document is read, and needs the import map before it.
+    isModule: descriptor.attributes.some(([name, value]) =>
+      name === "type" && value.toLowerCase() === "module"
+    ),
   }));
   if (head?.title !== undefined) {
     const headTitle = escapeHTML(head.title);
     tags.unshift({
       keys: ["title"],
       html: `<title ${HEAD_PROVENANCE_ATTRIBUTE}="true">${headTitle}</title>`,
+      isModule: false,
     });
   }
   const replacedKeys = new Set(tags.flatMap(({ keys }) => keys));
@@ -589,10 +594,11 @@ export function applyHeadToDocument(
   for (const { element, keys } of authored) {
     const { tagName, start, end } = element;
     if (keys.some((key) => replacedKeys.has(key))) {
-      const replaces = (tag: { keys: readonly string[] }) =>
-        tag.keys.some((key) => keys.includes(key));
-      result += html.slice(index, start) + tags.filter(replaces).map(({ html }) => html).join("\n");
-      tags = tags.filter((tag) => !replaces(tag));
+      const takesPosition = (tag: typeof tags[number]) =>
+        !tag.isModule && tag.keys.some((key) => keys.includes(key));
+      result += html.slice(index, start) +
+        tags.filter(takesPosition).map((tag) => tag.html).join("\n");
+      tags = tags.filter((tag) => !takesPosition(tag));
       index = end;
     } else if (options.adoptAuthoredTags && tagName !== "script" && keys.length > 0) {
       const nameEnd = start + 1 + tagName.length;
