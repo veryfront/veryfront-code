@@ -20,6 +20,7 @@ import {
   __setAnswerLimitsForTests,
   EsbuildBundler,
 } from "../../../../extensions/ext-bundler-esbuild/src/esbuild-bundler.ts";
+import { ShortLines } from "../../../../extensions/ext-bundler-esbuild/src/short-lines.ts";
 import {
   checkSource,
   needsSourceCheck,
@@ -489,6 +490,22 @@ describe("large generated files", () => {
       `export const isLess = [(c < b) > (d, 0), (c < b) > ${"b + ".repeat(40)}b];`;
     assertEquals((await run(compared)).isLess, [true, false]);
     assertEquals((await run("export enum E { A = VALUE }")).E, { A: "hello" });
+  });
+
+  it("builds a printed file as JavaScript when the comparison fails", async () => {
+    const code = 'export { v } from "t.ts"; const text = "<p>(x)</p>";' + "a = 1;".repeat(4_000);
+    const print = `if (Deno.args.some((arg) => arg.includes("verbatimModuleSyntax"))) Deno.exit(1);
+      await Deno.stdin.readable.pipeTo(Deno.stdout.writable);`;
+    const lines = new ShortLines(
+      { tsconfigRaw: {} },
+      () => Promise.resolve([Deno.execPath(), "eval", print]),
+    );
+    const args = { path: "a.ts", namespace: "test", suffix: "", pluginData: undefined };
+    const result = await lines.ofPlugin(
+      { contents: code.replace("; ", ";\n"), loader: "ts" },
+      args,
+    );
+    assertEquals(result.loader, "js");
   });
 
   it("logs a failed build with a large file, without its names or text", async () => {

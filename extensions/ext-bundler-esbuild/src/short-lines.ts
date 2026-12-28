@@ -197,10 +197,11 @@ export class ShortLines {
     return { contents, loader: printed as Loader };
   }
 
-  /** Whether printed JavaScript means the same when esbuild reads it as TypeScript. */
+  /** Whether printed JavaScript is known to mean the same when esbuild reads it as TypeScript. */
   async #isSameInTypeScript(code: string): Promise<boolean> {
     const command = await this.#getCommand();
     const { signal } = this.#settings;
+    const failed = new AbortController();
     const args = [
       `--line-limit=${LINE_LIMIT}`,
       "--platform=neutral",
@@ -214,16 +215,19 @@ export class ShortLines {
         args: [`--loader=${loader}`, ...args],
         code,
         size: code.length,
-        signal,
+        signal: signal ? AbortSignal.any([signal, failed.signal]) : failed.signal,
         output: true,
       });
     try {
       // Text that is ambiguous in one of the two is printed in a different way, or refused.
       const [script, typeScript] = await Promise.all([print("jsx"), print("tsx")]);
       return script === typeScript;
-    } catch (error) {
-      if (error instanceof SourceCheckError && error.isAboutSource) return false;
-      throw error;
+    } catch {
+      // The file was printed, so it can still be built as JavaScript.
+      signal?.throwIfAborted();
+      return false;
+    } finally {
+      failed.abort();
     }
   }
 

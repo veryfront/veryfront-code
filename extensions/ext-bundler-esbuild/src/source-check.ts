@@ -63,11 +63,6 @@ export class SourceCheckError extends Error {
     this.name = "SourceCheckError";
     this.errors = [{ text, location: place ? { file, ...place, lineText: "" } : null, notes: [] }];
   }
-
-  /** Whether the source has an error, rather than the check itself. */
-  get isAboutSource(): boolean {
-    return this.errors[0]!.location !== null;
-  }
 }
 
 /** The messages that the caller made an error. */

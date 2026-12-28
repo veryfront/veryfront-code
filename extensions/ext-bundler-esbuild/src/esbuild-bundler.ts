@@ -793,7 +793,7 @@ async function shortenStdin({ options, shortLines }: MappedBundleOptions): Promi
 function logLargeFileFailure(error: unknown): void {
   const errors = (error as { errors?: { text?: unknown }[] } | null)?.errors;
   if (!Array.isArray(errors)) return;
-  const isExport = errors.some(({ text }) => String(text).startsWith("No matching export"));
+  const isExport = errors.some((item) => String(item?.text).startsWith("No matching export"));
   logger.warn("[ext-bundler-esbuild] Build with a very large file failed", {
     reason: isExport ? "missing-export" : "other",
   });
