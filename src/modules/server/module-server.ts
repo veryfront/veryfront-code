@@ -1,4 +1,9 @@
 import {
+  IMPORT_SPECIFIER_LIMIT,
+  MDX_DOCUMENT_LIMIT,
+  MDX_SOURCE_LIMIT,
+} from "#veryfront/errors/error-registry/module.ts";
+import {
   captureLocalReactPeers,
   type LocalReactPeerSnapshot,
 } from "#veryfront/platform/compat/react-paths.ts";
@@ -684,7 +689,7 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
         } catch (error) {
           const errorMsg = getErrorMessage(error);
           logger.error("Snippet transform error", { hash, error: errorMsg });
-          const clientError = getClientModuleError(dev, errorMsg);
+          const clientError = getClientModuleError(dev, error, errorMsg);
           return createModuleResponse(
             method,
             `// Transform Error\nthrow new Error(${JSON.stringify(clientError)});`,
@@ -814,7 +819,7 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
         } catch (error) {
           const errorMsg = getErrorMessage(error);
           logger.error("Cross-project error", { projectRef, error: errorMsg });
-          const clientError = getClientModuleError(dev, errorMsg);
+          const clientError = getClientModuleError(dev, error, errorMsg);
           return createModuleResponse(
             method,
             `// Transform Error\nthrow new Error(${JSON.stringify(clientError)});`,
@@ -1340,7 +1345,7 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
           : HTTP_SERVER_ERROR;
         const errorBody = createModuleErrorBody(
           modulePath,
-          getClientModuleError(dev, errorMsg),
+          getClientModuleError(dev, error, errorMsg),
         );
 
         return createModuleResponse(method, errorBody, status, headers);
@@ -1801,8 +1806,21 @@ export function getDevModuleContentType(modulePath: string): string {
 
 const PRODUCTION_MODULE_ERROR = "Module transformation failed";
 
-function getClientModuleError(dev: boolean, errorMessage: string): string {
-  return dev ? errorMessage : PRODUCTION_MODULE_ERROR;
+function getClientModuleError(dev: boolean, error: unknown, errorMessage: string): string {
+  if (dev) return errorMessage;
+  const slug = snapshotVeryfrontError(error)?.slug;
+  // Only fixed framework diagnostics are public. Error detail, title, context
+  // and message can contain project or adapter data and stay redacted.
+  switch (slug) {
+    case MDX_SOURCE_LIMIT.slug:
+      return MDX_SOURCE_LIMIT.title;
+    case MDX_DOCUMENT_LIMIT.slug:
+      return MDX_DOCUMENT_LIMIT.title;
+    case IMPORT_SPECIFIER_LIMIT.slug:
+      return IMPORT_SPECIFIER_LIMIT.title;
+    default:
+      return PRODUCTION_MODULE_ERROR;
+  }
 }
 
 /**

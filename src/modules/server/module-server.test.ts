@@ -1,3 +1,4 @@
+import { defineError } from "#veryfront/errors";
 import { hashDependencyPins } from "#veryfront/transforms/esm/dependency-snapshot.ts";
 import "#veryfront/schemas/_test-setup.ts";
 /**
@@ -294,6 +295,41 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
     const defaultedBody = await defaultedResponse.text();
     assertEquals(defaultedBody, productionBody);
     assertEquals(defaultedBody.includes(secret), false);
+  });
+
+  it("returns fixed admission diagnostics without exposing internal error detail", async () => {
+    const { serveModule } = await import("./module-server.ts");
+    const limits = [
+      [
+        "mdx-source-limit",
+        "MDX source exceeds 262144 characters. Split the content into smaller documents.",
+      ],
+      [
+        "mdx-document-limit",
+        "MDX document exceeds 25000 nodes. Split the content into smaller documents.",
+      ],
+      ["import-specifier-limit", "Import specifier exceeds 8192 characters"],
+    ];
+    for (const [slug, message] of limits) {
+      const projectDir = `/module-admission-${slug}`;
+      const adapter = createMockAdapter();
+      adapter.fs.files.set(`${projectDir}/page.ts`, "export const page = true;");
+      const limit = defineError({ slug, category: "MODULE", status: 413, title: "private title" });
+      adapter.fs.readFileBytesWithinLimit = () =>
+        Promise.reject(limit.create({
+          detail: "sensitive adapter detail",
+        }));
+      const response = await serveModule(new Request("http://localhost:3000/_vf_modules/page.js"), {
+        projectId: `module-admission-${slug}`,
+        projectDir,
+        adapter,
+      });
+      assertEquals(response.status, 500);
+      assertEquals(
+        await response.text(),
+        `// Transform Error\nthrow new Error(${JSON.stringify(message)});`,
+      );
+    }
   });
 
   it("returns a JSON error body when the rewriter appended .js to a JSON module", async () => {
