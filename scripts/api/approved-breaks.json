@@ -465,5 +465,16 @@
       "src/runs/target/client#RunsOperationId changed": "3f081527d23e",
       "src/runs/target/client#RunsOutput changed": "6d0fdd10b107"
     }
+  },
+  {
+    "reason": "Project config adds an optional middleware.normalizeUrl boolean. It is off by default, and root middleware then gets the same address as before.",
+    "migration": "None.",
+    "compatible": true,
+    "breaks": [
+      "src/config/schemas/config.schema#getVeryfrontConfigSchema changed"
+    ],
+    "digests": {
+      "src/config/schemas/config.schema#getVeryfrontConfigSchema changed": "0340471253bd"
+    }
   }
 ]

@@ -170,7 +170,7 @@ List tools without `--kind` to see all discovery rows, or use
 For an unconnected integration, `--kind` leaves `catalog_tools`, `connected`, and
 `next_step` unchanged. The filter applies only to discovered `tools`.
 
-Before you connect Gmail, the second command returns `tools: []` under `data`
+Before you connect Gmail, `integration tools gmail --json` returns `tools: []` under `data`
 because the project lists only tools from connected integrations. Look for
 `connected: false`, read the tool definitions in `catalog_tools`, and follow
 `next_step` to connect Gmail and run the command again.
@@ -459,7 +459,10 @@ details. An OAuth `--no-browser --redirect-uri` handoff requires `--json` before
 connect session is created. Use `--json` to receive the one-time URL. JSON output
 retains the complete envelope.
 
-Without `--json`, `veryfront integration connections` prints one line per connection
+`veryfront integration connections` lists all visible connections by default.
+Use `--scope user` or `--scope project` to list only that scope in either output format.
+
+Without `--json`, the command prints one line per connection
 with its ID, scope (`user` or `project`), and status (`connected`, `expired`, or
 `disconnected`). An empty list points you to `veryfront integration connect`.
 Use `--json` for the complete connection rows, including connection generation IDs.

@@ -18,7 +18,8 @@ export const integrationHelp: CommandHelp = {
     },
     {
       flag: "--scope <user|project>",
-      description: "Connect/disconnect/status ownership scope (default: user)",
+      description:
+        "Filter connections by scope (default: both). Connect, disconnect and status default to user.",
     },
     {
       flag: "--tool <integration__tool_id>",
@@ -64,6 +65,7 @@ export const integrationHelp: CommandHelp = {
     "veryfront integration get github --project my-app --json",
     "veryfront integration connect github",
     "veryfront integration connections github --json",
+    "veryfront integration connections github --scope project",
     "veryfront integration disconnect github --connection 11111111-1111-4111-8111-111111111111",
     "veryfront integration tools github",
     "veryfront integration tools github --kind write",
