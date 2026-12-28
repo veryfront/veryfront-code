@@ -513,7 +513,7 @@ describe("browser modules", () => {
 
     assertEquals(await has(), true);
     files["pages/index.tsx"] = `export default () => null;`;
-    time.now += 31_000;
+    time.tick(31_000);
     assertEquals(await has(), false);
   });
 });
