@@ -1079,7 +1079,7 @@ describe("EsbuildBundler service crash recovery", () => {
     const bundler = new EsbuildBundler();
     const otherBundler = new EsbuildBundler();
     const original = Object.getOwnPropertyDescriptor(performance, "now");
-    let clock = performance.now();
+    let clock = Math.ceil(performance.now());
     Object.defineProperty(performance, "now", { configurable: true, value: () => clock });
     try {
       await bundler.transform({ code: "export const seed = 0;" });
@@ -1111,7 +1111,7 @@ describe("EsbuildBundler service crash recovery", () => {
     const observation = observeEsbuildServices();
     const bundler = new EsbuildBundler();
     const original = Object.getOwnPropertyDescriptor(performance, "now");
-    let clock = performance.now();
+    let clock = Math.ceil(performance.now());
     Object.defineProperty(performance, "now", { configurable: true, value: () => clock });
     try {
       await bundler.transform({ code: "export const seed = 0;" });
