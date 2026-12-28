@@ -46,15 +46,15 @@ export function createDescribedModuleFinder<T>(
     if (existing) {
       const { items, retryAt } = await existing;
       if (retryAt === undefined || Date.now() < retryAt) return items.get(id);
+      // Another run may have replaced it meanwhile.
       if (entries.get(discovery) !== existing) return await find(ctx, discovery, id);
     }
-    const created = read(ctx);
-    entries.set(discovery, created);
-    try {
-      return (await created).items.get(id);
-    } catch (error) {
-      if (entries.get(discovery) === created) entries.delete(discovery);
+    const created = read(ctx).catch((error) => {
+      // A read that failed is not kept. No other read replaces it before it ends.
+      entries.delete(discovery);
       throw error;
-    }
+    });
+    entries.set(discovery, created);
+    return (await created).items.get(id);
   };
 }

@@ -11,13 +11,20 @@ import { createWorkflowSend, wasCallNeverStarted } from "./worker-workflow-execu
 const MINUTE = 60_000;
 const request = {} as WorkflowCallRequest;
 
+/** `AbortSignal.timeout` with a timer that fake time controls in every runtime. */
+function timeoutSignal(ms: number): AbortSignal {
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), ms);
+  return controller.signal;
+}
+
 /** Calls of one project whose work ends when the test says so. */
 function createProject() {
   const started: Array<{ options: ProjectWorkOptions; end: (value: unknown) => void }> = [];
   const send = createWorkflowSend(crypto.randomUUID(), {
     exportName: "flow",
     run: (_input, options) => new Promise((resolve) => started.push({ options, end: resolve })),
-  });
+  }, timeoutSignal);
   const share = Math.floor(getWorkerPool().getLimits().maxActiveRequestsPerProject / 2);
   const fill = () =>
     Array.from(

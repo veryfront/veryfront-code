@@ -261,6 +261,7 @@ export function wasCallNeverStarted(error: unknown): boolean {
 export function createWorkflowSend(
   project: string,
   { run, exportName }: Pick<WorkerWorkflow, "run" | "exportName">,
+  timeoutSignal: (ms: number) => AbortSignal = (ms) => AbortSignal.timeout(ms),
 ): SendWorkflowCall {
   return async (request, { call, signal, toolContext }) => {
     // The end of a run has no time limit, as when the code runs in the server. Any other call
@@ -277,7 +278,7 @@ export function createWorkflowSend(
       waitForStop: true,
     };
     const stopWaiting = signal ??
-      AbortSignal.timeout(isCheck ? MAX_ADMISSION_WAIT_MS : PROJECT_RUN_TIMEOUT_MS);
+      timeoutSignal(isCheck ? MAX_ADMISSION_WAIT_MS : PROJECT_RUN_TIMEOUT_MS);
     let mayHaveStarted = false;
     try {
       return await withCallSlot(project, stopWaiting, () =>
