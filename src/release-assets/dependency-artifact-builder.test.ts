@@ -283,20 +283,37 @@ describe("release-assets/dependency-artifact-builder", () => {
     assertEquals(deniedCalls, [rootUrl]);
   });
 
-  it("fails cyclic closures without uploading a partial graph", async () => {
+  it("bundles cyclic closures into deterministic executable immutable assets", async () => {
     const rootUrl = dependencyArtifactUpstreamUrl(standardIdentity);
     const childUrl = "https://esm.sh/fixture-package@1.2.3/es2022/child.mjs";
-    const { client, events } = recordingClient();
-    const result = await runDependencyArtifactBuild(buildTaskInput(), client, {
-      fetch: fixtureFetch({
-        [rootUrl]: response('export * from "/fixture-package@1.2.3/es2022/child.mjs";'),
-        [childUrl]: response(`export * from ${JSON.stringify(rootUrl)};`),
-      }),
-    });
-
-    assertEquals(result.success, false);
-    assertEquals(failureCodeOf(result), "graph_cycle");
-    assertEquals(events.map((event) => event.kind), ["result"]);
+    const build = () =>
+      buildDependencyArtifactGraph(standardIdentity, {
+        fetch: fixtureFetch({
+          [rootUrl]: response(
+            'export { read } from "/fixture-package@1.2.3/es2022/child.mjs"; export let value = 42; export function increment() { value++; }',
+          ),
+          [childUrl]: response(
+            `import { value } from ${
+              JSON.stringify(rootUrl)
+            }; export function read() { return value; }`,
+          ),
+        }),
+      });
+    const first = await build();
+    const second = await build();
+    assertEquals(first.rootContentHash, second.rootContentHash);
+    assertEquals(first.assets.length, 2);
+    const urls = new Map<string, string>();
+    for (const asset of first.assets) {
+      let code = new TextDecoder().decode(asset.bytes);
+      assertEquals(code.includes("esm.sh"), false);
+      for (const [hash, url] of urls) code = code.replaceAll(`/_vf/assets/${hash}.js`, url);
+      urls.set(asset.contentHash, `data:text/javascript;base64,${btoa(code)}`);
+    }
+    const module = await import(urls.get(first.rootContentHash)!);
+    assertEquals(module.read(), 42);
+    module.increment();
+    assertEquals(module.read(), 43);
   });
 
   it("fails unsupported dynamic and auxiliary asset references", async () => {

@@ -18,7 +18,11 @@ import { applyCORSHeaders, DEFAULT_CORS_METHODS, handleCORSPreflight } from "#ve
 import { type APIContext } from "./context-builder.ts";
 import { ApiRouteMatcher, type RouteMatch } from "./api-route-matcher.ts";
 import type { APIRoute } from "./module-loader/types.ts";
-import { loadHandlerModule, prepareHandlerModule } from "./module-loader/loader.ts";
+import {
+  loadHandlerModule,
+  PreparedHandlerSizeError,
+  prepareHandlerModule,
+} from "./module-loader/loader.ts";
 import { ProjectBuildLimitError } from "./module-loader/source-analysis-pool.ts";
 import {
   resolveStaticRouteMethods as resolveStaticRouteMethodsFromSource,
@@ -176,6 +180,7 @@ interface LoadAttempt {
   errorMessage: string | null;
   /** The project's build limits refused or stopped the build. */
   limitError?: ProjectBuildLimitError;
+  sizeError?: PreparedHandlerSizeError;
 }
 
 /**
@@ -533,7 +538,22 @@ export class APIRouteHandler {
           }) ?? unservable;
         }
 
-        const { route, errorMessage, limitError } = await this.loadRoute(match, useHostRealm);
+        const { route, errorMessage, limitError, sizeError } = await this.loadRoute(
+          match,
+          useHostRealm,
+        );
+        if (sizeError) {
+          // A shared load can serve multiple requests. Decide visibility here, using
+          // only the registered pattern and the size diagnostic, never raw build errors.
+          const detail = `Route ${match.route.pattern}. ${sizeError.message}`;
+          logger.error(detail);
+          const showDetail = isLocalProject
+            ? ctx?.resolvedEnvironment !== "production"
+            : ctx?.resolvedEnvironment === "preview" && ctx.requestContext?.mode !== "production";
+          return internalServerError(showDetail ? detail : "Handler not found", {
+            headers: { "cache-control": "no-store" },
+          });
+        }
         if (limitError) {
           logger.warn("API route build refused by its project's build limits", {
             pathname,
@@ -709,7 +729,7 @@ export class APIRouteHandler {
               modulePath,
               adapter,
               config: this.config ?? undefined,
-            });
+            }, { reportSizeError: true });
             const prepared: LoadedRoute = Object.freeze({ kind: "isolated", module });
             if (generation === this.cacheGeneration) this.routeCache.set(cacheKey, prepared);
             return { route: prepared, errorMessage: null };
@@ -736,6 +756,9 @@ export class APIRouteHandler {
           return { route: usable, errorMessage: null };
         } catch (error) {
           const msg = error instanceof Error ? error.message : String(error);
+          if (!useHostRealm && error instanceof PreparedHandlerSizeError) {
+            return { route: null, errorMessage: msg, sizeError: error };
+          }
           if (error instanceof ProjectBuildLimitError) {
             return { route: null, errorMessage: msg, limitError: error };
           }

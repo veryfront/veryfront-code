@@ -30,7 +30,6 @@ import { deleteEnv, setEnv } from "#veryfront/platform/compat/process.ts";
 import {
   DEPENDENCY_PINNING_ENV_FLAG,
   RELEASE_ASSET_DEPENDENCY_IMPORT_MAP_ENV_FLAG,
-  RELEASE_ASSET_MANIFEST_ENV_FLAG,
   RELEASE_ASSET_MANIFEST_SCHEMA_VERSION,
 } from "#veryfront/release-assets/constants.ts";
 import {
@@ -99,7 +98,6 @@ describe("isModuleRequest", () => {
 // resource that cannot be torn down inside a unit test.
 describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, () => {
   afterEach(() => {
-    deleteEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG);
     deleteEnv(RELEASE_ASSET_DEPENDENCY_IMPORT_MAP_ENV_FLAG);
     deleteEnv(DEPENDENCY_PINNING_ENV_FLAG);
     // Paired with the flag above: the flag arms the rollout and this decides
@@ -1355,9 +1353,6 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
   });
 
   it("admits production browser modules only from a ready release manifest", async () => {
-    // The rollout flag may disable manifest-based rendering optimizations, but
-    // it must never disable the production browser-module security boundary.
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "0");
     const projectDir = await Deno.makeTempDir({ prefix: "vf-browser-module-manifest-" });
     const releaseId = `rel-browser-admission-${crypto.randomUUID()}`;
     const hash = "b".repeat(64);
@@ -1575,7 +1570,6 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
   });
 
   it("fails closed while a production browser manifest is unavailable", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "0");
     const projectDir = await Deno.makeTempDir({ prefix: "vf-browser-module-manifest-wait-" });
     const releaseId = `rel-browser-wait-${crypto.randomUUID()}`;
 
@@ -2516,7 +2510,6 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
 
   it("caches release-versioned modules when the dependency manifest is absent but unused", async () => {
     setEnv("VERYFRONT_ENABLE_SERVER_TIMING", "1");
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     setEnv(RELEASE_ASSET_DEPENDENCY_IMPORT_MAP_ENV_FLAG, "1");
     const projectDir = await Deno.makeTempDir({ prefix: "vf-release-module-null-manifest-" });
     const releaseId = `rel-null-manifest-${crypto.randomUUID()}`;
@@ -2699,7 +2692,6 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
   });
 
   it("rewrites browser module HTTP bundle imports through the release manifest", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     setEnv(RELEASE_ASSET_DEPENDENCY_IMPORT_MAP_ENV_FLAG, "1");
     const projectDir = await Deno.makeTempDir({ prefix: "vf-module-release-assets-" });
     const cacheDir = await Deno.makeTempDir({ prefix: "vf-module-cache-" });
@@ -2757,7 +2749,6 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
 
   it("rejects partial manifests and keeps dependency-bearing modules uncached", async () => {
     setEnv("VERYFRONT_ENABLE_SERVER_TIMING", "1");
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     setEnv(RELEASE_ASSET_DEPENDENCY_IMPORT_MAP_ENV_FLAG, "1");
     const projectDir = await Deno.makeTempDir({ prefix: "vf-module-partial-manifest-" });
     const cacheDir = await Deno.makeTempDir({ prefix: "vf-module-partial-cache-" });
@@ -2820,7 +2811,6 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
 
   it("keeps dependency-bearing release modules uncached when manifest rewrites miss", async () => {
     setEnv("VERYFRONT_ENABLE_SERVER_TIMING", "1");
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     setEnv(RELEASE_ASSET_DEPENDENCY_IMPORT_MAP_ENV_FLAG, "1");
     const projectDir = await Deno.makeTempDir({ prefix: "vf-module-manifest-miss-" });
     const cacheDir = await Deno.makeTempDir({ prefix: "vf-module-manifest-miss-cache-" });
@@ -3837,7 +3827,6 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
 
   it("does not cache release module responses before dependency manifest readiness", async () => {
     setEnv("VERYFRONT_ENABLE_SERVER_TIMING", "1");
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     setEnv(RELEASE_ASSET_DEPENDENCY_IMPORT_MAP_ENV_FLAG, "1");
     const projectDir = await Deno.makeTempDir({ prefix: "vf-module-release-cache-gate-" });
     const cacheDir = await Deno.makeTempDir({ prefix: "vf-module-cache-gate-" });

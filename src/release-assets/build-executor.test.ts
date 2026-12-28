@@ -47,6 +47,8 @@ import { register, tryResolve, unregister } from "#veryfront/extensions/contract
 import type { CodeParser } from "#veryfront/extensions/parser/code-parser.ts";
 import { __subscribeLogRecordEmitter } from "#veryfront/utils/logger/logger.ts";
 
+import { createHostedHttpImportVendor } from "./dependency-artifact-builder.ts";
+
 const STYLE_PROFILE_HASH = "d".repeat(64);
 const CSS_PIPELINE_IDENTITY = "test-css-pipeline@1";
 
@@ -4013,6 +4015,55 @@ describe("release asset build executor", () => {
     assert(!pageUpload.text.includes(frameworkUrl));
   });
 
+  for (
+    const [label, pages] of [
+      ["disjoint roots", [["a"], ["other"]]],
+      ["overlapping roots", [["a"], ["a", "other"]]],
+      ["React import map", [["a"]]],
+      ["explicit React root", [["a", "react"]]],
+    ] as const
+  ) {
+    it(`preserves cyclic library identities across vendor calls: ${label}`, async () => {
+      const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
+      const root = "https://esm.sh/";
+      const sources: Record<string, string> = {
+        a: 'import { read } from "./b"; import { state } from "react"; export const marker = "cycle-instance"; export let value = 0; export function increment() { value++; } export { read, state };',
+        b: 'import { value } from "./a"; export function read() { return value; }',
+        other: 'export * from "./a";',
+      };
+      const fetchModule: typeof fetch = (input) => {
+        const url = new URL(String(input));
+        const code = sources[url.pathname.slice(1)] ??
+          'export const state = "react-instance"; export default {};';
+        return Promise.resolve(
+          new Response(code, { headers: { "content-type": "application/javascript" } }),
+        );
+      };
+      const files = pages.map((imports, index) => ({
+        path: `pages/page${index}.tsx`,
+        content: imports.map((name) => `export * from "${root}${name}";`).join("\n"),
+      }));
+      const input = {
+        ...baseInput(makeClient(files, rec), (source: string) => Promise.resolve(source)),
+        dependencyMode: "immutable" as const,
+        vendorHttpImports: createHostedHttpImportVendor(fetchModule),
+      };
+      const result = await runReleaseAssetBuild(input, await tmp());
+      assertEquals(result.success, true, JSON.stringify(result.coverageFailures));
+      assertExists(parseReleaseAssetManifest(rec.manifest));
+      // Each stateful library is emitted once, including across React's later import-map call.
+      assertEquals(
+        rec.uploads.filter((upload) => upload.text.includes("cycle-instance")).length,
+        1,
+      );
+      assertEquals(
+        rec.uploads.filter((upload) => upload.text.includes("react-instance")).length,
+        1,
+      );
+      for (const upload of rec.uploads) assertEquals(await hasEsmShReactImport(upload.text), false);
+    });
+  }
+
   it("finalizes dependency-pinned project module paths", async () => {
     const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
     const pinnedChild =
@@ -6696,10 +6747,6 @@ describe("manifest fetcher registry (B1 multi-project isolation)", () => {
       return null;
     });
 
-    // Simulate enabling the flag and triggering fetches.
-    const origEnv = Deno.env.get("VERYFRONT_RELEASE_ASSET_MANIFEST");
-    Deno.env.set("VERYFRONT_RELEASE_ASSET_MANIFEST", "1");
-
     const { getReadyManifestForRender } = await import("./manifest-cache.ts");
     getReadyManifestForRender("rel-A");
     getReadyManifestForRender("rel-B");
@@ -6714,7 +6761,6 @@ describe("manifest fetcher registry (B1 multi-project isolation)", () => {
     assertEquals(calls.filter((c) => c === "fetcher-A").length, 1);
     assertEquals(calls.filter((c) => c === "fetcher-B").length, 1);
 
-    Deno.env.set("VERYFRONT_RELEASE_ASSET_MANIFEST", origEnv ?? "");
     clearReleaseAssetManifestCache();
   });
 });

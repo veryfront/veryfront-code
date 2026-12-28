@@ -3595,7 +3595,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
     this.manifestFetcherCleanup = null;
 
     // Register a per-releaseId manifest fetcher so production HTML can
-    // consult ready manifests when the feature flag is on. Using the per-
+    // consult ready manifests. Using the per-
     // releaseId registry ensures the correct project-scoped token is always
     // used, even under multi-tenant / proxy-manager operation.
     if (nextReleaseId) {

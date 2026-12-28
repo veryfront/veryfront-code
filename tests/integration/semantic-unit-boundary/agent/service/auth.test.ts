@@ -2600,7 +2600,6 @@ describe("hosted platform dependency source policy", () => {
           getConfig: () => ({
             VERYFRONT_API_URL: "https://93.184.216.34",
             VERYFRONT_MCP_URL: "https://93.184.216.34/mcp",
-            VERYFRONT_ENABLE_DURABLE_INVOKE_AGENT: false,
           }),
           logger: { debug() {}, info() {}, warn() {}, error() {} },
           tracer: {

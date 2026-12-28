@@ -14,7 +14,6 @@ import {
 } from "#veryfront/release-assets/manifest-cache.ts";
 import {
   RELEASE_ASSET_DEPENDENCY_IMPORT_MAP_ENV_FLAG,
-  RELEASE_ASSET_MANIFEST_ENV_FLAG,
 } from "#veryfront/release-assets/constants.ts";
 import type { ReleaseAssetManifest } from "#veryfront/release-assets/manifest-schema.ts";
 import { VERYFRONT_VERSION } from "#veryfront/utils/constants/cdn.ts";
@@ -84,34 +83,24 @@ function manifest(): ReleaseAssetManifest {
 }
 
 describe("html shell release asset manifest consumption", () => {
-  const originalFlag = getHostEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG);
   const originalDependencyFlag = getHostEnv(RELEASE_ASSET_DEPENDENCY_IMPORT_MAP_ENV_FLAG);
 
   beforeEach(() => clearReleaseAssetManifestCache());
   afterEach(() => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, originalFlag ?? "");
     setEnv(RELEASE_ASSET_DEPENDENCY_IMPORT_MAP_ENV_FLAG, originalDependencyFlag ?? "");
     clearReleaseAssetManifestCache();
   });
 
-  it("keeps module URLs unhashed with the flag off", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "");
-    registerManifestFetcherForRelease(
-      "rel-1",
-      () => Promise.resolve({ state: "ready", manifest_version: 1, manifest: manifest() }),
-    );
+  it("keeps plain module URLs for a self-hosted server without a release or manifest", async () => {
+    const result = await generateHTMLShellParts(meta(), prodOptions());
+    const hrefs = extractModulePreloadHrefs(result.start);
 
-    const withReleaseId = await generateHTMLShellParts(meta(), prodOptions({ releaseId: "rel-1" }));
-    // The release id remains request metadata, but does not enable asset rewriting.
-    assert(!withReleaseId.start.includes("/_vf/assets/"));
-    assertEquals(
-      extractModulePreloadHrefs(withReleaseId.start).includes("/_vf_modules/pages/index.js"),
-      true,
-    );
+    assertEquals(hrefs.includes("/_vf_modules/pages/index.js"), true);
+    assert(!result.start.includes("/_vf/assets/"));
+    assert(!result.start.includes("vf_release="));
   });
 
-  it("emits a hashed asset URL for a covered page when the flag is on", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
+  it("emits a hashed asset URL for a covered page", async () => {
     registerManifestFetcherForRelease(
       "rel-1",
       () => Promise.resolve({ state: "ready", manifest_version: 1, manifest: manifest() }),
@@ -121,9 +110,7 @@ describe("html shell release asset manifest consumption", () => {
     assertStringIncludes(result.start, `/_vf/assets/${PAGE_HASH}.js`);
   });
 
-  it("version-stamps fallback module URLs when manifest lookup is enabled but unavailable", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
-
+  it("version-stamps fallback module URLs when a release has no manifest", async () => {
     const result = await generateHTMLShellParts(meta(), prodOptions({ releaseId: "rel-1" }));
 
     assertStringIncludes(result.start, "/_vf_modules/pages/index.js?vf_release=rel-1");
@@ -131,8 +118,6 @@ describe("html shell release asset manifest consumption", () => {
   });
 
   it("preserves release params when pinning fallback page and import-map modules", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
-
     const result = await generateHTMLShellParts(
       meta(),
       prodOptions({
@@ -158,7 +143,6 @@ describe("html shell release asset manifest consumption", () => {
   });
 
   it("uses manifest route closure preloads for index routes", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     registerManifestFetcherForRelease("rel-1", () =>
       Promise.resolve({
         state: "ready",
@@ -185,7 +169,6 @@ describe("html shell release asset manifest consumption", () => {
   });
 
   it("emits the manifest CSS asset link when the manifest carries CSS", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     const CSS_HASH = "c".repeat(64);
     registerManifestFetcherForRelease("rel-1", () =>
       Promise.resolve({
@@ -210,7 +193,6 @@ describe("html shell release asset manifest consumption", () => {
   });
 
   it("keeps covered HTTP import-map dependencies on CDN URLs by default", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     registerManifestFetcherForRelease("rel-1", () =>
       Promise.resolve({
         state: "ready",
@@ -233,7 +215,6 @@ describe("html shell release asset manifest consumption", () => {
   });
 
   it("rewrites covered HTTP import-map dependencies when explicitly enabled", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     setEnv(RELEASE_ASSET_DEPENDENCY_IMPORT_MAP_ENV_FLAG, "1");
     registerManifestFetcherForRelease("rel-1", () =>
       Promise.resolve({
@@ -256,7 +237,6 @@ describe("html shell release asset manifest consumption", () => {
   });
 
   it("uses one ready manifest snapshot on a cold first render", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     registerManifestFetcherForRelease("rel-1", () =>
       Promise.resolve({
         state: "ready",
@@ -287,7 +267,6 @@ describe("html shell release asset manifest consumption", () => {
   });
 
   it("treats an undefined manifest option as absent and fetches the ready manifest", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     registerManifestFetcherForRelease(
       "rel-1",
       () => Promise.resolve({ state: "ready", manifest_version: 1, manifest: manifest() }),
@@ -307,7 +286,6 @@ describe("html shell release asset manifest consumption", () => {
   });
 
   it("keeps covered framework import-map entries on the module-server path", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     registerManifestFetcherForRelease("rel-1", () =>
       Promise.resolve({
         state: "ready",
@@ -334,7 +312,6 @@ describe("html shell release asset manifest consumption", () => {
   });
 
   it("never consumes the release manifest for a studio embed", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     registerManifestFetcherForRelease(
       "rel-1",
       () => Promise.resolve({ state: "ready", manifest_version: 1, manifest: manifest() }),
@@ -360,8 +337,7 @@ describe("html shell release asset manifest consumption", () => {
     );
   });
 
-  it("falls back to the existing URL for an uncovered page when the flag is on", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
+  it("falls back to the existing URL for a page the manifest does not cover", async () => {
     registerManifestFetcherForRelease(
       "rel-1",
       () => Promise.resolve({ state: "ready", manifest_version: 1, manifest: manifest() }),

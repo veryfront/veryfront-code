@@ -4,10 +4,8 @@ import "../../../src/transforms/plugins/__tests__/code-parser-setup.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { denoAdapter } from "#veryfront/platform/adapters/runtime/deno/index.ts";
-import { getHostEnv, setEnv } from "#veryfront/platform/compat/process.ts";
 import { stop as stopEsbuild } from "#veryfront/platform/compat/esbuild.ts";
 import {
-  RELEASE_ASSET_MANIFEST_ENV_FLAG,
   RELEASE_MODULE_RUNTIME_VERSION_PARAM,
   RELEASE_MODULE_VERSION_PARAM,
 } from "#veryfront/release-assets/constants.ts";
@@ -530,37 +528,29 @@ describe("modules that pages import", () => {
       200,
     );
 
-    const previous = getHostEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG);
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
-    try {
-      const forPage = await getReleaseManifestForPage(earlier.releaseId, {
-        adapter: denoAdapter,
-        projectDir: earlier.dir,
-        projectId: earlier.projectId,
-        config: earlier.project.config,
-      });
-      assertEquals(
-        Object.keys(forPage!.modules).sort(),
-        Object.keys(release.manifest.modules).sort(),
-      );
-      const withoutSources = await getReleaseManifestForPage(earlier.releaseId, {
-        adapter: denoAdapter,
-        projectDir: earlier.dir,
-        projectId: undefined,
-      });
-      assertEquals(withoutSources!.modules, {});
-      assertEquals(withoutSources!.css, manifest.css);
-    } finally {
-      setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, previous ?? "");
-    }
+    const forPage = await getReleaseManifestForPage(earlier.releaseId, {
+      adapter: denoAdapter,
+      projectDir: earlier.dir,
+      projectId: earlier.projectId,
+      config: earlier.project.config,
+    });
+    assertEquals(
+      Object.keys(forPage!.modules).sort(),
+      Object.keys(release.manifest.modules).sort(),
+    );
+    const withoutSources = await getReleaseManifestForPage(earlier.releaseId, {
+      adapter: denoAdapter,
+      projectDir: earlier.dir,
+      projectId: undefined,
+    });
+    assertEquals(withoutSources!.modules, {});
+    assertEquals(withoutSources!.css, manifest.css);
   });
 
   it("names the release's files in a script page", async () => {
     const pagePath = `${release.dir}/pages/script.ts`;
     await Deno.writeTextFile(pagePath, `export default () => "<p>Script</p>";`);
     await Deno.mkdir(`${release.dir}/dist/_veryfront`, { recursive: true });
-    const previous = getHostEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG);
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     try {
       const { html } = await handleScriptPage(
         { entity: { path: pagePath, frontmatter: {} } } as unknown as Parameters<
@@ -579,7 +569,6 @@ describe("modules that pages import", () => {
       const { contentHash } = release.manifest.modules["components/Button.tsx"]!;
       assertStringIncludes(html, contentHash);
     } finally {
-      setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, previous ?? "");
       await Deno.remove(pagePath);
       await Deno.remove(`${release.dir}/dist`, { recursive: true });
     }
@@ -605,19 +594,13 @@ describe("modules that pages import", () => {
         (await requestModule({ ...release, releaseId }, "lib/db.ts", "production")).status,
         404,
       );
-      const previous = getHostEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG);
-      setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
-      try {
-        const forPage = await getReleaseManifestForPage(releaseId, {
-          adapter: denoAdapter,
-          projectDir: release.dir,
-          projectId: release.projectId,
-          config: release.project.config,
-        });
-        assertEquals(forPage!.modules, {});
-      } finally {
-        setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, previous ?? "");
-      }
+      const forPage = await getReleaseManifestForPage(releaseId, {
+        adapter: denoAdapter,
+        projectDir: release.dir,
+        projectId: release.projectId,
+        config: release.project.config,
+      });
+      assertEquals(forPage!.modules, {});
     });
   }
 
@@ -671,6 +654,20 @@ describe("modules that pages import", () => {
       }),
       ["pages/a.mdx", "ui/b.ts"],
     );
+  });
+
+  it("skips MDX files that are too large to compile", async () => {
+    const load = `<button onClick={() => import("../ui/B.js")}>Load</button>\n\n`;
+    for (const text of ["word ".repeat(60_000), "*a* ".repeat(20_000)]) {
+      const { paths, complete } = await collect({
+        "pages/index.tsx": `import "../ui/A"; export default () => null;`,
+        "pages/large.mdx": load + text,
+        "ui/A.tsx": `export default () => null;`,
+        "ui/B.tsx": `export default () => null;`,
+      });
+      assertEquals([...paths].sort(), ["pages/index.tsx", "pages/large.mdx", "ui/A.tsx"]);
+      assertEquals(complete, true);
+    }
   });
 
   it("follows imports in MDX expressions", async () => {
