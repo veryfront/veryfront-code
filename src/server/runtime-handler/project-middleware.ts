@@ -36,6 +36,7 @@ import { ProjectMiddlewareUnavailableError, runMiddlewareInWorker } from "./work
 const DEFAULT_MAX_ENTRIES = 100;
 const MAX_WARNING_PROJECTS = 1_000;
 const MAX_WARNINGS_PER_PROJECT = 50;
+const MAX_WARNING_PATH_LENGTH = 200;
 const logger = serverLogger.component("project-middleware");
 
 type MiddlewareLoader = (
@@ -380,7 +381,8 @@ export class ProjectMiddlewareRuntime {
   }
 
   /** Once for each project and path. The query can hold personal data, so it stays out. */
-  #warnAboutQuery(ctx: HandlerContext, path: string): void {
+  #warnAboutQuery(ctx: HandlerContext, fullPath: string): void {
+    const path = fullPath.slice(0, MAX_WARNING_PATH_LENGTH);
     const project = ctx.projectId ?? ctx.projectSlug ?? ctx.projectDir;
     const paths = this.#queryWarnings.get(project) ?? new Set();
     if (paths.has(path) || paths.size >= MAX_WARNINGS_PER_PROJECT) return;

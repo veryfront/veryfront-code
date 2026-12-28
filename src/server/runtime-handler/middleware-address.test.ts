@@ -305,6 +305,8 @@ for (const [place, run] of [["the server", inServer], ["the project worker", inW
         ["./", "/docs/"],
         ["#top", "/docs/guide#top"],
         ["?a=1", "/docs/guide?a=1"],
+        ["..//other.example/x", "/other.example/x"],
+        ["..\\\\other.example/x", "/other.example/x"],
       ];
       for (const [target = "", expected] of targets) {
         const redirect: MiddlewareHandler = (c) => {
@@ -444,6 +446,7 @@ describe("redirect that leaves out the query", () => {
       await open("one", "/search/");
       await open("one", "/list/?q=private");
       await open("two", "/search/?q=private");
+      await open("long", `/${"a".repeat(1_000)}/?q=private`);
       for (let index = 0; index < 60; index++) await open("many", `/${index}/?q=private`);
     } finally {
       unsubscribe();
@@ -451,7 +454,8 @@ describe("redirect that leaves out the query", () => {
     const warnings = entries.filter((entry) => entry.message.includes("leaves out the query"));
     const logged = warnings.map(({ context }) => `${context?.projectId} ${context?.path}`);
     assertEquals(logged.slice(0, 3), ["one /search", "one /list", "two /search"]);
-    assertEquals(logged.length, 53);
+    assertEquals(logged[3], `long /${"a".repeat(199)}`);
+    assertEquals(logged.length, 54);
     assertEquals(JSON.stringify(warnings).includes("private"), false);
   });
 });

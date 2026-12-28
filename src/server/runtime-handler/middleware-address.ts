@@ -109,7 +109,9 @@ function resolveRedirect(
   if (!URL.canParse(location, request.url)) return response;
   if (new URL(location, request.url).href === target.href) return response;
   const headers = new Headers(response.headers);
-  headers.set("location", `${target.pathname}${target.search}${target.hash}`);
+  // Two slashes at the start would name another host.
+  const pathname = target.pathname.replace(/^\/+/, "/");
+  headers.set("location", `${pathname}${target.search}${target.hash}`);
   return new Response(response.body, {
     status: response.status,
     statusText: response.statusText,
