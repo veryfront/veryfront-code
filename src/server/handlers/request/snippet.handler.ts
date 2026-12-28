@@ -1,4 +1,5 @@
 import { getRuntimeModuleLoader } from "#veryfront/platform/adapters/module-loader.ts";
+import { isExtendedFSAdapter } from "#veryfront/platform/adapters/fs/wrapper.ts";
 import { BaseHandler } from "../response/base.ts";
 import type { HandlerContext, HandlerMetadata, HandlerPriority, HandlerResult } from "../types.ts";
 import { serverLogger } from "#veryfront/utils";
@@ -103,11 +104,14 @@ export class SnippetHandler extends BaseHandler {
         }
 
         const admittedPath = pathResult.canonicalPath;
-        const content = await fs.readFile(admittedPath);
+        // An exact read: other reads may answer with a file of another extension.
+        const content = isExtendedFSAdapter(fs)
+          ? await fs.readOptionalTextFile(admittedPath)
+          : await fs.readFile(admittedPath);
 
         if (!content) {
           logger.debug("File not found or empty", { filePath });
-          return this.respondNotFound(ctx, admittedPath);
+          return this.respondNotFound(ctx, filePath);
         }
 
         const moduleServerUrl = this.getModuleServerUrl(ctx.moduleServerUrl, url);
