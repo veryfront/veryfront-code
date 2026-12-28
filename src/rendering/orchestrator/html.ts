@@ -25,7 +25,7 @@ import { computeSourceHash } from "#veryfront/studio/hash-utils.ts";
 import { extractRelativePath } from "#veryfront/utils/route-path-utils.ts";
 import { hasUseClientDirective } from "#veryfront/rendering/rsc/page-island.ts";
 import type { RenderEnvironment } from "#veryfront/rendering/context/render-context.ts";
-import { getReadyManifestForRenderAsync } from "#veryfront/release-assets/manifest-cache.ts";
+import { getReleaseManifestForPage } from "#veryfront/modules/server/project-browser-modules.ts";
 import type { ReleaseAssetManifest } from "#veryfront/release-assets/manifest-schema.ts";
 import { resolveProjectReactVersion } from "#veryfront/transforms/esm/package-registry.ts";
 import { profilePhase, profileSyncPhase } from "#veryfront/observability";
@@ -177,13 +177,14 @@ type OptionsWithReleaseAssetManifest = {
 
 async function resolveReleaseAssetManifestForHTML(
   options: OptionsWithReleaseAssetManifest | undefined,
+  scope: Parameters<typeof getReleaseManifestForPage>[1],
 ): Promise<ReleaseAssetManifest | null> {
   if (options?.studioEmbed) return null;
   if (options?.releaseAssetManifest !== undefined) return options.releaseAssetManifest;
 
   return await profilePhase(
     "html.release_asset_manifest",
-    () => getReadyManifestForRenderAsync(resolveReleaseId(options)),
+    () => getReleaseManifestForPage(resolveReleaseId(options), scope),
   );
 }
 
@@ -423,7 +424,12 @@ export class HTMLGenerator {
     const pagePath = context.pageInfo.entity.path;
     const [isClientPage, releaseAssetManifest] = await Promise.all([
       this.detectUseClientDirective(pagePath),
-      resolveReleaseAssetManifestForHTML(context.options),
+      resolveReleaseAssetManifestForHTML(context.options, {
+        adapter: this.config.adapter,
+        projectDir: this.config.projectDir,
+        projectId: context.options?.projectId,
+        config: this.config.config,
+      }),
     ]);
     const importMapJson = await buildImportMapJson({
       adapter: this.config.adapter,

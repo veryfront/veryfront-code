@@ -1,3 +1,5 @@
+import { getReleaseManifestForPage } from "#veryfront/modules/server/project-browser-modules.ts";
+import type { ReleaseAssetManifest } from "#veryfront/release-assets/manifest-schema.ts";
 import { awaitAbortable, throwIfAborted } from "#veryfront/utils/abort.ts";
 import { pathToFileURL } from "node:url";
 import { isBuiltin } from "node:module";
@@ -317,8 +319,11 @@ async function generateFullHtml(
   const prodHydrationModulePath = releaseHydrationModulePath ??
     (options.mode === "production" ? getProdHydrationModulePath() : undefined);
 
-  const htmlOptions: HTMLGenerationOptions = {
+  const htmlOptions: HTMLGenerationOptions & {
+    releaseAssetManifest: ReleaseAssetManifest | null;
+  } = {
     adapter: options.adapter,
+    releaseAssetManifest: await getReleaseManifestForPage(options.releaseId, options),
     reactPeers: options.reactPeers,
     mode: options.mode as "development" | "production",
     config: options.config,

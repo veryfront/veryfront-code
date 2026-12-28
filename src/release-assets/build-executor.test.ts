@@ -287,10 +287,14 @@ describe("release asset build executor", () => {
   it("assembles a ready manifest from the module closure", async () => {
     const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
     const files = [
-      { path: "pages/index.tsx", content: "export default () => null;" },
+      {
+        path: "pages/index.tsx",
+        content: `import { Button } from "../components/Button"; export default () => <Button />;`,
+      },
       { path: "pages/api/hello.ts", content: "export function GET() {}" },
       { path: "pages/_app.tsx", content: "export default ({ Component }) => <Component />;" },
       { path: "components/Button.tsx", content: "export const Button = () => null;" },
+      { path: "components/Unused.tsx", content: "export const Unused = () => null;" },
       { path: "README.md", content: "# docs" },
     ];
     const client = makeClient(files, rec);
@@ -311,13 +315,15 @@ describe("release asset build executor", () => {
     assertEquals(manifest.manifestVersion, 7);
     assertExists(manifest.modules["pages/index.tsx"]);
     assertExists(manifest.modules["components/Button.tsx"]);
+    // No page loads this component.
+    assertEquals(manifest.modules["components/Unused.tsx"], undefined);
     // README is not a browser module — excluded.
     assertEquals(manifest.modules["README.md"], undefined);
     // Pages Router API and reserved framework files are not browser routes.
     assertEquals(manifest.modules["pages/api/hello.ts"], undefined);
     assertEquals(manifest.modules["pages/_app.tsx"], undefined);
-    // Page route maps to its module (single module, no imports).
-    assertEquals(manifest.routes["/"]?.modules, ["pages/index.tsx"]);
+    // Page route maps to its module and the modules it imports.
+    assertEquals(manifest.routes["/"]?.modules, ["pages/index.tsx", "components/Button.tsx"]);
     assertEquals(manifest.css.length, 1);
     // Project modules, framework dependencies, and compiled CSS are uploaded.
     assert(rec.uploads.length >= 2);
@@ -4834,7 +4840,7 @@ describe("release asset build executor", () => {
   it("does not rewrite import-like strings or comments in transformed modules", async () => {
     const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
     const files = [
-      { path: "pages/index.tsx", content: "export default function Page() { return null; }" },
+      { path: "pages/index.tsx", content: `import "../components/Button";` },
       { path: "components/Button.tsx", content: "export const Button = () => null;" },
     ];
     const client = makeClient(files, rec);

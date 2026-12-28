@@ -48,6 +48,7 @@ describe(
         `${projectDir}/page.ts`,
         'export default "rollback-route-canary";\n',
       );
+      adapter.fs.files.set(`${projectDir}/pages/index.ts`, `export { default } from "../page";`);
       const ctx = {
         projectDir,
         projectId: "module-pins-rollback",
@@ -278,6 +279,10 @@ describe(
       adapter.fs.files.set(
         `${projectDir}/components/App.ts`,
         "export const secret = 1;\n",
+      );
+      adapter.fs.files.set(
+        `${projectDir}/pages/index.ts`,
+        `export { secret as default } from "../components/App";`,
       );
       const ctx = {
         projectDir,

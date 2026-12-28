@@ -68,6 +68,7 @@ import {
   rememberReleaseModuleResponse,
 } from "./module-response-cache.ts";
 import { findFirstExistingFile } from "./fs-probe.ts";
+import { getSourceExtensions, listModuleSourceCandidates } from "./module-source-candidates.ts";
 import {
   moduleBadRequest,
   moduleMethodNotAllowed,
@@ -113,6 +114,7 @@ import {
   classifyBrowserModuleAbsoluteSourcePath,
   isProtectedBrowserModulePath,
 } from "./browser-module-admission.ts";
+import { getBrowserModules } from "./project-browser-modules.ts";
 import { isRSCEnabled } from "#veryfront/utils/feature-flags.ts";
 import { isCanonicalDependencyPinningCacheKey } from "#veryfront/cache/keys/dependency-pinning.ts";
 
@@ -243,6 +245,12 @@ function isReservedFrameworkModulePath(modulePathWithoutJsExtension: string): bo
     modulePathWithoutJsExtension.startsWith("deps/") ||
     modulePathWithoutJsExtension.startsWith("_dnt.") ||
     modulePathWithoutJsExtension === "deno";
+}
+
+/** True when the release build found this file while following a page's imports. */
+function isRouteModule(manifest: ReleaseAssetManifest | null, path: string): boolean {
+  return manifest !== null &&
+    Object.values(manifest.routes).some((route) => route.modules.includes(path));
 }
 
 function validateBundledClientDependencies(
@@ -1042,6 +1050,33 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
           productionAdmissionManifest = admissionManifest;
         }
 
+        // `veryfront dev` serves the developer's own folder, so it answers for every file.
+        if (!isSSR && !isFrameworkFile && options.isLocalProject !== true && exactSourceKey) {
+          const browserModules = await profilePhase(
+            "module.browser_modules",
+            () =>
+              getBrowserModules({
+                adapter,
+                projectDir,
+                projectId: effectiveProjectId,
+                // A standalone server reads files that can change, whatever its release ID.
+                releaseId: requiresProductionManifestAdmission ? options.releaseId : null,
+                branch,
+                config,
+              }, exactSourceKey),
+          );
+          if (
+            !browserModules?.paths.has(exactSourceKey) &&
+            !isRouteModule(productionAdmissionManifest, exactSourceKey)
+          ) {
+            if (!browserModules?.complete) {
+              return moduleServiceUnavailable(method, "Browser module list unavailable");
+            }
+            logger.warn("Rejected a file that no page loads", { modulePath, exactSourceKey });
+            return moduleRejected(method);
+          }
+        }
+
         if (requiresProductionManifestAdmission && dependencyState) {
           const cachedResponse = await readCachedReleaseModule(dependencyState);
           if (cachedResponse) return cachedResponse;
@@ -1471,39 +1506,12 @@ async function findSourceFile(
 ): Promise<FindSourceFileResult | null> {
   const { reactVersion } = context;
   const allowReservedProjectFallback = context.allowReservedProjectFallback !== false;
-  // Extensions including .src for compiled binary embedded sources
-  const extensions = [
-    ".json",
-    ".tsx.src",
-    ".ts.src",
-    ".jsx.src",
-    ".js.src",
-    ".mdx.src",
-    ".md.src", // Embedded sources
-    ".tsx",
-    ".ts",
-    ".jsx",
-    ".js",
-    ".mjs", // Already-compiled ESM (e.g. Panda's generated styled-system/*.mjs)
-    ".mdx",
-    ".md", // Regular sources
-  ];
+  const extensions = getSourceExtensions();
 
   logger.debug("findSourceFile called", { projectDir, basePath });
 
-  const knownExtMatch = basePath.match(/\.(json|tsx|ts|jsx|js|mjs|mdx|md)(\.src)?$/);
-  const requestedExtMatch = requestedModulePath.match(
-    /\.(json|tsx|ts|jsx|js|mjs|mdx|md)(\.src)?$/,
-  );
-  const hasKnownExt = knownExtMatch !== null;
-  const requestedExt = requestedExtMatch?.[1] ?? knownExtMatch?.[1] ?? null;
-  const rawBasePathWithoutExt = hasKnownExt
-    ? basePath.replace(/\.(json|tsx|ts|jsx|js|mjs|mdx|md)(\.src)?$/, "")
-    : basePath;
-  let basePathWithoutExt = rawBasePathWithoutExt.replace(/^\/+/, "");
-  if (basePathWithoutExt.startsWith("_vf_modules/")) {
-    basePathWithoutExt = basePathWithoutExt.slice("_vf_modules/".length);
-  }
+  const candidates = listModuleSourceCandidates(basePath, requestedModulePath);
+  const basePathWithoutExt = candidates.stem;
 
   const isFrameworkPath = basePathWithoutExt.startsWith("_veryfront/");
   const isFrameworkPackageAssetPath = basePathWithoutExt.startsWith("react/") ||
@@ -1522,8 +1530,8 @@ async function findSourceFile(
     // probe different files, so they must not share a miss entry: without
     // this, one `app/page.js` request caches a miss that makes the later
     // `app/page.json` request return null before its own file is ever stat'd.
-    basePathExtension: knownExtMatch?.[0] ?? null,
-    requestedExtension: requestedExt,
+    basePathExtension: candidates.basePathExtension,
+    requestedExtension: candidates.requestedExtension,
     reactVersion,
   });
 
@@ -1604,8 +1612,8 @@ async function findSourceFile(
     isReservedFrameworkModulePath(basePathWithoutExt)
   ) return null;
 
-  if (hasKnownExt) {
-    const fullPath = join(projectDir, basePath);
+  if (candidates.exactPath !== null) {
+    const fullPath = join(projectDir, candidates.exactPath);
     try {
       const stat = await secureFs.stat(fullPath);
       if (stat?.isFile) {
@@ -1620,68 +1628,12 @@ async function findSourceFile(
     }
   }
 
-  const fallbackExtensions = requestedExt !== null && requestedExt !== "json"
-    ? extensions.filter((ext) => ext !== ".json")
-    : extensions;
-  const projectLookupExtensions = requestedExt === "mjs"
-    ? [".mjs", ...fallbackExtensions.filter((ext) => ext !== ".mjs")]
-    : fallbackExtensions;
-
   // Project file lookups (using secureFs which may go through FSAdapter in proxy mode)
-  const projectFilePath = await findFirstExistingFile(
-    secureFs,
-    projectLookupExtensions.map((ext) => join(projectDir, basePathWithoutExt + ext)),
-  );
-  if (projectFilePath) {
-    logger.debug("Found file", { basePath, resolvedPath: projectFilePath });
-    return { path: projectFilePath, isFrameworkFile: false };
-  }
-
-  const prefixesToStrip = ["components/", "pages/", "lib/", "app/", "src/"];
-  for (const prefix of prefixesToStrip) {
-    if (!basePathWithoutExt.startsWith(prefix)) continue;
-
-    const strippedPath = basePathWithoutExt.slice(prefix.length);
-    const strippedFilePath = await findFirstExistingFile(
-      secureFs,
-      projectLookupExtensions.map((ext) => join(projectDir, strippedPath + ext)),
-    );
-    if (strippedFilePath) {
-      logger.debug("Found file after stripping prefix", {
-        originalPath: basePathWithoutExt,
-        strippedPath,
-        resolvedPath: strippedFilePath,
-      });
-      return { path: strippedFilePath, isFrameworkFile: false };
-    }
-  }
-
-  const indexFilePath = await findFirstExistingFile(
-    secureFs,
-    projectLookupExtensions.map((ext) => join(projectDir, basePathWithoutExt, `index${ext}`)),
-  );
-  if (indexFilePath) {
-    logger.debug("Found index file", {
-      basePath: basePathWithoutExt,
-      resolvedPath: indexFilePath,
-    });
-    return { path: indexFilePath, isFrameworkFile: false };
-  }
-
-  // Try looking in common project directories
-  const commonDirs = ["components", "app", "pages", "lib", "src"];
-  for (const dir of commonDirs) {
-    const commonDirFilePath = await findFirstExistingFile(
-      secureFs,
-      projectLookupExtensions.map((ext) => join(projectDir, dir, basePathWithoutExt + ext)),
-    );
-    if (commonDirFilePath) {
-      logger.debug("Found file in common directory", {
-        basePath,
-        resolvedPath: commonDirFilePath,
-      });
-      return { path: commonDirFilePath, isFrameworkFile: false };
-    }
+  for (const group of candidates.groups) {
+    const path = await findFirstExistingFile(secureFs, group.map((file) => join(projectDir, file)));
+    if (!path) continue;
+    logger.debug("Found file", { basePath, resolvedPath: path });
+    return { path, isFrameworkFile: false };
   }
 
   const projectFallbackEmbeddedContent = EMBEDDED_POLYFILLS[basePathWithoutExt];
