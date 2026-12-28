@@ -14,6 +14,7 @@ import {
   SECURITY_VIOLATION,
   VeryfrontError,
 } from "#veryfront/errors";
+import { isHiddenPath, isSnippetFile } from "./route-visibility-policy.ts";
 import { validatePath, ValidationPresets } from "#veryfront/security";
 import {
   isHostProjectCodeExecutionAllowed,
@@ -55,6 +56,11 @@ export class SnippetHandler extends BaseHandler {
       return this.continue();
     }
 
+    const filePath = this.resolveFilePath(pathname);
+    if (isHiddenPath(filePath) || !isSnippetFile(filePath, ctx.config)) {
+      return this.respondNotFound(ctx, filePath);
+    }
+
     const requiresIsolatedRuntime = requiresIsolatedProjectRuntime(ctx);
     if (requiresIsolatedRuntime || isHostPageRenderingRefused()) {
       return this.respond(
@@ -71,8 +77,6 @@ export class SnippetHandler extends BaseHandler {
       pathname,
       projectSlug: ctx.projectSlug,
     });
-
-    const filePath = this.resolveFilePath(pathname);
 
     logger.debug("Resolved file path", { filePath });
 

@@ -4,6 +4,7 @@
  * @module server/handlers/request/project-run/task-execution
  */
 
+import { signalFields } from "#veryfront/utils/legacy-signal.ts";
 import type { DiscoveryResult } from "#veryfront/discovery";
 import { NOT_SUPPORTED, TIMEOUT_ERROR } from "#veryfront/errors";
 import {
@@ -209,7 +210,7 @@ function resolveToolRun(
       return await tool.execute(input, {
         runId: request.runId,
         projectId: request.projectId,
-        abortSignal: signal,
+        ...signalFields(signal),
       });
     },
   };

@@ -7,6 +7,7 @@
  * never sends Microsoft credentials to Veryfront APIs.
  */
 
+import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import { getEnv } from "#veryfront/platform/compat/process.ts";
 import type { RemoteToolSource, ToolDefinition, ToolExecutionContext } from "#veryfront/tool";
 import { connectors } from "./_data.ts";
@@ -570,7 +571,7 @@ function createOutlookServiceAccountToolSourceInternal(
       args: Record<string, unknown>,
       context?: ToolExecutionContext,
     ): Promise<unknown> {
-      context?.abortSignal?.throwIfAborted();
+      readSignal(context)?.throwIfAborted();
       const tool = admitted.get(toolName);
       if (!tool) {
         configurationError(
@@ -579,7 +580,7 @@ function createOutlookServiceAccountToolSourceInternal(
           }" is not granted by this source`,
         );
       }
-      return await execute(toolName, tool, args, context?.abortSignal);
+      return await execute(toolName, tool, args, readSignal(context));
     },
     async readAttachment(
       args: OutlookAttachmentContentArgs,

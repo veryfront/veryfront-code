@@ -1,29 +1,29 @@
-import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
-import type { IntegrationClient, IntegrationConnectionStatus } from "veryfront/integrations";
+import type { ConnectionStatus, IntegrationClient } from "veryfront/integrations";
 import { createIntegrationClient } from "../../../src/integrations/client.ts";
 import {
   MAX_INTEGRATION_CONNECTION_WAIT_MS,
   waitForIntegrationConnection,
 } from "../../../src/integrations/connection-wait.ts";
 
-const before: IntegrationConnectionStatus = {
+const before: ConnectionStatus = {
   connected: true,
   integration: "github",
   scope: "user",
-  connection_id: "account",
-  connection_generation_id: "old",
+  connectionId: "account",
+  connectionGenerationId: "old",
 };
 
 function fakeClient(generationAt: (read: number) => string, scope = "user") {
   let reads = 0;
-  const client: Pick<IntegrationClient, "status" | "listConnections"> = {
-    status: (_integration, _scope, options) => {
-      options?.abortSignal?.throwIfAborted();
+  const client: Pick<IntegrationClient, "getConnectionStatus" | "listConnections"> = {
+    getConnectionStatus: (_integration, _scope, options) => {
+      options?.signal?.throwIfAborted();
       reads++;
-      return Promise.resolve({ ...before, connection_generation_id: generationAt(reads) });
+      return Promise.resolve({ ...before, connectionGenerationId: generationAt(reads) });
     },
     listConnections: async function* () {
       yield {
@@ -113,7 +113,7 @@ describe("bounded connection wait", () => {
           scope: "user",
           before,
           timeoutMs: 5000,
-          abortSignal: controller.signal,
+          signal: controller.signal,
         }),
       DOMException,
       "cancelled",
@@ -139,14 +139,14 @@ describe("bounded connection wait", () => {
     for (
       const baseline of [
         { ...before, integration: "gitlab" },
-        { ...before, connection_generation_id: undefined },
+        { ...before, connectionGenerationId: null },
       ]
     ) {
       await assertRejects(
         () =>
           waitForIntegrationConnection(client, "github", {
             scope: "user",
-            before: baseline,
+            before: baseline as ConnectionStatus,
             timeoutMs: 100,
           }),
         TypeError,
@@ -164,7 +164,7 @@ describe("bounded connection wait", () => {
         () =>
           waitForIntegrationConnection(client, "github", {
             scope: "user",
-            before: baseline,
+            before: baseline as ConnectionStatus,
             timeoutMs: 5000,
           }),
         TypeError,
@@ -213,11 +213,11 @@ describe("bounded connection wait", () => {
       });
     }, async () => {
       const client = await createIntegrationClient({
-        apiBaseUrl: "https://api.example.test",
+        apiUrl: "https://api.example.test",
         authToken: "synthetic-token",
         projectReference: project.id,
       });
-      const pre = await client.status("github", "user");
+      const pre = await client.getConnectionStatus("github", "user");
       assertEquals(pre.scope, "user");
       await assertRejects(
         () =>
@@ -233,6 +233,30 @@ describe("bounded connection wait", () => {
       });
       assertEquals(outcome.status, "connection_observed");
       assertEquals(statusReads, 2);
+    });
+  });
+
+  it("still reads and returns the ID names used before 0.1.1296", async () => {
+    const { connectionId, connectionGenerationId, ...rest } = before;
+    const outcome = await waitForIntegrationConnection(
+      fakeClient(() => "new").client,
+      "github",
+      {
+        scope: "user",
+        before: {
+          ...rest,
+          connection_id: connectionId,
+          connection_generation_id: connectionGenerationId,
+        } as unknown as ConnectionStatus,
+        timeoutMs: 5000,
+      },
+    );
+    assert(outcome.status === "connection_observed");
+    assertEquals(outcome.connection_status as unknown, {
+      ...before,
+      connectionGenerationId: "new",
+      connection_id: "account",
+      connection_generation_id: "new",
     });
   });
 });

@@ -126,13 +126,6 @@ export function assertWorkflowRunUpdate(patch: WorkflowRunUpdate): void {
 export interface BackendConfig {
   url?: string;
   prefix?: string;
-  /**
-   * @deprecated No-op retained for source compatibility.
-   *
-   * Backends ignore this field. Delete terminal runs explicitly when retention
-   * behavior is required.
-   */
-  defaultTtl?: number;
   debug?: boolean;
 }
 
@@ -620,30 +613,6 @@ export interface WorkflowBackend {
   ): Promise<void>;
   /** Report whether one exact event delivery was durably finalized. */
   hasRunEventDeliveryReceipt?(runId: string, eventId: string): Promise<boolean>;
-
-  /**
-   * @deprecated Never implemented by any built-in backend and never called by
-   * the framework; superseded by the durable event-wait method group above
-   * (`appendRunEvent`/`claimRunEventForWait` and the pending-wait records).
-   * Retained as an optional declaration so third-party backends that declared
-   * it keep typechecking.
-   */
-  publishEvent?(
-    eventName: string,
-    payload: unknown,
-    options?: { runId?: string; workflowId?: string },
-  ): Promise<void>;
-  /**
-   * @deprecated Never implemented by any built-in backend and never called by
-   * the framework; superseded by the durable event-wait method group above.
-   * Retained as an optional declaration so third-party backends that declared
-   * it keep typechecking.
-   */
-  subscribeEvents?(runId: string): AsyncIterable<{
-    eventName: string;
-    payload: unknown;
-    timestamp: Date;
-  }>;
 
   /** Open an atomic observation of a run when this backend supports it. */
   openRunObservation?(

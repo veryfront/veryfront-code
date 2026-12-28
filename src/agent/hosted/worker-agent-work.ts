@@ -5,6 +5,7 @@
  * @module agent/hosted/worker-agent-work
  */
 
+import { signalFields } from "#veryfront/utils/legacy-signal.ts";
 import { INVALID_ARGUMENT, NOT_SUPPORTED } from "#veryfront/errors";
 import { ensureBuiltinSchemaValidator } from "#veryfront/extensions/builtin-schema-validator.ts";
 import { CANONICAL_INVOKE_AGENT_TOOL_ID } from "#veryfront/agent/runtime/agent-delegation.ts";
@@ -295,7 +296,7 @@ function createToolContext(call: ToolCall, signal: AbortSignal): ToolExecutionCo
   return {
     ...context,
     ...skill,
-    abortSignal: signal,
+    ...signalFields(signal),
     // The server asked before it sent the call. The answer holds for this call once.
     requestToolApproval: () => {
       if (!approved) {

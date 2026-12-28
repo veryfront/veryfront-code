@@ -102,7 +102,7 @@ export async function POST(request: Request): Promise<Response> {
 
   const conversation = await Conversation.create(
     { projectReference: projectId, title: "Runtime connection demo" },
-    { transport: createConversationsApiTransport({ baseUrl: apiUrl, getToken: () => token }) },
+    { transport: createConversationsApiTransport({ apiUrl, authToken: token }) },
   );
   const prompt = "Say hello to the teammate inspecting this run.";
   await conversation.createMessage({ parts: [{ type: "text", text: prompt }] });
@@ -136,7 +136,7 @@ export async function POST(request: Request): Promise<Response> {
     // This bounded, one-step demonstration finishes before the 60-second lease.
     const result = await assistant.generate({
       input: prompt,
-      abortSignal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(20_000),
     });
     output = result.text;
     const messageId = run.message_id;

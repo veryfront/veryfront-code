@@ -22,6 +22,7 @@ import {
 import { pushPrivateArray } from "#veryfront/security/private-array.ts";
 import { createPrivateAsyncLocalStorage } from "#veryfront/security/private-async-context.ts";
 import { createPrivateMap } from "#veryfront/security/private-map.ts";
+import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import { joinPrivateAbortSignals } from "#veryfront/security/private-abort.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import { chainPrivatePromise, createPrivateDeferred } from "#veryfront/security/private-promise.ts";
@@ -95,7 +96,7 @@ interface StartingCall {
   /** The context the call runs with. An approval is recorded on it, too. */
   context?: {
     toolCallId?: string;
-    abortSignal?: AbortSignal;
+    signal?: AbortSignal;
   };
 }
 
@@ -174,12 +175,12 @@ export function createApprovedToolStarts(
 
   const scope: StartScope = {
     confirm: async ({ toolName, approved, gated, context }) => {
-      const { toolCallId, abortSignal } = context ?? {};
+      const toolCallId = context?.toolCallId;
       if (context && wasApprovedInAnotherDispatch(context)) refuseUntracked(toolName);
       const key = getCurrentToolCallInvocation(toolCallId);
       const call = key === undefined ? undefined : calls.get(key);
       if (call) {
-        call.start ??= askToStart(call, toolCallId, abortSignal);
+        call.start ??= askToStart(call, toolCallId, readSignal(context));
         return await call.start;
       }
       // The call runs outside its own dispatch, so an approval of it could not be found.

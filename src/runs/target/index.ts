@@ -12,8 +12,8 @@
  *
  * const runs = createRunsSdk({
  *   transport: createRunsApiTransport({
- *     baseUrl: "<RUNS_API_ORIGIN>",
- *     getToken: () => process.env.VERYFRONT_API_KEY!,
+ *     apiUrl: "<RUNS_API_ORIGIN>",
+ *     authToken: process.env.VERYFRONT_API_KEY!,
  *   }),
  * });
  *

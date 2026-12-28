@@ -143,12 +143,17 @@ export class SSRHandler extends BaseHandler {
 
     // Another spelling of an address names no page. The proper address is asked
     // for again, so everything that checks a request sees it.
-    const ownPathname = pathname === "/index" ? "/" : pathname.replace(/\/{2,}/g, "/");
+    const ownPathname = pathname.replace(/\/{2,}/g, "/").replace(/^\/index\/?$/, "/");
     if (ownPathname !== pathname) {
       return Promise.resolve(
         req.method === "GET" || req.method === "HEAD"
           ? this.respond(
-            new Response(null, { status: 308, headers: { location: ownPathname + url.search } }),
+            this.createResponseBuilder(ctx)
+              .withSecurity(ctx.securityConfig ?? undefined, req)
+              .withCache("no-cache")
+              .withHeaders({ location: ownPathname + url.search })
+              .withStatus(308)
+              .build(),
           )
           : this.continue(),
       );

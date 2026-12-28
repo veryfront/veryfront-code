@@ -4,7 +4,9 @@ import { wrapFSAdapter } from "#veryfront/platform/adapters/fs/wrapper.ts";
 import { ApiHandlerWrapper } from "#veryfront/server/handlers/request/api/index.ts";
 import { ModuleHandler } from "#veryfront/server/handlers/request/module/index.ts";
 import { RSCHandler } from "#veryfront/server/handlers/request/rsc/index.ts";
+import { SnippetHandler } from "#veryfront/server/handlers/request/snippet.handler.ts";
 import { SSRHandler } from "#veryfront/server/handlers/request/ssr/ssr.handler.ts";
+import { StaticHandler } from "#veryfront/server/handlers/request/static.handler.ts";
 import type { HandlerContext } from "#veryfront/types";
 
 /** Answers a pattern as the API does, where `*` matches any characters. */
@@ -99,6 +101,8 @@ export async function withStoredSite(
           new ModuleHandler(),
           new RSCHandler(),
           new ApiHandlerWrapper(projectDir, ctx.adapter),
+          new SnippetHandler(),
+          new StaticHandler(),
           new SSRHandler(),
         ]
       ) {

@@ -150,7 +150,8 @@ async function tryExactMatch<T>(
     return null;
   }
 
-  const candidates = stems.flatMap((stem) =>
+  const files = stems.includes(base) ? [...stems, join(base, "index")] : stems;
+  const candidates = files.flatMap((stem) =>
     APP_PAGE_EXTENSION_PRIORITY.map((extension) => `${stem}${extension}`)
   );
   for (const candidate of candidates) {

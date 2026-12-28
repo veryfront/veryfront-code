@@ -121,7 +121,7 @@ async function verifyCleanup(outcome: "setup-failed" | "completed" | "failed" | 
               async closeSandbox() {
                 markClosing();
                 await closeGate;
-                input.getAuthToken!();
+                (input.authToken as () => string)();
                 cleanupCredentialRead = true;
                 await sandbox.closeSandbox();
               },

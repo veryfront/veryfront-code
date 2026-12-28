@@ -314,9 +314,11 @@ export function createAgentServiceRuntime<
       skills: failClosedUnrestrictedSelector ? false : agentConfig.skills,
       tools: normalizeAgentServiceTools(agentConfig.tools, agentConfig.deniedTools),
       toolLoading: agentConfig.toolLoading,
-      bootstrapTools: agentConfig.bootstrapTools,
-      optionalBootstrapTools: agentConfig.optionalBootstrapTools,
-      bootstrapSkill: agentConfig.bootstrapSkill,
+      eagerTools: agentConfig.bootstrapTools,
+      optionalEagerTools: agentConfig.optionalBootstrapTools,
+      eagerSkills: agentConfig.bootstrapSkill === undefined
+        ? undefined
+        : [agentConfig.bootstrapSkill],
       toolResultContext: agentConfig.toolResultContext,
       knowledge: agentConfig.knowledge,
       knowledgeSearchFirst: agentConfig.knowledgeSearchFirst,

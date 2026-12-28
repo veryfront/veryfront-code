@@ -1,3 +1,4 @@
+import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import { createPrivateAsyncLocalStorage } from "#veryfront/security/private-async-context.ts";
 import { getCurrentToolCallInvocation } from "#veryfront/runtime/tool-call-occurrence.ts";
 import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
@@ -207,7 +208,7 @@ class TerminalRunControl {
       return this.dispatch(execute, context);
     }
     this.controller.signal.throwIfAborted();
-    context?.abortSignal?.throwIfAborted();
+    readSignal(context)?.throwIfAborted();
     return execute();
   }
 
@@ -444,7 +445,7 @@ export function isTerminalRunWriter(context: ToolExecutionContext | undefined): 
 /** Pause dispatch while an authenticated terminal write is being reconciled. */
 export async function awaitTerminalRunControl(context?: ToolExecutionContext): Promise<void> {
   await controlOf(context)?.ready();
-  context?.abortSignal?.throwIfAborted();
+  readSignal(context)?.throwIfAborted();
 }
 
 /** Check the gate immediately before dispatch, after asynchronous policy/source resolution. */
@@ -454,7 +455,7 @@ export async function dispatchWithTerminalRunControl(
 ): Promise<unknown> {
   const control = controlOf(context);
   if (control) return control.dispatch(execute, context);
-  context?.abortSignal?.throwIfAborted();
+  readSignal(context)?.throwIfAborted();
   return execute();
 }
 

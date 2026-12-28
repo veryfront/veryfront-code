@@ -1,4 +1,5 @@
 import type { operations } from "./contract/api.generated.ts";
+import { readApiConnection } from "./connection.ts";
 import {
   createVeryfrontApiTransport,
   readVeryfrontApiResponse,
@@ -27,11 +28,17 @@ export type ApiOptions = Pick<TransportRequestInit, "signal" | "maxResponseBytes
 };
 /** Create canonical JSON and Response transports with no automatic retries. */
 export function createApiConfig(options: {
-  baseUrl: string;
-  getToken: () => string;
+  /** API origin, for example `https://api.veryfront.com`. */
+  apiUrl: string;
+  /** The credential, or a function that returns the current one for each request. */
+  authToken: string | (() => string);
   authMode?: "bearer" | "api-key" | "none";
 }): ApiConfig {
-  const common = { ...options, retry: { maxRetries: 0, initialDelay: 0, maxDelay: 0 } };
+  const common = {
+    ...readApiConnection(options),
+    authMode: options.authMode,
+    retry: { maxRetries: 0, initialDelay: 0, maxDelay: 0 },
+  };
   return {
     transport: createVeryfrontApiTransport<unknown>(common),
     responseTransport: createVeryfrontApiTransport<Response>({

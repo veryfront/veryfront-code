@@ -51,6 +51,7 @@ describe("server/handlers/request/ssr/document-ownership", () => {
   it("identifies Markdown documents rendered as standalone HTML", () => {
     assertEquals(markdownPreviewOwnsDocumentPathname("/notes.md"), true);
     assertEquals(markdownPreviewOwnsDocumentPathname("/docs/readme.md"), true);
+    assertEquals(markdownPreviewOwnsDocumentPathname("/docs//readme.md"), false);
     assertEquals(markdownPreviewOwnsDocumentPathname("/pages/readme.md"), false);
     assertEquals(markdownPreviewOwnsDocumentPathname("/app/readme.md"), false);
     assertEquals(markdownPreviewOwnsDocumentPathname("/_internal/readme.md"), false);

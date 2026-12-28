@@ -7,7 +7,13 @@ import {
   assertStringIncludes,
   assertThrows,
 } from "#veryfront/testing/assert.ts";
-import { applyCsrfCookie, csrfCookieSetting, generateCsrfToken, validateCsrf } from "./helpers.ts";
+import {
+  applyCsrfCookie,
+  type CsrfConfig,
+  csrfCookieSetting,
+  generateCsrfToken,
+  validateCsrf,
+} from "./helpers.ts";
 import {
   CSRF_NAMES_COOKIE_NAME,
   csrfHttpsTokenCookieName,
@@ -68,7 +74,7 @@ describe("security/csrf/helpers", () => {
     });
 
     it("should use custom TTL", () => {
-      const result = generateCsrfToken({ ttlSec: 300 });
+      const result = generateCsrfToken({ ttlSeconds: 300 });
       assertEquals(result.setCookie.includes("Max-Age=300"), true);
     });
 
@@ -558,12 +564,23 @@ describe("security/csrf/helpers", () => {
       );
     });
 
-    it("should use custom ttlSec from config object", () => {
+    it("should use custom ttlSeconds from config object", () => {
       const req = new Request("http://localhost/", {
         headers: { accept: "text/html" },
       });
       const headers = new Headers();
-      applyCsrfCookie(req, headers, { ttlSec: 600 });
+      applyCsrfCookie(req, headers, { ttlSeconds: 600 });
+
+      const setCookie = headers.get("set-cookie");
+      assertEquals(setCookie!.includes("Max-Age=600"), true);
+    });
+
+    it("still reads ttlSec, the earlier name", () => {
+      const req = new Request("http://localhost/", {
+        headers: { accept: "text/html" },
+      });
+      const headers = new Headers();
+      applyCsrfCookie(req, headers, { ttlSec: 600 } as CsrfConfig);
 
       const setCookie = headers.get("set-cookie");
       assertEquals(setCookie!.includes("Max-Age=600"), true);
@@ -785,7 +802,7 @@ describe("applyCsrfCookie name advertisement", () => {
     applyCsrfCookie(req, headers, {
       cookieName: "vf_csrf",
       headerName: "x-new",
-      ttlSec: 60,
+      ttlSeconds: 60,
     });
 
     const refreshed = setCookies(headers);
@@ -816,7 +833,7 @@ describe("applyCsrfCookie name advertisement", () => {
     applyCsrfCookie(req, headers, {
       cookieName: "vf_csrf",
       headerName: "x-current",
-      ttlSec: 60,
+      ttlSeconds: 60,
     });
 
     assertEquals(
@@ -847,7 +864,7 @@ describe("applyCsrfCookie name advertisement", () => {
     );
   });
 
-  it("validates ttlSec before refreshing an advertisement for an existing token", () => {
+  it("validates ttlSeconds before refreshing an advertisement for an existing token", () => {
     assertThrows(
       () =>
         applyCsrfCookie(
@@ -855,7 +872,7 @@ describe("applyCsrfCookie name advertisement", () => {
             headers: { accept: "text/html", cookie: "vf_csrf=existing" },
           }),
           new Headers(),
-          { cookieName: "vf_csrf", headerName: "x-custom-csrf", ttlSec: 0 },
+          { cookieName: "vf_csrf", headerName: "x-custom-csrf", ttlSeconds: 0 },
         ),
       RangeError,
       "ttlSec",
@@ -942,7 +959,7 @@ describe("applyCsrfCookie name advertisement", () => {
     applyCsrfCookie(req, headers, {
       cookieName: "vf_csrf",
       headerName: "x-second",
-      ttlSec: 60,
+      ttlSeconds: 60,
     });
 
     const cookies = setCookies(headers);
@@ -985,7 +1002,7 @@ describe("applyCsrfCookie name advertisement", () => {
     applyCsrfCookie(req, headers, {
       cookieName: "vf_csrf",
       headerName: "x-second",
-      ttlSec: 60,
+      ttlSeconds: 60,
     });
 
     const cookies = setCookies(headers);
@@ -1024,7 +1041,7 @@ describe("applyCsrfCookie name advertisement", () => {
     applyCsrfCookie(req, headers, {
       cookieName: "vf_csrf",
       headerName: "x-https",
-      ttlSec: 60,
+      ttlSeconds: 60,
     });
 
     const cookies = setCookies(headers);
@@ -1074,7 +1091,7 @@ describe("applyCsrfCookie name advertisement", () => {
     applyCsrfCookie(req, headers, {
       cookieName: "vf_csrf",
       headerName: "x-https",
-      ttlSec: 60,
+      ttlSeconds: 60,
     });
 
     const cookies = setCookies(headers);
@@ -1139,7 +1156,7 @@ describe("applyCsrfCookie name advertisement", () => {
     applyCsrfCookie(req, headers, {
       cookieName: "vf_csrf",
       headerName: "x-http",
-      ttlSec: 60,
+      ttlSeconds: 60,
     });
 
     const cookies = setCookies(headers);
@@ -1176,7 +1193,7 @@ describe("applyCsrfCookie name advertisement", () => {
     applyCsrfCookie(req, headers, {
       cookieName: "vf_csrf",
       headerName: "x-http",
-      ttlSec: 60,
+      ttlSeconds: 60,
     });
 
     const cookies = setCookies(headers);
@@ -1210,7 +1227,7 @@ describe("applyCsrfCookie name advertisement", () => {
     applyCsrfCookie(req, headers, {
       cookieName: "vf_csrf",
       headerName: "x-http",
-      ttlSec: 60,
+      ttlSeconds: 60,
     });
 
     const cookies = setCookies(headers);
@@ -1247,7 +1264,7 @@ describe("applyCsrfCookie name advertisement", () => {
     applyCsrfCookie(req, headers, {
       cookieName: "vf_csrf",
       headerName: "x-http",
-      ttlSec: 60,
+      ttlSeconds: 60,
     });
 
     const cookies = setCookies(headers);
@@ -1295,7 +1312,7 @@ describe("applyCsrfCookie name advertisement", () => {
   it("isolates an HTTP token when an HTTPS sibling owns the configured Secure name", () => {
     const httpsOrigin = "https://example.test:4000";
     const httpOrigin = "http://example.test:3000";
-    const config = { cookieName: "vf_csrf", headerName: "x-http", ttlSec: 60 };
+    const config = { cookieName: "vf_csrf", headerName: "x-http", ttlSeconds: 60 };
     const httpsHeaders = new Headers();
     applyCsrfCookie(
       new Request(`${httpsOrigin}/page`, { headers: { accept: "text/html" } }),
@@ -1356,7 +1373,7 @@ describe("applyCsrfCookie name advertisement", () => {
     applyCsrfCookie(req, headers, {
       cookieName: configuredCookieName,
       headerName: "x-new",
-      ttlSec: 60,
+      ttlSeconds: 60,
     });
 
     const cookies = setCookies(headers);
@@ -1385,7 +1402,7 @@ describe("applyCsrfCookie name advertisement", () => {
     applyCsrfCookie(req, headers, {
       cookieName: "vf_csrf",
       headerName: "x-https",
-      ttlSec: 60,
+      ttlSeconds: 60,
     });
 
     const cookies = setCookies(headers);
@@ -1417,7 +1434,7 @@ describe("applyCsrfCookie name advertisement", () => {
     applyCsrfCookie(req, headers, {
       cookieName: "__Secure-vf_csrf",
       headerName: "x-new",
-      ttlSec: 60,
+      ttlSeconds: 60,
     });
 
     const token = setCookies(headers).find((cookie) => cookie.startsWith("__Secure-vf_csrf="));

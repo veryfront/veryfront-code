@@ -403,7 +403,8 @@ export class ServerDataFetcher {
     const applicationHeaders = context.request
       ? createApplicationRequestHeaders(context.request.headers)
       : undefined;
-    const applicationIdentity = context.applicationIdentity ?? context.identity ?? null;
+    const applicationIdentity = context.identity ??
+      (context as { applicationIdentity?: DataContext["identity"] }).applicationIdentity ?? null;
 
     throwIfAborted(signal);
     const admission = await resolveDataWorkerAdmission(options);

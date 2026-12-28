@@ -27,6 +27,7 @@
  * @module agent/hosted/delegated-user-tools
  */
 
+import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import type { Schema, SchemaValidator } from "#veryfront/extensions/schema/index.ts";
 import { type HostToolSet, tool, type ToolExecutionContext } from "#veryfront/tool";
@@ -260,7 +261,7 @@ async function readJson(
   path: string,
   context: ToolExecutionContext | undefined,
 ): Promise<unknown> {
-  const result = await getJson(api, path, context?.abortSignal);
+  const result = await getJson(api, path, readSignal(context));
   if (result.status < 200 || result.status > 299) throw apiFailure(result.status, result.problem);
   return result.body;
 }
@@ -393,7 +394,7 @@ async function writeJson(
   body: Record<string, unknown>,
   context: ToolExecutionContext | undefined,
 ): Promise<unknown> {
-  const abortSignal = context?.abortSignal;
+  const abortSignal = readSignal(context);
   const idempotencyKey = await toolCallIdempotencyKey(api.runId, context, `${method} ${path}`);
   const response = await sendWrite(api, path, method, body, context, idempotencyKey);
   const status = delegatedResponseStatus(response);
@@ -547,7 +548,7 @@ async function readScheduleStatus(
   context: ToolExecutionContext | undefined,
 ): Promise<ScheduleStatus | undefined> {
   if (!api.capabilities().includes("schedules.list")) return undefined;
-  const abortSignal = context?.abortSignal;
+  const abortSignal = readSignal(context);
   let cursor: string | undefined;
   for (let page = 0; page < SCHEDULE_LOOKUP_MAX_PAGES; page++) {
     let result: DelegatedJson;
@@ -1630,7 +1631,7 @@ async function readSeatStanding(
   billing: string,
   context: ToolExecutionContext | undefined,
 ): Promise<SeatStanding> {
-  const abortSignal = context?.abortSignal;
+  const abortSignal = readSignal(context);
   let result: DelegatedJson;
   try {
     result = await getJson(api, `/accounts/${account}/subscription`, abortSignal);
@@ -1759,7 +1760,7 @@ async function readBudgetLimit(
   budgetId: string,
   context: ToolExecutionContext | undefined,
 ): Promise<number> {
-  const abortSignal = context?.abortSignal;
+  const abortSignal = readSignal(context);
   const seen = new Set<string>();
   let cursor: string | undefined;
   for (let page = 0; page < BUDGET_LOOKUP_MAX_PAGES; page++) {

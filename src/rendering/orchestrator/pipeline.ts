@@ -115,7 +115,12 @@ import {
 } from "#veryfront/modules/react-loader/css-import-collector.ts";
 import { joinPrivateAbortSignals } from "#veryfront/security/private-abort.ts";
 import { assembleRenderResult } from "./render-result-assembly.ts";
-import { isMdxEsmExportMismatchError, recoverStaleMdxEsmPreviewCaches } from "../page-rendering.ts";
+import { isContentModulePath } from "#veryfront/routing/api/module-loader/isolated-page-entry.ts";
+import {
+  isMdxEsmExportMismatchError,
+  prepareMDXPageBundles,
+  recoverStaleMdxEsmPreviewCaches,
+} from "../page-rendering.ts";
 import {
   createDependencyPinningSource,
   resolveDependencyPinningSnapshot,
@@ -765,7 +770,8 @@ export class RenderPipeline {
       }
     }
 
-    const dataContext: DataContext = {
+    // Deployed pages still read `applicationIdentity`, the name used before 0.1.1296.
+    const dataContext: DataContext & { applicationIdentity: DataContext["identity"] } = {
       signal: options.abortSignal ?? options.request?.signal,
       params,
       query: options.staticDataOnly ? new URLSearchParams() : options.url.searchParams,
@@ -1358,7 +1364,7 @@ export class RenderPipeline {
           ssrResult,
           pageBundle,
           clientModuleCode: pageBundle.clientModuleCode,
-          pageModuleType: "component",
+          pageModuleType: isContentModulePath(pageInfo.entity.path) ? "mdx" : "component",
           shouldCache,
           skipCachePersist: options?.skipCachePersist,
           cacheCoordinator: this.config.cacheCoordinator,
@@ -1903,15 +1909,21 @@ export class RenderPipeline {
     }
 
     try {
-      const bundleResult = await this.config.pageRenderer.preparePageBundles(
-        pageInfo,
-        slug,
-        undefined,
-        {
-          ...options,
-          ...(Object.keys(params).length > 0 ? { params } : {}),
-        },
-      );
+      // An isolated page is only compiled here, never imported.
+      const bundleResult = isSSRIsolationEnabled()
+        ? await prepareMDXPageBundles(pageInfo, this.config.projectDir, {
+          studioEmbed: options?.studioEmbed,
+          abortSignal: options?.abortSignal,
+        })
+        : await this.config.pageRenderer.preparePageBundles(
+          pageInfo,
+          slug,
+          undefined,
+          {
+            ...options,
+            ...(Object.keys(params).length > 0 ? { params } : {}),
+          },
+        );
 
       const pageBundle = bundleResult.pageBundle;
       return {

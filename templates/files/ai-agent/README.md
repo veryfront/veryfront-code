@@ -4,7 +4,7 @@ A small, customizable agent with a streaming chat UI and tool support.
 
 ## What's included
 
-- Single assistant agent with streaming chat UI
+- One agent, Your Agent, with a streaming chat UI
 - Example calculator tool
 - Smoke eval for the agent and calculator
 - App-mode `Chat` component for real-time responses
