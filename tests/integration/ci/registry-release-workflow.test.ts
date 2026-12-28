@@ -16,6 +16,7 @@ import { DEFAULT_SMOKE_BUDGET_MS, ESM_SH_OUTAGE } from "../../../scripts/test/np
 import { inlinePublicPoolJobs } from "../../../scripts/ci/public-pool-jobs.ts";
 import { evaluateWorkflowCondition, evaluateWorkflowExpression } from "./workflow-condition.ts";
 
+const SETUP_BUILDX_ACTION = "docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069";
 const SELECTED_PUBLICATION_SUCCEEDED =
   "needs.publish-public-release.result == 'success' && ((needs.version-check.outputs.is_stable == 'true' && needs.release.result == 'success') || (needs.version-check.outputs.is_stable == 'false' && needs.prerelease.result == 'success' && needs.github-prerelease.result == 'success' && needs.registry-validation-rc.result == 'success'))";
 // Release approval is requested only when the selected publication succeeded and dispatch can follow.
@@ -2022,10 +2023,7 @@ printf '%064d  %s\n' 0 "$1"
       );
       assertEquals(builders.length, 1, `${name} must configure one builder`);
       const builder = builders[0]!;
-      assertEquals(
-        builder.uses,
-        "docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e",
-      );
+      assertEquals(builder.uses, SETUP_BUILDX_ACTION);
       assertEquals(asRecord(builder.with, `${name} builder inputs`), {
         "driver-opts":
           "image=mirror.gcr.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea",
@@ -2268,7 +2266,7 @@ printf '%064d  %s\n' 0 "$1"
         "Report selected release result",
         "Require RC release dependencies",
         "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
-        "docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e",
+        SETUP_BUILDX_ACTION,
         "Build registry validation image",
         "Validate exact registry release",
         "Resolve published version",
