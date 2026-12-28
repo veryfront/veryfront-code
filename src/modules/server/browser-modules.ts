@@ -98,7 +98,8 @@ const HTML_SCRIPT_END = /<\\?\/script/gi;
 const JSX_SCRIPT = /["'`]script["'`]\s*,\s*(?=\{)/g;
 /** Text of a script in page metadata, or of one that code creates. */
 const SCRIPT_TEXT = /\b(?:content|textContent|innerHTML)["']?\s*[:=]\s*/g;
-const STRING_LITERAL = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/gs;
+/** A string, up to the end of the text when its quote is not closed, so no part is read twice. */
+const STRING_LITERAL = /"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)/gs;
 const IDENTIFIER = /[A-Za-z_$][\w$]*/g;
 const ASSIGNMENT = /(?<![\w$.])([A-Za-z_$][\w$]*)\s*=(?![=>])\s*/g;
 /** How much is searched for imports when the end of such a text is not found. */

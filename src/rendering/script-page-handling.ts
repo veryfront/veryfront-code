@@ -57,7 +57,7 @@ interface ScriptPageOptions {
   config: VeryfrontConfig;
   projectDir: string;
   /** Without it, the page names no files of its release. */
-  projectId: string | undefined;
+  projectId?: string;
   adapter: RuntimeAdapter;
   params?: Record<string, string | string[]>;
   url?: URL;
@@ -325,7 +325,10 @@ async function generateFullHtml(
     releaseAssetManifest: ReleaseAssetManifest | null;
   } = {
     adapter: options.adapter,
-    releaseAssetManifest: await getReleaseManifestForPage(options.releaseId, options),
+    releaseAssetManifest: await getReleaseManifestForPage(options.releaseId, {
+      ...options,
+      projectId: options.projectId,
+    }),
     reactPeers: options.reactPeers,
     mode: options.mode as "development" | "production",
     config: options.config,

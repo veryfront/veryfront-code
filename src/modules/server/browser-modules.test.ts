@@ -635,6 +635,20 @@ describe("browser modules", () => {
     }
   });
 
+  it("reads scripts with many open quotes quickly", async () => {
+    for (const quote of [`\\"`, `\\'`, `"\\'`]) {
+      const text = quote.repeat(200_000);
+      const start = performance.now();
+      const paths = await collectPaths({
+        "pages/index.ts":
+          `export const metadata = { scripts: [{ content: String.raw\`${text}\` }] };`,
+      });
+      assertEquals(paths, ["pages/index.ts"]);
+      const seconds = (performance.now() - start) / 1000;
+      assertEquals([quote, seconds < 5 ? "fast" : seconds], [quote, "fast"]);
+    }
+  });
+
   it("reads long and repeated import paths quickly", async () => {
     const files: Record<string, string> = {
       "pages/index.tsx": `import "@/${"a/".repeat(200_000)}b"; export default () => null;`,
