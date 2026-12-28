@@ -83,7 +83,9 @@ function outputConnections(connections: IntegrationClientConnection[], command?:
     return;
   }
   for (const connection of connections) {
-    console.log(`${connection.id}  ${connection.scope}  ${connection.status}`);
+    console.log(
+      `${connection.id}  ${connection.scope}  ${connection.status}  ${connection.connection_generation_id}`,
+    );
   }
 }
 
