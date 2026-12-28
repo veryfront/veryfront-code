@@ -20,7 +20,7 @@ import { withEnv } from "#veryfront/testing";
 
 const ROOT_LAYOUT_SOURCE =
   `export default function RootLayout({ children }: { children: React.ReactNode }) {
-            return <html><body>{children}</body></html>;
+            return <html><body><header id="root-header">Header</header>{children}<footer id="root-footer">Footer</footer></body></html>;
           }`;
 
 const FRAGMENT_LAYOUT_SOURCE =
@@ -107,7 +107,7 @@ export function getServerData() {
   return { props: { message: prefix + "server function" + loadMessage() } };
 }
 
-export default function Page() {
+export default function Page({ message }: { message: string }) {
   const [count, setCount] = useState(0);
   const [hydrated, setHydrated] = useState(false);
 
@@ -115,7 +115,8 @@ export default function Page() {
     setHydrated(true);
   }, []);
 
-  return (
+  return <>
+    <output id="server-message">{message}</output>
     <button
       id="counter"
       data-hydrated={hydrated ? "yes" : "no"}
@@ -123,10 +124,116 @@ export default function Page() {
     >
       Count: {count}
     </button>
-  );
+  </>;
 }
 `,
   );
+}
+
+async function writeServerCounterApp(
+  projectDir: string,
+  asyncPage: boolean,
+): Promise<void> {
+  await writeClientApp(
+    projectDir,
+    LOCAL_RSC_CONFIG_SOURCE,
+    `import React, { createElement as h } from "react";
+import { Counter, InlineCounter, Row } from "../components/barrel.ts";
+import ClientFrame from "../components/ClientFrame.tsx";
+${asyncPage ? 'import { loadMessage } from "../lib/db.ts";' : ""}
+export function getServerData() {
+  return { props: { greeting: "From server data" } };
+}
+export default ${asyncPage ? "async " : ""}function Page() {
+  const message = ${asyncPage ? "await loadMessage()" : '"Server ready"'};
+  return <main><p id="server-message">{message}</p>{h(Counter, { initialCount: 3 })}<ClientFrame><Counter initialCount={7} id="nested-counter" /></ClientFrame><p id="inline-parent">Before <InlineCounter initialCount={11} id="inline-counter"/> after</p><table><tbody><Row key="one" id="row-one"/><Row key="two" id="row-two"/><tr key="static" id="static-row"><td>Static row</td></tr></tbody></table></main>;
+}`,
+  );
+  // These unrelated client routes collide in the legacy basename manifest.
+  for (const route of ["a", "b"]) {
+    await mkdir(join(projectDir, "app", route), { recursive: true });
+    await writeTextFile(
+      join(projectDir, "app", route, "page.tsx"),
+      `"use client"; export default function Page() { return <p>${route}</p>; }`,
+    );
+  }
+  await mkdir(join(projectDir, "components"), { recursive: true });
+  await mkdir(join(projectDir, "lib"), { recursive: true });
+  await writeTextFile(
+    join(projectDir, "lib", "db.ts"),
+    `export async function loadMessage() { return "Server ready"; }`,
+  );
+  await writeTextFile(
+    join(projectDir, "components", "Counter.tsx"),
+    `import { useEffect, useState } from "react";
+import { usePageContext } from "veryfront/context";
+type CounterProps = { initialCount: number; id?: string };
+function Counter({ initialCount, id = "counter" }: CounterProps) {
+  const { data, frontmatter } = usePageContext();
+  const [count, setCount] = useState(initialCount);
+  const [hydrated, setHydrated] = useState(false);
+  useEffect(() => setHydrated(true), []);
+  return <button id={id} data-hydrated={hydrated ? "yes" : "no"} data-page={data.greeting ?? frontmatter.title} onClick={() => setCount(value => value + 1)}>Count: {count}</button>;
+}
+export { Counter, CounterProps };`,
+  );
+  await writeTextFile(
+    join(projectDir, "components", "Row.tsx"),
+    `import { useState } from "react";
+export function Row({ id }) {
+  const [count, setCount] = useState(0);
+  return <tr id={id}><td><button onClick={() => setCount(count + 1)}>Row: {count}</button></td></tr>;
+}`,
+  );
+  await writeTextFile(
+    join(projectDir, "components", "barrel.ts"),
+    `"use client";
+import { Counter as InlineCounter } from "./Counter.tsx";
+export { InlineCounter };
+export { Counter } from "./Counter.tsx";
+export * from "./Row.tsx";`,
+  );
+  await writeTextFile(
+    join(projectDir, "components", "ClientFrame.tsx"),
+    `"use client";
+import React from "react";
+import { Counter } from "./barrel.ts";
+export default ({ children }) => <section>{React.Children.toArray(children).filter(child => React.isValidElement(child) && child.type === Counter)}</section>;`,
+  );
+}
+
+async function assertServerCounterHydration(
+  page: import("npm:playwright").Page,
+): Promise<void> {
+  assertEquals(await page.textContent("#server-message"), "Server ready");
+  await page.waitForSelector('#counter[data-hydrated="yes"]', {
+    timeout: 15_000,
+  });
+  assertEquals(await page.textContent("#counter"), "Count: 3");
+  assertEquals(await page.getAttribute("#counter", "data-page"), "From server data");
+  await page.click("#counter");
+  await page.waitForFunction(() => document.querySelector("#counter")?.textContent === "Count: 4");
+  await page.waitForSelector('#nested-counter[data-hydrated="yes"]', { timeout: 15_000 });
+  assertEquals(await page.textContent("#nested-counter"), "Count: 7");
+  await page.click("#nested-counter");
+  await page.waitForFunction(() =>
+    document.querySelector("#nested-counter")?.textContent === "Count: 8"
+  );
+  await page.waitForSelector('#inline-counter[data-hydrated="yes"]', { timeout: 15_000 });
+  await page.click("#inline-counter");
+  await page.waitForFunction(() =>
+    document.querySelector("#inline-counter")?.textContent === "Count: 12"
+  );
+  assertEquals(await page.locator("#inline-parent #inline-counter").count(), 1);
+  await page.waitForFunction(() => document.querySelector("tbody")?.dataset.hydrated === "true");
+  await page.click("#row-one button");
+  await page.waitForFunction(() =>
+    document.querySelector("#row-one button")?.textContent === "Row: 1"
+  );
+  assertEquals(await page.locator("tbody > #row-one").count(), 1);
+  assertEquals(await page.textContent("#row-two"), "Row: 0");
+  assertEquals(await page.textContent("#static-row"), "Static row");
+  assertEquals(await page.textContent("#server-message"), "Server ready");
 }
 
 async function writeSsrCounterApp(projectDir: string): Promise<void> {
@@ -589,13 +696,230 @@ describe(
 
             await assertCounterHydration(page, diagnostics, {
               expectedStrategy: "fs",
-              expectedModulePath: "/_veryfront/fs/",
+              expectedModulePath: "/_vf_modules/app/page.js",
             });
+
+            assertEquals(await page.textContent("#root-header"), "Header");
+            assertEquals(await page.textContent("#root-footer"), "Footer");
+            assertEquals(
+              await page.textContent("#server-message"),
+              "server constantserver functionserver library",
+            );
 
             assertEquals(getBrowserDiagnosticMessages(diagnostics), []);
           } finally {
             await browserContext.close();
           }
+        });
+      } finally {
+        await browser.close();
+      }
+    });
+
+    for (const asyncPage of [false, true]) {
+      for (const environment of ["local", "preview"] as const) {
+        it(`hydrates a client boundary inside a ${asyncPage ? "async" : "sync"} server page (${environment})`, async () => {
+          const browser = await launchChromium();
+          if (!browser) {
+            throw new Error(
+              "Chromium is required for server boundary regression coverage",
+            );
+          }
+          try {
+            await withTestContext("rsc-server-boundary", async (context) => {
+              await writeServerCounterApp(context.projectDir, asyncPage);
+              if (environment === "preview") {
+                await withHostedBrowserPage(
+                  browser,
+                  context,
+                  "dedicated",
+                  getHostedHeaders("preview"),
+                  async (page, diagnostics, response) => {
+                    assertEquals(response.status(), 200);
+                    await assertServerCounterHydration(page);
+                    assertEquals(getBrowserDiagnosticMessages(diagnostics), []);
+                  },
+                );
+                return;
+              }
+              const port = await context.allocatePort();
+              const server = await startProductionServer({
+                projectDir: context.projectDir,
+                port,
+                bindAddress: "127.0.0.1",
+                defaultProjectSlug: context.projectId,
+                defaultProjectId: context.projectId,
+                localProjects: { [context.projectId]: context.projectDir },
+              });
+              context.trackResource(server);
+              await server.ready;
+              await registerTailwindExtension();
+              await waitForReady(port);
+              const browserContext = await browser.newContext();
+              try {
+                const page = await browserContext.newPage();
+                const diagnostics = captureBrowserDiagnostics(page);
+                const response = await page.goto(`http://127.0.0.1:${port}/`);
+                assertEquals(response?.status(), 200);
+                await assertServerCounterHydration(page);
+                assertEquals(getBrowserDiagnosticMessages(diagnostics), []);
+              } finally {
+                await browserContext.close();
+              }
+            });
+          } finally {
+            await browser.close();
+          }
+        });
+      }
+    }
+
+    it("hydrates a client error fallback without importing the failed server page", async () => {
+      const browser = await launchChromium();
+      if (!browser) throw new Error("Chromium is required for error boundary coverage");
+      try {
+        await withTestContext("rsc-client-error", async (context) => {
+          await writeClientApp(
+            context.projectDir,
+            LOCAL_RSC_CONFIG_SOURCE,
+            `export default function Page() { throw new Error("server render failed"); }`,
+          );
+          await writeTextFile(
+            join(context.projectDir, "app", "error.tsx"),
+            `"use client";
+import { useState } from "react";
+export default function Fallback({ error, reset }) {
+  const [count, setCount] = useState(0);
+  return <button id="fallback" onClick={() => setCount(count + 1)}>{error.name}:{typeof reset}:{count}</button>;
+}`,
+          );
+          const port = await context.allocatePort();
+          const server = await startProductionServer({
+            projectDir: context.projectDir,
+            port,
+            bindAddress: "127.0.0.1",
+            defaultProjectSlug: context.projectId,
+            defaultProjectId: context.projectId,
+            localProjects: { [context.projectId]: context.projectDir },
+          });
+          context.trackResource(server);
+          await server.ready;
+          await registerTailwindExtension();
+          await waitForReady(port);
+          const page = await browser.newPage();
+          const requests: string[] = [];
+          page.on("request", (request) => requests.push(request.url()));
+          const response = await page.goto(`http://127.0.0.1:${port}/`);
+          assertEquals(response?.status(), 500);
+          assertEquals(await page.textContent("#fallback"), "Error:function:0");
+          await page.waitForSelector('[data-hydrated="true"] #fallback', { timeout: 15_000 });
+          await page.click("#fallback");
+          await page.waitForFunction(() =>
+            document.querySelector("#fallback")?.textContent === "Error:function:1"
+          );
+          assertEquals(requests.some((url) => url.includes("/_vf_modules/app/page.js")), false);
+        });
+      } finally {
+        await browser.close();
+      }
+    });
+
+    it("preserves local whole-page hydration beneath a client layout", async () => {
+      const browser = await launchChromium();
+      if (!browser) throw new Error("Chromium is required for client layout coverage");
+      try {
+        await withTestContext("rsc-client-layout", async (context) => {
+          await writeClientApp(
+            context.projectDir,
+            LOCAL_RSC_CONFIG_SOURCE,
+            `import { Consumer } from "./layout.tsx";
+export default function Page() { return <Consumer />; }`,
+          );
+          await writeTextFile(
+            join(context.projectDir, "app", "layout.tsx"),
+            `"use client";
+import { createContext, useContext, useEffect, useState } from "react";
+const CountContext = createContext(-1);
+export function Consumer() { return <p id="context-count">Count: {useContext(CountContext)}</p>; }
+export default function Layout({ children }) {
+  const [count, setCount] = useState(0);
+  const [hydrated, setHydrated] = useState(false);
+  useEffect(() => setHydrated(true), []);
+  return <main><CountContext.Provider value={count}><button id="increment" data-hydrated={hydrated ? "yes" : "no"} onClick={() => setCount(count + 1)}>Increment</button>{children}</CountContext.Provider></main>;
+}`,
+          );
+          const port = await context.allocatePort();
+          const server = await startProductionServer({
+            projectDir: context.projectDir,
+            port,
+            bindAddress: "127.0.0.1",
+            defaultProjectSlug: context.projectId,
+            defaultProjectId: context.projectId,
+            localProjects: { [context.projectId]: context.projectDir },
+          });
+          context.trackResource(server);
+          await server.ready;
+          await registerTailwindExtension();
+          await waitForReady(port);
+          const browserContext = await browser.newContext();
+          try {
+            const page = await browserContext.newPage();
+            const diagnostics = captureBrowserDiagnostics(page);
+            const response = await page.goto(`http://127.0.0.1:${port}/`);
+            assertEquals(response?.status(), 200);
+            assertEquals(await page.textContent("#context-count"), "Count: 0");
+            await page.waitForSelector('#increment[data-hydrated="yes"]', { timeout: 15_000 });
+            await page.click("#increment");
+            await page.waitForFunction(() =>
+              document.querySelector("#context-count")?.textContent === "Count: 1"
+            );
+            assertEquals(getBrowserDiagnosticMessages(diagnostics), []);
+          } finally {
+            await browserContext.close();
+          }
+        });
+      } finally {
+        await browser.close();
+      }
+    });
+
+    it("hydrates a client boundary on an MDX server page in Preview", async () => {
+      const browser = await launchChromium();
+      if (!browser) throw new Error("Chromium is required for MDX boundary coverage");
+      try {
+        await withTestContext("rsc-mdx-client-boundary", async (context) => {
+          await writeServerCounterApp(context.projectDir, false);
+          await remove(join(context.projectDir, "app", "page.tsx"));
+          await writeTextFile(
+            join(context.projectDir, "app", "page.mdx"),
+            `---
+title: Server guide
+---
+import { Counter } from "../components/barrel.ts";
+
+# Server MDX
+
+<Counter initialCount={3}/>
+`,
+          );
+          await withHostedBrowserPage(
+            browser,
+            context,
+            "dedicated",
+            getHostedHeaders("preview"),
+            async (page, diagnostics, response) => {
+              assertEquals(response.status(), 200);
+              await page.waitForSelector('#counter[data-hydrated="yes"]', { timeout: 15_000 });
+              assertEquals(await page.textContent("#counter"), "Count: 3");
+              assertEquals(await page.getAttribute("#counter", "data-page"), "Server guide");
+              await page.click("#counter");
+              await page.waitForFunction(() =>
+                document.querySelector("#counter")?.textContent === "Count: 4"
+              );
+              assertEquals(await page.textContent("h1"), "Server MDX");
+              assertEquals(getBrowserDiagnosticMessages(diagnostics), []);
+            },
+          );
         });
       } finally {
         await browser.close();

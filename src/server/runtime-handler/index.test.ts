@@ -46,6 +46,9 @@ import { generateCsrfToken } from "#veryfront/security/csrf/helpers.ts";
 import { runWorkerMiddleware } from "#veryfront/middleware/worker-middleware-work.ts";
 import { runMiddlewareInWorker } from "./worker-middleware.ts";
 import { createProxyContextHeaders } from "#veryfront/proxy/handler.ts";
+import { buildRendererBridgeRequest } from "#veryfront/proxy/websocket-bridge.ts";
+import { connectUpstreamWebSocket } from "#veryfront/proxy/websocket-client.ts";
+import { broadcastUpdate } from "../handlers/preview/hmr-message-router.ts";
 import { parseProjectDomain } from "../utils/domain-parser.ts";
 import type { MiddlewareFunction } from "#veryfront/server/dev-server/middleware.ts";
 import {
@@ -2746,6 +2749,62 @@ describe("server/runtime-handler/index", () => {
       error: "Missing project context",
       detail: "x-project-slug header is required in proxy mode",
     });
+  });
+
+  it("delivers live reload through the preview proxy bridge", async () => {
+    Deno.env.set("VERYFRONT_TRUST_FORWARDED_HEADERS", "1");
+    const transport = new DenoAdapter();
+    const adapter = createRouteMockAdapter();
+    const projectDir = testProjectDir("bridge");
+    adapter.fs.files.set(join(projectDir, "veryfront.config.ts"), "export default {};");
+    const handler = createVeryfrontHandler(projectDir, { ...adapter, server: transport.server }, {
+      projectDir,
+      config: { fs: { veryfront: { proxyMode: true } } } as VeryfrontConfig,
+      defaultEnvironment: "production",
+      allowHostProjectCodeExecution: true,
+    });
+    let port = 0;
+    const server = await transport.serve(handler, {
+      hostname: "127.0.0.1",
+      port: 0,
+      onListen: (address) => {
+        port = address.port;
+      },
+    });
+    try {
+      const host = "demo.example.test";
+      const url = new URL(`https://${host}/_ws?x-environment=production`);
+      const bridge = buildRendererBridgeRequest(new Request(url), url, {
+        host,
+        parsedDomain: parseProjectDomain(host),
+        projectSlug: "demo",
+        projectId: "demo-id",
+        token: "test-token",
+        contentSourceId: "demo-source",
+        environment: "preview",
+        isLocalProject: false,
+      }, `http://127.0.0.1:${port}`);
+      const socket = connectUpstreamWebSocket(bridge.url, bridge.headers);
+      const frames = Promise.withResolvers<string[]>();
+      const types: string[] = [];
+      const timer = setTimeout(() => frames.reject(new Error("Missing reload frame")), 5000);
+      try {
+        socket.onerror = () => frames.reject(new Error("Bridge connection failed"));
+        socket.onmessage = ({ data }) => {
+          types.push(JSON.parse(String(data)).type);
+          if (types.length === 1) broadcastUpdate(["page.md"], { projectSlug: "demo" });
+          else frames.resolve(types);
+        };
+        assertEquals(await frames.promise, ["connected", "reload"]);
+      } finally {
+        clearTimeout(timer);
+        socket.close();
+      }
+    } finally {
+      HMRHandler.shutdown();
+      await server.stop();
+      await handler.close();
+    }
   });
 
   it("keeps the native HMR upgrade request connected", async () => {

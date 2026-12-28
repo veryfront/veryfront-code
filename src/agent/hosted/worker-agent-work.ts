@@ -140,7 +140,6 @@ function describeTool(tool: Tool): WorkerAgentToolDescription {
   if (tool.delegatedIntegrationTools && tool.delegatedIntegrationTools.length > 0) {
     unsupported.push("delegatedIntegrationTools");
   }
-  if (tool.actsForPerson && tool.actsForPerson.length > 0) unsupported.push("actsForPerson");
   // The answer travels as JSON, which leaves out what is undefined.
   return {
     id: hasOwnId ? tool.id : undefined,
@@ -154,6 +153,7 @@ function describeTool(tool: Tool): WorkerAgentToolDescription {
     sensitiveArguments: tool.sensitiveArguments && [...tool.sensitiveArguments],
     env: tool.env?.map(({ name, required, secret }) => ({ name, required, secret })),
     delegatedPlatformTools: tool.delegatedPlatformTools && [...tool.delegatedPlatformTools],
+    actsForPerson: tool.actsForPerson && [...tool.actsForPerson],
     approval,
     unsupported,
   };

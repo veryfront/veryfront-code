@@ -227,11 +227,12 @@ describe("GitHubReadOperations", () => {
         },
       });
 
-      await assertRejects(
+      const error = await assertRejects(
         () => ops.readTextFile("somedir"),
         Error,
         "directory",
       );
+      assertEquals((error as Error & { code?: unknown }).code, "EISDIR");
     });
 
     it("should throw when file has no content", async () => {

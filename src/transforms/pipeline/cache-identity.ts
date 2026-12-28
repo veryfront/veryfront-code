@@ -444,6 +444,7 @@ export interface PipelineConfigIdentityInput {
   ssrImports?: PipelineConfig["ssrImports"];
   reactVersion: string;
   jsxImportSource: string;
+  clientBoundaryScope?: string;
   studioEmbed: boolean;
   dev: boolean;
   ssr: boolean;
@@ -515,6 +516,13 @@ export async function computePipelineConfigIdentity(
     };`;
   }
   identity += `project=${encodeIdentityPrimitive(projectDir)};`;
+  const clientBoundaryScope = boundedOption(
+    readOwnDataProperty(input, "clientBoundaryScope", "Transform pipeline identity"),
+    "Client boundary scope",
+  );
+  if (clientBoundaryScope !== null) {
+    identity += `client-boundary-scope=${encodeIdentityPrimitive(clientBoundaryScope)};`;
+  }
   const moduleServerUrl = boundedOption(
     readOwnDataProperty(input, "moduleServerUrl", "Transform pipeline identity"),
     "Module server URL",

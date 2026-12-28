@@ -194,7 +194,7 @@ describe("server/handlers/dev/files/dev-file.handler", () => {
     assertEquals(specifiers.some((specifier) => specifier.includes("esm.sh")), false);
   });
 
-  it("keeps browser import-map prefix specifiers in local bundles", async () => {
+  it("canonicalizes project import-map prefix specifiers in local bundles", async () => {
     const handler = new DevFileHandler();
     const adapter = createMockAdapter();
     const modulePath = "/project/app/page.tsx";
@@ -222,7 +222,7 @@ describe("server/handlers/dev/files/dev-file.handler", () => {
     assertEquals(result.response?.status, 200);
     const body = await result.response!.text();
     const specifiers = getImportSpecifiers(body);
-    assertEquals(specifiers.includes("@/components/Button"), true);
+    assertEquals(specifiers.includes("/_vf_modules/components/Button.js"), true);
     assertEquals(specifiers.some((specifier) => specifier.includes("esm.sh")), false);
   });
 

@@ -949,7 +949,7 @@ export default {};`,
           { name: "@scope/disabled-extension", enabled: false },
           { name: "plugins/internal/disabled", enabled: false },
         ],
-        middleware: { custom: [] },
+        middleware: { custom: [], normalizeUrl: true },
         security: {
           cors: {
             origin: ["https://one.example", "https://two.example"],
@@ -965,7 +965,7 @@ export default {};`,
         { enabled: false, name: "@scope/disabled-extension" },
         { enabled: false, name: "plugins/internal/disabled" },
       ],
-      middleware: { custom: [] },
+      middleware: { custom: [], normalizeUrl: true },
       security: {
         cors: {
           origin: ["https://one.example", "https://two.example"],

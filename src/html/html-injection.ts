@@ -1,5 +1,6 @@
 import type { HTMLMetadata } from "#veryfront/transforms/mdx/types.ts";
 import { resolveRelativePath } from "#veryfront/modules/react-loader/path-resolver.ts";
+import { CLIENT_PAGE_ISLAND_ID } from "#veryfront/rendering/rsc/page-island.ts";
 import { determineClientModuleStrategy } from "#veryfront/rendering/rsc/client-module-strategy.ts";
 import {
   generateLinkTags,
@@ -60,6 +61,10 @@ export interface InjectHTMLContentOptions {
   projectDir?: string;
   /** Whether the page has 'use client' directive */
   isClientPage?: boolean;
+  clientBoundaries?: boolean;
+  headings?: Array<{ id: string; text: string; level: number }>;
+  frontmatter?: Record<string, unknown>;
+  props?: Record<string, unknown>;
   /**
    * Route params from the initial match, seeded into the 'use client' hydration
    * payload so full-HTML-document client pages hydrate with their params
@@ -95,6 +100,8 @@ export interface InjectHTMLContentOptions {
   prodHydrationModulePath?: string;
   /** Serialized hydration data of a page island, safe for an inline script */
   hydrationData?: string;
+  /** Mount a local document's layout tree separately from the injected scripts. */
+  wrapBodyInPageIsland?: boolean;
   /** Configured route directories used to map physical page paths to route keys */
   directories?: ConfiguredRouteDirectories;
 }
@@ -221,7 +228,9 @@ export function injectHTMLContent(
     headMarkup += `${getPreviewStylesheetLink()}\n`;
   }
 
-  const clientPagePath = options.isClientPage === true ? options.pagePath : undefined;
+  const clientPagePath = options.isClientPage === true || options.clientBoundaries
+    ? options.pagePath
+    : undefined;
   const dependencyPinningCacheKey = options.dependencyPinningCacheKey?.startsWith("on:")
     ? options.dependencyPinningCacheKey
     : undefined;
@@ -243,7 +252,15 @@ export function injectHTMLContent(
         ? {
           pagePath: toProjectRelativePath(clientPagePath, options.projectDir),
           slug: options.slug,
-          isClientPage: true,
+          isClientPage: options.isClientPage === true,
+          ...(options.clientBoundaries
+            ? {
+              clientBoundaries: true,
+              headings: options.headings,
+              frontmatter: options.frontmatter,
+              props: options.props,
+            }
+            : {}),
           params: options.params ?? {},
           clientModuleStrategy: determineClientModuleStrategy({
             isLocalProject: options.isLocalProject ?? options.mode === "development",
@@ -262,6 +279,11 @@ export function injectHTMLContent(
     const nonceAttr = buildNonceAttribute(options.nonce);
     hydrationScript =
       `<script id="veryfront-hydration-data" type="application/json"${nonceAttr}>${hydrationData}</script>`;
+  }
+
+  if (options.wrapBodyInPageIsland && bodyStart !== undefined && bodyEnd !== undefined) {
+    html = html.slice(0, bodyStart) + `<div id="${CLIENT_PAGE_ISLAND_ID}">` +
+      html.slice(bodyStart, bodyEnd) + "</div>" + html.slice(bodyEnd);
   }
 
   if (options.mode === "development") {
@@ -285,7 +307,7 @@ export function injectHTMLContent(
     html = html.replace(/{{\s*devScripts\s*}}/gi, "");
     html = html.replace(/{{\s*devStyles\s*}}/gi, "");
 
-    const prodScripts = options.prodHydrationModulePath
+    const prodScripts = !options.clientBoundaries && options.prodHydrationModulePath
       ? getProdScriptsForPath(options.prodHydrationModulePath, options.nonce)
       : getProdScripts(options.slug, options.nonce);
     const hasProdScriptsPlaceholder = /{{\s*prodScripts\s*}}/i.test(html);

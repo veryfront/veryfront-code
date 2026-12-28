@@ -142,12 +142,12 @@ export function findVfModuleImports(
     matchVfModule,
     MAX_MDX_MODULE_IMPORTS_PER_FILE + 1,
   ).map((importSpan) => ({ ...importSpan, isDynamic: true }));
+
   const sideEffectImports = findStaticSideEffectImportSpans(
     code,
     matchVfModule,
     MAX_MDX_MODULE_IMPORTS_PER_FILE + 1,
   ).map((importSpan) => ({ ...importSpan, isSideEffect: true }));
-
   return [...staticImports, ...dynamicImports, ...sideEffectImports]
     .map((importSpan) => {
       const { path, suffix } = splitSpecifierSuffix(importSpan.path);
@@ -307,30 +307,19 @@ export async function processVfModuleImports(
     durationMs: (performance.now() - fetchStart).toFixed(1),
   });
 
-  const replacementFor = (target: string, dynamic?: boolean, sideEffect?: boolean): string =>
-    dynamic ? target : sideEffect ? `import ${target}` : `from ${target}`;
-
   const replacements: SourceSpanReplacement[] = [];
   for (
-    const {
-      original,
-      start,
-      end,
-      filePath,
-      path,
-      suffix,
-      isDynamic,
-      isSideEffect,
-      deferredError,
-    } of results
+    const { original, start, end, filePath, path, suffix, isDynamic, isSideEffect, deferredError }
+      of results
   ) {
+    const staticPrefix = isSideEffect ? "import" : "from";
     if (filePath) {
       const importTarget = toImportStringLiteral(`${toFileUrl(filePath).href}${suffix ?? ""}`);
       replacements.push({
         start,
         end,
         expected: original,
-        replacement: replacementFor(importTarget, isDynamic, isSideEffect),
+        replacement: isDynamic ? importTarget : `${staticPrefix} ${importTarget}`,
       });
       continue;
     }
@@ -373,7 +362,7 @@ export async function processVfModuleImports(
         start,
         end,
         expected: original,
-        replacement: replacementFor(importTarget, isDynamic, isSideEffect),
+        replacement: isDynamic ? importTarget : `${staticPrefix} ${importTarget}`,
       });
     }
   }

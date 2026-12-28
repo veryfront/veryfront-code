@@ -465,5 +465,46 @@
       "src/runs/target/client#RunsOperationId changed": "3f081527d23e",
       "src/runs/target/client#RunsOutput changed": "6d0fdd10b107"
     }
+  },
+  {
+    "reason": "Project config adds an optional middleware.normalizeUrl boolean. It is off by default, and root middleware then gets the same address as before.",
+    "migration": "None.",
+    "compatible": true,
+    "breaks": [
+      "src/config/schemas/config.schema#getVeryfrontConfigSchema changed"
+    ],
+    "digests": {
+      "src/config/schemas/config.schema#getVeryfrontConfigSchema changed": "0340471253bd"
+    }
+  },
+  {
+    "reason": "Register fixed MDX source, MDX document and import specifier admission diagnostics without changing existing registry entries.",
+    "migration": "None. Existing registry keys and lookup behavior are preserved; the three admission slugs are additive.",
+    "compatible": true,
+    "breaks": [
+      "./errors#ERROR_REGISTRY changed"
+    ],
+    "digests": {
+      "./errors#ERROR_REGISTRY changed": "3b0417c6357e"
+    }
+  },
+  {
+    "reason": "Worker lease renewals and session updates accept an optional execution_id, and worker claims, renewals and heartbeat declare 429 responses.",
+    "migration": "None.",
+    "compatible": true,
+    "breaks": [
+      "./api/agents#createAgentsApi changed",
+      "./api/execution#createExecutionApi changed",
+      "./api/identity-access#createIdentityAccessApi changed",
+      "./api/runtime#createRuntimeApi changed",
+      "src/api/contract/api.generated#operations changed"
+    ],
+    "digests": {
+      "./api/agents#createAgentsApi changed": "95fa1fbce8f8",
+      "./api/execution#createExecutionApi changed": "5856d88f3b71",
+      "./api/identity-access#createIdentityAccessApi changed": "0fee591c7a49",
+      "./api/runtime#createRuntimeApi changed": "67fa692d4005",
+      "src/api/contract/api.generated#operations changed": "d09f3e0aeb2a"
+    }
   }
 ]

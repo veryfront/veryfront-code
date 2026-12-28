@@ -320,6 +320,7 @@ describe("delegated audience scopes", () => {
         "#orders:read",
         "https://orders.example.com#",
         "https://orders.example.com#orders read",
+        `https://orders.example.com#${"r".repeat(129)}`,
         "https://user:pass@orders.example.com#orders:read",
       ]
     ) {

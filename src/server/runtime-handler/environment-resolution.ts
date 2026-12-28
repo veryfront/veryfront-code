@@ -60,6 +60,12 @@ export function resolveEnvironment(
   let resolvedEnvironment: "preview" | "production" | undefined =
     opts.proxyEnv === "preview" || opts.proxyEnv === "production" ? opts.proxyEnv : opts.reqCtxMode;
 
+  // Domain lookup and request modes cannot override a configured standalone
+  // production listener. Hosted runtimes retain proxy-selected environments.
+  if (!opts.isProxyMode && opts.defaultEnvironment === "production") {
+    resolvedEnvironment = "production";
+  }
+
   let releaseId = opts.releaseId;
 
   // Some framework control-plane surfaces are routed directly to a runtime owner pod and

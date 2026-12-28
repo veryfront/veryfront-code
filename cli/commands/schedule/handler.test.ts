@@ -445,7 +445,11 @@ describe("schedule command", () => {
   const schedulesUrl = `${TEST_PUBLIC_API_ORIGIN}/projects/test-project/schedules`;
   const lookup = `GET ${schedulesUrl}?source_trigger_id=weekday-digest`;
 
-  async function statusCommand(action: string, responses: unknown[], json = false) {
+  async function statusCommand(
+    action: string,
+    responses: unknown[],
+    { json = false, yes = false } = {},
+  ) {
     const dir = await makeTempDirWithOptions({ prefix: "vf-schedule-status-" });
     const requests: string[] = [];
     const output: string[] = [];
@@ -478,6 +482,7 @@ describe("schedule command", () => {
         _: ["schedule", action, "weekday-digest"],
         "project-dir": dir,
         json,
+        yes,
       });
       return { requests, output };
     } finally {
@@ -485,6 +490,113 @@ describe("schedule command", () => {
       await Deno.remove(dir, { recursive: true });
     }
   }
+
+  it("prints one line per recent scheduled run without following the next page", async () => {
+    const result = await statusCommand("runs", [
+      { data: [stored], page_info: { next: null } },
+      {
+        data: [
+          { run_id: runId, status: "completed", started_at: "2026-12-28T10:00:00Z" },
+          { run_id: "run_pending", status: "pending", started_at: null },
+        ],
+        page_info: { next: "another-page" },
+      },
+    ]);
+    assertEquals(result.requests, [
+      lookup,
+      `GET ${schedulesUrl}/${scheduleId}/agent-run-summaries`,
+    ]);
+    assertEquals(result.output, [
+      `2026-12-28T10:00:00Z  completed  ${runId}`,
+      "not started  pending  run_pending",
+      "More agent runs are available. Use --json to read the next cursor.",
+    ]);
+  });
+
+  it("reports no recent agent runs", async () => {
+    const result = await statusCommand("runs", [
+      { data: [stored], page_info: { next: null } },
+      { data: [], page_info: { next: null } },
+    ]);
+    assertEquals(result.output, ['No recent agent runs found for schedule "weekday-digest".']);
+  });
+
+  it("does not infer never ran from an empty agent summary page", async () => {
+    for (const next of [null, "next-page"]) {
+      const result = await statusCommand("runs", [
+        {
+          data: [{ ...stored, health_status: { last_run_at: "2026-12-28T10:00:00Z" } }],
+          page_info: { next: null },
+        },
+        { data: [], page_info: { next } },
+      ]);
+      assertEquals(result.output, [
+        'No recent agent runs found for schedule "weekday-digest".',
+        ...(next ? ["More agent runs are available. Use --json to read the next cursor."] : []),
+      ]);
+    }
+  });
+
+  it("returns the original summary page in the JSON envelope", async () => {
+    const page = {
+      data: [{ run_id: runId, status: "completed", started_at: null, extra: "retained" }],
+      page_info: { next: "next-page" },
+    };
+    const result = await statusCommand("runs", [
+      { data: [stored], page_info: { next: null } },
+      page,
+    ], { json: true });
+    assertEquals(result.output.map((line) => JSON.parse(line)), [{
+      success: true,
+      command: "schedule",
+      data: page,
+    }]);
+  });
+
+  it("rejects malformed run history with a readable error", async () => {
+    for (const page of [null, {}, { data: [{}], page_info: { next: null } }]) {
+      await assertRejects(
+        () =>
+          statusCommand("runs", [
+            { data: [stored], page_info: { next: null } },
+            page,
+          ]),
+        VeryfrontError,
+        'Could not read the run history for "weekday-digest".',
+      );
+    }
+  });
+
+  it("preserves a refusal from the run history endpoint", async () => {
+    await assertRejects(
+      () =>
+        statusCommand("runs", [
+          { data: [stored], page_info: { next: null } },
+          jsonResponse({ detail: "Access denied" }, 403),
+        ]),
+      Error,
+      "Access denied",
+    );
+  });
+
+  it("neutralizes terminal controls in human run history", async () => {
+    const result = await statusCommand("runs", [
+      { data: [stored], page_info: { next: null } },
+      {
+        data: [{ run_id: "run_1\u001b[31m", status: "completed", started_at: null }],
+        page_info: { next: null },
+      },
+    ]);
+    assertEquals(result.output, ["not started  completed  run_1"]);
+  });
+
+  it("reports an unknown source schedule before requesting runs", async () => {
+    await assertRejects(
+      () => statusCommand("runs", [{ data: [], page_info: { next: null } }]),
+      VeryfrontError,
+      'Schedule "weekday-digest" not found on the main branch.',
+    );
+  });
 
   it("pauses only the stored main-branch source schedule and prints its status", async () => {
     const result = await statusCommand("pause", [
@@ -507,7 +619,7 @@ describe("schedule command", () => {
     const result = await statusCommand("resume", [
       { data: [{ ...stored, status: "paused" }], page_info: { next: null } },
       stored,
-    ], true);
+    ], { json: true });
     assertEquals(result.requests, [
       lookup,
       `PATCH ${schedulesUrl}/${scheduleId} {"status":"active"}`,
@@ -517,6 +629,70 @@ describe("schedule command", () => {
       command: "schedule",
       data: { action: "resume", scheduleId, sourceTriggerId: "weekday-digest", status: "active" },
     }]);
+  });
+
+  it("deletes the stored main-branch schedule by UUID and reports pending cleanup", async () => {
+    const result = await statusCommand("delete", [
+      {
+        data: [stored, { ...stored, id: projectId, runtime_target_kind: "preview_branch" }],
+        page_info: { next: null },
+      },
+      { ok: true },
+    ], { yes: true });
+    assertEquals(result.requests, [lookup, `DELETE ${schedulesUrl}/${scheduleId}`]);
+    assertEquals(result.output, ['Deletion accepted. Schedule "weekday-digest" is being deleted.']);
+  });
+
+  it("reports deletion in progress in a single JSON envelope", async () => {
+    const result = await statusCommand("delete", [
+      { data: [{ ...stored, status: "paused" }], page_info: { next: null } },
+      { ok: true },
+    ], { json: true, yes: true });
+    assertEquals(result.requests, [lookup, `DELETE ${schedulesUrl}/${scheduleId}`]);
+    assertEquals(result.output.map((line) => JSON.parse(line)), [{
+      success: true,
+      command: "schedule",
+      data: { action: "delete", scheduleId, sourceTriggerId: "weekday-digest", status: "deleting" },
+    }]);
+  });
+
+  it("requires explicit confirmation in JSON mode before sending DELETE", async () => {
+    await assertRejects(
+      () =>
+        statusCommand("delete", [
+          { data: [stored], page_info: { next: null } },
+        ], { json: true }),
+      VeryfrontError,
+      "--yes",
+    );
+  });
+
+  it("does not report acceptance without a positive acknowledgement", async () => {
+    await assertRejects(
+      () =>
+        statusCommand("delete", [
+          { data: [stored], page_info: { next: null } },
+          { ok: false },
+        ], { yes: true }),
+      VeryfrontError,
+      "Could not confirm deletion",
+    );
+  });
+
+  it("refuses deletion of missing and already-deleting schedules", async () => {
+    await assertRejects(
+      () => statusCommand("delete", [{ data: [], page_info: { next: null } }], { yes: true }),
+      VeryfrontError,
+      'Schedule "weekday-digest" not found on the main branch',
+    );
+    await assertRejects(
+      () =>
+        statusCommand("delete", [
+          { data: [{ ...stored, status: "deleting" }], page_info: { next: null } },
+        ], { yes: true }),
+      VeryfrontError,
+      'Schedule "weekday-digest" is being deleted',
+    );
   });
 
   it("does not claim success if the PATCH returns the old status", async () => {
@@ -571,8 +747,8 @@ describe("schedule command", () => {
     );
   });
 
-  it("requires a single schedule id to pause or resume", async () => {
-    for (const action of ["pause", "resume"]) {
+  it("requires a single schedule id for stored schedule commands", async () => {
+    for (const action of ["pause", "resume", "runs", "delete"]) {
       for (
         const args of [
           { _: ["schedule", action] },
@@ -593,10 +769,10 @@ describe("schedule command", () => {
     }
   });
 
-  it("lists pause and resume in schedule help", () => {
+  it("lists stored schedule commands in schedule help", () => {
     assertEquals(
       scheduleHelp.usage,
-      "veryfront schedule <list|run|activate|pause|resume> [options]",
+      "veryfront schedule <list|run|runs|activate|pause|resume|delete> [options]",
     );
   });
 

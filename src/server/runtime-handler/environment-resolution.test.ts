@@ -4,6 +4,25 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { resolveEnvironment } from "./environment-resolution.ts";
 
 describe("environment-resolution", () => {
+  it("keeps configured standalone production after a Preview domain lookup", () => {
+    const result = resolveEnvironment({
+      proxyEnv: "preview",
+      reqCtxMode: "production",
+      releaseId: undefined,
+      projectSlug: "my-project",
+      projectId: "proj_123",
+      environmentName: "Preview",
+      host: "app.example.com",
+      isLocalProject: false,
+      isProxyMode: false,
+      pathname: "/",
+      defaultEnvironment: "production",
+    });
+    assertEquals(result.resolvedEnvironment, "production");
+    assertEquals(result.releaseId, "standalone-dev");
+    assertEquals(result.errorResponse, undefined);
+  });
+
   it("returns 404 when release not found in proxy production for remote project", () => {
     const result = resolveEnvironment({
       proxyEnv: "production",

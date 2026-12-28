@@ -84,6 +84,211 @@ for (const connection_status of ["online", "offline", "disabled", undefined] as 
   });
 }
 
+for (const exact of [false, true]) {
+  const family = exact ? "exact" : "numeric";
+  for (const execution_id of ["execution-one", undefined]) {
+    it(`${family} claims retain and send ${execution_id ?? "no execution_id"}`, async () => {
+      const numericClaim = { ...run, ...(execution_id === undefined ? {} : { execution_id }) };
+      const claimed = exact
+        ? {
+          ...numericClaim,
+          event_id_encoding: "postgres-bigint-decimal-v1" as const,
+          latest_event_id: "2",
+        }
+        : numericClaim;
+      const session = {
+        id,
+        run_id: runId,
+        implementation_kind: "external",
+        worker_id: id,
+        session_key: "session",
+        status: "active",
+      };
+      const replies = [
+        { outcome: "claimed", run: claimed, credentials },
+        { outcome: "renewed", run: claimed, credentials },
+        { session },
+        { outcome: "lease_lost", run: null },
+        { session },
+      ];
+      const bodies: unknown[] = [];
+      const client = createExternalAgentWorkerClient({
+        apiUrl: "https://api.example.test",
+        authToken: "owner",
+        fetch: async (_url, init) => {
+          bodies.push(JSON.parse(String(init?.body)));
+          return Response.json(replies.shift());
+        },
+      });
+      assertEquals(await (exact ? client.claimExactRun(input) : client.claimRun(input)), claimed);
+      assertEquals(
+        await (exact ? client.renewExactRunLease(input) : client.renewRunLease(input)),
+        claimed,
+      );
+      const sessionInput = {
+        workerId: id,
+        runId,
+        sessionKey: "session",
+        status: "active" as const,
+      };
+      assertEquals(await client.updateRunSession(sessionInput), session);
+      const fence = execution_id === undefined ? {} : { execution_id };
+      assertEquals(bodies[1], { lease_duration_seconds: 30, ...fence });
+      assertEquals(bodies[2], { session_key: "session", status: "active", ...fence });
+      assertEquals(
+        await (exact
+          ? client.renewExactRunLeaseWithOutcome(input)
+          : client.renewRunLeaseWithOutcome(input)),
+        { outcome: "lease_lost", run: null },
+      );
+      assertEquals(bodies[3], { lease_duration_seconds: 30, ...fence });
+      await assertRejects(
+        () => client.appendRunEvents({ runId, conversationId: id, events: [] }),
+        Error,
+        "claim authority",
+      );
+      await client.updateRunSession(sessionInput);
+      assertEquals(bodies[4], { session_key: "session", status: "active", ...fence });
+    });
+  }
+}
+
+for (const exact of [false, true]) {
+  it(`${exact ? "exact" : "numeric"} renewals retain a known fence across legacy responses`, async () => {
+    const claimed = {
+      ...run,
+      ...(exact ? { event_id_encoding: "postgres-bigint-decimal-v1", latest_event_id: "2" } : {}),
+      execution_id: "execution-one",
+    };
+    const { execution_id: _fence, ...legacy } = claimed;
+    const replies = [
+      { run: claimed, credentials },
+      { run: legacy, credentials },
+      { run: legacy, credentials },
+    ];
+    const bodies: Record<string, unknown>[] = [];
+    const client = createExternalAgentWorkerClient({
+      apiUrl: "https://api.example.test",
+      authToken: "owner",
+      fetch: async (_url, init) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        return Response.json(replies.shift());
+      },
+    });
+    await (exact ? client.claimExactRun(input) : client.claimRun(input));
+    const renewed = await (exact ? client.renewExactRunLease(input) : client.renewRunLease(input));
+    assertEquals(renewed?.execution_id, "execution-one");
+    await (exact ? client.renewExactRunLease(input) : client.renewRunLease(input));
+    assertEquals(bodies[2]?.execution_id, "execution-one");
+  });
+
+  it(`${exact ? "exact" : "numeric"} stale callers cannot borrow a reclaimed execution fence`, async () => {
+    let execution_id = "execution-one";
+    let requests = 0;
+    const client = createExternalAgentWorkerClient({
+      apiUrl: "https://api.example.test",
+      authToken: "owner",
+      fetch: async () => {
+        requests++;
+        return Response.json({
+          run: {
+            ...run,
+            ...(exact
+              ? { event_id_encoding: "postgres-bigint-decimal-v1", latest_event_id: "2" }
+              : {}),
+            execution_id,
+          },
+          credentials,
+        });
+      },
+    });
+    await (exact ? client.claimExactRun(input) : client.claimRun(input));
+    execution_id = "execution-two";
+    await (exact ? client.claimExactRun(input) : client.claimRun(input));
+    const stale = { ...input, executionId: "execution-one" };
+    assertEquals(
+      await (exact
+        ? client.renewExactRunLeaseWithOutcome(stale)
+        : client.renewRunLeaseWithOutcome(stale)),
+      { outcome: "lease_lost", run: null },
+    );
+    await assertRejects(
+      () => client.updateRunSession({ ...stale, sessionKey: "session" }),
+      ExternalAgentWorkerRunLeaseLostError,
+    );
+    assertEquals(requests, 2);
+    await client.appendRunEvents({ runId, conversationId: id, events: [] });
+    assertEquals(requests, 3);
+  });
+}
+
+for (const exact of [false, true]) {
+  it(`${exact ? "exact" : "numeric"} late renewal cannot clear a newer claim`, async () => {
+    let answer!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => answer = resolve);
+    let generation = 0;
+    const client = createExternalAgentWorkerClient({
+      apiUrl: "https://api.example.test",
+      authToken: "owner",
+      fetch: async (url) => {
+        if (String(url).includes("/lease")) return await pending;
+        return Response.json({
+          run: {
+            ...run,
+            ...(exact
+              ? { event_id_encoding: "postgres-bigint-decimal-v1", latest_event_id: "2" }
+              : {}),
+            execution_id: `execution-${++generation}`,
+          },
+          credentials,
+        });
+      },
+    });
+    await (exact ? client.claimExactRun(input) : client.claimRun(input));
+    const renewal = exact
+      ? client.renewExactRunLeaseWithOutcome(input)
+      : client.renewRunLeaseWithOutcome(input);
+    await (exact ? client.claimExactRun(input) : client.claimRun(input));
+    answer(Response.json({ outcome: "lease_lost", run: null }));
+    assertEquals(await renewal, { outcome: "lease_lost", run: null });
+    await client.appendRunEvents({ runId, conversationId: id, events: [] });
+  });
+}
+
+it("session updates retain the execution fence after completion clears authority", async () => {
+  const session = {
+    id,
+    run_id: runId,
+    implementation_kind: "external",
+    worker_id: id,
+    session_key: "session",
+    status: "completed",
+  };
+  const replies = [
+    { run: { ...run, execution_id: "execution-one" }, credentials },
+    { id, status: "completed" },
+    { session },
+  ];
+  const bodies: Record<string, unknown>[] = [];
+  const client = createExternalAgentWorkerClient({
+    apiUrl: "https://api.example.test",
+    authToken: "owner",
+    fetch: async (_url, init) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return Response.json(replies.shift());
+    },
+  });
+  await client.claimRun(input);
+  await client.completeRun({ runId, status: "completed" });
+  await client.updateRunSession({ workerId: id, runId, sessionKey: "session" });
+  assertEquals(bodies[2]?.execution_id, "execution-one");
+  await assertRejects(
+    () => client.appendRunEvents({ runId, conversationId: id, events: [] }),
+    Error,
+    "claim authority",
+  );
+});
+
 const storedTimestamps = {
   created_at: "2026-12-27T10:00:00.000Z",
   started_at: "2026-12-27T10:01:00.000Z",
@@ -282,19 +487,22 @@ for (const exact of [false, true]) {
 
     for (const phase of ["claim", "renewal"]) {
       it(`${family} ${phase} recovery does not restore a lease with ${outcome}`, async () => {
+        const fencedRun = { ...claimedRun, execution_id: "execution-recovery" };
         const responses = [
-          { outcome: "claimed", run: claimedRun, credentials },
-          ...(phase === "renewal" ? [{ outcome: "renewed", run: claimedRun, credentials }] : []),
-          { outcome, run: { ...claimedRun, status: "completed" }, credentials },
+          { outcome: "claimed", run: fencedRun, credentials },
+          ...(phase === "renewal" ? [{ outcome: "renewed", run: fencedRun, credentials }] : []),
+          { outcome, run: { ...fencedRun, status: "completed" }, credentials },
         ];
         const cursorFailure = async () => {
           throw new Error("ownership probe append cursor is unavailable");
         };
         let requests = 0;
+        const bodies: unknown[] = [];
         const client = createExternalAgentWorkerClient({
           apiUrl: "https://api.example.test",
           authToken: "owner",
-          fetch: () => {
+          fetch: (_url, init) => {
+            bodies.push(JSON.parse(String(init?.body)));
             requests++;
             return Promise.resolve(Response.json(responses.shift()));
           },
@@ -307,7 +515,7 @@ for (const exact of [false, true]) {
         });
         const claim = () => exact ? client.claimExactRun(input) : client.claimRun(input);
         const renew = () => exact ? client.renewExactRunLease(input) : client.renewRunLease(input);
-        if (phase === "renewal") assertEquals(await claim(), claimedRun);
+        if (phase === "renewal") assertEquals(await claim(), fencedRun);
         await assertRejects(
           phase === "claim" ? claim : renew,
           Error,
@@ -319,6 +527,10 @@ for (const exact of [false, true]) {
           "claim authority",
         );
         assertEquals(requests, phase === "claim" ? 2 : 3);
+        assertEquals(bodies.at(-1), {
+          lease_duration_seconds: 30,
+          execution_id: "execution-recovery",
+        });
       });
     }
   }

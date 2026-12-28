@@ -4,10 +4,36 @@ import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { NODE_BUILTINS } from "#veryfront/transforms/import-rewriter/node-builtins.ts";
 import {
+  rewriteMdxBoundaryImports,
   rewriteMdxRootDependencyImports,
   rewriteProjectAliasImports,
   transformImports,
 } from "./import-transformer.ts";
+
+describe("rewriteMdxBoundaryImports", () => {
+  it("routes MDX JSX and project file imports through the SSR module graph", async () => {
+    const result = await rewriteMdxBoundaryImports(
+      `import { jsx } from "react/jsx-runtime";
+import { Counter } from "file:///project/components/barrel.ts";
+import "file:///project/lib/setup.ts";`,
+      "/project",
+      true,
+    );
+    assertEquals(result.includes("/_vf_modules/_veryfront/react/runtime/core.js?ssr=true"), true);
+    assertEquals(result.includes("/_vf_modules/components/barrel.ts"), true);
+    assertEquals(result.includes("/_vf_modules/lib/setup.ts"), true);
+  });
+
+  it("preserves prepared-capture file URL restrictions and reserved paths", async () => {
+    const source =
+      `import A from "file:///project/A.tsx"; import B from "file:///outside/B.tsx"; import C from "file:///project/_veryfront/C.tsx";`;
+    assertEquals(await rewriteMdxBoundaryImports(source, "/project", false), source);
+    const result = await rewriteMdxBoundaryImports(source, "/project", true);
+    assertEquals(result.includes("/_vf_modules/A.tsx"), true);
+    assertEquals(result.includes("file:///outside/B.tsx"), true);
+    assertEquals(result.includes("file:///project/_veryfront/C.tsx"), true);
+  });
+});
 
 describe("rewriteProjectAliasImports", () => {
   it("rewrites @/ alias to /_vf_modules/ path", async () => {

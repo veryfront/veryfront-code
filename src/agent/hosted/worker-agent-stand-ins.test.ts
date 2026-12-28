@@ -1,8 +1,19 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { clearModelProviders, registerModelProvider } from "#veryfront/provider";
+import { agent } from "#veryfront/agent/factory.ts";
+import type { Agent } from "#veryfront/agent/types.ts";
+import { createRuntimeAgentDefinitionFromAgent } from "#veryfront/agent/project/agent-runtime.ts";
+import { runWorkerAgentWork } from "./worker-agent-work.ts";
+import {
+  assertWorkerAgentSupported,
+  describeWorkerToolRefusal,
+  loadWorkerAgentModule,
+} from "./worker-agent-stand-ins.ts";
+import { tool } from "#veryfront/tool";
+import { defineSchema } from "#veryfront/schemas/index.ts";
 import type { Tool, ToolExecutionDataEvent } from "#veryfront/tool/types.ts";
-import { loadWorkerAgentModule } from "./worker-agent-stand-ins.ts";
 import { AGENT_TOOL_DATA_EVENT_SERVICE } from "./worker-agent-work-protocol.ts";
 
 async function publishFromWorker(
@@ -73,4 +84,91 @@ describe("project worker tool data events", () => {
       assertEquals(received, []);
     });
   }
+});
+
+function loadFromWorker(module: Record<string, unknown>) {
+  return loadWorkerAgentModule(async (work) => {
+    const output = await runWorkerAgentWork({
+      module,
+      moduleId: "declarations",
+      input: work,
+      signal: new AbortController().signal,
+    });
+    return JSON.parse(JSON.stringify(output));
+  });
+}
+
+describe("project worker delegated declarations", () => {
+  it("preserves a maximum-length audience scope across module discovery", async () => {
+    const prefix = "https://example.com/";
+    const audience = `${prefix}${"a".repeat(2048 - prefix.length)}` as const;
+    const scope = "r".repeat(128);
+    const reference = `${audience}#${scope}` as const;
+    const lookup = tool({
+      id: "worker-audience-lookup",
+      description: "Look up a record.",
+      inputSchema: defineSchema((v) => v.object({}))(),
+      actsForPerson: [reference],
+      execute: () => "done",
+    });
+    const actsForPeople = { audiences: { [audience]: { read: [scope] } } };
+    const helper = agent({
+      id: "worker-audience-agent",
+      model: "test/model",
+      system: "Help.",
+      actsForPeople,
+      tools: { lookup },
+    });
+    const loaded = await loadFromWorker({ helper, lookup });
+    const definition = await createRuntimeAgentDefinitionFromAgent(loaded.helper as Agent);
+    assertEquals(definition.actsForPeople, actsForPeople);
+    assertEquals((loaded.lookup as Tool).actsForPerson, [reference]);
+  });
+
+  it("keeps agent metadata and starts its ordinary prompt without granting person access", async () => {
+    const search = tool({
+      id: "worker-declared-search",
+      description: "Search if person access is available.",
+      inputSchema: defineSchema((v) => v.object({}))(),
+      actsForPerson: ["projects.search"],
+      execute: (_input, context) => ({ personAccess: context?.asPerson !== undefined }),
+    });
+    const helper = agent({
+      id: "worker-declared-agent",
+      model: "test/model",
+      system: "Help.",
+      skills: true,
+      actsForPeople: { read: ["projects.search"] },
+      tools: { search },
+    });
+    const loaded = await loadFromWorker({ helper, search });
+    const standIn = loaded.helper as Agent;
+    assertWorkerAgentSupported(standIn);
+    const definition = await createRuntimeAgentDefinitionFromAgent(standIn);
+    assertEquals(definition.model, "test/model");
+    assertEquals(definition.skills, true);
+    assertEquals(definition.instructions, "Help.");
+    assertEquals(definition.actsForPeople, { read: ["projects.search"] });
+    registerModelProvider("test", () => ({
+      provider: "test",
+      modelId: "test/model",
+      doGenerate: () =>
+        Promise.resolve({
+          content: [{ type: "text", text: "Hello." }],
+          finishReason: "stop",
+          usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+        }),
+      doStream: () => Promise.reject(new Error("unused")),
+    }));
+    try {
+      const response = await standIn.generate({ input: "Hello" });
+      assertEquals(response.text, "Hello.");
+    } finally {
+      clearModelProviders();
+    }
+    const standInTool = loaded.search as Tool;
+    assertEquals(standInTool.actsForPerson, ["projects.search"]);
+    assertEquals(describeWorkerToolRefusal(standInTool), undefined);
+    assertEquals(await standInTool.execute({}, {}), { personAccess: false });
+  });
 });
