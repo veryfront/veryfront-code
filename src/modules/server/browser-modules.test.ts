@@ -468,6 +468,40 @@ describe("browser modules", () => {
     );
   });
 
+  it("completes addresses only with whole strings", async () => {
+    const files = {
+      "widgets/a/chart.public.ts": `export {};`,
+      "widgets/b/keys.ts": `export {};`,
+      "widgets/tabs/main.ts": `export {};`,
+    };
+    const load = `const load = (name) => fetch("/_vf_modules/widgets/" + name + ".js");`;
+    for (
+      const [code, listed] of [
+        [`${load} const text = "say 'b/keys' please";`, []],
+        [`${load} const text = (name) => \`say "b/keys" to \${name}, or 'b/keys'\`;`, []],
+        [`${load} const quote = /["'\`]/; const text = "say 'b/keys'";`, []],
+        [`${load} const text = (name) => \`\${name ? "tabs/main" : \`\${{ name }}\`} 'b/keys'\`;`, [
+          "widgets/tabs/main.ts",
+        ]],
+        [`${load} const quote = /["'\`]/; const path = "tabs/main";`, ["widgets/tabs/main.ts"]],
+        [
+          `const path = "b/keys.js"; const other = "a/chart";
+           const load = (a, b) => fetch(\`/_vf_modules/widgets/\${a}/\${b}.public.js\`);`,
+          ["widgets/a/chart.public.ts"],
+        ],
+      ] as const
+    ) {
+      const page = `${code} export default ({ name }) => <p>{load(name)}{String([${
+        ["text", "quote", "path", "other"].filter((name) => code.includes(`const ${name} =`)).join()
+      }])}</p>;`;
+      assertEquals(
+        await collectPaths({ ...files, "pages/index.tsx": page }),
+        ["pages/index.tsx", ...listed],
+        code,
+      );
+    }
+  });
+
   it("keeps the paths of server code to its own addresses", async () => {
     const files = {
       "app/page.tsx": `import Client from "../components/Client"; import { db } from "../lib/db";

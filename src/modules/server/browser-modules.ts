@@ -100,14 +100,19 @@ const HTML_SCRIPT_END = /<\\?\/script/gi;
 const JSX_SCRIPT = /["'`]script["'`]\s*,\s*(?=\{)/g;
 /** Text of a script in page metadata, or of one that code creates. */
 const SCRIPT_TEXT = /\b(?:content|textContent|innerHTML)["']?\s*[:=]\s*/g;
-/** A string, up to the end of the text when its quote is not closed, so no part is read twice. */
-const WRITTEN_PATH = /(["'`])([\w@~.-]*\/[\w@~./-]*)\1/g;
+/** The whole text of a string that can be a path. */
+const WRITTEN_PATH = /^[\w@~.-]*\/[\w@~./-]*$/;
+/** Strings, regular expressions and what opens or closes a template or a block in compiled code. */
+const CODE_TOKEN =
+  /"[^"\\]*(?:\\.[^"\\]*)*"|'[^'\\]*(?:\\.[^'\\]*)*'|(?<=[=(,:;!&|?{}[+\n]|\breturn)\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\[\n])+\/|[`{}]/gs;
+const TEMPLATE_TOKEN = /\\.|`|\$\{/gs;
 const MAX_WRITTEN_PATHS = 1_000;
 const MAX_WRITTEN_PATH_LENGTH = 200;
 /** How many pairs of an address and such a path are tried in a project. */
 const MAX_COMBINED_ADDRESSES = 20_000;
 /** How many constants a script text is followed through. */
 const MAX_NAMED_STEPS = 5;
+/** A string, up to the end of the text when its quote is not closed, so no part is read twice. */
 const STRING_LITERAL = /"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)/gs;
 const IDENTIFIER = /[A-Za-z_$][\w$]*/g;
 const ASSIGNMENT = /(?<![\w$.])([A-Za-z_$][\w$]*)\s*=(?![=>])\s*/g;
@@ -545,6 +550,43 @@ function findNamedValues(code: string, scripts: readonly Range[]): Range[] {
   return found;
 }
 
+/** Read the strings of compiled code, without the text of templates that code completes. */
+function* readStrings(code: string): Generator<string> {
+  /** What is open: a block, or a template with the position of its text. */
+  const open: Array<number | null> = [];
+  let inTemplate = false;
+  let position = 0;
+  while (true) {
+    const pattern = inTemplate ? TEMPLATE_TOKEN : CODE_TOKEN;
+    pattern.lastIndex = position;
+    const match = pattern.exec(code);
+    if (!match) return;
+    const token = match[0];
+    position = match.index + token.length;
+    if (inTemplate) {
+      if (token.startsWith("\\")) continue;
+      inTemplate = false;
+      if (token === "${") {
+        open[open.length - 1] = -1;
+        continue;
+      }
+      const start = open.pop();
+      if (start !== -1) yield code.slice(start!, match.index);
+    } else if (token === "`") {
+      open.push(position);
+      inTemplate = true;
+    } else if (token === "{") {
+      open.push(null);
+    } else if (token === "}") {
+      // The end of `${name}` leads back to the text of the template.
+      if (open.at(-1) === null) open.pop();
+      else inTemplate = open.length > 0;
+    } else if (!token.startsWith("/")) {
+      yield token.slice(1, -1);
+    }
+  }
+}
+
 /**
  * Find the paths that code writes as whole strings, such as `"widgets/chart.js"`.
  * What the code imports is not one of them.
@@ -552,8 +594,9 @@ function findNamedValues(code: string, scripts: readonly Range[]): Range[] {
 function findWrittenPaths(code: string, imported: readonly string[]): string[] {
   const skipped = new Set(imported);
   const paths = new Set<string>();
-  for (const { 2: path } of code.matchAll(WRITTEN_PATH)) {
-    if (path!.length <= MAX_WRITTEN_PATH_LENGTH && !skipped.has(path!)) paths.add(path!);
+  for (const text of readStrings(code)) {
+    if (text.length > MAX_WRITTEN_PATH_LENGTH || !WRITTEN_PATH.test(text)) continue;
+    if (!skipped.has(text)) paths.add(text);
     if (paths.size >= MAX_WRITTEN_PATHS) break;
   }
   return [...paths];
@@ -1463,11 +1506,10 @@ class BrowserModuleCollector {
     if (pattern.length > MAX_SPECIFIER_LENGTH) return null;
     const start = fixedStart(pattern);
     const end = pattern.slice(start.length + 1);
-    // Only an address with a single missing part can be completed as a whole.
-    const isWhole = pattern[start.length] === COMPUTED_PART &&
-      !end.includes(COMPUTED_PART) && !end.includes(UNREAD_REST);
+    // A path can only stand for a single missing part.
+    if (end.includes(COMPUTED_PART) || end.includes(UNREAD_REST)) return null;
     return (path) => {
-      const address = start + path.replace(/^\//, "") + (isWhole ? end : "");
+      const address = start + path.replace(/^\//, "") + end;
       return resolveAddress(address, this.#paths, "browser");
     };
   }
