@@ -802,22 +802,18 @@ async function analyzeFile(
   return { ...keepWritten(imports), data: imports.data && keepWritten(imports.data) };
 }
 
-async function readFileImports(
-  source: string,
+/** Null when the file does not compile. A check that did not finish is not repeated at once. */
+async function checkFile<T>(
   path: string,
-  audience: Audience,
-): Promise<FileImports> {
-  const file = `${path}\0${await computeHash(source)}`;
-  const key = `${audience}\0${file}`;
-  const cached = fileImportsCache.get(key);
-  if (cached) return cached;
+  hash: string,
+  check: () => Promise<T>,
+): Promise<T | null> {
+  const file = `${path}\0${hash}`;
   if (Date.now() - (uncheckedFiles.get(file) ?? -Infinity) < UNCHECKED_FILE_RETRY_MS) {
     throw new UncheckedFileError();
   }
-
-  let imports: FileImports;
   try {
-    imports = await analyzeFile(source, path, audience);
+    return await check();
   } catch (error) {
     if (isUncheckedFile(error)) {
       uncheckedFiles.set(file, Date.now());
@@ -827,8 +823,21 @@ async function readFileImports(
     if (!isSourceProblem(error)) throw error;
     // The browser cannot load this file either, so nothing is reached through it.
     logger.debug("Skipped the imports of a file that does not compile", { path });
-    imports = NO_IMPORTS;
+    return null;
   }
+}
+
+async function readFileImports(
+  source: string,
+  path: string,
+  audience: Audience,
+): Promise<FileImports> {
+  const hash = await computeHash(source);
+  const key = `${audience}\0${path}\0${hash}`;
+  const cached = fileImportsCache.get(key);
+  if (cached) return cached;
+  const imports = await checkFile(path, hash, () => analyzeFile(source, path, audience)) ??
+    NO_IMPORTS;
   fileImportsCache.set(key, imports);
   return imports;
 }
@@ -1325,8 +1334,7 @@ class BrowserModuleCollector {
     if (hasUseServerDirective(source)) return;
     let values = this.#textFiles.get(path);
     if (!values) {
-      // The file is also followed as an import, which reports what cannot be compiled.
-      values = compileForBrowser(source, path).then(CodeValues.parse).catch(() => null);
+      values = this.#readValues(source, path);
       this.#textFiles.set(path, values);
     }
     const found = (await values)?.readExport(textPath);
@@ -1336,7 +1344,10 @@ class BrowserModuleCollector {
   }
 
   #addScripts(texts: readonly string[]): void {
-    this.#addPageAddresses(findScriptTextImports(texts.map(toScript).join("\n"), []));
+    const code = texts.map(toScript).join("\n");
+    this.#addPageAddresses(
+      joinAddresses(findModuleAddresses(code), findScriptTextImports(code, [])),
+    );
   }
 
   #addTextSources(sources: readonly TextSource[], address: string, audience: Audience): void {
@@ -1496,10 +1507,27 @@ class BrowserModuleCollector {
     try {
       return await readFileImports(source, path, audience);
     } catch (error) {
-      if (error instanceof UncheckedFileError) this.#provisional = true;
-      else this.#reportFailure("Imports could not be read", path, error);
+      this.#reportUnread(path, error);
       return null;
     }
+  }
+
+  async #readValues(source: string, path: string): Promise<CodeValues | null> {
+    try {
+      return await checkFile(
+        path,
+        await computeHash(source),
+        async () => CodeValues.parse(await compileForBrowser(source, path)),
+      );
+    } catch (error) {
+      this.#reportUnread(path, error);
+      return null;
+    }
+  }
+
+  #reportUnread(path: string, error: unknown): void {
+    if (error instanceof UncheckedFileError) this.#provisional = true;
+    else this.#reportFailure("Imports could not be read", path, error);
   }
 }
 

@@ -220,6 +220,15 @@ describe("module path values", () => {
           `const map=new Map([["dir","a"]]);map.set("dir",query.dir);const row={dir:map.get("dir")}`,
           `const ref=useRef("a");ref.current=query.dir;const row={dir:ref.current}`,
           `const [dir,setDir]=useState("a");jsx(Tabs,{onChange:setDir});const row={dir}`,
+          `const ref=useRef("a");const put=(at)=>{at.current=query.dir};put(ref);
+           const row={dir:ref.current}`,
+          `const list=["a","c"];list.reverse();const row={dir:list[0]}`,
+          `const list=["a","c"];list.shift();const row={dir:list[0]}`,
+          `const row={dir:"a"};const other={dir:"c"};(old?row:other)[key]=query.dir`,
+          `const row={dir:"a"};[row].forEach(item=>{item[key]=query.dir})`,
+          `const row={dir:"a"};const get=()=>row;get()[key]=query.dir`,
+          `const row={dir:"a"};const put=({to})=>{to[key]=query.dir};put({to:row})`,
+          `const row={dir:"a"};const Put=(props)=>{props.to[key]=query.dir};jsx(Put,{to:row})`,
         ].map((code) => `${code};use(row.dir+"/"+(old?"b":"d"))/*end*/`),
         `const show=({dir="a",name})=>use(dir+"/"+(name??(old?null:"d")))/*end*/`,
         `const names=[1,2].map(part=>"a/"+(part+1));use(names[key])/*end*/`,
@@ -252,6 +261,13 @@ describe("module path values", () => {
       const files = completed.map((address) => address.replace(/^.*_vf_modules\/|\..*$/g, ""));
       assertEquals([...new Set(files)].sort(), ["a", "b"], code);
     }
+  });
+
+  it("keeps a list that is sorted in a copy", async () => {
+    const code = `const rows=[{dir:"a",name:"b"},{dir:"c",name:"d"}];
+      Object.values(rows).sort();rows.filter(isShown).reverse();
+      const show=(key)=>{const row=rows[key];use(row.dir+"/"+row.name)/*end*/}`;
+    assertEquals(await readUsed(code), ["a/b", "c/d"]);
   });
 
   it("ends for values that use themselves", async () => {

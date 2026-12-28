@@ -195,8 +195,8 @@ When a page completes a module address in code, such as
 public. Do not put server code in it. On published sites, `name` can contain a `/`
 only if the code of the page writes it as a whole string, such as `"tabs/main"`.
 Server components and data functions can use a whole address or a fixed folder. To
-choose between paths without a fixed folder, return the name and complete the address
-in the browser code of the page.
+choose from a list of paths without a fixed folder, return the list or the key and
+choose the path and complete the address in the browser code of the page.
 Every file that such a list of strings names is public, also when the page shows only
 some of them.
 

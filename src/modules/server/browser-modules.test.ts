@@ -695,6 +695,11 @@ describe("browser modules", () => {
              export async function ${name}() { await load(); return { props: {} }; }`,
             `let path = "lib/none.js"; async function load() { path = "lib/other.js"; url(path); }
              export { load as ${name} };`,
+            `export const ${name} = async () => { await fetch(${call}); return { props: {} }; };
+             ${name}.revalidate = 60;`,
+            `export let ${name}; ${name} = async () => { await fetch(${call}); return {}; };`,
+            `const api = {}; api.load = () => fetch(${call});
+             export const ${name} = async () => { await api.load(); return { props: {} }; };`,
           ]
         ) assertEquals(await page(code), ["pages/index.tsx", "widgets/chart.ts"], code);
       }
@@ -721,6 +726,61 @@ describe("browser modules", () => {
         helper,
       );
     }
+  });
+
+  it("follows only what a data function certainly returns", async () => {
+    const table = `const files = { a: "lib/a", b: "lib/b" };`;
+    const rows = `const rows = [{ id: "a", file: "lib/a" }, { id: "b", file: "lib/b" }];`;
+    const none: string[] = [];
+    for (
+      const [code, file, expected] of [
+        ["", `"lib/a"`, ["lib/a.ts"]],
+        ["", `query.id ? "lib/a" : "lib/b"`, ["lib/a.ts", "lib/b.ts"]],
+        [table, `files.a`, ["lib/a.ts"]],
+        [table, `files["a"]`, ["lib/a.ts"]],
+        [rows, `rows[0].file`, ["lib/a.ts"]],
+        [table, `files[query.id]`, none],
+        [
+          `${table} const pick = (id) => { if (!id) return ""; return files[id]; };`,
+          `pick("a")`,
+          none,
+        ],
+        [`const files = new Map([["a", "lib/a"], ["b", "lib/b"]]);`, `files.get("a")`, none],
+        [table, `Object.values(files)[0]`, none],
+        [rows, `rows.find((row) => row.id === "a").file`, none],
+        [rows, `rows.filter((row) => row.id === "a").map((row) => row.file)[0]`, none],
+        [
+          `${rows} const pick = () => { let file; for (const row of rows) if (row.id) file = row.file;
+             return file; };`,
+          `pick()`,
+          none,
+        ],
+        [
+          `${rows} const pick = () => { let file; rows.forEach((row) => { file = row.file; });
+             return file; };`,
+          `pick()`,
+          none,
+        ],
+      ] as const
+    ) {
+      const page = `${code} export async function getServerData({ query }) {
+          return { props: { file: ${file} } }; }
+        export default ({ file }) => <script type="module" src={"/_vf_modules/" + file + ".js"} />;`;
+      const files = { "pages/index.tsx": page, "lib/a.ts": "export {};", "lib/b.ts": "export {};" };
+      assertEquals(await collectPaths(files), [...expected, "pages/index.tsx"], page);
+    }
+
+    assertEquals(
+      await collectPaths({
+        "pages/index.tsx": `export async function getServerData() {
+            return { props: { files: ["lib/a", "lib/b"] } }; }
+          export default ({ files }) => files.map((file) =>
+            <script type="module" src={"/_vf_modules/" + file + ".js"} />);`,
+        "lib/a.ts": "export {};",
+        "lib/b.ts": "export {};",
+      }),
+      ["lib/a.ts", "lib/b.ts", "pages/index.tsx"],
+    );
   });
 
   it("follows script texts that a page imports", async () => {
@@ -1691,5 +1751,38 @@ describe("browser modules", () => {
     } finally {
       register("Bundler", bundler);
     }
+  });
+
+  it("reports when a script text of another file cannot be read", async () => {
+    const files = {
+      "pages/index.tsx": `import { text } from "../lib/text";
+        export async function getServerData() { return { props: { text } }; }
+        export default ({ text }) => <script type="module">{text}</script>;`,
+      "lib/text.ts": `export const text = 'import "/_vf_modules/lib/a.js"';`,
+      "lib/a.ts": `export {};`,
+    };
+    const bundler = resolve<Bundler>("Bundler");
+    const failWith = (makeError: () => Error) =>
+      register<Bundler>("Bundler", {
+        bundle: (options) => bundler.bundle(options),
+        transform: (options) =>
+          options.code.startsWith("export const text")
+            ? Promise.reject(makeError())
+            : bundler.transform(options),
+      });
+    const list = async () => {
+      const { paths, complete, provisional } = await collect(files);
+      return [paths.has("lib/a.ts"), complete, provisional];
+    };
+    try {
+      failWith(() => new Error("The bundler stopped."));
+      assertEquals(await list(), [false, false, false]);
+      failWith(() => Object.assign(new Error("Too slow."), { name: "SourceCheckError" }));
+      assertEquals(await list(), [false, true, true]);
+    } finally {
+      register("Bundler", bundler);
+    }
+    files["lib/text.ts"] += " ";
+    assertEquals(await list(), [true, true, false]);
   });
 });

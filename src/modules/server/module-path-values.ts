@@ -67,13 +67,30 @@ const LIST_METHODS = new Set([
 /** Methods that change the list or the map they belong to. */
 const CHANGING_METHODS = new Set([
   "add",
+  "clear",
   "copyWithin",
+  "delete",
   "fill",
+  "pop",
   "push",
+  "reverse",
   "set",
+  "shift",
+  "sort",
   "splice",
   "unshift",
 ]);
+/** Methods that return the object they are given. */
+const SAME_OBJECT_METHODS = new Set(["assign", "freeze", "preventExtensions", "seal"]);
+/** The parts of an expression that it can stand for. */
+const VALUE_PARTS: Readonly<Record<string, readonly string[]>> = {
+  AssignmentExpression: ["right"],
+  AwaitExpression: ["argument"],
+  ConditionalExpression: ["consequent", "alternate"],
+  LogicalExpression: ["left", "right"],
+  ParenthesizedExpression: ["expression"],
+  SpreadElement: ["argument"],
+};
 const ITEM_METHODS = new Set(["find", "at", "pop", "shift"]);
 
 /** An imported value. The path starts with the name of the export. */
@@ -187,6 +204,12 @@ interface Binding {
   isChanged?: boolean;
   /** Whether code changes the items of the value. */
   hasChangedItems?: boolean;
+  /** Whether the value can only be an object that is created for this name. */
+  isOwnObject?: boolean;
+  /** Keys whose values are changed. */
+  heldKeys?: Set<string>;
+  /** Whether the value is a script element. */
+  isScript?: boolean;
   imported?: { specifier: string; name: string };
 }
 
@@ -366,6 +389,9 @@ export class CodeValues {
   readonly #changes: ASTNode[] = [];
   /** Names of properties that code changes in an object that is not known. */
   readonly #changedKeys = new Set<string>();
+  #changeSteps = 0;
+  /** Expressions whose changes are found. The value says whether their items change too. */
+  readonly #changedParts = new Map<ASTNode, boolean>();
   readonly #items = new Map<ASTNode, Items>();
   readonly #contexts = new Map<string, CallContext>();
   readonly #functionCalls = new Map<ASTNode, FunctionCall[]>();
@@ -479,7 +505,9 @@ export class CodeValues {
     }
     for (const node of identifiers) this.#find(node)?.references.push(node);
     if (SERVER_ONLY_EXPORTS.some((name) => this.#exports.has(name))) {
-      this.#dataDeclarations = this.#findDataDeclarations(identifiers);
+      const declaredIn = this.#findDeclaredNames();
+      this.#joinAssignments(declaredIn);
+      this.#dataDeclarations = this.#findDataDeclarations(identifiers, declaredIn);
     }
     for (const node of this.#assignments) {
       const right = child(node, "right");
@@ -537,7 +565,12 @@ export class CodeValues {
 
   /** Whether a name can only stand for an object that is created for it. */
   #isOwnObject(node: ASTNode | undefined): boolean {
-    const sources = isType(node, "Identifier") ? this.#find(node)?.sources ?? [] : [];
+    const binding = isType(node, "Identifier") ? this.#find(node) : undefined;
+    if (!binding) return false;
+    return binding.isOwnObject ??= this.#hasOwnObjects(binding);
+  }
+
+  #hasOwnObjects({ sources }: Binding): boolean {
     return sources.length > 0 && sources.every(({ value, path }) =>
       path.length === 0 && (
         isType(value, "ObjectExpression", "ArrayExpression", "NewExpression") ||
@@ -546,14 +579,29 @@ export class CodeValues {
     );
   }
 
+  /** Mark what an expression stands for, or the items of its value, as changed. */
   #changeValue(node: ASTNode | undefined, isItem = false): void {
-    if (isMember(node)) {
-      const key = readKey(node, "property");
-      if (key === ANY) this.#changeValue(child(node, "object"), true);
-      else this.#changedKeys.add(key);
-      return;
-    }
-    const binding = isType(node, "Identifier") ? this.#find(node) : undefined;
+    if (isMember(node)) this.#changeHeld(node, isItem);
+    else if (isType(node, "Identifier")) this.#changeName(this.#find(node), isItem);
+    else if (node) this.#changeParts(node, isItem);
+  }
+
+  #changeHeld(node: ASTNode, isItem: boolean): void {
+    const key = readKey(node, "property");
+    const object = child(node, "object");
+    if (key === ANY) return this.#changeValue(object, true);
+    this.#changedKeys.add(key);
+    for (const value of this.#findHeld(object, key, isItem)) this.#changeValue(value, isItem);
+  }
+
+  #changeParts(node: ASTNode, isItem: boolean): void {
+    const known = this.#changedParts.get(node);
+    if (known !== undefined && (known || !isItem)) return;
+    this.#changedParts.set(node, isItem);
+    for (const part of this.#findParts(node, isItem)) this.#changeValue(part, isItem);
+  }
+
+  #changeName(binding: Binding | undefined, isItem: boolean): void {
     if (!binding || (binding.isChanged && (binding.hasChangedItems || !isItem))) return;
     binding.isChanged = true;
     binding.hasChangedItems ||= isItem;
@@ -563,13 +611,67 @@ export class CodeValues {
     }
   }
 
+  /** Find what an expression can stand for, or what the items of its value can. */
+  #findParts(node: ASTNode, isItem: boolean): readonly (ASTNode | undefined)[] {
+    const keys = VALUE_PARTS[node.type];
+    if (keys) return keys.map((key) => child(node, key));
+    if (isType(node, "SequenceExpression")) return children(node, "expressions").slice(-1);
+    if (isCall(node)) return this.#findCallParts(node, isItem);
+    if (!isItem) return [];
+    if (isType(node, "ArrayExpression")) return children(node, "elements");
+    return children(node, "properties").map((item) =>
+      isType(item, "SpreadElement") ? item : child(item, "value")
+    );
+  }
+
+  #findCallParts(node: ASTNode, isItem: boolean): readonly (ASTNode | undefined)[] {
+    const callee = child(node, "callee");
+    const values = children(node, "arguments");
+    const owner = this.#findFunction(callee);
+    if (owner) {
+      const body = child(owner, "body");
+      return isType(body, "BlockStatement") ? this.#returns.get(owner) ?? [] : [body];
+    }
+    const isSame = isMember(callee) && SAME_OBJECT_METHODS.has(readKey(callee, "property"));
+    if (!isItem) return isSame ? values.slice(0, 1) : [];
+    return isMember(callee) ? [child(callee, "object"), ...values] : values;
+  }
+
   #changeSource({ value, owner, index = 0 }: ValueSource, isItem: boolean): void {
     if (value) this.#changeValue(value, isItem);
     if (!owner) return;
     for (const { node, list } of this.#findCalls(owner)) {
       if (list) this.#changeValue(list, true);
-      else this.#changeValue(children(node, "arguments")[index], isItem);
+      else this.#changeValue(this.#findPassed(node, index), isItem);
     }
+  }
+
+  /** Find what a call or an element passes to a parameter. */
+  #findPassed(call: ASTNode, index: number): ASTNode | undefined {
+    const isElement = ELEMENT_FACTORIES.has(this.#readCalled(call) ?? "");
+    return children(call, "arguments")[isElement ? 1 : index];
+  }
+
+  /** Find what code puts under a key of the objects that a name stands for. */
+  #findHeld(
+    object: ASTNode | undefined,
+    key: string,
+    isItem: boolean,
+  ): (ASTNode | undefined)[] {
+    const binding = isType(object, "Identifier") ? this.#find(object) : undefined;
+    const change = `${key}\0${isItem}`;
+    if (!binding || binding.heldKeys?.has(change)) return [];
+    (binding.heldKeys ??= new Set()).add(change);
+    const objects = binding.sources.filter(({ path }) => path.length === 0).flatMap((source) =>
+      source.owner
+        ? this.#findCalls(source.owner).map(({ node }) => this.#findPassed(node, source.index ?? 0))
+        : [source.value]
+    );
+    this.#changeSteps += objects.length;
+    if (this.#changeSteps > MAX_STEPS) throw new Error("The file changes too many objects.");
+    return objects.flatMap((item) => children(item, "properties"))
+      .filter((item) => !isType(item, "SpreadElement") && readKey(item!, "key") === key)
+      .map((item) => child(item, "value"));
   }
 
   #toDeclaration(node: ASTNode, parent: ASTNode): ASTNode | undefined {
@@ -578,6 +680,10 @@ export class CodeValues {
     return scope?.parent === null ? node : undefined;
   }
 
+  /**
+   * Whether only data functions run this code. The browser gets what they return,
+   * so what they choose from a list or an object counts as unknown.
+   */
   #isDataCode(node: ASTNode): boolean {
     const declaration = this.#declarations.get(node);
     return declaration !== undefined && this.#dataDeclarations.has(declaration);
@@ -599,33 +705,68 @@ export class CodeValues {
     return parent.property !== node && (parent.key !== node || parent.value === node);
   }
 
-  /** Find the declarations that the browser code of a page does not use. */
-  #findDataDeclarations(identifiers: readonly ASTNode[]): Set<ASTNode> {
-    const unused = new Set(this.#declarations.values());
+  #findDeclaredNames(): Map<Binding, ASTNode[]> {
     const declaredIn = new Map<Binding, ASTNode[]>();
-    for (const declaration of unused) {
+    for (const declaration of new Set(this.#declarations.values())) {
       this.#bind(child(declaration, "id"), [], {}, (target) => {
         const binding = this.#find(target);
-        if (binding) declaredIn.set(binding, [...declaredIn.get(binding) ?? [], declaration]);
+        const known = binding && declaredIn.get(binding);
+        if (known) known.push(declaration);
+        else if (binding) declaredIn.set(binding, [declaration]);
       });
     }
+    return declaredIn;
+  }
+
+  /** A statement `load = …` or `load.key = …` belongs to the declaration of `load`. */
+  #joinAssignments(declaredIn: ReadonlyMap<Binding, readonly ASTNode[]>): void {
+    for (const node of this.#assignments) {
+      const isStatement = isType(
+        this.#parents.get(node),
+        "ExpressionStatement",
+        "SequenceExpression",
+      );
+      if (!isStatement || this.#declarations.has(node)) continue;
+      let target = child(node, "left");
+      while (isMember(target)) target = child(target, "object");
+      const binding = isType(target, "Identifier") ? this.#find(target) : undefined;
+      const declaration = binding && declaredIn.get(binding)?.[0];
+      if (!declaration) continue;
+      const nodes = [node];
+      for (let next = nodes.pop(); next; next = nodes.pop()) {
+        this.#declarations.set(next, declaration);
+        nodes.push(...eachChild(next));
+      }
+    }
+  }
+
+  /** Find the declarations that the browser code of a page does not use. */
+  #findDataDeclarations(
+    identifiers: readonly ASTNode[],
+    declaredIn: Map<Binding, ASTNode[]>,
+  ): Set<ASTNode> {
+    const unused = new Set(this.#declarations.values());
     const uses = new Map<ASTNode, Set<Binding>>();
     const queue: ASTNode[] = [];
     const add = (declaration: ASTNode | undefined) => {
       if (declaration && unused.delete(declaration)) queue.push(declaration);
     };
+    const addName = (binding: Binding) => {
+      declaredIn.get(binding)?.forEach(add);
+      declaredIn.delete(binding);
+    };
     for (const node of identifiers) {
       const binding = this.#isUse(node) ? this.#find(node) : undefined;
       if (!binding?.isShared) continue;
       const user = this.#declarations.get(node);
-      if (!user) declaredIn.get(binding)?.forEach(add);
+      if (!user) addName(binding);
       else uses.set(user, (uses.get(user) ?? new Set()).add(binding));
     }
     for (const [name, node] of this.#exports) {
       if (!SERVER_ONLY_EXPORTS.includes(name)) add(this.#declarations.get(node));
     }
     for (let used = queue.pop(); used; used = queue.pop()) {
-      for (const binding of uses.get(used) ?? []) declaredIn.get(binding)?.forEach(add);
+      for (const binding of uses.get(used) ?? []) addName(binding);
     }
     return unused;
   }
@@ -906,6 +1047,7 @@ export class CodeValues {
     const object = child(node, "object");
     const key = readKey(node, "property");
     if (key !== ANY) return this.#read(object, [key, ...path]);
+    if (this.#isDataCode(node)) return NOT_KNOWN;
     const pick = this.#findSamePick(node);
     for (let fixed = this.#fixedPick; fixed; fixed = fixed.parent) {
       if (fixed.node !== pick) continue;
@@ -1105,6 +1247,9 @@ export class CodeValues {
   #readBinding(binding: Binding, path: Path): Texts {
     const values = binding.sources.map((source) => {
       if (source.omitted && !this.#isInRest(source.omitted, path[0])) return NOT_KNOWN;
+      if (source.value && source.path.some(isAnyItem) && this.#isDataCode(source.value)) {
+        return NOT_KNOWN;
+      }
       const wanted = [...source.path, ...path];
       let value = source.owner
         ? this.#readParameter(source.owner, source.index!, wanted)
@@ -1243,6 +1388,7 @@ export class CodeValues {
     const object = isMember(callee) ? child(callee, "object") : undefined;
     if (object) {
       const method = readKey(callee!, "property");
+      if (method !== "freeze" && this.#isDataCode(node)) return NOT_KNOWN;
       const found = isType(object, "Identifier") && !this.#find(object)
         ? this.#readStatic(`${object.name}.${method}`, values, path)
         : this.#readMethod(node, method, object, values, path);
@@ -1343,7 +1489,10 @@ export class CodeValues {
       return merge(values);
     }
     if (name === "useRef") {
-      return path[0] === "current" ? this.#read(value, path.slice(1)) : NOT_KNOWN;
+      if (path[0] !== "current") return NOT_KNOWN;
+      const current = this.#read(value, path.slice(1));
+      if (!this.#changedKeys.has("current")) return current;
+      return merge([current, isRowKey(path[1]) ? OTHER_ROW : NOT_KNOWN]);
     }
     const callback = name === "useMemo" ? this.#findFunction(value) : undefined;
     return callback ? this.#readReturned(callback, path) : NOT_KNOWN;
@@ -1528,7 +1677,10 @@ export class CodeValues {
     const method = isMember(callee) ? readKey(callee, "property") : "";
     if (!ITEM_CALLBACKS.has(method)) return null;
     const list = child(callee, "object");
-    return { node, owner, list, read: readFirst(list, [method === "forEach" ? VALUE : ITEM]) };
+    const read = this.#isDataCode(node)
+      ? () => NOT_KNOWN
+      : readFirst(list, [method === "forEach" ? VALUE : ITEM]);
+    return { node, owner, list, read };
   }
 
   /** The data functions of a page return its props. */
@@ -1588,10 +1740,11 @@ export class CodeValues {
 
   /** Whether a name stands for `document.createElement("script")`. */
   #isScript(node: ASTNode | undefined): boolean {
-    if (!isType(node, "Identifier")) return false;
-    return this.#find(node)?.sources.some(({ value }) =>
+    const binding = isType(node, "Identifier") ? this.#find(node) : undefined;
+    if (!binding) return false;
+    return binding.isScript ??= binding.sources.some(({ value }) =>
       this.#isNewElement(value) && children(value, "arguments")[0]?.value === "script"
-    ) ?? false;
+    );
   }
 }
 
