@@ -1370,43 +1370,27 @@ export default function Page() { return null; }`,
       await assertUnsafeServerDestructuring(code);
     });
 
-    it("drops the statements that set up a value of a hook", async () => {
-      const code = [
-        `import { Pool } from "../lib/pool.ts";`,
-        `import { report } from "../lib/report.ts";`,
-        `const pool = new Pool("pool address");`,
-        `const cache = new Map();`,
-        `const onError = (error) => report(error);`,
-        `pool.on("error", onError).on("close", () => cache.clear());`,
-        `cache.set("cache key", 1);`,
-        `cache.limit = 10;`,
-        `export const getServerData = () => pool.query(cache);`,
-        `export default function Page() { return "text"; }`,
-      ].join("\n");
-      const result = await stripServerOnlyExports(code, "page.tsx");
-      for (const name of ["pool", "Pool", "cache", "onError", "report"]) {
-        assertNotIncludes(result, name);
-      }
-    });
-
-    it("keeps the setup of a value that browser code uses", async () => {
-      const hook = `export const getServerData = () => store.load();`;
-      const page = `export default function Page() { return "text"; }`;
-      const setup = `const store = createStore();\nstore.start();`;
+    it("keeps what a top-level statement does with a value of a hook", async () => {
+      const page = `export default function Page() { return i18n.t("text"); }`;
       for (
-        const [declared, rest] of [
-          [`import { createStore } from "../lib/store.ts";\n${setup}`, `export { store };`],
-          [`import { createStore } from "../lib/store.ts";\n${setup}`, `start(() => store.size);`],
-          [`import { store } from "../lib/store.ts";\nstore.start();`, ""],
+        const [declared, setup] of [
+          [`const locales = ["en", "de"];`, `locales.forEach((locale) => i18n.register(locale));`],
           [
-            `import { createStore } from "../lib/store.ts";\nconst view = createStore();\n` +
-            `const store = createStore();\nstore.start(view);`,
-            `view.show();\nexport const shown = () => view;`,
+            `const { url, other } = conf();\nconst locales = new Pool(url);`,
+            `locales.on("error");`,
           ],
-        ] as const
+        ]
       ) {
-        const code = [declared, hook, rest, page].join("\n");
-        assertStringIncludes(await stripServerOnlyExports(code, "page.tsx"), "store.start(");
+        const code = [
+          `import { conf, i18n, Pool } from "../lib/setup.ts";`,
+          declared,
+          setup,
+          `export const getServerData = () => locales.length;`,
+          page,
+        ].join("\n");
+        const result = await stripServerOnlyExports(code, "page.tsx");
+        assertStringIncludes(result, declared.split("\n")[0]!);
+        assertStringIncludes(result, setup);
       }
     });
 
