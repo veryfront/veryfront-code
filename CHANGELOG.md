@@ -110,6 +110,25 @@ Affected exports
 
 - `./chat#ChatContextProvider changed`
 
+### Breaking: Environment response types require deployment and domain fields
+
+If you construct environment responses in tests or adapters, add
+`active_deployment`, `hostname` and `domain_metadata`. For an environment
+with no active deployment, hostname or domains, use `null`, `null` and `[]`,
+respectively. Existing code that only reads responses needs no changes.
+
+Affected exports
+
+- `src/api/contract/api.generated#components changed`
+- `src/api/contract/api.generated#operations changed`
+- `./api/agents#createAgentsApi changed`
+- `./api/execution#createExecutionApi changed`
+- `./api/identity-access#createIdentityAccessApi changed`
+- `./api/runtime#createRuntimeApi changed`
+
+These declarations share the Environment type graph with contract changes already
+on main. This update adds no request or response behavior outside Environment.
+
 ### Breaking: The REST SDK drops the names the API removed
 
 The Veryfront API no longer accepts or returns its old second names, so
