@@ -257,6 +257,7 @@ const PROCESS_ISOLATED_TEST_FILES = new Set([
   "tests/integration/security/isolated-agent-tools.test.ts",
   "tests/integration/security/isolated-inline-agent-api-route.test.ts",
   "tests/integration/security/isolated-rag-store-api-route.test.ts",
+  "tests/integration/security/isolated-route-agent-handoff.test.ts",
   "tests/integration/security/isolated-streaming-api-route.test.ts",
   "tests/integration/security/isolated-eval-runs.test.ts",
   "tests/integration/security/isolated-task-runs.test.ts",
