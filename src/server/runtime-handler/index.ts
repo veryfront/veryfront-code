@@ -72,7 +72,7 @@ import {
 import { applyCORSHeaders } from "#veryfront/security/http/cors/headers.ts";
 import { isCspReportRequest } from "#veryfront/security/http/csp-report-endpoint.ts";
 import { isPreflightRequest } from "#veryfront/security/http/cors/preflight.ts";
-import { getEffectiveRequestOrigin } from "../utils/request-host.ts";
+import { getEffectiveRequestOrigin, requestAtOrigin } from "../utils/request-host.ts";
 
 // Re-export is at the bottom of the file
 import type { HandlerContext as _HandlerContext } from "../handlers/types.ts";
@@ -1465,19 +1465,29 @@ export function createVeryfrontHandler(
             // Deno.serve. Cloning it to attach the timeout signal lets the
             // handshake return 101, but the upgraded connection immediately
             // closes with an unexpected EOF.
-            const timeoutRequest = isHMRWebSocketUpgrade(req, url.pathname)
-              ? req
-              : inheritIngressCredentials(
+            const keepNativeRequest = isHMRWebSocketUpgrade(req, url.pathname);
+            // The isolated ingress builds its own public request after admission.
+            // Signed dispatch and direct requests keep their transport address.
+            const origin = !keepNativeRequest && !hostedHttp &&
+                preparedRequest.proxyTrust.forwardedHeadersTrusted &&
+                req.headers.has("x-forwarded-host") && isHostedHttpApplicationRequest(req)
+              ? getEffectiveRequestOrigin(req, url, true)
+              : undefined;
+            if (origin === null) {
+              return Promise.resolve(new Response("Invalid request origin", { status: 400 }));
+            }
+            // The timeout manager detaches its parent listener when headers
+            // arrive. Hosted executor streams still own the inbound abort.
+            const requestSignal = hostedHttp ? AbortSignal.any([req.signal, signal]) : signal;
+            const timeoutRequest = keepNativeRequest ? req : inheritIngressCredentials(
+              req,
+              inheritRequestPeerProvenance(
                 req,
-                inheritRequestPeerProvenance(
-                  req,
-                  new Request(req, {
-                    // The timeout manager detaches its parent listener when headers
-                    // arrive. Hosted executor streams still own the inbound abort.
-                    signal: hostedHttp ? AbortSignal.any([req.signal, signal]) : signal,
-                  }),
-                ),
-              );
+                origin
+                  ? requestAtOrigin(req, origin, requestSignal)
+                  : new Request(req, { signal: requestSignal }),
+              ),
+            );
             return runWithRequestProfiling(
               {
                 category: profileCategory,

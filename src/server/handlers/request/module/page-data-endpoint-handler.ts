@@ -604,6 +604,7 @@ function buildPageDataCacheKey(
     projectKey,
     environment,
     contentSource,
+    encodeURIComponent(url.origin),
     getPageCacheName(slug),
     query,
   ].join("|");

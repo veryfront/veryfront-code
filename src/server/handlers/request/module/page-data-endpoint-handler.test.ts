@@ -263,6 +263,25 @@ describe("server/handlers/request/module/page-data-endpoint-handler", () => {
     assertEquals(await first.text(), await second.text());
   });
 
+  it("separates cached page data by public origin", async () => {
+    let calls = 0;
+    setRendererInitializer(
+      createInitializer((slug) => Promise.resolve(createPageData(slug, ++calls))),
+    );
+    const ctx = makeCtx();
+    for (const host of ["site.example.test", "custom.example.test", "site.example.test"]) {
+      const response = await callPageDataEndpoint(
+        new Request(`https://${host}/_veryfront/page-data/about.json`),
+        ctx,
+      );
+      assertEquals(
+        (await response.json()).frontmatter.sequence,
+        host === "site.example.test" ? 1 : 2,
+      );
+    }
+    assertEquals(calls, 2);
+  });
+
   it("does not share page-data cache entries for admitted application identity", async () => {
     let calls = 0;
     setRendererInitializer(

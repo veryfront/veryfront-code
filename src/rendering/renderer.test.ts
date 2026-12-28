@@ -8,6 +8,7 @@ import {
   assertThrows,
 } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { buildDependencyPinnedRenderCacheKey } from "#veryfront/cache/keys/dependency-pinning.ts";
 import { buildRenderCachePrefix } from "#veryfront/cache/keys.ts";
 import {
   DEPENDENCY_PINNING_ENV_FLAG,
@@ -1939,9 +1940,16 @@ describe("Renderer release asset cache isolation", () => {
     assertEquals(renderedSlugs.includes("about"), false);
     assertEquals(renderedSlugs.includes("/docs/[slug]"), false);
     assertEquals(renderedSlugs.some((slug) => slug.startsWith("/aa-stale-")), false);
-    assertEquals(store.data.has(`${prefix}:page:/blog`), true);
-    assertEquals(store.data.has(`${prefix}:page:/about`), true);
-    assertEquals(store.data.has(`${prefix}:page:about`), false);
+    const cache = new ContextAwareCacheCoordinator({ store });
+    const cached = async (slug: string, requestOrigin = url.origin) => {
+      const key = buildDependencyPinnedRenderCacheKey(slug, "off", url.origin, { requestOrigin });
+      const entry = await cache.checkCache(slug, { ...ctx, cachePrefix: prefix }, undefined, key);
+      return entry.hit;
+    };
+    assertEquals(await cached("/blog"), true);
+    assertEquals(await cached("/about"), true);
+    assertEquals(await cached("about"), false);
+    assertEquals(await cached("/about", "https://other.example.test"), false);
 
     for (const slug of ["/blog", "/about", "/index"]) {
       const prewarm = renderRequests.get(slug);
@@ -3385,6 +3393,23 @@ describe("Renderer dependency pin cache isolation", () => {
       }),
       legacyKey,
     );
+  });
+
+  it("separates anonymous render requests by public origin with pinning off", () => {
+    const renderer = new Renderer() as unknown as {
+      buildCacheKey(slug: string, ctx: RenderContext, options: RenderOptions): string | null;
+    };
+    const ctx = makeRenderContext();
+    const key = (host: string) => {
+      const url = new URL(`https://${host}/about`);
+      return renderer.buildCacheKey("about", ctx, {
+        request: new Request(url),
+        url,
+        dependencyPinningCacheKey: "off",
+      });
+    };
+    assertEquals(typeof key("site.example.test"), "string");
+    assertEquals(key("site.example.test") === key("custom.example.test"), false);
   });
 
   it("returns no render cache key for an admitted application identity", () => {
