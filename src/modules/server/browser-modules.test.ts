@@ -524,6 +524,21 @@ describe("browser modules", () => {
           const load = () => fetch("/_vf_modules/" + text);`,
           [],
         ],
+        [
+          `const load = () => ["tabs/main"].map((name) =>
+             <script type="module" src={"/_vf_modules/widgets/" + name + ".js"} />);`,
+          main,
+        ],
+        [
+          `const Widget = ({ name }) => <script src={\`/_vf_modules/widgets/\${name}.js\`} />;
+          const load = () => <Widget name="tabs/main" />;`,
+          main,
+        ],
+        [
+          `const names = ["tabs/main.ts", "b/index"];
+          const load = (index) => fetch("/_vf_modules/widgets/" + names[index]);`,
+          main,
+        ],
         // Paths that code writes for something else.
         [
           `const names = []; const links = ["/users", "lib/users.js", "widgets/tabs/main.js"];
