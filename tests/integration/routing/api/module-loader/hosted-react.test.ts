@@ -2,6 +2,8 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { afterAll, describe, it } from "#veryfront/testing/bdd.ts";
 import { join } from "#veryfront/compat/path";
+import { denoAdapter } from "#veryfront/platform/adapters/deno.ts";
+import { REACT_DEFAULT_VERSION } from "#veryfront/utils/constants/cdn.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import { runWithRequestContext } from "#veryfront/platform/adapters/fs/veryfront/multi-project-adapter.ts";
@@ -32,39 +34,161 @@ describe("hosted React API imports", () => {
   });
 
   for (const mode of ["published", "preview", "worker"]) {
-    it(`links the project's React version for ${mode} API routes`, async () => {
-      const projectDir = await makeTempDir();
-      const adapter = createMockAdapter();
-      adapter.fs.files.set(
-        join(projectDir, "package.json"),
-        JSON.stringify({ dependencies: { react: "19.1.1" } }),
-      );
-      adapter.fs.files.set(
-        join(projectDir, "lib/view.tsx"),
-        `export function view() { return <span>hello</span>; }`,
-      );
-      adapter.fs.files.set(
-        join(projectDir, "app/api/tsx/route.ts"),
-        `import { view } from "@/lib/view.tsx";
+    for (const direct of [false, true]) {
+      for (const version of ["19.1.1", "^19.0.0", "^18.0.0"]) {
+        for (const renderer of [false, true]) {
+          it(`links the project's React version for ${mode} API routes (direct=${direct}, ${version}, renderer=${renderer})`, async () => {
+            const expectedVersion = version === "^18.0.0"
+              ? "18.3.1"
+              : version.startsWith("^")
+              ? REACT_DEFAULT_VERSION
+              : version;
+            const projectDir = await makeTempDir();
+            const adapter = createMockAdapter();
+            adapter.fs.files.set(
+              join(projectDir, "package.json"),
+              JSON.stringify({ dependencies: { react: version } }),
+            );
+            adapter.fs.files.set(
+              join(projectDir, "lib/view.tsx"),
+              `export function view() { return <span>hello</span>; }`,
+            );
+            adapter.fs.files.set(
+              join(projectDir, direct ? "app/api/tsx/route.tsx" : "app/api/tsx/route.ts"),
+              direct
+                ? `export function GET() { return new Response((<span>hello</span>).props.children); }`
+                : `import { view } from "@/lib/view.tsx";
 export function GET() { return new Response(view().props.children); }`,
-      );
-      const requests: DependencyRequest[] = [];
-      const values = new Map<string, string>();
+            );
+            if (renderer) {
+              const routePath = join(
+                projectDir,
+                direct ? "app/api/tsx/route.tsx" : "app/api/tsx/route.ts",
+              );
+              adapter.fs.files.set(
+                routePath,
+                `import { marker } from "react-dom/server";
+` +
+                  adapter.fs.files.get(routePath)!.replace(
+                    "new Response(",
+                    "new Response(marker + ",
+                  ),
+              );
+            }
+            const requests: DependencyRequest[] = [];
+            const values = new Map<string, string>();
+            __setDependencyStoreForTests(
+              new DependencyStore({
+                exactVersionsOnly: version !== "^18.0.0",
+                local: {
+                  get: (key) => Promise.resolve(values.get(key) ?? null),
+                  putIfAbsent(key, value) {
+                    if (!values.has(key)) values.set(key, value);
+                    return Promise.resolve(values.get(key)!);
+                  },
+                },
+                source: {
+                  builderVersion: "test.1",
+                  resolveVersion: () => Promise.resolve(expectedVersion),
+                  build(request) {
+                    requests.push(request);
+                    return Promise.resolve(
+                      request.name === "react-dom" ? `export const marker = "hello";` : REACT,
+                    );
+                  },
+                },
+                maxEntryBytes: 10000,
+                hash: computeHash,
+              }),
+            );
+            try {
+              const options = {
+                projectDir,
+                adapter,
+                modulePath: join(
+                  projectDir,
+                  direct ? "app/api/tsx/route.tsx" : "app/api/tsx/route.ts",
+                ),
+              };
+              if (mode === "worker") {
+                const prepared = await prepareHandlerModule(options);
+                assertStringIncludes(prepared.source, "hello");
+              } else {
+                const route = await runWithRequestContext({
+                  projectSlug: "react-repro",
+                  projectId: "react-repro",
+                  token: "test-token",
+                  productionMode: mode === "published",
+                  branch: mode === "preview" ? "preview" : null,
+                }, () => loadHandlerModule({ ...options, allowHostProjectCodeExecution: true }));
+                const handler = route?.GET as AppRouteHandler | undefined;
+                assertEquals(
+                  await (await handler?.(new Request("https://example.test/api/tsx"), {
+                    params: {},
+                    identity: null,
+                    env: {},
+                  }))?.text(),
+                  renderer ? "hellohello" : "hello",
+                );
+              }
+              assertEquals(
+                requests.filter(({ name, subpath }) =>
+                  name === "react" && subpath === "/jsx-runtime"
+                ).map((
+                  { name, version, subpath },
+                ) => ({ name, version, subpath })),
+                [{
+                  name: "react",
+                  version: expectedVersion,
+                  subpath: "/jsx-runtime",
+                }],
+              );
+              if (renderer) {
+                assertEquals(
+                  requests.find(({ name }) => name === "react-dom")?.version,
+                  expectedVersion,
+                );
+              }
+            } finally {
+              __setDependencyStoreForTests();
+            }
+          });
+        }
+      }
+    }
+  }
+  for (const worker of [false, true]) {
+    it(`preserves installed React for direct JSX (worker=${worker})`, async () => {
+      const projectDir = await Deno.realPath(await makeTempDir());
+      const files = {
+        "package.json": JSON.stringify({ dependencies: { react: "19.1.1" } }),
+        "node_modules/react/package.json": JSON.stringify({
+          name: "react",
+          version: "19.1.1",
+          type: "module",
+          exports: { "./jsx-runtime": "./jsx-runtime.js" },
+        }),
+        "node_modules/react/jsx-runtime.js": REACT,
+        "app/api/tsx/route.tsx":
+          `export function GET() { return new Response((<span>installed</span>).props.children); }`,
+      };
+      for (const [file, contents] of Object.entries(files)) {
+        await Deno.mkdir(join(projectDir, file, ".."), { recursive: true });
+        await Deno.writeTextFile(join(projectDir, file), contents);
+      }
       __setDependencyStoreForTests(
         new DependencyStore({
           local: {
-            get: (key) => Promise.resolve(values.get(key) ?? null),
-            putIfAbsent(key, value) {
-              if (!values.has(key)) values.set(key, value);
-              return Promise.resolve(values.get(key)!);
-            },
+            get: () => Promise.resolve(null),
+            putIfAbsent: (_key, value) => Promise.resolve(value),
           },
           source: {
             builderVersion: "test.1",
-            resolveVersion: () => Promise.resolve("19.1.1"),
-            build(request) {
-              requests.push(request);
-              return Promise.resolve(REACT);
+            resolveVersion: () => {
+              throw new Error("must use installed React");
+            },
+            build: () => {
+              throw new Error("must use installed React");
             },
           },
           maxEntryBytes: 10000,
@@ -74,37 +198,30 @@ export function GET() { return new Response(view().props.children); }`,
       try {
         const options = {
           projectDir,
-          adapter,
-          modulePath: join(projectDir, "app/api/tsx/route.ts"),
+          adapter: denoAdapter,
+          modulePath: join(projectDir, "app/api/tsx/route.tsx"),
         };
-        if (mode === "worker") {
+        if (worker) {
           const prepared = await prepareHandlerModule(options);
-          assertStringIncludes(prepared.source, "hello");
+          assertStringIncludes(prepared.source, "installed");
         } else {
-          const route = await runWithRequestContext({
-            projectSlug: "react-repro",
-            projectId: "react-repro",
-            token: "test-token",
-            productionMode: mode === "published",
-            branch: mode === "preview" ? "preview" : null,
-          }, () => loadHandlerModule({ ...options, allowHostProjectCodeExecution: true }));
-          const handler = route?.GET as AppRouteHandler | undefined;
+          const route = await loadHandlerModule({
+            ...options,
+            allowHostProjectCodeExecution: true,
+          });
+          const handler = route?.GET as AppRouteHandler;
           assertEquals(
-            await (await handler?.(new Request("https://example.test/api/tsx"), {
+            await (await handler(new Request("https://example.test/api/tsx"), {
               params: {},
               identity: null,
               env: {},
-            }))?.text(),
-            "hello",
+            })).text(),
+            "installed",
           );
         }
-        assertEquals(requests.map(({ name, version, subpath }) => ({ name, version, subpath })), [{
-          name: "react",
-          version: "19.1.1",
-          subpath: "/jsx-runtime",
-        }]);
       } finally {
         __setDependencyStoreForTests();
+        await Deno.remove(projectDir, { recursive: true });
       }
     });
   }

@@ -39,6 +39,8 @@ import type {
 import { isAllowedRemoteHost, restrictedRuntimeModuleReason } from "./http-validator.ts";
 import { getLockfileEntryForBuild, type LockfileManager } from "#veryfront/utils";
 import { wrapWithCurrentContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
+import { versionAdmission } from "#veryfront/platform/compat/semver.ts";
+import { REACT_DEFAULT_VERSION } from "#veryfront/utils/constants/cdn.ts";
 import { isExactVersion } from "#veryfront/transforms/dependency-store/store.ts";
 import {
   type BuildBudgetOptions,
@@ -262,6 +264,35 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
     return present;
   }
 
+  /** React and its renderer must select the same version. */
+  let selectedReactVersion: Promise<string> | undefined;
+  async function resolveReactVersion(): Promise<string> {
+    const declarations = [declaredDependencies.get("react"), declaredDependencies.get("react-dom")]
+      .filter((value): value is string => value !== undefined);
+    const exact = declarations.find(isExactVersion);
+    const candidate = exact ?? REACT_DEFAULT_VERSION;
+    if (declarations.every((range) => versionAdmission(candidate, range) === true)) {
+      return candidate;
+    }
+    const requested = declarations[0] ?? REACT_DEFAULT_VERSION;
+    if (!exact && store.acceptsVersion(requested)) {
+      const entry = await load({
+        name: "react",
+        version: requested,
+        subpath: "",
+        query: queryWithLinkedPackages("", "react", declaredDependencies),
+      });
+      if (declarations.every((range) => versionAdmission(entry.version, range) === true)) {
+        return entry.version;
+      }
+    }
+    throw new Error("React and React DOM need compatible exact versions in package.json");
+  }
+
+  function reactVersion(): Promise<string> {
+    return selectedReactVersion ??= resolveReactVersion();
+  }
+
   /**
    * The store request for a bare or `npm:` specifier, or null to leave it
    * alone. `resolvesInProject` says whether the import already resolves from
@@ -284,7 +315,10 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
     if (options.packages && await isInstalled(name)) return null;
 
     const inlineVersion = bare.startsWith(`${name}@`);
-    if (!inlineVersion && !specifier.startsWith("npm:") && !options.packages) {
+    if (
+      !inlineVersion && !specifier.startsWith("npm:") && !options.packages &&
+      !(REACT_IMPORT.test(name) && !(await isInstalled(name)))
+    ) {
       const resolution = await resolvesInProject();
       if (resolution === "resolved") return null;
       // A declared package the build leaves external loads at run time, which
@@ -298,7 +332,11 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
       name,
       // A bare React name receives a default from resolveBareSpecifier. The
       // project declaration takes precedence over that generated default.
-      version: inlineVersion ? parsed.version : declared ?? parsed.version ?? null,
+      version: inlineVersion
+        ? parsed.version
+        : REACT_IMPORT.test(name)
+        ? await reactVersion()
+        : declared ?? parsed.version ?? null,
       subpath: parsed.subpath,
       query: queryWithLinkedPackages("", name, declaredDependencies),
     };
@@ -373,6 +411,10 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
           }
           // Any other remote module's imports belong to the remote import plugin.
           if (args.namespace === HTTP_URL_NAMESPACE && !fromStore) return undefined;
+          if (/^react(?:-dom)?(?:\/|$)/.test(args.path)) {
+            const name = args.path.startsWith("react-dom") ? "react-dom" : "react";
+            if (await isInstalled(name)) return { path: args.path, external: true };
+          }
           const url = ESM_SH_URL.test(args.path);
           const request = url
             ? await requestForUrl(args.path)
