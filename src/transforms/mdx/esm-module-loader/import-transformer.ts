@@ -1,4 +1,9 @@
 import { publishLocalModule } from "./cache/local-fs.ts";
+import { isDeno } from "#veryfront/platform/compat/runtime.ts";
+import { getHttpBundleCacheDir } from "#veryfront/utils/cache-dir.ts";
+import { cacheModuleToLocal } from "#veryfront/transforms/esm/http-cache.ts";
+import { esmShReact } from "#veryfront/transforms/esm/react-cdn.ts";
+import { selectReactDeclarationVersion } from "#veryfront/transforms/esm/package-registry.ts";
 import { getSSRReactRuntimeCacheScope } from "#veryfront/transforms/esm/http-cache-helpers.ts";
 import type { LocalReactPeerSnapshot } from "#veryfront/platform/compat/react-paths.ts";
 import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/dependency-snapshot.ts";
@@ -214,7 +219,7 @@ export async function rewriteProjectAliasImports(code: string): Promise<string> 
 /**
  * Transform bare React specifiers to local file:// paths for Bun/Node.
  * This ensures the same React instance as react-dom-server.
- * For Deno, getLocalReactPaths() returns an empty object, so this is a no-op.
+ * Deno can supply the cached SSR bundle path through the peer snapshot.
  */
 export async function transformReactToLocalPaths(
   code: string,
@@ -590,8 +595,8 @@ export async function transformJsxImports(
   esmCacheDir: string,
   projectDir?: string,
   reactPeers?: LocalReactPeerSnapshot,
+  reactVersion?: string,
 ): Promise<string> {
-  const peerScope = reactPeers ? await getSSRReactRuntimeCacheScope(reactPeers) : undefined;
   const { transform } = await import("veryfront/extensions/bundler");
 
   const importsToProcess: Array<{
@@ -618,6 +623,21 @@ export async function transformJsxImports(
 
   if (importsToProcess.length === 0) return code;
   assertMdxModuleImportCount("compiled MDX JSX imports", importsToProcess.length);
+
+  // Deno has no installed peer paths. A bare import in the generated file
+  // would bind hooks to npm React instead of the renderer's cached module.
+  // Include its resolved path in the artifact identity, just like local peers.
+  if (isDeno && reactVersion && reactPeers && !reactPeers.paths.react) {
+    const version = selectReactDeclarationVersion(reactVersion);
+    const react = await cacheModuleToLocal(
+      esmShReact("react", version),
+      getHttpBundleCacheDir(),
+      version,
+    );
+    reactPeers = { ...reactPeers, paths: { ...reactPeers.paths, react } };
+  }
+  const peerScope = reactPeers ? await getSSRReactRuntimeCacheScope(reactPeers) : undefined;
+
   // The directory is in use: make sure this process has an age-based sweep
   // armed even if this render — and every later one — is served entirely from
   // cache and never writes an artifact of its own.
