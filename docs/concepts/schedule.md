@@ -185,6 +185,25 @@ prints the resulting status. With `--json`, read `data.status` for `paused`
 or `active`. If the schedule is missing or being deleted, the command exits
 with an error.
 
+## Read recent agent runs
+
+Pass the source ID of a stored main-branch schedule to read one page of its
+recent agent runs:
+
+```sh
+veryfront schedule runs triage-new-cases
+veryfront schedule runs triage-new-cases --json
+```
+
+Each line shows the start time, status, and run ID. A run without a start time
+shows `not started`. An empty page prints that no recent agent runs were found.
+Workflow and task runs may not appear in agent run summaries. An unknown source
+ID exits with a readable error.
+
+With `--json`, `data` contains the REST page unchanged, including `data` and
+`page_info.next`. Human output indicates when more agent runs are available.
+The command does not follow further summary pages.
+
 ## Delete a stored schedule
 
 Pass the source ID and confirm the prompt to remove the stored schedule
