@@ -1321,3 +1321,49 @@ it("offers a listing query that loads only one of eight Evals schemas", async ()
   assertEquals(response.toolCalls.map((call) => call.status), ["completed", "completed"]);
   assertEquals(executed, [name]);
 });
+
+it("previews ten phrase signatures and suggests narrowing without loading tools", async () => {
+  const model = scriptedModel([
+    {
+      toolCalls: [{
+        id: "preview",
+        name: "veryfront__tool_search",
+        input: { search: "agent" },
+      }],
+    },
+    { text: "done" },
+  ], { modelId: "hosted/phrase-preview", only: "generate" });
+  const tools = Object.fromEntries(Array.from({ length: 11 }, (_, i) => {
+    const id = `read_agent_${i}`;
+    return [
+      id,
+      tool({
+        id,
+        description: "Read a project agent",
+        inputSchema: defineSchema((v) => v.object({ id: v.string() }))(),
+        execute: () => ({}),
+      }),
+    ];
+  }));
+  const assistant = agent({
+    id: "phrase-preview",
+    model: "hosted/phrase-preview",
+    system: "Compare agent tools.",
+    skills: false,
+    tools,
+    toolLoading: "deferred",
+    maxSteps: 2,
+    resolveModelTransport: () => ({ model }),
+  });
+  const response = await assistant.generate({ input: "Compare agent tools." });
+  const result = response.toolCalls[0]!.result as {
+    matches: { signature: string }[];
+    remaining: number;
+    nextStep: string;
+  };
+  assertEquals(result.matches.map((m) => m.signature), Array(10).fill("(id: string)"));
+  assertEquals(result.remaining, 1);
+  assert(result.nextStep.includes("narrower"));
+  assert(!result.nextStep.includes("query this group"));
+  assertEquals(observedToolNames(model), [["veryfront__tool_search"], ["veryfront__tool_search"]]);
+});
