@@ -37,13 +37,11 @@ export interface ProjectRoutingLookupResult {
   id: string;
   slug: string;
   environments: ProjectLookupEnvironment[];
+  nameConflict?: { names: readonly string[]; upstreamStatus: number };
 }
 
-export interface ProjectAccessLookupResult {
-  id: string;
-  slug: string;
+export interface ProjectAccessLookupResult extends ProjectRoutingLookupResult {
   users?: Array<{ id: string }>;
-  environments: ProjectLookupEnvironment[];
 }
 
 export interface DomainLookupResult extends ProjectRoutingLookupResult {
@@ -62,6 +60,8 @@ export interface ProjectMetadataClientOptions {
   maxInflight?: number;
   /** Background jobs retain admission until their transport actually settles. */
   waitForProducer?: boolean;
+  /** Only for callers that use selectProjectEnvironment on every request, including cache hits. */
+  deferNameConflictsToSelection?: boolean;
 }
 
 export interface ProjectMetadataLookupOptions {
@@ -351,6 +351,7 @@ function parseUsers(value: unknown): Array<{ id: string }> | undefined {
 function parseEnvironments(
   value: unknown,
   requireProtectionFlag: boolean,
+  conflicts?: Set<string>,
 ): ProjectLookupEnvironment[] {
   if (!Array.isArray(value) || value.length > MAX_ENVIRONMENTS) {
     throw new ProxyMetadataValidationError(
@@ -383,10 +384,13 @@ function parseEnvironments(
       );
     }
     if (seenNames.has(normalizedName)) {
-      throw new ProxyMetadataValidationError(
-        "environment name",
-        "Proxy metadata returned duplicate project environments",
-      );
+      if (!conflicts) {
+        throw new ProxyMetadataValidationError(
+          "environment name",
+          "Proxy metadata returned duplicate project environments",
+        );
+      }
+      conflicts.add(normalizedName);
     }
     seenIds.add(id);
     seenNames.add(normalizedName);
@@ -446,9 +450,38 @@ function parseEnvironments(
   });
 }
 
+/** Never let row order or a domain alias choose between IDs with the same name. */
+export function selectProjectEnvironment(
+  result: ProjectRoutingLookupResult,
+  matches: (env: ProjectLookupEnvironment) => boolean,
+  lookupType: "routing" | "access" | "domain",
+): ProjectLookupEnvironment | undefined {
+  const match = result.environments.find(matches);
+  const conflict = result.nameConflict;
+  if (!match || !conflict) return match;
+
+  const ambiguous = conflict.names.includes(match.name.toLowerCase());
+  // A legacy full-project response may omit protection. Do not start accepting
+  // an implicit public default for a project that previously failed closed.
+  if (ambiguous || (lookupType === "domain" && match.protected === undefined)) {
+    throw new ProxyLookupFailure(
+      lookupType,
+      502,
+      `Proxy ${lookupType} metadata returned an invalid response`,
+      {
+        upstreamStatus: conflict.upstreamStatus,
+        validationField: ambiguous ? "environment name" : "environment protection flag",
+      },
+    );
+  }
+  return match;
+}
+
 function parseProjectMetadata(
   value: unknown,
   lookupType: ProxyLookupType,
+  upstreamStatus: number,
+  deferNameConflicts?: boolean,
 ): DomainLookupResult | ProjectRoutingLookupResult | ProjectAccessLookupResult {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new ProxyMetadataValidationError(
@@ -457,12 +490,16 @@ function parseProjectMetadata(
     );
   }
   const record = value as Record<string, unknown>;
+  const conflicts = deferNameConflicts ? new Set<string>() : undefined;
   const result = {
     id: requireOpaqueId(record.id, "project ID"),
     slug: requireProjectSlug(record.slug),
     environments: Object.freeze(
-      parseEnvironments(record.environments, lookupType === "access"),
+      parseEnvironments(record.environments, lookupType === "access", conflicts),
     ) as ProjectLookupEnvironment[],
+    ...(conflicts?.size
+      ? { nameConflict: Object.freeze({ names: Object.freeze([...conflicts]), upstreamStatus }) }
+      : {}),
   };
   if (lookupType === "routing") return Object.freeze(result);
   const users = parseUsers(record.users);
@@ -524,13 +561,19 @@ export function createProjectMetadataClient(
   const maxInflight = resolveMaxInflight(options.maxInflight);
   const fetchImpl = options.fetchImpl ?? fetch;
   const logger = options.logger;
+  const deferNameConflicts = options.deferNameConflictsToSelection;
   let activeLookups = 0;
+
+  function parseMetadata(type: "domain" | "routing" | "access") {
+    return (value: unknown, status: number) =>
+      parseProjectMetadata(value, type, status, deferNameConflicts);
+  }
 
   async function lookup<T>(
     lookupType: ProxyLookupType,
     path: string,
     token: string,
-    parse: (value: unknown) => T,
+    parse: (value: unknown, status: number) => T,
     externalSignal: AbortSignal | undefined,
   ): Promise<T | null> {
     const url = new URL(path, baseUrl);
@@ -621,6 +664,7 @@ export function createProjectMetadataClient(
               MAX_METADATA_RESPONSE_BYTES,
               controller.signal,
             ),
+            response.status,
           );
         } catch (error) {
           if (controller.signal.aborted) throw abortReason(controller.signal);
@@ -702,7 +746,7 @@ export function createProjectMetadataClient(
             "domain",
             `projects/${encodeURIComponent(normalized)}`,
             token,
-            (value) => parseProjectMetadata(value, "domain") as DomainLookupResult,
+            parseMetadata("domain"),
             signal,
           ),
         { "proxy.lookup_key": normalized },
@@ -722,7 +766,7 @@ export function createProjectMetadataClient(
             "routing",
             `projects/-/proxy-routing/${encodeURIComponent(normalized)}`,
             token,
-            (value) => parseProjectMetadata(value, "routing") as ProjectRoutingLookupResult,
+            parseMetadata("routing"),
             signal,
           ),
         { "proxy.lookup_key": normalized },
@@ -751,7 +795,7 @@ export function createProjectMetadataClient(
             "access",
             path.toString(),
             token,
-            (value) => parseProjectMetadata(value, "access") as ProjectAccessLookupResult,
+            parseMetadata("access"),
             signal,
           ),
         { "proxy.lookup_key": normalized },

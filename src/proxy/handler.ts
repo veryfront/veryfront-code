@@ -44,6 +44,7 @@ import {
   ProxyLookupAuthError,
   ProxyLookupFailure,
   resolveProjectMetadataTimeoutMs,
+  selectProjectEnvironment,
 } from "./project-metadata-client.ts";
 import { resolveProxyRequestAuthority, resolveProxyRequestHost } from "./request-host.ts";
 import { createProxyEndToEndHeaders } from "./hop-by-hop-headers.ts";
@@ -353,6 +354,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
     logger,
     maxInflight: options.metadataMaxInflight,
     timeoutMs: options.metadataTimeoutMs,
+    deferNameConflictsToSelection: true,
   };
   const metadataClient = createProjectMetadataClient(metadataClientOptions);
   const routingRefreshIdleCutoffMs = Math.max(
@@ -858,7 +860,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
     const lookupResult = await resolveProjectLookup(lookupKey, token, timing, req.signal);
     if (!lookupResult) return { projectId: undefined, releaseId: undefined };
 
-    const matchingEnv = lookupResult.environments.find(envMatcher);
+    const matchingEnv = selectProjectEnvironment(lookupResult, envMatcher, "domain");
     if (!matchingEnv) return { projectId: undefined, releaseId: undefined };
 
     const signedInternalControlPlaneRequest = signedInternalControlPlaneCandidate &&
@@ -942,6 +944,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
           );
         }
 
+        const routingEnv = selectProjectEnvironment(routingResult, envMatcher, "routing");
         const accessResult = await resolveProjectAccessLookup(
           lookupKey,
           token,
@@ -949,6 +952,8 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
           timing,
           req.signal,
         );
+        const accessEnv = accessResult &&
+          selectProjectEnvironment(accessResult, envMatcher, "access");
         if (
           !accessResult ||
           accessResult.id !== routingResult.id ||
@@ -969,8 +974,6 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
           );
         }
 
-        const routingEnv = routingResult.environments.find(envMatcher);
-        const accessEnv = accessResult.environments.find(envMatcher);
         if (
           !routingEnv ||
           !accessEnv ||
