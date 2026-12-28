@@ -6,6 +6,7 @@ import {
   assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { markTrustedPlatformPolicyToolDefinition } from "./skill-policy-enforcement.ts";
 import { registerTurnProviderRequestValidator } from "#veryfront/agent/middleware/turn-validation.ts";
 import { agent } from "#veryfront/agent/index.ts";
 import type { AgentMiddleware } from "#veryfront/agent/types.ts";
@@ -389,6 +390,22 @@ Additional authorized tools may be deferred.`;
       "first\n\nsecond",
     );
   });
+});
+
+it("requires more than a platform attachment helper to suggest a mail namespace", () => {
+  const helper = markTrustedPlatformPolicyToolDefinition({
+    name: "gmail__upload_attachment",
+    description: "Save a Gmail attachment.",
+    parameters: { type: "object" as const, properties: {} },
+  });
+  assertEquals(withDeferredToolGroups("Base", [helper]), "Base");
+  const sibling = { name: "gmail__list_emails" };
+  for (const catalog of [[helper, sibling], [sibling, helper]]) {
+    const content = withRuntimeToolInventory("", ["veryfront__tool_search"], catalog)[0]!.content;
+    assertStringIncludes(content, '- gmail__: 2 tools; load with query: "gmail__"');
+  }
+  const custom = withRuntimeToolInventory("", ["veryfront__tool_search"], [{ ...helper }]);
+  assertStringIncludes(custom[0]!.content, "- gmail__: 1 tool");
 });
 
 it("lists namespace groups beyond the first twenty deferred tools", () => {

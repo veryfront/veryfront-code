@@ -23,7 +23,7 @@ import {
   isWorkflowToolStepContext,
   markWorkflowToolStepContext,
 } from "#veryfront/tool/workflow-step-context.ts";
-import { flattenSystemInstructions } from "./tool-inventory.ts";
+import { flattenSystemInstructions, withRuntimeToolInventory } from "./tool-inventory.ts";
 import { createAgentKnowledgeSource, createAgentKnowledgeTool } from "./knowledge-tools.ts";
 
 function systemText(system: AgentSystem): string {
@@ -100,6 +100,38 @@ describe("agent/runtime-step", () => {
       "veryfront__tool_search",
     ]);
     assertEquals(prepared.toolExposurePlan.deferred.map((tool) => tool.name), ["write_state"]);
+  });
+
+  it("keeps attachment helpers searchable without advertising unconnected mail groups", async () => {
+    const helpers = ["gmail__upload_attachment", "outlook__upload_attachment"];
+    const state = createToolExposureState();
+    const prepared = await prepareAgentRuntimeStep(
+      bootstrapStepInput(["veryfront__search_integrations"], {
+        resolveRuntimeState: async () => ({
+          systemPrompt: withRuntimeToolInventory("Base", ["veryfront__tool_search"]),
+        }),
+        toolExposureState: state,
+        getAvailableTools: async () => [
+          platformToolDefinition("veryfront__search_integrations"),
+          ...helpers.map(platformToolDefinition),
+          ...Array.from({ length: 21 }, (_, i) => platformToolDefinition(`veryfront__tool_${i}`)),
+        ],
+      }),
+    );
+    const prompt = systemText(prepared.systemPrompt);
+    assertEquals(prompt.includes("veryfront__search_integrations"), true);
+    assertEquals(prompt.includes("gmail__"), false);
+    assertEquals(prompt.includes("outlook__"), false);
+    for (const name of helpers) {
+      const result = searchToolExposure({
+        query: name,
+        authorized: prepared.toolExposurePlan.authorized,
+        state,
+        maxLoadedTools: prepared.toolExposurePlan.maxLoadedTools,
+      });
+      assertEquals(result.loadedCount, 1);
+      assertEquals(state.loadedToolNames.has(name), true);
+    }
   });
 
   it("optional startup schemas intersect the final step catalog and preserve mandatory readers", async () => {

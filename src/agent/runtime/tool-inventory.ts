@@ -1,6 +1,7 @@
 import { replacePrivateRegExp, testPrivateRegExp } from "#veryfront/security/private-regexp.ts";
 import { readToolDiscoveryMetadata } from "#veryfront/tool/discovery-metadata.ts";
 import type { ToolDiscoveryMetadata } from "#veryfront/tool";
+import { hasTrustedPlatformPolicyToolDefinition } from "./skill-policy-enforcement.ts";
 import { createPrivateMap } from "#veryfront/security/private-map.ts";
 import {
   appToolGroups,
@@ -186,14 +187,34 @@ function renderSubgroups(
   return renderToolGroups(subgroups, kind, compact);
 }
 
+// These platform helpers are registered even without a mail connection. A helper
+// alone is not an app group. Keep it in the count when a provider tool is present.
+function isLoneMailHelper(tool: DeferredToolSummary, catalog: readonly DeferredToolSummary[]) {
+  if (
+    (tool.name !== "gmail__upload_attachment" && tool.name !== "outlook__upload_attachment") ||
+    !hasTrustedPlatformPolicyToolDefinition(tool)
+  ) return false;
+  const provider = parseIntegrationToolIdentity(tool.name)!.integration;
+  return !somePrivateArray(
+    catalog,
+    (other) =>
+      other.name !== tool.name &&
+      parseIntegrationToolIdentity(other.name)?.integration === provider,
+  );
+}
+
 function createToolGroupMap(deferredTools: readonly DeferredToolSummary[]) {
+  const mapped = filterPrivateArray(
+    deferredTools,
+    (tool) => !isLoneMailHelper(tool, deferredTools),
+  );
   const toolGroups: (ToolGroupSummary | undefined)[] = [];
   const namespaces: ToolGroupSummary[] = [];
   const resources: ToolGroupSummary[] = [];
   const platform = createPrivateMap<string, string[]>();
   const apps = createPrivateMap<string, string[]>();
-  for (let index = 0; index < deferredTools.length; index++) {
-    const tool = deferredTools[index]!;
+  for (let index = 0; index < mapped.length; index++) {
+    const tool = mapped[index]!;
     const identity = parseIntegrationToolIdentity(tool.name);
     toolGroups[index] = identity
       ? countToolGroup(namespaces, `${identity.integration}__`)
@@ -233,7 +254,7 @@ function createToolGroupMap(deferredTools: readonly DeferredToolSummary[]) {
   // query. A generic namespace does not replace an omitted resource entry.
   const summaries = deferredTools.length <= MAX_DEFERRED_TOOL_SUMMARIES
     ? deferredTools
-    : filterPrivateArray(deferredTools, (_, index) => !toolGroups[index]?.displayed);
+    : filterPrivateArray(mapped, (_, index) => !toolGroups[index]?.displayed);
   return { map, summaries };
 }
 
