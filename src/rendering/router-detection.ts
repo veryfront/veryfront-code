@@ -51,7 +51,7 @@ export function clearRouterDetectionCache(): void {
  */
 export function clearRouterDetectionCacheForProject(projectId: string): void {
   clearCount += 1;
-  for (const key of [...routerDetectionCache.keys()]) {
+  for (const key of routerDetectionCache.keys()) {
     if (JSON.parse(key)[0] === projectId) routerDetectionCache.delete(key);
   }
 }
