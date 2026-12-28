@@ -277,6 +277,10 @@ claim and returns `null`, even if the response contains a run. A claim reporting
 `idle` returns `null`. Responses without `outcome` keep the existing run-or-null
 behavior for older API builds.
 
+Claim and renewal results retain `canonical_run_id` (a UUID or `null`) and
+`effective_deadline_at` (the effective run-tree deadline) when the API returns
+them. Both fields are optional for older API builds.
+
 To find out why renewal stopped, call `renewRunLeaseWithOutcome` in place of
 `renewRunLease`. It returns `{ outcome, run }`.
 
