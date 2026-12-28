@@ -610,6 +610,12 @@ export default function Page() { return null; }`,
           `class Status { static label = (labels.ready = Status.name); }`,
           `class Status { static { labels.push(Status.name); } }`,
           `class Status { static label = register(Status); }`,
+          `class Status { [register("ready")]() { return Status; } }`,
+          `class Status { [register("ready")] = Status; }`,
+          `class Status { @register read() { return Status; } }`,
+          `class Status { static { const list = labels; list.ready = Status; } }`,
+          `class Status { static { for (labels.ready of [Status]); } }`,
+          `var Status = { [register("ready")]() { return Status; } };`,
           `enum Status { Ready = labels.push("ready") }`,
           `var Status = ((Status2) => {
   Status2[Status2["Ready"] = labels.push("ready")] = "Ready";

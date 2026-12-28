@@ -1071,37 +1071,59 @@ function namesWritten(body: Node[], excluded: WeakSet<Node>): Set<string> {
   return written;
 }
 
-/** The name at the start of `a.b[0]`. */
-function rootName(target: unknown): string | null {
-  if (!isNode(target)) return null;
+/** The `a` in `a.b[0]`. */
+function rootNode(target: Node): Node {
   const inner = withoutCasts(target);
-  return isNode(inner.object) ? rootName(inner.object) : nodeName(inner);
+  return isNode(inner.object) ? rootNode(inner.object) : inner;
 }
 
 /** Whether evaluating a declaration calls other code or changes a value outside of it. */
 function changesOtherCode(declaration: Node, names: string[]): boolean {
   const outside = freeReferencedIdentifiers(declaration);
+  // Names whose properties the declaration may set: its own, and the
+  // parameters of a function that it calls in place.
+  const own = new Set(names);
   for (const name of names) outside.delete(name);
   const calledInPlace = new WeakSet<Node>();
-  let found = false;
-  walk(declaration, (node) => {
-    if (found) return false;
-    if (/Function|Method/.test(node.type)) return calledInPlace.has(node);
-    if (/^Class.*Property$/.test(node.type)) return node.static === true;
-    if (isNode(node.callee)) {
-      const callee = withoutCasts(node.callee);
-      if (/Function/.test(callee.type)) calledInPlace.add(callee);
-      else found = true;
-    }
-    if (node.type === "TaggedTemplateExpression" || node.type === "Decorator") found = true;
-    const changed = node.type === "AssignmentExpression" ? node.left : node.argument;
-    if (/^(Assignment|Update)Expression$/.test(node.type) || node.operator === "delete") {
-      found ||= boundNames(changed).concat(rootName(changed) ?? []).some((name) =>
-        outside.has(name)
-      );
-    }
-  });
-  return found;
+  const changes = (target: unknown): boolean => {
+    if (!isNode(target)) return false;
+    const changed = withoutCasts(target);
+    if (changed.type === "Identifier") return outside.has(nodeName(changed) ?? "");
+    if (!isNode(changed.object)) return true;
+    const root = rootNode(changed);
+    return root.type !== "ThisExpression" && !own.has(nodeName(root) ?? "");
+  };
+  const evaluate = (root: Node): boolean => {
+    let found = false;
+    walk(root, (node) => {
+      if (found) return false;
+      const waits = /Function|Method/.test(node.type)
+        ? !calledInPlace.has(node)
+        : /^Class.*Property$/.test(node.type) && node.static !== true;
+      if (waits) {
+        // Only a computed name and decorators run with the declaration.
+        found = nodesOf(node.decorators).length > 0 ||
+          nodesOf(node.params).some((param) => nodesOf(param.decorators).length > 0) ||
+          (node.computed === true && isNode(node.key) && evaluate(node.key));
+        return false;
+      }
+      if (isNode(node.callee)) {
+        const callee = withoutCasts(node.callee);
+        if (/Function/.test(callee.type)) {
+          calledInPlace.add(callee);
+          for (const name of nodesOf(callee.params).flatMap(boundNames)) own.add(name);
+        } else found = true;
+      }
+      found ||= /^(TaggedTemplate|Import)Expression$|^Decorator$/.test(node.type) ||
+        (node.type === "AssignmentExpression" && changes(node.left)) ||
+        ((node.type === "UpdateExpression" || node.operator === "delete") &&
+          changes(node.argument)) ||
+        (/^For(Of|In)Statement$/.test(node.type) && isNode(node.left) &&
+          node.left.type !== "VariableDeclaration" && changes(node.left));
+    });
+    return found;
+  };
+  return evaluate(declaration);
 }
 
 /** A top-level declaration and the binding names / binding-id nodes it owns. */
