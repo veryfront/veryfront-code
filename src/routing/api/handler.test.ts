@@ -2200,7 +2200,7 @@ describe("APIRouteHandler", () => {
         const body = await preview.text();
         assert(body.includes("/api/reports/[id]"), body);
         assert(!body.includes("private") && !body.includes("/test/project"));
-        const measured = body.match(/(\d+) bytes/);
+        const measured = /(\d+) bytes/.exec(body);
         assert(Number(measured?.[1]) > MAX_WORKER_MODULE_SOURCE_BYTES, body);
         assert(body.includes("4 MiB") && body.includes(String(MAX_WORKER_MODULE_SOURCE_BYTES)));
         assert(body.includes("packages") && body.includes("Remove"));
