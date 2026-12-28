@@ -643,6 +643,42 @@ export default function Page() { return View({ client: labels.join(",") }); }`,
       }
     });
 
+    it("keeps a class that shares the module's own built-in name or JSX factory", async () => {
+      for (
+        const code of [
+          `class Error extends globalThis.Error { static all = []; }
+class Status extends Error { static added = Error.all.push(Status.name); }
+export default function Page() { return Error.all.join(","); }`,
+          `/** @jsxRuntime classic */
+/** @jsx h */
+function h() { return h.label; }
+class Status { static added = h.label = Status.name; }
+export default function Page() { return <div />; }`,
+        ]
+      ) {
+        const result = await stripServerOnlyExports(
+          `${code}\nexport function getServerData() { return { props: { name: Status.name } }; }`,
+          "pages/x.jsx",
+        );
+
+        assertStringIncludes(result, "class Status");
+      }
+    });
+
+    it("drops an import alias that only a hook uses", async () => {
+      const result = await stripServerOnlyExports(
+        `const box: any = {};
+const secret = { key: "server value", box };
+import Key = secret.key;
+box.ready = true;
+export function getServerData() { return { props: { key: Key } }; }
+export default function Page() { return box.ready; }`,
+        "pages/x.tsx",
+      );
+
+      assertNotIncludes(result, "server value");
+    });
+
     it("drops a hook's own error class", async () => {
       const result = await stripServerOnlyExports(
         `class DbError extends Error {

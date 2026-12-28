@@ -2350,9 +2350,18 @@ function dropUnusedModuleScopeBindings(
     const written = namesWritten(current, excluded);
     const seemsUsed = (name: string): boolean => written.has(name) || seemedUsed.has(name);
     const mayRunCode = decls.filter(({ statement, declarator, names }) =>
-      (/^TS/.test(statement.type) || names.some(seemsUsed)) && !isInert(declarator ?? statement)
+      (statement.type === "TSEnumDeclaration" || names.some(seemsUsed)) &&
+      !isInert(declarator ?? statement)
     );
-    for (const name of namesThatShareState(current, mayRunCode, hookClosure, excluded)) {
+    for (
+      const name of namesThatShareState(
+        current,
+        mayRunCode,
+        hookClosure,
+        ["React", ...pinned],
+        excluded,
+      )
+    ) {
       referenced.add(name);
     }
     const destructuringDecisions = moduleScopeDestructuringDecisions(
@@ -2404,7 +2413,10 @@ const SHARED_GLOBALS = [
   "window",
 ];
 
-/** Built-in names that say nothing about shared state. The stub of a hook uses `Error`. */
+/**
+ * Built-in names that say nothing about shared state, unless the module
+ * declares one itself. The stub of a hook uses `Error`.
+ */
 const BUILT_INS = new Set(
   ("Array BigInt Boolean Date Error Infinity Intl JSON Map Math NaN Number Object Promise RegExp " +
     "Set String Symbol TypeError URL URLSearchParams WeakMap WeakSet console process undefined")
@@ -2412,7 +2424,11 @@ const BUILT_INS = new Set(
 );
 
 /** What a part of a module declares for the whole module, and what it uses. */
-function moduleNamesOf(part: Node, excluded: WeakSet<Node>): { names: string[]; used: string[] } {
+function moduleNamesOf(
+  part: Node,
+  jsxNames: string[],
+  excluded: WeakSet<Node>,
+): { names: string[]; used: string[] } {
   if (part.type === "ImportDeclaration") {
     // Two imports from one module share what that module holds.
     const source = isNode(part.source) ? part.source.value : undefined;
@@ -2421,13 +2437,13 @@ function moduleNamesOf(part: Node, excluded: WeakSet<Node>): { names: string[]; 
   const names = declaredNames([isNode(part.declaration) ? part.declaration : part]);
   const used = [...freeReferencedIdentifiers({ type: "Program", body: [part] }, excluded)];
   walk(part, (node) => {
-    if (node.type.startsWith("JSX")) used.push("React");
+    if (/^JSX(Element|Fragment)$/.test(node.type)) used.push(...jsxNames);
   });
   walk(part, (node) => {
     if (isOwnScope(node)) return false;
     if (node.kind === "var") names.push(...declaredNames([node]));
   });
-  return { names, used: used.filter((name) => !BUILT_INS.has(name)) };
+  return { names, used };
 }
 
 /**
@@ -2439,6 +2455,7 @@ function namesThatShareState(
   body: Node[],
   candidates: ModuleScopeDecl[],
   hookClosure: Set<string>,
+  jsxNames: string[],
   excluded: WeakSet<Node>,
 ): Set<string> {
   const found = new Set<string>();
@@ -2450,7 +2467,7 @@ function namesThatShareState(
     (statement.type === "VariableDeclaration"
       ? declaratorsOf(statement).map((declarator) => ({ ...statement, declarations: [declarator] }))
       : [statement]).map((part) => ({
-        ...moduleNamesOf(part, excluded),
+        ...moduleNamesOf(part, jsxNames, excluded),
         mayGo: droppable.has(statement) || statement.type === "ImportDeclaration",
       }))
   );
@@ -2472,9 +2489,11 @@ function namesThatShareState(
     ...SHARED_GLOBALS,
     ...staying.flatMap(({ names, used }) => [...names, ...used]),
   ]);
+  const isShared = (name: string): boolean =>
+    live.has(name) && (uses.has(name) || !BUILT_INS.has(name));
   const waiting = candidates.map(({ names }) => ({ names, used: reach(names) }));
   for (;;) {
-    const next = waiting.findIndex(({ used }) => [...used].some((name) => live.has(name)));
+    const next = waiting.findIndex(({ used }) => [...used].some(isShared));
     if (next < 0) return found;
     const [{ names, used }] = waiting.splice(next, 1) as [typeof waiting[number]];
     for (const name of names) found.add(name);
