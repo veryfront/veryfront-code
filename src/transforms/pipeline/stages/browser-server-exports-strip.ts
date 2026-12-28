@@ -2171,6 +2171,47 @@ function removeMarkedModuleDeclarators(removableDeclarators: Map<Node, Set<Node>
   }
 }
 
+/** The binding whose method a statement calls or whose property it sets, as in `pool.on(…)`. */
+function configuredBinding(statement: Node): string | undefined {
+  if (statement.type !== "ExpressionStatement") return undefined;
+  let node = statement.expression;
+  let hasMember = false;
+  while (isNode(node) && node.type !== "Identifier") {
+    hasMember ||= isNode(node.object);
+    node = node.object ?? node.callee ?? node.left ?? node.argument ?? node.expression;
+  }
+  return hasMember && isNode(node) ? nodeName(node) ?? undefined : undefined;
+}
+
+/**
+ * The statements that only set up a value of the hooks: they call a method or
+ * set a property of a declaration that nothing else reads, and use nothing
+ * that the remaining code reads.
+ */
+function hookOnlySetup(
+  body: Node[],
+  decls: ModuleScopeDecl[],
+  hookClosure: Set<string>,
+  pinned: Set<string>,
+): Set<Node> {
+  const declared = new Set(decls.flatMap(({ names }) => names));
+  const own = new Set(
+    decls.filter(({ declarator }) => !declarator || !takesValueApart(declarator))
+      .flatMap(({ names }) => names)
+      .filter((name) => hookClosure.has(name) && !pinned.has(name)),
+  );
+  const setup = new Set(body.filter((statement) => own.has(configuredBinding(statement) ?? "")));
+  for (let size = -1; size !== setup.size;) {
+    size = setup.size;
+    const read = moduleBindingsRead(body.filter((item) => !setup.has(item)), new WeakSet());
+    for (const statement of setup) {
+      const used = [...freeReferencedIdentifiers(statement)];
+      if (used.some((name) => declared.has(name) && read.has(name))) setup.delete(statement);
+    }
+  }
+  return setup;
+}
+
 /**
  * Drop the top-level declarations the emptied server-only hooks closed over.
  *
@@ -2198,6 +2239,15 @@ function dropUnusedModuleScopeBindings(
   for (;;) {
     const { declarations: decls, destructured } = analyzeModuleScopeDeclarations(current);
     if (decls.length === 0 && destructured.length === 0) return current;
+
+    const setup = hookOnlySetup(current, decls, hookClosure, pinned);
+    if (setup.size > 0) {
+      for (const statement of setup) {
+        for (const name of freeReferencedIdentifiers(statement)) hookClosure.add(name);
+      }
+      current = current.filter((statement) => !setup.has(statement));
+      continue;
+    }
     failOnAmbiguousCompilerNameHelperDuplicates(current, hookClosure, filePath);
 
     const excluded = new WeakSet<Node>();

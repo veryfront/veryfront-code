@@ -1370,6 +1370,46 @@ export default function Page() { return null; }`,
       await assertUnsafeServerDestructuring(code);
     });
 
+    it("drops the statements that set up a value of a hook", async () => {
+      const code = [
+        `import { Pool } from "../lib/pool.ts";`,
+        `import { report } from "../lib/report.ts";`,
+        `const pool = new Pool("pool address");`,
+        `const cache = new Map();`,
+        `const onError = (error) => report(error);`,
+        `pool.on("error", onError).on("close", () => cache.clear());`,
+        `cache.set("cache key", 1);`,
+        `cache.limit = 10;`,
+        `export const getServerData = () => pool.query(cache);`,
+        `export default function Page() { return "text"; }`,
+      ].join("\n");
+      const result = await stripServerOnlyExports(code, "page.tsx");
+      for (const name of ["pool", "Pool", "cache", "onError", "report"]) {
+        assertNotIncludes(result, name);
+      }
+    });
+
+    it("keeps the setup of a value that browser code uses", async () => {
+      const hook = `export const getServerData = () => store.load();`;
+      const page = `export default function Page() { return "text"; }`;
+      const setup = `const store = createStore();\nstore.start();`;
+      for (
+        const [declared, rest] of [
+          [`import { createStore } from "../lib/store.ts";\n${setup}`, `export { store };`],
+          [`import { createStore } from "../lib/store.ts";\n${setup}`, `start(() => store.size);`],
+          [`import { store } from "../lib/store.ts";\nstore.start();`, ""],
+          [
+            `import { createStore } from "../lib/store.ts";\nconst view = createStore();\n` +
+            `const store = createStore();\nstore.start(view);`,
+            `view.show();\nexport const shown = () => view;`,
+          ],
+        ] as const
+      ) {
+        const code = [declared, hook, rest, page].join("\n");
+        assertStringIncludes(await stripServerOnlyExports(code, "page.tsx"), "store.start(");
+      }
+    });
+
     it("drops a destructuring default whose name the page uses for its own value", async () => {
       const hook = `export function getServerData() { return { props: { rows } }; }`;
       for (
