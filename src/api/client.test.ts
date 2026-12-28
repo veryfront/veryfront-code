@@ -526,7 +526,7 @@ describe("contract response decoding", () => {
       });
       const path = { worker_id, run_id };
       for (
-        [result, expectedOutcome] of [
+        const [result, expectedOutcome] of [
           [await api.claimAgentWorkerRun({ path }), "claimed"],
           [await api.claimExactAgentWorkerRun({ path }), "claimed"],
           [await api.renewAgentWorkerRunLease({ path }), "renewed"],
