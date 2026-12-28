@@ -184,7 +184,7 @@ export async function readRejectionCode(reply: RunEgressReply): Promise<string |
       text += decoder.decode(chunk.value, { stream: true });
     }
     const parsed = privateJsonParse(text + decoder.decode()) as
-      | { code?: unknown; error?: { code?: unknown } | unknown }
+      | { code?: unknown; error?: unknown }
       | null;
     if (!parsed || typeof parsed !== "object") return undefined;
     const nested = parsed.error && typeof parsed.error === "object"

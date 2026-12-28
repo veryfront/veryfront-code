@@ -3093,8 +3093,9 @@ function createProjectRunObservationMirror(input: {
       if (advisory) advisory.rejectedStatus = status;
       if (isProjectRunObservationAuthorityRejection(status)) fatal = true;
       if (fatal) disabled = true;
+      const suffix = code ? `: ${code}` : "";
       throw new DurableRunEventPersistenceError(
-        `Project run observation append failed (${status})${code ? `: ${code}` : ""}`,
+        `Project run observation append failed (${status})${suffix}`,
       );
     }
 
