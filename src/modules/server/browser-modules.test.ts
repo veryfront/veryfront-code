@@ -292,6 +292,57 @@ describe("browser modules", () => {
     ]);
   });
 
+  it("finds the scripts that Markdown files add to the head", async () => {
+    const files = {
+      "lib/a.ts": `import "./b";`,
+      "lib/b.ts": `export {};`,
+      "lib/c.ts": `export {};`,
+      "lib/db.ts": `export {};`,
+    };
+    const scripts = [
+      `scripts:`,
+      `  - src: /_vf_modules/lib/a.js`,
+      `    type: module`,
+      `  - content: import "@/lib/c.js";`,
+      `    type: module`,
+    ];
+    const about = `about: /_vf_modules/lib/db.js`;
+    const nested = [`metadata:`, ...scripts.map((line) => `  ${line}`)];
+    for (const path of ["pages/index.md", "pages/index.mdx", "pages/layout.mdx", "app/page.md"]) {
+      for (const lines of [scripts, nested]) {
+        const source = [`---`, about, ...lines, `---`, `# Title`].join("\n");
+        for (const rscEnabled of [true, false]) {
+          const listed = await collectPaths({ ...files, [path]: source }, {}, rscEnabled);
+          assertEquals([path, listed.filter((file) => file.startsWith("lib/"))], [
+            path,
+            ["lib/a.ts", "lib/b.ts", "lib/c.ts"],
+          ]);
+        }
+      }
+    }
+  });
+
+  it("follows `@/` imports to their own path as well as to an alias", async () => {
+    const config = {
+      resolve: {
+        importMap: { imports: { "@/lib/a": "/_vf_modules/lib/b.js" } },
+      },
+    } as VeryfrontConfig;
+    const files = {
+      "pages/index.tsx": `import "@/lib/a"; export default (x) => import(\`@/widgets/\${x}.js\`);`,
+      "lib/a.ts": `export {};`,
+      "lib/b.ts": `export {};`,
+      "lib/c.ts": `export {};`,
+      "widgets/w.ts": `export {};`,
+    };
+    assertEquals(await collectPaths(files, config), [
+      "lib/a.ts",
+      "lib/b.ts",
+      "pages/index.tsx",
+      "widgets/w.ts",
+    ]);
+  });
+
   it("finds the files of App Router pages with other names", async () => {
     const page = (name: string) =>
       `import C from "@/components/${name}"; import { n } from "@/lib/server"; export default () => [C, n];`;

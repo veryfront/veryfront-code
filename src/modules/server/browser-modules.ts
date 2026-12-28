@@ -590,6 +590,7 @@ interface ResolvedAddress {
   folder: string;
 }
 
+const NO_ALIASES: ReadonlyMap<string, string> = new Map();
 const NO_FILES: ResolvedAddress = Object.freeze({ files: [], folder: "" });
 
 function parentFolder(path: string): string {
@@ -789,18 +790,39 @@ function namedLayoutPaths(name: string, paths: ReadonlySet<string>): string[] {
   });
 }
 
+function readFrontmatter(source: string): Record<string, unknown> {
+  try {
+    return extractFrontmatter(source).frontmatter;
+  } catch (error) {
+    // The page can't be rendered either.
+    if (isFrontmatterSyntaxError(error)) return {};
+    throw error;
+  }
+}
+
+/** Find what the scripts load that a Markdown file adds to the head of a page. */
+function findFrontmatterScripts(source: string): Addresses {
+  if (!/\bscripts\b/.test(source)) return sortAddresses(source, []);
+  const { scripts, metadata } = readFrontmatter(source);
+  const nested = metadata && typeof metadata === "object" && "scripts" in metadata
+    ? metadata.scripts
+    : [];
+  const html = [scripts, nested].flat()
+    .filter((script) => script !== null && typeof script === "object")
+    .map((script) => {
+      const { src, content } = script as { src?: unknown; content?: unknown };
+      return `<script src="${src ?? ""}">${content ?? ""}</script>`;
+    })
+    .join("\n");
+  return joinAddresses(findModuleAddresses(html), findScriptTextImports(html, []));
+}
+
 /** Read the layout a page names in its frontmatter or exports. */
 async function readPageLayout(source: string, path: string): Promise<string | null> {
   if (!/\blayout\b/.test(source)) return null;
   if (/\.mdx?$/.test(path)) {
-    try {
-      const { layout } = extractFrontmatter(source).frontmatter;
-      return typeof layout === "string" ? layout.trim() : null;
-    } catch (error) {
-      // The page can't be rendered either.
-      if (isFrontmatterSyntaxError(error)) return null;
-      throw error;
-    }
+    const { layout } = readFrontmatter(source);
+    return typeof layout === "string" ? layout.trim() : null;
   }
   const { extractTsxLayoutSignal } = await import(
     "#veryfront/rendering/layouts/layout-collector.ts"
@@ -933,7 +955,9 @@ class BrowserModuleCollector {
       if (this.#serverOnly.has(path) || this.#isProtected(path)) return;
       this.#browser.add(path);
     }
-    if (!(audience === "server" ? SERVER_SCRIPT_FILE : SCRIPT_FILE).test(path)) return;
+    const isRead = path.endsWith(".md") ||
+      (audience === "server" ? SERVER_SCRIPT_FILE : SCRIPT_FILE).test(path);
+    if (!isRead) return;
     this.#enqueue(path, audience, parentFolder(path));
     if (audience === "browser") this.#enqueue(path, audience, folder);
   }
@@ -991,6 +1015,8 @@ class BrowserModuleCollector {
   async #follow(path: string, audience: Audience, folder: string): Promise<void> {
     const source = await this.#read(path);
     if (source === null) return;
+    if (/\.mdx?$/.test(path)) this.#addAddresses(findFrontmatterScripts(source));
+    if (path.endsWith(".md")) return;
     if (audience === "server" && hasUseClientDirective(source, path)) {
       this.#add(path, "browser");
       return;
@@ -1009,26 +1035,37 @@ class BrowserModuleCollector {
 
   #addImports(imports: FileImports, address: string, audience: Audience): void {
     const aliases = this.#aliases;
+    // The browser loads `@/` paths as they are, also when a project alias names another file.
+    const lookups = (path: string) => path.startsWith("@/") ? [aliases, NO_ALIASES] : [aliases];
     for (const specifier of [...imports.specifiers, ...imports.named]) {
-      const { files, folder } = resolveImport(specifier, address, this.#paths, aliases, audience);
-      for (const target of files) this.#add(target, audience, folder);
+      for (const lookup of lookups(specifier)) {
+        const { files, folder } = resolveImport(specifier, address, this.#paths, lookup, audience);
+        for (const target of files) this.#add(target, audience, folder);
+      }
     }
     let hasComputedImport = imports.unknown > 0;
     for (const prefix of new Set(imports.prefixes)) {
-      const start = resolvePrefix(prefix, address, aliases);
-      if (start === null) continue;
-      hasComputedImport = true;
-      const key = `${audience}\0${start}`;
-      if (start === "" || this.#computedStarts.has(key)) continue;
-      this.#computedStarts.add(key);
-      for (const target of findImportable(this.#sortedPaths, start)) this.#add(target, audience);
+      for (const lookup of lookups(prefix)) {
+        const start = resolvePrefix(prefix, address, lookup);
+        if (start === null) continue;
+        hasComputedImport = true;
+        this.#addComputedStart(start, audience);
+      }
     }
     if (hasComputedImport && audience === "browser") this.#hasComputedImport = true;
     this.#addAddresses(imports);
   }
 
+  /** Add every file that a computed import can name. */
+  #addComputedStart(start: string, audience: Audience): void {
+    const key = `${audience}\0${start}`;
+    if (start === "" || this.#computedStarts.has(key)) return;
+    this.#computedStarts.add(key);
+    for (const target of findImportable(this.#sortedPaths, start)) this.#add(target, audience);
+  }
+
   /** Add what strings and script elements name. */
-  #addAddresses({ addresses, addressPatterns }: FileImports): void {
+  #addAddresses({ addresses, addressPatterns }: Addresses): void {
     for (const pattern of new Set(addressPatterns)) this.#addAddressPattern(pattern);
     for (const address of new Set(addresses)) {
       const { files, folder } = resolveAddress(address, this.#paths, "browser");
