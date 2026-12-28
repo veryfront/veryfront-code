@@ -37,7 +37,9 @@ type IsEventStream<K extends RunsOperationId> = operations[K]["responses"] exten
 // Compile-time checks: `deno check` and the CI test typecheck (`lint:test-typecheck`) enforce them.
 export type RunsSdkTypeChecks = [
   // Every route resolves to exactly its operation in the pinned `paths`.
-  Expect<Equal<{ [K in RunsOperationId]: ContractOperation<K> }, operations>>,
+  Expect<
+    Equal<{ [K in RunsOperationId]: ContractOperation<K> }, Pick<operations, RunsOperationId>>
+  >,
   // Only the event-stream operation is flagged as a stream.
   Expect<
     Equal<
@@ -63,7 +65,10 @@ export type RunsSdkTypeChecks = [
   Expect<
     Equal<
       RunsInput<"createRunHeartbeat">["headers"],
-      { "x-veryfront-run-dispatch-acceptance"?: "true" } | undefined
+      {
+        "x-veryfront-run-dispatch-acceptance"?: "true";
+        "x-veryfront-run-credential-rotation"?: "v2";
+      } | undefined
     >
   >,
   Expect<

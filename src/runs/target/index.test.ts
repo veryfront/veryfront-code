@@ -5,6 +5,7 @@ import * as publicTargetModule from "veryfront/runs/target";
 import * as clientModule from "./client.ts";
 import { createRunsApiTransport } from "./transport.ts";
 import { RUNS_OPERATIONS } from "./operations.ts";
+import { validateRunsResponse } from "./validate.ts";
 
 const expectedRuntimeExports = [
   "CanonicalEventsV1Error",
@@ -21,6 +22,7 @@ const expectedRuntimeExports = [
   "parseRunReadPageV1",
   "parseStreamMemberV1",
   "runsProblemOf",
+  "validateRunsResponse",
 ];
 
 describe("runs/target/index.ts exports", () => {
@@ -34,5 +36,6 @@ describe("runs/target/index.ts exports", () => {
     assertStrictEquals(publicTargetModule.runsProblemOf, clientModule.runsProblemOf);
     assertStrictEquals(publicTargetModule.RUNS_OPERATIONS, RUNS_OPERATIONS);
     assertStrictEquals(publicTargetModule.createRunsApiTransport, createRunsApiTransport);
+    assertStrictEquals(publicTargetModule.validateRunsResponse, validateRunsResponse);
   });
 });

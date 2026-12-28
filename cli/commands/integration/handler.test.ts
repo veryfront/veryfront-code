@@ -2,7 +2,11 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertInstanceOf, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { VeryfrontError } from "veryfront/errors";
-import type { IntegrationClient, IntegrationClientConnection } from "veryfront/integrations";
+import type {
+  IntegrationClient,
+  IntegrationClientConnection,
+  IntegrationSelectedReadiness,
+} from "veryfront/integrations";
 import { setJsonMode } from "../../shared/json-output.ts";
 import { handleIntegrationCommand } from "./handler.ts";
 
@@ -361,10 +365,46 @@ describe("integration status output", () => {
     status: "expired",
   };
   const user = { ...selected, id: "connection-b", scope: "user", status: "connected" };
-  const readiness = { ready: false, reasons: ["missing_scope"] };
+  const tool = "github__get_current_user";
+  const eligible: IntegrationSelectedReadiness = {
+    version: 1,
+    selection: {
+      project_id: "22222222-2222-4222-8222-222222222222",
+      integration: "github",
+      tool_name: tool,
+      requested_connection_id: null,
+      state: "selected",
+      mode: "oauth_connection",
+      scope: "project",
+      connection_id: selected.id,
+      connection_generation_id: "33333333-3333-4333-8333-333333333333",
+    },
+    connection: { state: "connected" },
+    account: {
+      state: "recorded",
+      id: "123",
+      display_name: "Octo\nCat\u001b",
+      evidence: "stored_metadata",
+    },
+    credentials: { evidence: "connection_metadata", missing_keys: [] },
+    local_eligibility: {
+      state: "eligible",
+      basis: "metadata_only",
+      required_capability: "project.integrations.read",
+      blockers: [],
+      pending_checks: ["provider_authorization"],
+    },
+    provider_verification: { state: "not_checked" },
+  };
 
   async function render(
-    flags: { scope?: string; connection?: string; tool?: string; json?: boolean } = {},
+    { readiness = eligible, ...flags }: {
+      scope?: string;
+      connection?: string;
+      tool?: string;
+      json?: boolean;
+      readiness?: IntegrationSelectedReadiness;
+    } = {},
     connections = [user, selected],
     mode = "oauth_connection",
   ) {
@@ -460,11 +500,77 @@ describe("integration status output", () => {
     ]);
   });
 
-  it("keeps tool readiness as indented JSON in text mode", async () => {
-    assertEquals(await render({ tool: "github__get_current_user" }), [
-      JSON.stringify({ selected_readiness: readiness }, null, 2),
+  it("shows the selected tool and local eligibility without implying provider access", async () => {
+    assertEquals(await render({ tool }), [
+      "github__get_current_user: selected",
+      `Connection: ${selected.id} (project)`,
+      "Account: Octo Cat",
+      "Local eligibility: eligible",
+      "Pending check: provider_authorization",
+      "Provider not checked.",
     ]);
   });
+
+  const blocked: IntegrationSelectedReadiness = {
+    ...eligible,
+    selection: {
+      ...eligible.selection,
+      state: "missing",
+      connection_id: null,
+      connection_generation_id: null,
+      scope: null,
+    },
+    connection: { state: "missing" },
+    account: { state: "unknown", id: null, display_name: null, evidence: "none" },
+    credentials: { evidence: "absent", missing_keys: [] },
+    local_eligibility: {
+      ...eligible.local_eligibility,
+      state: "blocked",
+      blockers: ["connection_missing", "missing\r\nscope"],
+      pending_checks: ["provider_authorization", "account\u0000access"],
+    },
+  };
+
+  it("lists each blocker and pending check without an account or connection", async () => {
+    assertEquals(await render({ tool, readiness: blocked }), [
+      "github__get_current_user: missing",
+      "Local eligibility: blocked",
+      "Blocker: connection_missing",
+      "Blocker: missing scope",
+      "Pending check: provider_authorization",
+      "Pending check: account access",
+      "Provider not checked.",
+    ]);
+  });
+
+  it("shows a project scope even without a connection ID", async () => {
+    const readiness: IntegrationSelectedReadiness = {
+      ...blocked,
+      selection: { ...blocked.selection, mode: "project_credentials", scope: "project" },
+      local_eligibility: {
+        ...blocked.local_eligibility,
+        blockers: ["missing_keys"],
+        pending_checks: [],
+      },
+    };
+    assertEquals(await render({ tool, readiness }), [
+      "github__get_current_user: missing",
+      "Scope: project",
+      "Local eligibility: blocked",
+      "Blocker: missing_keys",
+      "Provider not checked.",
+    ]);
+  });
+
+  for (const readiness of [eligible, blocked]) {
+    const state = readiness.local_eligibility.state;
+    it(`preserves the full ${state} tool readiness JSON envelope`, async () => {
+      const data = { selected_readiness: readiness };
+      assertEquals(await render({ tool, readiness, json: true }), [
+        JSON.stringify({ success: true, command: "integration", data }, null, 2),
+      ]);
+    });
+  }
 });
 
 describe("integration connection inventory output", () => {
