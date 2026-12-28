@@ -109,7 +109,10 @@ export class SSROrchestrator {
                 mode: this.config.mode,
                 wantsStream,
                 nonce: options?.nonce,
-                renderContext,
+                renderContext: {
+                  ...renderContext,
+                  clientBoundaryScope: options?.clientBoundaryScope,
+                },
                 reactPeers: options?.reactPeers,
                 debugMode: this.config.debugMode,
                 signal: abortSignal,

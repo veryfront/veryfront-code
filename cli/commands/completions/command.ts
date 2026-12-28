@@ -42,6 +42,15 @@ export function extractFishFlags(
   });
 }
 
+/** Read integration scope choices from the same declaration used by command help. */
+function integrationScopeValues(): string {
+  const option = COMMANDS.integration?.options?.find((option) =>
+    option.flag.startsWith("--scope ")
+  );
+  return /^--scope <([\w-]+(?:\|[\w-]+)+)>$/.exec(option?.flag ?? "")?.[1]
+    ?.split("|").join(" ") ?? "";
+}
+
 const GLOBAL_FLAGS = [
   "--json",
   "--yes",
@@ -76,6 +85,13 @@ export function generateBashCompletions(): string {
       script += `      if [[ $COMP_CWORD -eq 2 ]]; then\n`;
       script += `        subcommands="${cmd.subcommands.join(" ")}"\n`;
       script += `      fi\n`;
+      if (cmd.name === "integration" && integrationScopeValues()) {
+        script += `      if [[ "\${COMP_WORDS[COMP_CWORD-1]}" == --scope ]]; then\n`;
+        script +=
+          `        COMPREPLY=( $(compgen -W "${integrationScopeValues()}" -- "\${cur}") )\n`;
+        script += `        return\n`;
+        script += `      fi\n`;
+      }
       script += `      COMPREPLY=( $(compgen -W "$subcommands ${flags}" -- "\${cur}") ) ;;\n`;
     } else {
       script += `    ${cmd.name}) COMPREPLY=( $(compgen -W "${flags}" -- "\${cur}") ) ;;\n`;
@@ -121,7 +137,11 @@ export function generateZshCompletions(): string {
             (cmd.options ?? []).find((o) => o.flag.includes(f))?.description ??
               "",
           )
-        }]'`
+        }]${
+          cmd.name === "integration" && f === "--scope" && integrationScopeValues()
+            ? `:scope:(${integrationScopeValues()})`
+            : ""
+        }'`
       ).join(" ");
       if (cmd.subcommands?.length) {
         // The outer _arguments shifts words so the command itself is word 1.
@@ -170,6 +190,9 @@ export function generateFishCompletions(): string {
           `complete -c veryfront -n '__fish_seen_subcommand_from ${cmd.name}' -l '${flag.long}'`;
         if (flag.short) {
           line += ` -s '${flag.short}'`;
+        }
+        if (cmd.name === "integration" && flag.long === "scope" && integrationScopeValues()) {
+          line += ` -r -f -a '${integrationScopeValues()}'`;
         }
         line += ` -d '${desc}'\n`;
         script += line;

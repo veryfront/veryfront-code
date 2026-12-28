@@ -109,8 +109,9 @@ export async function listStoredSchedules(
 }
 
 function formatSchedule(schedule: ListedSchedule): string {
+  const timezone = schedule.timezone ? ` ${sanitizeLogText(schedule.timezone)}` : "";
   const local =
-    `${schedule.id} -> ${schedule.target.kind}:${schedule.target.id} (${schedule.schedule})`;
+    `${schedule.id} -> ${schedule.target.kind}:${schedule.target.id} (${schedule.schedule}${timezone})`;
   const stored = schedule.storedSchedule;
   if (stored === undefined) return local;
   if (!stored) return `${local} [not stored on main]`;

@@ -1,3 +1,7 @@
+import {
+  serverClientBoundaryCacheScope,
+  usesServerClientBoundaries,
+} from "#veryfront/rendering/rsc/server-jsx/config.ts";
 import type { LocalReactPeerSnapshot } from "#veryfront/platform/compat/react-paths.ts";
 import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/dependency-snapshot.ts";
 import {
@@ -351,14 +355,17 @@ async function transformModuleWithDepsUnmemoized(
   unresolvedSpecifiers: Set<string> = new Set(),
 ): Promise<string> {
   const captured = config.reactPeers ? undefined : captureSSRReactRuntimeIdentity();
+  const capturedScope = captured ? await captured.scope : undefined;
+  const capturedRuntimeScope = capturedScope === undefined
+    ? config.runtimeScope ?? await getSSRReactRuntimeCacheScope(config.reactPeers!)
+    : [config.runtimeScope, capturedScope].filter((value) => value !== undefined).join("\0");
   config = {
     ...config,
     reactPeers: config.reactPeers ?? captured!.peers,
-    runtimeScope: captured
-      ? (config.runtimeScope === undefined
-        ? await captured.scope
-        : `${config.runtimeScope}\0${await captured.scope}`)
-      : config.runtimeScope ?? await getSSRReactRuntimeCacheScope(config.reactPeers),
+    runtimeScope: serverClientBoundaryCacheScope(
+      capturedRuntimeScope,
+      usesServerClientBoundaries(config.dependencyPinningSource),
+    ),
   };
   const ownsCycleManifest = cycleManifest === undefined;
   let sourceGraph = cycleManifest ? sourceGraphByCycleManifest.get(cycleManifest) : undefined;
@@ -898,14 +905,17 @@ export async function loadModule(
     return module;
   }
   const captured = config.reactPeers ? undefined : captureSSRReactRuntimeIdentity();
+  const capturedScope = captured ? await captured.scope : undefined;
+  const capturedRuntimeScope = capturedScope === undefined
+    ? config.runtimeScope ?? await getSSRReactRuntimeCacheScope(config.reactPeers!)
+    : [config.runtimeScope, capturedScope].filter((value) => value !== undefined).join("\0");
   config = {
     ...config,
     reactPeers: config.reactPeers ?? captured!.peers,
-    runtimeScope: captured
-      ? (config.runtimeScope === undefined
-        ? await captured.scope
-        : `${config.runtimeScope}\0${await captured.scope}`)
-      : config.runtimeScope ?? await getSSRReactRuntimeCacheScope(config.reactPeers),
+    runtimeScope: serverClientBoundaryCacheScope(
+      capturedRuntimeScope,
+      usesServerClientBoundaries(config.dependencyPinningSource),
+    ),
   };
   const tmpDir = await getModuleCacheDir(config);
   const localAdapter = await getLocalAdapter();

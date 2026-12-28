@@ -1,3 +1,4 @@
+import { MDX_DOCUMENT_LIMIT } from "veryfront/errors";
 import type { Root } from "mdast";
 import type { Node, Parent } from "unist";
 
@@ -15,9 +16,7 @@ export function remarkDocumentComplexity(): (tree: Root) => void {
       const children = (node as Parent).children;
       nodes += children.length;
       if (nodes > MAX_DOCUMENT_NODES) {
-        throw new Error(
-          `MDX document exceeds ${MAX_DOCUMENT_NODES} nodes. Split the content into smaller documents.`,
-        );
+        throw MDX_DOCUMENT_LIMIT.create();
       }
       // Count first, so an excessive sibling list is refused without adding
       // its members to the traversal stack.
