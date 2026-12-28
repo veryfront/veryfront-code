@@ -12,6 +12,7 @@ import type { ExecutorHttpInstall } from "#veryfront/agent/hosted/executor-runti
 import { csrfMutationHeadersFor } from "#veryfront/security/csrf/browser-mutation-headers.ts";
 import { mkdir, remove, writeTextFile } from "#veryfront/testing/deno-compat.ts";
 import { cleanupBundler } from "#veryfront/rendering/cleanup.ts";
+import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { __setProjectBuildLimiterForTests } from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
 import { __resetPoolForTests } from "#veryfront/security/sandbox/worker-pool.ts";
 import {
@@ -19,9 +20,9 @@ import {
   getReactDOMServer,
 } from "#veryfront/react/compat/ssr-adapter/server-loader.ts";
 
-// React's browser server module owns a process-lifetime MessageChannel. Load
-// the same renderer as the fixture before the suite's resource snapshot.
-await Promise.all([getProjectReact("19.2.4"), getReactDOMServer("19.2.4")]);
+// Deno's browser renderer owns a process-lifetime MessageChannel. Node must
+// load its renderer inside the fixture's environment, alongside its JSX runtime.
+if (isDeno) await Promise.all([getProjectReact(), getReactDOMServer()]);
 
 const origin = "https://installed.example.test";
 const allowedOrigin = "https://client.example.test";
@@ -220,14 +221,18 @@ describe("installed HTTP application surfaces", () => {
       const decoder = new TextDecoder();
       let body = decoder.decode(first.value, { stream: true });
       assertEquals(body, "first\n");
-      const state = await runtime.handle(new Request(`${url}&action=state`));
+      const state = await runtime.handle(
+        new Request(`${url}&action=state`, { signal: caller.signal }),
+      );
       assertEquals(await state.json(), {
         emitted: 1,
         closed: false,
         canceled: false,
         reason: null,
       });
-      const finish = await runtime.handle(new Request(`${url}&action=finish`));
+      const finish = await runtime.handle(
+        new Request(`${url}&action=finish`, { signal: caller.signal }),
+      );
       assertEquals(finish.status, 204);
       await finish.arrayBuffer();
       while (true) {
@@ -260,7 +265,9 @@ describe("installed HTTP application surfaces", () => {
       assertEquals(new TextDecoder().decode(first.value), "first\n");
       await reader.cancel("Caller stopped reading");
       assertEquals(await reader.read(), { done: true, value: undefined });
-      const state = await runtime.handle(new Request(`${url}&action=state`));
+      const state = await runtime.handle(
+        new Request(`${url}&action=state`, { signal: caller.signal }),
+      );
       assertEquals(await state.json(), {
         emitted: 1,
         closed: false,
