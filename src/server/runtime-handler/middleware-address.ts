@@ -17,7 +17,7 @@ export type AskMiddleware = (
   next: () => Promise<Response | undefined>,
 ) => Promise<Response | undefined>;
 
-/** Characters that a URL path holds as they are. */
+/** Characters that a URL path holds as they are, in every runtime. */
 const PLAIN_CHARACTER = /[A-Za-z0-9\-._~!$&'()*+,;=:@[\]|]/;
 
 function normalizeEncoding(encoded: string): string {
@@ -29,6 +29,8 @@ function normalizeEncoding(encoded: string): string {
 export function getPageAddress(requestUrl: string): string {
   const url = new URL(requestUrl);
   let pathname = url.pathname
+    .replace(/%(?![0-9a-f]{2})/gi, "%25")
+    .replaceAll("^", "%5E")
     .replace(/%[0-9a-f]{2}/gi, normalizeEncoding)
     .replace(/\/{2,}/g, "/");
   if (pathname !== "/" && pathname.endsWith("/")) pathname = pathname.slice(0, -1);
@@ -37,14 +39,48 @@ export function getPageAddress(requestUrl: string): string {
   return url.href;
 }
 
-/** Whether the browser would only repeat the request. The scheme may change on the way here. */
-function redirectsTo(response: Response | undefined, requestUrl: string): response is Response {
+/**
+ * Write a `Referer` as its page's own address. Middleware that sends a visitor back
+ * then compares two addresses that are written the same way.
+ */
+export function normalizeReferer(headers: Headers, requestUrl: string): void {
+  const referer = headers.get("referer");
+  if (!referer || !URL.canParse(referer, requestUrl)) return;
+  headers.set("referer", getPageAddress(new URL(referer, requestUrl).href));
+}
+
+/** Whether the query names an address, for example of the page to go back to. */
+function hasAddressInQuery(url: URL): boolean {
+  for (const value of url.searchParams.values()) {
+    if (value.includes("/") || value.includes("\\")) return true;
+  }
+  return false;
+}
+
+/**
+ * Whether middleware wants the page at the address that was requested, for example
+ * with a slash. It then names that address in full or from the root. The scheme can
+ * differ behind a proxy, and middleware may leave out a query without addresses.
+ */
+function asksForRequestedAddress(
+  response: Response | undefined,
+  request: Request,
+): response is Response {
   const location = response?.headers.get("location");
   if (!response || !location || !REDIRECT_STATUSES.has(response.status)) return false;
-  if (!URL.canParse(location, requestUrl)) return false;
-  const target = new URL(location, requestUrl);
-  const { host, pathname, search } = new URL(requestUrl);
-  return target.host === host && target.pathname === pathname && target.search === search;
+  // This one always continues with another request.
+  if (response.status === 303 && request.method !== "GET" && request.method !== "HEAD") {
+    return false;
+  }
+  if (!location.startsWith("/") && !URL.canParse(location)) return false;
+  if (!URL.canParse(location, request.url)) return false;
+  const target = new URL(location, request.url);
+  const requested = new URL(request.url);
+  const isSameQuery = target.search === requested.search ||
+    (target.search === "" && !hasAddressInQuery(requested));
+  return target.host === requested.host && target.pathname === requested.pathname &&
+    isSameQuery &&
+    target.username === "" && target.password === "";
 }
 
 /**
@@ -53,12 +89,12 @@ function redirectsTo(response: Response | undefined, requestUrl: string): respon
  * otherwise repeat the request without end.
  */
 export async function askForPageAddress(
-  requestUrl: string,
+  request: Request,
   ask: AskMiddleware,
   next: () => Promise<Response | undefined>,
 ): Promise<Response | undefined> {
-  const pageAddress = getPageAddress(requestUrl);
-  if (pageAddress === requestUrl) return await ask(requestUrl, next);
+  const pageAddress = getPageAddress(request.url);
+  if (pageAddress === request.url) return await ask(request.url, next);
 
   let continued = false;
   const answer = await ask(pageAddress, () => {
@@ -66,7 +102,8 @@ export async function askForPageAddress(
     return next();
   });
   // The request must not reach its handler twice.
-  if (continued || !redirectsTo(answer, requestUrl)) return answer;
-  await answer.body?.cancel();
-  return await ask(requestUrl, next);
+  if (continued || !asksForRequestedAddress(answer, request)) return answer;
+  // Not awaited: a copy of a response can wait for whoever holds the other copy.
+  answer.body?.cancel().catch(() => {});
+  return await ask(request.url, next);
 }

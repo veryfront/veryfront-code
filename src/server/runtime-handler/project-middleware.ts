@@ -30,7 +30,7 @@ import { createApplicationRequest } from "#veryfront/security/http/application-r
 import { runWithRetainedPreviewDocumentSourceSnapshot } from "../handlers/request/source-snapshot-freshness.ts";
 
 import type { RunProjectWork } from "../handlers/request/api/project-work-runner.ts";
-import { askForPageAddress, type AskMiddleware } from "./middleware-address.ts";
+import { askForPageAddress, type AskMiddleware, normalizeReferer } from "./middleware-address.ts";
 import { ProjectMiddlewareUnavailableError, runMiddlewareInWorker } from "./worker-middleware.ts";
 
 const DEFAULT_MAX_ENTRIES = 100;
@@ -303,7 +303,7 @@ export class ProjectMiddlewareRuntime {
             identity: ctx.applicationIdentity ?? null,
             next,
           });
-        return await askForPageAddress(request.url, ask, next);
+        return await askForPageAddress(request, ask, next);
       } catch (error) {
         if (!(error instanceof ProjectMiddlewareUnavailableError)) throw error;
         // Middleware may decide who can see a page, so no answer never means "continue".
@@ -347,11 +347,14 @@ export class ProjectMiddlewareRuntime {
 
       const composed = pipeline.compose();
       const ask: AskMiddleware = async (url, next) => {
+        const isRequested = url === request.url;
+        const applicationRequest = createApplicationRequest(request, {
+          denyHeaders: ctx.applicationIdentityHeaderNames,
+          url: isRequested ? undefined : url,
+        });
+        if (!isRequested) normalizeReferer(applicationRequest.headers, url);
         const middlewareContext = new MiddlewareContext(
-          createApplicationRequest(request, {
-            denyHeaders: ctx.applicationIdentityHeaderNames,
-            url: url === request.url ? undefined : url,
-          }),
+          applicationRequest,
           getProjectEnvSnapshot() ?? {},
           undefined,
           ctx.applicationIdentity ?? null,
@@ -359,7 +362,7 @@ export class ProjectMiddlewareRuntime {
         middlewareContext.set(ORIGINAL_URL_KEY, request.url);
         return await composed(middlewareContext, next);
       };
-      return await askForPageAddress(request.url, ask, next);
+      return await askForPageAddress(request, ask, next);
     };
     const executeWithPreparedSnapshot = () =>
       runWithRetainedPreviewDocumentSourceSnapshot(ctx, executeMiddleware, {

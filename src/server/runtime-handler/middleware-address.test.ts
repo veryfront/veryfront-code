@@ -35,7 +35,7 @@ const inServer: Run = (middleware, request, next = page) =>
 
 const inWorker: Run = (middleware, request, next = page) =>
   askForPageAddress(
-    request.url,
+    request,
     (url, next) =>
       runMiddlewareInWorker({
         run: connectWorkerMiddleware(middleware),
@@ -48,7 +48,7 @@ const inWorker: Run = (middleware, request, next = page) =>
     () => next(request),
   );
 
-/** Refuses the addresses that `matches`, and notes every address it is asked about. */
+/** Refuses the addresses for which `matches` is true, and notes every address it is asked about. */
 function refuse(matches: (path: string) => boolean, asked: string[] = []): MiddlewareHandler {
   return (c, next) => {
     const path = pathOf(c.request.url);
@@ -73,7 +73,8 @@ describe("page address", () => {
       ["/caf%c3%a9", "/caf%C3%A9"],
       ["/a%2fb%5c%20%25%3f%23%00%7b", "/a%2Fb%5C%20%25%3F%23%00%7B"],
       ["/%2537", "/%2537"],
-      ["/100%", "/100%"],
+      ["/100%", "/100%25"],
+      ["/a^b", "/a%5Eb"],
       ["/?q=%37", "/?q=%37"],
     ];
     for (const [requested, own] of addresses) {
@@ -150,7 +151,16 @@ for (const [place, run] of [["the server", inServer], ["the project worker", inW
     });
 
     it("stays the page's own when middleware redirects elsewhere", async () => {
-      const targets = ["/login/", "/admin/?next=1", "https://login.example.com/admin/", "http://["];
+      const targets = [
+        "/login/",
+        "/admin/?next=1",
+        "./",
+        "#",
+        "https://user:pass@example.com/admin/",
+        "https://example.com:8443/admin/",
+        "https://login.example.com/admin/",
+        "http://[",
+      ];
       for (const target of targets) {
         let asked = 0;
         const redirect: MiddlewareHandler = (c) => {
@@ -160,6 +170,79 @@ for (const [place, run] of [["the server", inServer], ["the project worker", inW
         assertEquals(await open(redirect, "/admin/"), [302, target]);
         assertEquals(asked, 1);
       }
+    });
+
+    it("is the same for the page a visitor came from", async () => {
+      const sendBack: MiddlewareHandler = (c, next) => {
+        if (pathOf(c.request.url) !== "/admin") return next();
+        return c.redirect(c.request.headers.get("referer") ?? "/login");
+      };
+      const openFrom = async (referer: string) => {
+        const request = new Request(`${SITE}/admin/`, { headers: { referer } });
+        return (await run(sendBack, request))?.headers.get("location");
+      };
+      assertEquals(await openFrom(`${SITE}/admin/`), `${SITE}/admin`);
+      assertEquals(await openFrom("/admin/"), `${SITE}/admin`);
+      assertEquals(await openFrom("https://other.example/a/"), "https://other.example/a");
+    });
+
+    it("stays the page's own when the query names the redirect", async () => {
+      const goTo: MiddlewareHandler = (c, next) => {
+        const url = new URL(c.request.url);
+        if (url.pathname !== "/admin") return next();
+        return c.redirect(url.searchParams.get("next") ?? "/login");
+      };
+      for (const target of ["/admin/", "%2Fadmin%2F", "%5Cadmin%5C", "%23", "./"]) {
+        const [status] = await open(goTo, `/admin/?next=${target}`);
+        assertEquals(status, 302, target);
+      }
+    });
+
+    it("is the requested one when middleware adds the slash without the query", async () => {
+      const dropQuery: MiddlewareHandler = (c, next) => {
+        const path = pathOf(c.request.url);
+        return path.endsWith("/") ? next() : c.redirect(`${path}/`, 308);
+      };
+      assertEquals(await open(dropQuery, "/search/?q=x"), [200, "page /search/"]);
+    });
+
+    it("keeps an answer that continues with another request", async () => {
+      const codes = new Set(["code-1"]);
+      const verify: MiddlewareHandler = async (c, next) => {
+        if (c.request.method !== "POST") return next();
+        const isValid = codes.delete(await c.request.text());
+        if (!isValid) return c.text("used", { status: 403 });
+        return new Response(null, {
+          status: 303,
+          headers: { location: String(c.get("originalUrl")), "set-cookie": "session=1" },
+        });
+      };
+      const response = await run(
+        verify,
+        new Request(`${SITE}/verify/`, { method: "POST", body: "code-1" }),
+      );
+      assertEquals([response?.status, response?.headers.get("set-cookie")], [303, "session=1"]);
+    });
+
+    it("does not wait for the body of the redirect", async () => {
+      const kept: Response[] = [];
+      const copied: MiddlewareHandler = (c, next) => {
+        if (new URL(c.request.url).pathname.endsWith("/")) return next();
+        const chunks = new ReadableStream<Uint8Array>({
+          start(controller) {
+            for (let index = 0; index < 10; index++) controller.enqueue(new Uint8Array(1024));
+            controller.close();
+          },
+        });
+        const redirect = new Response(chunks, {
+          status: 308,
+          headers: { location: `${c.request.url}/` },
+        });
+        kept.push(redirect);
+        return redirect.clone();
+      };
+      assertEquals(await open(copied, "/guide/"), [200, "page /guide/"]);
+      assertEquals(kept.length, 1);
     });
 
     it("runs the page at most once", async () => {

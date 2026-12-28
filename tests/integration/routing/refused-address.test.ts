@@ -1,6 +1,6 @@
 /**
- * A page or API route that middleware refuses stays refused however its address
- * is written, whether or not a stored copy of the page exists.
+ * Middleware gives the same answer for every way to write the address of a page or
+ * API route, with and without a stored copy of the page.
  */
 import "../../_helpers/context.ts";
 import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";

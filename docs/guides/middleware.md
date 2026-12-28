@@ -243,9 +243,9 @@ On hosted sites, `c.request.url` uses the public scheme and host, including your
 
 ### The address that middleware checks
 
-Root middleware sees one address for each page and API route, however the visitor wrote it. `c.request.url` has no trailing slash, no doubled slashes and no encoded characters that need no encoding. A check on `/admin` also covers `/admin/`, and it runs once for each request.
+Root middleware sees the normal form of an address, however the visitor wrote it. `c.request.url` has no trailing slash, no doubled slashes and no encoded characters that need no encoding. A check on `/admin` also covers `/admin/`.
 
-The address the visitor requested is in `c.get("originalUrl")`. Use it for a redirect that removes the slash:
+The address the visitor requested is in `c.get("originalUrl")`. Use it to verify a signature over the full address, or for a redirect that removes the slash:
 
 ```ts
 // middleware.ts
@@ -260,11 +260,12 @@ const removeTrailingSlash: MiddlewareHandler = (c, next) => {
 export default removeTrailingSlash;
 ```
 
-To add the slash instead, redirect addresses that don't end with one. When middleware redirects to the address that was requested, Veryfront runs it a second time with that address, so the visitor gets the page.
+To add the slash instead, redirect addresses that don't end with one. When middleware redirects to the address that was requested, Veryfront runs it a second time with that address, so the visitor gets the page. Put this redirect before other checks, such as a one-time token, so that they run once. The checks that follow it then see addresses with a slash.
 
 - Compare addresses without a trailing slash: `/admin`, not `/admin/`. To cover a page and everything below it, check for `/admin` and for addresses that start with `/admin/`.
 - API routes still get the address as it was requested.
-- An API route that takes several segments, such as `[...path]`, decodes them. Check the values it uses in the route itself, for example before it opens a file.
+- Route params are decoded. Check a param in the route itself before you use it, for example to open a file.
+- To send a visitor back to the same page, redirect to `c.request.url`.
 
 Production middleware is cached by project, environment, and immutable release or preview branch. Preview cache invalidation reloads the file after source changes, and the cache has a fixed entry limit. A missing file passes through normally.
 
