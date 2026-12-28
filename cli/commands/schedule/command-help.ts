@@ -39,6 +39,7 @@ export const scheduleHelp: CommandHelp = {
     },
   ],
   notes: [
+    "Listings show the schedule timezone after the cron expression when the definition sets one.",
     "After pause, resume, or delete, pass the source ID of a stored main-branch schedule as a positional argument.",
     "Deletion runs in the background. Pass --yes with --json or when no prompt is available.",
     "Listings show the stored schedule status and health on the main branch when available.",
