@@ -548,6 +548,24 @@ describe("modules that pages import", () => {
     );
   });
 
+  it("follows module addresses that MDX pages complete", async () => {
+    const element = '<script src={"/_vf_modules/ui/" + props.name} />';
+    for (
+      const [source, listed] of [
+        [element, ["pages/a.mdx", "ui/B.tsx"]],
+        ["```tsx\n" + element + "\n```", ["pages/a.mdx"]],
+      ] as const
+    ) {
+      assertEquals(
+        await collectPaths({
+          "pages/a.mdx": `# A\n\n${source}\n`,
+          "ui/B.tsx": `export default () => null;`,
+        }),
+        [...listed],
+      );
+    }
+  });
+
   it("follows imports in MDX expressions", async () => {
     assertEquals(
       await collectPaths({

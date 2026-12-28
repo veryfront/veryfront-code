@@ -65,13 +65,13 @@ const IMPORTABLE_FILE = /(?<!\.d)\.(?:tsx?|jsx?|mjs|mdx|json)$/;
 /** The code before `import.meta.url` in `new URL("./worker.js", import.meta.url)`. */
 const NEW_URL_START = /\bnew URL\(\s*(["'`])([^"'`$\\]{1,1000})\1\s*,\s*$/;
 /** A module address in a string, such as `<script src="/_vf_modules/lib/start.js">`. */
-const MODULE_ADDRESS = /\/_vf_modules\/[^\s"'`$\\<>?#]+/g;
+const MODULE_ADDRESS = /\/_vf_modules\/[^\s"'`$\\<>?#]*/g;
 /** Space and a few short comments between the parts of an import. The limits keep it fast. */
 const IMPORT_GAP = String.raw`\s*(?:(?:/\*(?:[^*]|\*(?!/)){0,500}\*/|//[^\n]{0,500}\n)\s*){0,5}`;
 /** An import in the text of a script element. The import map of a page has `@/`. */
 const SCRIPT_TEXT_IMPORT = new RegExp(
   String.raw`\b(?:from|import)${IMPORT_GAP}(?:\(${IMPORT_GAP})?\\?(["'\x60])@/` +
-    String.raw`([^\s"'\x60$\\<>?#]+)(?:[?#][^\s"'\x60$\\]*)?\\?\1`,
+    String.raw`([^\s"'\x60$\\<>?#]+)(?:[?#][^\s"'\x60$\\]*)?\\?(?:\1|\$)`,
   "g",
 );
 /** Longer import paths name no project file. */
@@ -123,6 +123,8 @@ interface FileImports {
   named: readonly string[];
   /** Browser addresses written in strings. The browser loads them, also from server code. */
   addresses: readonly string[];
+  /** Fixed starts of browser addresses that code completes, such as `/_vf_modules/widgets/`. */
+  addressPrefixes: readonly string[];
   /** Fixed starts of computed imports, such as `../widgets/`. */
   prefixes: readonly string[];
   /** Number of computed imports without any fixed start. */
@@ -135,6 +137,7 @@ const NO_IMPORTS: FileImports = Object.freeze({
   specifiers: [],
   named: [],
   addresses: [],
+  addressPrefixes: [],
   prefixes: [],
   unknown: 0,
 });
@@ -220,13 +223,45 @@ function decodeMdxImport(specifier: string): string {
     : specifier;
 }
 
-function findModuleAddresses(text: string): string[] {
-  // An address that ends in a folder or a variable names no file.
-  return [...text.matchAll(MODULE_ADDRESS)]
-    .filter(({ 0: address, index }) =>
-      !address.endsWith("/") && text[index + address.length] !== "$"
-    )
-    .map(([address]) => address);
+/** Any address of a module, for code that completes it in a way that is not followed. */
+const ANY_MODULE = "/_vf_modules/";
+const COMPLETE_ADDRESS = /\.(?:m?js|jsx|tsx?|mdx?|json|css)$/;
+/** What follows the fixed start in `"/_vf_modules/lib/" + name` or a template. */
+const ADDRESS_IS_JOINED = /^(?:\\?\$|["'`]\s{0,20}\+)/;
+
+type Addresses = Pick<FileImports, "addresses" | "addressPrefixes">;
+
+/** Tell addresses of files from those that code completes. */
+function sortAddresses(found: readonly (readonly [address: string, rest: string])[]): Addresses {
+  const addresses: string[] = [];
+  const addressPrefixes: string[] = [];
+  for (const [address, rest] of found) {
+    if (COMPLETE_ADDRESS.test(address)) addresses.push(address);
+    else if (ADDRESS_IS_JOINED.test(rest)) addressPrefixes.push(address);
+    else if (address.endsWith("/")) addressPrefixes.push(ANY_MODULE);
+    else addresses.push(address);
+  }
+  return { addresses, addressPrefixes };
+}
+
+/** Get the code after a match, as far as `ADDRESS_IS_JOINED` reads. */
+function readRest(code: string, start: number): string {
+  return code.slice(start, start + 30);
+}
+
+function findModuleAddresses(text: string): Addresses {
+  return sortAddresses(
+    [...text.matchAll(MODULE_ADDRESS)].map((
+      { 0: address, index },
+    ) => [address, readRest(text, index + address.length)]),
+  );
+}
+
+function joinAddresses(a: Addresses, b: Addresses): Addresses {
+  return {
+    addresses: [...a.addresses, ...b.addresses],
+    addressPrefixes: [...a.addressPrefixes, ...b.addressPrefixes],
+  };
 }
 
 type Range = readonly [start: number, end: number];
@@ -285,17 +320,21 @@ function createRangeCheck(ranges: readonly Range[]): (index: number) => boolean 
 }
 
 /** Find `import "@/lib/start.js"` in script elements, where the browser resolves it. */
-function findScriptTextImports(code: string, statements: readonly Range[]): string[] {
+function findScriptTextImports(code: string, statements: readonly Range[]): Addresses {
   const scripts = findScripts(code);
-  if (scripts.length === 0) return [];
+  if (scripts.length === 0) return sortAddresses([]);
   const isInScript = createRangeCheck(scripts);
   const isInStatement = createRangeCheck(statements);
-  return [...code.matchAll(SCRIPT_TEXT_IMPORT)]
+  const found = [...code.matchAll(SCRIPT_TEXT_IMPORT)]
     .filter(({ index }) => {
       const isStatement = isInStatement(index);
       return isInScript(index) && !isStatement;
     })
-    .map((match) => `/_vf_modules/${match[2]}`);
+    .map((match) => {
+      const end = match.index + match[0].length;
+      return [`/_vf_modules/${match[2]}`, readRest(code, end - 1)] as const;
+    });
+  return sortAddresses(found);
 }
 
 /**
@@ -336,7 +375,7 @@ async function parseFileImports(source: string): Promise<FileImports> {
   return {
     specifiers,
     named,
-    addresses: [...findModuleAddresses(source), ...findScriptTextImports(code, statements)],
+    ...joinAddresses(findModuleAddresses(source), findScriptTextImports(code, statements)),
     prefixes,
     unknown,
   };
@@ -378,11 +417,15 @@ async function analyzeFile(
   const imports = await parseFileImports(await compileForBrowser(code, path));
   if (!path.endsWith(".mdx")) return imports;
   // The MDX compiler also turns imports in code blocks into addresses.
-  const written = new Set([
-    ...findModuleAddresses(source),
-    ...findScriptTextImports(removeMdxCodeBlocks(source), []),
-  ]);
-  return { ...imports, addresses: imports.addresses.filter((address) => written.has(address)) };
+  const text = removeMdxCodeBlocks(source);
+  const written = joinAddresses(findModuleAddresses(text), findScriptTextImports(text, []));
+  const addresses = new Set(written.addresses);
+  const addressPrefixes = new Set(written.addressPrefixes);
+  return {
+    ...imports,
+    addresses: imports.addresses.filter((address) => addresses.has(address)),
+    addressPrefixes: imports.addressPrefixes.filter((prefix) => addressPrefixes.has(prefix)),
+  };
 }
 
 async function readFileImports(
@@ -710,6 +753,12 @@ class BrowserModuleCollector {
       for (const target of files ?? []) this.#add(target, audience);
     }
     if (hasComputedImport && audience === "browser") this.#hasComputedImport = true;
+    for (const prefix of new Set(imports.addressPrefixes)) {
+      this.#hasComputedImport = true;
+      for (const target of resolvePrefix(prefix, path, this.#paths, this.#aliases) ?? []) {
+        this.#add(target, "browser");
+      }
+    }
     for (const address of imports.addresses) {
       for (const target of resolveAddress(address, this.#paths, "browser")) {
         this.#add(target, "browser");

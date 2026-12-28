@@ -67,6 +67,38 @@ describe("browser modules", () => {
     assertEquals(await collectPaths(files), ["app/page.tsx", ...listed]);
   });
 
+  it("follows module addresses that code completes", async () => {
+    const files = {
+      "widgets/Chart.ts": `export {};`,
+      "widgets/Map.ts": `export {};`,
+      "lib/db.ts": `export const db = 1;`,
+    };
+    const all = ["widgets/Chart.ts", "widgets/Map.ts"];
+    for (
+      const [element, listed, isComputed] of [
+        ['<script src={"/_vf_modules/widgets/" + name + ".js"} />', all, true],
+        ["<script src={`/_vf_modules/widgets/${name}.js`} />", all, true],
+        ['<script src={"/_vf_modules/widgets/Ch" + name} />', ["widgets/Chart.ts"], true],
+        ['<script src={"/_vf_modules/" + name} />', [], true],
+        ['<script src={["/_vf_modules/widgets/", name].join("")} />', [], true],
+        ['<script src={"/_vf_modules/widgets/Map.js" + name} />', ["widgets/Map.ts"], false],
+        ["<script src={`/_vf_modules/widgets/Map.js${name}`} />", ["widgets/Map.ts"], false],
+        ['<script>{`import("@/widgets/${name}.js")`}</script>', all, true],
+        [`<script>{'import("@/widgets/" + location.hash)'}</script>`, all, true],
+        ['<script>{`import("@/widgets/Map.js?v=${name}")`}</script>', ["widgets/Map.ts"], false],
+      ] as const
+    ) {
+      const { paths, hasComputedImport } = await collect({
+        ...files,
+        "pages/index.tsx": `export default ({ name }) => <main>${element}</main>;`,
+      });
+      assertEquals(
+        [element, [...paths].sort(), hasComputedImport],
+        [element, ["pages/index.tsx", ...listed].sort(), isComputed],
+      );
+    }
+  });
+
   it("follows imports in the text of script elements", async () => {
     const files = {
       "lib/start.ts": `export {};`,
@@ -149,6 +181,8 @@ describe("browser modules", () => {
         `import( ${" ".repeat(size)}`,
         `<script></script> from "@/lib/a" `,
         `/_vf_modules/`,
+        `/_vf_modules/a/`,
+        `/_vf_modules/a.js `,
         `new URL(`,
         `from /*`,
         `from /**/`,
@@ -217,18 +251,6 @@ describe("browser modules", () => {
         ["pages/index.tsx", file],
       );
     }
-  });
-
-  it("ignores addresses that name no file", async () => {
-    assertEquals(
-      await collectPaths({
-        "pages/index.tsx":
-          "export default ({ n }) => <><script src={`/_vf_modules/lib/${n}.js`} /><script src={'/_vf_modules/lib/' + n} /><script src={`/_vf_modules/lib/a${n}`} /></>;",
-        "lib/index.ts": `export {};`,
-        "lib/a.ts": `export {};`,
-      }),
-      ["pages/index.tsx"],
-    );
   });
 
   it("tells whether a computed import can name other files", async () => {
