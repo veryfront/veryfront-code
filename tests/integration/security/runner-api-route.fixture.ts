@@ -6,6 +6,7 @@
  * evaluates it. The scenario is the first argument.
  */
 import "../../_helpers/contract-init.ts";
+import "#veryfront/transforms/mdx/compiler/__tests__/content-processor-setup.ts";
 import { assert, assertEquals, assertNotEquals } from "#veryfront/testing/assert.ts";
 import { runWithCacheKeyContext } from "#veryfront/cache/cache-key-builder.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
@@ -46,10 +47,12 @@ Object.assign(adapter.fs, {
     _token: string,
     operation: () => Promise<unknown>,
     projectId: string,
-    options: { releaseId: string },
+    options: { productionMode?: boolean; releaseId?: string | null; branch?: string | null },
   ) =>
     runWithCacheKeyContext(
-      { projectId, mode: "production", versionId: options.releaseId },
+      options.productionMode
+        ? { projectId, mode: "production", versionId: options.releaseId ?? "release-1" }
+        : { projectId, mode: "preview", versionId: options.branch ?? "main" },
       operation,
     ),
 });
@@ -63,9 +66,45 @@ const files: Record<string, string> = {
       return new Response(null, { status: 204, headers: { "x-authored": String(Deno.pid) } });
     }`,
   "app/about/page.tsx": mark("page") + "export default function About() { return null; }",
+  "app/notes.md/page.tsx": mark("dotted page") + "export default function Notes() { return null; }",
+  "README.md": "# Read me\n",
   "agents/writer.ts": mark("agent") + "throw new Error('evaluated');",
   "tools/send.ts": mark("tool") + "throw new Error('evaluated');",
   "skills/triage/SKILL.md": "---\nname: triage\ndescription: Sort requests\n---\nText.\n",
+  ...(scenario === "runner-middleware"
+    ? {
+      "lib/policy.ts": `export const BLOCKED = "blocked";`,
+      "middleware.ts": mark("middleware") + `
+    import { BLOCKED } from "./lib/policy.ts";
+    export default async (c, next) => {
+      const mode = new URL(c.req.url).searchParams.get("mode");
+      if (mode === BLOCKED) return c.json({ token: c.req.headers.get("x-token") }, { status: 401 });
+      if (mode === "throws") throw new Error("middleware failed");
+      if (mode === "exits") Deno.exit(1);
+      if (mode === "exits-after") { await next(); Deno.exit(1); }
+      const input = mode === "reads" ? await c.req.text() : "";
+      const response = await next();
+      if (mode === "rewrites") return new Response((await response.text()).toUpperCase());
+      response.headers.set("x-middleware-pid", String(Deno.pid));
+      response.headers.set("x-middleware-input", input);
+      return response;
+    };`,
+      "app/api/echo/route.ts": `
+    export async function POST(request) { return new Response(await request.text()); }`,
+      "app/api/stream/route.ts": `
+    export function GET() {
+      const encoder = new TextEncoder();
+      let sent = 0;
+      return new Response(new ReadableStream({
+        async pull(controller) {
+          if (sent === 3) return controller.close();
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          controller.enqueue(encoder.encode("part" + sent++ + ";"));
+        },
+      }));
+    }`,
+    }
+    : {}),
   ...(scenario === "middleware"
     ? { "middleware.ts": mark("middleware") + "export default (_ctx, next) => next();" }
     : {}),
@@ -83,17 +122,20 @@ const handler = createVeryfrontHandler(projectDir, adapter, {
 });
 const app = Deno.serve({ hostname: "127.0.0.1", port: 0, onListen() {} }, handler);
 
+let release = "release-1";
 function request(path: string, init: RequestInit = {}): Promise<Response> {
   return fetch(`http://127.0.0.1:${app.addr.port}${path}`, {
     ...init,
     headers: {
+      authorization: "Bearer caller",
       "x-project-slug": "project-a",
       "x-project-id": "project-a",
       "x-token": "token-project-a",
       "x-environment-id": "env-project-a",
       "x-environment-name": "production",
       "x-environment": "production",
-      "x-release-id": "release-1",
+      "x-release-id": release,
+      ...init.headers,
     },
   });
 }
@@ -116,6 +158,22 @@ function assertHostLoadedNothing(): void {
 try {
   switch (scenario) {
     case "runner": {
+      const stat = adapter.fs.stat;
+      let failed = false;
+      adapter.fs.stat = (path) => {
+        if (path === `${projectDir}/app` && !failed) {
+          failed = true;
+          return Promise.reject(new Error("lookup unavailable"));
+        }
+        return stat(path);
+      };
+      const unavailable = await request("/api/where");
+      assertEquals(unavailable.status, 503);
+      assertEquals(await unavailable.text(), "API route source is temporarily unavailable");
+      assertEquals(unavailable.headers.get("retry-after"), "1");
+      assertEquals(unavailable.headers.get("cache-control"), "no-store");
+      assertHostLoadedNothing();
+
       const response = await request("/api/where");
       const body = await response.text();
       assertEquals(response.status, 200, body);
@@ -139,6 +197,15 @@ try {
       assertEquals(missing.status, 404);
 
       await assertUnavailable("/about", {}, "runs only a project's API routes");
+
+      // A Markdown file is previewed without running code; a page is refused.
+      const preview = { headers: { "x-environment": "preview", "x-environment-name": "preview" } };
+      const readme = await request("/README.md", preview);
+      const readmeBody = await readme.text();
+      assertEquals(readme.status, 200, readmeBody);
+      assert(readmeBody.includes("Read me</h1>"), readmeBody);
+      await assertUnavailable("/notes.md", preview);
+      await assertUnavailable("/README.md", {}, "runs only a project's API routes");
       assertHostLoadedNothing();
       break;
     }
@@ -159,11 +226,63 @@ try {
       assertHostLoadedNothing();
       break;
     }
+    case "runner-middleware": {
+      const read = async (path: string, init?: RequestInit) => {
+        const response = await request(path, init);
+        return { status: response.status, headers: response.headers, body: await response.text() };
+      };
+      const allowed = await read("/api/where");
+      assertEquals(allowed.status, 200, allowed.body);
+      const middlewarePid = Number(allowed.headers.get("x-middleware-pid"));
+      assert(middlewarePid > 0);
+      for (const pid of [middlewarePid, JSON.parse(allowed.body).pid]) {
+        assertNotEquals(pid, Deno.pid);
+      }
+
+      const blocked = await read("/api/where?mode=blocked");
+      assertEquals([blocked.status, blocked.body], [401, `{"token":null}`]);
+      assertEquals((await read("/about?mode=blocked")).status, 401);
+      const rewritten = await read("/api/where?mode=rewrites");
+      assert(rewritten.body.startsWith(`{"PID":`), rewritten.body);
+
+      const echoed = await read("/api/echo?mode=reads", { method: "POST", body: "hello" });
+      assertEquals([echoed.headers.get("x-middleware-input"), echoed.body], ["hello", "hello"]);
+      assertEquals((await read("/api/stream")).body, "part0;part1;part2;");
+
+      const options = await read("/api/where", { method: "OPTIONS" });
+      assertEquals(options.status, 204);
+      assert(options.headers.get("x-authored") && options.headers.get("x-middleware-pid"));
+
+      // Middleware that fails decides nothing, so the request ends there.
+      assertEquals((await read("/api/where?mode=throws")).status, 500);
+      for (const mode of ["exits", "exits-after"]) {
+        await assertUnavailable(`/api/where?mode=${mode}`, {}, "Project middleware gave no answer");
+      }
+      assertEquals((await read("/api/where")).status, 200);
+
+      const { stat } = adapter.fs;
+      adapter.fs.stat = (path) =>
+        path.includes("middleware.")
+          ? Promise.reject(new Error("source unavailable"))
+          : stat.call(adapter.fs, path);
+      release = "release-2";
+      await assertUnavailable("/api/where", {}, "Project middleware gave no answer");
+      adapter.fs.stat = stat;
+      assertEquals((await read("/api/where")).status, 200);
+
+      adapter.fs.files.delete(`${projectDir}/middleware.ts`);
+      adapter.fs.files.delete("middleware.ts");
+      release = "release-3";
+      const without = await read("/api/where");
+      assertEquals([without.status, without.headers.has("x-middleware-pid")], [200, false]);
+      assertHostLoadedNothing();
+      break;
+    }
     case "middleware": {
       await assertUnavailable("/api/where");
       await assertUnavailable("/api/where", { method: "OPTIONS" });
 
-      // Like the hosted adapter, `exists` hides a lookup that failed.
+      // A failed hosted search must propagate through stat even if exists returns false.
       const { exists, stat } = adapter.fs;
       const isMiddleware = (path: string) => path.includes("/middleware.");
       adapter.fs.exists = (path) =>

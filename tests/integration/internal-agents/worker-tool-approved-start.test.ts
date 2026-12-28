@@ -52,6 +52,7 @@ async function runAgent(
     id,
     description: id,
     parameters: { type: "object", properties: {} },
+    parsesInput: false,
     ...(approval ? { approval } : {}),
     unsupported: [],
   });

@@ -178,6 +178,10 @@ const GUARDED_SURFACES: Record<
     surface: "Module server",
     guards: 1,
   },
+  "src/server/handlers/request/api/project-agents.ts": {
+    surface: "Descriptions of a project's agents, tools and prompts",
+    guards: 1,
+  },
   "src/server/handlers/request/project-run-execute.handler.ts": {
     surface: "Project run execution capability",
     guards: 3,
@@ -246,7 +250,7 @@ const GUARDED_SURFACES: Record<
   },
   "src/server/runtime-handler/project-middleware.ts": {
     surface: "Project middleware",
-    guards: 13,
+    guards: 15,
   },
   "src/server/runtime-handler/project-runtime-context.ts": {
     surface: "Project runtime context capability",

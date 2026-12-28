@@ -193,7 +193,11 @@ function normalizeBashTool(
   return normalized;
 }
 
-/** Normalizes bash tool set. */
+/**
+ * Normalizes bash tool set.
+ *
+ * @beta
+ */
 export function normalizeBashToolSet(bashTools: Record<string, unknown>): SandboxShellToolSet {
   return Object.fromEntries(
     Object.entries(bashTools).map((
@@ -202,7 +206,11 @@ export function normalizeBashToolSet(bashTools: Record<string, unknown>): Sandbo
   );
 }
 
-/** Rename sandbox file tools. */
+/**
+ * Rename sandbox file tools.
+ *
+ * @beta
+ */
 export function renameSandboxFileTools(bashTools: SandboxShellToolSet): SandboxShellToolSet {
   const tools: SandboxShellToolSet = { ...bashTools };
 

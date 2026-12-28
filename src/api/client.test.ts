@@ -1,6 +1,7 @@
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { type ApiConfig, type ApiResult, callOperation } from "./client.ts";
+import apiContract from "./contract/openapi.sdk.json" with { type: "json" };
 import { createProjectsApi } from "./projects.generated.ts";
 import type { TransportRequestInit } from "#veryfront/platform/adapters/veryfront-api-transport.ts";
 
@@ -116,7 +117,7 @@ describe("generated API request transport", () => {
       backoff_limit: 0,
       concurrency_policy: "Forbid",
       max_runs: null,
-      health: { maxStalenessSeconds: 86400, max_staleness_seconds: 86400 },
+      health: { max_staleness_seconds: 86400 },
       definition_source: "source" as const,
       source_trigger_id: "daily",
       source_path: "schedules/daily.ts",
@@ -137,6 +138,37 @@ describe("generated API request transport", () => {
     ]);
     assertEquals(page.data[0]?.cron, base.schedule);
     assertEquals(page.data[0]?.health?.max_staleness_seconds, 86400);
+  });
+
+  it("describes no operation or name that the API has removed", () => {
+    type Operation = { parameters: { name?: string }[]; requestBody?: unknown };
+    const paths = apiContract.paths as unknown as Record<string, Record<string, Operation>>;
+    for (
+      const path of [
+        "/agent-labels",
+        "/marketplace-agents",
+        "/projects/{project_reference}/agent-cards",
+        "/projects/{project_reference}/agent-tool-references",
+        "/projects/{project_reference}/connected-agents",
+        "/projects/{project_reference}/environments/{environment_id}/servers",
+      ]
+    ) {
+      assertEquals(paths[path], undefined, path);
+    }
+    const names = (path: string, method: string) =>
+      JSON.stringify(paths[path]?.[method]?.requestBody);
+    const uploads = names("/projects/{project_reference}/uploads", "post");
+    assert(uploads.includes('"size_bytes"') && !uploads.includes('"file_path":'));
+    const create = names("/conversations", "post");
+    assert(create.includes('"project_reference"'));
+    const list = (paths["/conversations"]?.get?.parameters ?? []).map((parameter) =>
+      parameter.name
+    );
+    assert(list.includes("project_reference") && !list.includes("project_id"));
+    // Shared response types keep their current fields when a list around them is renamed.
+    const schemas = apiContract.components.schemas;
+    assertEquals(["id", "key", "value"].filter((key) => !(key in schemas.Label.properties)), []);
+    assert("input_eur_per_1m" in schemas.PublicCatalogProviderPricing.properties);
   });
 
   it("sends the exact environment name with the pagination cursor", async () => {
@@ -485,7 +517,7 @@ describe("contract response decoding", () => {
       },
       concurrency_policy: "Forbid",
       concurrency: { policy: "Forbid" },
-      health: { maxStalenessSeconds: 86400, max_staleness_seconds: 86400 },
+      health: { max_staleness_seconds: 86400 },
       health_status: {
         state: "healthy",
         evaluated_at: "2026-12-27T13:42:06.732Z",
@@ -531,7 +563,7 @@ describe("contract response decoding", () => {
       assertEquals(result.runtime_target.branch_id, result.runtime_target_branch_id);
       assertEquals(result.concurrency.policy, result.concurrency_policy);
       assert(result.health);
-      assertEquals(result.health.max_staleness_seconds, result.health.maxStalenessSeconds);
+      assertEquals(result.health.max_staleness_seconds, 86400);
       assertEquals(result.health_status, record.health_status);
       assertEquals(result.next_run_at, record.next_run_at);
     }

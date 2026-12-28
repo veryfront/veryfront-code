@@ -6,6 +6,155 @@ versions are listed at
 
 ## Unreleased
 
+### Added: Schedule health and next-run fields in REST responses
+
+Schedule list, get, update and create responses expose `health_status`,
+`next_run_at`, `cron`, `runtime_target` and `concurrency`. Read the evaluated
+health separately from the configured `health.max_staleness_seconds` budget.
+Existing flat schedule, runtime target and concurrency fields remain available.
+When constructing typed schedule response fixtures, include the new fields.
+
+Affected exports
+
+- `src/api/contract/api.generated#operations changed`
+
+### Breaking: The REST SDK drops the names the API removed
+
+The Veryfront API no longer accepts or returns its old second names, so
+`veryfront/api` no longer describes them. Each value keeps one name.
+
+| Operation                                                          | Removed                                          | Use                                                   |
+| ------------------------------------------------------------------ | ------------------------------------------------ | ----------------------------------------------------- |
+| `listMarketplaceAgents`                                            | operation                                        | `listAgentTemplates` with `kind: "installable_agent"` |
+| `listAccountAgentLabels`                                           | operation                                        | `listAgentLabels`                                     |
+| `listAgentCards`                                                   | operation                                        | `listAgents`                                          |
+| `listAgentToolReferences`                                          | operation                                        | `listAssignableTools`                                 |
+| `listConnectedAgents`                                              | operation                                        | `listAgentRuntimes`                                   |
+| `createEnvironmentServer`                                          | operation                                        | `createServer` with `environment_id`                  |
+| `createProject`                                                    | `templateSlug`, `templateProjectId`, `accountId` | `template_slug`, `template_project_id`, `account_id`  |
+| label lists, `listProjectTraces`                                   | `labels`, `traces` in the response               | `data`                                                |
+| agent, member and inbox searches                                   | `q`                                              | `search`                                              |
+| `searchBranchFiles`, `searchFileText`                              | `max_results`, `maxResults`                      | `limit`                                               |
+| `createUpload`                                                     | `file_path`, `size`                              | `path`, `size_bytes`                                  |
+| `createUploadFolder`, `moveUpload`                                 | `path`, `new_path`                               | `folder_path`, `destination_path`                     |
+| upload download URLs                                               | `ttl`                                            | `ttl_seconds`                                         |
+| conversations                                                      | `project_id`, `type` in requests                 | `project_reference`                                   |
+| schedules                                                          | `health.maxStalenessSeconds`                     | `health.max_staleness_seconds`                        |
+| `listPublicModelCatalog`, `listPublicMcpTools`, `getPublicMcpTool` | camelCase response names                         | the same names in snake_case                          |
+| agents                                                             | `visibility`                                     | no replacement                                        |
+| `commit`                                                           | `file_ids`                                       | `file_references`                                     |
+| `writeFile`                                                        | `file_id` in the response                        | `id`                                                  |
+| `installAgentForProjects`                                          | `selected_project_ids`                           | `selected_project_references`                         |
+| `listSharedAccountAgents`                                          | `sort`                                           | `sort_by` with `sort_order`                           |
+| `listEvals`                                                        | `errors` in the response                         | `diagnostics`                                         |
+| project `config`                                                   | camelCase names such as `disableMetaRobots`      | the same names in snake_case                          |
+
+Affected exports
+
+- `./api/agents#createAgentsApi changed`
+- `./api/execution#createExecutionApi changed`
+- `./api/identity-access#createIdentityAccessApi changed`
+- `./api/runtime#createRuntimeApi changed`
+- `src/api/contract/api.generated#components changed`
+- `src/api/contract/api.generated#operations changed`
+
+### Changed: Fewer exports are covered by the stability promise
+
+Your imports keep working. These entry points now list the exports that follow
+semantic versioning. Every other name on them can change or move in a minor
+release:
+
+- `veryfront/errors`, `veryfront/security`, `veryfront/tool`, `veryfront/skill`
+- `veryfront/workflow`, `veryfront/eval`, `veryfront/provider`
+- `veryfront/knowledge`, `veryfront/testing`
+
+A few names on `veryfront/integrations`, `veryfront/mcp`, `veryfront/oauth`,
+`veryfront/sandbox`, `veryfront/schedule`, `veryfront/task` and
+`veryfront/webhook` are no longer stable either. They serve hosts and Veryfront's
+own tools.
+
+The API reference marks the status of each name. If you import a name that is not
+stable, pin the framework version or move to a stable one.
+
+Affected exports
+
+- `./errors no-longer-stable`
+- `./eval no-longer-stable`
+- `./integrations#EnvVarSchema no-longer-stable`
+- `./integrations#IntegrationConfigSchema no-longer-stable`
+- `./integrations#IntegrationEndpointHistoricalSummarySchema no-longer-stable`
+- `./integrations#IntegrationNameSchema no-longer-stable`
+- `./integrations#IntegrationPromptSchema no-longer-stable`
+- `./integrations#IntegrationToolSchema no-longer-stable`
+- `./integrations#MAX_REMOTE_INTEGRATION_TOOL_NAME_LENGTH no-longer-stable`
+- `./integrations#OAuthConfigSchema no-longer-stable`
+- `./integrations#OAuthFieldSchema no-longer-stable`
+- `./integrations#RemoteIntegrationToolDiscoveryResult no-longer-stable`
+- `./integrations#createIntegrationErrorContext no-longer-stable`
+- `./integrations#getRemoteIntegrationToolDefinitions no-longer-stable`
+- `./integrations#getRemoteIntegrationToolDiscovery no-longer-stable`
+- `./integrations#isIntegrationErrorContext no-longer-stable`
+- `./integrations#isRemoteIntegrationTool no-longer-stable`
+- `./integrations#parseIntegrationToolIdentity no-longer-stable`
+- `./integrations#readIntegrationErrorContext no-longer-stable`
+- `./integrations#readIntegrationThrowableContext no-longer-stable`
+- `./integrations#runRemoteIntegrationTool no-longer-stable`
+- `./knowledge no-longer-stable`
+- `./mcp#MCPStats no-longer-stable`
+- `./mcp#SessionManager no-longer-stable`
+- `./mcp#Task no-longer-stable`
+- `./mcp#TaskStore no-longer-stable`
+- `./mcp#ToolListEntry no-longer-stable`
+- `./mcp#clearMCPRegistry no-longer-stable`
+- `./mcp#formatSSEEvent no-longer-stable`
+- `./mcp#formatSSEPrimingEvent no-longer-stable`
+- `./mcp#formatSSERetry no-longer-stable`
+- `./mcp#getMCPRegistry no-longer-stable`
+- `./mcp#getMCPStats no-longer-stable`
+- `./oauth#AuthorizationUrlOptionsSchema no-longer-stable`
+- `./oauth#OAuthProviderConfigSchema no-longer-stable`
+- `./oauth#OAuthServiceConfigSchema no-longer-stable`
+- `./oauth#OAuthStateSchema no-longer-stable`
+- `./oauth#OAuthTokensSchema no-longer-stable`
+- `./oauth#TokenExchangeOptionsSchema no-longer-stable`
+- `./oauth#TokenExchangeResultSchema no-longer-stable`
+- `./oauth#getAuthorizationUrlOptionsSchema no-longer-stable`
+- `./oauth#getOAuthProviderConfigSchema no-longer-stable`
+- `./oauth#getOAuthServiceConfigSchema no-longer-stable`
+- `./oauth#getOAuthStateSchema no-longer-stable`
+- `./oauth#getOAuthTokensSchema no-longer-stable`
+- `./oauth#getTokenExchangeOptionsSchema no-longer-stable`
+- `./oauth#getTokenExchangeResultSchema no-longer-stable`
+- `./provider no-longer-stable`
+- `./sandbox#normalizeBashToolSet no-longer-stable`
+- `./sandbox#renameSandboxFileTools no-longer-stable`
+- `./sandbox#resolveDefaultSandboxRuntimeEndpoint no-longer-stable`
+- `./sandbox#unwrapSandboxWorkingDirectoryCommand no-longer-stable`
+- `./schedule#ScheduleDiscoveryOptions no-longer-stable`
+- `./schedule#ScheduleDiscoveryResult no-longer-stable`
+- `./schedule#discoverSchedules no-longer-stable`
+- `./schedule#legacyScheduleTargetDiagnostic no-longer-stable`
+- `./security no-longer-stable`
+- `./skill no-longer-stable`
+- `./task#ProjectTaskRuntimeDiscovery no-longer-stable`
+- `./task#ProjectTaskRuntimeOptions no-longer-stable`
+- `./task#RunTaskOptions no-longer-stable`
+- `./task#RunnableTask no-longer-stable`
+- `./task#TaskRunResult no-longer-stable`
+- `./task#discoverProjectTaskRuntime no-longer-stable`
+- `./task#findProjectRuntimeTask no-longer-stable`
+- `./task#formatProjectRuntimeDiscoveryErrors no-longer-stable`
+- `./task#listProjectRuntimeTasks no-longer-stable`
+- `./task#runTask no-longer-stable`
+- `./testing no-longer-stable`
+- `./tool no-longer-stable`
+- `./webhook#PreparedWebhookInvocation no-longer-stable`
+- `./webhook#WebhookDiscoveryOptions no-longer-stable`
+- `./webhook#WebhookDiscoveryResult no-longer-stable`
+- `./webhook#discoverWebhooks no-longer-stable`
+- `./webhook#prepareWebhookInvocation no-longer-stable`
+- `./workflow no-longer-stable`
+
 ### Breaking: API key creation can return metadata without a secret
 
 `createApiKey` now describes both the HTTP 201 first issuance and the HTTP 200

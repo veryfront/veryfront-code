@@ -30,6 +30,7 @@ import {
   runIntegrationOperation,
 } from "./command.ts";
 import { connectIntegration, type IntegrationConnectDependencies } from "./connect.ts";
+import { formatIntegrationCallOutput } from "./call-output.ts";
 
 const INTEGRATION_INTERRUPTED = defineError({
   slug: "integration-operation-interrupted",
@@ -172,6 +173,7 @@ export async function handleIntegrationCommand(
       return;
     }
     if (isJsonMode()) await outputJson(createSuccessEnvelope("integration", result));
+    else if (options.subcommand === "call") console.log(formatIntegrationCallOutput(result));
     else console.log(JSON.stringify(result, null, 2));
   } catch (error) {
     if (!userInterrupted) throw error;

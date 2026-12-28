@@ -27,6 +27,7 @@ import { SKILL_MD_FILENAME } from "#veryfront/skill/types.ts";
 import { registerTool } from "#veryfront/mcp";
 import { ensureError } from "#veryfront/errors";
 import { filenameToId } from "./discovery-utils.ts";
+import { createFailedModuleError } from "./failed-module.ts";
 import {
   discoveryFileExists,
   findTypeScriptFiles,
@@ -205,7 +206,7 @@ export async function registerAgentColocatedTools(
       }
     } catch (error) {
       if (error instanceof DiscoveryUnavailableError) throw error;
-      input.result?.errors.push({ file, error: ensureError(error) });
+      input.result?.errors.push(createFailedModuleError(file, ensureError(error), "tool"));
     }
   }
 

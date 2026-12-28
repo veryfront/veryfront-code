@@ -2,7 +2,7 @@
   "repository": "veryfront/veryfront-api",
   "commit": "fb5d835c1059cc9ca35b17a4e55328abd457e182",
   "path": "src/api/contracts/generated/openapi.sdk.json",
-  "sha256": "8ddefc63ca3f48bc494693c5039d101026bf69d5021db230aa6e7b5e0e749f0c",
+  "sha256": "ea37523ebd2f6bbdbd220685f48aa86a9b341ec75b5b6fec4e23eb2b1c9649c9",
   "baseSha256": "60519b7bbd35c57f0b8c1781643581162db007a6d7b5c96e302c46a2efc67d32",
   "toolTargets": {
     "repository": "veryfront/veryfront-api",
@@ -68,12 +68,20 @@
     "sourceSha256": "1ba607eda93b894b3ce0c2fcab174de11a3bfdd6753ca30c4cb069854a97bbbd",
     "change": "Apply only getApiKeySelf and the createApiKey idempotency-key header, metadata-only 200 replay and 409 conflict response, with its error metadata."
   },
+  "removedNames": {
+    "repository": "veryfront/veryfront-api",
+    "pullRequest": 10280,
+    "commit": "2286f43fe8525d8db0969cf2c719c1404b724eb8",
+    "path": "src/api/contracts/generated/openapi.sdk.json",
+    "sourceSha256": "9bcc18ef679c92364c449f0295fef0abeda59015264a65de8d90514702c0f72d",
+    "change": "Remove the operations, parameters, body fields and response fields that the API no longer has, and add the current name where the pinned base had only the old one. Add nothing else."
+  },
   "scheduleResponses": {
     "repository": "veryfront/veryfront-api",
     "pullRequest": 10374,
     "commit": "3587464e615bd6da70e35f6546625c04b67ca2e2",
     "path": "src/api/contracts/generated/openapi.sdk.json",
     "sourceSha256": "e0db6eb05a6a753aa12c2b4966326b7e6d674247b467fa2a51a5a99028ac7b01",
-    "change": "Add cron, runtime_target, concurrency, next_run_at, health_status and health.max_staleness_seconds to list, get, update and create schedule responses; keep the already pinned 200 reuse schema equal to 201."
+    "change": "Add cron, runtime_target, concurrency, next_run_at and health_status to list, get, update and create schedule responses; retain health.max_staleness_seconds and keep the already pinned 200 reuse schema equal to 201."
   }
 }

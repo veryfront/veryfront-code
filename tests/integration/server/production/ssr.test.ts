@@ -32,6 +32,18 @@ async function removeAppDir(projectDir: string): Promise<void> {
   }
 }
 
+async function assertUncachedControlResponse(url: string): Promise<void> {
+  const res = await fetch(url, { redirect: "manual" });
+  const isRedirect = new URL(url).pathname.startsWith("/redirect-");
+  assertEquals(res.status, isRedirect ? 302 : 404);
+  if (isRedirect) {
+    assertEquals(new URL(res.headers.get("location")!, res.url).pathname, "/new");
+  }
+  assertEquals(res.headers.get("etag"), null);
+  assertStringIncludes(res.headers.get("cache-control") ?? "", "no-store");
+  assertEquals((await res.text()).includes("Loading control"), false);
+}
+
 registerUnhandledRejectionGuard();
 
 describe(
@@ -75,7 +87,7 @@ describe(
       });
     });
 
-    it("renders App Router loading fallback HTML when a suspended page later errors", async () => {
+    it("returns an uncached error boundary when a loading page later errors", async () => {
       await withTestContext("production-server-app-loading-error", async (context: TestContext) => {
         await removeAppDir(context.projectDir);
 
@@ -113,11 +125,65 @@ describe(
 
         try {
           const res = await fetch(`http://127.0.0.1:${port}/a/b`);
-          assertEquals(res.status, 200);
+          assertEquals(res.status, 500);
           assertMatch(res.headers.get("content-type") ?? "", /text\/html/i);
           const html = await res.text();
-          assertStringIncludes(html, "Loading A...");
-          assertStringIncludes(html, "veryfront-hydration-data");
+          assertMatch(html, />ErrA:<!-- -->boom<\/p>/);
+          assertEquals(html.includes("Loading A..."), false);
+          assertEquals(res.headers.get("etag"), null);
+          assertStringIncludes(res.headers.get("cache-control") ?? "", "no-store");
+          assertEquals(html.includes("veryfront-hydration-data"), false);
+        } finally {
+          await server.stop();
+        }
+      });
+    });
+
+    it("preserves uncached redirect and notFound responses with loading components", async () => {
+      await withTestContext("production-server-loading-controls", async (context) => {
+        await removeAppDir(context.projectDir);
+        for (const loading of [false, true]) {
+          for (const kind of ["redirect", "notFound"]) {
+            const dir = join(context.projectDir, "app", `${kind}-${loading}`);
+            await mkdir(dir, { recursive: true });
+            if (loading) {
+              await writeTextFile(
+                join(dir, "loading.tsx"),
+                `export default function Loading() { return <p>Loading control</p>; }`,
+              );
+            }
+            await writeTextFile(
+              join(dir, "page.tsx"),
+              `export default function Page() {
+  const result = ${
+                kind === "redirect"
+                  ? '{ redirect: { destination: "/new", permanent: false } }'
+                  : "{ notFound: true }"
+              };
+  Object.defineProperty(result, Symbol.for("veryfront.dataControlResult"), { value: true });
+  throw result;
+}`,
+            );
+          }
+        }
+        const port = await context.allocatePort();
+        const server = await startProductionServer({
+          projectDir: context.projectDir,
+          port,
+          bindAddress: "127.0.0.1",
+          defaultProjectSlug: context.projectId,
+          defaultProjectId: context.projectId,
+        });
+        context.trackResource(server);
+        await server.ready;
+        try {
+          for (
+            const route of ["redirect-false", "redirect-true", "notFound-false", "notFound-true"]
+          ) {
+            for (let attempt = 0; attempt < 2; attempt++) {
+              await assertUncachedControlResponse(`http://127.0.0.1:${port}/${route}`);
+            }
+          }
         } finally {
           await server.stop();
         }

@@ -25,6 +25,11 @@ export interface DeployEnvironment {
     id: string;
     release: { id: string; name: string | null } | null;
   } | null;
+  activeDeployment?: {
+    id: string;
+    releaseId: string;
+    status: string;
+  } | null;
   domains?: string[];
 }
 
@@ -156,6 +161,11 @@ interface WireEnvironment {
   protected: boolean;
   project_id?: string;
   deployment?: WireEnvironmentDeployment | null;
+  active_deployment?: {
+    id: string;
+    release_id: string;
+    status: string;
+  } | null;
   domains?: string[];
 }
 
@@ -216,6 +226,15 @@ function normalizeEnvironment(environment: WireEnvironment): DeployEnvironment {
     protected: environment.protected,
     ...(projectId ? { projectId } : {}),
     ...(environment.deployment !== undefined ? { deployment: environment.deployment } : {}),
+    ...(environment.active_deployment !== undefined
+      ? {
+        activeDeployment: environment.active_deployment === null ? null : {
+          id: environment.active_deployment.id,
+          releaseId: environment.active_deployment.release_id,
+          status: environment.active_deployment.status,
+        },
+      }
+      : {}),
     ...(environment.domains ? { domains: environment.domains } : {}),
   };
 }

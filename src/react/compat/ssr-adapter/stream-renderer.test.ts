@@ -339,6 +339,22 @@ describe("react/compat/ssr-adapter/stream-renderer", () => {
     assertEquals(errors, ["pipe failed"]);
   });
 
+  it("aborts suspended pipeable work when an asynchronous boundary failure rejects setup", async () => {
+    const failure = { notFound: true };
+    let aborted = 0;
+    __injectReactDOMServerForTests(createMockServer({
+      renderToReadableStream: undefined,
+      renderToPipeableStream: (_element, options) => {
+        queueMicrotask(() => options?.onError?.(failure, { componentStack: "" }));
+        return createPipeableSSRStream(() => {}, () => aborted++);
+      },
+    }));
+    const outcome = await renderToStreamAdapter(React.createElement("main"))
+      .catch((error) => error);
+    assertStrictEquals(outcome, failure);
+    assertEquals(aborted, 1);
+  });
+
   it("reports one pipeable failure once across error and shell callbacks", async () => {
     const failure = new Error("reported pipeable failure");
     const observed: Error[] = [];

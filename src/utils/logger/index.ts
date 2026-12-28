@@ -67,6 +67,7 @@ export {
   normalizeText,
   padTag,
   PREFIX_WIDTH,
+  sanitizeLogText,
   type SerializedError,
   serializeError,
   TAG_WIDTH,

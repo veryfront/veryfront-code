@@ -1,0 +1,114 @@
+/**
+ * The framework modules a page rendered in its project worker can import.
+ *
+ * Each is bundled from framework source against the renderer's React. The
+ * targets are those the host's page transform uses, so an import gives the
+ * same components in both places. Every other framework import is refused.
+ *
+ * @module routing/api/module-loader/worker-render-framework-imports
+ */
+
+import denoConfig from "#deno-config" with { type: "json" };
+import * as pathHelper from "#veryfront/compat/path";
+import { isSafeFrameworkSourceKey } from "#veryfront/platform/compat/framework-source-resolver.ts";
+import { getEnvironment } from "#veryfront/platform/environment.ts";
+import { VERSION } from "#veryfront/utils/version-constant.ts";
+
+const frameworkImports: Readonly<Record<string, string>> = denoConfig.imports;
+
+/** Imports resolved through the framework's own import map. */
+const MAPPED_SPECIFIERS = [
+  "veryfront/head",
+  "veryfront/router",
+  "veryfront/context",
+  "veryfront/react/head",
+  "veryfront/react/router",
+  "veryfront/react/context",
+  "veryfront/fonts",
+  "veryfront/react/fonts",
+  "veryfront/markdown",
+  "veryfront/mdx",
+  "veryfront/ui",
+  "veryfront/ui/adapter",
+  "veryfront/ui/icons",
+  "veryfront/components/ui",
+  "veryfront/react/components/ui",
+  "veryfront/chat",
+  "veryfront/chat/ag-ui",
+  "veryfront/chat/protocol",
+  "veryfront/chat/types",
+  "veryfront/components/chat",
+  "veryfront/react/components/chat",
+  "veryfront/agent/react",
+  "veryfront/workflow/react",
+  "veryfront/workflow/claude-code/react",
+] as const;
+
+function sourceKeyOf(target: string): string {
+  return target.replace(/^\.\/src\//, "").replace(/\.(?:tsx|ts|jsx|js)$/, "");
+}
+
+const RENDERED_FRAMEWORK_KEYS: ReadonlyMap<string, string> = new Map([
+  ...MAPPED_SPECIFIERS.map((specifier): [string, string] => [
+    specifier,
+    sourceKeyOf(frameworkTarget(specifier)),
+  ]),
+  // The host serves a page the hooks of this module, not its server half.
+  ["veryfront/workflow", sourceKeyOf(frameworkTarget("veryfront/workflow/react"))],
+]);
+
+function frameworkTarget(specifier: string): string {
+  const exported = (denoConfig.exports as Record<string, string>)[
+    `./${specifier.slice("veryfront/".length)}`
+  ];
+  const target = frameworkImports[specifier] ?? exported;
+  if (target === undefined) throw new TypeError(`Unknown framework module "${specifier}"`);
+  return target;
+}
+
+/** The framework imports a worker-rendered page supports. */
+export const RENDERED_FRAMEWORK_SPECIFIERS: ReadonlySet<string> = new Set(
+  RENDERED_FRAMEWORK_KEYS.keys(),
+);
+
+/** The framework source a page's framework import binds, if it is supported. */
+export function renderedFrameworkKey(specifier: string): string | undefined {
+  return RENDERED_FRAMEWORK_KEYS.get(specifier);
+}
+
+/** Key of the framework's own configuration, which its source reads by alias. */
+export const FRAMEWORK_CONFIG_KEY = "#deno-config";
+
+/** What of its configuration the framework's page modules read, as on the host. */
+export const FRAMEWORK_CONFIG_SOURCE: string = JSON.stringify({ version: VERSION });
+
+/**
+ * The source of a framework module whose answer depends on the server process.
+ * The worker cannot read the server's environment, so it is given the server's
+ * answer; a production page would otherwise render its development view.
+ */
+export function generatedFrameworkSource(key: string): string | undefined {
+  if (key !== "platform/environment") return undefined;
+  const environment = getEnvironment();
+  return `export const getEnvironment = () => ${JSON.stringify(environment)};
+export const isDevelopment = () => ${environment === "development"};
+export const isProduction = () => ${environment === "production"};
+export const isTest = () => ${environment === "test"};
+`;
+}
+
+/** Resolve an import made by bundled framework source to a framework key. */
+export function resolveFrameworkImport(specifier: string, importerKey: string): string | null {
+  if (specifier === FRAMEWORK_CONFIG_KEY) return FRAMEWORK_CONFIG_KEY;
+  let key: string;
+  if (specifier.startsWith("#veryfront/")) {
+    // Some names differ from the source layout, such as `#veryfront/compat/path`.
+    key = frameworkImports[specifier] ?? specifier.slice("#veryfront/".length);
+  } else if (specifier.startsWith("./") || specifier.startsWith("../")) {
+    key = pathHelper.normalize(pathHelper.join(pathHelper.dirname(importerKey), specifier));
+  } else {
+    return null;
+  }
+  key = sourceKeyOf(key);
+  return isSafeFrameworkSourceKey(key) && !key.startsWith("../") ? key : null;
+}
