@@ -41,6 +41,8 @@ import {
   describeServerExternalBrowserViolation,
   getConfiguredServerExternalPackage,
 } from "#veryfront/transforms/shared/server-only-packages.ts";
+import { rewriteSsrProjectAliasSpecifier } from "#veryfront/transforms/import-rewriter/strategies/alias-strategy.ts";
+import { splitSpecifierSuffix } from "#veryfront/transforms/shared/specifier-suffix.ts";
 import { appendSameOriginDependencyPinningPathKey } from "#veryfront/transforms/import-rewriter/url-builder.ts";
 
 const logger = serverLogger.component("bare-ext");
@@ -610,6 +612,18 @@ export function createBareExternalPlugin(
             snapshot?.dependencies ?? opts.dependencyPinningDependencies,
             snapshot?.dependencies ?? opts.dependencyPinningConfiguredVersions,
           );
+          // A prefix import map substitutes bytes, so leaving a project alias
+          // bare preserves its authored .ts/.tsx extension. The module server
+          // rewrites relative edges to .js: emit that same identity here too.
+          if (mappedSpecifier.startsWith("/_vf_modules/")) {
+            const { path, suffix } = splitSpecifierSuffix(mappedSpecifier);
+            const modulePath = path.slice("/_vf_modules/".length);
+            const canonical = /\.[^/]+$/.test(modulePath) &&
+                !/\.(?:tsx?|jsx?|mdx)$/.test(modulePath)
+              ? null
+              : rewriteSsrProjectAliasSpecifier(`@/${modulePath}`);
+            if (canonical) return { path: `${canonical}${suffix}`, external: true };
+          }
           return { path: args.path, external: true };
         }
 

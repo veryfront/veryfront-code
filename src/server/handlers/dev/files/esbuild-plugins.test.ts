@@ -202,6 +202,31 @@ describe(
       assertEquals(output.includes("esm.sh/react"), false);
     });
 
+    it("canonicalizes project import-map targets without changing other targets", async () => {
+      for (
+        const [specifier, target, expected] of [
+          ["@/lib/state.ts", "/_vf_modules/", "/_vf_modules/lib/state.js"],
+          ["@/lib/state", "/_vf_modules/", "/_vf_modules/lib/state.js"],
+          ["@/lib/state.ts?raw#x", "/_vf_modules/", "/_vf_modules/lib/state.js?raw#x"],
+          [
+            "@/lib/state.ts",
+            "/_vf_modules/_pins/on%3Asnapshot/",
+            "/_vf_modules/_pins/on%3Asnapshot/lib/state.js",
+          ],
+          ["@/lib/data.json", "/_vf_modules/", "@/lib/data.json"],
+          ["@/lib/style.css", "/_vf_modules/", "@/lib/style.css"],
+          ["@/lib/state.ts", "https://cdn.example/", "@/lib/state.ts"],
+        ]
+      ) {
+        const output = await bundleWithPlugin(
+          `export { value } from "${specifier}"; export const load = () => import("${specifier}");`,
+          { "@/": target },
+        );
+        assertEquals(output.includes(`from "${expected}"`), true, output);
+        assertEquals(output.includes(`import("${expected}")`), true, output);
+      }
+    });
+
     it("keeps explicit https imports external for browser execution", async () => {
       const output = await bundleWithPlugin(
         'import React from "https://esm.sh/react@19"; console.log(React);',
