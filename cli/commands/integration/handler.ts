@@ -9,6 +9,7 @@ import {
   createIntegrationClient,
   createIntegrationErrorContext,
   IntegrationApiError,
+  type IntegrationClientConnection,
   MAX_REMOTE_INTEGRATION_TOOL_NAME_LENGTH,
   parseIntegrationToolIdentity,
 } from "veryfront/integrations";
@@ -47,6 +48,16 @@ export interface IntegrationCommandDependencies extends IntegrationConnectDepend
   registerSignals?: typeof registerTerminationSignals;
   exit?: (code: number) => void;
 }
+function outputConnections(connections: IntegrationClientConnection[], command: string): void {
+  if (connections.length === 0) {
+    console.log(`No connections found. Run ${command} to connect.`);
+    return;
+  }
+  for (const connection of connections) {
+    console.log(`${connection.id}  ${connection.scope}  ${connection.status}`);
+  }
+}
+
 export async function handleIntegrationCommand(
   args: ParsedArgs,
   dependencies: IntegrationCommandDependencies = {},
@@ -173,7 +184,12 @@ export async function handleIntegrationCommand(
       return;
     }
     if (isJsonMode()) await outputJson(createSuccessEnvelope("integration", result));
-    else if (options.subcommand === "list" || options.subcommand === "tools") {
+    else if (options.subcommand === "connections") {
+      outputConnections(
+        (result as { connections: IntegrationClientConnection[] }).connections,
+        connectCommand(client, requireIntegrationTarget(options)),
+      );
+    } else if (options.subcommand === "list" || options.subcommand === "tools") {
       const listing = result as {
         integrations?: { name: string; description: string }[];
         tools?: { name: string; description: string }[];
