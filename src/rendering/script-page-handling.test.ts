@@ -165,6 +165,7 @@ async function renderScriptPage(
     params?: Record<string, string | string[]>;
     frontmatter?: Record<string, unknown>;
     adapter?: RuntimeAdapter;
+    config?: VeryfrontConfig;
   } = {},
 ): Promise<Awaited<ReturnType<typeof handleScriptPage>>> {
   const projectDir = await makeTempDir({ prefix: "vf-script-page-render-" });
@@ -183,7 +184,7 @@ async function renderScriptPage(
       "script-page",
       {
         mode: "production",
-        config: {} as never,
+        config: options.config ?? {} as never,
         projectDir,
         projectId: undefined,
         adapter: options.adapter ?? createScriptAdapter(),
@@ -492,6 +493,20 @@ describe("script-page-handling helpers", () => {
         ],
         "app component discovery must probe every supported extension, including .mdx and .md",
       );
+    });
+
+    it("follows the app setting", async () => {
+      for (
+        const [app, expected] of [[false, []], ["components/shell.tsx", ["shell.tsx"]]] as const
+      ) {
+        const probed: string[] = [];
+        await renderScriptPage(`export default "<main>App setting</main>";`, {
+          adapter: createProbeAdapter(probed),
+          config: { app } as VeryfrontConfig,
+        });
+        const components = probed.filter((path) => path.includes("/components/"));
+        assertEquals(components.map((path) => path.split("/").at(-1)), [...expected]);
+      }
     });
   });
 

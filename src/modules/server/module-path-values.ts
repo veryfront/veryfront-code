@@ -517,6 +517,8 @@ export class CodeValues {
   #callers = 0;
   #fixedTexts = 0;
   #context: CallContext | null = null;
+  /** Whether a parameter counts as not known, because only constants are read. */
+  #skipsCalls = false;
   readonly #fixedPicks = new Map<string, FixedPick>();
   /** The declaration at the top of the file that holds each part of the code. */
   readonly #declarations = new Map<ASTNode, ASTNode>();
@@ -597,7 +599,7 @@ export class CodeValues {
     for (const join of this.#joins) {
       if (this.#isDataCode(join)) continue;
       const parts = this.#listVariables(join);
-      passed.add(this.#inlineConstants(join));
+      for (const text of [...this.#inlineConstants(join)]) passed.add(text);
       if (passed.size > MAX_ADDRESSES) break;
       for (const calls of this.#listCallers(parts.flatMap((part) => this.#listOwners(part)))) {
         length += join.end! - join.start!;
@@ -614,29 +616,15 @@ export class CodeValues {
   }
 
   /** Write constants into an address. A value from a call needs the whole name of a file. */
-  #inlineConstants(join: ASTNode): string {
-    const fixed = this.#listFixedParts(join, []);
-    const address = this.#inlineTexts(join, fixed);
-    const isWhole = WHOLE_ADDRESS.test(address);
-    return isWhole || !fixed.some(([node]) => this.#dependsOnCall(node)) ? address : "";
-  }
-
-  /** Whether a value is made of a parameter, such as `dir` in `const { dir } = props`. */
-  #dependsOnCall(value: ASTNode): boolean {
-    const seen = new Set<ASTNode | Binding>();
-    const nodes = [value];
-    for (let node = nodes.pop(); node; node = nodes.pop()) {
-      if (seen.has(node)) continue;
-      if (++this.#steps > MAX_STEPS) return true;
-      seen.add(node);
-      nodes.push(...eachChild(node));
-      const binding = isType(node, "Identifier") && this.#isUse(node) ? this.#find(node) : null;
-      if (!binding || seen.has(binding)) continue;
-      seen.add(binding);
-      if (binding.sources.some(({ owner }) => owner)) return true;
-      nodes.push(...binding.sources.flatMap(({ value }) => value ?? []));
+  *#inlineConstants(join: ASTNode): Generator<string> {
+    this.#skipsCalls = true;
+    try {
+      yield this.#inlineTexts(join, this.#listFixedParts(join, []));
+    } finally {
+      this.#skipsCalls = false;
     }
-    return false;
+    const address = this.#inlineTexts(join, this.#listFixedParts(join, []));
+    if (WHOLE_ADDRESS.test(address)) yield address;
   }
 
   /** Write what a call passes into an address, once for each fixed name that it can choose. */
@@ -1619,7 +1607,8 @@ export class CodeValues {
   }
 
   #readOnce(node: ASTNode, name: string, read: () => Texts): Texts {
-    const key = `${this.#context?.id ?? 0} ${this.#fixedPick?.id ?? 0} ${name}`;
+    const mode = this.#skipsCalls ? "constant " : "";
+    const key = `${mode}${this.#context?.id ?? 0} ${this.#fixedPick?.id ?? 0} ${name}`;
     let known = this.#known.get(node);
     if (!known) this.#known.set(node, known = new Map());
     const found = known.get(key);
@@ -2409,6 +2398,7 @@ export class CodeValues {
     let context = this.#context;
     while (context && context.call.owner !== owner) context = context.parent;
     const found = context;
+    if (!found && this.#skipsCalls) return NOT_KNOWN;
     return found
       ? this.#readIn(found.parent, () => found.call.read(index, path))
       : this.#readIn(null, () => this.#readAllPassed(owner, index, path));

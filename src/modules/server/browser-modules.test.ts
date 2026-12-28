@@ -1060,6 +1060,34 @@ describe("browser modules", () => {
       assertEquals(found, await collectAll("", inline), code + src);
       assertEquals(found, [expected, expected, expected, expected].map((paths) => [...paths]), src);
     }
+    // Other values next to the folder do not matter, also when they depend on a call.
+    for (
+      const [code, dir] of [
+        [`const C = { dir: "widgets", format: (n) => n.toFixed(2) };`, "C.dir"],
+        [`const C = { dir: "widgets", onOpen(event) { event.stop(); } };`, "C.dir"],
+        [`const C = { dir: "widgets", View: (props) => <b>{props.id}</b> };`, "C.dir"],
+        [`const C = { dir: "widgets", columns: [{ render: (value) => value }] };`, "C.dir"],
+        [`const C = Object.freeze({ dir: "widgets", format: (n) => n + 1 });`, "C.dir"],
+        [`const { dir } = { dir: "widgets", format: (n) => n + 1 };`, "dir"],
+        [`const dir = ["widgets", (n) => n + 1][0];`, "dir"],
+      ] as const
+    ) {
+      const page = `import { useId } from "react"; export const id = useId; ${code}
+        export default ({ name }) => <script src={\`/_vf_modules/\${${dir}}/\${name}.js\`} />;`;
+      const paths = await collectPaths({ ...files, "pages/index.tsx": page });
+      assertEquals(paths, ["pages/index.tsx", ...folder], page);
+    }
+    for (const hook of ["state = useMemo(() => (VALUE), [name])", "[state] = useState(VALUE)"]) {
+      for (const [folderName, expected] of [[`"widgets"`, folder], ["props.dir", []]] as const) {
+        const page = `import { useMemo, useState } from "react";
+          const Box = (props) => { const { name } = props;
+            const ${hook.replace("VALUE", `{ dir: ${folderName}, id: name }`)};
+            return <script src={\`/_vf_modules/\${state.dir}/\${name}.js\`} />; };
+          export default ({ name }) => <Box dir="widgets" name={name} />;`;
+        const paths = await collectPaths({ ...files, "pages/index.tsx": page });
+        assertEquals(paths, ["pages/index.tsx", ...expected], page);
+      }
+    }
     for (
       const [code, src] of [
         [`const ROOT = "/_vf_modules";`, "`${ROOT}/${name}.js`"],

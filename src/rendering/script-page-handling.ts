@@ -14,7 +14,7 @@ import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/
 
 import { DEFAULT_DASHBOARD_PORT, rendererLogger } from "#veryfront/utils";
 import { rewriteNpmImports } from "#veryfront/transforms/npm-import-rewrites.ts";
-import { dirname, join } from "#veryfront/compat/path/index.ts";
+import { dirname, isAbsolute, join } from "#veryfront/compat/path/index.ts";
 import { cwd } from "#veryfront/platform/compat/process.ts";
 import { createError, RENDER_ERROR, toError } from "#veryfront/errors";
 import { flattenRouteParams } from "#veryfront/routing";
@@ -174,9 +174,14 @@ function buildPageContext(
 async function resolveAppComponentPath(
   projectDir: string,
   adapter: RuntimeAdapter,
+  configured: VeryfrontConfig["app"],
 ): Promise<string | undefined> {
-  for (const ext of APP_COMPONENT_EXTENSIONS) {
-    const candidate = join(projectDir, `components/app${ext}`);
+  if (configured === false) return undefined;
+  const paths = configured
+    ? [configured]
+    : APP_COMPONENT_EXTENSIONS.map((ext) => `components/app${ext}`);
+  for (const path of paths) {
+    const candidate = isAbsolute(path) ? path : join(projectDir, path);
     if (await adapter.fs.exists(candidate)) return candidate;
   }
   return undefined;
@@ -229,7 +234,7 @@ export async function handleScriptPage(
     } as MDXFrontmatter;
 
     const appComponentPath = await awaitAbortable(
-      resolveAppComponentPath(options.projectDir, options.adapter),
+      resolveAppComponentPath(options.projectDir, options.adapter, options.config?.app),
       signal,
     );
 
