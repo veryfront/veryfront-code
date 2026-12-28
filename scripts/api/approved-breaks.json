@@ -232,5 +232,15 @@
       "src/api/contract/api.generated#components changed": "a64052ec9f3c",
       "src/api/contract/api.generated#operations changed": "5a820c15d4b7"
     }
+  },
+  {
+    "reason": "ChatContextProvider is a component that also clears an outer Chat.Root's row context, so transcript rows under a nested provider read the nearest chat.",
+    "migration": "Pass a value typed as ChatContextValue and children; the provider no longer accepts arbitrary props.",
+    "breaks": [
+      "./chat#ChatContextProvider changed"
+    ],
+    "digests": {
+      "./chat#ChatContextProvider changed": "2c84127c01ed"
+    }
   }
 ]
