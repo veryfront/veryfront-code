@@ -188,6 +188,46 @@ describe("SnippetHandler host-execution capability", () => {
     assertNotEquals(readPath, undefined, "the granted path must reach the source read");
   });
 
+  it("serves only Markdown and MDX files that are not pages", async () => {
+    const adapter = createMockAdapter();
+    const others = [
+      "app/plan/page.mdx",
+      "app/plan/page.tsx",
+      "pages/plan.md",
+      "site/plan/page.mdx",
+      "content/routes/plan.mdx",
+      "lib/data.ts",
+      "package.json",
+      "middleware.ts",
+    ];
+    for (const file of [...others, "docs/notes.md", "elements/card.snippet.mdx"]) {
+      adapter.fs.files.set(`/project/${file}`, "# Text");
+    }
+    const handler = new SnippetHandler({
+      renderSnippet: (content: string) => Promise.resolve({ html: content, frontmatter: {} }),
+    });
+    const status = async (pathname: string) => {
+      const result = await handler.handle(new Request(`http://localhost${pathname}`), {
+        projectDir: "/project",
+        isLocalProject: true,
+        adapter,
+        config: { directories: { app: "./site", pages: "content/routes" } },
+      } as unknown as HandlerContext);
+      return result.response?.status;
+    };
+
+    for (const file of others) {
+      const encoded = `%${file.charCodeAt(0).toString(16)}${file.slice(1)}`;
+      const names = [file, `/${file}`, file.toUpperCase(), encoded, encoded.replace("%", "%25")];
+      for (const name of names) {
+        assertEquals(await status(`/@/${name}`), 404, name);
+        assertEquals(await status(`/@/docs/..%2f${name}`), 404, name);
+      }
+    }
+    assertEquals(await status("/@/docs/notes.md"), 200);
+    assertEquals(await status("/@/elements/card.snippet.mdx"), 200);
+  });
+
   it("does not serve a hidden file", async () => {
     const adapter = createMockAdapter();
     for (const file of [".notes.md", "docs/.drafts/notes.md", "components/.card.snippet.mdx"]) {
