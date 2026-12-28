@@ -90,6 +90,7 @@ import { createLayoutComponentCache } from "./layouts/utils/component-loader.ts"
 import type { PageDataResponse, RenderOptions, RenderResult } from "./orchestrator/types.ts";
 import type { HandlerContext } from "#veryfront/types";
 import type { EntityResolutionOptions } from "#veryfront/types/entities/getEntityInfo.ts";
+import { isRequestFailure } from "./query-reads.ts";
 import { isCapacityError } from "./capacity-error.ts";
 import { TimeoutError, withTimeoutThrow } from "./utils/stream-utils.ts";
 import {
@@ -1063,13 +1064,14 @@ export class Renderer {
       const controlHeaders = controlOutcome?.headers;
       if (
         isFollower && rerenderFollower &&
-        ((attachedCookies?.length ?? 0) > 0 ||
+        ((isRequestFailure(error) && !isCapacityError(error)) ||
+          (attachedCookies?.length ?? 0) > 0 ||
           (controlCookies?.length ?? 0) > 0 ||
           Object.keys(attachedHeaders ?? {}).length > 0 ||
           (typeof controlHeaders === "object" && controlHeaders !== null &&
             Object.keys(controlHeaders).length > 0))
       ) {
-        logger.debug("Rerendering follower after response-metadata-bearing render failure", {
+        logger.debug("Rerendering follower after a request-specific render failure", {
           slug,
           projectId: ctx.projectId,
         });

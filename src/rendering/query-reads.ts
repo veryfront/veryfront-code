@@ -4,11 +4,19 @@
  * @module rendering/query-reads
  */
 
+const requestFailures = new WeakSet<object>();
+
+/** Whether `getServerData` ran before the failure, so only its own request may get it. */
+export function isRequestFailure(error: unknown): boolean {
+  return typeof error === "object" && error !== null && requestFailures.has(error);
+}
+
 /** The query use of one render, or of the page data and its CSS. */
 export class QueryReads {
   private dependent = false;
   private routerWatched = false;
   private pageExpected = false;
+  private serverData = false;
 
   /** The output comes from a rendered page: without a watched router it counts as dependent. */
   expectPage(): void {
@@ -18,6 +26,24 @@ export class QueryReads {
   /** Project code got the query or the whole address. */
   markDependent(): void {
     this.dependent = true;
+  }
+
+  /** Project code got the request, or may have. */
+  markServerData(): void {
+    this.serverData = true;
+    this.dependent = true;
+  }
+
+  /** Run the work that these notes are about, and mark its failure when it is the request's own. */
+  async run<T>(work: () => Promise<T>): Promise<T> {
+    try {
+      return await work();
+    } catch (error) {
+      if (this.serverData && typeof error === "object" && error !== null) {
+        requestFailures.add(error);
+      }
+      throw error;
+    }
   }
 
   /** For `RouterProvider`: returns what to call when a component takes the query. */

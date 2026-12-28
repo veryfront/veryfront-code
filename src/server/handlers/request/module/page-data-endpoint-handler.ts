@@ -4,6 +4,7 @@ import { computeEtag, hasMatchingEtag } from "../../utils/etag.ts";
 import { ResponseBuilder } from "#veryfront/security/index.ts";
 import { getRendererForProject, type RendererAdapter } from "../../../shared/renderer-factory.ts";
 import { isCapacityError } from "#veryfront/rendering/capacity-error.ts";
+import { isRequestFailure } from "#veryfront/rendering/query-reads.ts";
 import { TimeoutError, withTimeoutThrow } from "#veryfront/rendering/utils/stream-utils.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { markRequestProfilePhase } from "#veryfront/observability";
@@ -489,10 +490,14 @@ async function resolveCachedPageData(
     const payload = await resolveUncachedPageData(resolve, cachePolicy);
     setCachedPageData(cacheKey, payload);
     return payload;
+  }).catch((error) => {
+    const isOwn = isFollower && resolveFollower && isRequestFailure(error);
+    if (isOwn && !isCapacityError(error)) return null;
+    throw error;
   });
-  // A getServerData payload belongs to the request that produced it; a
+  // A getServerData outcome belongs to the request that produced it; a
   // request that joined that flight resolves its own.
-  if (isFollower && resolveFollower && !shared.cacheable) {
+  if (shared === null || (isFollower && resolveFollower && !shared.cacheable)) {
     return await resolveUncachedPageData(resolve, cachePolicy);
   }
   return shared;

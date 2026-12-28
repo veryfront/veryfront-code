@@ -810,6 +810,10 @@ export class RenderPipeline {
         options,
       );
       if (dataResults.length > 0) options.queryReads?.markDependent();
+      // A failed function doesn't say which kind it was.
+      if (dataResults.some(({ serverData, error }) => serverData || error)) {
+        options.queryReads?.markServerData();
+      }
       const responseMetadata = this.applyFetchedDataResults(
         slug,
         dataResults,
@@ -854,6 +858,10 @@ export class RenderPipeline {
     }
     // A data function gets the whole address.
     options.queryReads?.markDependent();
+    if (
+      !options.staticDataOnly &&
+      dataJobs.some(({ mod }) => selectsServerData(mod as PageWithData, this.config.mode))
+    ) options.queryReads?.markServerData();
 
     const dataWorkerIdentity = await awaitAbortable(
       this.resolveDataWorkerIdentity(options),
@@ -1660,16 +1668,19 @@ export class RenderPipeline {
       withSpan(
         "render.page",
         async () => {
+          const queryReads = options?.queryReads ?? new QueryReads();
           const { result } = await runWithCSSCollector(() => {
-            return this.renderPageAttempt({
-              slug,
-              options,
-              timing,
-              cacheResult,
-              cacheKey,
-              shouldCache,
-              pipelineStartTime,
-            });
+            return queryReads.run(() =>
+              this.renderPageAttempt({
+                slug,
+                options: { ...options, queryReads },
+                timing,
+                cacheResult,
+                cacheKey,
+                shouldCache,
+                pipelineStartTime,
+              })
+            );
           });
           return result;
         },
@@ -1715,6 +1726,15 @@ export class RenderPipeline {
 
   /** Resolve page data for SPA client-side navigation without rendering HTML. */
   async resolvePageData(slug: string, options?: RenderOptions): Promise<PageDataResponse> {
+    const queryReads = new QueryReads();
+    return await queryReads.run(() => this.resolvePageDataAttempt(slug, queryReads, options));
+  }
+
+  private async resolvePageDataAttempt(
+    slug: string,
+    queryReads: QueryReads,
+    options?: RenderOptions,
+  ): Promise<PageDataResponse> {
     const isolatedRender = isSSRIsolationEnabled();
     setupSSRGlobals();
     const dependencyPinningSource = options?.dependencyPinningSource ??
@@ -1730,7 +1750,6 @@ export class RenderPipeline {
       ),
       options?.abortSignal,
     );
-    const queryReads = new QueryReads();
     options = {
       ...options,
       queryReads,

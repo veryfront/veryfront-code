@@ -23,6 +23,26 @@ export default function Reader({ children }) {
   const from = String(${hook}().query.utm_source ?? "nobody");
   return <div><a href={"/buy?code=" + from}>From {from}</a>{children ?? ${wrap}}</div>;
 }`;
+const visitorData = (outcome: string) =>
+  `export async function getServerData({ request }) {
+  const to = "/for-" + request.headers.get("x-visitor");
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  ${outcome}
+}`;
+/** Outcomes of server data that end the render. */
+const FAILURES: Array<[string, string]> = [
+  [
+    "redirect",
+    `${visitorData("return { redirect: { destination: to } };")}
+export default () => <p>Page</p>;`,
+  ],
+  ["error", `${visitorData("throw new Error(to);")}\nexport default () => <p>Page</p>;`],
+  [
+    "error of the page",
+    `${visitorData("return { props: { to } };")}
+export default function Page({ to }) { throw new Error(to); }`,
+  ],
+];
 const PLAIN = "export default function Page() { return <p>Plain {Math.random()}</p>; }";
 const CLIENT = '"use client";\n';
 /** Every place where a page can read the query while it renders. */
@@ -164,6 +184,38 @@ export default function Page() {
         }
       });
     });
+
+    for (const [name, page] of FAILURES) {
+      it(`gives each visitor their own outcome: ${name}, ${environment}`, async () => {
+        const files = {
+          ...LAYOUT,
+          "app/error.tsx": `"use client";
+export default function Failed({ error }) { return <p>Failed {error.message}</p>; }`,
+          "app/list/page.tsx": page,
+        };
+        const site = { name: "outcome", router: "app", environment, files } as const;
+        await withStoredSite(site, async (request) => {
+          for (const address of ["/list", "/_veryfront/page-data/list.json"]) {
+            // The visits start together, first with a left-out param and then without.
+            await Promise.all(["one", "two", "three"].map(async (visitor, index) => {
+              const response = await request(
+                address + (index === 0 ? "?utm_source=a" : ""),
+                "GET",
+                {
+                  "x-visitor": visitor,
+                },
+              );
+              const seen = (response.headers.get("location") ?? "") + await response.text();
+              for (const other of ["one", "two", "three"]) {
+                if (other === visitor) continue;
+                assertEquals(seen.includes(`for-${other}`), false, `${address}: ${visitor}`);
+              }
+              if (address === "/list") assertStringIncludes(seen, `for-${visitor}`);
+            }));
+          }
+        });
+      });
+    }
 
     it(`gives every param to a page with server data: ${environment}`, async () => {
       const files = { ...LAYOUT, "app/list/page.tsx": SERVER };
