@@ -329,13 +329,35 @@ describe("browser modules", () => {
           [`export const metadata = { scripts: [{ type: "module", ${content} }] };`, true] as const
         ),
         [`const s = {}; s.content = ${text}; export const metadata = { scripts: [s] };`, true],
-        [`export const scripts = [{ content: "" }, "import '@/lib/start.js'"];`, false],
+        [`const start = ${text}; export const metadata = { scripts: [{ content: start }] };`, true],
+        [`const el = document.createElement("script"); el.textContent = ${text};`, true],
         [`export const example = ${script};`, false],
+        [
+          `const sample = ${text}; export const metadata = { scripts: [{ content: "" }], sample };`,
+          false,
+        ],
+        [`export const scripts = [{ content: "sample" }]; export const sample = ${text};`, false],
         [`export const scripts = ["import '@/lib/start.js'"];`, false],
       ] as const
     ) {
       const paths = await collectPaths({ "pages/index.ts": code, "lib/start.ts": `export {};` });
       assertEquals([code, paths.includes("lib/start.ts")], [code, listed]);
+    }
+  });
+
+  it("counts an address without a folder as a computed import", async () => {
+    for (
+      const [code, expected] of [
+        [`const root = "/_vf_modules"; export default ({ a }) => a(root) + root + "/a.js";`, true],
+        ["export default ({ path }) => `/_vf_modules${path}`;", true],
+        [`export default () => "Files under /_vf_modules are modules";`, false],
+      ] as const
+    ) {
+      const { paths, hasComputedImport } = await collect({
+        "pages/index.ts": code,
+        "lib/start.ts": `export {};`,
+      });
+      assertEquals([code, [...paths], hasComputedImport], [code, ["pages/index.ts"], expected]);
     }
   });
 

@@ -96,10 +96,15 @@ const HTML_SCRIPT = /<script\b/gi;
 const HTML_SCRIPT_END = /<\\?\/script/gi;
 /** A compiled script element, up to its properties. */
 const JSX_SCRIPT = /["'`]script["'`]\s*,\s*(?=\{)/g;
-/** The text of an inline script in page metadata, such as `scripts: [{ content: "..." }]`. */
-const METADATA_SCRIPT_TEXT = /\bcontent["']?\s*[:=]\s*/g;
+/** Text of a script in page metadata, or of one that code creates. */
+const SCRIPT_TEXT = /\b(?:content|textContent|innerHTML)["']?\s*[:=]\s*/g;
+const STRING_LITERAL = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/gs;
+const IDENTIFIER = /[A-Za-z_$][\w$]*/g;
+const ASSIGNMENT = /(?<![\w$.])([A-Za-z_$][\w$]*)\s*=(?![=>])\s*/g;
 /** How much is searched for imports when the end of such a text is not found. */
 const MAX_UNREAD_SCRIPT_LENGTH = 10_000;
+/** The start of a module address without a folder, as in `const root = "/_vf_modules"`. */
+const MODULE_ROOT_TEXT = /["'`]\/_vf_modules(?:["'`]|\\?\$\{)/;
 /** The MDX compiler refuses these files, so the browser cannot load them either. */
 const MDX_LIMIT_ERROR = /\bMDX (?:source|document) exceeds \d+ (?:characters|nodes)\b/;
 /** The fixed start of `import(`../widgets/${name}.js`)` or `import("../widgets/" + name)`. */
@@ -375,7 +380,7 @@ type Addresses = Pick<FileImports, "addresses" | "addressPatterns">;
 function sortAddresses(
   code: string,
   found: readonly (readonly [address: string, end: number])[],
-): Addresses {
+): { addresses: string[]; addressPatterns: string[] } {
   const addresses: string[] = [];
   const addressPatterns: string[] = [];
   for (const [address, end] of found) {
@@ -400,7 +405,10 @@ function sortAddresses(
 function findModuleAddresses(text: string): Addresses {
   const found = [...text.matchAll(MODULE_ADDRESS)]
     .map(({ 0: address, index }) => [address, index + address.length] as const);
-  return sortAddresses(text, found);
+  const addresses = sortAddresses(text, found);
+  // Code adds the rest of the address, so it can be any file.
+  if (MODULE_ROOT_TEXT.test(text)) addresses.addressPatterns.push(MODULE_ROOT + COMPUTED_PART);
+  return addresses;
 }
 
 function joinAddresses(a: Addresses, b: Addresses): Addresses {
@@ -431,14 +439,13 @@ function findObjectEnd(code: string, start: number): number {
   return start;
 }
 
-/** Find the text of inline scripts in page metadata, also when a constant holds them. */
-function findMetadataScripts(code: string): Range[] {
-  if (!/\bscripts\b/.test(code)) return [];
-  const texts: Range[] = [];
+/** Find the values that follow each match of a pattern. */
+function findValues(code: string, pattern: RegExp, accepts?: (name: string) => boolean): Range[] {
+  const values: Range[] = [];
   let searched = 0;
   let isReadable = true;
-  for (const { 0: match, index } of code.matchAll(METADATA_SCRIPT_TEXT)) {
-    if (index < searched) continue;
+  for (const { 0: match, 1: name, index } of code.matchAll(pattern)) {
+    if (index < searched || (accepts && !accepts(name!))) continue;
     const start = index + match.length;
     // One value without an end is enough to know that later ones cannot be read whole either.
     let end = isReadable ? findExpressionEnd(code, start) : null;
@@ -446,10 +453,20 @@ function findMetadataScripts(code: string): Range[] {
       isReadable = false;
       end = Math.min(code.length, start + MAX_UNREAD_SCRIPT_LENGTH);
     }
-    texts.push([start, end]);
+    values.push([start, end]);
     searched = end;
   }
-  return texts;
+  return values;
+}
+
+/** Find the values of the names that scripts use, as in `const start = "..."`. */
+function findNamedValues(code: string, scripts: readonly Range[]): Range[] {
+  const names = new Set<string>();
+  for (const [start, end] of scripts) {
+    const used = code.slice(start, end).replace(STRING_LITERAL, " ").match(IDENTIFIER) ?? [];
+    for (const name of used) names.add(name);
+  }
+  return names.size === 0 ? [] : findValues(code, ASSIGNMENT, (name) => names.has(name));
 }
 
 /** The end of the value that starts at `start`. Null when a quote or bracket is not closed. */
@@ -491,7 +508,8 @@ function findScripts(code: string): Range[] {
     scripts.push([start, end]);
     searched = end;
   }
-  return [...scripts, ...findMetadataScripts(code)];
+  if (/\bscripts\b|["'`]script["'`]/.test(code)) scripts.push(...findValues(code, SCRIPT_TEXT));
+  return [...scripts, ...findNamedValues(code, scripts)];
 }
 
 /** Check positions against ranges. Positions must be given in increasing order. */
