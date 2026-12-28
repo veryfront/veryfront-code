@@ -8,6 +8,7 @@ import {
   isControlPlaneRuntimeCapabilitiesRequest,
   isSignedControlPlaneDispatch,
 } from "#veryfront/channels/control-plane.ts";
+import { isProjectRunExecutionRoute } from "#veryfront/channels/control-plane-routes.ts";
 import { getHostEnv } from "#veryfront/platform/compat/process.ts";
 import {
   INGRESS_API_TOKEN_HEADER,
@@ -492,6 +493,7 @@ export async function resolveProjectRuntimeContext(
       adapterRes.configOutcome !== "deferred"
     ? await deriveProjectCspOrigins({
       signal: input.req.signal,
+      singleUseCredential: isProjectRunExecutionRoute(input.req.method, input.url.pathname),
       adapter: adapterRes.adapter,
       projectSlug: projectRes.projectSlug,
       projectId: projectRes.projectId,
@@ -763,6 +765,8 @@ export async function deriveProjectCspOrigins(args: {
   releaseId: string | undefined;
   branch: string | null | undefined;
   environmentName: string | undefined;
+  /** See `ProjectContextOptions.singleUseCredential`. */
+  singleUseCredential?: boolean;
 }): Promise<SecurityConfig["derivedCsp"]> {
   // Each early return below is indistinguishable, from the served header, from
   // a project that references no external origins. Naming which one fired is
@@ -851,6 +855,7 @@ export async function deriveProjectCspOrigins(args: {
         releaseId: args.releaseId ?? null,
         branch: args.branch ?? null,
         environmentName: args.environmentName ?? null,
+        ...(args.singleUseCredential ? { singleUseCredential: true } : {}),
       },
     ) as SecurityConfig["derivedCsp"];
   } catch (error) {

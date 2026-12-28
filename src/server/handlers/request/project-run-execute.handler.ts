@@ -105,6 +105,7 @@ import {
   type SchemaValidationError,
 } from "#veryfront/schemas/validation-errors.ts";
 import { CONTROL_PLANE_RUNS_PATH_PREFIX } from "#veryfront/channels/control-plane.ts";
+import { CONTROL_PLANE_RUN_EXECUTE_PATH } from "#veryfront/channels/control-plane-routes.ts";
 import {
   requireHostPrivateApiHttps,
   resolveHostOwnedSourceApiBaseUrl,
@@ -322,7 +323,6 @@ const RunStopTimeout = AbortSignal.timeout;
 const RunStopAddListener = EventTarget.prototype.addEventListener;
 const ResponsePrototypeJson = Response.prototype.json;
 
-const EXECUTE_PATH_REGEX = /^\/api\/control-plane\/runs\/([^/]+)\/execute$/;
 const DEFAULT_WORKFLOW_STATUS_POLL_INTERVAL_MS = 100;
 const DEFAULT_WORKFLOW_STATUS_TIMEOUT_MS = 15 * 60 * 1_000;
 /** How long a durable run may read `waiting` on no record before a backend without event waits is blamed. */
@@ -1014,7 +1014,7 @@ function parseResumeSignal(
 const capturedArtifactJsonStringify = JSON.stringify.bind(JSON);
 
 function getRunId(pathname: string): string | null {
-  return EXECUTE_PATH_REGEX.exec(pathname)?.[1] ?? null;
+  return CONTROL_PLANE_RUN_EXECUTE_PATH.exec(pathname)?.[1] ?? null;
 }
 
 /** A failure's message, read without the live global Error; never throws. */
