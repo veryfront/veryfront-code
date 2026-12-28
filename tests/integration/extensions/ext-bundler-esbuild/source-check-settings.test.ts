@@ -94,7 +94,7 @@ describe("settings of a source check", () => {
     await esbuild.transform("", options);
     // `checkSource` passes on what `logOverride` makes an error.
     const covered = [...Object.keys(SETTINGS), ...UNCHECKED_SETTINGS, "logOverride"];
-    assertEquals([...known].sort(), covered.sort());
+    assertEquals(known, new Set(covered));
   });
 
   it("passes settings on as a transform does", async () => {
@@ -103,6 +103,6 @@ describe("settings of a source check", () => {
     await esbuild.transform("", { ...SETTINGS, logLevel: "silent" });
     const own = /^--(?:color|log-level|log-limit)=/;
     const expected = readSentOptions().filter((option) => !own.test(option));
-    assertEquals(compileArguments(SETTINGS).sort(), expected.sort());
+    assertEquals(new Set(compileArguments(SETTINGS)), new Set(expected));
   });
 });

@@ -97,11 +97,10 @@ export interface CheckOptions {
  * The settings of a transform that a check leaves out. They decide how the
  * output and the messages look, but not whether a file has an error.
  */
-export const UNCHECKED_SETTINGS: ReadonlySet<string> = new Set([
-  ...["absPaths", "color", "logLevel", "logLimit", "sourcefile"],
-  ...["banner", "charset", "footer", "legalComments", "lineLimit", "mangleCache"],
-  ...["sourceRoot", "sourcemap", "sourcesContent"],
-]);
+export const UNCHECKED_SETTINGS: ReadonlySet<string> = new Set(
+  ("absPaths color logLevel logLimit sourcefile banner charset footer legalComments lineLimit " +
+    "mangleCache sourceRoot sourcemap sourcesContent").split(" "),
+);
 
 function longestLine(code: string): number {
   let longest = 0;
@@ -213,7 +212,8 @@ export function compileArguments(options: Readonly<Record<string, unknown>>): st
   for (const [key, name] of [["mangleProps", "mangle-props"], ["reserveProps", "reserve-props"]]) {
     const pattern = options[key!];
     if (!(pattern instanceof RegExp)) continue;
-    args.push(`--${name}=${pattern.flags && `(?${pattern.flags})`}${pattern.source}`);
+    const flags = pattern.flags && `(?${pattern.flags})`;
+    args.push(`--${name}=${flags}${pattern.source}`);
   }
   const { drop, dropLabels, mangleQuoted, pure } = options;
   if (mangleQuoted !== undefined) args.push(`--mangle-quoted=${mangleQuoted}`);
