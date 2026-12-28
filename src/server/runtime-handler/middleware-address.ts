@@ -66,24 +66,9 @@ export function normalizeReferer(headers: Headers): void {
 }
 
 /**
- * Whether the query names an address or a part of the path, for example a page to go
- * back to. The text is read as the path of a redirect would be.
- */
-function isAddressInQuery(url: URL): boolean {
-  const segments = new Set(normalizePath(url.pathname).split("/"));
-  for (const text of [...url.searchParams].flat()) {
-    if (text.includes("/") || text.includes("\\")) return true;
-    const segment = text.replace(/[\t\r\n]/g, "").trim().replace(/^https?:/i, "");
-    const { pathname } = new URL(`http://localhost/${segment}`);
-    if (segment !== "" && segments.has(normalizePath(pathname).slice(1))) return true;
-  }
-  return false;
-}
-
-/**
  * Whether middleware wants the page at the address that was requested, for example
- * with a slash. The redirect starts from the address that middleware saw. The scheme can
- * differ behind a proxy, and middleware may leave out a query that names no address.
+ * with a slash. The redirect starts from the address that middleware saw and keeps
+ * the query. The scheme can differ behind a proxy.
  */
 function asksForRequestedAddress(
   response: Response | undefined,
@@ -99,10 +84,8 @@ function asksForRequestedAddress(
   if (!URL.canParse(location, pageAddress)) return false;
   const target = new URL(location, pageAddress);
   const requested = new URL(request.url);
-  const isSameQuery = target.search === requested.search ||
-    (target.search === "" && !isAddressInQuery(requested));
   return target.host === requested.host && target.pathname === requested.pathname &&
-    isSameQuery &&
+    target.search === requested.search &&
     target.username === "" && target.password === "";
 }
 

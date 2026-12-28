@@ -25,8 +25,8 @@ Check your root `middleware.ts` if it does one of these:
   `c.get("originalUrl")`.
 - It uses up a one-time token or handles a form, and then redirects `/guide` to
   `/guide/`. Put the redirect first, because middleware runs twice for `/guide/`.
-- It redirects `/guide` to `/guide/` with a fixed host name. Build the redirect from
-  `c.request.url`.
+- It redirects `/guide` to `/guide/` without the query or with a fixed host name.
+  Build the redirect from `c.request.url`, so that the query stays.
 
 Other redirects from `/guide` to `/guide/` keep working. API routes still get
 the requested address.

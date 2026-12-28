@@ -239,12 +239,13 @@ for (const [place, run] of [["the server", inServer], ["the project worker", inW
       }
     });
 
-    it("is the requested one when middleware adds the slash without the query", async () => {
+    it("stays the page's own when middleware adds the slash without the query", async () => {
       const dropQuery: MiddlewareHandler = (c, next) => {
         const path = pathOf(c.request.url);
         return path.endsWith("/") ? next() : c.redirect(`${path}/`, 308);
       };
-      assertEquals(await open(dropQuery, "/search/?q=x"), [200, "page /search/"]);
+      assertEquals((await open(dropQuery, "/search/?q=x"))[0], 308);
+      assertEquals(await open(dropQuery, "/search/"), [200, "page /search/"]);
     });
 
     it("is the requested one when middleware adds the slash to the last segment", async () => {
