@@ -51,11 +51,23 @@ describe("integration CLI envelopes", () => {
         },
       });
       assertEquals(output.length, 1);
-      const envelope = JSON.parse(output[0]!);
-      assertEquals(envelope.success, false);
-      assertEquals(envelope.data, result);
-      assertEquals(envelope.error.context, undefined);
-      assertEquals(envelope.next_step, undefined);
+      assertEquals(
+        output[0],
+        JSON.stringify(
+          {
+            success: false,
+            command: "integration",
+            error: {
+              code: "INTEGRATION_TOOL_ERROR",
+              slug: "integration-tool-error",
+              message: "The integration tool returned an error.",
+            },
+            data: result,
+          },
+          null,
+          2,
+        ),
+      );
       assertEquals([calls, disposed, exit], [1, 1, 1]);
     } finally {
       console.log = prior;
@@ -63,15 +75,66 @@ describe("integration CLI envelopes", () => {
     }
   });
   for (const json of [true, false]) {
-    for (const slug of ["provider-not-connected", "provider-unavailable"]) {
-      it(`adds a connect next step only for provider-not-connected (${slug}, json=${json})`, async () => {
+    for (
+      const { slug, detail, expectedCondition, toolResult, expectedContent } of [
+        {
+          slug: undefined,
+          detail: undefined,
+          expectedCondition: undefined,
+          toolResult: { content: [{ type: "text", text: "Tool failed" }] },
+          expectedContent: "Tool failed",
+        },
+        {
+          slug: "provider-not-connected",
+          detail: "Connect \x1b[31mGitHub\x1b[0m first.\r\nUse your account.\x00",
+          expectedCondition: "provider-not-connected: Connect GitHub first. Use your account.",
+          toolResult: {
+            content: [
+              { type: "text", text: "Connect GitHub first.\r\nUse your account." },
+              { type: "text", text: "\x1b[31mTool failed\x1b[0m\x00" },
+            ],
+          },
+          expectedContent: "Tool failed",
+        },
+        {
+          slug: "provider-unavailable",
+          detail: undefined,
+          expectedCondition: "provider-unavailable",
+          toolResult: {
+            content: [{ type: "text", text: '{"error":"Service unavailable"}' }],
+            structuredContent: { error: "Service unavailable" },
+          },
+          expectedContent: "error: Service unavailable",
+        },
+        {
+          slug: undefined,
+          detail: undefined,
+          expectedCondition: undefined,
+          toolResult: { content: [], structuredContent: { error: "\x1b[31mUnavailable\x1b[0m" } },
+          expectedContent: "error: Unavailable",
+        },
+        {
+          slug: undefined,
+          detail: undefined,
+          expectedCondition: undefined,
+          toolResult: { content: [] },
+          expectedContent: undefined,
+        },
+      ]
+    ) {
+      it(`renders tool errors with the appropriate recovery hint (${slug ?? expectedContent ?? "empty"}, json=${json})`, async () => {
         const output: string[] = [];
         const prior = console.log;
         let calls = 0, disposed = 0, exit = 0;
+        const condition = slug ? { slug, status: 401, retryable: false } : undefined;
         const result = {
           status: "tool_error",
-          condition: { slug, status: 401, retryable: false },
-          result: { content: [{ type: "text", text: "Tool failed" }], isError: true },
+          result: {
+            ...toolResult,
+            isError: true,
+            ...(condition && detail ? { _meta: { condition: { ...condition, detail } } } : {}),
+          },
+          ...(condition ? { condition } : {}),
         };
         console.log = (value) => output.push(String(value));
         setJsonMode(json);
@@ -103,8 +166,10 @@ describe("integration CLI envelopes", () => {
               exit = code;
             },
           });
-          assertEquals(output.length, 1);
-          assertEquals(JSON.parse(output[0]!), {
+          const nextStep = slug === "provider-not-connected"
+            ? "veryfront integration connect github --project explicit"
+            : undefined;
+          const envelope = {
             success: false,
             command: "integration",
             error: {
@@ -113,10 +178,16 @@ describe("integration CLI envelopes", () => {
               message: "The integration tool returned an error.",
             },
             data: result,
-            ...(slug === "provider-not-connected"
-              ? { next_step: "veryfront integration connect github --project explicit" }
-              : {}),
-          });
+            ...(nextStep ? { next_step: nextStep } : {}),
+          };
+          assertEquals(
+            output.join("\n"),
+            json
+              ? JSON.stringify(envelope, null, 2)
+              : [envelope.error.message, expectedCondition, expectedContent, nextStep].filter(
+                Boolean,
+              ).join("\n"),
+          );
           assertEquals([calls, disposed, exit], [1, 1, 1]);
         } finally {
           console.log = prior;

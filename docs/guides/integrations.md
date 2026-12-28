@@ -433,8 +433,9 @@ with its ID, scope (`user` or `project`), and status (`connected`, `expired`, or
 Use `--json` for the complete connection rows, including connection generation IDs.
 
 Without `--json`, a successful `integration call` prints readable fields,
-record rows, and text content. Use `--json` to retain the complete result envelope
-for scripts.
+record rows, and text content. A failed call prints the error message, available
+condition details, tool error content, and a recovery command when one is available. Use `--json` to
+retain the complete result envelope for scripts.
 
 To avoid shell quoting, save the JSON object in a UTF-8 file named
 `args.json`.
