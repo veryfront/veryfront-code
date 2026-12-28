@@ -201,9 +201,14 @@ export function loadHandlerModule(options: LoadHostModuleOptions): Promise<APIRo
  * Build an API route without importing or evaluating project code in the host
  * realm. Shared runtimes pass this immutable source snapshot to the project
  * worker, which rehashes and evaluates it under tenant-scoped permissions.
+ * Only the API request handler opts into typed size diagnostics. Other project
+ * work keeps the generic build error and the module-naming loader log.
  */
-export function prepareHandlerModule(options: LoadModuleOptions): Promise<PreparedWorkerModule> {
-  return prepareWorkerModule(options, "route");
+export function prepareHandlerModule(
+  options: LoadModuleOptions,
+  diagnostics: { reportSizeError?: boolean } = {},
+): Promise<PreparedWorkerModule> {
+  return prepareWorkerModule(options, "route", {}, diagnostics.reportSizeError);
 }
 
 /**
@@ -323,6 +328,7 @@ function prepareWorkerModule(
   options: LoadModuleOptions,
   kind: keyof typeof PREPARED_MODULE_LABELS,
   render: RenderBuildOptions = {},
+  reportSizeError = false,
 ): Promise<PreparedWorkerModule> {
   return withSpan(
     PREPARED_MODULE_SPANS[kind],
@@ -360,7 +366,7 @@ function prepareWorkerModule(
         );
         const bytes = new TextEncoder().encode(source);
         if (bytes.byteLength > MAX_WORKER_MODULE_SOURCE_BYTES) {
-          if (kind === "route") throw new PreparedHandlerSizeError(bytes.byteLength);
+          if (reportSizeError) throw new PreparedHandlerSizeError(bytes.byteLength);
           throw new TypeError(
             `Prepared ${label} exceeds the ${MAX_WORKER_MODULE_SOURCE_BYTES}-byte worker limit`,
           );

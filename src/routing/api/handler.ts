@@ -729,7 +729,7 @@ export class APIRouteHandler {
               modulePath,
               adapter,
               config: this.config ?? undefined,
-            });
+            }, { reportSizeError: true });
             const prepared: LoadedRoute = Object.freeze({ kind: "isolated", module });
             if (generation === this.cacheGeneration) this.routeCache.set(cacheKey, prepared);
             return { route: prepared, errorMessage: null };

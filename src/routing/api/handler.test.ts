@@ -2207,6 +2207,13 @@ describe("APIRouteHandler", () => {
         assertEquals(preview.headers.get("cache-control"), "no-store");
         assert(messages.includes(body), JSON.stringify(messages));
 
+        const [concurrentPreview, concurrentProduction] = await Promise.all([
+          handler.handle(request(), { ...ctx, resolvedEnvironment: "preview" }),
+          handler.handle(request(), { ...ctx, resolvedEnvironment: "production" }),
+        ]);
+        assertEquals(await concurrentPreview?.text(), body);
+        assertEquals(await concurrentProduction?.text(), "Handler not found");
+
         for (
           const context of [
             ctx,
