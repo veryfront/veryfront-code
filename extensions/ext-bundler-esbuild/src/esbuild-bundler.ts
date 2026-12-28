@@ -782,7 +782,12 @@ function mapOptions(
   const mapped: Record<string, unknown> = { ...rest };
   const pluginDisposals = createPluginDisposalBarrier(scope);
   const shortLines = new ShortLines(options, () => getEsbuildCommand(esbuild));
-  const runInOperationScope = <T>(callback: () => T): T => operationScopes.run(scope, callback);
+  // esbuild answers every build from one long-lived process, whose messages
+  // arrive in the context of the build that started it. Plugins run in the
+  // context of their own build instead.
+  const runInBuildContext = AsyncLocalStorage.snapshot();
+  const runInOperationScope = <T>(callback: () => T): T =>
+    runInBuildContext(() => operationScopes.run(scope, callback));
   mapped.plugins = [
     ...(plugins ?? []).map((plugin) =>
       toEsbuildPlugin(
