@@ -2483,9 +2483,8 @@ function dropUnusedModuleScopeBindings(
       const runsCode = !isInert(declarator ?? statement, isBinding) ||
         String(statement.kind).endsWith("using");
       if (!mayMatter(decl) || !runsCode) continue;
-      if (
-        names.some((name) => hookClosure.has(name)) && !names.some((name) => referenced.has(name))
-      ) {
+      const isUsed = (name: string): boolean => referenced.has(name) || pinned.has(name);
+      if (names.some((name) => hookClosure.has(name)) && !names.some(isUsed)) {
         kept.push(...names);
       }
       for (const name of names) referenced.add(name);
@@ -2509,7 +2508,8 @@ function dropUnusedModuleScopeBindings(
       nameRegistrations,
     );
     if (removedDecls.length === 0) {
-      hooks.onKeptSetup(kept);
+      // Code that is built from text can read any of them.
+      if (!referenced.has("eval")) hooks.onKeptSetup(kept);
       return current;
     }
 
@@ -2985,7 +2985,9 @@ function takePlainHooks(statement: Node, locals: Set<string>, source: string): H
       const name = nodeName(declarator.id);
       const fn = functionInitializer(declarator);
       if (name && fn && locals.has(name)) {
-        take(fn, name, `() => { throw new Error("server-only"); }`);
+        // A type can follow a function expression, but not an arrow function.
+        const head = fn.type === "FunctionExpression" ? "function ()" : "() =>";
+        take(fn, name, `${head} { throw new Error("server-only"); }`);
       }
     }
   }

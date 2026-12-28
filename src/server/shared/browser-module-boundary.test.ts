@@ -225,7 +225,11 @@ export default function Page() { return new Shop().open(); }`;
         ],
         [
           "export const getServerData = (async function () { return read(); }) satisfies Loader;",
-          `export const getServerData = (() => { throw new Error("server-only"); }) satisfies Loader;`,
+          `export const getServerData = (function () { throw new Error("server-only"); }) satisfies Loader;`,
+        ],
+        [
+          "export const getServerData = async function () { return read(); } satisfies Loader;",
+          `export const getServerData = function () { throw new Error("server-only"); } satisfies Loader;`,
         ],
         [
           "function load() { return read(); }\nexport { load as getServerData };",
@@ -302,6 +306,21 @@ export default function Page() { return shown; }`,
       await stripServerFunctions(
         "const limit = 5;\nexport function getServerData() { return limit; }",
         "app/plain.tsx",
+      );
+      await stripServerFunctions(
+        `/** @jsxRuntime classic @jsx h */
+import { make } from "./setup.ts";
+const h = make();
+export function getServerData() { return h; }
+export default function Page() { return <p />; }`,
+        "app/factory.tsx",
+      );
+      await stripServerFunctions(
+        `import { make } from "./setup.ts";
+const h = make();
+export function getServerData() { return h; }
+export const run = (code: string) => eval(code);`,
+        "app/text.tsx",
       );
     } finally {
       unsubscribe();
