@@ -26,9 +26,20 @@ function input(path: string, overrides: Partial<IsolatedRenderSupportInput> = {}
     adapter: createMockAdapter(),
     config: undefined,
     options: {},
-    hasClientPageIsland: () => Promise.resolve(false),
     ...overrides,
   } as unknown as IsolatedRenderSupportInput;
+}
+
+/** An adapter whose file lookups fail, as the App component's lookup needs one. */
+function failingAdapter(onLookup: () => void) {
+  const adapter = createMockAdapter();
+  const lookup = () => {
+    onLookup();
+    return Promise.reject(new Error("unreadable project"));
+  };
+  adapter.fs.exists = lookup;
+  adapter.fs.stat = lookup;
+  return adapter;
 }
 
 describe("isolated render readiness census", () => {
@@ -67,7 +78,6 @@ describe("isolated render readiness census", () => {
         dependencyPinningCacheKey: "on:1",
         dependencyPinningDependencies: { react: "18.3.1" },
       },
-      hasClientPageIsland: () => Promise.resolve(true),
     }));
     assertEquals(logged[0]?.context, {
       isolatedRenderReady: false,
@@ -76,7 +86,6 @@ describe("isolated render readiness census", () => {
         "frontmatter layouts",
         "MDX layouts",
         REACT_18,
-        "client page islands",
       ],
     });
   });
@@ -84,7 +93,7 @@ describe("isolated render readiness census", () => {
   it("keeps the features found before a check that fails", async () => {
     await noteIsolatedRenderReadiness(input("app/page.tsx", {
       nestedLayouts: [{ kind: "mdx", path: "app/layout.mdx" }] as unknown as LayoutItem[],
-      hasClientPageIsland: () => Promise.reject(new Error("unreadable layout")),
+      adapter: failingAdapter(() => {}),
     }));
     assertEquals(logged[0]?.context?.isolatedRenderBlockers, ["MDX layouts"]);
   });
@@ -137,9 +146,6 @@ describe("the first isolated render blocker", () => {
         dependencyPinningCacheKey: "on:1",
         dependencyPinningDependencies: { react: "18.3.1" },
       },
-    }],
-    ["client page islands", "pages/index.tsx", {
-      hasClientPageIsland: () => Promise.resolve(true),
     }],
   ];
   for (const [feature, path, overrides] of cases) {
@@ -197,13 +203,9 @@ describe("the first isolated render blocker", () => {
   });
 
   it("stops at the first feature, without running the later checks", async () => {
-    let planned = 0;
-    await firstIsolatedRenderBlocker(input("app/page.mdx", {
-      hasClientPageIsland: () => {
-        planned++;
-        return Promise.resolve(false);
-      },
-    }));
-    assertEquals(planned, 0);
+    let lookups = 0;
+    const adapter = failingAdapter(() => lookups++);
+    await firstIsolatedRenderBlocker(input("app/page.mdx", { adapter }));
+    assertEquals(lookups, 0);
   });
 });

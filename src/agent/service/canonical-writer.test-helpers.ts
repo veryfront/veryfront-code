@@ -1,4 +1,5 @@
 import { assertEquals } from "#veryfront/testing/assert.ts";
+import { boundJwtHeader, RUN_EVENTS_BINDING } from "./token-binding.test-helpers.ts";
 import writerContract from "../../../tests/fixtures/contracts/api-run-event-writer-jwt-payload.json" with {
   type: "json",
 };
@@ -24,8 +25,10 @@ export async function runCanonicalWriterProgram(
       "",
     );
   const json = (value: unknown) => encode(new TextEncoder().encode(JSON.stringify(value)));
+  // The API stamps every run event writer token with the run events binding.
   const claims = {
     ...writerContract.payload,
+    aud: RUN_EVENTS_BINDING.audience,
     projectId: "00000000-0000-4000-8000-000000000005",
     runId: "run-1",
     agentId: "builder",
@@ -33,7 +36,7 @@ export async function runCanonicalWriterProgram(
     iat: Math.floor(Date.now() / 1000),
     exp: Math.floor(Date.now() / 1000) + 3600,
   };
-  const signingInput = json({ alg: "RS256", typ: "JWT" }) + "." + json(claims);
+  const signingInput = json(boundJwtHeader(RUN_EVENTS_BINDING)) + "." + json(claims);
   const token = signingInput + "." +
     encode(
       new Uint8Array(

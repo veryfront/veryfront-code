@@ -7,10 +7,11 @@
  * layout modules and renders the React tree. No page or layout module is
  * imported in the host realm on this path.
  *
- * It supports TSX/JSX pages with TSX layouts, the App Router's `loading` and
- * `error` components, the framework's React components, `react-dom` and npm packages that need no
- * React of their own. Anything else is refused with a typed 503
- * naming the missing feature: a page is never rendered on the host instead.
+ * It supports TSX/JSX pages, client pages included, with TSX layouts, the App
+ * Router's `loading` and `error` components, the framework's React components,
+ * `react-dom` and npm packages that need no React of their own. Anything else
+ * is refused with a typed 503 naming the missing feature: a page is never
+ * rendered on the host instead.
  *
  * @module rendering/orchestrator/isolated-page-render
  */
@@ -29,6 +30,7 @@ import {
   prepareRenderModule,
 } from "#veryfront/routing/api/module-loader/loader.ts";
 import {
+  ISOLATED_CLIENT_LAYOUTS_KEY,
   ISOLATED_ERROR_KEY,
   ISOLATED_LAYOUT_PROPS_KEY,
   ISOLATED_LOADING_KEY,
@@ -72,7 +74,7 @@ export interface IsolatedPageRenderInput {
   nestedLayouts: LayoutItem[];
   /** Render options with data props and params merged, as the host uses them. */
   options: RenderOptions;
-  /** `options` plus the serialized layout data the hydration payload carries. */
+  /** `options` plus the layout data and client page the hydration payload carries. */
   hydrationOptions?: RenderOptions;
   layoutDataMap: Map<string, Record<string, unknown>>;
   resolvedParams: Record<string, string | string[]>;
@@ -181,6 +183,10 @@ export function renderPageInProjectWorker(
     // The loading component is the fallback around all of them.
     const layoutPaths = [...input.nestedLayouts].reverse().map((layout) => layout.componentPath!);
     const wrapperPaths = loadingPath ? [...layoutPaths, loadingPath] : layoutPaths;
+    // Every layout of a client page that hydrates is inside those that do not.
+    const clientPage = input.hydrationOptions?.clientPageIsland;
+    const clientPaths = new Set(clientPage?.clientLayoutPaths);
+    const clientLayoutCount = layoutPaths.filter((path) => clientPaths.has(path)).length;
     // One module holds the page and its layouts, so modules they share
     // (a context a layout provides and the page reads) exist once.
     const build = async (modulePath: string): Promise<PreparedRenderModule> => {
@@ -224,6 +230,7 @@ export function renderPageInProjectWorker(
           ...props,
           [ISOLATED_LAYOUT_PROPS_KEY]: wrapperPaths.map((path) => layoutData.get(path) ?? {}),
           [ISOLATED_LOADING_KEY]: loadingPath !== undefined,
+          ...(clientPage ? { [ISOLATED_CLIENT_LAYOUTS_KEY]: clientLayoutCount } : {}),
         },
         render: pageRenderContext(input),
         signal,

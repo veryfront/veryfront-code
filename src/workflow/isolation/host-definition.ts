@@ -46,6 +46,7 @@ import {
 } from "./protocol.ts";
 
 export interface WorkflowCallOptions {
+  call: WorkflowCallKind;
   /** Aborted when the caller no longer needs the answer. */
   signal?: AbortSignal;
   /** The context of a tool call. It holds the run's credential, so it must stay in this process. */
@@ -447,6 +448,7 @@ class DescriptionReader {
       };
       assertCallRequestSize(request);
       const reply = await this.send(request, {
+        call,
         ...(signal ? { signal } : {}),
         ...(call === "tool" ? { toolContext: args[1] as ToolExecutionContext } : {}),
       });

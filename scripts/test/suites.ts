@@ -246,6 +246,7 @@ const PROCESS_ISOLATED_TEST_FILES = new Set([
   // that window is attributed to the worker and breaches its 512 MiB budget.
   "tests/integration/rendering/isolated-error-pages.test.ts",
   "tests/integration/rendering/isolated-app-router.test.ts",
+  "tests/integration/rendering/isolated-client-pages.test.ts",
   "tests/integration/rendering/isolated-page-framework-imports.test.ts",
   "tests/integration/rendering/isolated-page-packages.test.ts",
   "tests/integration/rendering/isolated-page-render.test.ts",
@@ -260,6 +261,7 @@ const PROCESS_ISOLATED_TEST_FILES = new Set([
   "tests/integration/security/isolated-streaming-api-route.test.ts",
   "tests/integration/security/isolated-eval-runs.test.ts",
   "tests/integration/security/isolated-task-runs.test.ts",
+  "tests/integration/security/isolated-workflow-runs.test.ts",
   "tests/integration/security/project-work.test.ts",
   "tests/integration/semantic-unit-boundary/cli/scaffold/missing-parent-race.test.ts",
   "tests/integration/semantic-unit-boundary/cli/shared/project-api-url.test.ts",

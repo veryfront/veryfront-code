@@ -137,6 +137,8 @@ describe("worker memory accounting", () => {
       "tests/integration/security/isolated-route-agent-handoff.test.ts";
     const evals = "tests/integration/security/isolated-eval-runs.test.ts";
     const tasks = "tests/integration/security/isolated-task-runs.test.ts";
+    const workflows =
+      "tests/integration/security/isolated-workflow-runs.test.ts";
     const peer = "tests/integration/runs/canonical-v1-read.test.ts";
     const isolated = [
       errorPages,
@@ -150,6 +152,7 @@ describe("worker memory accounting", () => {
       streaming,
       evals,
       tasks,
+      workflows,
       work,
       lists,
       inline,
