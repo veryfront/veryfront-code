@@ -390,9 +390,10 @@ describe("rendering/cache/stores/api-store", () => {
         ["list", `?${"a=1&".repeat(300)}`],
         ["_".repeat(300), `?q=${"_".repeat(300)}`],
       ] as const;
-      const keys = addresses.map(([slug, query]) =>
-        `project:page:${buildQueryAwareCacheKey(slug, new URL(`https://example.com/${query}`))}`
-      );
+      const keys = addresses.map(([slug, query]) => {
+        const url = new URL(query, "https://example.com/");
+        return `project:page:${buildQueryAwareCacheKey(slug, url)}`;
+      });
 
       try {
         await withMockFetch(
