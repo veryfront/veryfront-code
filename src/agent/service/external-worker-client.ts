@@ -441,12 +441,16 @@ export interface ClaimExternalAgentWorkerRunInput {
 /** Input payload for renew external agent worker run lease. */
 export type RenewExternalAgentWorkerRunLeaseInput = ClaimExternalAgentWorkerRunInput & {
   runId: string;
+  /** Bind writes to this claim when retaining a run across a later reclaim. */
+  executionId?: string;
 };
 
 /** Input payload for update external agent worker run session. */
 export interface UpdateExternalAgentWorkerRunSessionInput {
   workerId: string;
   runId: string;
+  /** Bind writes to this claim when retaining a run across a later reclaim. */
+  executionId?: string;
   sessionKey: string;
   status?: "active" | "completed" | "failed" | "cancelled";
   metadata?: Record<string, unknown>;
@@ -596,6 +600,8 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
     string,
     { workerId: string; run: ExternalAgentWorkerClaimedRun }
   >();
+  // Retain fences after losing credentials: a late write must never become a legacy write.
+  readonly #executionIds = new NativeMap<string, string>();
   readonly #workerTokensByWorkerId = new NativeMap<string, string>();
   readonly #ownershipProbe?: AgentWorkerRuntimeOwnershipProbe;
 
@@ -806,6 +812,9 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
       },
       { workerId: input.workerId },
     );
+    if (response.run) {
+      response.run = this.#withExecutionId(response.run, input.executionId);
+    }
     if (
       response.outcome !== "lease_lost" && response.outcome !== "run_terminal" &&
       response.run && response.credentials
@@ -857,6 +866,9 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
       { workerId: input.workerId },
     );
     if (response.outcome === "idle") return null;
+    if (response.run?.execution_id !== undefined) {
+      apply(mapSet, this.#executionIds, [response.run.run_id, response.run.execution_id]);
+    }
     if (response.run && response.credentials) {
       const responseCredentials = response.credentials;
       const probeRun = this.#probeRun(response.run, responseCredentials);
@@ -941,6 +953,14 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
     routes: WorkerRouteFamily<R>,
     input: RenewExternalAgentWorkerRunLeaseInput,
   ): Promise<WorkerLeaseResult<R>> {
+    const knownExecutionId = this.#executionIdFor(input.runId);
+    if (
+      input.executionId !== undefined && knownExecutionId !== undefined &&
+      input.executionId !== knownExecutionId
+    ) {
+      return { outcome: "lease_lost", run: null };
+    }
+    const executionId = input.executionId ?? knownExecutionId;
     const previousCredentials = apply(mapGet, this.#runCredentials, [input.runId]) as
       | RunCredentials
       | undefined;
@@ -953,13 +973,20 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
         method: "POST",
         body: JSON.stringify({
           lease_duration_seconds: input.leaseDurationSeconds,
-          execution_id: this.#executionIdFor(input.runId),
+          execution_id: executionId,
         }),
       },
       { workerId: input.workerId },
     );
+    // A newer claim may have arrived while this renewal was in flight.
+    if (this.#executionIdFor(input.runId) !== knownExecutionId) {
+      return { outcome: "lease_lost", run: null };
+    }
     const { outcome } = response;
     const stopped = outcome === "lease_lost" || outcome === "run_terminal";
+    if (!stopped && response.run) {
+      response.run = this.#withExecutionId(response.run, executionId);
+    }
     if (!stopped && response.run && response.credentials) {
       const responseCredentials = response.credentials;
       const probeRun = this.#probeRun(response.run, responseCredentials);
@@ -1027,6 +1054,13 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
   async updateRunSession(
     input: UpdateExternalAgentWorkerRunSessionInput,
   ): Promise<ExternalAgentWorkerSession> {
+    const knownExecutionId = this.#executionIdFor(input.runId);
+    if (
+      input.executionId !== undefined && knownExecutionId !== undefined &&
+      input.executionId !== knownExecutionId
+    ) {
+      throw new ExternalAgentWorkerRunLeaseLostError();
+    }
     const response = await this.#request(
       `/agent-workers/workers/${encodeURIComponent(input.workerId)}/runs/${
         encodeURIComponent(input.runId)
@@ -1039,7 +1073,7 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
       {
         method: "PUT",
         body: JSON.stringify({
-          execution_id: this.#executionIdFor(input.runId),
+          execution_id: input.executionId ?? knownExecutionId,
           session_key: input.sessionKey,
           status: input.status,
           metadata: input.metadata,
@@ -1051,10 +1085,14 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
   }
 
   #executionIdFor(runId: string): string | undefined {
-    const claim = apply(mapGet, this.#runClaims, [runId]) as
-      | { workerId: string; run: ExternalAgentWorkerClaimedRun }
-      | undefined;
-    return claim?.run.execution_id;
+    return apply(mapGet, this.#executionIds, [runId]) as string | undefined;
+  }
+
+  #withExecutionId<R extends ExternalAgentWorkerClaimedRun>(run: R, fallback?: string): R {
+    const executionId = run.execution_id ?? fallback;
+    if (executionId === undefined) return run;
+    apply(mapSet, this.#executionIds, [run.run_id, executionId]);
+    return { ...run, execution_id: executionId };
   }
 
   #credentialsFor(runId: string): RunCredentials {
