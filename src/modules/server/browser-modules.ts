@@ -253,9 +253,9 @@ const ADDRESS_IS_JOINED = /^(?:\\?\$|["'`]\s{0,20}\+)/;
 const MAX_JOINED_LENGTH = 1_000;
 const TEMPLATE_TEXT = /^[^\s"'`$\\<>?#]*/;
 const JOIN = /^\s{0,20}\+\s{0,20}/;
-/** A string that is joined as it is, so not `"Tabs".toLowerCase()`. */
-const JOINED_TEXT =
-  /^(["'`])([^\s"'`$\\<>?#]*)(?:(\1)(?!\s{0,20}(?:\?\.|[.[]))|(?!\1|[^\s"'`$\\<>?#]))/;
+const QUOTED_TEXT = /^(["'`])([^\s"'`$\\<>?#]*)/;
+/** A method or property changes the text before it, as in `"Tabs".toLowerCase()`. */
+const MEMBER_ACCESS = /^\s{0,20}(?:\?\.|[.[])/;
 
 /** The end of the value that starts `code`, such as `names[0].trim()`. Null when it is not found. */
 function findValueEnd(code: string): number | null {
@@ -289,9 +289,39 @@ function readTemplateEnd(code: string): string | null {
     end += COMPUTED_PART + text;
     rest = rest.slice(close + 1 + text.length);
   }
-  if (/^`\s{0,20}(?:\?\.|[.[])/.test(rest)) return null;
-  if (rest.startsWith("`")) end += readJoinedEnd(rest.slice(1));
+  if (rest.startsWith("`")) {
+    if (MEMBER_ACCESS.test(rest.slice(1))) return null;
+    end += readJoinedEnd(rest.slice(1));
+  }
   return end || COMPUTED_PART;
+}
+
+interface JoinedText {
+  text: string;
+  rest: string;
+  /** False when the string goes on with something that is not part of an address name. */
+  isClosed: boolean;
+}
+
+/** Read a string that is joined as it is. Null for other values. */
+function readJoinedText(code: string): JoinedText | null {
+  const match = QUOTED_TEXT.exec(code);
+  if (!match) return null;
+  const text = match[2]!;
+  const rest = code.slice(match[0].length);
+  if (!rest.startsWith(match[1]!)) return { text, rest, isClosed: false };
+  const after = rest.slice(1);
+  return MEMBER_ACCESS.test(after) ? null : { text, rest: after, isClosed: true };
+}
+
+/** Read the end of an address in a string that goes on after its fixed text. */
+function readOpenText({ text, rest }: JoinedText): string {
+  if (rest.startsWith("${")) {
+    const template = readTemplateEnd(rest);
+    return template === null ? UNREAD_REST : text + template;
+  }
+  // An address ends at a query, a space, a quote or a tag.
+  return text + (/^[?#\s"'`<>]/.test(rest) ? "" : UNREAD_REST);
 }
 
 /** Read what `+` adds to an address, such as `+ name + ".js"`. */
@@ -300,22 +330,17 @@ function readJoinedEnd(code: string): string {
   let rest = code;
   for (let join = JOIN.exec(rest); join; join = JOIN.exec(rest)) {
     rest = rest.slice(join[0].length);
-    const text = JOINED_TEXT.exec(rest);
+    const text = readJoinedText(rest);
     if (text) {
-      rest = rest.slice(text[0].length);
-      if (!text[3]) {
-        const template = rest.startsWith("${") ? readTemplateEnd(rest) : "";
-        if (template === null) return end + UNREAD_REST;
-        // An address ends at a query, a space, a quote or a tag.
-        return end + text[2] + (template || (/^[?#\s"'`<>]/.test(rest) ? "" : UNREAD_REST));
-      }
-      end += text[2];
-    } else {
-      const valueEnd = findValueEnd(rest);
-      if (valueEnd === null) return end + UNREAD_REST;
-      end += COMPUTED_PART;
-      rest = rest.slice(valueEnd);
+      if (!text.isClosed) return end + readOpenText(text);
+      end += text.text;
+      rest = text.rest;
+      continue;
     }
+    const valueEnd = findValueEnd(rest);
+    if (valueEnd === null) return end + UNREAD_REST;
+    end += COMPUTED_PART;
+    rest = rest.slice(valueEnd);
   }
   return end;
 }
@@ -630,6 +655,12 @@ function isExternalSpecifier(specifier: string): boolean {
   return EXTERNAL_ADDRESS.test(specifier) || PACKAGE_NAME.test(specifier);
 }
 
+/** Sort in the order of `<`, which the search below relies on. Locale order differs. */
+function compareCodeUnits(a: string, b: string): number {
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
+
 /** Find the paths that start with a text. The paths must be sorted. */
 function findByStart(sorted: readonly string[], start: string): string[] {
   let low = 0;
@@ -793,7 +824,7 @@ class BrowserModuleCollector {
   constructor(input: BrowserModuleInput) {
     this.#input = input;
     this.#paths = input.sources.paths;
-    this.#sortedPaths = [...this.#paths].sort();
+    this.#sortedPaths = [...this.#paths].sort(compareCodeUnits);
   }
 
   async collect(): Promise<BrowserModules> {
