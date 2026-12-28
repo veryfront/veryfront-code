@@ -142,7 +142,9 @@ PROJECT_ID=$(curl -sS -o /dev/null -D - \
 ```
 
 In the CLI, search the catalog by name, then use the integration name from
-`data.integrations` to list its tools.
+`data.integrations` to list its tools. To filter by one category, run
+`veryfront integration list --category communication`. You can combine
+`--category` with `--search`.
 
 ```bash
 veryfront integration list --search gmail --project "$VERYFRONT_PROJECT" --json
