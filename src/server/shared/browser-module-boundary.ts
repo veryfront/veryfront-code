@@ -4,6 +4,7 @@ import {
   hasUseClientDirective,
   hasUseServerDirective,
 } from "#veryfront/rendering/rsc/page-island.ts";
+import { stripServerOnlyExports } from "#veryfront/transforms/pipeline/stages/browser-server-exports-strip.ts";
 
 export type BrowserModuleBoundaryViolation =
   | { kind: "conflicting" }
@@ -57,4 +58,13 @@ export function describeBrowserModuleBoundaryViolation(
     case "parse-error":
       return "Browser module could not be safely analyzed";
   }
+}
+
+/** The source without its server data functions and what only they use. */
+export function stripServerFunctions(source: string, path: string): Promise<string> {
+  // The bundler erases the unused imports of a TypeScript file itself.
+  return stripServerOnlyExports(source, path, {
+    preserveUnownedUnusedImports: /\.[cm]?tsx?$/i.test(path),
+    dropServerDestructuring: true,
+  });
 }

@@ -1464,6 +1464,7 @@ describe("server/runtime-handler/index", () => {
         method: "GET",
         status: 200,
         calls: 2,
+        stopReason: undefined,
       },
       {
         name: "bounds replay when the document snapshot keeps changing",
@@ -1472,6 +1473,7 @@ describe("server/runtime-handler/index", () => {
         method: "GET",
         status: 503,
         calls: 3,
+        stopReason: "retry-limit-reached",
       },
       {
         name: "does not replay a document after project middleware starts",
@@ -1480,6 +1482,7 @@ describe("server/runtime-handler/index", () => {
         method: "GET",
         status: 503,
         calls: 1,
+        stopReason: "project-middleware-started",
       },
       {
         name: "does not replay a POST after a downstream snapshot change",
@@ -1488,6 +1491,7 @@ describe("server/runtime-handler/index", () => {
         method: "POST",
         status: 503,
         calls: 1,
+        stopReason: "method-not-replayable",
       },
     ]
   ) {
@@ -1496,6 +1500,7 @@ describe("server/runtime-handler/index", () => {
       let renderCalls = 0;
       let middlewareCalls = 0;
       const otelRequests = captureOtelHttpRequestCount();
+      const logs = captureDebugLogs();
       SSRHandler.prototype.handle = () => {
         renderCalls++;
         if (renderCalls <= scenario.failures) {
@@ -1530,9 +1535,27 @@ describe("server/runtime-handler/index", () => {
         assertEquals(middlewareCalls, scenario.middleware ? 1 : 0);
         assertEquals(createSnapshot().requests, 1);
         assertEquals(otelRequests.count(), 1);
-        if (response.ok) assertEquals(await response.text(), "saved project");
-        else assertEquals((await response.json()).status, 503);
+        const terminalLogs = logs.entries.filter((entry) =>
+          entry.message === "Request rejected because source snapshot changed"
+        );
+        assertEquals(terminalLogs.length, scenario.stopReason === undefined ? 0 : 1);
+        assertEquals(
+          logs.entries.some((entry) => entry.message === "Unhandled error in request handler"),
+          false,
+        );
+        if (response.ok) {
+          assertEquals(await response.text(), "saved project");
+          assertEquals(response.headers.get("retry-after"), null);
+        } else {
+          assertEquals((await response.json()).status, 503);
+          assertEquals(terminalLogs[0]?.level, "warn");
+          assertEquals(terminalLogs[0]?.context?.retries, scenario.calls - 1);
+          assertEquals(terminalLogs[0]?.context?.reason, scenario.stopReason);
+          assertEquals(terminalLogs[0]?.context?.projectMiddlewareStarted, scenario.middleware);
+          assertEquals(response.headers.get("retry-after"), scenario.method === "GET" ? "1" : null);
+        }
       } finally {
+        logs.restore();
         SSRHandler.prototype.handle = originalHandle;
       }
     });

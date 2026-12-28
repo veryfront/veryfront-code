@@ -286,3 +286,16 @@ curl -i -X POST http://localhost:3000/api/echo \
 A working handler returns the expected status code and a JSON or streamed
 body. A `404` means the file path does not match the URL; a `405` means the
 HTTP method handler is not exported.
+
+## Reduce an oversized route
+
+An isolated worker accepts up to 4 MiB (4,194,304 bytes) of prepared code
+per route. The limit includes the code that Veryfront bundles from imported
+packages and shared modules.
+
+If the route exceeds the limit, open its URL in preview or check your project
+logs. The error shows the route pattern, prepared size, and limit. Production
+requests receive a generic HTTP 500 response.
+
+Remove unused imports, import only the package features you need, or load
+large data files at runtime instead of embedding them in the handler.

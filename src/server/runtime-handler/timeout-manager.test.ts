@@ -2,7 +2,8 @@ import { __subscribeLogRecordEmitter } from "#veryfront/utils/logger/logger.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertExists } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { PERMISSION_DENIED } from "#veryfront/errors";
+import { PERMISSION_DENIED, SOURCE_SNAPSHOT_FRESHNESS_UNAVAILABLE } from "#veryfront/errors";
+import { createSourceSnapshotChangedError } from "#veryfront/errors/source-snapshot-change.ts";
 import { HTTP_GATEWAY_TIMEOUT } from "./request-utils.ts";
 import { withRequestTimeout } from "./timeout-manager.ts";
 
@@ -225,6 +226,52 @@ describe("timeout-manager", () => {
         "the internal exception message must never reach the client",
       );
       assertEquals(html.length > 0, true, "the opaque page must still have a body");
+    });
+
+    for (const method of ["GET", "HEAD", "POST"]) {
+      it(`returns actionable source-change refusals for ${method}`, async () => {
+        const changed = createSourceSnapshotChangedError("Private snapshot detail");
+        const { response, error } = await withRequestTimeout(
+          () => Promise.reject(changed),
+          "/test",
+          method,
+        );
+        assertEquals(error, changed);
+        assertEquals(response.status, 503);
+        assertEquals(response.headers.get("content-type"), "application/problem+json");
+        assertEquals(response.headers.get("retry-after"), method === "POST" ? null : "1");
+        const problem = await response.json();
+        assertEquals(problem.type, `https://veryfront.com/docs/code/guides/errors#${changed.slug}`);
+        assertEquals(problem.title, "Source changed during request");
+        assertEquals(problem.suggestion, "Wait for source updates to finish, then retry if safe.");
+        assertEquals(problem.detail, undefined);
+      });
+    }
+
+    it("preserves adapter-capability failures under the same error slug", async () => {
+      const unavailable = SOURCE_SNAPSHOT_FRESHNESS_UNAVAILABLE.create({
+        detail: "The adapter cannot establish freshness",
+      });
+      const entries: string[] = [];
+      const unsubscribe = __subscribeLogRecordEmitter((entry) => {
+        if (entry.message === "Unhandled error in request handler") entries.push(entry.level);
+      });
+      try {
+        const { response, error } = await withRequestTimeout(
+          () => Promise.reject(unavailable),
+          "/test",
+          "GET",
+        );
+        assertEquals(error, unavailable);
+        assertEquals(response.status, 503);
+        assertEquals(response.headers.get("retry-after"), null);
+        const problem = await response.json();
+        assertEquals(problem.title, unavailable.title);
+        assertEquals(problem.suggestion, unavailable.suggestion);
+        assertEquals(entries, ["error"]);
+      } finally {
+        unsubscribe();
+      }
     });
 
     it("returns error wrapper when a handler throws before returning a promise", async () => {

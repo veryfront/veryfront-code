@@ -97,7 +97,6 @@ function createContext(input: {
         VERYFRONT_API_URL: API_URL,
         VERYFRONT_MCP_URL: `${API_URL}/mcp`,
         VERYFRONT_STUDIO_MCP_URL: "https://studio.example/mcp",
-        VERYFRONT_ENABLE_DURABLE_INVOKE_AGENT: false,
       }),
       logger: {
         debug: () => undefined,

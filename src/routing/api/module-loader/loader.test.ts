@@ -1,6 +1,9 @@
 // @veryfront-test runtime-guarded-deno
 import "#veryfront/schemas/_test-setup.ts";
 import { validateHTTPImports } from "./http-validator.ts";
+import { prepareProjectWork } from "#veryfront/server/handlers/request/api/project-work-runner.ts";
+import type { HandlerContext } from "#veryfront/server/handlers/types.ts";
+import { MAX_WORKER_MODULE_SOURCE_BYTES } from "#veryfront/security/sandbox/worker-types.ts";
 import {
   assert,
   assertEquals,
@@ -1252,6 +1255,38 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
     assertEquals((globalThis as Record<string, unknown>)[marker], undefined);
     assertEquals(prepared.sha256.length, 64);
     assertMatch(prepared.source, /__vf_prepare_route_host_marker__/);
+  });
+
+  it("keeps oversized middleware failures generic and logs the module name", async () => {
+    const projectDir = await makeTempDir();
+    const modulePath = join(projectDir, "middleware.ts");
+    await fs.writeTextFile(
+      modulePath,
+      `export const data = "${"x".repeat(MAX_WORKER_MODULE_SOURCE_BYTES)}";`,
+    );
+    const messages: string[] = [];
+    const unsubscribe = __subscribeLogRecordEmitter((entry) => messages.push(entry.message));
+    try {
+      const error = await assertRejects(() =>
+        prepareProjectWork(
+          { projectDir, adapter } as HandlerContext,
+          { kind: "middleware", scopeId: "size-test", file: "middleware.ts" },
+        )
+      );
+      assertEquals((error as Error).constructor, Error);
+      assertMatch(
+        (error as Error).message,
+        /Prepared API handler exceeds the 4194304-byte worker limit/,
+      );
+      assert(
+        messages.some((message) =>
+          message.includes("middleware.ts") && message.includes("worker limit")
+        ),
+        JSON.stringify(messages),
+      );
+    } finally {
+      unsubscribe();
+    }
   });
 
   it("refuses to prepare an isolated handler when the runtime cannot link one", async () => {

@@ -98,13 +98,34 @@ export function createNodeAgentServiceRuntimeInfrastructure(
           reset: () => {},
         };
       }),
-    initializeOpenTelemetry: () =>
-      initializeNodeAgentServiceOpenTelemetry({
+    initializeOpenTelemetry: async () => {
+      const initialized = await initializeNodeAgentServiceOpenTelemetry({
         ...telemetryConfig,
         logger: options.telemetryLogger,
         processTarget: options.processTarget,
         registerLogRecordEmitter: __registerLogRecordEmitter,
-      }),
+      });
+      // Standalone services also use framework spans (including durable appends).
+      // Publish only after SDK initialization, and recheck ownership after the await
+      // so a host that installed its provider during startup remains authoritative.
+      const nodeAPI = options.nodeTracingAPI;
+      if (
+        initialized && telemetryConfig.tracesEnabled && nodeAPI &&
+        !api.isGlobalTracerProviderInstalled()
+      ) {
+        api.installGlobalTelemetryAPI({
+          ...api.getGlobalTelemetryAPISnapshot(),
+          tracerProvider: { getTracer: (name, version) => nodeAPI.trace.getTracer(name, version) },
+          contextAccessor: nodeAPI.context,
+          activeSpanAccessor: {
+            getActiveSpan: () => nodeAPI.trace.getSpan(nodeAPI.context.active()),
+            getSpan: (ctx) => nodeAPI.trace.getSpan(ctx),
+            setSpan: (ctx, span) => nodeAPI.trace.setSpan(ctx, span),
+          },
+        });
+      }
+      return initialized;
+    },
   };
 }
 
