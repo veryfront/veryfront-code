@@ -287,3 +287,48 @@ export function extractParamsFromPattern(
 export function matchesPattern(pattern: string, slug: string): boolean {
   return extractParamsFromPattern(pattern, slug) !== null;
 }
+
+/**
+ * Whether a file an adapter resolved is `stem` plus one page extension. An
+ * adapter may answer with a sibling, whose page has another address. Paths may
+ * be absolute or relative to `projectDir`.
+ */
+export function isPageFileOf(resolvedPath: string, stem: string, projectDir: string): boolean {
+  const toProjectPath = (path: string) => {
+    const normalized = path.replaceAll("\\", "/");
+    const root = projectDir.replaceAll("\\", "/").replace(/\/$/, "");
+    return (normalized.startsWith(`${root}/`) ? normalized.slice(root.length) : normalized)
+      .replace(/^(?:\.?\/)+/, "");
+  };
+  const withoutExtension = toProjectPath(resolvedPath).replace(/\.(?:mdx?|tsx?|jsx?)$/, "");
+  return withoutExtension !== toProjectPath(resolvedPath) &&
+    withoutExtension === toProjectPath(stem);
+}
+
+/** Files with a role in their folder. Their names are not addresses. */
+const APP_ROLE_FILE_NAMES = new Set([
+  "page",
+  "index",
+  "layout",
+  "template",
+  "default",
+  "loading",
+  "error",
+  "global-error",
+  "not-found",
+  "route",
+]);
+
+/** Route groups, intercepted routes and slots are not part of an address. */
+export function isOrganizingDirectory(name: string): boolean {
+  return name.startsWith("(") || name.startsWith("@");
+}
+
+/** File stems, from the app directory, that hold the App Router page of an address. */
+export function getAppPageStems(slug: string): string[] {
+  if (slug === "") return ["page", "", "index"];
+  const segments = slug.split("/");
+  if (segments.some(isOrganizingDirectory)) return [];
+  const flat = APP_ROLE_FILE_NAMES.has(segments.at(-1)!) ? [] : [slug];
+  return [`${slug}/page`, ...flat, `${slug}/index`];
+}

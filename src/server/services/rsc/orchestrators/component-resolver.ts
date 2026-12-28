@@ -2,6 +2,7 @@ import { createFileSystem, realPath } from "#veryfront/platform/compat/fs.ts";
 import * as pathHelper from "#veryfront/compat/path";
 import type { FileSystemAdapter } from "#veryfront/platform/adapters/base.ts";
 import { isWithinDirectory } from "#veryfront/security/path-validation.ts";
+import { getAppPageStems } from "#veryfront/utils/route-path-utils.ts";
 
 const fs = createFileSystem();
 
@@ -15,23 +16,21 @@ export async function resolveComponentPath(
 ): Promise<string | null> {
   const cleanPath = cleanPathname(pathname);
   const normalizedAppDir = appDir.replace(/^\/+|(?<!\/)\/+$/g, "") || "app";
-  const rootPatterns = PAGE_EXTENSIONS.map((extension) => `${normalizedAppDir}/page.${extension}`);
-
-  if (cleanPath === "index") {
-    const rootMatch = await findFirstExistingPath(projectDir, rootPatterns, fsAdapter);
-    if (rootMatch) return rootMatch;
-  }
-
-  const patterns = [
-    ...PAGE_EXTENSIONS.map((extension) => `${normalizedAppDir}/${cleanPath}/page.${extension}`),
-    ...PAGE_EXTENSIONS.map((extension) => `${normalizedAppDir}/${cleanPath}.${extension}`),
-  ];
+  const stems = pageStems(cleanPath);
+  const patterns = stems.flatMap((stem) =>
+    PAGE_EXTENSIONS.map((extension) => `${normalizedAppDir}/${stem}.${extension}`)
+  );
   return findFirstExistingPath(projectDir, patterns, fsAdapter);
 }
 
 function cleanPathname(pathname: string): string {
-  const cleaned = pathname.replace(/^\//, "").replace(/^_veryfront\/rsc\/render\//, "");
-  return cleaned || "index";
+  return pathname.replace(/^\//, "").replace(/^_veryfront\/rsc\/render\//, "");
+}
+
+function pageStems(path: string): string[] {
+  if (path === "") return ["page", "index", "index/page"];
+  // A page of its own comes before the home page.
+  return path === "index" ? ["index/page", "page", "index"] : getAppPageStems(path);
 }
 
 async function findFirstExistingPath(

@@ -1,3 +1,4 @@
+import { encodeFilePath } from "./literal-name.ts";
 import {
   primordialArrayMap,
   primordialArrayPush,
@@ -699,7 +700,7 @@ export class VeryfrontAPIOperations {
       params.set("ref", branchFileRef(branchRef));
     }
     if (options?.withoutContent) params.set("fields", BRANCH_FILE_METADATA_FIELDS);
-    const suffix = pathOrId === undefined ? "" : "/" + encodeURIComponent(pathOrId);
+    const suffix = pathOrId === undefined ? "" : "/" + encodeFilePath(pathOrId);
     return base + "/files" + suffix + "?" + params;
   }
 
@@ -920,7 +921,7 @@ export class VeryfrontAPIOperations {
         const params = addRuntimeServerFunctionAccess(new URLSearchParams());
         const url = `/projects/${encodeURIComponent(projectRef)}/environments/${
           encodeURIComponent(environmentName)
-        }/files/${encodeURIComponent(pathOrId)}?${params}`;
+        }/files/${encodeFilePath(pathOrId)}?${params}`;
         logger.debug("getEnvironmentFile", { projectRef, environmentName, pathOrId });
 
         const raw = await this.request(url, {
@@ -961,7 +962,7 @@ export class VeryfrontAPIOperations {
         const params = addRuntimeServerFunctionAccess(new URLSearchParams());
         const url = `/projects/${encodeURIComponent(projectRef)}/environments/${
           encodeURIComponent(environmentName)
-        }/files/${encodeURIComponent(pathOrId)}?${params}`;
+        }/files/${encodeFilePath(pathOrId)}?${params}`;
         const raw = await this.request(url, {
           expected404: options.expectedMissing === true,
           jsonStringFieldWithinLimit: { fieldName: "content", maximumBytes: admittedMaximum },
@@ -1031,7 +1032,7 @@ export class VeryfrontAPIOperations {
         const params = addRuntimeServerFunctionAccess(new URLSearchParams());
         const url = `/projects/${encodeURIComponent(projectRef)}/releases/${
           encodeURIComponent(version)
-        }/files/${encodeURIComponent(pathOrId)}?${params}`;
+        }/files/${encodeFilePath(pathOrId)}?${params}`;
         logger.debug("getReleaseFile", { projectRef, version, pathOrId });
 
         const raw = await this.request(url, {
@@ -1072,7 +1073,7 @@ export class VeryfrontAPIOperations {
         const params = addRuntimeServerFunctionAccess(new URLSearchParams());
         const url = `/projects/${encodeURIComponent(projectRef)}/releases/${
           encodeURIComponent(version)
-        }/files/${encodeURIComponent(pathOrId)}?${params}`;
+        }/files/${encodeFilePath(pathOrId)}?${params}`;
         const raw = await this.request(url, {
           expected404: options.expectedMissing === true,
           jsonStringFieldWithinLimit: { fieldName: "content", maximumBytes: admittedMaximum },

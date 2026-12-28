@@ -62,22 +62,27 @@ export class StaticHandler extends BaseHandler {
     const method = req.method.toUpperCase();
     if (method !== "GET" && method !== "HEAD") return Promise.resolve(this.continue());
 
-    const pathname = new URL(req.url).pathname;
+    const url = new URL(req.url);
+    const { pathname } = url;
     if (pathname.startsWith("/_") && !isProductionBuildAssetPath(pathname)) {
       return Promise.resolve(this.continue());
     }
 
+    // Documents redirect a doubled slash to the file's own address.
+    if (pathname.includes("//")) return Promise.resolve(this.continue());
+
     return this.withProxyContext(ctx, async () => {
-      const response = await this.tryServeStatic(req, pathname, ctx);
+      const response = await this.tryServeStatic(req, url, ctx);
       return response ? this.respond(response) : this.continue();
     });
   }
 
   private tryServeStatic(
     req: Request,
-    pathname: string,
+    url: URL,
     ctx: HandlerContext,
   ): Promise<Response | null> {
+    const { pathname } = url;
     return withSpan(
       "static.tryServeStatic",
       async () => {
@@ -126,6 +131,16 @@ export class StaticHandler extends BaseHandler {
               isHead ? null : "Not Found",
               HTTP_NOT_FOUND,
             );
+        }
+
+        // The address of a built page is its folder.
+        if (result.source === "dist" && pathname.endsWith("/index.html")) {
+          return builder
+            .withSecurity(ctx.securityConfig ?? undefined, req)
+            .withCache("no-cache")
+            .withHeaders({ location: pathname.slice(0, -"index.html".length) + url.search })
+            .withStatus(308)
+            .build();
         }
 
         // Static HTML is an explicitly source-authored document. Rebind its
