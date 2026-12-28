@@ -382,6 +382,7 @@ describe("browser modules", () => {
       "lib/dep.ts": `export {};`,
       "lib/other.ts": `export {};`,
       "widgets/a.ts": `export {};`,
+      "widgets/tabs/main.ts": `export {};`,
       "agents/helper.ts": `export {};`,
       ".private/a.ts": `export {};`,
       "pages/api/a.ts": `export default () => null;`,
@@ -390,11 +391,15 @@ describe("browser modules", () => {
       const [value, listed] of [
         [`"/_vf_modules/lib/start.js"`, ["lib/dep.ts", "lib/start.ts"]],
         ["`/_vf_modules/widgets/${name}.js`", ["widgets/a.ts"]],
+        [
+          `"/_vf_modules/widgets/" + ["tabs/main", "../lib/other"][name] + ".js"`,
+          ["widgets/a.ts", "widgets/tabs/main.ts", "lib/other.ts"],
+        ],
         [`"lib/other.js"`, []],
         [`"/_vf_modules/agents/helper.js"`, []],
         [`"/_vf_modules/.private/a.js"`, []],
         [`"/_vf_modules/pages/api/a.js"`, []],
-        [`"/_vf_modules/" + name + "lib/other.js"`, []],
+        [`"/_vf_modules/" + name + "lib/other.js"`, ["lib/other.ts"]],
       ] as const
     ) {
       const { paths, hasComputedImport } = await collect({
@@ -499,6 +504,16 @@ describe("browser modules", () => {
           ["widgets/tabs/nested/more/a.ts"],
         ],
         [
+          `const path = "tabs/"; const load = (names) =>
+             fetch("/_vf_modules/widgets/" + names[0] + "main.js");`,
+          ["widgets/tabs/main.ts"],
+        ],
+        [
+          `const path = "tabs/ma"; const load = (names) =>
+             fetch("/_vf_modules/widgets/" + names[0] + "in.js");`,
+          ["widgets/tabs/main.ts"],
+        ],
+        [
           `const path = "b/keys.js"; const other = "a/chart";
            const load = (a, b) => fetch(\`/_vf_modules/widgets/\${a}/\${b}.public.js\`);`,
           ["widgets/a/chart.public.ts"],
@@ -514,6 +529,19 @@ describe("browser modules", () => {
         code,
       );
     }
+  });
+
+  it("completes imports with and without project aliases", async () => {
+    assertEquals(
+      await collectPaths({
+        "deno.json": JSON.stringify({ imports: { "@/widgets/main": "/_vf_modules/lib/main.js" } }),
+        "pages/index.tsx": `const paths = ["@/widgets/main"];
+          export default ({ index }) => <p onClick={() => import(paths[index])} />;`,
+        "lib/main.ts": `export {};`,
+        "widgets/main.ts": `export {};`,
+      }),
+      ["lib/main.ts", "pages/index.tsx", "widgets/main.ts"],
+    );
   });
 
   it("keeps the paths of server code to its own addresses", async () => {
