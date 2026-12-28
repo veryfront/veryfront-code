@@ -6,8 +6,9 @@ import { captureBoundedTextReader } from "#veryfront/platform/adapters/bounded-t
 import { isNotFoundError } from "#veryfront/platform/compat/not-found-error.ts";
 import { READ_OPERATION_EXTENSION_PRIORITY } from "#veryfront/platform/adapters/fs/veryfront/extension-priority.ts";
 import { stripKnownExtension } from "#veryfront/platform/adapters/fs/veryfront/stat-operations-helpers.ts";
+import { wrapWithCurrentContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 import { utf8ByteLength } from "#veryfront/utils/utf8-byte-length.ts";
-import { FILE_EXTENSIONS } from "./loader-helpers.ts";
+import { FILE_EXTENSIONS, getLoaderForFile } from "./loader-helpers.ts";
 
 interface ProjectBoundaryRoots {
   readonly configuredProject: string;
@@ -31,7 +32,8 @@ export interface ProjectSourceSnapshot {
   readTextFileWithinLimit(path: string, maximumBytes: number, label: string): Promise<string>;
   /**
    * The file an import of `path` names: the path as written, the path with a
-   * file ending, or a folder's index file. Null when none is found.
+   * file ending, or a folder's index file. Null when none is found. A build
+   * asks once per path, so a failed lookup fails every use of that path.
    */
   locate(path: string): Promise<string | null>;
   /** Whether a read failed for another reason than that no such file exists. */
@@ -78,50 +80,6 @@ export function rethrowProjectBoundaryViolation(error: unknown): void {
 
 /** The order in which the server renderer looks for a folder's index file. */
 const INDEX_EXTENSIONS = [".tsx", ".ts", ".jsx", ".js"];
-
-/**
- * The file a virtual file system reads for `path`. Such a file system finds
- * `lib/x.ts` for `lib/x` by itself, and does not tell which file it read.
- */
-async function locateVirtualFile(
-  path: string,
-  projectDir: string,
-  resolveFile: (path: string) => Promise<string | null>,
-): Promise<string | null> {
-  const resolve = async (candidate: string) => {
-    const found = await resolveFile(candidate);
-    return found === null ? null : pathHelper.resolve(projectDir, found);
-  };
-
-  const found = await resolve(path);
-  if (found === null || found === path) return found;
-
-  const stem = stripKnownExtension(path, READ_OPERATION_EXTENSION_PRIORITY);
-  const indexFiles = READ_OPERATION_EXTENSION_PRIORITY.map((ext) => `${stem}/index${ext}`);
-  if (indexFiles.includes(found)) return found;
-
-  // Files that differ only in their ending: name the one a read returns.
-  for (const extension of READ_OPERATION_EXTENSION_PRIORITY) {
-    const candidate = stem + extension;
-    if (candidate === found || await resolve(candidate) === candidate) return candidate;
-  }
-  return null;
-}
-
-/** The first candidate for `path` that is a file on a file system that reads exact paths. */
-async function locateExactFile(
-  path: string,
-  isFile: (path: string) => Promise<boolean>,
-): Promise<string | null> {
-  const candidates = [
-    ...FILE_EXTENSIONS.map((extension) => path + extension),
-    ...INDEX_EXTENSIONS.map((extension) => `${path}/index${extension}`),
-  ];
-  for (const candidate of candidates) {
-    if (await isFile(candidate)) return candidate;
-  }
-  return null;
-}
 
 async function canonicalPathIfPresent(path: string): Promise<string | null> {
   try {
@@ -207,6 +165,7 @@ export async function createProjectSourceSnapshot(
 ): Promise<ProjectSourceSnapshot> {
   const roots = await resolveProjectRoots(projectDir);
   const snapshots = new Map<string, Promise<string>>();
+  const files = new Map<string, Promise<ProjectSourceFile>>();
   let failedRead = false;
 
   /**
@@ -227,8 +186,18 @@ export async function createProjectSourceSnapshot(
     }
   }
 
-  async function read(path: string): Promise<ProjectSourceFile> {
+  // A path is authorized once per build, so every use of it gets one file.
+  function read(path: string): Promise<ProjectSourceFile> {
     const logicalPath = pathHelper.resolve(path);
+    let file = files.get(logicalPath);
+    if (!file) {
+      file = readUncached(logicalPath);
+      files.set(logicalPath, file);
+    }
+    return file;
+  }
+
+  async function readUncached(logicalPath: string): Promise<ProjectSourceFile> {
     const readPath = await resolveAuthorizedReadPath(logicalPath, roots);
     let contents = snapshots.get(readPath);
     if (!contents) {
@@ -243,34 +212,75 @@ export async function createProjectSourceSnapshot(
     });
   }
 
-  async function isFile(path: string): Promise<boolean> {
-    const readPath = await resolveAuthorizedReadPath(path, roots);
-    try {
-      return (await recordFailure(() => adapter.fs.stat(readPath))).isFile;
-    } catch (error) {
-      if (isNotFoundError(error)) return false;
-      throw error;
-    }
-  }
-
-  async function locate(path: string): Promise<string | null> {
-    const logicalPath = pathHelper.resolve(path);
-    await resolveAuthorizedReadPath(logicalPath, roots);
-    const { fs } = adapter;
-    if (fs.resolveFile) {
+  /** The first path that can be read. A failed read counts only when no other path can be. */
+  async function firstReadable(paths: string[]): Promise<string | null> {
+    let failure: { error: unknown } | undefined;
+    for (const path of paths) {
       try {
-        return await recordFailure(() =>
-          locateVirtualFile(
-            logicalPath,
-            roots.configuredProject,
-            (candidate) => fs.resolveFile!(candidate, { allowPagesPrefix: false }),
-          ), isNotSupportedError);
+        return (await read(path)).logicalPath;
       } catch (error) {
-        if (!isNotSupportedError(error)) throw error;
+        rethrowProjectBoundaryViolation(error);
+        if (!isNotFoundError(error) && !isDirectoryError(error)) failure ??= { error };
       }
     }
-    return typeof fs.stat === "function" ? await locateExactFile(logicalPath, isFile) : null;
+    if (failure) throw failure.error;
+    return null;
   }
+
+  /** The names of the files in a folder, or none when the adapter cannot list it. */
+  async function listFiles(folder: string): Promise<ReadonlySet<string>> {
+    const readPath = await resolveAuthorizedReadPath(folder, roots);
+    const names = new Set<string>();
+    const { fs } = adapter;
+    if (typeof fs.readDir !== "function") return names;
+    try {
+      await recordFailure(async () => {
+        for await (const entry of fs.readDir(readPath)) {
+          if (!entry.isDirectory) names.add(entry.name);
+        }
+      }, isNotSupportedError);
+    } catch (error) {
+      if (!isNotFoundError(error) && !isNotSupportedError(error)) throw error;
+    }
+    return names;
+  }
+
+  async function locateUncached(path: string): Promise<string | null> {
+    const readable = await firstReadable(FILE_EXTENSIONS.map((extension) => path + extension));
+    // A virtual file system reads `x.ts` for `x`, and for `x.js`, without
+    // saying so. Only a path that would be taken for plain JavaScript needs
+    // the file's real name.
+    const isAmbiguous = readable === path && getLoaderForFile(path) === "js";
+    if (readable !== null && !isAmbiguous) return readable;
+
+    const stem = stripKnownExtension(path, READ_OPERATION_EXTENSION_PRIORITY);
+    if (readable !== null) {
+      const names = await listFiles(pathHelper.dirname(path));
+      if (names.has(pathHelper.basename(path))) return path;
+      const read = READ_OPERATION_EXTENSION_PRIORITY.find((extension) =>
+        names.has(pathHelper.basename(stem) + extension)
+      );
+      return read === undefined ? path : stem + read;
+    }
+
+    if (stem !== path) return null;
+    const names = await listFiles(path);
+    const index = INDEX_EXTENSIONS.find((extension) => names.has(`index${extension}`));
+    return index === undefined ? null : pathHelper.join(path, `index${index}`);
+  }
+
+  const located = new Map<string, Promise<string | null>>();
+  // The bundler calls plugins outside the request, and a hosted project's
+  // files are found through the request's context.
+  const locate = wrapWithCurrentContext((path: string): Promise<string | null> => {
+    const logicalPath = pathHelper.resolve(path);
+    let result = located.get(logicalPath);
+    if (!result) {
+      result = locateUncached(logicalPath);
+      located.set(logicalPath, result);
+    }
+    return result;
+  });
 
   return Object.freeze({
     read,

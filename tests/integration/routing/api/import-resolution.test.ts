@@ -7,55 +7,65 @@ import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
 import { denoAdapter } from "#veryfront/platform/adapters/runtime/deno/index.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
-import { createProjectSourceSnapshot } from "./project-source-snapshot.ts";
-import { loadHandlerModule, prepareHandlerModule } from "./loader.ts";
+import { createProjectSourceSnapshot } from "#veryfront/routing/api/module-loader/project-source-snapshot.ts";
+import {
+  loadHandlerModule,
+  prepareHandlerModule,
+} from "#veryfront/routing/api/module-loader/loader.ts";
+
+import {
+  getCurrentRequestContext,
+  runWithRequestContext,
+} from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 
 type Files = Record<string, string>;
 
 const fs = createFileSystem();
 const READ_ORDER = [".tsx", ".ts", ".jsx", ".js", ".mdx", ".md"];
-const RESOLVE_ORDER = [".mdx", ".md", ".tsx", ".jsx", ".ts", ".js"];
 
 function notFound(path: string): Error {
   return Object.assign(new Error(`File not found: ${path}`), { name: "NotFound", code: "ENOENT" });
 }
 
 /** A project whose files exist only in the adapter, which finds file endings by itself. */
-async function hostedProject(files: Files) {
+async function hostedProject(files: Files, { exactReads = false } = {}) {
   const projectDir = join(await makeTempDir(), "hosted");
   const relative = (path: string) =>
     path.startsWith(projectDir) ? path.slice(projectDir.length + 1) : path;
   const pick = (stem: string, order: string[]) =>
     order.map((ext) => stem + ext).find((candidate) => candidate in files);
   const withoutEnding = (path: string) => path.replace(/\.(mdx|md|tsx|jsx|ts|js)$/, "");
-  const asked: string[] = [];
+  const listed: string[] = [];
   const adapter = {
     ...denoAdapter,
     fs: {
       ...denoAdapter.fs,
       readFile(path: string) {
         const name = relative(path);
-        const found = name in files ? name : pick(withoutEnding(name), READ_ORDER);
-        return found === undefined
+        const found = name in files || exactReads ? name : pick(withoutEnding(name), READ_ORDER);
+        return found === undefined || !(found in files)
           ? Promise.reject(notFound(path))
           : Promise.resolve(files[found]!);
       },
       stat: (path: string) => Promise.reject(notFound(path)),
       exists: (path: string) => Promise.resolve(relative(path) in files),
-      resolveFile(path: string, options?: { allowPagesPrefix?: boolean }) {
-        const name = relative(path);
-        asked.push(name);
-        const stem = withoutEnding(name);
-        const found = name in files ? name : pick(stem, RESOLVE_ORDER) ??
-          (options?.allowPagesPrefix === false
-            ? undefined
-            : pick(`pages/${stem}`, RESOLVE_ORDER)) ??
-          pick(`${stem}/index`, RESOLVE_ORDER);
-        return Promise.resolve(found ?? null);
+      async *readDir(path: string) {
+        const folder = relative(path);
+        listed.push(folder);
+        const prefix = folder === "" ? "" : `${folder}/`;
+        const names = new Set(
+          Object.keys(files).filter((file) => file.startsWith(prefix))
+            .map((file) => file.slice(prefix.length)),
+        );
+        for (const name of names) {
+          const [entry, nested] = name.split("/");
+          const isDirectory = nested !== undefined;
+          yield { name: entry!, isFile: !isDirectory, isDirectory, isSymlink: false };
+        }
       },
     },
   } as unknown as RuntimeAdapter;
-  return { projectDir, adapter, asked };
+  return { projectDir, adapter, listed };
 }
 
 async function localProject(files: Files) {
@@ -97,7 +107,7 @@ const PLAIN = (value: string) => `export const value = "${value}";`;
 
 const projects = [["hosted", hostedProject], ["local", localProject]] as const;
 
-describe("routing/api/module-loader import resolution", () => {
+describe("integration/routing/api import resolution", () => {
   for (const [kind, project] of projects) {
     describe(`${kind} project`, () => {
       for (const specifier of ["@/lib/typed", "../../../lib/typed"]) {
@@ -215,18 +225,83 @@ export function GET() { return new Response(String(same.n)); }`,
     assertStringIncludes(source, "prepared");
   });
 
-  it("counts a failed lookup as a failed read, so the build may be tried again", async () => {
-    const { projectDir, adapter } = await hostedProject({});
-    adapter.fs.resolveFile = () => Promise.reject(new Error("connection lost"));
-    const snapshot = await createProjectSourceSnapshot(projectDir, adapter);
-    await assertRejects(() => snapshot.locate(join(projectDir, "lib/x")), Error, "connection lost");
-    assertEquals(snapshot.hasFailedRead(), true);
-  });
-
   it("asks nothing about a path outside the project", async () => {
-    const { projectDir, adapter, asked } = await hostedProject({});
+    const { projectDir, adapter, listed } = await hostedProject({});
     const snapshot = await createProjectSourceSnapshot(projectDir, adapter);
     await assertRejects(() => snapshot.locate(join(projectDir, "..", "outside")));
-    assertEquals(asked, []);
+    assertEquals(listed, []);
+  });
+
+  it("prefers every file that loads today to a folder's index file", async () => {
+    for (const exactReads of [false, true]) {
+      const files = {
+        [ROUTE]: routeFor("@/lib/x"),
+        "lib/x.mjs": PLAIN("mjs"),
+        "lib/x/index.ts": PLAIN("folder"),
+      };
+      assertEquals(await answer(await hostedProject(files, { exactReads })), "mjs");
+    }
+  });
+
+  it("keeps the loader's order for an adapter that reads exact paths", async () => {
+    const endings = [".ts", ".tsx", ".js", ".jsx", ".mjs"];
+    for (const [index, first] of endings.entries()) {
+      const files: Files = { [ROUTE]: routeFor("@/lib/x"), "lib/x.mdx": "# Content" };
+      for (const ending of endings.slice(index)) files[`lib/x${ending}`] = PLAIN(ending);
+      assertEquals(await answer(await hostedProject(files, { exactReads: true })), first);
+    }
+  });
+
+  it("takes no folder for an import that names a file ending", async () => {
+    for (const ending of [".js", ".ts"]) {
+      const files = { [ROUTE]: routeFor(`@/lib/x${ending}`), "lib/x/index.ts": PLAIN("folder") };
+      await assertRejects(async () => answer(await hostedProject(files)), Error, `lib/x${ending}`);
+    }
+  });
+
+  it("fails the build when a folder cannot be listed, and works on the next try", async () => {
+    for (const file of ["lib/x.ts", "lib/x/index.ts"]) {
+      const project = await hostedProject({
+        [ROUTE]: routeFor("@/lib/x"),
+        [file]: TYPED("second try"),
+      });
+      const { projectDir, adapter } = project;
+      const readDir = adapter.fs.readDir;
+      adapter.fs.readDir = () => {
+        throw new Error("connection lost");
+      };
+      const snapshot = await createProjectSourceSnapshot(projectDir, adapter);
+      await assertRejects(() => snapshot.locate(join(projectDir, "lib/x")), Error, "lost");
+      assertEquals(snapshot.hasFailedRead(), true);
+      await assertRejects(() => answer(project), Error, "connection lost");
+
+      adapter.fs.readDir = readDir;
+      assertEquals(await answer(project), "second try");
+    }
+  });
+
+  it("does not take a folder's index file when reading the file itself failed", async () => {
+    const files = { [ROUTE]: routeFor("@/lib/x"), "lib/x/index.ts": PLAIN("folder") };
+    const project = await hostedProject(files);
+    const readFile = project.adapter.fs.readFile;
+    project.adapter.fs.readFile = (path) =>
+      path.endsWith("lib/x.mjs") ? Promise.reject(new Error("connection lost")) : readFile(path);
+    await assertRejects(() => answer(project), Error, "connection lost");
+  });
+
+  it("lists a folder in the context of the request that started the build", async () => {
+    const { projectDir, adapter } = await hostedProject({ "lib/x.ts": PLAIN("x") });
+    const seen: unknown[] = [];
+    const readDir = adapter.fs.readDir;
+    adapter.fs.readDir = (path) => {
+      seen.push(getCurrentRequestContext()?.projectSlug);
+      return readDir(path);
+    };
+    const snapshot = await runWithRequestContext(
+      { projectSlug: "first", token: "test-token" },
+      () => createProjectSourceSnapshot(projectDir, adapter),
+    );
+    assertEquals(await snapshot.locate(join(projectDir, "lib/x")), join(projectDir, "lib/x.ts"));
+    assertEquals(seen, ["first"]);
   });
 });

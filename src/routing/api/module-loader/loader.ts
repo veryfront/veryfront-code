@@ -3177,16 +3177,14 @@ async function buildFromSnapshot(
 function importedFilePath(
   sourceSnapshot: ProjectSourceSnapshot,
 ): (path: string) => Promise<string> {
-  // The bundler calls plugins outside the request, and a hosted project's
-  // files are found through the request's context.
-  return wrapWithCurrentContext(async (path: string) => {
+  return async (path) => {
     try {
       return await sourceSnapshot.locate(path) ?? path;
     } catch {
-      /* expected: the read of this path fails with the reason */
+      /* expected: loading this path fails with the same error */
       return path;
     }
-  });
+  };
 }
 
 async function readFileWithExtensions(
