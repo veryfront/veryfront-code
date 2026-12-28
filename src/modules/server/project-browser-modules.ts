@@ -51,7 +51,7 @@ interface CacheEntry {
 
 interface SourceListing {
   getAllSourceFiles?: (
-    options?: { waitForWarmup?: boolean },
+    options?: { waitForWarmup?: boolean; omitStaleContent?: boolean },
   ) => Promise<Array<{ path: string; content?: string }>>;
 }
 
@@ -76,7 +76,10 @@ async function listProjectFiles(
     ? fs.getUnderlyingAdapter() as SourceListing | null
     : null;
   if (typeof listing?.getAllSourceFiles === "function") {
-    const files = await listing.getAllSourceFiles({ waitForWarmup: true });
+    const files = await listing.getAllSourceFiles({
+      waitForWarmup: true,
+      omitStaleContent: true,
+    });
     return new Map(files.map((file) => [file.path.replace(/^\/+/, ""), file.content]));
   }
 

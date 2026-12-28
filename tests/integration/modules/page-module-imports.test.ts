@@ -2,6 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import "../../../src/transforms/plugins/__tests__/code-parser-setup.ts";
 
 import type { VeryfrontConfig } from "#veryfront/config";
+import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { denoAdapter } from "#veryfront/platform/adapters/runtime/deno/index.ts";
 import { getHostEnv, setEnv } from "#veryfront/platform/compat/process.ts";
 import { stop as stopEsbuild } from "#veryfront/platform/compat/esbuild.ts";
@@ -35,7 +36,16 @@ import { compileContent } from "#veryfront/transforms/mdx/compiler/index.ts";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import { VERSION } from "#veryfront/utils/version.ts";
 import { FakeTime } from "#std/testing/time";
-import { getReleaseManifestForPage } from "#veryfront/modules/server/project-browser-modules.ts";
+import {
+  getBrowserModules,
+  getReleaseManifestForPage,
+} from "#veryfront/modules/server/project-browser-modules.ts";
+import {
+  createAdapter as createHostedAdapter,
+  getAdapterTestTransport,
+} from "#veryfront/platform/adapters/fs/veryfront/adapter.test-helpers.ts";
+import { runWithRequestContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
+import { wrapFSAdapter } from "#veryfront/platform/adapters/fs/wrapper.ts";
 
 const PAGE_FILES = [
   "components/Button.tsx",
@@ -153,6 +163,94 @@ describe("modules that pages import", () => {
   it("answers framework addresses only with framework files", async () => {
     for (const path of ["_veryfront/lib/report.js", "src/lib/report.js"]) {
       assertEquals([path, (await requestModule(release, path, "preview")).status], [path, 404]);
+    }
+  });
+
+  it("follows an edit before the hosted file list is fetched again", async () => {
+    const files: Record<string, string> = {
+      "pages/index.tsx": `import { s } from "../lib/s"; export default () => s;`,
+      "lib/s.ts": `export const s = 1;`,
+    };
+    const adapter = createHostedAdapter({
+      projectDir: "/project",
+      veryfront: {
+        apiBaseUrl: "https://api.example.com",
+        apiToken: "test-token",
+        projectSlug: "test-project",
+        cache: { enabled: true },
+      },
+    });
+    let reads = 0;
+    const read = (path: string) => {
+      reads++;
+      return files[path] === undefined
+        ? Promise.reject(new Error(`404 Not Found: ${path}`))
+        : Promise.resolve(files[path]);
+    };
+    Object.assign((adapter as unknown as { client: object }).client, {
+      initialize: () => Promise.resolve(),
+      getProjectSlug: () => "test-project",
+      getProjectId: () => "project",
+      getCachedProject: () => ({ provider: "veryfront", layout: "default" }),
+      listAllFiles: () =>
+        Promise.resolve(
+          Object.entries(files).map(([path, content]) => ({
+            id: path,
+            path,
+            content,
+            size: content.length,
+            type: "file",
+            updated_at: "2026-01-01T00:00:00.000Z",
+          })),
+        ),
+      getFileContent: read,
+      getFileContentBytesWithinLimit: async (path: string) =>
+        new TextEncoder().encode(await read(path)),
+    });
+    // Until the old list is deleted, it is still the one that is returned.
+    const deleted = Promise.withResolvers<void>();
+    const { cache } = adapter as unknown as {
+      cache: { deleteByPrefixAsync(prefix: string): Promise<unknown> };
+    };
+    const deleteByPrefix = cache.deleteByPrefixAsync.bind(cache);
+    cache.deleteByPrefixAsync = async (prefix) => {
+      await deleted.promise;
+      return await deleteByPrefix(prefix);
+    };
+    const context = {
+      projectSlug: "test-project",
+      projectId: "project",
+      token: "test-token",
+      branch: "main",
+    };
+    const scope = {
+      adapter: { ...denoAdapter, fs: wrapFSAdapter(adapter) } as RuntimeAdapter,
+      projectDir: "/project",
+      projectId: "hosted-edit",
+      branch: "main",
+    };
+    const has = () =>
+      runWithRequestContext(
+        { ...context },
+        async () => (await getBrowserModules(scope, "lib/s.ts"))!.paths.has("lib/s.ts"),
+      );
+    try {
+      adapter.setContentContext({
+        sourceType: "branch",
+        projectSlug: "test-project",
+        branch: "main",
+      });
+      await runWithRequestContext({ ...context }, () => adapter.initialize());
+      assertEquals([await has(), reads], [true, 0]);
+      files["pages/index.tsx"] = `export default () => null;`;
+      getAdapterTestTransport(adapter).poke({
+        branchName: "main",
+        changedPaths: ["pages/index.tsx"],
+      });
+      assertEquals(await has(), false);
+    } finally {
+      deleted.resolve();
+      adapter.dispose();
     }
   });
 

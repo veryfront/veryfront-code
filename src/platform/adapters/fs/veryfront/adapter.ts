@@ -3408,9 +3408,12 @@ export class VeryfrontFSAdapter implements FSAdapter {
    * list and must not pay for the fetch, but a caller that has no other way to
    * obtain it -- CSP derivation on a release-backed context, where nothing else
    * populates the cache -- would otherwise read empty on every request forever.
+   * @param options.omitStaleContent leave out the content of files that are
+   * being invalidated. The cached list can still hold the source from before
+   * an edit until the invalidation finishes.
    */
   async getAllSourceFiles(
-    options: { waitForWarmup?: boolean } = {},
+    options: { waitForWarmup?: boolean; omitStaleContent?: boolean } = {},
   ): Promise<Array<{ path: string; content?: string }>> {
     if (!this.contentContext) {
       logger.debug("getAllSourceFiles called without contentContext", {
@@ -3455,7 +3458,14 @@ export class VeryfrontFSAdapter implements FSAdapter {
       sourceFilesWithContent: fileSummary.sourceFilesWithContent,
     });
 
-    return files;
+    if (!options.omitStaleContent) return files;
+    const isSourceStale = this.#isPersistentCacheInvalidated(
+      buildFileCacheKeyPrefix(contentContext),
+    );
+    const stalePaths = new Set(this.#getInvalidatedPaths(contentContext));
+    return files.map((file) =>
+      isSourceStale || stalePaths.has(file.path) ? { path: file.path } : file
+    );
   }
 
   getEntityIdForPath(path: string): string | undefined {
