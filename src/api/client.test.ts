@@ -3,6 +3,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { type ApiConfig, type ApiResult, callOperation } from "./client.ts";
 import apiContract from "./contract/openapi.sdk.json" with { type: "json" };
 import { createProjectsApi } from "./projects.generated.ts";
+import { createRuntimeApi } from "./runtime.generated.ts";
 import type { TransportRequestInit } from "#veryfront/platform/adapters/veryfront-api-transport.ts";
 
 function recorder() {
@@ -466,6 +467,30 @@ function checkTypes(config: ApiConfig) {
   projects.listProjects({ query: { limti: 1 } });
   // @ts-expect-error A project body requires its name when supplied.
   projects.createProject({ body: { description: "missing name" } });
+  const runtime = createRuntimeApi(config);
+  const path = {
+    project_reference: "example",
+    environment_id: "22222222-2222-4222-8222-222222222222",
+  };
+  runtime.listEnvironmentVariables({ path });
+  runtime.listEnvironmentVariables({
+    path,
+    query: { cursor: "33333333-3333-4333-8333-333333333333", limit: 20, sort_by: "key" },
+  });
+  runtime.listEnvironmentVariables({
+    path,
+    query: { keys: "DATABASE_URL,CACHE_URL", sort_by: "updated_at", sort_order: "asc" },
+  });
+  runtime.listEnvironmentVariables({
+    path,
+    query: { keys: "DATABASE_URL", sort_by: "updated_at", sort_order: "desc" },
+  });
+  // @ts-expect-error The list filter is comma-separated text, not an array.
+  runtime.listEnvironmentVariables({ path, query: { keys: ["DATABASE_URL"] } });
+  // @ts-expect-error Only the contracted sort fields are accepted.
+  runtime.listEnvironmentVariables({ path, query: { sort_by: "created_at" } });
+  // @ts-expect-error Only ascending and descending orders are accepted.
+  runtime.listEnvironmentVariables({ path, query: { sort_order: "ascending" } });
   const result = projects.getProject({ path: { project_reference: "example" } });
   const id: Promise<string> = result.then((project) => project.id);
   return id;
@@ -601,6 +626,46 @@ describe("contract response decoding", () => {
         assertEquals({ created_at, claimed_at, last_heartbeat_at, finished_at }, timestamps);
       }
     }
+  });
+
+  it("lists filtered environment variables with either updated_at order and existing paging options", async () => {
+    const { config, calls } = recorder();
+    const api = createRuntimeApi(config);
+    const path = {
+      project_reference: "my-project",
+      environment_id: "22222222-2222-4222-8222-222222222222",
+    };
+    const base = `/projects/my-project/environments/${path.environment_id}/variables`;
+    for (const sort_order of ["asc", "desc"] as const) {
+      await api.listEnvironmentVariables({
+        path,
+        query: {
+          keys: "DATABASE_URL,CACHE_URL",
+          sort_by: "updated_at",
+          sort_order,
+          cursor: "33333333-3333-4333-8333-333333333333",
+          limit: 2,
+        },
+      });
+      const call = calls.at(-1)!;
+      const url = new URL(call.path, "https://api.veryfront.test");
+      assertEquals(url.pathname, base);
+      assertEquals(Object.fromEntries(url.searchParams), {
+        keys: "DATABASE_URL,CACHE_URL",
+        sort_by: "updated_at",
+        sort_order,
+        cursor: "33333333-3333-4333-8333-333333333333",
+        limit: "2",
+      });
+      assertEquals(call.init?.method, "GET");
+    }
+    await api.listEnvironmentVariables({ path });
+    assertEquals(calls.at(-1)?.path, base);
+    await api.listEnvironmentVariables({
+      path,
+      query: { limit: 20, sort_by: "key", sort_order: "asc" },
+    });
+    assertEquals(calls.at(-1)?.path, `${base}?limit=20&sort_by=key&sort_order=asc`);
   });
 
   it("reads masked environment variable metadata and reports missing lookup keys", async () => {
