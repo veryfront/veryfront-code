@@ -5128,6 +5128,35 @@ describe("release asset build executor", () => {
     assertCoverageFailure(result, rec, "module-transform-failed:pages/index.tsx");
   });
 
+  it("builds the other pages when the browser cannot load one", async () => {
+    const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
+    const files = [
+      {
+        path: "pages/settings.tsx",
+        content: `const config = { b: 2 };
+          const { a = 1 } = config;
+          export async function getServerData() { return { props: { a } }; }
+          export default function Settings() { return null; }`,
+      },
+      {
+        path: "pages/index.tsx",
+        content: `import "../lib/label.ts"; export default function Home() { return null; }`,
+      },
+      { path: "lib/label.ts", content: "export {};" },
+    ];
+
+    const result = await runReleaseAssetBuild(
+      baseInput(makeClient(files, rec), (source) => Promise.resolve(source)),
+      await tmp(),
+    );
+
+    assertEquals(result.success, true, result.error);
+    const manifest = parseReleaseAssetManifest(rec.manifest);
+    assertExists(manifest);
+    assertExists(manifest.routes["/"]);
+    assertExists(manifest.modules["lib/label.ts"]);
+  });
+
   it("dedupes identical transformed bytes into a single upload", async () => {
     const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
     const files = [

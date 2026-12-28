@@ -54,6 +54,7 @@ import { computeHash } from "#veryfront/utils/hash-utils.ts";
 import { isAppPageStem } from "#veryfront/utils/route-path-utils.ts";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
 import { registerLRUCache } from "#veryfront/cache";
+import { isVeryfrontError, SERVER_ONLY_IN_CLIENT } from "#veryfront/errors";
 import { classifyBrowserModuleSourcePath } from "./browser-module-admission.ts";
 import { MAX_SERVABLE_MODULE_SOURCE_BYTES } from "./module-limits.ts";
 import { UnservableModuleSourceError } from "./module-source-reader.ts";
@@ -223,6 +224,11 @@ function isSourceProblem(error: unknown): boolean {
     ) return true;
     if (!(current instanceof Error)) return false;
     if (current.name === "ServerExportStripError") return true;
+    // A data function shares values with the page in a way that cannot be taken apart.
+    if (isVeryfrontError(current) && current.slug === SERVER_ONLY_IN_CLIENT.slug) return true;
+    // The code is nested too deeply for the module lexer, which reports a position, or the parser.
+    if (typeof (current as { idx?: unknown }).idx === "number") return true;
+    if (current instanceof RangeError && /call stack/i.test(current.message)) return true;
     if (MDX_LIMIT_ERROR.test(current.message)) return true;
     current = current.cause;
   }
@@ -1178,7 +1184,7 @@ class BrowserModuleCollector {
     if (path.endsWith(".md")) return;
     if (path.endsWith(".json")) {
       // Page metadata can take its scripts from here.
-      const { addresses } = findModuleAddresses(source);
+      const { addresses } = findModuleAddresses(source.replaceAll("\\/", "/"));
       this.#addAddresses({ addresses, addressPatterns: [] });
       return;
     }

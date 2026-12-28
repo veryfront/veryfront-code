@@ -311,17 +311,46 @@ describe("browser modules", () => {
     ]);
   });
 
+  it("lists the other files when the browser cannot load a page", async () => {
+    const loader = `export async function getServerData() { return { props: { a } }; }
+      export default () => null;`;
+    for (
+      const [name, code] of Object.entries({
+        "default value": `const { a = 1 } = globalThis.settings; ${loader}`,
+        "computed key": `const { ["b"]: a } = globalThis.settings; ${loader}`,
+        "array": `const [a = 1] = globalThis.settings; ${loader}`,
+        "long chain": `const a = x${".y()".repeat(20_000)}; ${loader}`,
+        "deep nesting": `export const a = ${"[".repeat(3_000)}${"]".repeat(3_000)}; ${loader}`,
+      })
+    ) {
+      for (const rsc of [false, true]) {
+        const { paths, complete } = await collect(
+          {
+            [rsc ? "app/page.tsx" : "pages/index.tsx"]: code,
+            "pages/other.tsx": `import "../lib/a"; export default () => null;`,
+            "lib/a.ts": `export {};`,
+          },
+          {},
+          rsc,
+        );
+        assertEquals([paths.has("lib/a.ts"), complete], [true, true], `${name}, ${rsc}`);
+      }
+    }
+  });
+
   it("follows module addresses in imported JSON files", async () => {
     const files = {
-      "data/scripts.json": `[{"type":"module","src":"/_vf_modules/lib/start.js?v=1"}]`,
+      "data/scripts.json":
+        `[{"type":"module","src":"/_vf_modules/lib/start.js?v=1"},"\\/_vf_modules\\/lib\\/more.js"]`,
       "data/unused.json": `["/_vf_modules/lib/unused.js"]`,
       "lib/start.ts": `import "./dep";`,
       "lib/dep.ts": `export {};`,
+      "lib/more.ts": `export {};`,
       "lib/unused.ts": `export {};`,
     };
     const page = `import scripts from "../data/scripts.json" with { type: "json" };
       export const generateMetadata = () => ({ scripts }); export default () => null;`;
-    const listed = ["lib/dep.ts", "lib/start.ts"];
+    const listed = ["lib/dep.ts", "lib/more.ts", "lib/start.ts"];
     assertEquals(await collectPaths({ ...files, "app/page.tsx": page }, {}, true), listed);
     assertEquals(
       await collectPaths({ ...files, "pages/index.tsx": page }),
