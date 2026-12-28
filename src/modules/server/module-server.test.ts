@@ -1240,6 +1240,13 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
           "webhooks/private.js",
           "evals/private.js",
           ".env.js",
+          "@/tools/private.js",
+          "@/@/tools/private.js",
+          "@//@/tools/private.js",
+          "x/../@/tools/private.js",
+          "x/../tools/private.js",
+          "./tools/private.js",
+          "@/components/Button.js",
         ]
       ) {
         const response = await serveModule(
@@ -1264,6 +1271,33 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
       assertEquals(fetchCalls, 1);
     } finally {
       globalThis.fetch = originalFetch;
+      await Deno.remove(projectDir, { recursive: true });
+    }
+  });
+
+  it("fetches the normalized path of a cross-project module", async () => {
+    const projectDir = await Deno.makeTempDir({ prefix: "vf-cross-project-path-" });
+    const fetched: string[] = [];
+    try {
+      const { serveModule } = await import("./module-server.ts");
+      for (const path of ["components/Button.js", "components//Button.js"]) {
+        await withMockFetch(
+          (input) => {
+            fetched.push(new URL(input instanceof Request ? input.url : input).pathname);
+            return Promise.resolve(new Response("", { status: 404 }));
+          },
+          () =>
+            serveModule(
+              new Request(`http://localhost:3000/_vf_modules/_cross/remote@1.0.0/@/${path}`),
+              { projectId: "local-project", projectDir, adapter: denoAdapter },
+            ),
+        );
+      }
+      assertEquals(fetched, [
+        "/remote@1.0.0/@/components/Button.js",
+        "/remote@1.0.0/@/components/Button.js",
+      ]);
+    } finally {
       await Deno.remove(projectDir, { recursive: true });
     }
   });
