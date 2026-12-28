@@ -9,6 +9,7 @@ import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { deleteEnv, getHostEnv, setEnv } from "#veryfront/platform/compat/process.ts";
 import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { makeTempDir, remove } from "#veryfront/testing/deno-compat.ts";
 import {
   clearSnippetCacheForProject,
   getCompiledSnippet,
@@ -16,7 +17,7 @@ import {
 
 describe("shared snippet cache", () => {
   it("serves compiled modules in their project context", async () => {
-    const cacheDir = await Deno.makeTempDir({ prefix: "vf-snippet-module-" });
+    const cacheDir = await makeTempDir({ prefix: "vf-snippet-module-" });
     const oldBackend = getHostEnv("VF_CACHE_BACKEND");
     const oldDir = getHostEnv("VF_DISK_CACHE_DIR");
     setEnv("VF_CACHE_BACKEND", "disk");
@@ -87,7 +88,7 @@ describe("shared snippet cache", () => {
       else setEnv("VF_CACHE_BACKEND", oldBackend);
       if (oldDir === undefined) deleteEnv("VF_DISK_CACHE_DIR");
       else setEnv("VF_DISK_CACHE_DIR", oldDir);
-      await Deno.remove(cacheDir, { recursive: true });
+      await remove(cacheDir, { recursive: true });
     }
   });
 });
