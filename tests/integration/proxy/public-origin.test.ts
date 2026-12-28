@@ -105,9 +105,10 @@ describe("public address of a hosted site", () => {
       const { origin, pathname, search } = new URL(c.request.url);
       if (pathname === "/address") return c.text(`${c.request.url} ${c.get("originalUrl")}`);
       asked.push(pathname);
-      if (pathname.endsWith("/")) return c.text("page");
+      const requested = new URL(String(c.get("originalUrl")));
+      if (!requested.pathname.endsWith("/")) return c.text("page");
       const host = HOSTS.find((host) => origin.endsWith(`//${host}`));
-      return c.redirect(`https://${host}${pathname}/${search}`, 308);
+      return c.redirect(`https://${host}${pathname}${search}`, 308);
     };
     await withSite(middleware, async (open) => {
       for (const host of HOSTS) {
@@ -119,11 +120,11 @@ describe("public address of a hosted site", () => {
         );
 
         asked.length = 0;
-        const first = await open(`https://${host}/guide?a=1`);
-        assertEquals(first.headers.get("location"), `https://${host}/guide/?a=1`);
+        const first = await open(`https://${host}/guide/?a=1`);
+        assertEquals(first.headers.get("location"), `https://${host}/guide?a=1`);
         const second = await open(first.headers.get("location") ?? "");
         assertEquals([second.status, await second.text()], [200, "page"]);
-        assertEquals(asked, ["/guide", "/guide", "/guide/"]);
+        assertEquals(asked, ["/guide", "/guide"]);
       }
     });
   });

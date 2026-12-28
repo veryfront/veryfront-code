@@ -276,15 +276,16 @@ export default defineConfig({
 });
 ```
 
-The setting is off by default. When it is on, `/docs/guide/`, `/docs//guide` and `/docs/%67uide` are all `/docs/guide` in `c.request.url`. For such a request, the address in the `Referer` header that middleware reads is written the same way.
+The setting is off by default. When it is on, `/docs/guide/`, `/docs//guide` and `/docs/%67uide` are all `/docs/guide` in `c.request.url`. Middleware runs once for each request, and its answer is final.
+
+Don't turn it on if your middleware adds a slash, for example to redirect `/guide` to `/guide/`. Middleware also gets `/guide` for `/guide/`, so the redirect would repeat without end. Veryfront logs a warning with the path when that happens.
 
 Before you turn it on, check your root middleware:
 
 - Compare addresses without a trailing slash: `/admin`, not `/admin/`. For a prefix such as `/en/`, also check for `/en`.
 - The address the visitor requested is in `c.get("originalUrl")`. Use it to verify a signature over the full address.
 - To redirect `/guide/` to `/guide`, look for the slash in `c.get("originalUrl")` and redirect to `c.request.url`.
-- To redirect `/guide` to `/guide/`, take the path and the query from `c.request.url` and only add the slash, as in `c.redirect(pathname + "/" + search)`. Leave out the scheme and host: behind a proxy, your own server can see other ones than the visitor, and the redirect then repeats without end. When middleware redirects to the address that was requested, Veryfront runs it a second time with that address, so the visitor gets the page. Put this redirect before other checks, such as a one-time token, and before code that handles a form, so that they run once. The checks that follow it then see addresses with a slash.
-- Relative redirects start from `c.request.url`.
+- Start redirects with `/`. A browser reads a relative redirect such as `login` from the address the visitor requested.
 - API routes still get the address as it was requested.
 
 Production middleware is cached by project, environment, and immutable release or preview branch. Preview cache invalidation reloads the file after source changes, and the cache has a fixed entry limit. A missing file passes through normally.

@@ -31,11 +31,7 @@ import { createApplicationRequest } from "#veryfront/security/http/application-r
 import { runWithRetainedPreviewDocumentSourceSnapshot } from "../handlers/request/source-snapshot-freshness.ts";
 
 import type { RunProjectWork } from "../handlers/request/api/project-work-runner.ts";
-import {
-  askForPageAddress,
-  normalizeReferer,
-  type SlashRedirectChange,
-} from "./middleware-address.ts";
+import { addsSlash, getPageAddress } from "./middleware-address.ts";
 import { ProjectMiddlewareUnavailableError, runMiddlewareInWorker } from "./worker-middleware.ts";
 
 const DEFAULT_MAX_ENTRIES = 100;
@@ -307,20 +303,18 @@ export class ProjectMiddlewareRuntime {
     const environment = resolvedEnvironment(ctx);
     const branch = resolvedBranch(ctx);
     const allowHostProjectCodeExecution = isHostProjectCodeExecutionAllowed(ctx);
-    const normalizesUrl = isUrlNormalizationEnabled(ctx.config);
-    /** Runs middleware for the requested address, or for the page's own if the project says so. */
-    const askMiddleware = (
-      ask: (url: string | undefined, next: () => Promise<Response | undefined>) => Promise<
-        Response | undefined
-      >,
-    ): Promise<Response | undefined> => {
-      if (!normalizesUrl) return ask(undefined, next);
-      return askForPageAddress(
-        request,
-        ask,
-        next,
-        (path, changes) => this.#warnAboutRedirect(ctx, path, changes),
-      );
+    // Middleware runs for the requested address, or for the page's own if the project says so.
+    const url = isUrlNormalizationEnabled(ctx.config) ? getPageAddress(request.url) : undefined;
+    let continued = false;
+    const continueToPage = () => {
+      continued = true;
+      return next();
+    };
+    const checkAnswer = (answer: Response | undefined): Response | undefined => {
+      if (url !== undefined && !continued && addsSlash(answer, url)) {
+        this.#warnAboutRedirect(ctx, new URL(url).pathname);
+      }
+      return answer;
     };
     const executeWorkerMiddleware = async (): Promise<Response | undefined> => {
       try {
@@ -328,16 +322,16 @@ export class ProjectMiddlewareRuntime {
         if (sourceFile === undefined) return await next();
         const run = await this.#prepareWorkerMiddleware(ctx, sourceFile);
         onMiddlewareStart?.();
-        return await askMiddleware((url, next) =>
-          runMiddlewareInWorker({
+        return checkAnswer(
+          await runMiddlewareInWorker({
             run,
             sourceFile,
             request,
             url,
             denyHeaders: ctx.applicationIdentityHeaderNames,
             identity: ctx.applicationIdentity ?? null,
-            next,
-          })
+            next: continueToPage,
+          }),
         );
       } catch (error) {
         if (!(error instanceof ProjectMiddlewareUnavailableError)) throw error;
@@ -381,22 +375,17 @@ export class ProjectMiddlewareRuntime {
       for (const handler of middleware) pipeline.use(handler);
 
       const composed = pipeline.compose();
-      return await askMiddleware(async (url, next) => {
-        const isRequested = url === undefined || url === request.url;
-        const applicationRequest = createApplicationRequest(request, {
+      const middlewareContext = new MiddlewareContext(
+        createApplicationRequest(request, {
           denyHeaders: ctx.applicationIdentityHeaderNames,
-          url: isRequested ? undefined : url,
-        });
-        if (!isRequested) normalizeReferer(applicationRequest.headers);
-        const middlewareContext = new MiddlewareContext(
-          applicationRequest,
-          getProjectEnvSnapshot() ?? {},
-          undefined,
-          ctx.applicationIdentity ?? null,
-        );
-        if (url !== undefined) middlewareContext.set(ORIGINAL_URL_KEY, request.url);
-        return await composed(middlewareContext, next);
-      });
+          url: url === request.url ? undefined : url,
+        }),
+        getProjectEnvSnapshot() ?? {},
+        undefined,
+        ctx.applicationIdentity ?? null,
+      );
+      if (url !== undefined) middlewareContext.set(ORIGINAL_URL_KEY, request.url);
+      return checkAnswer(await composed(middlewareContext, continueToPage));
     };
     const executeWithPreparedSnapshot = () =>
       runWithRetainedPreviewDocumentSourceSnapshot(ctx, executeMiddleware, {
@@ -407,23 +396,21 @@ export class ProjectMiddlewareRuntime {
   }
 
   /** Once for each project and path. The query can hold personal data, so it stays out. */
-  #warnAboutRedirect(
-    ctx: HandlerContext,
-    fullPath: string,
-    changes: SlashRedirectChange[],
-  ): void {
+  #warnAboutRedirect(ctx: HandlerContext, fullPath: string): void {
     const path = fullPath.slice(0, MAX_WARNING_PATH_LENGTH);
     const project = ctx.projectId ?? ctx.projectSlug ?? ctx.projectDir;
     const paths = this.#redirectWarnings.get(project) ?? new Set();
     if (paths.has(path) || paths.size >= MAX_WARNINGS_PER_PROJECT) return;
     this.#redirectWarnings.set(project, paths.add(path));
-    logger.warn("Middleware adds a slash to the address and changes the rest of it", {
-      projectSlug: ctx.projectSlug,
-      projectId: ctx.projectId,
-      releaseId: ctx.releaseId,
-      path,
-      changes: changes.join(","),
-    });
+    logger.warn(
+      "Middleware adds a slash that middleware.normalizeUrl leaves out, so the redirect repeats",
+      {
+        projectSlug: ctx.projectSlug,
+        projectId: ctx.projectId,
+        releaseId: ctx.releaseId,
+        path,
+      },
+    );
   }
 
   async #findWorkerFile(

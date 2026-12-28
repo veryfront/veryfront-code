@@ -30,7 +30,6 @@ import {
   isReportedByProjectWork,
   type RunProjectWork,
 } from "../handlers/request/api/project-work-runner.ts";
-import { normalizeReferer } from "./middleware-address.ts";
 
 /** How long middleware may run, without the time `next()` takes. */
 export const MIDDLEWARE_TIMEOUT_MS = 30_000;
@@ -309,15 +308,15 @@ export async function runMiddlewareInWorker(
   const { request, run, sourceFile, identity, denyHeaders } = options;
   const clock = new MiddlewareClock(options.timeoutMs ?? MIDDLEWARE_TIMEOUT_MS);
   const state = new MiddlewareRequest(options, clock);
-  const url = options.url ?? request.url;
-  const headers = createApplicationRequestHeaders(request.headers, { denyHeaders });
-  if (url !== request.url) normalizeReferer(headers);
   const input: WorkerMiddlewareInput = {
     sourceFile,
-    url,
+    url: options.url ?? request.url,
     ...(options.url === undefined ? {} : { originalUrl: request.url }),
     method: request.method,
-    headers: [...headers] as [string, string][],
+    headers: [...createApplicationRequestHeaders(request.headers, { denyHeaders })] as [
+      string,
+      string,
+    ][],
     hasBody: request.body !== null,
     identity,
   };

@@ -12,12 +12,6 @@
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
-/** Runs the project's middleware for a request, as if it came for `url`. */
-export type AskMiddleware = (
-  url: string,
-  next: () => Promise<Response | undefined>,
-) => Promise<Response | undefined>;
-
 /** Characters that a URL path holds as they are, in every runtime. */
 const PLAIN_CHARACTER = /[A-Za-z0-9\-._~!$&'()*+,;=:@[\]|]/;
 
@@ -55,111 +49,14 @@ export function getPageAddress(requestUrl: string): string {
 }
 
 /**
- * Write a `Referer` as its page's own address. Middleware that sends a visitor back
- * then compares two addresses that are written the same way. Browsers send a full
- * address, so anything else is left out.
+ * Whether middleware answers with the page's own address plus a slash. Middleware sees
+ * the same address again for that one, so the redirect repeats without end.
  */
-export function normalizeReferer(headers: Headers): void {
-  const referer = headers.get("referer");
-  if (!referer) return;
-  if (URL.canParse(referer)) headers.set("referer", getPageAddress(referer));
-  else headers.delete("referer");
-}
-
-/** What a redirect that adds a slash to the page's own address changes besides. */
-export type SlashRedirectChange = "origin" | "encoding" | "query";
-
-interface SlashRedirect {
-  changes: SlashRedirectChange[];
-  /** Whether it leads to exactly the address that was requested. */
-  isRequested: boolean;
-}
-
-/**
- * Whether middleware redirects to the page's own address with a slash.
- * The redirect starts from the address that middleware saw.
- */
-function findSlashRedirect(
-  response: Response | undefined,
-  request: Request,
-  pageAddress: string,
-): SlashRedirect | undefined {
+export function addsSlash(response: Response | undefined, pageAddress: string): boolean {
   const location = response?.headers.get("location");
-  if (!response || !location || !REDIRECT_STATUSES.has(response.status)) return undefined;
-  // This one always continues with another request.
-  if (response.status === 303 && request.method !== "GET" && request.method !== "HEAD") {
-    return undefined;
-  }
-  if (!URL.canParse(location, pageAddress)) return undefined;
-  const target = new URL(location, pageAddress);
-  const requested = new URL(request.url);
+  if (!response || !location || !REDIRECT_STATUSES.has(response.status)) return false;
+  if (!URL.canParse(location, pageAddress)) return false;
+  const target = new URL(location, pageAddress).pathname;
   const { pathname } = new URL(pageAddress);
-  if (!target.pathname.endsWith("/") || normalizePath(target.pathname) !== pathname) {
-    return undefined;
-  }
-  const changes: SlashRedirectChange[] = [];
-  if (target.origin !== requested.origin || target.username !== "" || target.password !== "") {
-    changes.push("origin");
-  }
-  if (target.pathname !== `${pathname}/`) changes.push("encoding");
-  if (target.search !== requested.search) changes.push("query");
-  return { changes, isRequested: !changes.length && target.pathname === requested.pathname };
-}
-
-/**
- * The page and middleware write a relative redirect for the address they each saw.
- * Start the target from the root if it would be another one from `otherAddress`.
- */
-function resolveRedirect(
-  response: Response | undefined,
-  seenAddress: string,
-  otherAddress: string,
-): Response | undefined {
-  const location = response?.headers.get("location");
-  if (!response || !location || !REDIRECT_STATUSES.has(response.status)) return response;
-  if (!URL.canParse(location, seenAddress)) return response;
-  const target = new URL(location, seenAddress);
-  if (!URL.canParse(location, otherAddress)) return response;
-  if (new URL(location, otherAddress).href === target.href) return response;
-  const headers = new Headers(response.headers);
-  // Two slashes at the start would name another host.
-  const pathname = target.pathname.replace(/^\/+/, "/");
-  headers.set("location", `${pathname}${target.search}${target.hash}`);
-  return new Response(response.body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers,
-  });
-}
-
-/**
- * Ask middleware once, with the page's own address. If it answers with a redirect
- * that only adds the requested slash and keeps the query, ask again with the
- * requested address, and that answer is final. The browser would otherwise repeat
- * the request without end.
- */
-export async function askForPageAddress(
-  request: Request,
-  ask: AskMiddleware,
-  next: () => Promise<Response | undefined>,
-  onOtherRedirect?: (path: string, changes: SlashRedirectChange[]) => void,
-): Promise<Response | undefined> {
-  const pageAddress = getPageAddress(request.url);
-  if (pageAddress === request.url) return await ask(request.url, next);
-
-  let continued = false;
-  const answer = await ask(pageAddress, async () => {
-    continued = true;
-    return resolveRedirect(await next(), request.url, pageAddress);
-  });
-  // The request must not reach its handler twice.
-  if (continued) return resolveRedirect(answer, pageAddress, request.url);
-  const redirect = findSlashRedirect(answer, request, pageAddress);
-  if (redirect?.changes.length) {
-    onOtherRedirect?.(new URL(pageAddress).pathname, redirect.changes);
-  }
-  if (!redirect?.isRequested) return resolveRedirect(answer, pageAddress, request.url);
-  // Not awaited: a copy of a response can wait for whoever holds the other copy.
-  answer?.body?.cancel().catch(() => {});
-  return await ask(request.url, next);
+  return pathname !== "/" && target.endsWith("/") && normalizePath(target) === pathname;
 }

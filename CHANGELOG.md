@@ -12,8 +12,9 @@ Set `middleware.normalizeUrl` to `true` in `veryfront.config.ts` to give root
 middleware the normal form of an address. `/docs/guide/`, `/docs//guide` and
 `/docs/%67uide` are then all `/docs/guide` in `c.request.url`, and the requested
 address is in `c.get("originalUrl")`. The setting is off by default, and
-middleware then gets the address as before. The middleware guide lists what to
-check before you turn it on.
+middleware then gets the address as before. Don't turn it on if your middleware
+adds a slash to addresses: the redirect would repeat without end. The middleware
+guide lists what else to check.
 
 Affected exports
 
