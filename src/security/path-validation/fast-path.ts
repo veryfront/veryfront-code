@@ -147,8 +147,8 @@ export function registerNativePathForwarder(
   ReflectApply(WeakSetPrototypeAdd, nativePathForwarders, [forwarder]);
 }
 
-function hasOwn(target: object, key: PropertyKey): boolean {
-  return ReflectApply(ObjectPrototypeHasOwnProperty, target, [key]) as boolean;
+function hasOwn(fs: RuntimeAdapter["fs"], key: "lstat" | "realPath"): boolean {
+  return ReflectApply(ObjectPrototypeHasOwnProperty, fs, [key]) as boolean;
 }
 
 /**
