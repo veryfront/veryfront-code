@@ -504,15 +504,32 @@ describe("schedule command", () => {
     assertEquals(result.output, [
       `2026-12-28T10:00:00Z  completed  ${runId}`,
       "not started  pending  run_pending",
+      "More agent runs are available. Use --json to read the next cursor.",
     ]);
   });
 
-  it("reports a schedule that has never run", async () => {
+  it("reports no recent agent runs", async () => {
     const result = await statusCommand("runs", [
       { data: [stored], page_info: { next: null } },
       { data: [], page_info: { next: null } },
     ]);
-    assertEquals(result.output, ['Schedule "weekday-digest" has never run.']);
+    assertEquals(result.output, ['No recent agent runs found for schedule "weekday-digest".']);
+  });
+
+  it("does not infer never ran from an empty agent summary page", async () => {
+    for (const next of [null, "next-page"]) {
+      const result = await statusCommand("runs", [
+        {
+          data: [{ ...stored, health_status: { last_run_at: "2026-12-28T10:00:00Z" } }],
+          page_info: { next: null },
+        },
+        { data: [], page_info: { next } },
+      ]);
+      assertEquals(result.output, [
+        'No recent agent runs found for schedule "weekday-digest".',
+        ...(next ? ["More agent runs are available. Use --json to read the next cursor."] : []),
+      ]);
+    }
   });
 
   it("returns the original summary page in the JSON envelope", async () => {

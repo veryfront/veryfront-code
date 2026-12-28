@@ -191,16 +191,18 @@ Pass the source ID of a stored main-branch schedule to read one page of its
 recent agent runs:
 
 ```sh
-veryfront schedule runs daily-support-triage
-veryfront schedule runs daily-support-triage --json
+veryfront schedule runs triage-new-cases
+veryfront schedule runs triage-new-cases --json
 ```
 
 Each line shows the start time, status, and run ID. A run without a start time
-shows `not started`. An empty history prints that the schedule has never run.
-An unknown source ID exits with a readable error.
+shows `not started`. An empty page prints that no recent agent runs were found.
+Workflow and task runs may not appear in agent run summaries. An unknown source
+ID exits with a readable error.
 
 With `--json`, `data` contains the REST page unchanged, including `data` and
-`page_info.next`. The command does not follow further summary pages.
+`page_info.next`. Human output indicates when more agent runs are available.
+The command does not follow further summary pages.
 
 ## Run a pushed schedule on demand
 

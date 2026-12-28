@@ -512,6 +512,35 @@ const getRunSummaryPage = defineSchema((v) =>
   })
 );
 
+async function showStoredScheduleRuns(
+  client: ReturnType<typeof createApiClient>,
+  path: string,
+  scheduleId: string,
+  id: string,
+): Promise<void> {
+  type SummaryPage =
+    operations["listScheduleAgentRunSummaries"]["responses"][200]["content"]["application/json"];
+  const page = await client.get<SummaryPage>(`${path}/${scheduleId}/agent-run-summaries`);
+  if (!getRunSummaryPage().safeParse(page).success) {
+    throw API_CLIENT_ERROR.create({ detail: `Could not read the run history for "${id}".` });
+  }
+  if (isJsonMode()) {
+    await outputJson(createSuccessEnvelope("schedule", page));
+    return;
+  }
+  if (page.data.length === 0) {
+    cliLogger.info(`No recent agent runs found for schedule "${id}".`);
+  }
+  for (const run of page.data) {
+    cliLogger.info(
+      [run.started_at ?? "not started", run.status, run.run_id].map(sanitizeLogText).join("  "),
+    );
+  }
+  if (page.page_info.next) {
+    cliLogger.info("More agent runs are available. Use --json to read the next cursor.");
+  }
+}
+
 async function manageStoredSchedule(
   projectDir: string,
   action: "pause" | "resume" | "runs",
@@ -546,26 +575,7 @@ async function manageStoredSchedule(
   if (!parsedId.success) throw unreadable();
   const scheduleId = parsedId.data;
   if (action === "runs") {
-    type SummaryPage =
-      operations["listScheduleAgentRunSummaries"]["responses"][200]["content"]["application/json"];
-    const page = await client.get<SummaryPage>(`${path}/${scheduleId}/agent-run-summaries`);
-    if (!getRunSummaryPage().safeParse(page).success) {
-      throw API_CLIENT_ERROR.create({ detail: `Could not read the run history for "${id}".` });
-    }
-    if (isJsonMode()) {
-      await outputJson(createSuccessEnvelope("schedule", page));
-      return;
-    }
-    if (page.data.length === 0) {
-      cliLogger.info(`Schedule "${id}" has never run.`);
-      return;
-    }
-    for (const run of page.data) {
-      cliLogger.info(
-        [run.started_at ?? "not started", run.status, run.run_id].map(sanitizeLogText).join("  "),
-      );
-    }
-    return;
+    return await showStoredScheduleRuns(client, path, scheduleId, id);
   }
   const status = action === "pause" ? "paused" : "active";
   const updated = await client.patch<{ id: string; status: string }>(
