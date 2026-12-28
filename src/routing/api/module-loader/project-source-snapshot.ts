@@ -52,6 +52,24 @@ function isDirectoryError(error: unknown): boolean {
   return false;
 }
 
+/** What a file system answers for a path that no file can be read from, now or later. */
+const UNREADABLE_PATH_CODES = new Set<unknown>(["EACCES", "EPERM", "ELOOP"]);
+
+/**
+ * Whether an import goes on to its next candidate path after this error. A
+ * hosted project's missing file can arrive as the API's plain 404.
+ */
+function isUnusablePathError(error: unknown): boolean {
+  if (isNotFoundError(error) || isDirectoryError(error)) return true;
+  let current = error;
+  for (let depth = 0; depth < 8 && current instanceof Error; depth++) {
+    const { status, code } = current as { status?: unknown; code?: unknown };
+    if (status === 404 || UNREADABLE_PATH_CODES.has(code)) return true;
+    current = current.cause;
+  }
+  return false;
+}
+
 /** Whether a wrapped file system says that it has no such operation. */
 function isNotSupportedError(error: unknown): boolean {
   return error instanceof Error && error.name === "NotSupportedError";
@@ -166,6 +184,7 @@ export async function createProjectSourceSnapshot(
   const roots = await resolveProjectRoots(projectDir);
   const snapshots = new Map<string, Promise<string>>();
   const files = new Map<string, Promise<ProjectSourceFile>>();
+  const listings = new Map<string, Promise<ReadonlySet<string>>>();
   let failedRead = false;
 
   /**
@@ -212,34 +231,56 @@ export async function createProjectSourceSnapshot(
     });
   }
 
+  async function readText(path: string): Promise<string> {
+    return (await read(path)).contents;
+  }
+
   /** The first path that can be read. A path that fails for now is never skipped. */
   async function firstReadable(paths: string[]): Promise<string | null> {
     for (const path of paths) {
       try {
         return (await read(path)).logicalPath;
       } catch (error) {
-        if (!isNotFoundError(error) && !isDirectoryError(error)) throw error;
+        if (!isUnusablePathError(error)) throw error;
       }
     }
     return null;
   }
 
-  /** The names of the files in a folder, or none when the adapter cannot list it. */
-  async function listFiles(folder: string): Promise<ReadonlySet<string>> {
-    const readPath = await resolveAuthorizedReadPath(folder, roots);
+  /** The names of the files in a folder, or none when it cannot be listed. */
+  async function listFilesUncached(folder: string): Promise<ReadonlySet<string>> {
     const names = new Set<string>();
     const { fs } = adapter;
     if (typeof fs.readDir !== "function") return names;
     try {
+      const readPath = await resolveAuthorizedReadPath(folder, roots);
       await recordFailure(async () => {
         for await (const entry of fs.readDir(readPath)) {
           if (!entry.isDirectory) names.add(entry.name);
         }
       }, isNotSupportedError);
     } catch (error) {
-      if (!isNotFoundError(error) && !isNotSupportedError(error)) throw error;
+      const hasNoListing = isUnusablePathError(error) || isNotSupportedError(error) ||
+        error instanceof ProjectBoundaryViolationError;
+      if (!hasNoListing) throw error;
     }
     return names;
+  }
+
+  function listFiles(folder: string): Promise<ReadonlySet<string>> {
+    let names = listings.get(folder);
+    if (!names) {
+      names = listFilesUncached(folder);
+      listings.set(folder, names);
+    }
+    return names;
+  }
+
+  /** The listed file, unless reading it shows that `path` was read from another one. */
+  async function sameFile(path: string, listedPath: string): Promise<string> {
+    if (await firstReadable([listedPath]) === null) return path;
+    const [read, listed] = await Promise.all([readText(path), readText(listedPath)]);
+    return read === listed ? listedPath : path;
   }
 
   async function locateUncached(path: string): Promise<string | null> {
@@ -265,7 +306,8 @@ export async function createProjectSourceSnapshot(
     const extension = extensions.find((candidate) =>
       names.has(pathHelper.basename(stem) + candidate)
     );
-    return extension === undefined ? readable : stem + extension;
+    if (extension === undefined) return readable;
+    return readable === null ? stem + extension : await sameFile(path, stem + extension);
   }
 
   const located = new Map<string, Promise<string | null>>();
@@ -285,9 +327,7 @@ export async function createProjectSourceSnapshot(
     read,
     locate,
     hasFailedRead: () => failedRead,
-    async readTextFile(path: string): Promise<string> {
-      return (await read(path)).contents;
-    },
+    readTextFile: readText,
     async readTextFileWithinLimit(
       path: string,
       maximumBytes: number,

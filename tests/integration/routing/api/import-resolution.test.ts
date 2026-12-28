@@ -2,6 +2,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { symlink } from "node:fs/promises";
 import { dirname, join } from "#veryfront/compat/path";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
@@ -230,6 +231,79 @@ export function GET() { return new Response(String(same.n)); }`,
       config: undefined,
     });
     assertStringIncludes(source, "prepared");
+  });
+
+  for (
+    const [name, missing] of [
+      ["the API's 404", () => Object.assign(new Error("API request failed"), { status: 404 })],
+      ["an unreadable path", () => Object.assign(new Error("Denied"), { code: "EACCES" })],
+    ] as const
+  ) {
+    it(`goes on to the next file after ${name}`, async () => {
+      const load = async (files: Files) => {
+        const project = await hostedProject(files, { exactReads: true });
+        const readFile = project.adapter.fs.readFile;
+        project.adapter.fs.readFile = (path) =>
+          readFile(path).catch(() => Promise.reject(missing()));
+        return await answer(project);
+      };
+      const route = { [ROUTE]: routeFor("@/lib/x") };
+      assertEquals(await load({ ...route, "lib/x.tsx": PLAIN("file") }), "file");
+      assertEquals(await load({ ...route, "lib/x/index.ts": PLAIN("folder") }), "folder");
+      await assertRejects(() => load(route), Error, "lib/x");
+    });
+  }
+
+  it("loads local files beside paths that cannot be read", async () => {
+    const looped = await localProject({ [ROUTE]: routeFor("@/lib/x"), "lib/x.ts": PLAIN("x") });
+    await symlink(join(looped.projectDir, "lib/x"), join(looped.projectDir, "lib/x"));
+    assertEquals(await answer(looped), "x");
+
+    const linked = await localProject({
+      [ROUTE]: routeFor("@/lib/out/a.js"),
+      "lib/real.js": PLAIN("real"),
+    });
+    const outside = await makeTempDir();
+    await symlink(join(linked.projectDir, "lib/real.js"), join(outside, "a.js"));
+    await symlink(outside, join(linked.projectDir, "lib/out"));
+    assertEquals(await answer(linked), "real");
+  });
+
+  it("keeps the file it read when the folder listing is out of date", async () => {
+    const project = await hostedProject({
+      [ROUTE]: routeFor("@/lib/x"),
+      "lib/x.js": PLAIN("js"),
+    });
+    project.adapter.fs.readDir = async function* () {
+      yield { name: "x.ts", isFile: true, isDirectory: false, isSymlink: false };
+    };
+    assertEquals(await answer(project), "js");
+  });
+
+  it("keeps the file it read when names differ only in case", async () => {
+    const project = await hostedProject({
+      [ROUTE]: routeFor("@/lib/X.js"),
+      "lib/x.js": PLAIN("written"),
+      "lib/X.ts": PLAIN("other"),
+    });
+    const readFile = project.adapter.fs.readFile;
+    project.adapter.fs.readFile = (path) => readFile(path.replace(/X\.js$/, "x.js"));
+    assertEquals(await answer(project), "written");
+  });
+
+  it("lists a folder once for all its files", async () => {
+    const { projectDir, adapter, listed } = await hostedProject({
+      "lib/a.ts": PLAIN("a"),
+      "lib/b.ts": PLAIN("b"),
+    });
+    const snapshot = await createProjectSourceSnapshot(projectDir, adapter);
+    for (const name of ["a", "b", "a"]) {
+      assertEquals(
+        await snapshot.locate(join(projectDir, "lib", name)),
+        join(projectDir, `lib/${name}.ts`),
+      );
+    }
+    assertEquals(listed, ["lib"]);
   });
 
   it("asks nothing about a path outside the project", async () => {

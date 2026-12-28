@@ -153,11 +153,9 @@ export class GitHubReadOperations {
       const response = await this.client.getContents(path, undefined, options);
 
       if (Array.isArray(response)) {
-        throw toError(
-          createError({
-            type: "file",
-            message: `Path is a directory: ${path}`,
-          }),
+        throw Object.assign(
+          toError(createError({ type: "file", message: `Path is a directory: ${path}` })),
+          { code: "EISDIR" },
         );
       }
 
