@@ -7,6 +7,7 @@ import {
 } from "#veryfront/runtime/tool-call-occurrence.ts";
 import { createInputRequestApprovalGate } from "./approval-input-request-gate.ts";
 import {
+  enclosingToolCall,
   readRegisteredMcpServer,
   registeredToolCall,
   rememberRegisteredToolApproval,
@@ -66,9 +67,18 @@ describe("the identity of an approved call", () => {
         assertEquals(registeredToolCall(name), identity);
       }
       assertEquals(registeredToolCall("veryfront__delete_file"), undefined);
+      assertEquals(enclosingToolCall("veryfront__get_tool_source"), undefined);
+      assertEquals(enclosingToolCall("veryfront__delete_file"), {
+        tool_name: "read_tool_source",
+        ...identity,
+      });
       assertEquals(registeredToolCall("tracker__read_tool_source"), undefined);
     });
-    await dispatch(async () => assertEquals(registeredToolCall("read_tool_source"), undefined));
+    await dispatch(async () => {
+      assertEquals(registeredToolCall("read_tool_source"), undefined);
+      assertEquals(enclosingToolCall("veryfront__delete_file"), undefined);
+    });
+    assertEquals(enclosingToolCall("veryfront__delete_file"), undefined);
   });
 
   it("is remembered for an approved call without an MCP server, not for a denied one", async () => {
