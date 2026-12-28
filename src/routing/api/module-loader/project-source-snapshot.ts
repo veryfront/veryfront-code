@@ -53,7 +53,7 @@ function isDirectoryError(error: unknown): boolean {
 }
 
 /** What a file system answers for a path that no file can be read from, now or later. */
-const UNREADABLE_PATH_CODES = new Set<unknown>(["EACCES", "EPERM", "ELOOP"]);
+const UNREADABLE_PATH_CODES = new Set<unknown>(["EACCES", "EPERM", "ELOOP", "ENODATA"]);
 
 /**
  * Whether an import goes on to its next candidate path after this error. A
@@ -98,6 +98,16 @@ export function rethrowProjectBoundaryViolation(error: unknown): void {
 
 /** The order in which the server renderer looks for a module's file and a folder's index file. */
 const MODULE_EXTENSIONS = [".tsx", ".ts", ".jsx", ".js"];
+
+/** The first ending with which the folder's listing has a file of this path's name. */
+function findExtension(
+  names: ReadonlySet<string>,
+  path: string,
+  extensions: readonly string[],
+): string | undefined {
+  const name = pathHelper.basename(path);
+  return extensions.find((extension) => names.has(name + extension));
+}
 
 async function canonicalPathIfPresent(path: string): Promise<string | null> {
   try {
@@ -292,22 +302,33 @@ export async function createProjectSourceSnapshot(
     if (readable !== null && !isAmbiguous) return readable;
 
     const stem = stripKnownExtension(path, READ_OPERATION_EXTENSION_PRIORITY);
-    if (readable === null && stem === path) {
-      const names = await listFiles(path);
-      const index = MODULE_EXTENSIONS.find((extension) => names.has(`index${extension}`));
-      return index === undefined ? null : pathHelper.join(path, `index${index}`);
-    }
-    // TypeScript lets `x.js` name the file `x.ts`. Other endings name one file.
-    if (readable === null && !/\.jsx?$/.test(path)) return null;
+    if (readable === null) return stem === path ? await folderIndex(path) : await typedFile(path);
 
     const names = await listFiles(pathHelper.dirname(path));
-    if (names.has(pathHelper.basename(path))) return readable;
-    const extensions = readable === null ? MODULE_EXTENSIONS : READ_OPERATION_EXTENSION_PRIORITY;
-    const extension = extensions.find((candidate) =>
-      names.has(pathHelper.basename(stem) + candidate)
-    );
-    if (extension === undefined) return readable;
-    return readable === null ? stem + extension : await sameFile(path, stem + extension);
+    // A file system can also ignore the case of a name.
+    const written = pathHelper.basename(path).toLowerCase();
+    if ([...names].some((name) => name.toLowerCase() === written)) return path;
+    const extension = findExtension(names, stem, READ_OPERATION_EXTENSION_PRIORITY);
+    return extension === undefined ? path : await sameFile(path, stem + extension);
+  }
+
+  /** The index file of a folder, unless a file has the folder's name and only its read failed. */
+  async function folderIndex(path: string): Promise<string | null> {
+    const siblings = await listFiles(pathHelper.dirname(path));
+    if (findExtension(siblings, path, FILE_EXTENSIONS) !== undefined) return null;
+    const index = pathHelper.join(path, "index");
+    const extension = findExtension(await listFiles(path), index, MODULE_EXTENSIONS);
+    return extension === undefined ? null : index + extension;
+  }
+
+  /** TypeScript lets `x.js` name the file `x.ts`. Other endings name one file. */
+  async function typedFile(path: string): Promise<string | null> {
+    if (!/\.jsx?$/.test(path)) return null;
+    const names = await listFiles(pathHelper.dirname(path));
+    if (names.has(pathHelper.basename(path))) return null;
+    const stem = stripKnownExtension(path, READ_OPERATION_EXTENSION_PRIORITY);
+    const extension = findExtension(names, stem, MODULE_EXTENSIONS);
+    return extension === undefined ? null : stem + extension;
   }
 
   const located = new Map<string, Promise<string | null>>();

@@ -269,6 +269,35 @@ export function GET() { return new Response(String(same.n)); }`,
     assertEquals(await answer(linked), "real");
   });
 
+  it("takes no folder while the file of the same name cannot be found", async () => {
+    for (const ending of [".ts", ".js", ".mjs"]) {
+      const project = await hostedProject({
+        [ROUTE]: routeFor("@/lib/x"),
+        [`lib/x${ending}`]: PLAIN("file"),
+        "lib/x/index.ts": PLAIN("folder"),
+      });
+      const readFile = project.adapter.fs.readFile;
+      project.adapter.fs.readFile = (path) =>
+        /lib\/x(\.\w+)?$/.test(path)
+          ? Promise.reject(Object.assign(new Error("API request failed"), { status: 404 }))
+          : readFile(path);
+      await assertRejects(() => answer(project), Error, "lib/x");
+      project.adapter.fs.readFile = readFile;
+      assertEquals(await answer(project), "file");
+    }
+  });
+
+  it("loads a folder beside a stylesheet and a text of the same name", async () => {
+    const files = {
+      [ROUTE]: routeFor("@/lib/x"),
+      "lib/x.css": "b {}",
+      "lib/x.md": "# Text",
+      "lib/x/index.ts": PLAIN("folder"),
+    };
+    assertEquals(await answer(await localProject(files)), "folder");
+    assertEquals(await answer(await hostedProject(files, { exactReads: true })), "folder");
+  });
+
   it("keeps the file it read when the folder listing is out of date", async () => {
     const project = await hostedProject({
       [ROUTE]: routeFor("@/lib/x"),
@@ -289,6 +318,18 @@ export function GET() { return new Response(String(same.n)); }`,
     const readFile = project.adapter.fs.readFile;
     project.adapter.fs.readFile = (path) => readFile(path.replace(/X\.js$/, "x.js"));
     assertEquals(await answer(project), "written");
+  });
+
+  it("keeps files apart whose names differ only in case and whose contents are equal", async () => {
+    const { projectDir, adapter } = await hostedProject({
+      "lib/x.js": PLAIN("same"),
+      "lib/X.ts": PLAIN("same"),
+    });
+    const readFile = adapter.fs.readFile;
+    adapter.fs.readFile = (path) => readFile(path.replace(/X\.js$/, "x.js"));
+    const snapshot = await createProjectSourceSnapshot(projectDir, adapter);
+    const written = join(projectDir, "lib/X.js");
+    assertEquals(await snapshot.locate(written), written);
   });
 
   it("lists a folder once for all its files", async () => {

@@ -160,20 +160,18 @@ export class GitHubReadOperations {
       }
 
       if (response.type !== "file") {
-        throw toError(
-          createError({
-            type: "file",
-            message: `Not a file: ${path} (type: ${response.type})`,
-          }),
+        throw Object.assign(
+          toError(
+            createError({ type: "file", message: `Not a file: ${path} (type: ${response.type})` }),
+          ),
+          { code: "EISDIR" },
         );
       }
 
       if (!response.content) {
-        throw toError(
-          createError({
-            type: "file",
-            message: `File has no content: ${path}`,
-          }),
+        throw Object.assign(
+          toError(createError({ type: "file", message: `File has no content: ${path}` })),
+          { code: "ENODATA" },
         );
       }
 
