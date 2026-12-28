@@ -272,6 +272,19 @@ their code is sent to the browser. Read private values in `getServerData` or an
 API route instead. Anything a page file exports can reach the browser, so keep
 secrets in files that only the server loads.
 
+Code at the top level of a page file runs in the browser too, also when only a
+data function uses its result. To keep setup on the server, call it inside the
+data function:
+
+```tsx
+import { getEnv } from "veryfront";
+
+export async function getServerData() {
+  const region = getEnv("STORE_REGION");
+  return { props: { region } };
+}
+```
+
 When you run `veryfront dev` with an App Router layout that returns `<html>`,
 the browser loads synchronous layouts with the client page so they can share
 React context. Use an async layout for server-only imports. The server renders
