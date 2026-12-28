@@ -80,10 +80,16 @@ export class ShortLines {
   /** esbuild uses no nearby tsconfig.json for a file that a plugin resolved. */
   readonly #resolvedByPlugin = new Set<string>();
   #messageSize = 0;
+  #hasLargeFiles = false;
 
   constructor(options: BundleOptions, getCommand: () => Promise<readonly string[]>) {
     this.#settings = options;
     this.#getCommand = getCommand;
+  }
+
+  /** Whether the build had a file that needed short lines. */
+  get hasLargeFiles(): boolean {
+    return this.#hasLargeFiles;
   }
 
   /** Rewrite the source that is part of the options. esbuild calls no plugin for it. */
@@ -172,6 +178,7 @@ export class ShortLines {
       this.#messageSize += size;
       return null;
     }
+    this.#hasLargeFiles = true;
     let contents = loader === "json" ? shortJson(code) : await this.#print(file);
     // A TypeScript file stays a module when all it imports and exports are types.
     if (
@@ -184,10 +191,44 @@ export class ShortLines {
       // Printed scripts have no types. They keep JSX when the build preserves it.
       // Only in TypeScript may an exported name from another file turn out to be a type.
       const isTypeScript = loader.startsWith("ts") && EXPORTED_NAMES.test(contents) &&
-        !LIKE_TYPE_ARGUMENTS.test(contents);
+        (!LIKE_TYPE_ARGUMENTS.test(contents) || await this.#isSameInTypeScript(contents));
       printed = (isTypeScript ? "ts" : "js") + (loader.endsWith("x") ? "x" : "");
     }
     return { contents, loader: printed as Loader };
+  }
+
+  /** Whether printed JavaScript is known to mean the same when esbuild reads it as TypeScript. */
+  async #isSameInTypeScript(code: string): Promise<boolean> {
+    const command = await this.#getCommand();
+    const { signal } = this.#settings;
+    const failed = new AbortController();
+    const args = [
+      `--line-limit=${LINE_LIMIT}`,
+      "--platform=neutral",
+      "--jsx=preserve",
+      // Without this, TypeScript leaves out imports that nothing uses.
+      '--tsconfig-raw={"compilerOptions":{"verbatimModuleSyntax":true}}',
+    ];
+    const print = (loader: string) =>
+      runCheck({
+        command,
+        args: [`--loader=${loader}`, ...args],
+        code,
+        size: code.length,
+        signal: signal ? AbortSignal.any([signal, failed.signal]) : failed.signal,
+        output: true,
+      });
+    try {
+      // Text that is ambiguous in one of the two is printed in a different way, or refused.
+      const [script, typeScript] = await Promise.all([print("jsx"), print("tsx")]);
+      return script === typeScript;
+    } catch {
+      // The file was printed, so it can still be built as JavaScript.
+      signal?.throwIfAborted();
+      return false;
+    } finally {
+      failed.abort();
+    }
   }
 
   /** Print a file with short lines. Newer syntax stays, and the build itself converts it. */

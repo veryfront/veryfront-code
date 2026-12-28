@@ -21,6 +21,8 @@ const MAX_SLOW_CHECKS = 4;
 /** Files without errors take less than a second per 1,000,000 characters. */
 const CHECK_TIMEOUT_MS = 5_000;
 const CHARACTERS_PER_MS = 250;
+/** Lets a check that ended while this process was busy still report its result. */
+const LATE_RESULT_MS = 500;
 const MAX_CHECK_MESSAGE = 16 * 1024;
 
 /** Every warning that esbuild 0.28 can report. */
@@ -44,19 +46,25 @@ const NO_WARNINGS: Readonly<Record<string, "silent">> = Object.fromEntries(
   WARNINGS.split(" ").map((name) => [name, "silent" as const]),
 );
 
-/** A file that esbuild must not compile. Shaped like esbuild's own failure. */
+/**
+ * A file that esbuild must not compile. Shaped like esbuild's own failure.
+ *
+ * Without a place in the source, the file itself may be fine. Callers then try
+ * again later, as they do when esbuild itself fails.
+ */
 export class SourceCheckError extends Error {
   readonly errors: {
     text: string;
-    location: { file: string; line: number; column: number; lineText: string };
+    location: { file: string; line: number; column: number; lineText: string } | null;
     notes: [];
   }[];
   readonly warnings: [] = [];
 
-  constructor(text: string, file = "<stdin>", line = 1, column = 0) {
-    super(`${file}:${line}:${column}: ERROR: ${text}`);
+  constructor(text: string, file = "<stdin>", place?: { line: number; column: number }) {
+    const position = place ? `${place.line}:${place.column}:` : "";
+    super(`${file}:${position} ERROR: ${text}`);
     this.name = "SourceCheckError";
-    this.errors = [{ text, location: { file, line, column, lineText: "" }, notes: [] }];
+    this.errors = [{ text, location: place ? { file, ...place, lineText: "" } : null, notes: [] }];
   }
 }
 
@@ -224,7 +232,9 @@ export async function runCheck(run: CheckRun): Promise<string> {
         hasPlace = false;
         leavePlace();
       }, SLOW_CHECK_MS);
-      timeout = setTimeout(tooSlow, CHECK_TIMEOUT_MS + run.size / CHARACTERS_PER_MS);
+      timeout = setTimeout(() => {
+        timeout = setTimeout(tooSlow, LATE_RESULT_MS);
+      }, CHECK_TIMEOUT_MS + run.size / CHARACTERS_PER_MS);
       abort = () => resolve(undefined);
       signal?.addEventListener("abort", abort, { once: true });
       child.once("error", reject);
@@ -240,11 +250,14 @@ export async function runCheck(run: CheckRun): Promise<string> {
         // The command line adds the id of the message, such as "[assign-to-constant]".
         const text = /\[ERROR\] ([^\n]{1,300})/.exec(message)?.[1]?.replace(/ \[[\w@.-]+\]$/, "");
         const place = /\n {4}[^\n]*:(\d+):(\d+):\n/.exec(message);
-        reject(
-          text
-            ? new SourceCheckError(text, file, Number(place?.[1] ?? 1), Number(place?.[2] ?? 0))
-            : new Error(`[ext-bundler-esbuild] Source check ended with ${exitCode ?? signalName}`),
-        );
+        if (!text) {
+          reject(
+            new Error(`[ext-bundler-esbuild] Source check ended with ${exitCode ?? signalName}`),
+          );
+          return;
+        }
+        const position = place && { line: Number(place[1]), column: Number(place[2]) };
+        reject(new SourceCheckError(text, file, position ?? undefined));
       });
       child.stdin!.end(run.code ?? "");
     });

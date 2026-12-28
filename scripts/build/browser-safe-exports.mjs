@@ -1,4 +1,5 @@
 export const BROWSER_SAFE_EXPORTS = [
+  "./runs/contract",
   // Client/SSR-safe mirror of the root barrel (server bootstrap surface removed).
   // The import rewriter redirects `veryfront` here for browser/ssr; it must ship
   // in the npm package (built to esm/src/public.client.js) or that redirect 404s.

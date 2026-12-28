@@ -35,6 +35,7 @@
       "veryfront/internal/chat/message-prep": ["./npm/esm/src/chat/message-prep.d.ts"],
       "veryfront/chat/types": ["./npm/esm/src/chat/types.d.ts"],
       "veryfront/chat/uploads": ["./npm/esm/src/chat/upload-handler.d.ts"],
+      "veryfront/runs/contract": ["./npm/esm/src/runs/contract/index.d.ts"],
       "veryfront/runs/target": ["./npm/esm/src/runs/target/index.d.ts"],
       "veryfront/schedule": ["./npm/esm/src/schedule/index.d.ts"],
       "veryfront/trigger": ["./npm/esm/src/trigger/index.d.ts"],
