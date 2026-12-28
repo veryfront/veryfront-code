@@ -293,8 +293,14 @@ describe("merge quality gate workflow", () => {
       await Deno.writeTextFile(`${dir}/qlty`, '#!/bin/sh\nprintf "%s " "$@"\n');
       await Deno.chmod(`${dir}/qlty`, 0o755);
       const git = async (...args: string[]): Promise<string> => {
-        const output = await new Deno.Command("git", {
-          args: ["-c", "user.name=ci", "-c", "user.email=ci@example.com", ...args],
+        // The CI test task may only run bash, so git runs through it.
+        const output = await new Deno.Command("bash", {
+          args: [
+            "-c",
+            'git -c user.name=ci -c user.email=ci@example.com "$@"',
+            "git",
+            ...args,
+          ],
           cwd: dir,
         }).output();
         assert(output.success, new TextDecoder().decode(output.stderr));
