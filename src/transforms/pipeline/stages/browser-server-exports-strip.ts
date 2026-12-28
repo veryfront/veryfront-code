@@ -2222,12 +2222,14 @@ function dropUnusedModuleScopeBindings(
   filePath: string | undefined,
   pinned: Set<string>,
   mayDrop: (names: string[]) => boolean,
+  assigned: string[],
 ): Node[] {
   let current = body;
   const trustedBindings = knownServerImportBindings(body);
-  // What only code under a name that is written elsewhere uses. Such a value can
-  // look used, so it is dropped once it proves unused and never fails the build.
-  const seemedUsed = new Set<string>();
+  // What a hook assigned after its declaration uses, and what only code under a
+  // name that is written elsewhere uses. Such a value can look used, so it is
+  // dropped once it proves unused and never fails the build.
+  const seemedUsed = new Set(assigned);
 
   for (;;) {
     const { declarations: decls, destructured } = analyzeModuleScopeDeclarations(current);
@@ -2575,6 +2577,8 @@ export async function stripServerOnlyExports(
   // scoped to the hooks' dependency closure and never touches unrelated
   // top-level declarations (which may run browser side effects).
   const hookClosure = hookReferencedIdentifiers(body, locals);
+  const assigned = hookAssignments(body, locals)
+    .flatMap(({ node }) => [...freeReferencedIdentifiers(node)]);
 
   if (!emptyServerOnlyHooks(body, locals, stubs)) return code;
 
@@ -2624,6 +2628,7 @@ export async function stripServerOnlyExports(
         pinned,
         (names) =>
           options.dropServerDestructuring === true || names.some((name) => forwarded.has(name)),
+        assigned,
       )
         .map((statement) => exports.get(statement) ?? statement),
       clauses,

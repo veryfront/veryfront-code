@@ -546,6 +546,20 @@ export default function Page({ load }) { return load; }`;
       }
     });
 
+    it("drops destructuring that only a hook assigned later uses", async () => {
+      const result = await stripServerOnlyExports(
+        `const { rows, count } = { rows: ["server value"], count: 1 };
+let getServerData;
+getServerData = () => ({ props: { rows } });
+export { getServerData };
+export default function Page() { return null; }`,
+        "pages/x.tsx",
+      );
+
+      assertNotIncludes(result, "server value");
+      assertStringIncludes(result, "function Page");
+    });
+
     it("exports a stub for a hook that is taken out of a value", async () => {
       for (
         const hook of [
