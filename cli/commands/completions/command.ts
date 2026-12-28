@@ -42,13 +42,17 @@ export function extractFishFlags(
   });
 }
 
-/** Read integration scope choices from the same declaration used by command help. */
-function integrationScopeValues(): string {
-  const option = COMMANDS.integration?.options?.find((option) =>
-    option.flag.startsWith("--scope ")
-  );
-  return /^--scope <([\w-]+(?:\|[\w-]+)+)>$/.exec(option?.flag ?? "")?.[1]
-    ?.split("|").join(" ") ?? "";
+/**
+ * Read integration flag choices (`--flag <a|b>`) from the same declarations used by command help,
+ * keyed by long flag name. Space-separated values, ready for every shell.
+ */
+function integrationFlagValues(): Map<string, string> {
+  const values = new Map<string, string>();
+  for (const option of COMMANDS.integration?.options ?? []) {
+    const match = /^--([\w-]+) <([\w-]+(?:\|[\w-]+)+)>$/.exec(option.flag);
+    if (match) values.set(match[1]!, match[2]!.split("|").join(" "));
+  }
+  return values;
 }
 
 const GLOBAL_FLAGS = [
@@ -85,12 +89,13 @@ export function generateBashCompletions(): string {
       script += `      if [[ $COMP_CWORD -eq 2 ]]; then\n`;
       script += `        subcommands="${cmd.subcommands.join(" ")}"\n`;
       script += `      fi\n`;
-      if (cmd.name === "integration" && integrationScopeValues()) {
-        script += `      if [[ "\${COMP_WORDS[COMP_CWORD-1]}" == --scope ]]; then\n`;
-        script +=
-          `        COMPREPLY=( $(compgen -W "${integrationScopeValues()}" -- "\${cur}") )\n`;
-        script += `        return\n`;
-        script += `      fi\n`;
+      if (cmd.name === "integration") {
+        for (const [flag, values] of integrationFlagValues()) {
+          script += `      if [[ "\${COMP_WORDS[COMP_CWORD-1]}" == --${flag} ]]; then\n`;
+          script += `        COMPREPLY=( $(compgen -W "${values}" -- "\${cur}") )\n`;
+          script += `        return\n`;
+          script += `      fi\n`;
+        }
       }
       script += `      COMPREPLY=( $(compgen -W "$subcommands ${flags}" -- "\${cur}") ) ;;\n`;
     } else {
@@ -130,19 +135,19 @@ export function generateZshCompletions(): string {
 
   for (const cmd of commands) {
     const flags = extractLongFlags(cmd.options ?? []).concat(GLOBAL_FLAGS);
+    const flagValues = cmd.name === "integration"
+      ? integrationFlagValues()
+      : new Map<string, string>();
     if (flags.length > 0) {
-      const zshFlags = flags.map((f) =>
-        `$'${f}[${
+      const zshFlags = flags.map((f) => {
+        const values = flagValues.get(f.slice(2));
+        return `$'${f}[${
           shellEscape(
             (cmd.options ?? []).find((o) => o.flag.includes(f))?.description ??
               "",
           )
-        }]${
-          cmd.name === "integration" && f === "--scope" && integrationScopeValues()
-            ? `:scope:(${integrationScopeValues()})`
-            : ""
-        }'`
-      ).join(" ");
+        }]${values ? `:${f.slice(2)}:(${values})` : ""}'`;
+      }).join(" ");
       if (cmd.subcommands?.length) {
         // The outer _arguments shifts words so the command itself is word 1.
         script += `        ${cmd.name})\n`;
@@ -183,6 +188,9 @@ export function generateFishCompletions(): string {
       script += `complete -c veryfront -n '${condition}' -f -a '${cmd.subcommands.join(" ")}'\n`;
     }
     const flags = extractFishFlags(cmd.options ?? []);
+    const flagValues = cmd.name === "integration"
+      ? integrationFlagValues()
+      : new Map<string, string>();
     for (const flag of flags) {
       if (flag.long) {
         const desc = shellEscape(flag.description);
@@ -191,9 +199,8 @@ export function generateFishCompletions(): string {
         if (flag.short) {
           line += ` -s '${flag.short}'`;
         }
-        if (cmd.name === "integration" && flag.long === "scope" && integrationScopeValues()) {
-          line += ` -r -f -a '${integrationScopeValues()}'`;
-        }
+        const values = flagValues.get(flag.long);
+        if (values) line += ` -r -f -a '${values}'`;
         line += ` -d '${desc}'\n`;
         script += line;
       } else if (flag.short) {
