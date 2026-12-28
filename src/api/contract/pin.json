@@ -2,7 +2,7 @@
   "repository": "veryfront/veryfront-api",
   "commit": "fb5d835c1059cc9ca35b17a4e55328abd457e182",
   "path": "src/api/contracts/generated/openapi.sdk.json",
-  "sha256": "3b8b4c714ea046d26a9463d92bdcb997317331e9316884c0087de1dd9e07723e",
+  "sha256": "f48a32b6814eb4bec6ed460d6f55f9b35058fdc36869e523798bccaa1f6a32dd",
   "baseSha256": "60519b7bbd35c57f0b8c1781643581162db007a6d7b5c96e302c46a2efc67d32",
   "toolTargets": {
     "repository": "veryfront/veryfront-api",
@@ -67,6 +67,14 @@
     "path": "src/api/contracts/generated/openapi.sdk.json",
     "sourceSha256": "1ba607eda93b894b3ce0c2fcab174de11a3bfdd6753ca30c4cb069854a97bbbd",
     "change": "Apply only getApiKeySelf and the createApiKey idempotency-key header, metadata-only 200 replay and 409 conflict response, with its error metadata."
+  },
+  "removedNames": {
+    "repository": "veryfront/veryfront-api",
+    "pullRequest": 10280,
+    "commit": "2286f43fe8525d8db0969cf2c719c1404b724eb8",
+    "path": "src/api/contracts/generated/openapi.sdk.json",
+    "sourceSha256": "9bcc18ef679c92364c449f0295fef0abeda59015264a65de8d90514702c0f72d",
+    "change": "Remove the operations, parameters, body fields and response fields that the API no longer has, and add the current name where the pinned base had only the old one. Add nothing else."
   },
   "exactAgentWorkerOutcomes": {
     "repository": "veryfront/veryfront-api",

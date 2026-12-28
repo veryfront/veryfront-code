@@ -7,6 +7,7 @@ import type {
   IsolatedSsrRenderer,
   IsolatedSsrRendererModule,
 } from "veryfront/internal/extensions/rendering";
+import { createSSRRenderErrorState } from "veryfront/internal/extensions/rendering";
 
 /** Must equal `WORKER_RENDER_REACT_DOM_KEY` in the framework's `worker-render-plugin.ts`. */
 const REACT_DOM_KEY = Symbol.for("veryfront.isolated-ssr.react-dom.v1");
@@ -33,8 +34,24 @@ export const createIsolatedSsrRenderer: IsolatedSsrRendererModule["createIsolate
     publishReactDom();
     return Object.freeze({
       createElement: React.createElement as IsolatedSsrRenderer["createElement"],
-      renderToReadableStream:
-        renderToReadableStream as IsolatedSsrRenderer["renderToReadableStream"],
+      async renderToReadableStream(
+        element: unknown,
+        options?: Parameters<IsolatedSsrRenderer["renderToReadableStream"]>[1],
+      ) {
+        const errors = createSSRRenderErrorState();
+        const stream = await renderToReadableStream(element as React.ReactNode, {
+          ...options,
+          onError: errors.fail,
+        });
+        const guarded = errors.wrap(stream);
+        try {
+          errors.throwIfFailed();
+        } catch (error) {
+          await guarded.cancel(error).catch(() => {});
+          throw error;
+        }
+        return guarded;
+      },
       // Project page modules prepared for this worker link their React
       // imports to this exact instance, so hooks dispatch to the renderer.
       // A frozen copy of plain data properties: the bundled namespace

@@ -33,6 +33,7 @@ import { runWithTrustedProjectEnv } from "#veryfront/server/project-env/storage.
 import {
   __resetPoolForTests,
   __setWorkerPoolForTests,
+  getWorkerPool,
   WorkerPool,
   WorkerPoolLimitError,
 } from "#veryfront/security/sandbox/worker-pool.ts";
@@ -414,6 +415,15 @@ describe("task runs in the project worker", () => {
       // Environments of a release share its descriptions, so none shapes them.
       assertEquals(projectEnv, {});
     });
+    // Only workers that describe modules are given up soon after their work.
+    const idleTimes = new Map<string, Set<number | undefined>>();
+    const pool = getWorkerPool();
+    const execute = pool.execute.bind(pool);
+    pool.execute = (key, readPaths, request, options) => {
+      const op = "input" in request ? JSON.parse(request.input as string).op : request.type;
+      idleTimes.set(op, (idleTimes.get(op) ?? new Set()).add(options?.idleTimeoutMs));
+      return execute(key, readPaths, request, options);
+    };
     const release = { ...ctx, releaseId: "release-1", resolvedEnvironment: "production" };
     const runRelease = () =>
       runWithCacheKeyContext(
@@ -428,6 +438,9 @@ describe("task runs in the project worker", () => {
     assertEquals(afterFirstRun, modules.length);
     assertEquals((await runRelease()).result, "second");
     assertEquals(described, afterFirstRun);
+    assertEquals([...idleTimes.get("describe-module") ?? []], [30_000]);
+    idleTimes.delete("describe-module");
+    assertEquals([...idleTimes.values()].map((times) => [...times]), [[undefined]]);
   });
 
   it("asks for another attempt only when the task does", async () => {

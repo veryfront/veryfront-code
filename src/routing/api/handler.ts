@@ -27,12 +27,14 @@ import {
 } from "./module-loader/source-capability-analyzer.ts";
 import { discoverAppRoutes, discoverPagesRoutes } from "./route-discovery.ts";
 import {
+  agentsAlreadyRegistered,
   createAPIRouteErrorResponse,
   executeAppRoute,
   executePagesRoute,
   executePreparedAppRoute,
   executePreparedPagesRoute,
   type ExecuteRouteOptions,
+  type PrepareAgentHandoff,
   resolvePreparedRouteMethods,
 } from "./route-executor.ts";
 import { normalizeRouteMethod, resolveExecutableRouteMethods } from "./route-methods.ts";
@@ -143,6 +145,11 @@ export interface APIResponse {
 
 export interface APIRouteHandleOptions {
   beforeOptionsDispatch?: () => Promise<void>;
+  /**
+   * Registers the project's agents for a route of a runner process that hands
+   * its request to one. Without it such a route is refused.
+   */
+  prepareAgentHandoff?: PrepareAgentHandoff;
 }
 
 export type OptionsMiddlewareAdmission =
@@ -615,7 +622,9 @@ export class APIRouteHandler {
             isLocalProject,
             applicationIdentity,
             projectKey: workerProjectKey(ctx),
-            allowHostAgentHandoff: execution === "host",
+            prepareAgentHandoff: execution === "host"
+              ? agentsAlreadyRegistered
+              : options.prepareAgentHandoff,
           };
           response = isAppRoute
             ? await executePreparedAppRoute(applicationRequest, match, pathname, preparedOptions)
