@@ -1,6 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { JSDOM } from "npm:jsdom@28.0.0";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
   descriptorFromHeadProps,
@@ -389,6 +390,28 @@ describe("routing/client/page-loader", () => {
       }
     });
 
+    it("asks for the home page and a page named index at different addresses", async () => {
+      const requested: string[] = [];
+      const answer = (input: URL | RequestInfo) => {
+        requested.push(String(input));
+        return Promise.resolve(Response.json(makeSpaPageData()));
+      };
+
+      await withMockFetch(answer, async () => {
+        const loader = new PageLoader();
+        for (const path of ["/", "/index"]) {
+          await loader.fetchPageData(path).catch(() => {});
+          await loader.fetchSpaPageData(path);
+        }
+      });
+      assertEquals(requested, [
+        "/_veryfront/data/index.json",
+        "/_veryfront/page-data/.json",
+        "/index",
+        "/_veryfront/page-data/index.json",
+      ]);
+    });
+
     it("pins requests to immutable A and rejects an HTML fallback identified as B", async () => {
       const originalFetch = globalThis.fetch;
       const requestedUrls: string[] = [];
@@ -671,7 +694,7 @@ describe("routing/client/page-loader", () => {
 
       try {
         await new PageLoader().fetchSpaPageData("/?page=2#section");
-        assertEquals(requestedUrl, "/_veryfront/page-data/index.json?page=2");
+        assertEquals(requestedUrl, "/_veryfront/page-data/.json?page=2");
       } finally {
         globalThis.fetch = originalFetch;
       }
@@ -708,7 +731,7 @@ describe("routing/client/page-loader", () => {
         );
         assertEquals(
           requestedUrl,
-          "/_veryfront/page-data/index.json?pins=app-a&page=2&pins=app-b",
+          "/_veryfront/page-data/.json?pins=app-a&page=2&pins=app-b",
         );
         assertEquals(requestedPins, "on:snapshot-a");
       } finally {

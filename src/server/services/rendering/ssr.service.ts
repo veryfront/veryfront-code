@@ -490,6 +490,14 @@ export class SSRService implements SSRServiceLike {
 
     switch (outcome.kind) {
       case "app-router-error-boundary":
+        logger.warn("Rendered app-router error boundary", {
+          slug,
+          projectSlug: ctx.projectSlug,
+          ...(contentSourceDiagnostic(outcome.error) ?? {
+            error: outcome.error.message,
+            stack: outcome.error.stack,
+          }),
+        });
         captureApplicationError(outcome.error, {
           boundary: "ssr.app-router-error-boundary",
           method: request.method,

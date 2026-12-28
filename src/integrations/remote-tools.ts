@@ -1,4 +1,5 @@
 import {
+  enclosingToolCall,
   readRegisteredMcpServer,
   registeredToolCall,
 } from "#veryfront/tool/registered-mcp-server.ts";
@@ -1134,6 +1135,7 @@ async function callRemoteTool(
     const resolveRequestUrl = createVeryfrontApiRequestUrlResolver(baseUrl);
     const remoteToolName = `${integration}__${toolId}`;
     const approvedCall = registeredToolCall(remoteToolName);
+    const enclosingCall = enclosingToolCall(remoteToolName);
     const requestUrl = resolveRequestUrl(
       `/integration-tools/${encodeURIComponent(remoteToolName)}/run`,
     );
@@ -1154,6 +1156,7 @@ async function callRemoteTool(
       : await dispatchIntegrationApiRequest({
         ...request,
         ...(approvedCall ? { registeredToolCall: approvedCall } : {}),
+        ...(enclosingCall ? { enclosingToolCall: enclosingCall } : {}),
       });
     // A response proves the request was sent, whatever transport answered it.
     dispatched = true;

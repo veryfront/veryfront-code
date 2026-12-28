@@ -592,6 +592,38 @@ describe("Proxy Handler", () => {
       }
     });
 
+    it("logs the rejected metadata field without response values", async () => {
+      const { entries, logger } = createRecordingLogger();
+      const { server, port } = createMockServer((req: Request) => {
+        const { pathname } = new URL(req.url);
+        if (pathname === "/auth/token") return createTokenResponse();
+        if (pathname.startsWith("/projects/-/proxy-routing/")) {
+          return Response.json({
+            id: "proj-123",
+            slug: "private/value",
+            environments: [],
+          });
+        }
+        return createNotFoundResponse();
+      });
+      const handler = createHandler(port, "", logger);
+      try {
+        const ctx = await handler.processRequest(
+          new Request("http://example.com/page", { headers: { host: "example.com" } }),
+        );
+        assertEquals(ctx.error?.status, 502);
+        const entry = entries.find((entry) =>
+          entry.message === "Proxy metadata lookup failed closed"
+        );
+        assertEquals(entry?.extra?.validationField, "project slug");
+        assertEquals(entry?.extra?.upstreamStatus, 200);
+        assertEquals(JSON.stringify(entry).includes("private/value"), false);
+      } finally {
+        await handler.close();
+        await server.shutdown();
+      }
+    });
+
     it("fails closed when access metadata omits its protection decision", async () => {
       let fullProjectLookups = 0;
       const { server, port } = createMockServer((req: Request) => {

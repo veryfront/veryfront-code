@@ -16,6 +16,19 @@ export function shouldHideRouteInProduction(
 }
 
 /**
+ * Whether a requested page name is written as the page's own address. A name
+ * with an empty, `.` or `..` segment is another spelling of a page, and
+ * documents do not serve names that start with an underscore. One slash may
+ * end the name.
+ */
+export function isPageAddress(slug: string): boolean {
+  const name = slug.replace(/\/$/, "");
+  if (name === "") return slug === "";
+  return !name.startsWith("_") && !name.includes("\\") &&
+    name.split("/").every((segment) => segment !== "" && segment !== "." && segment !== "..");
+}
+
+/**
  * Whether a name in the path starts with a dot, however often it is encoded.
  * `.well-known` is public, as for static files.
  */
@@ -34,6 +47,19 @@ function toProjectNames(path: string): string[] {
   return names;
 }
 
+function pageDirectories(config: HandlerContext["config"]): string[][] {
+  const { app = "app", pages = "pages" } = config?.directories ?? {};
+  return [["app"], ["pages"], toProjectNames(app), toProjectNames(pages)];
+}
+
+/** Whether a project file is in a directory of its own for pages. */
+export function isInPageDirectory(path: string, config: HandlerContext["config"]): boolean {
+  const names = toProjectNames(path);
+  return pageDirectories(config).some((directory) =>
+    directory.length > 0 && directory.every((name, index) => name === names[index])
+  );
+}
+
 /**
  * Whether a project file is a snippet: a `*.snippet.mdx` file outside the page
  * directories. An encoded character is refused, so that the name compared here is
@@ -44,8 +70,7 @@ export function isSnippetFile(path: string, config: HandlerContext["config"]): b
   const names = toProjectNames(path);
   if (!names.at(-1)?.endsWith(".snippet.mdx")) return false;
   if (names.some((name) => name.startsWith("."))) return false;
-  const { app = "app", pages = "pages" } = config?.directories ?? {};
-  return ![["app"], ["pages"], toProjectNames(app), toProjectNames(pages)].some((directory) =>
+  return !pageDirectories(config).some((directory) =>
     // Where the project directory holds the pages, `components` holds the snippets.
     directory.length === 0
       ? names[0] !== "components"

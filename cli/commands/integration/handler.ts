@@ -6,9 +6,11 @@ import { resolveManagementConfigNoModule } from "#cli/shared/config";
 import { projectApiReference } from "#cli/shared/project-resolution";
 import { getEnvironmentConfig } from "veryfront/config";
 import {
+  type ConnectionStatus,
   createIntegrationClient,
   createIntegrationErrorContext,
   IntegrationApiError,
+  type IntegrationClientConnection,
   MAX_REMOTE_INTEGRATION_TOOL_NAME_LENGTH,
   parseIntegrationToolIdentity,
 } from "veryfront/integrations";
@@ -30,7 +32,7 @@ import {
   runIntegrationOperation,
 } from "./command.ts";
 import { connectIntegration, type IntegrationConnectDependencies } from "./connect.ts";
-import { formatIntegrationCallOutput } from "./call-output.ts";
+import { formatIntegrationCallErrorOutput, formatIntegrationCallOutput } from "./call-output.ts";
 
 const INTEGRATION_INTERRUPTED = defineError({
   slug: "integration-operation-interrupted",
@@ -47,6 +49,34 @@ export interface IntegrationCommandDependencies extends IntegrationConnectDepend
   registerSignals?: typeof registerTerminationSignals;
   exit?: (code: number) => void;
 }
+
+function outputConnections(connections: IntegrationClientConnection[], command?: string): void {
+  if (connections.length === 0 && command) {
+    console.log(`No connections found. Run ${command} to connect.`);
+    return;
+  }
+  for (const connection of connections) {
+    console.log(`${connection.id}  ${connection.scope}  ${connection.status}`);
+  }
+}
+
+interface StatusOutput {
+  status: Pick<ConnectionStatus, "integration" | "scope" | "connected">;
+  connections: IntegrationClientConnection[];
+  selected_connection?: IntegrationClientConnection;
+  next_step?: string;
+}
+
+function outputStatus(result: StatusOutput): void {
+  const { integration, scope, connected } = result.status;
+  console.log(`${integration} (${scope}): ${connected ? "connected" : "not connected"}`);
+  outputConnections(result.connections);
+  if (result.selected_connection) {
+    console.log(`Selected connection: ${result.selected_connection.id}`);
+  }
+  if (result.next_step) console.log(result.next_step);
+}
+
 export async function handleIntegrationCommand(
   args: ParsedArgs,
   dependencies: IntegrationCommandDependencies = {},
@@ -168,12 +198,19 @@ export async function handleIntegrationCommand(
         ...(nextStep ? { next_step: nextStep } : {}),
       };
       if (isJsonMode()) await outputJson(envelope);
-      else console.log(JSON.stringify(envelope, null, 2));
+      else console.log(formatIntegrationCallErrorOutput(result, envelope.error.message, nextStep));
       (dependencies.exit ?? exitProcess)(1);
       return;
     }
     if (isJsonMode()) await outputJson(createSuccessEnvelope("integration", result));
-    else if (options.subcommand === "list" || options.subcommand === "tools") {
+    else if (options.subcommand === "connections") {
+      outputConnections(
+        (result as { connections: IntegrationClientConnection[] }).connections,
+        connectCommand(client, requireIntegrationTarget(options)),
+      );
+    } else if (options.subcommand === "status" && !options.toolName) {
+      outputStatus(result as StatusOutput);
+    } else if (options.subcommand === "list" || options.subcommand === "tools") {
       const listing = result as {
         integrations?: { name: string; description: string }[];
         tools?: { name: string; description: string }[];

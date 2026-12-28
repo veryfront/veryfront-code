@@ -46,7 +46,7 @@ describe(
           mode: "development",
         });
 
-        const result = await renderer.renderPage("blog/index");
+        const result = await renderer.renderPage("blog");
         assertStringIncludes(result.html, 'id="root-layout"');
         assertStringIncludes(result.html, 'id="blog-main"');
         assertStringIncludes(result.html, "Hello from Blog");

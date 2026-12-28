@@ -15,6 +15,7 @@ import { serverLogger, VERSION } from "#veryfront/utils";
 import { HTTP_NOT_FOUND, HTTP_OK, HTTP_SERVER_ERROR } from "#veryfront/utils";
 import { getContentTypeForPath } from "#veryfront/server/handlers/utils/content-types.ts";
 import { createSecureFs } from "#veryfront/security";
+import { isExplicitlyLocalProject } from "#veryfront/security/project-locality.ts";
 import { DEPENDENCY_SNAPSHOT_STORE_UNAVAILABLE, getErrorMessage } from "#veryfront/errors";
 import { snapshotVeryfrontError } from "#veryfront/errors/types.ts";
 import { getApiBaseUrlEnv } from "#veryfront/config/env.ts";
@@ -575,6 +576,9 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
         if (!hash) {
           return moduleNotFound(method, "Missing snippet hash");
         }
+        const snippetProjectId = projectUUID ??
+          (isExplicitlyLocalProject(options) ? projectDir : undefined);
+        if (!snippetProjectId) return moduleNotFound(method, "Snippet not found");
         const dependencyState = await resolveDependencyState();
         if (!dependencyState) return unknownDependencySnapshot(method);
         const {
@@ -588,7 +592,7 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
         const { getCompiledSnippetAsync } = await import(
           "#veryfront/rendering/snippet-renderer.ts"
         );
-        const snippetCode = await getCompiledSnippetAsync(hash);
+        const snippetCode = await getCompiledSnippetAsync(hash, snippetProjectId);
 
         if (!snippetCode) {
           logger.warn("Snippet not found in cache", { hash });

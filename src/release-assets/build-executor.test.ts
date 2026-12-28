@@ -3641,6 +3641,7 @@ describe("release asset build executor", () => {
 
     assertCoverageFailure(result, rec, "module-dependency-vendor-failed:pages/index.tsx");
     assert(result.coverageFailures.includes("dependency-vendor-failed:react-import-map"));
+    assertStringIncludes(result.error ?? "", "pages/index.tsx: Invalid left-hand side");
   });
 
   it("bounds dependency aliases and atomically discards an oversized vendor batch", async () => {

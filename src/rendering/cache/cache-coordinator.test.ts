@@ -3,6 +3,8 @@ import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { scaleMs } from "#veryfront/testing/timing.ts";
 import { MAX_CACHE_TTL_MILLISECONDS } from "#veryfront/cache/backends/ttl.ts";
+import { buildQueryAwareCacheKey } from "#veryfront/cache/keys.ts";
+import { VERSION } from "#veryfront/utils/version.ts";
 import type { RenderResult } from "../orchestrator/types.ts";
 import { withTimeoutThrow } from "../utils/stream-utils.ts";
 import { CacheCoordinator } from "./cache-coordinator.ts";
@@ -104,6 +106,23 @@ describe("CacheCoordinator", () => {
     assertEquals(stored?.staleUntil, (stored?.expiresAt ?? 0) + 501);
   });
 
+  it("clears the home page and a page named index apart", async () => {
+    for (const [cleared, kept] of [["", "index"], ["index", ""]] as const) {
+      const coordinator = new CacheCoordinator({ projectId: "names" });
+      for (const slug of [cleared, kept]) {
+        await coordinator.persistResult(makeResult("page"), slug, buildQueryAwareCacheKey(slug));
+        assertEquals((await coordinator.checkCache(slug)).cachedResult?.html, "page");
+      }
+
+      await coordinator.clearSlug(cleared);
+      const hit = async (slug: string) =>
+        (await coordinator.checkCache(slug, buildQueryAwareCacheKey(slug))).cachedResult !==
+          undefined;
+      assertEquals([await hit(cleared), await hit(kept)], [false, true]);
+      await coordinator.destroy();
+    }
+  });
+
   it("persists custom response headers in lifecycle cache payloads", async () => {
     let stored: CachePayload | undefined;
     const store: CacheStore = {
@@ -147,7 +166,7 @@ describe("CacheCoordinator", () => {
 
     assertEquals(lookup.cacheStatus, "miss");
     assertEquals(lookup.cachedResult, undefined);
-    assertEquals(deletedKey, "project:draft:malformed");
+    assertEquals(deletedKey, `project:draft:${VERSION}:malformed`);
   });
 
   it("treats malformed store values as misses when eviction fails", async () => {
@@ -706,7 +725,7 @@ describe("CacheCoordinator", () => {
 
     assertEquals(
       deletedPrefixes,
-      ["project-a:main:"],
+      [`project-a:main:${VERSION}:`],
       "clearForProject must delete only the current project prefix",
     );
     assertEquals(

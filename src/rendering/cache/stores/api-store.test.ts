@@ -7,6 +7,7 @@ import { FakeTime } from "#std/testing/time";
 import { withTimeoutThrow } from "../../utils/stream-utils.ts";
 import { APICacheStore } from "./api-store.ts";
 import type { CachePayload } from "../types.ts";
+import { buildQueryAwareCacheKey } from "#veryfront/cache/keys.ts";
 import { runWithRequestContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 
 // IANA's documentation address is public, so the egress guard can validate it
@@ -364,6 +365,68 @@ describe("rendering/cache/stores/api-store", () => {
           deleteEnv("VERYFRONT_API_TOKEN");
         } else {
           setEnv("VERYFRONT_API_TOKEN", previousApiToken);
+        }
+      }
+    });
+
+    it("clears every page of a prefix, whatever its name and query hold", async () => {
+      const values = new Map<string, string>();
+      const previous = ["VERYFRONT_API_BASE_URL", "VERYFRONT_API_TOKEN"].map((name) =>
+        [name, getEnv(name)] as const
+      );
+      setEnv("VERYFRONT_API_BASE_URL", TEST_PUBLIC_API_ORIGIN);
+      setEnv("VERYFRONT_API_TOKEN", "test-token");
+      const store = new APICacheStore({ enableLocalCache: false });
+      const payload: CachePayload = {
+        result: { html: "<p>page</p>", frontmatter: {}, stream: null },
+        storedAt: Date.now(),
+      };
+      const addresses = [
+        ["list", "?sort_by=name"],
+        ["list", "?sort-by=name&tab=user_settings"],
+        ["list", "?q=a%20b:c*"],
+        ["my_page", ""],
+        ["a:b*c [1]", ""],
+        ["list", `?${"a=1&".repeat(300)}`],
+        ["_".repeat(300), `?q=${"_".repeat(300)}`],
+      ] as const;
+      const keys = addresses.map(([slug, query]) => {
+        const url = new URL(query, "https://example.com/");
+        return `project:page:${buildQueryAwareCacheKey(slug, url)}`;
+      });
+
+      try {
+        await withMockFetch(
+          async (input: string | URL | Request, init?: RequestInit) => {
+            const request = input instanceof Request ? input : new Request(input, init);
+            const url = new URL(request.url);
+            const key = cacheEntryKey(url);
+            if (request.method === "PUT") {
+              values.set(key, (await request.json() as { value: string }).value);
+              return Response.json({ success: true });
+            }
+            if (request.method === "DELETE") {
+              const start = url.searchParams.get("pattern")!.replace(/\*$/, "");
+              for (const name of values.keys()) if (name.startsWith(start)) values.delete(name);
+              return Response.json({ ok: true });
+            }
+            return Response.json(cacheEntryResponse(key, values.get(key)));
+          },
+          () =>
+            runWithApiStoreRequestContext("api-store-clear-project", async () => {
+              for (const key of keys) {
+                await store.set(key, payload);
+                assertEquals((await store.get(key))?.result.html, "<p>page</p>", key);
+              }
+              await store.deleteByPrefix("project:");
+              for (const key of keys) assertEquals(await store.get(key), undefined, key);
+            }),
+        );
+      } finally {
+        await store.destroy();
+        for (const [name, value] of previous) {
+          if (value === undefined) deleteEnv(name);
+          else setEnv(name, value);
         }
       }
     });

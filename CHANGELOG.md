@@ -6,6 +6,55 @@ versions are listed at
 
 ## Unreleased
 
+### Breaking: Type exact worker claim and lease outcomes
+
+Exact worker claim and lease renewal responses now require `outcome`, matching
+the API and the numeric operations. When constructing typed response fixtures,
+set claim outcomes to `idle` or `claimed`, and lease renewal outcomes to `renewed`,
+`lease_lost` or `run_terminal`. Continue execution only after `renewed`.
+
+Affected exports
+
+- `src/api/contract/api.generated#operations changed`
+- `./api/agents#createAgentsApi changed`
+- `./api/execution#createExecutionApi changed`
+- `./api/identity-access#createIdentityAccessApi changed`
+- `./api/runtime#createRuntimeApi changed`
+
+### Breaking: Environment variable response fixtures require `secret: true`
+
+Set `secret: true` on typed variable fixtures for create, get, update, write
+and list responses. Keep `value` masked as `"********"`. Older variables can
+omit `created_at` and `updated_at`.
+
+If you mock the full client returned by `createRuntimeApi`, add
+`lookupEnvironmentVariables`. Pass up to 100 comma-separated keys in
+`query.keys` and read masked matches from `data` and absent keys from `missing`.
+
+Affected exports
+
+- `./api/runtime#createRuntimeApi changed`
+- `src/api/contract/api.generated#operations changed`
+- `./api/identity-access#createIdentityAccessApi changed` (follow the API key migration below)
+- `./api/agents#createAgentsApi changed` (follow the removed-name migration below)
+- `./api/execution#createExecutionApi changed` (follow the removed-name migration below)
+
+### Added: Schedule health and next-run fields in REST responses
+
+Schedule list, get, update and create responses expose `health_status`,
+`next_run_at`, `cron`, `runtime_target` and `concurrency`. Read the evaluated
+health separately from the configured `health.max_staleness_seconds` budget.
+Existing flat schedule, runtime target and concurrency fields remain available.
+When constructing typed schedule response fixtures, include the new fields.
+
+Affected exports
+
+- `./api/agents#createAgentsApi changed`
+- `./api/execution#createExecutionApi changed`
+- `./api/identity-access#createIdentityAccessApi changed`
+- `./api/runtime#createRuntimeApi changed`
+- `src/api/contract/api.generated#operations changed`
+
 ### Breaking: One name for each setting
 
 Some settings had two names, and some modules named the same thing differently.
@@ -93,6 +142,25 @@ other props are no longer accepted.
 Affected exports
 
 - `./chat#ChatContextProvider changed`
+
+### Breaking: Environment response types require deployment and domain fields
+
+If you construct environment responses in tests or adapters, add
+`active_deployment`, `hostname` and `domain_metadata`. For an environment
+with no active deployment, hostname or domains, use `null`, `null` and `[]`,
+respectively. Existing code that only reads responses needs no changes.
+
+Affected exports
+
+- `src/api/contract/api.generated#components changed`
+- `src/api/contract/api.generated#operations changed`
+- `./api/agents#createAgentsApi changed`
+- `./api/execution#createExecutionApi changed`
+- `./api/identity-access#createIdentityAccessApi changed`
+- `./api/runtime#createRuntimeApi changed`
+
+These declarations share the Environment type graph with contract changes already
+on main. This update adds no request or response behavior outside Environment.
 
 ### Breaking: The REST SDK drops the names the API removed
 
@@ -491,6 +559,20 @@ Affected exports
 - `src/api/contract/api.generated#operations changed`
 
 ### Changed
+
+#### a runner process is checked against its memory budget every 50 ms
+
+With workers in runner processes (`WORKER_ISOLATION_PROCESS`), the pool now
+compares each runner with `WORKER_MEMORY_BUDGET_BYTES` every 50 ms instead of
+every 250 ms. On Linux it reads the runner's resident memory from the system
+instead of waiting for the runner's report, which comes once a second. A runner
+that allocates quickly is stopped closer to its budget. A runner that is over
+the budget only for a moment, which could go unnoticed before, is now stopped
+too. The budget itself, its default and the error a request gets are unchanged.
+
+Where the memory cannot be read directly, the runner's reports stay the
+measure, and a runner that stops reporting is still replaced. Set
+`WORKER_RUNNER_MEMORY_SAMPLE_INTERVAL_MS` to use another interval.
 
 #### Worker claim and lease results include an outcome
 

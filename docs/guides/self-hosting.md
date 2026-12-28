@@ -98,6 +98,15 @@ names the setting when the agent, one of its tools or an agent it delegates to
 uses something the worker cannot provide yet: agent hooks and middleware,
 `mcpServers`, `memory`, `sandbox`, `outputSchema`, a tool `approval` function or
 delegated integration tools.
+If an agent names an unknown tool, check the server log for the available tool
+names. Visitors receive a general configuration error in the AG-UI stream.
+
+Use project-specific names such as `lookup.progress` for tool data events.
+The worker rejects event types and names reserved for the server, including
+`veryfront.*`, AG-UI run events and native event names such as `tool-call-status`.
+Put model details in the payload of a named event. The server uses the
+top-level `model` field of unnamed events for run metadata.
+
 Knowledge search and the sandbox API work in a tool: the host sends their
 requests with the credential of the run. Output of a sandbox command arrives
 when the command ends. A tool cannot open a direct connection to a sandbox.

@@ -65,11 +65,14 @@ describe("StreamHandler", () => {
   });
 
   describe("handle", () => {
-    for (const status of [409, 503]) {
+    for (
+      const [status, body] of [
+        [404, "Page not found"],
+        [409, "Unknown dependency snapshot"],
+        [503, "Dependency snapshot storage is unavailable"],
+      ] as const
+    ) {
       it(`preserves a ${status} render response instead of starting a fallback stream`, async () => {
-        const body = status === 409
-          ? "Unknown dependency snapshot"
-          : "Dependency snapshot storage is unavailable";
         const failure = new Response(body, {
           status,
           headers: { "cache-control": "no-store", vary: RSC_DEPENDENCY_PINNING_HEADER },

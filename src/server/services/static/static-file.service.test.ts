@@ -820,6 +820,25 @@ describe("server/services/static/static-file.service", () => {
       assertEquals(result, null);
     });
 
+    it("does not find a file at an address that ends with a slash", async () => {
+      __injectDepsForTests({ manifestCache: new Map(), manifestLoading: new Map() });
+      const data = new TextEncoder().encode("text");
+      const service = new StaticFileService(createMockFsRepo(
+        new Map([
+          ["/project/dist/_veryfront/pages/guide.js", data],
+          ["/project/public/note.txt", data],
+          ["/project/dist/docs/index.html", data],
+        ]),
+      ));
+
+      for (const path of ["/_veryfront/pages/guide.js", "/note.txt", "/docs", "/docs/"]) {
+        assertEquals((await service.resolveFile(path, makeOptions()))?.data, data, path);
+      }
+      for (const path of ["/_veryfront/pages/guide.js/", "/note.txt/"]) {
+        assertEquals(await service.resolveFile(path, makeOptions()), null, path);
+      }
+    });
+
     it("should normalize / to /index.html", async () => {
       __injectDepsForTests({
         manifestCache: new Map(),
