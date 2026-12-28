@@ -8,6 +8,7 @@ import { renderToString } from "react-dom/server";
 import { PageContextProvider, RouterProvider } from "#veryfront/react/runtime/core.ts";
 import type { RuntimeModuleReference } from "#veryfront/platform/adapters/base.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
+import type { LocalReactPeerSnapshot } from "#veryfront/platform/compat/react-paths.ts";
 import type { EntityInfo, LayoutItem, MdxBundle } from "#veryfront/types";
 import type { VeryfrontConfig } from "#veryfront/config";
 import { mdxRenderer } from "#veryfront/transforms/mdx/index.ts";
@@ -871,6 +872,29 @@ describe("LayoutApplicator helpers", () => {
       assertEquals(firstReads > 0, true);
       assertEquals(reads.length, firstReads);
       assertEquals(second.type, "main");
+    });
+
+    it("loads reserved components again after a same-version React peer relocation", async () => {
+      const peers = (root: string): LocalReactPeerSnapshot => ({
+        roots: { react: `${root}/react` },
+        paths: { react: `${root}/react/index.js` },
+        versions: { react: "19.1.1" },
+      });
+      const options: Partial<LayoutApplicationOptions> = { reactPeers: peers("/old") };
+      const { render, loads } = createReservedRenderer(options, reservedFiles);
+
+      await render();
+      const firstLoads = loads.length;
+      await render();
+      assertEquals(loads.length, firstLoads, "the same peers must reuse the cached components");
+
+      options.reactPeers = peers("/new");
+      await render();
+      assertEquals(
+        loads.length,
+        firstLoads * 2,
+        "relocated peers must not reuse components bound to the old React",
+      );
     });
 
     for (

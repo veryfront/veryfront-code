@@ -18,6 +18,7 @@ import { resolve as resolveContract } from "#veryfront/extensions/contracts.ts";
 import type { ContentProcessor } from "#veryfront/extensions/content/index.ts";
 import type { LayoutComponentCache } from "./utils/component-loader.ts";
 import { buildLayoutComponentCacheKey } from "#veryfront/cache/keys.ts";
+import { getSSRReactRuntimeCacheScope } from "#veryfront/transforms/esm/http-cache-helpers.ts";
 import { applyLayoutsESM } from "./utils/applicator.ts";
 import { resolveAppComponentPath } from "./utils/app-resolver.ts";
 import {
@@ -665,12 +666,17 @@ export class LayoutApplicator {
   ): Promise<BundledReact.ComponentType<{ error?: Error; reset?: () => void }> | null> {
     const cacheable = this.mode === "production" && !this.isLocalProject &&
       this.environment === "production" && this.contentSourceId.startsWith("release-");
-    const cacheKey = cacheable
+    // The React runtime scope keeps a same-version peer relocation from
+    // reusing components bound to the old React instance, as in loadTSXComponent.
+    const runtimeScope = cacheable
+      ? await awaitAbortable(getSSRReactRuntimeCacheScope(this.reactPeers), this.signal)
+      : undefined;
+    const cacheKey = runtimeScope !== undefined
       ? buildLayoutComponentCacheKey(
         this.projectId,
         `reserved:${which}:${reactVersion}:${this.dependencyPinningCacheKey ?? ""}:${
           this.requestUrl?.origin ?? ""
-        }:${searchDirs.join("|")}`,
+        }:react-runtime:${runtimeScope}:${searchDirs.join("|")}`,
         "reserved",
         this.contentSourceId,
       )
