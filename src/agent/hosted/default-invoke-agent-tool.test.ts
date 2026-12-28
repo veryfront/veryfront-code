@@ -41,13 +41,21 @@ import { HostedChildAgentResolutionError } from "./project-agent-definition-reso
 
 const createBashTool: CreateSandboxBashTool = () => Promise.resolve({ tools: {} });
 const DURABLE_CONTEXT_FAILURE_TEXT =
-  "invoke_agent failed: invoke_agent requires durable conversation context when durable child runs are enabled.";
+  "invoke_agent failed: invoke_agent requires durable conversation context.";
+
+/** A parent that names a conversation but no run: durable admission has to refuse it. */
+const INCOMPLETE_PARENT_CONTEXT: DefaultHostedInvokeAgentContext = {
+  authToken: "token-123",
+  projectId: "project-123",
+  branchId: null,
+  model: "sonnet",
+  conversationId: "11111111-1111-4111-8111-111111111111",
+};
 
 function createTestOptions(input?: {
   context?: DefaultHostedInvokeAgentContext;
   traceAttributes?: DefaultHostedInvokeAgentTraceAttributes[];
   config?: Partial<DefaultHostedInvokeAgentConfig>;
-  enableDurableInvokeAgent?: boolean;
   requireDurableInvokeAgent?: boolean;
   options?: Partial<DefaultHostedInvokeAgentToolOptions<DefaultHostedInvokeAgentContext>>;
 }): DefaultHostedInvokeAgentToolOptions<DefaultHostedInvokeAgentContext> {
@@ -64,7 +72,6 @@ function createTestOptions(input?: {
       apiUrl: "https://api.example.com",
       apiMcpUrl: "https://api.example.com/mcp",
       studioMcpUrl: "https://studio.example.com/mcp",
-      enableDurableInvokeAgent: input?.enableDurableInvokeAgent ?? true,
       ...input?.config,
     }),
     logger: {
@@ -507,7 +514,6 @@ it("default hosted invoke resolves and runs configured child against the target 
 
   const result = await executeDefaultHostedInvokeAgentTool(
     createTestOptions({
-      enableDurableInvokeAgent: false,
       config: { mcpServers: [] },
       options: {
         resolveProjectReference: ({ projectReference }) => {
@@ -738,7 +744,6 @@ for (
     const captured: { started?: boolean; toolNames?: string[] } = {};
     const result = await executeDefaultHostedInvokeAgentTool(
       createTestOptions({
-        enableDurableInvokeAgent: false,
         config: { mcpServers: [] },
         options: {
           resolveChildAgentExecutionConfig: () =>
@@ -799,7 +804,6 @@ it("saved provider-native child selections do not grant a canonical host collisi
     {};
   const result = await executeDefaultHostedInvokeAgentTool(
     createTestOptions({
-      enableDurableInvokeAgent: false,
       config: { mcpServers: [] },
       options: {
         resolveChildAgentExecutionConfig: () =>
@@ -854,7 +858,6 @@ it("default hosted invoke gives a tools: false child agent no callable tools", a
 
   const result = await executeDefaultHostedInvokeAgentTool(
     createTestOptions({
-      enableDurableInvokeAgent: false,
       config: { mcpServers: [] },
       options: {
         resolveChildAgentExecutionConfig: () =>
@@ -891,7 +894,6 @@ it("default hosted invoke gives a tools: false child agent no callable tools", a
 it("default hosted invoke reports an empty child completion as an explicit failure", async () => {
   const result = await executeDefaultHostedInvokeAgentTool(
     createTestOptions({
-      enableDurableInvokeAgent: false,
       config: { mcpServers: [] },
       options: {
         resolveChildAgentExecutionConfig: () =>
@@ -923,7 +925,6 @@ it("default hosted invoke reports an empty child completion as an explicit failu
 it("default hosted invoke keeps a tool-only child completion successful", async () => {
   const result = await executeDefaultHostedInvokeAgentTool(
     createTestOptions({
-      enableDurableInvokeAgent: false,
       config: { mcpServers: [] },
       options: {
         resolveChildAgentExecutionConfig: () =>
@@ -960,7 +961,6 @@ it("default hosted invoke does not report a child whose tool failed as an empty 
   // parent must not see a retryable CHILD_RESULT_EMPTY and repeat the mutation.
   const result = await executeDefaultHostedInvokeAgentTool(
     createTestOptions({
-      enableDurableInvokeAgent: false,
       config: { mcpServers: [] },
       options: {
         resolveChildAgentExecutionConfig: () =>
@@ -999,7 +999,6 @@ it("default hosted invoke does not report a child whose tool failed as an empty 
 it("default hosted invoke rejects a model override outside the child's allowed models", async () => {
   const captured: { started?: boolean } = {};
   const options = createTestOptions({
-    enableDurableInvokeAgent: false,
     config: { mcpServers: [] },
     options: {
       resolveChildAgentExecutionConfig: () =>
@@ -1059,7 +1058,6 @@ it("default hosted invoke reports an unknown child agent to the parent without r
   const parentAbort = new AbortController();
   const result = await executeDefaultHostedInvokeAgentTool(
     createTestOptions({
-      enableDurableInvokeAgent: false,
       config: { mcpServers: [] },
       options: {
         resolveChildAgentExecutionConfig: (_childAgentId, _projectId, lookup) => {
@@ -1096,7 +1094,6 @@ it("default hosted invoke prunes unavailable optional Studio child tools before 
 
   const result = await executeDefaultHostedInvokeAgentTool(
     createTestOptions({
-      enableDurableInvokeAgent: false,
       config: {
         studioMcpUrl: undefined,
         mcpServers: [{
@@ -1176,7 +1173,6 @@ describe("default hosted invoke agent", () => {
     const result = await executeDefaultHostedInvokeAgentTool(
       createTestOptions({
         context,
-        enableDurableInvokeAgent: false,
         config: { mcpServers: [] },
         options: {
           resolveChildAgentExecutionConfig: (childAgentId, projectId) => {
@@ -1261,7 +1257,6 @@ it("default hosted invoke rejects unconfirmed project identities before child se
       executeDefaultHostedInvokeAgentTool(
         createTestOptions({
           context,
-          enableDurableInvokeAgent: false,
           options: {
             resolveProjectReference: () =>
               Promise.resolve({ projectId: " noncanonical-project-id " }),
@@ -1306,7 +1301,7 @@ it("default hosted invoke rejects unconfirmed project identities before child se
 it("executeDefaultHostedInvokeAgentTool returns durable context failure before local execution", async () => {
   const traceAttributes: DefaultHostedInvokeAgentTraceAttributes[] = [];
   const result = await executeDefaultHostedInvokeAgentTool(
-    createTestOptions({ traceAttributes }),
+    createTestOptions({ traceAttributes, context: INCOMPLETE_PARENT_CONTEXT }),
     {
       description: "inspect auth",
       prompt: "Inspect auth flow.",
@@ -1323,8 +1318,7 @@ it("executeDefaultHostedInvokeAgentTool returns durable context failure before l
     text: DURABLE_CONTEXT_FAILURE_TEXT,
     summary: buildChildRunResultSummary(DURABLE_CONTEXT_FAILURE_TEXT),
     terminalErrorCode: "DURABLE_INVOKE_CONTEXT_UNAVAILABLE",
-    terminalErrorMessage:
-      "invoke_agent requires durable conversation context when durable child runs are enabled.",
+    terminalErrorMessage: "invoke_agent requires durable conversation context.",
   });
   assertEquals(traceAttributes.at(-1)?.["child.agent.id"], "security-reviewer");
   assertEquals(traceAttributes.at(-1)?.["tool.name"], "invoke_agent");
@@ -1337,6 +1331,7 @@ it("durable invoke admits the child before resolving its mutable saved definitio
   let resolutions = 0;
   const result = await executeDefaultHostedInvokeAgentTool(
     createTestOptions({
+      context: INCOMPLETE_PARENT_CONTEXT,
       options: {
         resolveChildAgentExecutionConfig: () => {
           resolutions++;
@@ -1366,10 +1361,9 @@ it("durable invoke admits the child before resolving its mutable saved definitio
   );
 });
 
-it("fixed delegates require durable execution even when legacy durable delegation is disabled", async () => {
+it("fixed delegates require durable execution even without a parent conversation", async () => {
   const result = await executeDefaultHostedInvokeAgentTool(
     createTestOptions({
-      enableDurableInvokeAgent: false,
       requireDurableInvokeAgent: true,
     }),
     {
@@ -1388,15 +1382,115 @@ it("fixed delegates require durable execution even when legacy durable delegatio
     text: DURABLE_CONTEXT_FAILURE_TEXT,
     summary: buildChildRunResultSummary(DURABLE_CONTEXT_FAILURE_TEXT),
     terminalErrorCode: "DURABLE_INVOKE_CONTEXT_UNAVAILABLE",
-    terminalErrorMessage:
-      "invoke_agent requires durable conversation context when durable child runs are enabled.",
+    terminalErrorMessage: "invoke_agent requires durable conversation context.",
+  });
+});
+
+describe("invoke_agent without a switch", () => {
+  const ids = {
+    conversationId: "11111111-1111-4111-8111-111111111111",
+    parentRunId: "22222222-2222-4222-8222-222222222222",
+    parentMessageId: "33333333-3333-4333-8333-333333333333",
+  };
+
+  async function invokeWith(parent: Partial<typeof ids>) {
+    const captured: { started?: boolean } = {};
+    const admissions: string[] = [];
+    // The platform gives the parent run this authority; here the API refuses the child.
+    const capability = createHostedRunEventWriterCapability({
+      apiUrl: "https://api.example.com",
+      runId: ids.parentRunId,
+      runEventAppendToken: "parent-writer-token",
+      inheritedAdmitter: (toolCallId) => () => {
+        admissions.push(toolCallId);
+        return Promise.reject(new Error("child run refused"));
+      },
+    });
+    const result = await runWithHostedRunEventWriterCapability(
+      capability,
+      () =>
+        executeDefaultHostedInvokeAgentTool(
+          createTestOptions({
+            context: {
+              authToken: "token-123",
+              projectId: "project-123",
+              branchId: null,
+              model: "sonnet",
+              ...parent,
+            },
+            config: { mcpServers: [] },
+            options: {
+              buildGlobalTools: () => ({}),
+              createAgentServiceSandboxTools: () =>
+                Promise.resolve({
+                  tools: {},
+                  sandbox: {} as never,
+                  closeSandbox: () => Promise.resolve(),
+                }),
+              startRuntime: startRuntimeReturning("Done.", captured),
+            },
+          }),
+          { description: "triage", prompt: "Triage this message.", agent_id: "triage" },
+          "triage",
+          { toolCallId: "tool-call-parent-context" },
+        ),
+    );
+    return {
+      started: captured.started === true,
+      errorCode: "terminalErrorCode" in result ? result.terminalErrorCode : undefined,
+      admissions,
+    };
+  }
+
+  it("runs locally when there is no conversation", async () => {
+    // An AG-UI client can send a parent run id, and `parentMessageId` falls back to
+    // the latest user message. Neither is a recorded parent.
+    for (
+      const parent of [
+        {},
+        { parentMessageId: ids.parentMessageId },
+        { parentRunId: ids.parentRunId },
+        { parentRunId: ids.parentRunId, parentMessageId: ids.parentMessageId },
+      ]
+    ) {
+      const { started, errorCode, admissions } = await invokeWith(parent);
+      assertEquals({ started, errorCode, admissions }, {
+        started: true,
+        errorCode: undefined,
+        admissions: [],
+      });
+    }
+  });
+
+  it("refuses an incomplete parent context instead of running locally", async () => {
+    for (
+      const parent of [
+        { conversationId: ids.conversationId },
+        { conversationId: ids.conversationId, parentRunId: ids.parentRunId },
+        { conversationId: ids.conversationId, parentMessageId: ids.parentMessageId },
+      ]
+    ) {
+      const { started, errorCode, admissions } = await invokeWith(parent);
+      assertEquals({ started, errorCode, admissions }, {
+        started: false,
+        errorCode: "DURABLE_INVOKE_CONTEXT_UNAVAILABLE",
+        admissions: [],
+      });
+    }
+  });
+
+  it("records the child through the API and never falls back when the API refuses", async () => {
+    const { started, errorCode, admissions } = await invokeWith(ids);
+    assertEquals(started, false);
+    assertEquals(errorCode, "DURABLE_INVOKE_SETUP_FAILED");
+    assertEquals(admissions, ["tool-call-parent-context"]);
   });
 });
 
 it("createDefaultHostedInvokeAgentTool adds child selection guidance and resolves agent_id", async () => {
   const traceAttributes: DefaultHostedInvokeAgentTraceAttributes[] = [];
   const invokeTool = createDefaultHostedInvokeAgentTool(
-    createTestOptions({ traceAttributes }),
+    createTestOptions({ traceAttributes, context: INCOMPLETE_PARENT_CONTEXT }),
   );
 
   assertStringIncludes(invokeTool.description, "agent_id is required");
@@ -1422,8 +1516,7 @@ it("createDefaultHostedInvokeAgentTool adds child selection guidance and resolve
     text: DURABLE_CONTEXT_FAILURE_TEXT,
     summary: buildChildRunResultSummary(DURABLE_CONTEXT_FAILURE_TEXT),
     terminalErrorCode: "DURABLE_INVOKE_CONTEXT_UNAVAILABLE",
-    terminalErrorMessage:
-      "invoke_agent requires durable conversation context when durable child runs are enabled.",
+    terminalErrorMessage: "invoke_agent requires durable conversation context.",
   });
   assertEquals(traceAttributes.at(-1)?.["child.agent.id"], "custom-child");
 });
@@ -1431,7 +1524,7 @@ it("createDefaultHostedInvokeAgentTool adds child selection guidance and resolve
 it("createDefaultHostedInvokeAgentTool treats omitted context as empty structured context", async () => {
   const traceAttributes: DefaultHostedInvokeAgentTraceAttributes[] = [];
   const invokeTool = createDefaultHostedInvokeAgentTool(
-    createTestOptions({ traceAttributes }),
+    createTestOptions({ traceAttributes, context: INCOMPLETE_PARENT_CONTEXT }),
   );
 
   const result = await invokeTool.execute(
@@ -1450,8 +1543,7 @@ it("createDefaultHostedInvokeAgentTool treats omitted context as empty structure
     text: DURABLE_CONTEXT_FAILURE_TEXT,
     summary: buildChildRunResultSummary(DURABLE_CONTEXT_FAILURE_TEXT),
     terminalErrorCode: "DURABLE_INVOKE_CONTEXT_UNAVAILABLE",
-    terminalErrorMessage:
-      "invoke_agent requires durable conversation context when durable child runs are enabled.",
+    terminalErrorMessage: "invoke_agent requires durable conversation context.",
   });
   assertEquals(traceAttributes.at(-1)?.["child.agent.id"], "ingest-invoice-agent");
   assertEquals(traceAttributes.at(-1)?.["tool.call.id"], "tool-call-missing-context");
@@ -1547,7 +1639,6 @@ it("created invoke tools preserve distinct writer capabilities across concurrent
         () =>
           createDefaultHostedInvokeAgentTool(
             createTestOptions({
-              enableDurableInvokeAgent: false,
               config: {
                 apiUrl: `https://runtime-${label}.example.test`,
                 mcpServers: [],
@@ -1821,7 +1912,6 @@ it("invoke_agent retains authored child batching controls through actual provide
     for (const value of [false, true, undefined]) {
       const result = await executeDefaultHostedInvokeAgentTool(
         createTestOptions({
-          enableDurableInvokeAgent: false,
           config: { mcpServers: [], studioMcpUrl: undefined },
           options: {
             resolveModelId: (model) => model,

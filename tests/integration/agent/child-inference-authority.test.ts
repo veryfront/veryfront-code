@@ -150,7 +150,6 @@ it("root runtime assembly carries private inference authority through the defaul
             getConfig: () => ({
               apiUrl: "https://api.veryfront.com",
               apiMcpUrl: "https://api.veryfront.com/mcp",
-              enableDurableInvokeAgent: false,
             }),
             hostedModel: true,
             resolveModelId: resolveVeryfrontCloudModelId,
