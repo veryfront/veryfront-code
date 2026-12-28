@@ -608,33 +608,35 @@ published agents run in the shared process, as project agents already do there
 under the execution override.
 
 `WORKER_ISOLATION_SSR=1` renders pages in the project's own worker
-(`rendering/orchestrator/isolated-page-render.ts`). The host keeps routing,
-page and layout resolution, the hydration bundle (a source transform), document
+(`rendering/orchestrator/isolated-page-render.ts`). The host keeps routing, page
+and layout resolution, the hydration bundle (a source transform), document
 assembly and caching; it never imports the page or layout module. The host
-prepares each page and layout as a content-addressed worker module whose
-`react` and `react/jsx-runtime` imports resolve to the worker renderer's React
-and whose imports of the framework's React components are bundled from framework
-source. Markdown and MDX files compile to such modules without being evaluated. The worker composes the tree with the
-router, page and server-render context providers, renders it with the
-extension's offline renderer and returns the HTML with the head payloads the
-page registered. In renders and data functions the project's environment, without the
-server's own API token, is what `process.env` and `getEnv` read. The host validates those payloads (token format, uniqueness,
-count and size) before committing any of them. Page data still runs in the
+prepares each page and layout as a content-addressed worker module whose `react`
+and `react/jsx-runtime` imports resolve to the worker renderer's React and whose
+imports of the framework's React components are bundled from framework source.
+Markdown and MDX files compile to such modules without being evaluated. The
+worker composes the tree with the router, page and server-render context
+providers, renders it with the extension's offline renderer and returns the HTML
+with the head payloads the page registered. The host validates those payloads
+(token format, uniqueness, count and size) before committing any of them. In
+renders and data functions the project's environment, without the server's own
+API token, is what `process.env` and `getEnv` read. Page data still runs in the
 project worker as with `WORKER_ISOLATION_DATA=1`. Renders are admitted and
 time-limited by the same worker pool budget; a render that overruns
 `SSR_RENDER_TIMEOUT_MS`, or whose request is aborted, terminates its worker.
 
 Features the worker cannot render yet (MDX metadata exports, project components
 used in MDX without an import, a custom App component, some dependency pins,
-installed npm packages that use React, `getEnv` without a project environment, `react-dom/client`, `react-dom/server` and server-side
-`veryfront` imports) fail closed with the typed `project-execution-unavailable`
-503 naming the feature. Custom 404 and error pages render in the worker too; one
-that uses such a feature is replaced by the framework's own page. No path falls back to rendering on the host. The renderer comes from an
-`IsolatedSsrRendererProvider`, which supplies a local, offline renderer bundle
-through the isolated-SSR contract; when none is registered the first-party
-React provider is registered on first use. Core does not import React, and
-there is no remote-import fallback. API and data workers do not resolve or
-receive the renderer contract.
+installed npm packages that use React, `getEnv` without a project environment,
+`react-dom/client`, `react-dom/server` and server-side `veryfront` imports) fail
+closed with the typed `project-execution-unavailable` 503 naming the feature.
+Custom 404 and error pages render in the worker too; one that uses such a
+feature is replaced by the framework's own page. No path falls back to rendering
+on the host. The renderer comes from an `IsolatedSsrRendererProvider`, which
+supplies a local, offline renderer bundle through the isolated-SSR contract;
+when none is registered the first-party React provider is registered on first
+use. Core does not import React, and there is no remote-import fallback. API and
+data workers do not resolve or receive the renderer contract.
 
 Deno Workers share the host process. Worker retirement is lifecycle hygiene,
 not a hard per-worker memory or CPU boundary. They are therefore limited to
