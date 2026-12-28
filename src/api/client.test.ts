@@ -18,6 +18,45 @@ function recorder() {
   return { calls, config };
 }
 describe("generated API request transport", () => {
+  it("lists keys with the served filters and request usage", async () => {
+    const { createIdentityAccessApi } = await import("./identity-access.generated.ts");
+    const { config, calls } = recorder();
+    config.transport = {
+      request(path, init) {
+        calls.push({ path, init });
+        return Promise.resolve({ data: [{ requests_30d: 12 }] });
+      },
+    };
+    const api = createIdentityAccessApi(config);
+    const query = {
+      search: "release reader",
+      permission: ["read", "files:write"],
+      expires: "never" as const,
+      sort_by: "expires_at" as const,
+    };
+    const page = await api.listApiKeys({ query });
+    const requests: number | null | undefined = page.data[0]?.requests_30d;
+    assertEquals(requests, 12);
+    await api.listAccountApiKeys({
+      path: { account_id: "55555555-5555-4555-8555-555555555555" },
+      query,
+    });
+    for (
+      const [index, path] of [
+        "/api-keys",
+        "/accounts/55555555-5555-4555-8555-555555555555/api-keys",
+      ].entries()
+    ) {
+      const url = new URL(calls[index]!.path, "https://example.test");
+      assertEquals(url.pathname, path);
+      assertEquals(url.searchParams.get("search"), query.search);
+      assertEquals(url.searchParams.getAll("permission"), query.permission);
+      assertEquals(url.searchParams.get("expires"), "never");
+      assertEquals(url.searchParams.get("sort_by"), "expires_at");
+      assertEquals(calls[index]?.init?.method, "GET");
+    }
+  });
+
   it("reads the calling key metadata without a secret", async () => {
     const { createIdentityAccessApi } = await import("./identity-access.generated.ts");
     const record = {

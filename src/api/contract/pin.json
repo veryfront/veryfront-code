@@ -2,7 +2,7 @@
   "repository": "veryfront/veryfront-api",
   "commit": "fb5d835c1059cc9ca35b17a4e55328abd457e182",
   "path": "src/api/contracts/generated/openapi.sdk.json",
-  "sha256": "81b3001c639e8f1646e16bb792528f87984154e812148ec9c6a0c75118f8e312",
+  "sha256": "df12356ab7179df7d98854fdf04491f70ab93ee8ad3a7405c8ac0682e1afa692",
   "baseSha256": "60519b7bbd35c57f0b8c1781643581162db007a6d7b5c96e302c46a2efc67d32",
   "toolTargets": {
     "repository": "veryfront/veryfront-api",
@@ -115,5 +115,12 @@
     "path": "src/api/contracts/generated/openapi.sdk.json",
     "sourceSha256": "54766cb5c5d5d71445137ce623f14f5a77ad4b7cb42457d197a37927788bfe8b",
     "change": "Add secret, created_at and updated_at to variable create, get, update, write and list responses and add lookupEnvironmentVariables."
+  },
+  "apiKeyListings": {
+    "repository": "veryfront/veryfront-api",
+    "commit": "4f75188e9262cd53424bf286e4faa1ebbe6547c3",
+    "path": "src/api/contracts/generated/openapi.sdk.json",
+    "sourceSha256": "eab9d31474fd842c88edd6dfa74c3fe5eb1c408d7316122fe8f5cc80c4d9f80d",
+    "change": "Refresh only listApiKeys and listAccountApiKeys query parameters and 200 responses, including permission, search, expires and expires_at sorting. requests_30d remains limited to listApiKeys as declared by the source."
   }
 }
