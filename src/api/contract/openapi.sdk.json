@@ -130473,6 +130473,14 @@
                 "schema": {
                   "type": "object",
                   "properties": {
+                    "outcome": {
+                      "type": "string",
+                      "enum": [
+                        "idle",
+                        "claimed"
+                      ],
+                      "description": "Idle returns a null run. Claimed returns the assigned run."
+                    },
                     "run": {
                       "type": [
                         "object",
@@ -132849,6 +132857,7 @@
                     }
                   },
                   "required": [
+                    "outcome",
                     "run"
                   ]
                 }
@@ -133014,6 +133023,15 @@
                 "schema": {
                   "type": "object",
                   "properties": {
+                    "outcome": {
+                      "type": "string",
+                      "enum": [
+                        "renewed",
+                        "lease_lost",
+                        "run_terminal"
+                      ],
+                      "description": "Continue only on renewed. Stop on lease_lost or run_terminal, even when a terminal run is returned."
+                    },
                     "run": {
                       "type": [
                         "object",
@@ -135390,6 +135408,7 @@
                     }
                   },
                   "required": [
+                    "outcome",
                     "run"
                   ]
                 }
@@ -179536,13 +179555,33 @@
                           },
                           "has_value": {
                             "type": "boolean"
+                          },
+                          "secret": {
+                            "type": "boolean",
+                            "enum": [
+                              true
+                            ],
+                            "description": "All environment variables are secret."
+                          },
+                          "created_at": {
+                            "type": "string",
+                            "format": "date-time",
+                            "description": "When the variable was created, if recorded.",
+                            "example": "2026-01-01T00:00:00.123Z"
+                          },
+                          "updated_at": {
+                            "type": "string",
+                            "format": "date-time",
+                            "description": "When the variable last changed, if recorded.",
+                            "example": "2026-01-01T00:00:00.123Z"
                           }
                         },
                         "required": [
                           "id",
                           "key",
                           "value",
-                          "has_value"
+                          "has_value",
+                          "secret"
                         ]
                       }
                     },
@@ -179748,13 +179787,33 @@
                     },
                     "has_value": {
                       "type": "boolean"
+                    },
+                    "secret": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ],
+                      "description": "All environment variables are secret."
+                    },
+                    "created_at": {
+                      "type": "string",
+                      "format": "date-time",
+                      "description": "When the variable was created, if recorded.",
+                      "example": "2026-01-01T00:00:00.123Z"
+                    },
+                    "updated_at": {
+                      "type": "string",
+                      "format": "date-time",
+                      "description": "When the variable last changed, if recorded.",
+                      "example": "2026-01-01T00:00:00.123Z"
                     }
                   },
                   "required": [
                     "id",
                     "key",
                     "value",
-                    "has_value"
+                    "has_value",
+                    "secret"
                   ]
                 }
               }
@@ -179882,6 +179941,234 @@
         }
       }
     },
+    "/projects/{project_reference}/environments/{environment_id}/variable-keys": {
+      "get": {
+        "operationId": "lookupEnvironmentVariables",
+        "tags": [
+          "projects/Environments"
+        ],
+        "summary": "Look up environment variables",
+        "description": "Check up to 100 keys in one environment and return masked variables and missing keys in request order. Requires project.env_vars.read.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "description": "Project slug, ID, or other supported project reference."
+            },
+            "required": true,
+            "name": "project_reference",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "description": "Environment ID containing the variable."
+            },
+            "required": true,
+            "description": "Environment ID containing the variable.",
+            "name": "environment_id",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "description": "Comma-separated keys, up to 100 of at most 255 characters each. The decoded value must fit in 4096 bytes when re-encoded with encodeURIComponent, including %2C for each comma. Surrounding spaces, blank entries and duplicates are ignored."
+            },
+            "required": true,
+            "description": "Comma-separated keys, up to 100 of at most 255 characters each. The decoded value must fit in 4096 bytes when re-encoded with encodeURIComponent, including %2C for each comma. Surrounding spaces, blank entries and duplicates are ignored.",
+            "name": "keys",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Masked environment variables and missing keys",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "key": {
+                            "type": "string"
+                          },
+                          "value": {
+                            "type": "string",
+                            "enum": [
+                              "********"
+                            ],
+                            "description": "Always masked. Secret values are never returned."
+                          },
+                          "has_value": {
+                            "type": "boolean"
+                          },
+                          "secret": {
+                            "type": "boolean",
+                            "enum": [
+                              true
+                            ],
+                            "description": "All environment variables are secret."
+                          },
+                          "created_at": {
+                            "type": "string",
+                            "format": "date-time",
+                            "description": "When the variable was created, if recorded.",
+                            "example": "2026-01-01T00:00:00.123Z"
+                          },
+                          "updated_at": {
+                            "type": "string",
+                            "format": "date-time",
+                            "description": "When the variable last changed, if recorded.",
+                            "example": "2026-01-01T00:00:00.123Z"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "key",
+                          "value",
+                          "has_value",
+                          "secret"
+                        ]
+                      },
+                      "maxItems": 100,
+                      "description": "Matching variables in request order, with values masked."
+                    },
+                    "missing": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "maxItems": 100,
+                      "description": "Requested keys absent from the environment, in request order."
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "missing"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Server error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The request was not processed because authentication is temporarily unavailable. Retry shortly.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "x-stability": "beta",
+        "x-documentation-source-tag": "Environment variables",
+        "x-canonical-documentation": {
+          "domain": "projects",
+          "resource": "Environments",
+          "subgroup": "Environment variables",
+          "name": "Look up environment variables",
+          "description": "Check up to 100 keys in one environment and return masked variables and missing keys in request order. Requires project.env_vars.read.",
+          "operationId": "lookupEnvironmentVariables"
+        },
+        "x-veryfront-operation": {
+          "contractId": "lookupEnvironmentVariables",
+          "domain": "runtime",
+          "resource": "Environments",
+          "subgroup": "Environment variables",
+          "audience": "public",
+          "sdk": {
+            "call": "environment.lookupVariables",
+            "scope": "project",
+            "resource": "Environment",
+            "method": "lookupVariables",
+            "receiver": "instance"
+          },
+          "requires": [
+            "project.env_vars.read"
+          ],
+          "errors": [
+            {
+              "status": "400"
+            },
+            {
+              "status": "401"
+            },
+            {
+              "status": "403"
+            },
+            {
+              "status": "404"
+            },
+            {
+              "status": "500"
+            },
+            {
+              "status": "503"
+            }
+          ]
+        }
+      }
+    },
     "/projects/{project_reference}/environments/{environment_id}/variables/{key}": {
       "get": {
         "operationId": "getEnvironmentVariable",
@@ -179945,13 +180232,33 @@
                     },
                     "has_value": {
                       "type": "boolean"
+                    },
+                    "secret": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ],
+                      "description": "All environment variables are secret."
+                    },
+                    "created_at": {
+                      "type": "string",
+                      "format": "date-time",
+                      "description": "When the variable was created, if recorded.",
+                      "example": "2026-01-01T00:00:00.123Z"
+                    },
+                    "updated_at": {
+                      "type": "string",
+                      "format": "date-time",
+                      "description": "When the variable last changed, if recorded.",
+                      "example": "2026-01-01T00:00:00.123Z"
                     }
                   },
                   "required": [
                     "id",
                     "key",
                     "value",
-                    "has_value"
+                    "has_value",
+                    "secret"
                   ]
                 }
               }
@@ -180148,13 +180455,33 @@
                     },
                     "has_value": {
                       "type": "boolean"
+                    },
+                    "secret": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ],
+                      "description": "All environment variables are secret."
+                    },
+                    "created_at": {
+                      "type": "string",
+                      "format": "date-time",
+                      "description": "When the variable was created, if recorded.",
+                      "example": "2026-01-01T00:00:00.123Z"
+                    },
+                    "updated_at": {
+                      "type": "string",
+                      "format": "date-time",
+                      "description": "When the variable last changed, if recorded.",
+                      "example": "2026-01-01T00:00:00.123Z"
                     }
                   },
                   "required": [
                     "id",
                     "key",
                     "value",
-                    "has_value"
+                    "has_value",
+                    "secret"
                   ]
                 }
               }
@@ -180367,13 +180694,33 @@
                     },
                     "has_value": {
                       "type": "boolean"
+                    },
+                    "secret": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ],
+                      "description": "All environment variables are secret."
+                    },
+                    "created_at": {
+                      "type": "string",
+                      "format": "date-time",
+                      "description": "When the variable was created, if recorded.",
+                      "example": "2026-01-01T00:00:00.123Z"
+                    },
+                    "updated_at": {
+                      "type": "string",
+                      "format": "date-time",
+                      "description": "When the variable last changed, if recorded.",
+                      "example": "2026-01-01T00:00:00.123Z"
                     }
                   },
                   "required": [
                     "id",
                     "key",
                     "value",
-                    "has_value"
+                    "has_value",
+                    "secret"
                   ]
                 }
               }

@@ -47,7 +47,10 @@ import {
   buildDependencyPinnedRenderCacheKey,
   type RenderCacheKeyComposition,
 } from "#veryfront/cache/keys/dependency-pinning.ts";
-import { requestHasCacheSensitiveState } from "#veryfront/cache/request-cacheability.ts";
+import {
+  requestHasCacheSensitiveState,
+  urlHasUnkeyedQueryParams,
+} from "#veryfront/cache/request-cacheability.ts";
 import { getEnvNumber } from "#veryfront/compat/process.ts";
 import { getReadyManifestForRenderAsync } from "#veryfront/release-assets/manifest-cache.ts";
 import {
@@ -269,7 +272,7 @@ function getBoundedEnvNumber(
 
 function normalizeComparableSlug(slug: string): string {
   const trimmed = slug.trim();
-  if (!trimmed || trimmed === "index" || trimmed === "/index") return "/";
+  if (!trimmed) return "/";
   const withoutTrailingSlash = trimmed.replace(/(?<!\/)\/+$/, "");
   const normalized = withoutTrailingSlash.startsWith("/")
     ? withoutTrailingSlash
@@ -566,6 +569,13 @@ export class Renderer {
     ctx: RenderContext,
     options?: RenderOptions,
   ): string | null {
+    const queryParamOptions = ctx.config?.cache?.queryParams as QueryParamCacheOptions | undefined;
+    if (
+      urlHasUnkeyedQueryParams(
+        options?.url ?? (options?.request ? new URL(options.request.url) : undefined),
+        queryParamOptions,
+      )
+    ) return null;
     if (options?.cacheKey) {
       return this.withDependencyPinningCacheKey(
         options.cacheKey,
@@ -589,9 +599,6 @@ export class Renderer {
     if (req) {
       if (requestHasCacheSensitiveState(req)) return null;
     }
-
-    // Get query param handling options from config
-    const queryParamOptions = ctx.config?.cache?.queryParams as QueryParamCacheOptions | undefined;
 
     const baseCacheKey = buildQueryAwareCacheKey(slug, options?.url, queryParamOptions);
     return this.withDependencyPinningCacheKey(

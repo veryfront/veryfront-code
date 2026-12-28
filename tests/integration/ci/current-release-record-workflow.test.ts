@@ -149,6 +149,136 @@ async function run(
   });
 }
 
+// Execute the workflow's fixed script with a fake transport and clock.
+async function dispatchPin(
+  failures: unknown[],
+  payload = JSON.stringify({ version: VERSION }),
+) {
+  const job = asRecord((await jobs())["dispatch-framework-pins"], "pin job");
+  assert(Array.isArray(job.steps));
+  const step = job.steps.map((entry) => asRecord(entry, "step"))
+    .find((entry) => entry.name === "Trigger framework pin");
+  const inputs = asRecord(step?.with, "dispatch inputs");
+  const script = inputs.script;
+  if (typeof script !== "string") {
+    throw new Error("dispatch must run the bounded retry script");
+  }
+  const calls: unknown[] = [], waits: number[] = [];
+  const run = new Function(
+    "github",
+    "core",
+    "process",
+    "setTimeout",
+    "AbortSignal",
+    `return (async () => { ${script} })()`,
+  );
+  let error: unknown;
+  try {
+    await run(
+      {
+        rest: {
+          repos: {
+            createDispatchEvent: (request: unknown) => {
+              calls.push(request);
+              if (calls.length <= failures.length) {
+                throw failures[calls.length - 1];
+              }
+              return Promise.resolve({ status: 204 });
+            },
+          },
+        },
+      },
+      { warning: () => {} },
+      {
+        env: { REPOSITORY: "veryfront/example", PAYLOAD: payload },
+      },
+      (callback: () => void, ms: number) => {
+        waits.push(ms);
+        callback();
+      },
+      { timeout: (ms: number) => ({ timeout: ms }) },
+    );
+  } catch (caught) {
+    error = caught;
+  }
+  return { calls, waits, error };
+}
+
+describe("framework pin dispatch transport", () => {
+  it("recovers from one dropped response with the identical payload", async () => {
+    const result = await dispatchPin([new Error("other side closed")]);
+    assertEquals(result.error, undefined);
+    assertEquals(result.calls.length, 2);
+    assertEquals(result.calls[0], result.calls[1]);
+    assertEquals(result.calls[0], {
+      owner: "veryfront",
+      repo: "example",
+      event_type: "veryfront-code-released",
+      client_payload: { version: VERSION },
+      request: { signal: { timeout: 10000 } },
+    });
+    assertEquals(result.waits, [2000]);
+  });
+
+  it("retries Octokit-wrapped socket and request deadline failures", async () => {
+    for (
+      const cause of [
+        { cause: { code: "UND_ERR_SOCKET" } },
+        { name: "TimeoutError" },
+      ]
+    ) {
+      const error = Object.assign(new Error("fetch failed"), { status: 500, cause });
+      const result = await dispatchPin([error]);
+      assertEquals(result.error, undefined);
+      assertEquals(result.calls.length, 2);
+    }
+    const result = await dispatchPin([]);
+    assertEquals(result.error, undefined);
+    assertEquals(result.calls.length, 1);
+    assertEquals(result.waits, []);
+  });
+
+  it("bounds repeated network failures to three requests", async () => {
+    const error = Object.assign(new Error("fetch failed"), {
+      status: 500,
+      cause: { code: "ECONNRESET" },
+    });
+    const result = await dispatchPin([error, error, error]);
+    assertEquals(result.error, error);
+    assertEquals(result.calls.length, 3);
+    assertEquals(result.waits, [2000, 2000]);
+  });
+
+  it("does not retry HTTP refusals, server responses, or certificate errors", async () => {
+    for (const status of [400, 401, 403, 404, 422, 429, 500, 503]) {
+      const error = Object.assign(new Error("other side closed"), {
+        status,
+        response: { status },
+      });
+      const result = await dispatchPin([error]);
+      assertEquals(result.error, error);
+      assertEquals(result.calls.length, 1);
+      assertEquals(result.waits, []);
+    }
+    const error = Object.assign(new Error("certificate verification failed"), {
+      code: "CERT_HAS_EXPIRED",
+    });
+    const result = await dispatchPin([error]);
+    assertEquals(result.error, error);
+    assertEquals(result.calls.length, 1);
+  });
+
+  it("refuses an empty version before making any request", async () => {
+    for (
+      const payload of ["{}", '{"version":""}', '{"version":123}', "invalid"]
+    ) {
+      const result = await dispatchPin([], payload);
+      assert(result.error !== undefined);
+      assertEquals(result.calls, []);
+    }
+  });
+});
+
 // Runs the pin dispatch job's payload step against a record holding `existing`.
 async function payload(
   existing: unknown,
@@ -285,12 +415,24 @@ describe("current release record", () => {
       "${{ matrix.repository }}",
       "each token reaches only the repository it dispatches to",
     );
-    const dispatch = asRecord(
-      steps.find((step) => step.name === "Trigger framework pin")?.with,
-      "pin dispatch inputs",
+    const dispatchStep = asRecord(
+      steps.find((step) => step.name === "Trigger framework pin"),
+      "pin dispatch step",
     );
-    assertEquals(dispatch.repository, "veryfront/${{ matrix.repository }}");
-    assertEquals(dispatch["event-type"], "veryfront-code-released");
+    const dispatch = asRecord(dispatchStep.with, "pin dispatch inputs");
+    assertEquals(
+      dispatchStep.uses,
+      "actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3",
+    );
+    assertEquals(dispatch.retries, 0);
+    assertEquals(
+      dispatch["github-token"],
+      "${{ steps.release-app-token.outputs.token }}",
+    );
+    assertEquals(dispatchStep.env, {
+      REPOSITORY: "veryfront/${{ matrix.repository }}",
+      PAYLOAD: "${{ steps.payload.outputs.payload }}",
+    });
     assertEquals(
       asRecord(steps.find((step) => step.id === "payload")?.env, "payload env").VERSION,
       "${{ needs.publish-current-release.outputs.stored_version }}",

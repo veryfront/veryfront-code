@@ -307,6 +307,54 @@ describe("Renderer helpers", () => {
   });
 });
 
+describe("Renderer omitted query inputs", () => {
+  for (const trackedFirst of [true, false]) {
+    it(`keeps request URLs independent (tracked first: ${trackedFirst})`, async () => {
+      const store = createInMemoryStore();
+      const renderer = new Renderer({ cache: { store } });
+      const internals = renderer as unknown as {
+        initialized: boolean;
+        createServicesForContext: () => {
+          pipeline: { renderPage: (slug: string, options: RenderOptions) => Promise<RenderResult> };
+        };
+      };
+      internals.initialized = true;
+      let calls = 0;
+      internals.createServicesForContext = () => ({
+        pipeline: {
+          renderPage: (_slug, options) => {
+            calls++;
+            return Promise.resolve({
+              html: options.url?.search || "plain",
+              frontmatter: {},
+              stream: null,
+            });
+          },
+        },
+      });
+      const plain = "https://example.test/search";
+      const tracked = `${plain}?utm_source=example`;
+      for (
+        const address of trackedFirst
+          ? [tracked, plain, tracked, plain]
+          : [plain, tracked, plain, tracked]
+      ) {
+        const url = new URL(address);
+        const result = await renderer.renderPage("search", makeRenderContext(), {
+          url,
+          request: new Request(url),
+          environment: "production",
+          releaseId: "rel-1",
+          releaseAssetManifest: null,
+        });
+        assertEquals(result.html, url.search || "plain");
+      }
+      assertEquals(calls, 3);
+      await renderer.destroy();
+    });
+  }
+});
+
 describe("Renderer response metadata", () => {
   for (
     const [kind, failure] of [
@@ -1815,10 +1863,10 @@ describe("Renderer release asset cache isolation", () => {
         };
       };
     }).getAllPages = () =>
-      Promise.resolve(["/", ...stalePages, "/docs/[slug]", "about", "/blog", "/blog"]);
+      Promise.resolve(["/", "/index", ...stalePages, "/docs/[slug]", "about", "/blog", "/blog"]);
     (renderer as unknown as {
       pageExists: (slug: string) => Promise<boolean>;
-    }).pageExists = (slug) => Promise.resolve(slug === "/about" || slug === "/blog");
+    }).pageExists = (slug) => Promise.resolve(["/about", "/blog", "/index"].includes(slug));
     (renderer as unknown as {
       createServicesForContext: () => {
         pipeline: {
@@ -1868,7 +1916,7 @@ describe("Renderer release asset cache isolation", () => {
       ...makeRenderContext(),
       adapter: { fs: {} } as RenderContext["adapter"],
     };
-    const url = new URL("https://preview.example.test/?utm_source=smoke");
+    const url = new URL("https://preview.example.test/?page=smoke");
     const result = await renderer.renderPage("/", ctx, {
       environment: "production",
       releaseId: "rel-1",
@@ -1895,7 +1943,7 @@ describe("Renderer release asset cache isolation", () => {
     assertEquals(store.data.has(`${prefix}:page:/about`), true);
     assertEquals(store.data.has(`${prefix}:page:about`), false);
 
-    for (const slug of ["/blog", "/about"]) {
+    for (const slug of ["/blog", "/about", "/index"]) {
       const prewarm = renderRequests.get(slug);
       assertEquals(prewarm?.url?.href, `https://preview.example.test${slug}`);
       assertEquals(prewarm?.request?.url, `https://preview.example.test${slug}`);

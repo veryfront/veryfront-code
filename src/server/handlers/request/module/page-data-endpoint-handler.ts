@@ -14,8 +14,12 @@ import {
 } from "#veryfront/platform/compat/http/client-disconnect.ts";
 import { WorkerPoolLimitError } from "#veryfront/security/sandbox/worker-pool.ts";
 import { Singleflight, waitForSharedPromise } from "#veryfront/utils/singleflight.ts";
-import { requestHasCacheSensitiveState } from "#veryfront/cache/request-cacheability.ts";
 import {
+  requestHasCacheSensitiveState,
+  urlHasUnkeyedQueryParams,
+} from "#veryfront/cache/request-cacheability.ts";
+import {
+  getPageCacheName,
   type QueryParamCacheOptions,
   sanitizeQueryParamsForCacheKey,
 } from "#veryfront/cache/keys.ts";
@@ -203,7 +207,11 @@ export function handlePageDataEndpoint(
         const hasApplicationIdentity = ctx.applicationIdentity != null;
         const canUsePageDataCache = isPageDataCacheEnabled() &&
           !requestHasCacheSensitiveState(applicationRequest) && !isSpeculativePrefetch &&
-          !hasApplicationIdentity;
+          !hasApplicationIdentity &&
+          !urlHasUnkeyedQueryParams(
+            url,
+            ctx.config?.cache?.queryParams as QueryParamCacheOptions | undefined,
+          );
         const cacheKey = canUsePageDataCache
           ? buildPageDataCacheKey(ctx, slug, url, resolvedDependencySnapshot.cacheKey)
           : null;
@@ -596,7 +604,7 @@ function buildPageDataCacheKey(
     projectKey,
     environment,
     contentSource,
-    slug || "index",
+    getPageCacheName(slug),
     query,
   ].join("|");
   return dependencyPinningCacheKey.startsWith("on:")

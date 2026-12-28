@@ -587,6 +587,56 @@ describe("server/build-routes", () => {
       assertEquals(routes[0]!.pageFile, "/project/app/page.mdx");
     });
 
+    it("filters by public paths and keeps physical layout directories across groups", async () => {
+      const adapter = createMockAdapter({
+        "/project/app/(team)/plan/(details)/page.tsx": "export default function Notes() {}",
+        "/project/app/(team)/[id]/page.tsx": "export default function Member() {}",
+      });
+      const routes = await collectAppRoutes(adapter, "/project", ["/plan"]);
+      assertEquals(routes, [{
+        path: "/plan",
+        pageFile: "/project/app/(team)/plan/(details)/page.tsx",
+        segments: ["plan"],
+        segmentDirs: [
+          "/project/app",
+          "/project/app/(team)",
+          "/project/app/(team)/plan",
+          "/project/app/(team)/plan/(details)",
+        ],
+      }]);
+      assertEquals(await collectAppRoutes(adapter, "/project"), routes);
+    });
+
+    it("rejects static pages that share a public address across groups", async () => {
+      const adapter = createMockAdapter({
+        "/project/app/(team)/plan/page.tsx": "export default function Team() {}",
+        "/project/app/(other)/plan/page.tsx": "export default function Other() {}",
+      });
+      await assertRejects(
+        () => collectAppRoutes(adapter, "/project"),
+        Error,
+        "Multiple App Router pages",
+      );
+    });
+
+    it("checks conflicts before filtering dynamic or excluded static pages", async () => {
+      const adapter = createMockAdapter({
+        "/project/app/(team)/plan/page.tsx": 'export const dynamic = "force-dynamic";',
+        "/project/app/(other)/plan/page.tsx": "export default function Other() {}",
+      });
+      for (
+        const [include, exclude] of [[undefined, undefined], [["/other"], undefined], [undefined, [
+          "/plan",
+        ]]]
+      ) {
+        await assertRejects(
+          () => collectAppRoutes(adapter, "/project", include, exclude),
+          Error,
+          "Multiple App Router pages",
+        );
+      }
+    });
+
     it("records segmentDirs correctly", async () => {
       const adapter = createMockAdapter({
         "/project/app/blog/page.tsx": "export default function Blog() {}",
