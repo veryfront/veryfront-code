@@ -122,15 +122,15 @@ function findCommentEnd(html: string, start: number): number {
 
 /** Start of the end tag that closes the script whose text starts at `from`. */
 function findScriptClose(html: string, from: number): number {
-  const token = /<!--|-->|<(\/?)script(?=[\t\n\f\r />])/gi;
+  const token = /<!--|>|<(\/?)script(?=[\t\n\f\r />])/gi;
   token.lastIndex = from;
   let state: "text" | "comment" | "nested" = "text";
   for (let match = token.exec(html); match; match = token.exec(html)) {
-    if (match[0] === "-->") {
-      state = "text";
+    if (match[0] === ">") {
+      // Within a script only `-->` ends a comment, `--!>` does not.
+      if (html.endsWith("--", match.index)) state = "text";
     } else if (match[0] === "<!--") {
       if (state === "text") state = "comment";
-      token.lastIndex = match.index + 2;
     } else if (match[1]) {
       if (state !== "nested") return match.index;
       state = "comment";
