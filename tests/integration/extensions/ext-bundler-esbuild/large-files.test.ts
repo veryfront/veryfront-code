@@ -125,6 +125,37 @@ describe("large generated files", () => {
     assertEquals(await errorsOf(settle(await besideOtherWork(work))), [DECLARED]);
   });
 
+  it("reports one error for a file that has errors only with some settings", async () => {
+    const code = "export const a = 1;" + "a = 2;".repeat(3_000);
+    const refused = 'Cannot assign to "a" because it is a constant';
+    for (const settings of [{ minify: true }, { minifySyntax: true, treeShaking: false }]) {
+      const work = () => bundler.transform({ code, loader: "tsx", format: "esm", ...settings });
+      assertEquals(await errorsOf(settle(await besideOtherWork(work))), [refused]);
+    }
+    const { code: kept } = await bundler.transform({ code, loader: "tsx", format: "esm" });
+    assertEquals(kept.split("a = 2").length, 3_001);
+  });
+
+  it("compiles a large file the same with a check and without one", async () => {
+    const values = list(3_000, (i) => `export const v${i}=[${i},"a"];log(v${i});`);
+    const code = `${values}let x=1;x=2;log(x);export default()=><p>{x}</p>;`;
+    const lines = code.replaceAll(";", ";\n");
+    assertEquals([needsSourceCheck(code), needsSourceCheck(lines)], [true, false]);
+    for (
+      const settings of [
+        { minify: true },
+        { minify: true, treeShaking: true, keepNames: true, target: "es2022" },
+        { minify: true, treeShaking: false, pure: ["log"], drop: ["debugger"] },
+        { minifySyntax: true, minifyWhitespace: true, mangleProps: /^_/ },
+        { format: "iife", globalName: "app", ignoreAnnotations: true },
+      ] as Partial<TransformOptions>[]
+    ) {
+      const compile = async (code: string) =>
+        (await bundler.transform({ code, loader: "tsx", format: "esm", ...settings })).code;
+      assertEquals(await compile(code), await compile(lines), JSON.stringify(settings));
+    }
+  });
+
   const names = list(3_000, (i) => `n${i}`, ",");
   const encoded = Buffer.from(ERRORS).toString("base64");
   for (

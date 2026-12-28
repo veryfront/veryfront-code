@@ -1487,6 +1487,34 @@ run_preflight() {
   done
 }
 
+# npm acknowledges publishes before its install index exposes them. Never move
+# the root latest tag while its exact extension dependencies are unavailable.
+verify_stable_root_extensions() {
+  local package_dir="$1" pins package_name pinned_version packument
+  pins="$(jq -r --arg version "$VERSION" '
+    [(.dependencies // {}), (.optionalDependencies // {})][]
+    | to_entries[] | select(.key | startswith("@veryfront/ext-"))
+    | if .value == $version then [.key, .value] | @tsv
+      else error("root extension must pin the release version") end
+  ' "${package_dir}/package.json")" || {
+    echo "::error::Stable root extensions must pin the release version." >&2
+    return 1
+  }
+  while IFS=$'\t' read -r package_name pinned_version; do
+    [[ -n "$package_name" ]] || continue
+    if ! packument="$(fetch_npm_abbreviated_packument "$package_name")"; then
+      echo "::error::Cannot verify ${package_name}@${pinned_version} in the npm install index; root latest is unchanged." >&2
+      return 1
+    fi
+    if ! jq -e --arg name "$package_name" --arg version "$pinned_version" '
+      .versions[$version] | .name == $name and .version == $version
+    ' <<< "$packument" >/dev/null; then
+      echo "::error::${package_name}@${pinned_version} is unavailable in the npm install index; root latest is unchanged." >&2
+      return 1
+    fi
+  done <<< "$pins"
+}
+
 run_release_publish() {
   local published_packages=()
   require_env VERSION GITHUB_SHA NPM_PACK_DIR
@@ -1503,6 +1531,9 @@ run_release_publish() {
       PACKAGE_NAME="$(jq -r '.name' "${PACKAGE_DIR}/package.json")"
       echo "::error::Canonical npm publish spec for ${PACKAGE_NAME} is empty. Ensure manifest.json contains exactly one matching package entry." >&2
       return 1
+    fi
+    if [[ "$(jq -r '.name' "${PACKAGE_DIR}/package.json")" == "veryfront" ]]; then
+      verify_stable_root_extensions "${PACKAGE_DIR}" || return 1
     fi
     release_publish_package_dir "${PACKAGE_DIR}" "${PUBLISH_SPEC}"
     published_packages+=("${PACKAGE_NAME}")

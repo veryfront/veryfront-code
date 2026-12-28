@@ -443,7 +443,10 @@ details. An OAuth `--no-browser --redirect-uri` handoff requires `--json` before
 connect session is created. Use `--json` to receive the one-time URL. JSON output
 retains the complete envelope.
 
-Without `--json`, `veryfront integration connections` prints one line per connection
+`veryfront integration connections` lists all visible connections by default.
+Use `--scope user` or `--scope project` to list only that scope in either output format.
+
+Without `--json`, the command prints one line per connection
 with its ID, scope (`user` or `project`), status (`connected`, `expired`, or
 `disconnected`), and connection generation ID. An empty list points you to
 `veryfront integration connect`. Use `--json` for the complete connection rows.

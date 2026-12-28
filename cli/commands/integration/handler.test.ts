@@ -599,7 +599,7 @@ describe("integration status output", () => {
 });
 
 describe("integration connection inventory output", () => {
-  const connections: IntegrationClientConnection[] = [
+  const connections = [
     {
       id: "connection-a",
       integration: "github",
@@ -621,17 +621,49 @@ describe("integration connection inventory output", () => {
       scope: "user",
       status: "disconnected",
     },
-  ];
+  ] as const satisfies readonly IntegrationClientConnection[];
+  const [first, second, third] = connections;
+  const lines = [
+    "connection-a  user  connected  generation-a",
+    "connection-b  project  expired  generation-b",
+    "connection-c  user  disconnected  generation-c",
+  ] as const;
+  const empty = "No connections found. Run veryfront integration connect github --project explicit";
   for (const json of [false, true]) {
-    for (const rows of [connections, []]) {
-      it(`prints ${rows.length} connections (json=${json}) without extra requests or exits`, async () => {
+    for (
+      const { scope, rows, visible, readable } of [
+        { scope: undefined, rows: connections, visible: connections, readable: lines },
+        { scope: undefined, rows: [], visible: [], readable: [`${empty} to connect.`] },
+        {
+          scope: "user",
+          rows: connections,
+          visible: [first, third],
+          readable: [lines[0], lines[2]],
+        },
+        { scope: "project", rows: connections, visible: [second], readable: [lines[1]] },
+        {
+          scope: "project",
+          rows: [first],
+          visible: [],
+          readable: [`${empty} --scope project to connect.`],
+        },
+      ]
+    ) {
+      it(`lists ${scope ?? "all"} connections (rows=${rows.length}, json=${json})`, async () => {
         const output: string[] = [];
         const prior = console.log;
         let calls = 0, disposed = 0;
         console.log = (value) => output.push(String(value));
         setJsonMode(json);
         try {
-          await handleIntegrationCommand({ _: ["integration", "connections", "github"], json }, {
+          const args = parseCliArgs([
+            "integration",
+            "connections",
+            "github",
+            ...(scope ? ["--scope", scope] : []),
+            ...(json ? ["--json"] : []),
+          ]);
+          await handleIntegrationCommand(args, {
             resolveConfig: () =>
               Promise.resolve({
                 apiUrl: "https://api.example.test",
@@ -654,24 +686,13 @@ describe("integration connection inventory output", () => {
               throw new Error("unexpected exit");
             },
           });
-          let expected: string[];
-          if (json) {
-            expected = [JSON.stringify(
-              { success: true, command: "integration", data: { connections: rows } },
+          const expected = json
+            ? [JSON.stringify(
+              { success: true, command: "integration", data: { connections: visible } },
               null,
               2,
-            )];
-          } else if (rows.length) {
-            expected = [
-              "connection-a  user  connected  generation-a",
-              "connection-b  project  expired  generation-b",
-              "connection-c  user  disconnected  generation-c",
-            ];
-          } else {
-            expected = [
-              "No connections found. Run veryfront integration connect github --project explicit to connect.",
-            ];
-          }
+            )]
+            : readable;
           assertEquals(output, expected);
           assertEquals([calls, disposed], [1, 1]);
         } finally {

@@ -228,7 +228,7 @@ export async function handleIntegrationCommand(
   allowed(options.noBrowser || options.redirectUri !== undefined || args.timeout !== undefined, [
     "connect",
   ], "Connect options");
-  allowed(args.scope !== undefined, ["connect", "status", "disconnect"], "--scope");
+  allowed(args.scope !== undefined, ["connect", "connections", "status", "disconnect"], "--scope");
   if (options.subcommand === "disconnect") requireDisconnectConnectionId(options);
   // Validate local input before resolving credentials or contacting the project API.
   const callArguments = options.subcommand === "call"
@@ -283,13 +283,24 @@ export async function handleIntegrationCommand(
       (dependencies.exit ?? exitProcess)(1);
       return;
     }
+    if (options.subcommand === "connections") {
+      const { connections } = result as { connections: IntegrationClientConnection[] };
+      // Only an explicit --scope filters the inventory. Other operations default to user.
+      const rows = args.scope === undefined
+        ? connections
+        : connections.filter((row) => row.scope === options.scope);
+      if (isJsonMode()) {
+        await outputJson(createSuccessEnvelope("integration", { connections: rows }));
+      } else {
+        outputConnections(
+          rows,
+          connectCommand(client, requireIntegrationTarget(options), options.scope),
+        );
+      }
+      return;
+    }
     if (isJsonMode()) await outputJson(createSuccessEnvelope("integration", result));
-    else if (options.subcommand === "connections") {
-      outputConnections(
-        (result as { connections: IntegrationClientConnection[] }).connections,
-        connectCommand(client, requireIntegrationTarget(options)),
-      );
-    } else if (options.subcommand === "disconnect") {
+    else if (options.subcommand === "disconnect") {
       const { id, status, providerRevoked } = result as ConnectionDeletion;
       const warning = providerRevoked
         ? ""
