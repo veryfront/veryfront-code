@@ -106,6 +106,22 @@ it("MarkdownPreviewHandler admits the resolver result before reading", async () 
   assertEquals(reads, 0);
 });
 
+it("MarkdownPreviewHandler does not read a hidden file the resolver returns", async () => {
+  const adapter = createMockAdapter();
+  adapter.fs.files.set("/project/docs/.notes.md", "# Hidden");
+  adapter.fs.files.set("/project/docs/shown.md", "# Shown");
+  const request = async (resolved: string) => {
+    adapter.fs.resolveFile = (path) => Promise.resolve(path === "docs/notes.md" ? resolved : null);
+    const result = await new MarkdownPreviewHandler().handle(
+      new Request("https://tenant.example/docs/notes.md"),
+      makeCtx({ adapter, isLocalProject: true, securityConfig: null }),
+    );
+    return await result.response?.text() ?? "";
+  };
+  assertStringIncludes(await request("docs/shown.md"), "Shown</h1>");
+  assertEquals((await request("docs/.notes.md")).includes("Hidden"), false);
+});
+
 it("MarkdownPreviewHandler renders sanitized HTML without the host-execution grant", async () => {
   const adapter = createMockAdapter();
   adapter.fs.files.set(

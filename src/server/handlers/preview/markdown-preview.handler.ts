@@ -2,7 +2,8 @@
  * Markdown Preview Handler
  *
  * Serves standalone markdown files (*.md) with GitHub-style preview rendering.
- * Only active in preview/local dev mode. Files in pages/ or app/ are excluded.
+ * Only active in preview/local dev mode. Files in pages/ or app/ are excluded,
+ * and hidden files are not previewed.
  *
  * The document is compiled to sanitized HTML and never imported, so a preview
  * needs no project code execution. Only a custom 404 page does.
@@ -35,6 +36,15 @@ const logger = serverLogger.component("markdown-preview-handler");
 // Priority 900: between MEDIUM (600) and LOW/SSR (1000)
 const PRIORITY_MARKDOWN_PREVIEW = 900 as HandlerPriority;
 const MAX_DOCUMENT_OWNERSHIP_RECLASSIFICATIONS = 3;
+
+/**
+ * Whether a name in the path starts with a dot, however often it is encoded.
+ * `.well-known` is public, as for static files.
+ */
+function isHiddenPath(path: string): boolean {
+  const decoded = path.replace(/%(?:25)*2e/gi, ".").replace(/%(?:25)*(?:2f|5c)/gi, "/");
+  return decoded.split(/[\\/]/).some((name) => name.startsWith(".") && name !== ".well-known");
+}
 
 export class MarkdownPreviewHandler extends BaseHandler {
   metadata: HandlerMetadata = {
@@ -141,11 +151,15 @@ export class MarkdownPreviewHandler extends BaseHandler {
         return this.continue();
       }
 
-      let content: string;
+      const hidden = isHiddenPath(filePath) || isHiddenPath(admittedPath);
+
+      let content: string | undefined;
       try {
-        content = await fs.readFile(pathResult.canonicalPath);
+        if (!hidden) content = await fs.readFile(pathResult.canonicalPath);
       } catch (_) {
         /* expected: markdown file may not exist */
+      }
+      if (content === undefined) {
         logger.debug("File not found", { filePath, resolvedPath });
 
         // A dotted pathname can still be a declared dynamic page (for

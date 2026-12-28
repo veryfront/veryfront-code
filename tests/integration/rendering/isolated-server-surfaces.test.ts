@@ -32,6 +32,10 @@ const PROBE = `globalThis.${HOST_MARKER} = true;`;
 
 const FILES = {
   "README.md": "# Guide\n\n<script>globalThis.previewed = true</script>\n",
+  ".notes.md": "# Hidden\n",
+  "docs/.drafts/notes.md": "# Hidden\n",
+  ".well-known/notes.md": "# Public\n",
+  "%2enotes.md": "# Hidden\n",
   "app/not-found.tsx": `${PROBE}
 export default function Missing() { return <p id="custom-404">custom</p>; }`,
   "app/page.tsx": `${PROBE}
@@ -137,6 +141,36 @@ describe(
             assertEquals(hostMarker(), undefined);
           },
         );
+      }
+
+      for (
+        const [server, context] of [["shared", UNGRANTED], ["project", undefined]] as const
+      ) {
+        it(`does not preview hidden files (${server} server)`, async () => {
+          const paths = [
+            "/.notes.md",
+            "/docs/.drafts/notes.md",
+            "/%2enotes.md",
+            "/%252enotes.md",
+            "/docs%2f.drafts/notes.md",
+            "/docs/%2Edrafts/notes.md",
+          ];
+          for (const path of paths) {
+            const { status, body } = await answer(new MarkdownPreviewHandler(), path, {
+              isolated: false,
+              context,
+            });
+            assertEquals(status, 404, path);
+            assertEquals(body.includes("Hidden"), false, path);
+          }
+          for (const path of ["/README.md", "/.well-known/notes.md"]) {
+            const { status } = await answer(new MarkdownPreviewHandler(), path, {
+              isolated: false,
+              context,
+            });
+            assertEquals(status, 200, path);
+          }
+        });
       }
 
       it("renders a custom 404 page in the project worker", async () => {
