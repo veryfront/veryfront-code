@@ -1884,7 +1884,9 @@ export class WorkerPool {
         // Only the total needs this figure, and reading it is not free.
         bytes = measured && entry.worker.readRunnerMemoryBytes?.();
       } catch (error) {
-        logger.debug("Runner memory statistics unavailable for worker guard", { error });
+        entry.runInContext(() =>
+          logger.debug("Runner memory statistics unavailable for worker guard", { error })
+        );
         bytes = Number.POSITIVE_INFINITY;
         growth = Number.POSITIVE_INFINITY;
       }
@@ -2635,7 +2637,7 @@ export class WorkerPool {
   /** Stop the worker running an admitted request whose caller cancelled it. */
   private abortAdmitted(projectId: string, entry: PoolEntry, reason: Error): void {
     if (entry.limitBreach || this.isTerminal(entry)) return;
-    logger.warn("Worker terminated because its request was cancelled");
+    entry.runInContext(() => logger.warn("Worker terminated because its request was cancelled"));
     entry.breached.reject(reason);
     if (this.pool.get(projectId) === entry && !entry.retirementRequested) {
       entry.retirementRequested = true;

@@ -3191,6 +3191,38 @@ testSuite("WorkerPool - log context", () => {
     assertEquals(projectsOf("Worker created"), ["alpha", "beta"]);
   });
 
+  it("logs a cancelled request and an unreadable runner under their own project", async () => {
+    const { pool, workers } = createControlledPool({ memorySampleIntervalMs: 60_000 });
+    const cancel = new AbortController();
+    const cancelled = inRequestOf(
+      "alpha",
+      () =>
+        pool.execute("worker-alpha", ["/tmp"], makeDataRequest("alpha-1"), {
+          projectKey: "alpha",
+          signal: cancel.signal,
+        }),
+    );
+    const unmeasured = inRequestOf(
+      "alpha",
+      () => pool.execute("worker-other", ["/tmp"], makeRequest("alpha-2"), { projectKey: "alpha" }),
+    );
+    latestWorker(workers, "worker-other").runnerMemoryBytes = () => {
+      throw new Error("unreadable");
+    };
+
+    inRequestOf("beta", () => {
+      cancel.abort();
+      sampleMemory(pool);
+    });
+    await assertRejects(() => cancelled);
+    await assertRejects(() => unmeasured);
+    await pool.shutdown();
+
+    assertEquals(projectsOf("Worker terminated because its request was cancelled"), ["alpha"]);
+    const unreadable = projectsOf("Runner memory statistics unavailable for worker guard");
+    assertEquals([...new Set(unreadable)], ["alpha"]);
+  });
+
   it("runs its timers outside every request", async () => {
     const contexts: Record<string, unknown[]> = { memory: [], health: [] };
     const health = Promise.withResolvers<void>();
