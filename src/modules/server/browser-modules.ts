@@ -71,6 +71,9 @@ export const NEVER_BROWSER_FILE =
   /(?:^|\/)(?:tests?|__tests__|__mocks__)\/|\.(?:test|spec|config)\.[^/]+$|\.d\.ts$|\.md$/;
 /** The code before `import.meta.url` in `new URL("./worker.js", import.meta.url)`. */
 const NEW_URL_START = /\bnew URL\(\s*(["'`])([^"'`$\\]{1,1000})\1\s*,\s*$/;
+/** The code after `import.meta` in `import.meta.resolve("@/lib/worker.js")`. */
+const META_RESOLVE = /^\s*\.\s*resolve\b\s*(?:\?\.\s*)?/;
+const RESOLVED_PATH = /^\(\s*(["'`])([^"'`$\\]{1,1000})\1\s*[,)]/;
 /** A module address in a string, such as `<script src="/_vf_modules/lib/start.js">`. */
 const MODULE_ADDRESS = /\/_vf_modules\/[^\s"'`$\\<>?#]*/g;
 /** Space and a few short comments between the parts of an import. The limits keep it fast. */
@@ -481,6 +484,34 @@ function readMetaUrlPath(code: string, start: number, end: number): string | nul
   return NEW_URL_START.exec(before)?.[2] ?? (/,\s*$/.test(before) ? null : undefined);
 }
 
+/** The fixed start of a computed path. Empty unless it names a folder. */
+function readComputedStart(code: string, unmask: (text: string) => string): string {
+  const match = COMPUTED_IMPORT_START.exec(code);
+  const masked = match?.[1] ?? match?.[2];
+  const start = masked ? unmask(masked) : "";
+  return start.includes("/") ? start : "";
+}
+
+/** Read what an `import.meta` loads. Null when it loads nothing. */
+function readMetaImport(
+  code: string,
+  start: number,
+  end: number,
+  unmask: (text: string) => string,
+): { path?: string; computedStart?: string } | null {
+  const after = code.slice(end, end + 1_200);
+  const resolve = META_RESOLVE.exec(after);
+  if (resolve) {
+    const call = after.slice(resolve[0].length);
+    const path = RESOLVED_PATH.exec(call)?.[2];
+    // A masked path belongs to another site and names no project file.
+    return path ? { path } : { computedStart: readComputedStart(call.slice(1), unmask) };
+  }
+  const path = readMetaUrlPath(code, start, end);
+  if (path === undefined) return null;
+  return path === null ? { computedStart: "" } : { path };
+}
+
 async function parseFileImports(source: string): Promise<FileImports> {
   // Every position below belongs to the masked code.
   const { masked: code, imports, unmask } = await parseMaskedImports(source);
@@ -489,22 +520,23 @@ async function parseFileImports(source: string): Promise<FileImports> {
   const prefixes: string[] = [];
   const statements: Range[] = [];
   let unknown = 0;
+  const addComputed = (start: string) => {
+    if (start) prefixes.push(start);
+    else unknown++;
+  };
   for (const entry of imports) {
     statements.push([entry.ss, entry.se]);
     if (entry.d === -2) {
-      const path = readMetaUrlPath(code, entry.ss, entry.se);
-      if (path) named.push(path);
-      else if (path === null) unknown++;
+      const meta = readMetaImport(code, entry.ss, entry.se, unmask);
+      if (meta?.path) named.push(meta.path);
+      else if (meta) addComputed(meta.computedStart ?? "");
       continue;
     }
     if (entry.n !== undefined) {
       specifiers.push(decodeMdxImport(unmask(entry.n)));
       continue;
     }
-    const prefix = COMPUTED_IMPORT_START.exec(code.slice(entry.s, entry.e));
-    const start = unmask(prefix?.[1] ?? prefix?.[2] ?? "");
-    if (start.includes("/")) prefixes.push(start);
-    else unknown++;
+    addComputed(readComputedStart(code.slice(entry.s, entry.e), unmask));
   }
   return {
     specifiers,

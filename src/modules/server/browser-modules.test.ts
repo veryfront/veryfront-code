@@ -292,6 +292,40 @@ describe("browser modules", () => {
     ]);
   });
 
+  it("follows paths in import.meta.resolve", async () => {
+    const files = {
+      "lib/worker.ts": `import "./h";`,
+      "lib/h.ts": `export {};`,
+      "lib/db.ts": `export {};`,
+      "workers/a.ts": `export {};`,
+    };
+    const worker = ["lib/h.ts", "lib/worker.ts"];
+    for (
+      const [call, listed, hasComputedImport] of [
+        [`import.meta.resolve("@/lib/worker.js")`, worker, false],
+        [`import.meta.resolve("../lib/worker.js")`, worker, false],
+        [`import.meta.resolve?.("@/lib/worker.js", x)`, worker, false],
+        ["import.meta.resolve(`@/lib/worker.js`)", worker, false],
+        [`import.meta.resolve("@/workers/" + x)`, ["workers/a.ts"], true],
+        ["import.meta.resolve(`@/workers/${x}.js`)", ["workers/a.ts"], true],
+        [`import.meta.resolve(x)`, [], true],
+        [`import.meta.resolve("react")`, [], false],
+        [`import.meta.resolve("https://example.com/lib/worker.js")`, [], false],
+        [`import.meta.resolve("https://example.com/lib/" + x)`, [], false],
+        [`import("https://example.com/lib/" + x)`, [], false],
+        [`import.meta.env`, [], false],
+      ] as const
+    ) {
+      const page = `export default (x) => ${call};`;
+      const modules = await collect({ ...files, "pages/index.tsx": page });
+      assertEquals([call, [...modules.paths].sort(), modules.hasComputedImport], [
+        call,
+        [...listed, "pages/index.tsx"].sort(),
+        hasComputedImport,
+      ]);
+    }
+  });
+
   it("finds the scripts that Markdown files add to the head", async () => {
     const files = {
       "lib/a.ts": `import "./b";`,
