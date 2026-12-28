@@ -1,6 +1,6 @@
 /** Run one check and stop it when its caller closes the input pipe. */
-/** @param {readonly string[]} command @param {number} inputBytes */
-export async function runCheckSupervisor(command, inputBytes = 0) {
+/** @param {readonly string[]} command @param {number} inputBytes @param {number} callerPid */
+export async function runCheckSupervisor(command, inputBytes = 0, callerPid = 0) {
   const { spawn } = await import("node:child_process");
   const { default: process } = await import("node:process");
   const child = spawn(command[0], command.slice(1), {
@@ -8,11 +8,26 @@ export async function runCheckSupervisor(command, inputBytes = 0) {
     windowsHide: true,
   });
   const stop = () => child.kill("SIGKILL");
+  // EOF may be queued behind unread source while compiler input is blocked.
+  // Capture the caller before startup, and observe it independently of that stream.
+  const parentPid = callerPid || process.ppid;
+  const parentWatch = setInterval(() => {
+    try {
+      if (process.platform !== "win32" && process.ppid !== parentPid) return stop();
+      process.kill(parentPid, 0);
+    } catch (error) {
+      if (error.code !== "EPERM") stop();
+    }
+  }, 100);
+  child.once("close", () => clearInterval(parentWatch));
   child.stdin.on("error", () => {});
   let forwarded = Promise.resolve();
   const write = (chunk) =>
     new Promise((resolve, reject) => {
-      process.stdout.write(chunk, (error) => error ? reject(error) : resolve());
+      process.stdout.write(chunk, (error) =>
+        error
+          ? reject(new Error("Unable to forward source check output.", { cause: error }))
+          : resolve());
     });
   child.once("spawn", () => {
     forwarded = (async () => {

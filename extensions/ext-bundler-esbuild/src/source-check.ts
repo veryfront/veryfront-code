@@ -255,7 +255,7 @@ function supervisorCommand(command: readonly string[], inputBytes: number): stri
   // Keep their existing direct execution until a standalone supervisor is packaged.
   if (isDenoCompiled) return [...command];
   const source =
-    `import process from "node:process"; await (${runCheckSupervisor.toString()})(typeof Deno !== "undefined" ? Deno.args : process.argv.slice(1), ${inputBytes});`;
+    `import process from "node:process"; await (${runCheckSupervisor.toString()})(typeof Deno !== "undefined" ? Deno.args : process.argv.slice(1), ${inputBytes}, ${process.pid});`;
   return isDeno
     ? [
       process.execPath,

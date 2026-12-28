@@ -79,6 +79,62 @@ describe("source check lifetime", () => {
     }
   });
 
+  it("reaps stalled checks when caller death is hidden behind input backpressure", async () => {
+    const dir = await makeTempDir();
+    const module = new URL(
+      "../../../../extensions/ext-bundler-esbuild/src/source-check.ts",
+      import.meta.url,
+    ).href;
+    try {
+      for (const runtime of ["node", "deno"]) {
+        const file = `${dir}/${runtime}`;
+        // An ordinary fixture deliberately leaves stdin unread.
+        const fixture = `import process from "node:process";
+          await Deno.writeTextFile(${
+          JSON.stringify(file)
+        }, JSON.stringify([Deno.pid, process.ppid]));
+          setInterval(() => {}, 1000);`;
+        const source = `import { runCheck } from ${JSON.stringify(module)};
+          const code = "a".repeat(8 * 1024 * 1024);
+          await runCheck({command: ${JSON.stringify([...DENO_EVAL, fixture])},
+            args: [], code, size: code.length});`;
+        const args = runtime === "node"
+          ? ["--import", "./tests/node/resolver.mjs", "--input-type=module", "--eval", source]
+          : [...DENO_EVAL.slice(1), source];
+        const parent = new Deno.Command(runtime, { args, stdout: "null", stderr: "inherit" })
+          .spawn();
+        let pids: number[] = [];
+        try {
+          assert(
+            await until(async () => {
+              try {
+                pids = JSON.parse(await Deno.readTextFile(file));
+                return pids.length === 2;
+              } catch {
+                return false;
+              }
+            }),
+            "stalled fixture did not start",
+          );
+          parent.kill("SIGKILL");
+          await parent.status;
+          assert(
+            await until(() => pids.every((pid) => !alive(pid))),
+            `${runtime}: stalled check or supervisor outlived its caller`,
+          );
+        } finally {
+          try {
+            parent.kill("SIGKILL");
+          } catch { /* Already exited. */ }
+          await parent.status;
+          for (const pid of pids) if (alive(pid)) process.kill(pid, "SIGKILL");
+        }
+      }
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
+  });
+
   it("ends checks and releases admission when their supervisor exits first", async () => {
     const dir = await makeTempDir();
     const pids: number[] = [];
