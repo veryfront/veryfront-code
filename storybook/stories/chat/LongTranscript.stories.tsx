@@ -31,7 +31,9 @@ import {
  * `features: { highlight: false }` in `.storybook/main.ts` to see the chat alone.
  *
  * `scroll` and `stream` resolve to frame stats: frames, p95, max, over16, over33,
- * longTaskMs, and (stream) React commits with their mean actualDuration.
+ * longTaskMs, and (stream) React commits with their mean actualDuration. The
+ * commit fields are left out when React's Profiler records nothing, as in a
+ * production build without the profiling renderer.
  */
 
 const importCode = `import { ChatMessageList } from "veryfront/chat"`;
@@ -66,7 +68,8 @@ function LongTranscriptDocsPage() {
               name: "messageCount",
               type: "number",
               default: "500",
-              description: "Messages in the transcript (user and assistant turns)",
+              description:
+                "Messages in the transcript (user and assistant turns)",
             },
             {
               name: "contentVisibility",
@@ -160,7 +163,9 @@ function toolRun(
   const count = 2 + Math.floor(rand() * 3); // 2-4 calls
   const parts: ChatMessage["parts"] = [];
   for (let i = 0; i < count; i++) {
-    const path = `knowledge/source-${(turn * 7 + i).toString(16).padStart(6, "0")}.md`;
+    const path = `knowledge/source-${
+      (turn * 7 + i).toString(16).padStart(6, "0")
+    }.md`;
     parts.push(
       i % 2 === 0
         ? {
@@ -187,7 +192,9 @@ function toolRun(
 function answerText(rand: () => number, turn: number): string {
   const blocks = [paragraphs[turn % paragraphs.length]];
   if (rand() < 0.6) blocks.push(lists[Math.floor(rand() * lists.length)]);
-  if (rand() < 0.35) blocks.push(codeBlocks[Math.floor(rand() * codeBlocks.length)]);
+  if (rand() < 0.35) {
+    blocks.push(codeBlocks[Math.floor(rand() * codeBlocks.length)]);
+  }
   if (rand() < 0.5) blocks.push(paragraphs[(turn + 2) % paragraphs.length]);
   return blocks.join("\n\n");
 }
@@ -212,7 +219,9 @@ function buildLongTranscript(count: number, seed = 42): ChatMessage[] {
         parts: [{ type: "text", text: question }],
       } as ChatMessage);
     } else {
-      const parts: ChatMessage["parts"] = rand() < 0.6 ? toolRun(rand, turn) : [];
+      const parts: ChatMessage["parts"] = rand() < 0.6
+        ? toolRun(rand, turn)
+        : [];
       parts.push({ type: "text", text: answerText(rand, turn) });
       messages.push({
         id: `perf-assistant-${i}`,
@@ -317,8 +326,12 @@ function LongTranscriptHarness(
   { messageCount, contentVisibility, inChat }: LongTranscriptArgs,
 ) {
   const count = Math.max(2, Number(messageCount) || 500);
-  const mountRef = React.useRef<ChatPerfApi["mount"]>({ start: performance.now() });
-  const [messages, setMessages] = React.useState(() => buildLongTranscript(count));
+  const mountRef = React.useRef<ChatPerfApi["mount"]>({
+    start: performance.now(),
+  });
+  const [messages, setMessages] = React.useState(() =>
+    buildLongTranscript(count)
+  );
   const [isLoading, setIsLoading] = React.useState(false);
   const commitsRef = React.useRef<number[] | null>(null);
 
@@ -364,11 +377,15 @@ function LongTranscriptHarness(
             const last = prev[prev.length - 1];
             const parts = [...last.parts];
             let textIndex = parts.length - 1;
-            while (textIndex > 0 && parts[textIndex].type !== "text") textIndex -= 1;
+            while (textIndex > 0 && parts[textIndex].type !== "text") {
+              textIndex -= 1;
+            }
             const text = parts[textIndex] as { type: "text"; text: string };
             parts[textIndex] = {
               ...text,
-              text: `${text.text}${token % 12 === 0 ? "\n\n" : " "}token${token}`,
+              text: `${text.text}${
+                token % 12 === 0 ? "\n\n" : " "
+              }token${token}`,
             };
             return [...prev.slice(0, -1), { ...last, parts } as ChatMessage];
           });
@@ -378,11 +395,15 @@ function LongTranscriptHarness(
           setIsLoading(false);
           const commits = commitsRef.current ?? [];
           commitsRef.current = null;
+          // Streaming always commits, so no recorded commit means React's
+          // Profiler is inactive (a production build without the profiling
+          // renderer). Leave the commit fields out rather than report zero.
+          if (commits.length === 0) return stats;
           return {
             ...stats,
             commits: commits.length,
             commitMeanMs: round(
-              commits.reduce((a, b) => a + b, 0) / Math.max(commits.length, 1),
+              commits.reduce((a, b) => a + b, 0) / commits.length,
             ),
           };
         });
@@ -412,7 +433,9 @@ function LongTranscriptHarness(
               messages={messages}
               isLoading={isLoading}
               status={isLoading ? "streaming" : "ready"}
-              streamingMessageId={isLoading ? messages[messages.length - 1]?.id : null}
+              streamingMessageId={isLoading
+                ? messages[messages.length - 1]?.id
+                : null}
             >
               <ChatMessageList messages={messages} isLoading={isLoading} />
             </Chat.Root>
