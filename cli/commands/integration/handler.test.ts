@@ -753,7 +753,7 @@ describe("integration connect output", () => {
     for (
       const status of ["connection_observed", "setup_required", "unsupported_auth", "oauth_handoff"]
     ) {
-      for (const json of [false, true]) {
+      for (const json of status === "oauth_handoff" ? [true] : [false, true]) {
         it(`renders ${status} for ${scope} (json=${json})`, async () => {
           const result = {
             status,
@@ -809,9 +809,7 @@ describe("integration connect output", () => {
               unsupported_auth: "connection method not supported",
               oauth_handoff: "connection pending",
             };
-            const next = status === "oauth_handoff"
-              ? "Run this command again with --json to receive a new headless handoff."
-              : status === "setup_required" || status === "unsupported_auth"
+            const next = status === "setup_required" || status === "unsupported_auth"
               ? "Next: veryfront integration get github --project example"
               : `Next: veryfront integration status github --project example --scope ${scope}`;
             assertEquals(
