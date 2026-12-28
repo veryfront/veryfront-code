@@ -481,15 +481,20 @@ export function buildStructuredManagedHeadDescriptors(
   return descriptorsFromStructuredHeadTags(buildStructuredHeadTags(metadata, effectiveTitle));
 }
 
+export interface SelectedHeadTag {
+  readonly descriptor: ManagedHeadDescriptor;
+  readonly html: string;
+}
+
 /** Serialize the metadata tags that `include` keeps, for a head that the author wrote. */
 export function generateSelectedHeadTags(
   metadata: HTMLMetadata,
   effectiveTitle: string,
   include: (descriptor: ManagedHeadDescriptor) => boolean,
-): string {
-  const tags = buildStructuredHeadTags(metadata, effectiveTitle).filter((tag) => {
+): SelectedHeadTag[] {
+  return buildStructuredHeadTags(metadata, effectiveTitle).flatMap((tag) => {
     const descriptor = descriptorFromStructuredHeadTag(tag);
-    return descriptor !== null && include(descriptor);
+    if (descriptor === null || !include(descriptor)) return [];
+    return [{ descriptor, html: serializeStructuredHeadTags([tag]) }];
   });
-  return serializeStructuredHeadTags(tags);
 }

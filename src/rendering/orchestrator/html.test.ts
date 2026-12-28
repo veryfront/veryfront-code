@@ -565,7 +565,7 @@ describe("HTMLGenerator helpers", () => {
       const head = headOf(
         await createHTMLGenerator().generateFullHTML(createHTMLContext({
           html: documentWithHead(
-            '<script src="/a.js?x=1&amp;y=2"></script><script src="/b.js"></script><meta name="theme-color" media="(width &gt; 1px)" content="red">',
+            '<script src="/a.js?x=1&#38;y=2"></script><script src="/b.js"></script><meta name="theme-color" media="(width &gt; 1px)" content="red">',
           ),
           collectedHead: {
             ...emptyHead,
@@ -575,8 +575,8 @@ describe("HTMLGenerator helpers", () => {
         })),
       );
 
-      assertEquals(head.match(/src="\/a\.js/g)?.length, 1);
-      assertEquals(head.match(/src="\/b\.js/g)?.length, 1);
+      // The replacement stays before the script that may depend on it.
+      assertEquals(head.match(/src="\/[ab]\.js/g), ['src="/a.js', 'src="/b.js']);
       assertEquals(head.match(/content="(?:red|blue)"/g), ['content="blue"']);
     });
 

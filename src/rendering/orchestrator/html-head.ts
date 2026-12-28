@@ -30,6 +30,7 @@ import { DEFAULT_DOCUMENT_TITLE } from "#veryfront/html/metadata-extraction.ts";
 import {
   buildStructuredManagedHeadDescriptors,
   generateSelectedHeadTags,
+  type SelectedHeadTag,
 } from "#veryfront/html/tag-generators.ts";
 import type { HTMLMetadata } from "#veryfront/transforms/mdx/types.ts";
 import {
@@ -298,14 +299,13 @@ export function mergeCollectedHeadWithShell(
   };
 }
 
-export function buildHeadElements(
+function buildHeadElementTags(
   head?: CollectedHead,
   nonce?: string,
-): { scripts: string; other: string } {
-  if (!head) return { scripts: "", other: "" };
-
-  const scriptParts: string[] = [];
-  const otherParts: string[] = [];
+): { scripts: SelectedHeadTag[]; other: SelectedHeadTag[] } {
+  const scripts: SelectedHeadTag[] = [];
+  const other: SelectedHeadTag[] = [];
+  if (!head) return { scripts, other };
 
   for (const script of head.scripts ?? []) {
     const descriptor = descriptorFromManagedHeadRecord(
@@ -327,11 +327,10 @@ export function buildHeadElements(
     }
 
     const attrStr = buildAttributes(Object.fromEntries(attrPairs));
-    scriptParts.push(
-      `<script ${attrStr}>${
-        descriptor.content === undefined ? "" : escapeInlineScriptContent(descriptor.content)
-      }</script>`,
-    );
+    const content = descriptor.content === undefined
+      ? ""
+      : escapeInlineScriptContent(descriptor.content);
+    scripts.push({ descriptor, html: `<script ${attrStr}>${content}</script>` });
   }
 
   const metas = (head.description !== undefined &&
@@ -345,7 +344,7 @@ export function buildHeadElements(
       [HEAD_PROVENANCE_ATTRIBUTE, "true"],
       ...descriptor.attributes,
     ];
-    otherParts.push(`<meta ${buildAttributes(Object.fromEntries(attrs))}>`);
+    other.push({ descriptor, html: `<meta ${buildAttributes(Object.fromEntries(attrs))}>` });
   }
 
   for (const link of head.links) {
@@ -355,7 +354,7 @@ export function buildHeadElements(
       [HEAD_PROVENANCE_ATTRIBUTE, "true"],
       ...descriptor.attributes,
     ]));
-    otherParts.push(`<link ${attrStr}>`);
+    other.push({ descriptor, html: `<link ${attrStr}>` });
   }
 
   for (const style of head.styles) {
@@ -369,15 +368,20 @@ export function buildHeadElements(
       [HEAD_PROVENANCE_ATTRIBUTE, "true"],
       ...descriptor.attributes,
     ]));
-    otherParts.push(
-      `<style ${attrStr}>${escapeInlineStyleContent(descriptor.content ?? "")}</style>`,
-    );
+    const content = escapeInlineStyleContent(descriptor.content ?? "");
+    other.push({ descriptor, html: `<style ${attrStr}>${content}</style>` });
   }
 
-  return {
-    scripts: scriptParts.join("\n  "),
-    other: otherParts.join("\n  "),
-  };
+  return { scripts, other };
+}
+
+export function buildHeadElements(
+  head?: CollectedHead,
+  nonce?: string,
+): { scripts: string; other: string } {
+  const { scripts, other } = buildHeadElementTags(head, nonce);
+  const join = (tags: SelectedHeadTag[]) => tags.map(({ html }) => html).join("\n  ");
+  return { scripts: join(scripts), other: join(other) };
 }
 
 /**
@@ -483,23 +487,31 @@ function withoutPlacedMetadata(metadata: HTMLMetadata, template: string): HTMLMe
   };
 }
 
-const ATTRIBUTE_ENTITIES: Readonly<Record<string, string>> = {
-  "&amp;": "&",
-  "&lt;": "<",
-  "&gt;": ">",
-  "&quot;": '"',
-  "&#x27;": "'",
-  "&#39;": "'",
+const NAMED_ENTITIES: Readonly<Record<string, string>> = {
+  amp: "&",
+  apos: "'",
+  gt: ">",
+  lt: "<",
+  quot: '"',
 };
+
+/** Decode numeric character references and the names that escape markup. */
+function decodeAttribute(value: string): string {
+  return value.replace(
+    /&(?:#(\d+)|#x([\da-f]+)|(amp|apos|gt|lt|quot));/gi,
+    (reference, decimal?: string, hex?: string, name?: string) => {
+      if (name !== undefined) return NAMED_ENTITIES[name] ?? reference;
+      const code = decimal === undefined ? parseInt(hex!, 16) : parseInt(decimal, 10);
+      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : reference;
+    },
+  );
+}
 
 /** Keys of an element that another element with the same key replaces. */
 function headElementKeys({ tagName, attributes }: DocumentHeadElement): readonly string[] {
   if (tagName === "title") return ["title"];
   const record = Object.fromEntries(
-    Object.entries(attributes).map(([name, value]) => [
-      name,
-      value.replace(/&(?:amp|lt|gt|quot|#x27|#39);/g, (entity) => ATTRIBUTE_ENTITIES[entity]!),
-    ]),
+    Object.entries(attributes).map(([name, value]) => [name, decodeAttribute(value)]),
   );
   if (tagName === "script") return scriptIdentityKeysFromRecord(record);
   const key = tagName === "meta"
@@ -517,7 +529,8 @@ function descriptorKeys(descriptor: ManagedHeadDescriptor): readonly string[] {
 /**
  * Add the page's metadata and `<Head>` entries to a head that the author wrote.
  * They have the same precedence as in the framework's own document: `<Head>`,
- * then metadata, then the author's tags. A default only fills a gap.
+ * then metadata, then the author's tags. A default only fills a gap. A tag that
+ * replaces an author's tag takes its position, so that scripts keep their order.
  */
 export function applyHeadToDocument(
   html: string,
@@ -543,7 +556,6 @@ export function applyHeadToDocument(
   const authored = headElements.map((element) => ({ element, keys: headElementKeys(element) }));
   const authoredKeys = new Set(authored.flatMap(({ keys }) => keys));
   const headKeys = new Set(buildCollectedHeadDescriptors(head).flatMap(descriptorKeys));
-  const replacedKeys = new Set(headKeys);
   // The author's tag stays when it already shows the value, or when there is only a default.
   const keepsAuthored = (key: string) => {
     if (!authoredKeys.has(key)) return false;
@@ -556,21 +568,31 @@ export function applyHeadToDocument(
 
   const metadataTags = generateSelectedHeadTags(metadata, title, (descriptor) => {
     const keys = descriptorKeys(descriptor);
-    if (keys.some((key) => headKeys.has(key) || keepsAuthored(key))) return false;
-    for (const key of keys) replacedKeys.add(key);
-    return true;
+    return !keys.some((key) => headKeys.has(key) || keepsAuthored(key));
   });
-  const { scripts, other } = buildHeadElements(head, nonce);
-  const headTitle = head?.title === undefined
-    ? ""
-    : `<title ${HEAD_PROVENANCE_ATTRIBUTE}="true">${escapeHTML(head.title)}</title>`;
+  const { scripts, other } = buildHeadElementTags(head, nonce);
+  let tags = [...metadataTags, ...scripts, ...other].map(({ descriptor, html }) => ({
+    keys: descriptorKeys(descriptor),
+    html,
+  }));
+  if (head?.title !== undefined) {
+    const headTitle = escapeHTML(head.title);
+    tags.unshift({
+      keys: ["title"],
+      html: `<title ${HEAD_PROVENANCE_ATTRIBUTE}="true">${headTitle}</title>`,
+    });
+  }
+  const replacedKeys = new Set(tags.flatMap(({ keys }) => keys));
 
   let result = "";
   let index = 0;
   for (const { element, keys } of authored) {
     const { tagName, start, end } = element;
     if (keys.some((key) => replacedKeys.has(key))) {
-      result += html.slice(index, start);
+      const replaces = (tag: { keys: readonly string[] }) =>
+        tag.keys.some((key) => keys.includes(key));
+      result += html.slice(index, start) + tags.filter(replaces).map(({ html }) => html).join("\n");
+      tags = tags.filter((tag) => !replaces(tag));
       index = end;
     } else if (options.adoptAuthoredTags && tagName !== "script" && keys.length > 0) {
       const nameEnd = start + 1 + tagName.length;
@@ -578,9 +600,8 @@ export function applyHeadToDocument(
       index = nameEnd;
     }
   }
-  const tags = [headTitle, metadataTags, scripts, other].filter(Boolean);
   return result + html.slice(index, headEnd) +
-    tags.map((tag) => `${tag}\n`).join("") + html.slice(headEnd);
+    tags.map((tag) => `${tag.html}\n`).join("") + html.slice(headEnd);
 }
 
 export function mergeFrontmatter(context: FrontmatterContextLike): MDXFrontmatter {
