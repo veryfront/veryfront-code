@@ -459,13 +459,18 @@ request must each fit within 4 MiB.
 `--expected-generation` requires `--connection`. `status --tool` rejects
 `--scope` because the selected connection determines its scope.
 
-Without `--tool`, `integration status` adds `next_step` when the requested scope
-has no connected connection. It names the connect command for the resolved
+Run `veryfront integration status github` to see whether GitHub is connected
+for your user. Use `--scope project` to check the project instead. Without
+`--tool`, the CLI prints the status for that scope, one line per visible
+connection, and the selected ID if you pass `--connection`.
+
+When the requested scope has no active OAuth connection, the CLI prints the
+next step on its own line. It names the connect command for the resolved
 project, for example `veryfront integration connect github --project "<PROJECT_SLUG>"`.
 For project scope, the command includes `--scope project`.
-Status still exits 0 and preserves `status`, `connections`, and any
-`selected_connection`. Connectors configured through project environment
-variables get no connect hint.
+Connectors configured through project environment variables get no connect hint.
+Status still exits 0 when disconnected. Use `--json` for `status`, `connections`,
+and any `selected_connection` and `next_step` fields.
 
 ### Call with MCP
 
