@@ -94,6 +94,30 @@ function findSlashRedirect(
 }
 
 /**
+ * A browser reads a relative redirect from the address it requested, middleware
+ * wrote it for the address it saw. Start the target from the root if the two differ.
+ */
+function resolveRedirect(
+  response: Response | undefined,
+  request: Request,
+  pageAddress: string,
+): Response | undefined {
+  const location = response?.headers.get("location");
+  if (!response || !location || !REDIRECT_STATUSES.has(response.status)) return response;
+  if (!URL.canParse(location, pageAddress)) return response;
+  const target = new URL(location, pageAddress);
+  if (!URL.canParse(location, request.url)) return response;
+  if (new URL(location, request.url).href === target.href) return response;
+  const headers = new Headers(response.headers);
+  headers.set("location", `${target.pathname}${target.search}${target.hash}`);
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+/**
  * Ask middleware once, with the page's own address. If it answers with a redirect
  * that only adds the requested slash and keeps the query, ask again with the
  * requested address, and that answer is final. The browser would otherwise repeat
@@ -117,7 +141,7 @@ export async function askForPageAddress(
   if (continued) return answer;
   const redirect = findSlashRedirect(answer, request, pageAddress);
   if (redirect?.query === false) onQueryLeftOut?.(new URL(pageAddress).pathname);
-  if (!redirect?.query) return answer;
+  if (!redirect?.query) return resolveRedirect(answer, request, pageAddress);
   // Not awaited: a copy of a response can wait for whoever holds the other copy.
   answer?.body?.cancel().catch(() => {});
   return await ask(request.url, next);

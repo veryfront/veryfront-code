@@ -157,8 +157,6 @@ for (const [place, run] of [["the server", inServer], ["the project worker", inW
       const targets = [
         "/login/",
         "/admin/?next=1",
-        "./",
-        "#",
         "https://user:pass@example.com/admin/",
         "https://example.com:8443/admin/",
         "https://login.example.com/admin/",
@@ -296,6 +294,35 @@ for (const [place, run] of [["the server", inServer], ["the project worker", inW
         return path.endsWith("/") ? next() : c.redirect(`${path.split("/").pop()}/`, 308);
       };
       assertEquals(await open(addToSegment, "/docs/guide/"), [200, "page /docs/guide/"]);
+      for (const path of ["/docs//guide/", "/docs/%67uide/"]) {
+        assertEquals(await open(addToSegment, path), [308, "/docs/guide/"]);
+      }
+    });
+
+    it("is where a relative redirect starts", async () => {
+      const targets = [
+        ["login", "/docs/login"],
+        ["./", "/docs/"],
+        ["#top", "/docs/guide#top"],
+        ["?a=1", "/docs/guide?a=1"],
+      ];
+      for (const [target = "", expected] of targets) {
+        const redirect: MiddlewareHandler = (c) => {
+          const response = c.redirect(target);
+          response.headers.append("set-cookie", "a=1");
+          response.headers.append("set-cookie", "b=2");
+          return response;
+        };
+        const response = await run(redirect, new Request(`${SITE}/docs/guide/`));
+        assertEquals(response?.headers.get("location"), expected);
+        assertEquals(response?.headers.getSetCookie(), ["a=1", "b=2"]);
+        assertEquals(await open(redirect, "/docs/guide"), [302, target]);
+      }
+      // A page answers for the address that was requested.
+      const pass: MiddlewareHandler = (_c, next) => next();
+      const fromPage: Next = () =>
+        Promise.resolve(new Response(null, { status: 302, headers: { location: "next" } }));
+      assertEquals(await open(pass, "/docs/guide/", fromPage), [302, "next"]);
     });
 
     it("keeps an answer that continues with another request", async () => {
