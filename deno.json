@@ -216,7 +216,6 @@
     "./internal/server/http-host": "./src/server/isolated-http/hosted-http-composition.ts"
   },
   "imports": {
-    "jsdom": "npm:jsdom@28.0.0",
     "veryfront/agent/pause-checkpoint": "./src/agent/pause-checkpoint.ts",
     "veryfront/runtime/managed-recovery-snapshot": "./src/runtime/managed-recovery-snapshot.ts",
     "veryfront/agent/executor-runtime": "./src/agent/hosted/executor-runtime-entrypoint.ts",

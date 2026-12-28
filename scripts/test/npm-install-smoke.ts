@@ -2386,7 +2386,6 @@ async function checkWorkflowTimeout(
 
 async function checkBrowserClientBuild(workDir: string): Promise<void> {
   console.log("== packed browser exports and pages client build (#5165)");
-  const { JSDOM } = await import("jsdom");
   const { RUNS_OPERATION_FIXTURES } = await import(
     `${ROOT_DIR}/src/runs/contract/runs-fixtures.generated.ts`
   );
@@ -2399,17 +2398,28 @@ async function checkBrowserClientBuild(workDir: string): Promise<void> {
   ], { cwd: workDir, timeoutMs: 120_000 });
 
   console.log(bundles.stdout);
-  const dom = new JSDOM("", { runScripts: "outside-only" });
-  try {
-    dom.window.eval(
-      await Deno.readTextFile(`${workDir}/runs-contract-browser.js`),
-    );
-    console.log(
-      "Browser Runs contract execution OK: run, list, wait, input request, event history",
-    );
-  } finally {
-    dom.window.close();
-  }
+  // Keep the DOM implementation in the scripts dependency graph. This
+  // orchestrator also runs with the core config, which has no npm imports.
+  const realm = await runChecked(
+    "browser Runs contract execution",
+    Deno.execPath(),
+    [
+      "eval",
+      `--config=${ROOT_DIR}/scripts/test.deno.json`,
+      "--frozen",
+      `import { JSDOM } from "jsdom";
+const dom = new JSDOM("", { runScripts: "outside-only" });
+try {
+  dom.window.eval(await Deno.readTextFile(Deno.args[0]));
+  console.log("Browser Runs contract execution OK: run, list, wait, input request, event history");
+} finally {
+  dom.window.close();
+}`,
+      `${workDir}/runs-contract-browser.js`,
+    ],
+    { cwd: workDir, timeoutMs: 120_000 },
+  );
+  console.log(realm.stdout);
   const fixture = `${workDir}/browser-client-build`;
   await writeFixtureTree({
     [`${fixture}/package.json`]: JSON.stringify({
