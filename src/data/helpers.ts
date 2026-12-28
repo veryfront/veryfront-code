@@ -93,6 +93,25 @@ export function isDataControlResult(value: unknown): value is DataResult {
   return (value as Record<symbol, unknown>)[DATA_CONTROL_RESULT] === true;
 }
 
+/** The control result a failure carries: the thrown value itself, or one it wraps. */
+export function findDataControlResult(error: unknown): DataResult | undefined {
+  const seen = new Set<unknown>();
+  const stack: unknown[] = [error];
+
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current || typeof current !== "object" || seen.has(current)) continue;
+    if (isDataControlResult(current)) return current;
+
+    seen.add(current);
+    stack.push((current as { cause?: unknown }).cause);
+    const aggregated = (current as { errors?: unknown }).errors;
+    if (Array.isArray(aggregated)) stack.push(...aggregated);
+  }
+
+  return undefined;
+}
+
 /**
  * Reduce a thrown control result to the shape a returned one produces.
  *

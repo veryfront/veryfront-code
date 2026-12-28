@@ -1,4 +1,4 @@
-import { isDataControlResult } from "#veryfront/data/helpers.ts";
+import { findDataControlResult } from "#veryfront/data/helpers.ts";
 import type { DataResponseMetadata, DataResult } from "#veryfront/data/types.ts";
 import {
   getAttachedDataResponseMetadata,
@@ -66,24 +66,8 @@ export function errorBoundaryRendered(html: string, ssrHash: string): Error {
 }
 
 export function findSSRControlOutcome(error: unknown): SSRControlOutcome | null {
-  const seen = new Set<unknown>();
-  const stack: unknown[] = [error];
-
-  while (stack.length > 0) {
-    const current = stack.pop();
-    if (!current || typeof current !== "object" || seen.has(current)) continue;
-
-    if (isDataControlResult(current)) {
-      return toSSRControlOutcome(current);
-    }
-
-    seen.add(current);
-    stack.push((current as { cause?: unknown }).cause);
-    const aggregated = (current as { errors?: unknown }).errors;
-    if (Array.isArray(aggregated)) stack.push(...aggregated);
-  }
-
-  return null;
+  const control = findDataControlResult(error);
+  return control ? toSSRControlOutcome(control) : null;
 }
 
 export function isSSRControlOutcome(error: unknown): boolean {
