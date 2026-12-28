@@ -326,3 +326,23 @@ export default function Search() {
 - For client-side fetching, open the browser dev tools network tab. The
   request should fire after the page paints and the rendered output should
   match the response.
+
+### Variable keys in data functions
+
+A data function prepared for a project worker can read a variable key from a
+plain object declared in the same module. Keep a translation table beside the
+helper that reads it, and import that helper from your page:
+
+```ts
+const texts: Record<string, string> = { greeting: "Hello" };
+
+export function text(key: string) {
+  return texts[key];
+}
+```
+
+For a table passed as a parameter or imported from another module, use a `Map`
+and its `get(key)` method. The module check cannot prove that an arbitrary value
+is a plain object. A variable property key on a function can reach its
+`constructor` and execute code outside the remote import checks, so that lookup
+is refused before the module runs.

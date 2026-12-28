@@ -183,6 +183,8 @@ export interface DependencyStorePluginOptions {
   allowedHosts: string[];
   /** The project's import lockfile, whose pinned versions the store honours. */
   lockfile?: LockfileManager;
+  /** Limit store linking to these packages, preserving installed project copies. */
+  packages?: ReadonlySet<string>;
   /** What this build may take from the store. */
   budget?: BuildBudgetOptions;
   /** The registry build targets of a render build, over a URL's own. */
@@ -278,9 +280,11 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
     if (parsed === null || !NPM_PACKAGE_NAME.test(parsed.packageName)) return null;
     const name = parsed.packageName;
     if (isFrameworkLinked(name)) return null;
+    if (options.packages && !options.packages.has(name)) return null;
+    if (options.packages && await isInstalled(name)) return null;
 
     const inlineVersion = bare.startsWith(`${name}@`);
-    if (!inlineVersion && !specifier.startsWith("npm:")) {
+    if (!inlineVersion && !specifier.startsWith("npm:") && !options.packages) {
       const resolution = await resolvesInProject();
       if (resolution === "resolved") return null;
       // A declared package the build leaves external loads at run time, which
@@ -292,8 +296,9 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
     if (!inlineVersion && declared !== undefined && !isRegistryVersion(declared)) return null;
     return {
       name,
-      // React has no inline version here, and resolves to the framework's.
-      version: parsed.version ?? declared ?? null,
+      // A bare React name receives a default from resolveBareSpecifier. The
+      // project declaration takes precedence over that generated default.
+      version: inlineVersion ? parsed.version : declared ?? parsed.version ?? null,
       subpath: parsed.subpath,
       query: queryWithLinkedPackages("", name, declaredDependencies),
     };
@@ -307,6 +312,7 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
   async function requestForUrl(url: string): Promise<DependencyRequest | null> {
     const parsed = parseEsmShUrl(url);
     if (parsed === null || !NPM_PACKAGE_NAME.test(parsed.packageName)) return null;
+    if (options.packages && !options.packages.has(parsed.packageName)) return null;
     // A host the project does not allow is rejected by the remote import plugin.
     if (!isAllowedRemoteHost(new URL(url), allowedHosts)) return null;
     let version = parsed.version;
