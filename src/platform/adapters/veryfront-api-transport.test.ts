@@ -1,6 +1,8 @@
+import { __subscribeLogRecordEmitter } from "#veryfront/utils/logger/logger.ts";
 import { VeryfrontError } from "#veryfront/errors/types.ts";
 import {
   assertEquals,
+  assertExists,
   assertInstanceOf,
   assertRejects,
   assertStringIncludes,
@@ -22,6 +24,147 @@ const baseConfig = {
   baseUrl: "https://api.example.com",
   getToken: () => "token",
 };
+
+describe("Project API failure diagnostics", () => {
+  function captureFailures() {
+    const records: Record<string, unknown>[] = [];
+    const unsubscribe = __subscribeLogRecordEmitter((entry) => {
+      if (
+        (entry.message === "Request timed out" || entry.message === "Project API fetch failed") &&
+        entry.context
+      ) {
+        records.push({ message: entry.message, ...entry.context });
+      }
+    });
+    return { records, unsubscribe };
+  }
+
+  function transport(maxRetries: number) {
+    return createCanonicalVeryfrontApiTransport(baseConfig.baseUrl, () => "private-login", {
+      maxRetries,
+      initialDelay: 0,
+      maxDelay: 0,
+    });
+  }
+
+  it("reports each release listing deadline at the phase that stalled", async () => {
+    const { records, unsubscribe } = captureFailures();
+    let calls = 0;
+    try {
+      await withMockFetch((_url, init) => {
+        calls++;
+        if (calls === 1) {
+          return new Promise<Response>((_resolve, reject) => {
+            const signal = init?.signal;
+            assertExists(signal);
+            signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+          });
+        }
+        return Promise.resolve(
+          new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.enqueue(new TextEncoder().encode("private-content"));
+              },
+            }),
+          ),
+        );
+      }, async () => {
+        await assertRejects(
+          () =>
+            transport(1).request(
+              "/projects/private-project/releases/private-release/files?cursor=private-value",
+              {
+                timeoutMs: 50,
+              },
+            ),
+          VeryfrontError,
+          "failed after 1 retries",
+        );
+      });
+      assertEquals(calls, 2);
+      assertEquals(records.map((r) => [r.operation, r.attempt, r.phase, r.timeoutMs]), [
+        ["listReleaseFiles", 1, "headers", 50],
+        ["listReleaseFiles", 2, "body", 50],
+      ]);
+      assertEquals(typeof records[0]!.dispatchMs, "number");
+      assertEquals(records[0]!.bodyMs, undefined);
+      assertEquals(typeof records[1]!.bodyMs, "number");
+      assertEquals(typeof records[1]!.deadlineLagMs, "number");
+      assertEquals(JSON.stringify(records).includes("private-"), false);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("reports a rejected project fetch once and preserves the exhausted retry failure", async () => {
+    const { records, unsubscribe } = captureFailures();
+    let calls = 0;
+    try {
+      await withMockFetch(() => {
+        calls++;
+        return Promise.reject(new TypeError("fetch failed"));
+      }, async () => {
+        await assertRejects(
+          () => transport(3).request("/projects/private-project"),
+          VeryfrontError,
+          "failed after 3 retries: fetch failed",
+        );
+      });
+      assertEquals(calls, 4);
+      assertEquals(records.map((r) => [r.operation, r.phase, r.attempt]), [[
+        "getProject",
+        "headers",
+        4,
+      ]]);
+      assertEquals(typeof records[0]!.elapsedMs, "number");
+      assertEquals(JSON.stringify(records).includes("private-"), false);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("leaves caller cancellation out of project failures", async () => {
+    const { records, unsubscribe } = captureFailures();
+    const caller = new AbortController();
+    try {
+      await withMockFetch(() => {
+        caller.abort(new Error("caller cancelled"));
+        return Promise.reject(caller.signal.reason);
+      }, async () => {
+        await assertRejects(
+          () => transport(1).request("/projects/p", { signal: caller.signal }),
+          Error,
+          "caller cancelled",
+        );
+      });
+      assertEquals(records, []);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("does not mistake an upstream AbortError or an HTTP 503 for a deadline", async () => {
+    const { records, unsubscribe } = captureFailures();
+    try {
+      await withMockFetch(
+        () => Promise.reject(new DOMException("upstream", "AbortError")),
+        async () => {
+          await assertRejects(() => transport(0).request("/projects/p"), VeryfrontError);
+        },
+      );
+      assertEquals(records.map((r) => r.phase), ["headers"]);
+      assertEquals(records[0]!.message, "Project API fetch failed");
+      assertEquals(records[0]!.deadlineLagMs, undefined);
+      await withMockFetch(() => Promise.resolve(new Response(null, { status: 503 })), async () => {
+        await assertRejects(() => transport(0).request("/projects/p"), VeryfrontError, "503");
+      });
+      assertEquals(records.length, 1);
+    } finally {
+      unsubscribe();
+    }
+  });
+});
 
 describe("Veryfront API transport retry boundaries", () => {
   it("removes competing API keys when the host selects bearer authentication", async () => {
