@@ -51,8 +51,6 @@ describe("module path values", () => {
         `const load=useCallback(name=>use(name)/*end*/,[]);load("a/b")`,
         `const [name]=useState("a/b");use(name)/*end*/`,
         `const pick=()=>{if(value)return "a/b";return other};use(pick())/*end*/`,
-        `export default function Page({name}){return use(name)/*end*/}
-         export async function getServerData(){return {props:{name:"a/b",href:"/other"}}}`,
         `const map=new Map([["a","a/b"]]);use(map.get(name))/*end*/`,
         `use([other,"a/b"].slice(1)[0])/*end*/`,
         `use(["a/b"].flatMap(name=>name)[0])/*end*/`,
@@ -77,6 +75,9 @@ describe("module path values", () => {
     const code =
       `const pick=()=>{switch(value){case 0:break;default:return "a"}};use(pick()??"b")/*end*/`;
     assertEquals(await readUsed(code), ["a", "b"]);
+    // A value that needs itself does not hide the others.
+    const own = `const read=()=>{var dir=dir+"a";return dir};const name="a/b";use(name)/*end*/`;
+    assertEquals(await readUsed(own), ["a/b"]);
   });
 
   it("leaves out strings that do not flow into the value", async () => {
@@ -290,7 +291,7 @@ describe("module path values", () => {
         [`jsx("script",{dangerouslySetInnerHTML:{__html:text}})`, [], [source]],
         [`const a=document.createElement("script");a.textContent=text`, [], [source]],
         [`export const metadata={scripts:[{content:text}]}`, [], [source]],
-        [`export function generateMetadata(){return {scripts:[{content:text}]}}`, [], [source]],
+        [`export function generateMetadata(){return {scripts:[{content:text}]}}`, [], []],
         [`jsx("script",{type:"application/ld+json",children:text})`, [], []],
         [`jsx("pre",{children:text,title:other})`, [], []],
         [`jsx("script",{src:other,id:text})`, [], []],

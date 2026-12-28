@@ -58,13 +58,8 @@ import { registerLRUCache } from "#veryfront/cache";
 import { isVeryfrontError, SERVER_ONLY_IN_CLIENT } from "#veryfront/errors";
 import { classifyBrowserModuleSourcePath } from "./browser-module-admission.ts";
 import { MAX_SERVABLE_MODULE_SOURCE_BYTES } from "./module-limits.ts";
-import {
-  CodeValues,
-  NO_MODULE_PATHS,
-  readJsonTexts,
-  type TextSource,
-  toScript,
-} from "./module-path-values.ts";
+import { inlineConstants, parseCode } from "./module-path-constants.ts";
+import { CodeValues, readJsonTexts, type TextSource, toScript } from "./module-path-values.ts";
 import { UnservableModuleSourceError } from "./module-source-reader.ts";
 import { listModuleSourceCandidates } from "./module-source-candidates.ts";
 
@@ -193,7 +188,7 @@ interface FileImports {
   prefixes: readonly string[];
   /** Number of computed imports without any fixed start. */
   unknown: number;
-  /** Addresses in functions that get a fixed text, such as `url("widgets", name)`. */
+  /** Addresses in browser code with the texts that its constants hold and its calls pass. */
   passed: Addresses;
   /** Addresses that code puts together from paths in the same file. */
   completed: readonly string[];
@@ -202,16 +197,12 @@ interface FileImports {
   /** Imported values that a script uses as its text. */
   textSources: readonly TextSource[];
   /** Addresses that only the data functions of a page name. */
-  data?: DataAddresses;
+  data?: Addresses;
 }
-
-type DataAddresses = Pick<
-  FileImports,
-  "addresses" | "addressPatterns" | "completed" | "textSources"
->;
 
 type Audience = "browser" | "server";
 
+const NO_ADDRESSES: Addresses = Object.freeze({ addresses: [], addressPatterns: [] });
 const NO_IMPORTS: FileImports = Object.freeze({
   specifiers: [],
   named: [],
@@ -219,7 +210,7 @@ const NO_IMPORTS: FileImports = Object.freeze({
   addressPatterns: [],
   prefixes: [],
   unknown: 0,
-  passed: { addresses: [], addressPatterns: [] },
+  passed: NO_ADDRESSES,
   completed: [],
   importPaths: [],
   textSources: [],
@@ -669,7 +660,11 @@ function readMetaImport(
   return path === null ? { computedStart: "" } : { path };
 }
 
-async function parseFileImports(source: string): Promise<FileImports> {
+/**
+ * Find what a file imports and which module addresses it names. For server code
+ * that is only what stands in the code itself, with constants in their place.
+ */
+async function parseFileImports(source: string, audience: Audience): Promise<FileImports> {
   // Every position below belongs to the masked code.
   const { masked: code, imports, unmask } = await parseMaskedImports(source);
   const specifiers: string[] = [];
@@ -699,29 +694,34 @@ async function parseFileImports(source: string): Promise<FileImports> {
     findModuleAddresses(source),
     findScriptTextImports(code, statements),
   );
-  const values = unknown > 0 || USES_VALUES.test(source) ? await CodeValues.parse(source) : null;
-  const { scripts, inlined, passed, ...paths } = values?.readModulePaths() ?? NO_MODULE_PATHS;
   const findAddresses = (texts: readonly string[]) =>
     findModuleAddresses(texts.map((text) => `${text};`).join("\n"));
-  const written = joinAddresses(found, findAddresses(inlined));
+  const isBrowser = audience === "browser";
+  const usesValues = isBrowser
+    ? unknown > 0 || USES_VALUES.test(source)
+    : source.includes(MODULE_ROOT);
+  const program = usesValues ? await parseCode(source) : null;
+  const inlined = program ? findAddresses(inlineConstants(program, source)) : NO_ADDRESSES;
+  const written = { specifiers, named, prefixes, unknown, ...joinAddresses(found, inlined) };
+  const values = program && isBrowser ? CodeValues.from(program, source) : null;
+  if (!values) return { ...NO_IMPORTS, ...written };
+  const { scripts, passed, ...paths } = values.readModulePaths();
   return {
-    specifiers,
-    named,
+    ...written,
     ...joinAddresses(written, findScriptTextImports(scripts.join("\n"), [])),
-    prefixes,
-    unknown,
     passed: findAddresses(passed),
     ...paths,
   };
 }
 
 /** Find the addresses that the data functions of a page name, which its script elements can use. */
-async function readDataAddresses(code: string, path: string): Promise<DataAddresses | undefined> {
+async function readDataAddresses(code: string, path: string): Promise<Addresses | undefined> {
   if (!SERVER_ONLY_EXPORTS.some((name) => code.includes(name))) return undefined;
-  const { addresses, addressPatterns, completed, textSources } = await parseFileImports(
+  const { addresses, addressPatterns } = await parseFileImports(
     await compileForBrowser(code, path),
+    "server",
   );
-  return { addresses, addressPatterns, completed, textSources };
+  return { addresses, addressPatterns };
 }
 
 /**
@@ -760,7 +760,7 @@ async function analyzeFile(
   if (statements !== null) {
     if (statements === "") return NO_IMPORTS;
     try {
-      return await parseFileImports(await compileForBrowser(statements, path));
+      return await parseFileImports(await compileForBrowser(statements, path), audience);
     } catch {
       // The statements do not stand alone, so compile the whole file.
     }
@@ -780,11 +780,11 @@ async function analyzeFile(
   }
   const stripped = audience === "browser" ? await stripForBrowser(code, path) : code;
   const compiled = await compileForBrowser(stripped ?? await stripForBundle(code, path), path);
-  let imports = await parseFileImports(compiled);
+  let imports = await parseFileImports(compiled, audience);
   if (stripped === null) {
     // The bundle also holds the imports, so the browser asks only for addresses.
-    const { addresses, addressPatterns, completed } = imports;
-    imports = { ...NO_IMPORTS, addresses, addressPatterns, completed };
+    const { addresses, addressPatterns, passed, completed } = imports;
+    imports = { ...NO_IMPORTS, addresses, addressPatterns, passed, completed };
   }
   if (audience === "browser") imports = { ...imports, data: await readDataAddresses(code, path) };
   if (audience === "server") {
@@ -1384,7 +1384,7 @@ class BrowserModuleCollector {
 
   /** Add the files that browser code names when it completes an address or a computed import. */
   #addCompleted(imports: FileImports, address: string): void {
-    for (const completed of new Set([...imports.completed, ...imports.data?.completed ?? []])) {
+    for (const completed of new Set(imports.completed)) {
       const path = normalizeLogicalPath(completed.slice(MODULE_ROOT.length));
       if (path === null || ++this.#completed > MAX_COMPLETED_ADDRESSES) continue;
       // The module server also looks in other folders, which the code does not name.
@@ -1463,8 +1463,7 @@ class BrowserModuleCollector {
       this.#addAddresses(imports.passed);
       this.#addCompleted(imports, address);
     }
-    const textSources = [...imports.textSources, ...imports.data?.textSources ?? []];
-    this.#addTextSources(textSources, address, audience);
+    this.#addTextSources(imports.textSources, address, audience);
     if (imports.data) this.#addPageAddresses(imports.data);
   }
 

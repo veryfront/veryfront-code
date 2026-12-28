@@ -784,99 +784,170 @@ describe("browser modules", () => {
     }
   });
 
-  it("follows only what a data function certainly returns", async () => {
-    const table = `const files = { a: "lib/a", b: "lib/b" };`;
-    const rows = `const rows = [{ id: "a", file: "lib/a" }, { id: "b", file: "lib/b" }];`;
-    const none: string[] = [];
+  it("completes no address with what a data function returns", async () => {
     for (
-      const [code, file, expected] of [
-        ["", `"lib/a"`, ["lib/a.ts"]],
-        ["", `query.id ? "lib/a" : "lib/b"`, ["lib/a.ts", "lib/b.ts"]],
-        [table, `files.a`, ["lib/a.ts"]],
-        [table, `files["a"]`, ["lib/a.ts"]],
-        [rows, `rows[0].file`, ["lib/a.ts"]],
-        [table, `files[query.id]`, none],
-        [
-          `${table} const pick = (id) => { if (!id) return ""; return files[id]; };`,
-          `pick("a")`,
-          none,
-        ],
-        [`const files = new Map([["a", "lib/a"], ["b", "lib/b"]]);`, `files.get("a")`, none],
-        [table, `Object.values(files)[0]`, none],
-        [table, `(({ [query.id]: file }) => file)(files)`, none],
-        ["", `[...new Set(["lib/a", "lib/b"])][0]`, none],
-        [rows, `rows.find((row) => row.id === "a").file`, none],
-        [
-          `${rows} export const byId = (list, id) => list.find((row) => row.id === id);`,
-          `byId(rows, query.id).file`,
-          none,
-        ],
-        [
-          `${rows} export const visible = (list) => list.filter((row) => row.id !== "b");`,
-          `visible(rows)[0].file`,
-          none,
-        ],
-        [`${table} export const pick = (list, key) => list[key];`, `pick(files, query.id)`, none],
-        [rows, `rows.filter((row) => row.id === "a").map((row) => row.file)[0]`, none],
-        [
-          `${rows} const pick = () => { let file; for (const row of rows) if (row.id) file = row.file;
-             return file; };`,
-          `pick()`,
-          none,
-        ],
-        [
-          `${rows} const pick = () => { let file; rows.forEach((row) => { file = row.file; });
-             return file; };`,
-          `pick()`,
-          none,
-        ],
+      const [src, expected] of [
+        [`"/_vf_modules/" + file + ".js"`, []],
+        ["`/_vf_modules/lib/${file}.js`", ["lib/a.ts", "lib/b.ts"]],
       ] as const
     ) {
-      const page = `${code} export async function getServerData({ query }) {
-          return { props: { file: ${file} } }; }
-        export default ({ file }) => <script type="module" src={"/_vf_modules/" + file + ".js"} />;`;
+      const page = `export async function getServerData() { return { props: { file: "lib/a" } }; }
+        export default ({ file }) => <script type="module" src={${src}} />;`;
       const files = { "pages/index.tsx": page, "lib/a.ts": "export {};", "lib/b.ts": "export {};" };
       assertEquals(await collectPaths(files), [...expected, "pages/index.tsx"], page);
     }
-
-    assertEquals(
-      await collectPaths({
-        "pages/index.tsx": `export async function getServerData() {
-            return { props: { files: ["lib/a", "lib/b"] } }; }
-          export default ({ files }) => files.map((file) =>
-            <script type="module" src={"/_vf_modules/" + file + ".js"} />);`,
-        "lib/a.ts": "export {};",
-        "lib/b.ts": "export {};",
-      }),
-      ["lib/a.ts", "lib/b.ts", "pages/index.tsx"],
-    );
   });
 
-  it("follows page data to a component that gets another name", async () => {
-    const script = `<script type="module" src={"/_vf_modules/" + file + ".js"} />`;
-    for (
-      const component of [
-        `function Page({ file }) { return ${script}; } export default Page;`,
-        `const Page = ({ file }) => ${script}; export default Page;`,
-        `const Page = ({ file }) => ${script}; export { Page as default };`,
-        `import { memo } from "react"; const Page = ({ file }) => ${script}; export default memo(Page);`,
-        `import { memo } from "react"; const Page = ({ file }) => ${script};
-          const Fast = memo(Page); export default Fast;`,
-        `import { withAuth } from "../ui/auth"; function Page({ file }) { return ${script}; }
-          export default withAuth(Page);`,
-        `import { withAuth } from "../ui/auth"; export default withAuth({ role: "a" })(
-          ({ file }) => ${script});`,
-        `const withTitle = (Inner) => (props) => <><h1>Title</h1><Inner {...props} /></>;
-          const Page = ({ file }) => ${script}; const Titled = withTitle(Page);
-          export default Titled;`,
-        `const url = (path) => "/_vf_modules/" + path + ".js"; const log = (text) => url(text);
-          const Page = ({ file, secret }) => <>{secret}${script}</>; export default Page;`,
-      ]
-    ) {
-      const page = `${component} export async function getServerData() {
-        return { props: { file: "lib/a", secret: "lib/b" } }; }`;
-      const files = { "pages/index.tsx": page, "lib/a.ts": "export {};", "lib/b.ts": "export {};" };
-      assertEquals(await collectPaths(files), ["lib/a.ts", "pages/index.tsx"], page);
+  it("reads only addresses that server code writes out", async () => {
+    // Each way loads a file of one folder. `id` and `dir` tell the ways of a page apart.
+    const helper = (id: string) =>
+      `const url${id} = (dir, name) => \`/_vf_modules/\${dir}/\${name}.js\`;`;
+    const at = (dir: string) => `\`/_vf_modules/\${${dir}}/\${key}.js\``;
+    const written: ((dir: string, id: string) => [code: string, address: string])[] = [
+      (dir) => ["", `"/_vf_modules/${dir}/a.js"`],
+      (dir) => ["", `\`/_vf_modules/${dir}/\${key}.js\``],
+      (dir) => ["", `"/_vf_modules/${dir}/" + key + ".js"`],
+      (dir, id) => [`const BASE${id} = "/_vf_modules/${dir}/";`, `BASE${id} + key + ".js"`],
+      (dir, id) => [`const DIR${id} = "${dir}";`, `\`/_vf_modules/\${DIR${id}}/\${key}.js\``],
+      (dir) => ["", `(() => { const dir = "${dir}"; return ${at("dir")}; })()`],
+    ];
+    const computed: typeof written = [
+      // The name stands for another value where the address is.
+      (dir, id) => [
+        `const DIR${id} = "${dir}"; globalThis.use(DIR${id});`,
+        `((DIR${id}) => ${at(`DIR${id}`)})(globalThis.dir)`,
+      ],
+      (dir, id) => [
+        `const DIR${id} = "${dir}"; globalThis.use(DIR${id});`,
+        `(({ DIR${id} }) => ${at(`DIR${id}`)})(globalThis.dirs)`,
+      ],
+      (dir, id) => [
+        `const DIR${id} = "${dir}"; globalThis.use(DIR${id});`,
+        `(() => { const DIR${id} = globalThis.dir; return ${at(`DIR${id}`)}; })()`,
+      ],
+      (dir) => [
+        "",
+        `(() => { const dir = "${dir}"; return ((dir) => ${at("dir")})(globalThis.dir) + dir; })()`,
+      ],
+      (dir) => [
+        "",
+        `(() => { const dir = "${dir}"; { const dir = globalThis.dir; return ${at("dir")}; } })()`,
+      ],
+      (dir) => ["", `(() => { const { dir } = { dir: "${dir}" }; return ${at("dir")}; })()`],
+      (dir) => ["", `((dir = "${dir}") => ${at("dir")})()`],
+      (dir) => ["", `(() => { const dir = globalThis.dir ?? "${dir}"; return ${at("dir")}; })()`],
+      (dir) => [
+        "",
+        `(() => { const dir = globalThis.id ? "${dir}" : "none"; return ${at("dir")}; })()`,
+      ],
+      (dir, id) => [helper(id), `url${id}("${dir}", key)`],
+      (dir, id) => [helper(id), `url${id}("${dir}", "a")`],
+      (dir, id) => [`${helper(id)} const DIR${id} = "${dir}";`, `url${id}(DIR${id}, key)`],
+      (dir, id) => [
+        `const url${id} = (o) => { const { dir, name } = o; return \`/_vf_modules/\${dir}/\${name}.js\`; };`,
+        `url${id}({ dir: "${dir}", name: key })`,
+      ],
+      (dir, id) => [
+        `const url${id} = (o) => { const dir = o.dir; return "/_vf_modules/" + dir + "/" + o.name + ".js"; };`,
+        `url${id}({ dir: "${dir}", name: key })`,
+      ],
+      (dir, id) => [
+        `const pick${id} = (k) => { switch (k) { case "a": return "${dir}"; default: throw new Error(k); } };`,
+        `\`/_vf_modules/\${pick${id}(key)}/\${key}.js\``,
+      ],
+      (dir, id) => [
+        `const pick${id} = () => { if (globalThis.id) return "${dir}"; throw new Error(); };
+          const DIR${id} = pick${id}();`,
+        `"/_vf_modules/" + DIR${id} + "/" + key + ".js"`,
+      ],
+      (dir, id) => [`const pick${id} = () => "${dir}";`, `"/_vf_modules/" + pick${id}() + "/a.js"`],
+      (
+        dir,
+        id,
+      ) => [`const DIRS${id} = { a: "${dir}" };`, `\`/_vf_modules/\${DIRS${id}.a}/\${key}.js\``],
+      (
+        dir,
+        id,
+      ) => [`const files${id} = { a: "${dir}/a.js" };`, `"/_vf_modules/" + files${id}[key]`],
+      (dir, id) => [
+        `const rows${id} = [{ dir: "${dir}", name: "a" }];`,
+        `rows${id}.map((row) => \`/_vf_modules/\${row.dir}/\${row.name}.js\`)[0]`,
+      ],
+      (dir, id) => [
+        `const api${id} = { url: (dir, name) => "/_vf_modules/" + dir + "/" + name + ".js" };`,
+        `api${id}.url("${dir}", key)`,
+      ],
+      (dir, id) => [
+        `let DIR${id} = "none"; const set${id} = () => { DIR${id} = "${dir}"; return ""; };`,
+        `set${id}() + \`/_vf_modules/\${DIR${id}}/\${key}.js\``,
+      ],
+    ];
+    const own = `const own = (dir, name) => \`/_vf_modules/\${dir}/\${name}.js\`;`;
+    const Own = `() => <script type="module" src={own("own", globalThis.name)} />`;
+    const load = (addresses: string) =>
+      `const key = globalThis.key; for (const src of [${addresses}]) await fetch(src);`;
+    type Files = (code: string, addresses: string) => Record<string, string>;
+    const places: Files[] = [
+      ...["getServerData", "getStaticData", "getStaticPaths", "generateMetadata"].map(
+        (name): Files => (code, all) => ({
+          "pages/index.tsx": `${own} ${code} export async function ${name}() { ${load(all)}
+          own("shared", globalThis.id); return { props: {} }; } export default ${Own};`,
+        }),
+      ),
+      (code, all) => ({
+        "pages/index.tsx": `${own} ${code} const Own = ${Own};
+          export default () => { async function save() { "use server"; ${load(all)} }
+            return <form action={save}><Own /></form>; };`,
+      }),
+      (code, all) => ({
+        "app/page.tsx": `${code} export default async () => { ${load(all)} return null; };`,
+      }),
+      (code, all) => ({
+        "app/page.tsx": `export default () => null;`,
+        "app/layout.tsx": `${code} export default async ({ children }) => { ${load(all)}
+          return <html><body>{children}</body></html>; };`,
+      }),
+      (code, all) => ({
+        "app/page.tsx": `${code} export async function generateMetadata() { ${load(all)}
+          return { title: "a" }; } export default () => null;`,
+      }),
+      (code, all) => ({
+        "app/page.tsx": `${code} const Box = ({ key: name, list }) => list.map((src) =>
+            <script type="module" key={name} src={src} />);
+          export default () => { const key = globalThis.key; return <Box list={[${all}]} />; };`,
+      }),
+      (code, all) => ({
+        "app/page.tsx": `${code} export default () => { async function save() {
+          "use server"; ${load(all)} } return <form action={save} />; };`,
+      }),
+    ];
+    let seed = 7;
+    const next = (count: number) => {
+      seed = (seed * 48_271) % 2_147_483_647;
+      return seed % count;
+    };
+    const check = async (place: number, ways: (typeof written)[number][]) => {
+      const parts = ways.map((way, index) => way(`dir${index}`, `${index}`));
+      const page = places[place]!(
+        parts.map(([code]) => code).join("\n"),
+        parts.map(([, address]) => address).join(", "),
+      );
+      const isApp = "app/page.tsx" in page;
+      const files: Record<string, string> = { ...page, "own/a.ts": "", "shared/a.ts": "" };
+      ways.forEach((_, index) => files[`dir${index}/a.ts`] = "");
+      const expected = ways.flatMap((way, index) =>
+        written.includes(way) ? [`dir${index}/a.ts`] : []
+      );
+      if (!isApp) expected.push("own/a.ts");
+      const paths = await collectPaths(files, {}, isApp);
+      assertEquals(paths.filter((path) => !(path in page)), expected, JSON.stringify(page));
+    };
+    for (let place = 0; place < places.length; place++) {
+      for (const way of [...written, ...computed]) await check(place, [way]);
+      for (let count = 0; count < 10; count++) {
+        const ways = [...written, ...computed];
+        await check(place, Array.from({ length: 4 }, () => ways[next(ways.length)]!));
+      }
     }
   });
 
@@ -1016,6 +1087,10 @@ describe("browser modules", () => {
       return paths.filter((path) => path !== page);
     };
     const script = (value: string) => `<script type="module" src={${value}} />`;
+    const unpacked = `const Box = (props) => { const { dir, name } = props;
+      return name ? ${script("`/_vf_modules/${dir}/${name}.js`")} : dir; };`;
+    const trimmed = `const Box = ({ dir, name }) =>
+      name ? ${script("`/_vf_modules/${dir}/${name.trim()}.js`")} : dir;`;
     const inline = (dir: string) => script("`/_vf_modules/" + dir + "/${name}.js`");
     for (
       const [code, used, written, expected] of [
@@ -1027,6 +1102,36 @@ describe("browser modules", () => {
         [join, script(`url({ dir: "widgets", name })`), inline("widgets"), widgets],
         [box, `<Box dir="widgets" name={name} />`, inline("widgets"), widgets],
         [method, script(`api.url("widgets", name)`), inline("widgets"), widgets],
+        // The compiler can give the object the name of a property.
+        ...["a", "b", "c", "d", "e", "n", "o", "r", "s", "t"].map((key) =>
+          [
+            `const api = { url: ({ ${key}: dir, id }) => \`/_vf_modules/\${dir}/\${id}.js\` };`,
+            script(`api.url({ ${key}: "widgets", id: name })`),
+            inline("widgets"),
+            widgets,
+          ] as const
+        ),
+        [`${method} api.url = other;`, script(`api.url("widgets", name)`), "null", none],
+        [`${method} Object.assign(api, other);`, script(`api.url("widgets", name)`), "null", none],
+        [`${method} patch(api, "url");`, script(`api.url("widgets", name)`), "null", none],
+        [unpacked, `<Box dir="widgets" name={name} />`, inline("widgets"), widgets],
+        // A name that is left out loads nothing.
+        ...[box, trimmed].flatMap((component) =>
+          ["", "name={null}", "name={false}", `name=""`].map((props) =>
+            [
+              component,
+              `<><Box dir="lib" ${props} /><Box dir="widgets" name={name} /></>`,
+              inline("widgets"),
+              widgets,
+            ] as const
+          )
+        ),
+        [
+          `const DIR = "wid" + String("gets");`,
+          script("`/_vf_modules/${DIR}/${name}.js`"),
+          inline("widgets"),
+          widgets,
+        ],
         [base, script(`url("widgets", name)`), inline("widgets"), widgets],
         [
           `${url} const Box = ({ dir, name }) => ${script("url(dir, name)")};`,
@@ -1071,14 +1176,42 @@ describe("browser modules", () => {
       assertEquals(await collect(page(written)), [...expected], written);
     }
     // Browsers never run these calls.
-    const server = `${url} export default () => <p>{url("widgets", name).length}</p>;`;
-    assertEquals(await collect(server, "app/page.tsx"), []);
+    const load =
+      "const load = (o) => { const { dir, name } = o; return `/_vf_modules/${dir}/${name}.js`; };";
+    for (
+      const server of [
+        `${url} export default () => <p>{url("widgets", name).length}</p>;`,
+        `${unpacked} export default () => <Box dir="widgets" name={name} />;`,
+        `${load} export default () => <p>{load({ dir: "widgets", name }).length}</p>;`,
+      ]
+    ) assertEquals(await collect(server, "app/page.tsx"), [], server);
+    const pick = `const pick = (key) => {
+      if (key === "a") return "widgets"; throw new Error(key); };`;
+    const read = "const dir = pick(PART); await fetch(`/_vf_modules/${dir}/${PART}.js`);";
+    assertEquals(
+      await collect(
+        `${pick} export default async function Page({ searchParams }) {
+          ${read.replaceAll("PART", "searchParams.id")} return null; }`,
+        "app/page.tsx",
+      ),
+      [],
+    );
+    assertEquals(
+      await collect(`${pick} export async function getServerData({ query }) {
+        ${read.replaceAll("PART", "query.id")} return { props: {} }; }
+        export default () => null;`),
+      [],
+    );
+    const data = `${load} export const getServerData = ({ query }) =>
+      ({ props: { size: load({ dir: "widgets", name: query.id }).length } });
+      export default ({ size }) => <p>{size}</p>;`;
+    assertEquals(await collect(data), []);
   });
 
   it("follows script texts that a page imports", async () => {
     const element = (name: string) =>
       `export default () => <script type="module">{${name}}</script>;`;
-    const metadata = `export const generateMetadata = () => ({ scripts: SCRIPTS });
+    const metadata = `export const metadata = { scripts: SCRIPTS };
       export default () => null;`;
     const text = `import "@/lib/start.js";`;
     const list = `[{ type: "module", content: '${text}' }]`;
@@ -1113,7 +1246,7 @@ describe("browser modules", () => {
             export const getServerData = () => ({ props: { start: text } });
             export default ({ start }) => <script type="module">{start}</script>;`,
           { "lib/text.ts": `export const text = '${text}';` },
-          true,
+          false,
         ],
         [
           `import { text } from "../lib/text";
@@ -2048,8 +2181,7 @@ describe("browser modules", () => {
   it("reports when a script text of another file cannot be read", async () => {
     const files = {
       "pages/index.tsx": `import { text } from "../lib/text";
-        export async function getServerData() { return { props: { text } }; }
-        export default ({ text }) => <script type="module">{text}</script>;`,
+        export default () => <script type="module">{text}</script>;`,
       "lib/text.ts": `export const text = 'import "/_vf_modules/lib/a.js"';`,
       "lib/a.ts": `export {};`,
     };

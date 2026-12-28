@@ -196,11 +196,25 @@ public. This also applies when a constant of the file holds the folder, or when 
 passes it as a fixed text, as in `getUrl("widgets", name)`. Do not put server code in
 such a folder. On published sites, `name` can contain a `/`
 only if the code of the page writes it as a whole string, such as `"tabs/main"`.
-Server components and data functions can use a whole address or a fixed folder. To
-choose from a list of paths without a fixed folder, return the list or the key and
-choose the path and complete the address in the browser code of the page.
-Every file that such a list of strings names is public, also when the page shows only
-some of them.
+Server components and data functions can use a whole address or a fixed folder.
+
+When a data function chooses the file, write the folder in the address of the page
+and return only the name:
+
+```tsx
+export async function getServerData() {
+  return { props: { name: "chart" } };
+}
+
+export default function Page({ name }: { name: string }) {
+  return <script type="module" src={`/_vf_modules/widgets/${name}.js`} />;
+}
+```
+
+An address that takes its folder from the data function, such as
+`"/_vf_modules/" + path + ".js"`, is not completed. Without a fixed folder, keep the
+list of paths in the browser code of the page and return the key. Every file that such
+a list names is public, also when the page shows only some of them.
 
 ## Generated directories
 
