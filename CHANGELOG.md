@@ -292,6 +292,27 @@ Affected exports
 
 - `src/api/contract/api.generated#operations changed`
 
+### Added: Worker request snapshot aliases
+
+Numeric and exact worker claims and lease renewals now type the optional
+snake_case fields in `request_snapshot`. Existing code can keep using camelCase.
+When reading older leases, use `snapshot.agent_source ?? snapshot.agentSource`.
+Keys inside messages, tools and context keep their original spelling.
+Read approval rules from `snapshot.agent_config?.toolApproval`. The older
+`agentConfig` type does not declare this field.
+
+Four clients reference the shared operations type. The guidance above for
+removed REST names and API key replay still applies. No additional migration
+is needed.
+
+Affected exports
+
+- `./api/agents#createAgentsApi changed`
+- `./api/execution#createExecutionApi changed`
+- `./api/identity-access#createIdentityAccessApi changed`
+- `./api/runtime#createRuntimeApi changed`
+- `src/api/contract/api.generated#operations changed`
+
 ### Breaking: Worker claim and lease renewal timestamps
 
 The run returned by `claimAgentWorkerRun`, `claimExactAgentWorkerRun`,

@@ -42,6 +42,25 @@
     }
   },
   {
+    "reason": "Worker claims and lease renewals add optional snake_case snapshot aliases. Four client declarations also reference the shared operations type.",
+    "migration": "No additional changes. Existing leases remain valid. Follow the existing guidance for removed REST names and API key replay.",
+    "compatible": true,
+    "breaks": [
+      "./api/agents#createAgentsApi changed",
+      "./api/execution#createExecutionApi changed",
+      "./api/identity-access#createIdentityAccessApi changed",
+      "./api/runtime#createRuntimeApi changed",
+      "src/api/contract/api.generated#operations changed"
+    ],
+    "digests": {
+      "./api/agents#createAgentsApi changed": "4f234fef5355",
+      "./api/execution#createExecutionApi changed": "9480bf746be6",
+      "./api/identity-access#createIdentityAccessApi changed": "7ce08e4e419f",
+      "./api/runtime#createRuntimeApi changed": "a6364ccfbff6",
+      "src/api/contract/api.generated#operations changed": "a05201f13620"
+    }
+  },
+  {
     "reason": "Worker claim and lease renewal runs expose the stored timestamps returned by the API.",
     "migration": "Include created_at, claimed_at, last_heartbeat_at and finished_at when constructing typed worker claim or lease renewal responses. Only created_at cannot be null.",
     "breaks": [
