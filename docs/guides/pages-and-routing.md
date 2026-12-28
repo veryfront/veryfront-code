@@ -272,6 +272,19 @@ their code is sent to the browser. Read private values in `getServerData` or an
 API route instead. Anything a page file exports can reach the browser, so keep
 secrets in files that only the server loads.
 
+Code at the top level of a page file runs in the browser too, also when only a
+data function uses its result. To keep setup on the server, call it inside the
+data function:
+
+```tsx
+import { getEnv } from "veryfront";
+
+export async function getServerData() {
+  const region = getEnv("STORE_REGION");
+  return { props: { region } };
+}
+```
+
 With [React Server Components](./configuration.md#experimental-features) turned
 on, App Router components stay on the server unless their file starts with
 `"use client"` or a client component imports them. Everything a client component

@@ -41,18 +41,19 @@
  * calls the function locally.
  *
  * A module that names a server-only export and cannot be analysed fails the
- * build. This is a server/client boundary: emitting the module unchanged would
- * put the loader, its imports and any credential it closes over into the
- * browser bundle, and a silent leak is worse than a stopped build.
+ * build in `stripServerOnlyExports`. `stripServerOnlyExportsWhereSupported`
+ * serves code that a page already depends on, so it never fails such a module:
+ * it empties the hooks it can replace in the text, leaves the rest as it is, and
+ * logs the file and the reason.
  *
  * What this pass does: it empties hook bodies, drops the module-scope
- * declarations the hooks were the last reader of (so `const API_KEY =
- * getEnv(...)` used only by `getServerData` does not reach the browser), and
- * removes the hook-only imports that leaves unused. What it does NOT do: reason
- * about a value that is *also* read by browser code, or one reached only through
- * an existing bare side-effect import. Those are kept. It is not a general
- * guarantee that every secret stays on the server, but a value used solely by a
- * server-only hook no longer leaks.
+ * declarations the hooks were the last reader of, and removes the hook-only
+ * imports that leaves unused. With `dropServerDestructuring`, a declaration that
+ * runs code when the module loads stays, such as `const API_KEY = getEnv(...)`,
+ * because another module or a layout can rely on it. The log names it. A value
+ * that is *also* read by browser code, or one reached only through an existing
+ * bare side-effect import, stays too. This is not a guarantee that every secret
+ * stays on the server. Setup that must stay there belongs inside the hook.
  */
 
 import { tryResolve } from "#veryfront/extensions/contracts.ts";
@@ -2416,6 +2417,8 @@ interface HookValues {
   seemUsed: string[];
   /** Whether everything that runs code stays. */
   keepSetup: boolean;
+  /** Takes the names that only hooks use and that stay because they run code. */
+  onKeptSetup: (names: string[]) => void;
 }
 
 /**
@@ -2474,11 +2477,17 @@ function dropUnusedModuleScopeBindings(
     // Running code can change what another module or a layout shows, which this
     // file cannot tell. A declaration that looks used therefore goes only if
     // evaluating it just makes a value.
+    const kept: string[] = [];
     for (const decl of decls) {
       const { statement, declarator, names } = decl;
       const runsCode = !isInert(declarator ?? statement, isBinding) ||
         String(statement.kind).endsWith("using");
       if (!mayMatter(decl) || !runsCode) continue;
+      if (
+        names.some((name) => hookClosure.has(name)) && !names.some((name) => referenced.has(name))
+      ) {
+        kept.push(...names);
+      }
       for (const name of names) referenced.add(name);
     }
     const destructuringDecisions = moduleScopeDestructuringDecisions(
@@ -2499,7 +2508,10 @@ function dropUnusedModuleScopeBindings(
       pinned,
       nameRegistrations,
     );
-    if (removedDecls.length === 0) return current;
+    if (removedDecls.length === 0) {
+      hooks.onKeptSetup(kept);
+      return current;
+    }
 
     // Grow the closure through the removed declarations' initialisers, so a
     // chain that only fed the hook (`const RAW = getEnv(); const TOKEN = RAW…`)
@@ -2639,7 +2651,12 @@ function setBody(ast: ASTNode, body: Node[]): void {
  * closes over into the browser bundle, so the build stops instead.
  */
 class ServerExportStripError extends Error {
-  constructor(filePath: string | undefined, reason: string) {
+  /** `logReason` replaces a reason that can quote the source of the module. */
+  constructor(
+    filePath: string | undefined,
+    reason: string,
+    readonly logReason: string = reason,
+  ) {
     super(
       `Cannot remove the server-only export from ${filePath ?? "this module"} ` +
         `before it is sent to the browser: ${reason}. ` +
@@ -2660,6 +2677,16 @@ function logName(filePath: string | undefined): string | undefined {
   let root = /^[\\/]/.test(filePath) ? 1 : 0;
   if (/^(?:[a-z]:|[\\/]{2})/i.test(filePath)) root = 2;
   return parts.slice(Math.min(root, parts.length - 1)).slice(-3).join("/");
+}
+
+/** The log has names from the source, never what they hold. */
+function logKeptSetup(names: string[], filePath: string | undefined): void {
+  if (names.length === 0) return;
+  logger.info(
+    "Setup that only a server data function uses is sent to the browser, because it runs when " +
+      "the module loads. Call it inside the data function to keep it on the server.",
+    { file: logName(filePath), names: names.slice(0, 20) },
+  );
 }
 
 /** Whether printing a node leaves out a decorator: that of a parameter with a type and a default value. */
@@ -2759,6 +2786,15 @@ function dropComments(node: Node): void {
   for (const child of children(node)) dropComments(child);
 }
 
+/** Where a syntax error is, without the parser's message, which can quote the source. */
+function syntaxErrorReason(error: unknown): string {
+  const loc = isNodeLike(error) ? error.loc : undefined;
+  const line = isNodeLike(loc) ? loc.line : undefined;
+  return typeof line === "number"
+    ? `the file has a syntax error on line ${line}`
+    : "the file could not be parsed";
+}
+
 async function parseModule(
   parser: CodeParser,
   code: string,
@@ -2780,7 +2816,7 @@ async function parseModule(
       getErrorCollector().addCompileError(errorMessage(error), filePath);
       throw createSourceParseCompilationError(filePath, error);
     }
-    throw new ServerExportStripError(filePath, errorMessage(error));
+    throw new ServerExportStripError(filePath, errorMessage(error), syntaxErrorReason(error));
   }
 }
 
@@ -2885,6 +2921,7 @@ export async function stripServerOnlyExports(
         {
           seemUsed: [...assigned, ...forwarded, ...declaredNames(contentExports.values())],
           keepSetup: options.dropServerDestructuring === true,
+          onKeptSetup: (names) => logKeptSetup(names, filePath),
         },
       )
         .map((statement) => exports.get(statement) ?? statement),
@@ -2902,9 +2939,101 @@ export async function stripServerOnlyExports(
   return dropSourceMapSuffix(generated.code);
 }
 
+/** The source range of a node, when the parser reports one. */
+function rangeOf(node: Node): { start: number; end: number } | null {
+  const { start, end } = node;
+  return typeof start === "number" && typeof end === "number" ? { start, end } : null;
+}
+
+/** The function that a declarator holds, without the types around it. */
+function functionInitializer(declarator: Node): Node | null {
+  let init = declarator.init;
+  while (isNode(init) && (init.type.startsWith("TS") || init.type === "ParenthesizedExpression")) {
+    init = init.expression;
+  }
+  return isNode(init) && /^(?:ArrowFunction|Function)Expression$/.test(init.type) ? init : null;
+}
+
+/** A part of the source and the text that takes its place. */
+interface HookText {
+  name: string;
+  start: number;
+  end: number;
+  text: string;
+}
+
+/** The exported hooks of a statement that are plain functions, which are emptied in the tree. */
+function takePlainHooks(statement: Node, locals: Set<string>, source: string): HookText[] {
+  const taken: HookText[] = [];
+  const take = (fn: Node, name: string, text: string): void => {
+    const range = rangeOf(fn);
+    if (!range || source.slice(range.start, range.end).includes("@jsx")) return;
+    taken.push({ name, ...range, text });
+    fn.params = [];
+    fn.body = { type: "BlockStatement", body: [], directives: [] };
+  };
+  for (const declaration of declarationsIn(statement)) {
+    if (declaration.type === "FunctionDeclaration") {
+      const name = nodeName(declaration.id);
+      if (name && locals.has(name)) {
+        take(declaration, name, `function ${name}() { throw new Error("server-only"); }`);
+      }
+    }
+    for (const declarator of declaratorsOf(declaration)) {
+      const name = nodeName(declarator.id);
+      const fn = functionInitializer(declarator);
+      if (name && fn && locals.has(name)) {
+        take(fn, name, `() => { throw new Error("server-only"); }`);
+      }
+    }
+  }
+  return taken;
+}
+
+/**
+ * Empty the hooks of a module in its text and leave everything else as it is
+ * written. A hook that other code of the module reads stays.
+ */
+async function emptyHooksInText(code: string, filePath: string): Promise<string> {
+  const parser = tryResolve<CodeParser>("CodeParser");
+  let body: Node[];
+  try {
+    if (!parser) return code;
+    body = bodyOf(await parser.parse({ code, filePath }));
+  } catch {
+    /* expected: a file with a syntax error stays as it is, and the caller logs it */
+    return code;
+  }
+
+  const { locals } = exportedHookBindings(body);
+  const hooks = body.flatMap((statement) => takePlainHooks(statement, locals, code));
+  const ownExports = new WeakSet<Node>();
+  for (const { source, specifiers } of body) {
+    if (isNode(source)) continue;
+    for (const { local, exported } of nodesOf(specifiers)) {
+      if (isNode(local) && SERVER_ONLY_EXPORTS.includes(exportName(exported) ?? "")) {
+        ownExports.add(local);
+      }
+    }
+  }
+  for (const id of body.flatMap(declarationsIn).flatMap(hookIdentifiers)) ownExports.add(id);
+  const read = referencedIdentifiers(body, ownExports);
+  if (read.has("eval")) return code;
+
+  return hooks.filter(({ name }) => !read.has(name))
+    .sort((a, b) => b.start - a.start)
+    .reduce((text, hook) => text.slice(0, hook.start) + hook.text + text.slice(hook.end), code);
+}
+
+/** The names that a declaration of functions or variables gives. */
+function hookIdentifiers(declaration: Node): Node[] {
+  return [declaration, ...declaratorsOf(declaration)].map(({ id }) => id).filter(isNode);
+}
+
 /**
  * Like {@link stripServerOnlyExports}, for code that the browser also gets when
- * it cannot be taken apart. Such code stays as it is, and the log names the file.
+ * it cannot be taken apart. Then only the code of plain data functions is left
+ * out, and the log names the file and the reason.
  */
 export async function stripServerOnlyExportsWhereSupported(
   code: string,
@@ -2917,12 +3046,18 @@ export async function stripServerOnlyExportsWhereSupported(
     const isUnsupported = error instanceof ServerExportStripError ||
       isVeryfrontError(error) && error.slug === SERVER_ONLY_IN_CLIENT.slug;
     if (!isUnsupported || !tryResolve<CodeParser>("CodeParser")) throw error;
+    const reason = error instanceof ServerExportStripError
+      ? error.logReason
+      : "it takes a value apart in a way that runs code";
+    const emptied = await emptyHooksInText(code, filePath);
     logger.warn(
-      "The server data functions of a module could not be left out of its browser code. " +
-        "Declare each one as `export async function` to keep it on the server.",
-      { file: logName(filePath) },
+      emptied === code
+        ? "The server data functions of a module could not be left out of its browser code."
+        : "The code of a module's server data functions stays on the server, but imports and " +
+          "setup that only they use could not be left out of its browser code.",
+      { file: logName(filePath), reason },
     );
-    return code;
+    return emptied;
   }
 }
 
