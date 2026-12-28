@@ -387,6 +387,8 @@ describe("browser modules", () => {
       "widgets/tabs/main.ts": `export {};`,
       "agents/helper.ts": `export {};`,
       ".private/a.ts": `export {};`,
+      ".env": "KEY=value",
+      ".env.ts": `export {};`,
       "pages/api/a.ts": `export default () => null;`,
     };
     for (
@@ -400,6 +402,7 @@ describe("browser modules", () => {
         [`"lib/other.js"`, []],
         [`"/_vf_modules/agents/helper.js"`, []],
         [`"/_vf_modules/.private/a.js"`, []],
+        [`"/_vf_modules/" + [".private/a.js", ".env", ".env.ts"][index]`, []],
         [`"/_vf_modules/pages/api/a.js"`, []],
         [`"/_vf_modules/" + name + "lib/other.js"`, []],
         [`"/_vf_modules/" + (await Deno.readTextFile("lib/other.ts"))`, []],
@@ -537,6 +540,13 @@ describe("browser modules", () => {
         [
           `const names = ["tabs/main.ts", "b/index"];
           const load = (index) => fetch("/_vf_modules/widgets/" + names[index]);`,
+          main,
+        ],
+        [
+          `export const getServerData = () => ({ props: { path: "tabs/main" } });
+          const load = () => null; export const Tab = ({ path }) =>
+            <script type="module" src={"/_vf_modules/widgets/" + path + ".js"} />;
+          export const text = <Tab path="tabs/main" />;`,
           main,
         ],
         // Paths that code writes for something else.

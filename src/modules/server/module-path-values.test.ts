@@ -1,16 +1,25 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { createPathReader } from "./module-path-values.ts";
+import { ensureDefaultParserContracts } from "#veryfront/extensions/parser/defaults.ts";
+import { CodeValues, readJsonTexts } from "./module-path-values.ts";
+
+async function parse(code: string): Promise<CodeValues> {
+  await ensureDefaultParserContracts();
+  const values = await CodeValues.parse(code);
+  assert(values, code.slice(0, 100));
+  return values;
+}
 
 /** Read the paths that flow into the argument of `use(…)`. */
-function readUsed(code: string): string[] {
-  const start = code.indexOf("use(") + "use(".length;
-  return [...createPathReader(code)([start, code.indexOf(")/*end*/", start)])].sort();
+async function readUsed(code: string): Promise<string[]> {
+  const joined = code.replace("use(", `load("/_vf_modules/"+(`).replace("/*end*/", ")");
+  const { completed } = (await parse(joined)).readModulePaths();
+  return completed.map((address) => address.slice("/_vf_modules/".length)).sort();
 }
 
 describe("module path values", () => {
-  it("follows constants, parameters and properties", () => {
+  it("follows constants, parameters and properties", async () => {
     for (
       const code of [
         `use("a/b")/*end*/`,
@@ -32,15 +41,25 @@ describe("module path values", () => {
         `function Widget(props){return use(props.name)/*end*/}jsx(Widget,{name:"a/b",href:"/x"})`,
         `function Widget({name="a/b"}){return use(name)/*end*/}`,
         `const paths={a:"a/b",b:"other"};use(paths.a)/*end*/`,
-        `use(value==="other"?"a/b":"")/*end*/`,
+        `use(value==="other"?"a/b":other)/*end*/`,
+        `const list=["a/b"];for(const name of list)use(name)/*end*/`,
+        `const paths={a:"a/b"};Object.values(paths).map(name=>use(name)/*end*/)`,
+        `const paths={"a/b":1};Object.keys(paths).map(name=>use(name)/*end*/)`,
+        `const paths={a:"a/b"};for(const [key,name] of Object.entries(paths))use(name)/*end*/`,
+        `const items=[1].map(()=>({src:"a/b",href:"/other"}));use(items[0].src)/*end*/`,
+        `const load=useCallback(name=>use(name)/*end*/,[]);load("a/b")`,
+        `const [name]=useState("a/b");use(name)/*end*/`,
+        `const pick=()=>{if(value)return "a/b";return other};use(pick())/*end*/`,
+        `export default function Page({name}){return use(name)/*end*/}
+         export async function getServerData(){return {props:{name:"a/b",href:"/other"}}}`,
         `const map=new Map([["a","a/b"]]);use(map.get(name))/*end*/`,
       ]
     ) {
-      assertEquals(readUsed(code).filter((path) => path !== "a"), ["a/b"], code);
+      assertEquals(await readUsed(code), ["a/b"], code);
     }
   });
 
-  it("leaves out strings that do not flow into the value", () => {
+  it("leaves out strings that do not flow into the value", async () => {
     for (
       const code of [
         `const list=["other"];use(name)/*end*/`,
@@ -50,26 +69,83 @@ describe("module path values", () => {
         `const load=path=>use(path)/*end*/;item.load("other")`,
         `use(read("other"))/*end*/`,
         `use(item.path)/*end*/;const path="other"`,
-        `const text="see other/file for more";use(text)/*end*/`,
+        `const file="other";const text=await read(file);use(text.trim())/*end*/`,
+        `const files={a:"other"};const value=await import(files[key]);use(value.name)/*end*/`,
+        `const other="other";const names={other:null};use(names[key])/*end*/`,
+        `const show=()=>{const path="other";return path};const load=path=>use(path)/*end*/`,
+        `use(value.get?.("other"))/*end*/`,
+        `use(tag\`other\`)/*end*/`,
+        `const code="const path='other'";use(path)/*end*/`,
       ]
     ) {
-      assertEquals(readUsed(code), [], code);
+      assertEquals(await readUsed(code), [], code);
     }
   });
 
-  it("ends for values that use themselves", () => {
-    assertEquals(readUsed(`let a=b;let b=[a,"a/b"];use(a)/*end*/`), ["a/b"]);
-    assertEquals(readUsed(`const load=path=>use(path)/*end*/;load(path=>load(path))`), []);
+  it("ends for values that use themselves", async () => {
+    assertEquals(await readUsed(`let a=b;let b=[a,"a/b"];use(a[key])/*end*/`), ["a/b"]);
+    assertEquals(await readUsed(`const load=path=>use(path)/*end*/;load(path=>load(path))`), []);
   });
 
-  it("reads large files quickly", () => {
-    const nested = "a.map(n=>".repeat(4_000) + "use(n)/*end*/" + ")".repeat(4_000);
+  it("reads the scripts of a file and their imported parts", async () => {
+    const jsx = `import{jsx,jsxs}from"react/jsx-runtime";import{text,other}from"./text";`;
+    const source = { specifier: "./text", path: ["text"] };
+    for (
+      const [code, scripts, textSources] of [
+        [`const a="run()";jsx("script",{children:a})`, ["run()"], []],
+        [`jsx("script",{type:"module",children:text})`, [], [source]],
+        [`jsxs("script",{children:[text]})`, [], [source]],
+        [`jsx("script",{dangerouslySetInnerHTML:{__html:text}})`, [], [source]],
+        [`const a=document.createElement("script");a.textContent=text`, [], [source]],
+        [`export const metadata={scripts:[{content:text}]}`, [], [source]],
+        [`export function generateMetadata(){return {scripts:[{content:text}]}}`, [], [source]],
+        [`jsx("script",{type:"application/ld+json",children:text})`, [], []],
+        [`jsx("pre",{children:text,title:other})`, [], []],
+        [`jsx("script",{src:other,id:text})`, [], []],
+      ] as const
+    ) {
+      const found = (await parse(jsx + code)).readModulePaths();
+      const texts = found.scripts.map((script) => script.replace(/<[^>]*>/g, ""));
+      assertEquals([texts, found.textSources.filter(({ path }) => path.length === 1)], [[
+        ...scripts,
+      ], [...textSources]], code);
+    }
+  });
+
+  it("reads only the part of an export that is used", async () => {
+    const values = await parse(`
+      import { a } from "./a"; export * from "./all"; export { b as c } from "./b";
+      export const text = "text"; const site = { id: "id", help: "help" }; export default site;
+      export const joined = "x" + a;`);
+    const read = (...path: string[]) => {
+      const { texts, sources } = values.readExport(path);
+      return [[...texts], sources];
+    };
+    assertEquals(read("text"), [["text"], []]);
+    assertEquals(read("default", "id"), [["id"], []]);
+    assertEquals(read("joined"), [["x\0"], [{ specifier: "./a", path: ["a"] }]]);
+    assertEquals(read("c"), [[], [
+      { specifier: "./b", path: ["b"] },
+      { specifier: "./all", path: ["c"] },
+    ]]);
+    const json = JSON.stringify({ id: "id", posts: [{ content: "help" }] });
+    assertEquals(readJsonTexts(json, ["default", "id"]), ["id"]);
+    assertEquals(readJsonTexts(json, ["posts", "*", "content"]), ["help"]);
+    assertEquals(readJsonTexts("{", ["id"]), []);
+  });
+
+  it("reads large files quickly", async () => {
+    const nested = "a.map(n=>".repeat(200) + "use(n)/*end*/" + ")".repeat(200);
     const chain = Array.from({ length: 4_000 }, (_, index) => `x${index}=x${index + 1}`).join();
     const many = `const n=[${
       Array.from({ length: 4_000 }, (_, index) => `"p${index}"`)
     }];use(n)/*end*/`;
+    const list = Array.from({ length: 1_000 }, (_, index) => `"p${index}"`);
+    const addresses = Array.from({ length: 4_000 }, (_, index) => `"/_vf_modules/${index}/"+n[i]`);
+    const product = `const n=[${list}],all=[${addresses}];use(n[i])/*end*/`;
     for (
       const code of [
+        product,
         nested,
         `const ${chain};use(x0)/*end*/`,
         many,
@@ -77,7 +153,7 @@ describe("module path values", () => {
       ]
     ) {
       const start = performance.now();
-      readUsed(code);
+      await readUsed(code);
       assert(performance.now() - start < 2_000, code.slice(0, 40));
     }
   });

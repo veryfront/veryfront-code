@@ -1,362 +1,853 @@
 /**
- * Finds the paths that flow into an expression of compiled code.
+ * Finds the texts that flow into module addresses, computed imports and scripts.
  *
- * Follows constants, parameters and properties of the same file, such as
- * `names` in `names.map((name) => "/_vf_modules/" + name)`. Strings that code
- * uses for something else are left out.
+ * Works on compiled code and follows constants, parameters and properties of
+ * one file, such as `names` in `names.map((name) => "/_vf_modules/" + name)`.
+ * What code reads from elsewhere, such as the result of another call, stays unknown.
  *
  * @module modules/server/module-path-values
  */
 
-export type Range = readonly [start: number, end: number];
+import { tryResolve } from "#veryfront/extensions/contracts.ts";
+import type { ASTNode, CodeParser } from "#veryfront/extensions/parser/index.ts";
+import { SERVER_ONLY_EXPORTS } from "#veryfront/transforms/pipeline/stages/browser-server-exports-strip.ts";
 
-/** A string or template, up to the end of the text when it is not closed, or a call. */
-const PATH_TOKEN =
-  /"([^"\\]*(?:\\.[^"\\]*)*)(?:"|$)|'([^'\\]*(?:\\.[^'\\]*)*)(?:'|$)|`([^`\\]*(?:\\.[^`\\]*)*)(?:`|$)|(?:[\w$]+|[)\]])?\s{0,5}\(|\)/gs;
-/** Calls that keep the values they get. */
-const LIST_CALL = /^(?:Map|Set|freeze|return)\s*\($/;
-const WRITTEN_PATH = /^[\w@~#./-]{1,200}$/;
-/** Where the text of a string or template can start, end or hold code. */
-const TEXT_TOKEN = /\\.|["'`{}]|\$\{/gs;
-/** A name that code uses, and the property that it reads from the value. */
-const USED_NAME =
-  /(?<![\w$.]|\.\s)([A-Za-z_$][\w$]*)(?:\s?\.\s?([A-Za-z_$][\w$]*)(?![\w$]|\s?\())?/g;
-const ASSIGNMENT = /(?<![\w$.])([A-Za-z_$][\w$]*)\s*=(?![=>])\s*/g;
-/** A function with its name, or the list method that calls it. esbuild wraps some in `__name(…)`. */
-const FUNCTION =
-  /(?:(?<![\w$.])([A-Za-z_$][\w$]*)\s{0,5}=\s{0,5}(?:\/\*[^*]{0,20}\*\/\s{0,5})?(?:__name\()?|\.(?:map|flatMap|forEach)\s{0,5}(\()\s{0,5})?(?<![\w$.])(?:async\s{0,5})?(?:function\b\s{0,5}([\w$]*)\s{0,5}\(([^()]{0,500})\)|(?:\(([^()]{0,500})\)|([A-Za-z_$][\w$]*))\s{0,5}=>)/g;
-const CALL = /(?<![\w$.]|function\s)([A-Za-z_$][\w$]*)\s{0,5}\(/g;
-/** A component with its props, as in `jsx(Widget, { name })`. */
-const COMPONENT_CALL = /\(\s{0,5}([A-Z][\w$]*)\s{0,5},/g;
+/** Stands for a part of a text that the code does not name. */
+const UNKNOWN = "\0";
+/** Stands for any property or list item. */
+const ANY = "*";
 
-/** How many constants and parameters a value is followed through. */
-const MAX_STEPS = 5;
-const MAX_PATHS = 1_000;
-const MAX_FUNCTION_LENGTH = 50_000;
-const MAX_PARAMETERS = 20;
-/** How much code of a file is read in all to follow values. */
-const MAX_READ_LENGTH = 5_000_000;
+const MAX_CODE_LENGTH = 1_000_000;
+const MAX_TEXTS = 1_000;
+const MAX_STEPS = 200_000;
+const MAX_DEPTH = 100;
+/** How many addresses are put together for one file, and how much text in all. */
+const MAX_ADDRESSES = 10_000;
+const MAX_JOINED_LENGTH = 20_000_000;
+const MAX_WRAPPERS = 5;
 
-export function findObjectEnd(code: string, start: number): number {
-  let depth = 0;
-  let quote = "";
-  // Escaped characters match as a pair, so an escaped quote is skipped.
-  for (const { 0: token, index } of code.slice(start).matchAll(/\\.|["'`{}]/gs)) {
-    if (quote) {
-      if (token === quote) quote = "";
-    } else if (/["'`]/.test(token)) quote = token;
-    else if (token === "{") depth++;
-    else if (token === "}" && --depth === 0) return start + index;
-  }
-  return start;
+const ADDRESS = /\/_vf_modules\/[^\s"'`$\\<>?#]+/g;
+const FUNCTION_TYPE = /^(?:Arrow)?Function(?:Expression|Declaration)?$|Method$/;
+const BLOCK_TYPE = /^(?:Block|For|ForIn|ForOf|Switch)Statement$|^CatchClause$|^Class/;
+const MODULE_SCRIPT_TYPE = /^(?:|module|(?:text|application)\/javascript|\0)$/i;
+const ELEMENT_FACTORIES = new Set(["jsx", "jsxs", "jsxDEV", "createElement"]);
+/** Functions that return the function they get. */
+const FUNCTION_WRAPPERS = new Set(["memo", "forwardRef", "useCallback"]);
+/** Methods that call a function with each item. */
+const ITEM_CALLBACKS = new Set(["map", "flatMap", "forEach", "filter", "find", "some", "every"]);
+/** Methods that return items of their list in a new list. */
+const LIST_METHODS = new Set([
+  "filter",
+  "slice",
+  "concat",
+  "reverse",
+  "toReversed",
+  "sort",
+  "toSorted",
+  "values",
+]);
+const ITEM_METHODS = new Set(["find", "at", "pop", "shift", "get"]);
+
+/** An imported value. The path starts with the name of the export. */
+export interface TextSource {
+  specifier: string;
+  path: readonly string[];
 }
 
-/** Find the end of the expression at `start`. */
-export function findExpressionEnd(code: string, start: number): number | null {
-  let depth = 0;
-  let quote = "";
-  // Escaped characters match as a pair, so an escaped quote is skipped.
-  for (const { 0: token, index } of code.slice(start).matchAll(/\\.|["'`()[\]{},;]/gs)) {
-    if (quote) {
-      if (token === quote) quote = "";
-    } else if (/["'`]/.test(token)) quote = token;
-    else if (/[([{]/.test(token)) depth++;
-    else if (/[)\]}]/.test(token)) {
-      if (depth-- === 0) return start + index;
-    } else if (depth === 0 && /[,;]/.test(token)) return start + index;
-  }
-  return null;
+/** The texts that a value can have, and the imported values that it can hold. */
+export interface Texts {
+  texts: ReadonlySet<string>;
+  sources: readonly TextSource[];
 }
 
-/** Remove the text of strings and templates, but keep the code in templates. */
-function removeText(code: string): string {
-  const kept: string[] = [];
-  /** What is open: a quote, or a block of code. */
-  const open: string[] = [];
-  let start = 0;
-  for (const { 0: token, index } of code.matchAll(TEXT_TOKEN)) {
-    const last = open.at(-1);
-    const isText = last !== undefined && last !== "{";
-    if (isText) {
-      if (token !== last && !(token === "${" && last === "`")) continue;
-      if (token === last) open.pop();
-      else open.push("{");
-      start = index + token.length;
-    } else if (/^["'`]$/.test(token)) {
-      kept.push(code.slice(start, index));
-      open.push(token);
-    } else if (token === "}") {
-      open.pop();
-      if (open.at(-1) === "`") kept.push(code.slice(start, index));
-    } else if (/[{]$/.test(token)) {
-      open.push("{");
+const NONE: Texts = Object.freeze({ texts: new Set<string>(), sources: [] });
+const NOT_KNOWN: Texts = Object.freeze({ texts: new Set([UNKNOWN]), sources: [] });
+
+export interface ModulePathValues {
+  /** Whole module addresses that the code puts together. */
+  completed: readonly string[];
+  /** Paths that `import()` gets. */
+  importPaths: readonly string[];
+  /** Script elements with the texts that they can hold. */
+  scripts: readonly string[];
+  /** Imported values that are a part of a script. */
+  textSources: readonly TextSource[];
+}
+
+type Path = readonly string[];
+
+interface ValueSource {
+  path: Path;
+  value?: ASTNode;
+  /** The function whose parameter this is. */
+  owner?: ASTNode;
+  index?: number;
+}
+
+interface Binding {
+  sources: ValueSource[];
+  references: ASTNode[];
+  imported?: { specifier: string; name: string };
+}
+
+interface Scope {
+  parent: Scope | null;
+  isFunction: boolean;
+  bindings: Map<string, Binding>;
+}
+
+function isNode(value: unknown): value is ASTNode {
+  return typeof value === "object" && value !== null &&
+    typeof (value as ASTNode).type === "string";
+}
+
+function child(node: ASTNode | undefined, key: string): ASTNode | undefined {
+  const value = node?.[key];
+  return isNode(value) ? value : undefined;
+}
+
+function children(node: ASTNode | undefined, key: string): (ASTNode | undefined)[] {
+  const value = node?.[key];
+  return Array.isArray(value) ? value.map((item) => isNode(item) ? item : undefined) : [];
+}
+
+function* eachChild(node: ASTNode): Generator<ASTNode> {
+  for (const key in node) {
+    if (key === "loc" || key === "extra" || key.endsWith("Comments")) continue;
+    const value = node[key];
+    if (isNode(value)) yield value;
+    else if (Array.isArray(value)) yield* value.filter(isNode);
+  }
+}
+
+type FunctionNode = ASTNode & { type: `${string}Function${string}` | `${string}Method` };
+
+function isFunction(node: ASTNode | undefined): node is FunctionNode {
+  return node !== undefined && FUNCTION_TYPE.test(node.type);
+}
+
+function isType<Type extends string>(
+  node: ASTNode | undefined,
+  ...types: Type[]
+): node is ASTNode & { type: Type } {
+  return types.some((type) => type === node?.type);
+}
+
+function isJoin(node: ASTNode | undefined): boolean {
+  return isType(node, "TemplateLiteral") ||
+    (isType(node, "BinaryExpression") && node.operator === "+");
+}
+
+/** The name of a property. `*` when it is computed. */
+function readKey(node: ASTNode, key: "key" | "property"): string {
+  const name = child(node, key);
+  if (isType(name, "StringLiteral", "NumericLiteral")) return String(name.value);
+  return isType(name, "Identifier") && !node.computed ? String(name.name) : ANY;
+}
+
+function matchesKey(wanted: string, name: string): boolean {
+  return wanted === ANY || name === ANY || wanted === name;
+}
+
+function merge(values: readonly Texts[]): Texts {
+  if (values.length <= 1) return values[0] ?? NONE;
+  const texts = new Set<string>();
+  const sources: TextSource[] = [];
+  for (const value of values) {
+    for (const text of value.texts) {
+      if (texts.size < MAX_TEXTS) texts.add(text);
+    }
+    if (sources.length < MAX_TEXTS) sources.push(...value.sources);
+  }
+  return { texts, sources };
+}
+
+/** The names, functions and values of one file. */
+export class CodeValues {
+  readonly #parents = new Map<ASTNode, ASTNode>();
+  readonly #scopes = new Map<ASTNode, Scope>();
+  readonly #returns = new Map<ASTNode, ASTNode[]>();
+  readonly #exports = new Map<string, ASTNode>();
+  readonly #reexports: { specifier: string; name: string; from: string }[] = [];
+  readonly #known = new Map<ASTNode, Map<string, Texts>>();
+  readonly #active = new Set<string>();
+  readonly #ids = new Map<ASTNode, number>();
+  readonly #joins: ASTNode[] = [];
+  readonly #calls: ASTNode[] = [];
+  readonly #assignments: ASTNode[] = [];
+  #steps = 0;
+  #joinedLength = 0;
+  /** Counts values that were left out because they use themselves. */
+  #cycles = 0;
+
+  private constructor(program: ASTNode) {
+    this.#index(program);
+  }
+
+  /** Null when the code is too large or cannot be parsed. */
+  static async parse(code: string): Promise<CodeValues | null> {
+    const parser = tryResolve<CodeParser>("CodeParser");
+    if (!parser || code.length > MAX_CODE_LENGTH) return null;
+    try {
+      const ast = await parser.parse({ code, filePath: "module.js" });
+      return new CodeValues(child(ast, "program") ?? ast);
+    } catch {
+      return null;
     }
   }
-  const isText = open.length > 0 && open.at(-1) !== "{";
-  return (isText ? kept : [...kept, code.slice(start)]).join(" ");
-}
 
-export function readUsedNames(code: string): string[] {
-  return Array.from(removeText(code).matchAll(USED_NAME), (match) => match[1]!);
-}
-
-/** Read the paths in a value, without the arguments of calls, which can name anything. */
-function readPathStrings(code: string): string[] {
-  const paths: string[] = [];
-  const calls: boolean[] = [];
-  for (const match of code.matchAll(PATH_TOKEN)) {
-    const token = match[0];
-    if (token === ")") {
-      calls.pop();
-    } else if (token.endsWith("(")) {
-      calls.push(calls.at(-1) === true || (token !== "(" && !LIST_CALL.test(token)));
-    } else if (calls.at(-1) !== true) {
-      const path = match[1] ?? match[2] ?? match[3] ?? "";
-      const end = match.index + token.length;
-      const isCompared = /[=!]=\s?$/.test(code.slice(Math.max(0, match.index - 3), match.index)) ||
-        /^\s?[=!]=/.test(code.slice(end, end + 3));
-      if (!isCompared && WRITTEN_PATH.test(path)) paths.push(path);
-    }
+  /** Read what an export can hold. The path starts with its name. */
+  readExport([name = "", ...path]: Path): Texts {
+    const value = this.#exports.get(name);
+    if (value) return this.#read(value, path);
+    const sources = this.#reexports
+      .filter((item) => item.name === name || (item.name === ANY && name !== "default"))
+      .map(({ specifier, from }) => ({
+        specifier,
+        path: from === ANY ? [name, ...path] : [from, ...path],
+      }));
+    return { ...NONE, sources };
   }
-  return paths;
-}
 
-interface Parameter {
-  name: string;
-  position: number;
-  /** The property that a pattern takes, as in `({ name }) => …`. */
-  property?: string;
-  /** The code of the default value. */
-  fallback: string;
-}
-
-function parseParameters(text: string): Parameter[] {
-  const parameters: Parameter[] = [];
-  let position = 0;
-  let start = 0;
-  let isPattern = false;
-  const add = (end: number) => {
-    const item = /^\s*(?:([\w$]+)\s*:\s*)?([A-Za-z_$][\w$]*)\s*(?:=(.*))?$/s
-      .exec(text.slice(start, end));
-    if (!item || parameters.length >= MAX_PARAMETERS) return;
-    const property = isPattern ? item[1] ?? item[2]! : undefined;
-    parameters.push({ name: item[2]!, position, property, fallback: item[3] ?? "" });
-  };
-  for (const { 0: token, index } of text.matchAll(/[{},]/g)) {
-    if (token === "{") isPattern = true;
-    else {
-      add(index);
-      if (token === "}") isPattern = false;
-      else if (!isPattern) position++;
-    }
-    start = index + 1;
-  }
-  add(text.length);
-  return parameters;
-}
-
-interface FunctionCode {
-  /** Where the body starts. */
-  start: number;
-  end: number;
-  name?: string;
-  /** The end of the list whose method calls the function. */
-  listEnd?: number;
-  parameters: Parameter[];
-}
-
-function findFunctions(code: string): FunctionCode[] {
-  const functions: FunctionCode[] = [];
-  for (const match of code.matchAll(FUNCTION)) {
-    const parameters = parseParameters(match[4] ?? match[5] ?? match[6] ?? "");
-    if (parameters.length === 0) continue;
-    const start = match.index + match[0].length;
-    const body = code.slice(start, start + MAX_FUNCTION_LENGTH);
-    const end = match[4] === undefined ? findExpressionEnd(body, 0) : findObjectEnd(body, 0);
-    functions.push({
-      start,
-      end: start + (end || body.length),
-      name: match[1] ?? (match[3] || undefined),
-      listEnd: match[2] ? match.index : undefined,
-      parameters,
-    });
-  }
-  return functions;
-}
-
-/** Find the start of the list that ends at `end`, such as `["a", "b"]` or `Object.keys(names)`. */
-function findListStart(code: string, end: number): number {
-  const first = Math.max(0, end - MAX_FUNCTION_LENGTH);
-  let depth = 0;
-  let quote = "";
-  for (let index = end - 1; index >= first; index--) {
-    const token = code[index]!;
-    if (quote) {
-      if (token === quote) quote = "";
-    } else if (/["'`]/.test(token)) quote = token;
-    else if (/[)\]}]/.test(token)) depth++;
-    else if (/[([{]/.test(token)) {
-      if (depth-- === 0) return index + 1;
-    } else if (depth === 0 && !/[\w$.?]/.test(token)) return index + 1;
-  }
-  return first === 0 ? 0 : end;
-}
-
-function findArguments(code: string, start: number): Range[] {
-  const found: Range[] = [];
-  while (found.length < MAX_PARAMETERS) {
-    const end = findExpressionEnd(code, start);
-    if (end === null) break;
-    found.push([start, end]);
-    if (code[end] !== ",") break;
-    start = end + 1;
-  }
-  return found;
-}
-
-/** Find the values that objects in the code give a property. */
-function findProperties(code: string, [start, end]: Range, property: string): Range[] {
-  const key = new RegExp(
-    `(?<![\\w$.])["']?${property.replaceAll("$", "\\$")}["']?\\s{0,5}:`,
-    "g",
-  );
-  return Array.from(code.slice(start, end).matchAll(key), (match): Range => {
-    const valueStart = start + match.index + match[0].length;
-    return [valueStart, Math.min(end, findExpressionEnd(code, valueStart) ?? end)];
-  });
-}
-
-function groupByName(found: Iterable<readonly [name: string, start: number]>) {
-  const groups = new Map<string, number[]>();
-  for (const [name, start] of found) {
-    const group = groups.get(name);
-    if (group) group.push(start);
-    else groups.set(name, [start]);
-  }
-  return groups;
-}
-
-/** Follows the values of one file. */
-class PathValues {
-  readonly #code: string;
-  readonly #functions: ReadonlyMap<string, FunctionCode[]>;
-  readonly #assignments: ReadonlyMap<string, number[]>;
-  readonly #calls: ReadonlyMap<string, number[]>;
-  readonly #known = new Map<string, readonly string[]>();
-  #readLength = 0;
-
-  constructor(code: string) {
-    this.#code = code;
-    const functions = new Map<string, FunctionCode[]>();
-    for (const item of findFunctions(code)) {
-      for (const { name } of item.parameters) {
-        const group = functions.get(name);
-        if (group) group.push(item);
-        else functions.set(name, [item]);
+  #readAddresses(): Set<string> {
+    const addresses = new Set<string>();
+    let texts = 0;
+    for (const node of this.#joins) {
+      for (const text of this.#read(node, []).texts) {
+        if (++texts > MAX_ADDRESSES) return addresses;
+        for (const [address] of text.matchAll(ADDRESS)) {
+          if (!address.includes(UNKNOWN)) addresses.add(address);
+        }
       }
     }
-    this.#functions = functions;
-    const locate = (match: RegExpMatchArray) =>
-      [match[1]!, match.index! + match[0].length] as const;
-    this.#assignments = groupByName(Array.from(code.matchAll(ASSIGNMENT), locate));
-    this.#calls = groupByName([
-      ...Array.from(code.matchAll(CALL), locate),
-      ...Array.from(code.matchAll(COMPONENT_CALL), locate),
-    ]);
+    return addresses;
   }
 
-  read(range: Range): readonly string[] {
-    const expression = this.#code.slice(...range);
-    const bindings = readUsedNames(expression).map((name) =>
-      this.#findFunction(name, range[0])?.start ?? ""
+  readModulePaths(): ModulePathValues {
+    const completed = this.#readAddresses();
+    const importPaths = merge(
+      this.#calls.filter((call) => child(call, "callee")?.type === "Import")
+        .map((call) => this.#read(children(call, "arguments")[0], [])),
     );
-    const key = [expression, ...bindings].join("\0");
-    const known = this.#known.get(key);
+    const scripts = this.#readScripts();
+    return {
+      completed: [...completed],
+      importPaths: [...importPaths.texts].filter((path) => !path.includes(UNKNOWN)),
+      scripts: [...scripts.texts],
+      textSources: scripts.sources,
+    };
+  }
+
+  // Names
+
+  #index(program: ASTNode): void {
+    const identifiers: ASTNode[] = [];
+    const nodes: ASTNode[] = [program];
+    this.#scopes.set(program, { parent: null, isFunction: true, bindings: new Map() });
+    for (let node = nodes.pop(); node; node = nodes.pop()) {
+      this.#ids.set(node, this.#ids.size);
+      this.#addScope(node);
+      this.#declare(node);
+      this.#collect(node);
+      if (node.type === "Identifier") identifiers.push(node);
+      for (const next of eachChild(node)) {
+        this.#parents.set(next, node);
+        nodes.push(next);
+      }
+    }
+    for (const node of identifiers) this.#find(node)?.references.push(node);
+    for (const node of this.#assignments) {
+      const right = child(node, "right");
+      this.#bind(child(node, "left"), [], { value: right }, (target, source) => {
+        this.#find(target)?.sources.push(source);
+      });
+    }
+  }
+
+  #addScope(node: ASTNode): void {
+    if (!isFunction(node) && !BLOCK_TYPE.test(node.type)) return;
+    this.#scopes.set(node, {
+      parent: this.#scopeOf(node),
+      isFunction: isFunction(node),
+      bindings: new Map(),
+    });
+  }
+
+  #scopeOf(node: ASTNode): Scope | null {
+    for (let next: ASTNode | undefined = node; next; next = this.#parents.get(next)) {
+      const scope = this.#scopes.get(next);
+      if (scope) return scope;
+    }
+    return null;
+  }
+
+  #find(identifier: ASTNode): Binding | undefined {
+    const name = String(identifier.name);
+    for (let scope = this.#scopeOf(identifier); scope; scope = scope.parent) {
+      const binding = scope.bindings.get(name);
+      if (binding) return binding;
+    }
+    return undefined;
+  }
+
+  #addBinding(scope: Scope | null, name: string): Binding {
+    const known = scope?.bindings.get(name);
     if (known) return known;
-    const paths = new Set<string>();
-    this.#follow(range, undefined, 0, paths, new Set());
-    const found = [...paths];
-    this.#known.set(key, found);
-    return found;
+    const binding: Binding = { sources: [], references: [] };
+    scope?.bindings.set(name, binding);
+    return binding;
   }
 
-  /** Find the innermost function around a position that has the name as a parameter. */
-  #findFunction(name: string, position: number): FunctionCode | undefined {
-    return this.#functions.get(name)?.findLast(({ start, end }) =>
-      start <= position && position < end
-    );
-  }
-
-  #follow(
-    range: Range,
-    property: string | undefined,
-    step: number,
-    paths: Set<string>,
-    seen: Set<string>,
-  ): void {
-    const key = `${range[0]}:${range[1]}:${property ?? ""}`;
-    if (seen.has(key) || step > MAX_STEPS || paths.size >= MAX_PATHS) return;
-    seen.add(key);
-    this.#readLength += range[1] - range[0];
-    if (this.#readLength > MAX_READ_LENGTH) return;
-    const values = property === undefined ? [] : findProperties(this.#code, range, property);
-    if (values.length > 0) {
-      for (const value of values) this.#follow(value, undefined, step, paths, seen);
-      return;
-    }
-    const code = this.#code.slice(...range);
-    this.#addPaths(code, paths);
-    for (const [, name, read] of removeText(code).matchAll(USED_NAME)) {
-      this.#followName(name!, read ?? property, range[0], step + 1, paths, seen);
+  #declare(node: ASTNode): void {
+    if (isFunction(node)) this.#declareFunction(node);
+    else if (node.type === "VariableDeclaration") this.#declareVariables(node);
+    else if (node.type === "ImportDeclaration") this.#declareImports(node);
+    else if (/^Class|^CatchClause$/.test(node.type)) {
+      const name = child(node, node.type === "CatchClause" ? "param" : "id");
+      const scope = this.#scopes.get(node) ?? null;
+      this.#bind(name, [], {}, (target) => this.#addBinding(scope, String(target.name)));
     }
   }
 
-  #followName(
-    name: string,
-    property: string | undefined,
-    position: number,
-    step: number,
-    paths: Set<string>,
-    seen: Set<string>,
-  ): void {
-    const owner = this.#findFunction(name, position);
-    if (!owner) {
-      for (const start of this.#assignments.get(name) ?? []) {
-        this.#follow([start, this.#findEnd(start)], property, step, paths, seen);
-      }
-      return;
+  #declareFunction(node: ASTNode): void {
+    const scope = this.#scopes.get(node)!;
+    const id = child(node, "id");
+    if (id) {
+      const owner = node.type === "FunctionDeclaration" ? scope.parent : scope;
+      this.#addBinding(owner, String(id.name)).sources.push({ path: [], value: node });
     }
-    const parameter = owner.parameters.find((item) => item.name === name)!;
-    this.#addPaths(parameter.fallback, paths);
-    for (const value of this.#findPassed(owner, parameter.position)) {
-      this.#follow(value, parameter.property ?? property, step, paths, seen);
-    }
-  }
-
-  /** Find what the file passes to a parameter. */
-  #findPassed({ name, listEnd }: FunctionCode, position: number): Range[] {
-    if (listEnd !== undefined) {
-      return position === 0 ? [[findListStart(this.#code, listEnd), listEnd]] : [];
-    }
-    return (this.#calls.get(name ?? "") ?? []).flatMap((start) => {
-      const passed = findArguments(this.#code, start)[position];
-      return passed ? [passed] : [];
+    children(node, "params").forEach((param, index) => {
+      this.#bind(param, [], { owner: node, index }, (target, source) => {
+        this.#addBinding(scope, String(target.name)).sources.push(source);
+      });
     });
   }
 
-  #findEnd(start: number): number {
-    return findExpressionEnd(this.#code, start) ?? start;
+  #declareVariables(node: ASTNode): void {
+    let scope = this.#scopeOf(node);
+    while (node.kind === "var" && scope && !scope.isFunction) scope = scope.parent;
+    const parent = this.#parents.get(node);
+    const isItem = isType(parent, "ForOfStatement") && parent.left === node;
+    for (const declarator of children(node, "declarations")) {
+      const value = isItem ? child(parent, "right") : child(declarator, "init");
+      this.#bind(child(declarator, "id"), isItem ? [ANY] : [], { value }, (target, source) => {
+        const binding = this.#addBinding(scope, String(target.name));
+        if (source.value) binding.sources.push(source);
+      });
+    }
   }
 
-  #addPaths(code: string, paths: Set<string>): void {
-    for (const path of readPathStrings(code)) {
-      if (paths.size < MAX_PATHS) paths.add(path);
+  #declareImports(node: ASTNode): void {
+    const specifier = String(child(node, "source")?.value ?? "");
+    for (const item of children(node, "specifiers")) {
+      const imported = child(item, "imported");
+      const name = item?.type === "ImportDefaultSpecifier"
+        ? "default"
+        : imported
+        ? String(imported.name ?? imported.value)
+        : ANY;
+      const local = String(child(item, "local")?.name);
+      this.#addBinding(this.#scopeOf(node), local).imported = { specifier, name };
     }
+  }
+
+  /** Call `add` for each name in a pattern, with the part of the value that it gets. */
+  #bind(
+    pattern: ASTNode | undefined,
+    path: Path,
+    source: Omit<ValueSource, "path">,
+    add: (target: ASTNode, source: ValueSource) => void,
+  ): void {
+    if (!pattern) return;
+    if (pattern.type === "Identifier") add(pattern, { ...source, path });
+    else if (pattern.type === "RestElement") {
+      this.#bind(child(pattern, "argument"), path, source, add);
+    } else if (pattern.type === "AssignmentPattern") {
+      this.#bind(child(pattern, "left"), path, source, add);
+      this.#bind(child(pattern, "left"), [], { value: child(pattern, "right") }, add);
+    } else if (pattern.type === "ArrayPattern") {
+      children(pattern, "elements").forEach((item, index) =>
+        this.#bind(item, [...path, String(index)], source, add)
+      );
+    } else if (pattern.type === "ObjectPattern") {
+      for (const item of children(pattern, "properties")) {
+        if (isType(item, "RestElement")) this.#bind(item, path, source, add);
+        else if (item) {
+          this.#bind(child(item, "value"), [...path, readKey(item, "key")], source, add);
+        }
+      }
+    }
+  }
+
+  #collect(node: ASTNode): void {
+    if (isJoin(node)) {
+      if (!isJoin(this.#parents.get(node))) this.#joins.push(node);
+    } else if (node.type === "CallExpression") this.#calls.push(node);
+    else if (node.type === "AssignmentExpression" && node.operator === "=") {
+      this.#assignments.push(node);
+    } else if (node.type === "ReturnStatement") this.#collectReturn(node);
+    else if (/^Export/.test(node.type)) this.#collectExport(node);
+  }
+
+  #collectReturn(node: ASTNode): void {
+    const value = child(node, "argument");
+    let owner = this.#parents.get(node);
+    while (owner && !isFunction(owner)) owner = this.#parents.get(owner);
+    if (!owner || !value) return;
+    const values = this.#returns.get(owner);
+    if (values) values.push(value);
+    else this.#returns.set(owner, [value]);
+  }
+
+  #collectExport(node: ASTNode): void {
+    const declaration = child(node, "declaration");
+    const specifier = child(node, "source")?.value;
+    if (node.type === "ExportDefaultDeclaration") this.#exports.set("default", declaration!);
+    else if (node.type === "ExportAllDeclaration") {
+      this.#reexports.push({ specifier: String(specifier), name: ANY, from: ANY });
+    }
+    const id = child(declaration, "id");
+    if (id && node.type === "ExportNamedDeclaration") this.#exports.set(String(id.name), id);
+    for (const item of children(declaration, "declarations")) {
+      this.#bind(child(item, "id"), [], {}, (target) => {
+        this.#exports.set(String(target.name), target);
+      });
+    }
+    for (const item of children(node, "specifiers")) {
+      const exported = child(item, "exported");
+      const name = String(exported?.name ?? exported?.value);
+      const local = child(item, "local");
+      if (specifier === undefined) {
+        if (local) this.#exports.set(name, local);
+      } else {
+        const from = item?.type === "ExportSpecifier" ? String(local?.name ?? local?.value) : ANY;
+        this.#reexports.push({ specifier: String(specifier), name, from });
+      }
+    }
+  }
+
+  // Values
+
+  /** Read the texts at a path in a value, such as `["*", "src"]` in a list of objects. */
+  #read(node: ASTNode | undefined, path: Path): Texts {
+    if (!node) return NONE;
+    return this.#readOnce(node, `value ${path.join("\0")}`, () => this.#readNode(node, path));
+  }
+
+  #readOnce(node: ASTNode, key: string, read: () => Texts): Texts {
+    let known = this.#known.get(node);
+    if (!known) this.#known.set(node, known = new Map());
+    const found = known.get(key);
+    if (found) return found;
+    const id = `${this.#ids.get(node)} ${key}`;
+    if (this.#active.has(id)) {
+      this.#cycles++;
+      return NONE;
+    }
+    if (++this.#steps > MAX_STEPS || this.#active.size >= MAX_DEPTH) {
+      this.#cycles++;
+      return NOT_KNOWN;
+    }
+    const cycles = this.#cycles;
+    this.#active.add(id);
+    const value = read();
+    this.#active.delete(id);
+    if (cycles === this.#cycles || this.#active.size === 0) known.set(key, value);
+    return value;
+  }
+
+  #readNode(node: ASTNode, path: Path): Texts {
+    switch (node.type) {
+      case "StringLiteral":
+      case "NumericLiteral":
+        return path.length > 0 ? NONE : { texts: new Set([String(node.value)]), sources: [] };
+      case "TemplateLiteral":
+      case "BinaryExpression":
+        return path.length > 0 ? NONE : this.#readJoin(node);
+      case "Identifier":
+        return this.#readName(node, path);
+      case "MemberExpression":
+      case "OptionalMemberExpression":
+        return this.#read(child(node, "object"), [readKey(node, "property"), ...path]);
+      case "ObjectExpression":
+        return this.#readObject(node, path);
+      case "ArrayExpression":
+        return this.#readList(node, path);
+      case "CallExpression":
+        return this.#readCall(node, path);
+      case "NewExpression":
+        return this.#readNew(node, path);
+      default:
+        return this.#readChoice(node, path);
+    }
+  }
+
+  #readChoice(node: ASTNode, path: Path): Texts {
+    switch (node.type) {
+      case "ConditionalExpression":
+        return merge([
+          this.#read(child(node, "consequent"), path),
+          this.#read(child(node, "alternate"), path),
+        ]);
+      case "LogicalExpression":
+        return merge([
+          node.operator === "&&" ? NONE : this.#read(child(node, "left"), path),
+          this.#read(child(node, "right"), path),
+        ]);
+      case "AssignmentExpression":
+        return this.#read(child(node, "right"), path);
+      case "SequenceExpression":
+        return this.#read(children(node, "expressions").at(-1), path);
+      case "AwaitExpression":
+      case "ParenthesizedExpression":
+        return this.#read(child(node, "argument") ?? child(node, "expression"), path);
+      case "NullLiteral":
+      case "BooleanLiteral":
+        return NONE;
+      default:
+        return NOT_KNOWN;
+    }
+  }
+
+  #join(parts: readonly Texts[]): Texts {
+    let texts: string[] = [""];
+    for (const part of parts) {
+      const next: string[] = [];
+      for (const start of texts) {
+        for (const end of part.texts) {
+          if (next.length >= MAX_TEXTS) break;
+          this.#joinedLength += start.length + end.length;
+          next.push(this.#joinedLength > MAX_JOINED_LENGTH ? UNKNOWN : start + end);
+        }
+      }
+      texts = next;
+    }
+    return { texts: new Set(texts), sources: parts.flatMap(({ sources }) => sources) };
+  }
+
+  #readJoin(node: ASTNode): Texts {
+    if (node.type === "BinaryExpression") {
+      if (node.operator !== "+") return NOT_KNOWN;
+      // Long chains are nested on the left.
+      const parts: (ASTNode | undefined)[] = [];
+      let left: ASTNode | undefined = node;
+      while (isType(left, "BinaryExpression") && left.operator === "+") {
+        parts.unshift(child(left, "right"));
+        left = child(left, "left");
+      }
+      return this.#join([left, ...parts].map((part) => this.#readPart(part)));
+    }
+    const values = children(node, "expressions");
+    return this.#join(
+      children(node, "quasis").flatMap((quasi, index) => {
+        const { cooked } = quasi?.value as { cooked?: string };
+        const text = { texts: new Set([cooked ?? UNKNOWN]), sources: [] };
+        return index < values.length ? [text, this.#readPart(values[index])] : [text];
+      }),
+    );
+  }
+
+  /** A part without a text, such as `null`, leaves the rest readable. */
+  #readPart(node: ASTNode | undefined): Texts {
+    const value = this.#read(node, []);
+    return value.texts.size > 0 ? value : { ...NOT_KNOWN, sources: value.sources };
+  }
+
+  #readName(node: ASTNode, path: Path): Texts {
+    const binding = this.#find(node);
+    if (!binding) return NOT_KNOWN;
+    if (binding.imported) {
+      const { specifier, name } = binding.imported;
+      const from = name === ANY ? path : [name, ...path];
+      return { ...NOT_KNOWN, sources: from.length > 0 ? [{ specifier, path: from }] : [] };
+    }
+    return merge(binding.sources.map((source) => {
+      const wanted = [...source.path, ...path];
+      return source.owner
+        ? this.#readParameter(source.owner, source.index!, wanted)
+        : this.#read(source.value, wanted);
+    }));
+  }
+
+  #readObject(node: ASTNode, [key, ...path]: Path): Texts {
+    if (key === undefined) return NOT_KNOWN;
+    return merge(
+      children(node, "properties").map((item) => {
+        if (isType(item, "SpreadElement")) {
+          return this.#read(child(item, "argument"), [key, ...path]);
+        }
+        if (!isType(item, "ObjectProperty") || !matchesKey(key, readKey(item, "key"))) return NONE;
+        return this.#read(child(item, "value"), path);
+      }),
+    );
+  }
+
+  #readList(node: ASTNode, [key, ...path]: Path): Texts {
+    if (key === undefined) return NOT_KNOWN;
+    const items = children(node, "elements");
+    const hasSpread = items.some((item) => isType(item, "SpreadElement"));
+    return merge(items.map((item, index) => {
+      if (isType(item, "SpreadElement")) return this.#read(child(item, "argument"), [ANY, ...path]);
+      return hasSpread || matchesKey(key, String(index)) ? this.#read(item, path) : NONE;
+    }));
+  }
+
+  #readNew(node: ASTNode, path: Path): Texts {
+    const name = this.#readCalled(node);
+    const [list] = children(node, "arguments");
+    if (name === "Set") return this.#read(list, path);
+    return name === "Map" && path.length > 0
+      ? this.#read(list, [ANY, "1", ...path.slice(1)])
+      : NOT_KNOWN;
+  }
+
+  /** The name of the called function: that of a global, an import or a method. */
+  #readCalled(node: ASTNode): string | undefined {
+    const callee = child(node, "callee");
+    if (isType(callee, "MemberExpression")) return readKey(callee, "property");
+    if (!isType(callee, "Identifier")) return undefined;
+    const binding = this.#find(callee);
+    return binding ? binding.imported?.name : String(callee.name);
+  }
+
+  #readCall(node: ASTNode, path: Path): Texts {
+    const callee = child(node, "callee");
+    const called = this.#findFunction(callee);
+    if (called) return this.#readReturned(called, path);
+    const name = this.#readCalled(node);
+    if (name === undefined) return NOT_KNOWN;
+    const values = children(node, "arguments");
+    const object = isType(callee, "MemberExpression") ? child(callee, "object") : undefined;
+    if (isType(object, "Identifier") && !this.#find(object)) {
+      return this.#readStatic(`${object.name}.${name}`, values, path);
+    }
+    if (object) {
+      return this.#readMethod(name, object, values, path) ?? this.#readHook(name, values, path);
+    }
+    return this.#readHook(name, values, path);
+  }
+
+  #readMethod(
+    name: string,
+    object: ASTNode,
+    values: readonly (ASTNode | undefined)[],
+    path: Path,
+  ): Texts | null {
+    if (ITEM_METHODS.has(name)) return this.#read(object, [ANY, ...path]);
+    if (LIST_METHODS.has(name)) {
+      const added = name === "concat" ? values.map((value) => this.#read(value, path)) : [];
+      return merge([this.#read(object, path), ...added]);
+    }
+    if (name !== "map" && name !== "flatMap") return null;
+    const callback = this.#findFunction(values[0]);
+    if (!callback) return NOT_KNOWN;
+    return path.length > 0
+      ? this.#readReturned(callback, name === "map" ? path.slice(1) : path)
+      : NOT_KNOWN;
+  }
+
+  /** Read what a function of the language returns, such as `Object.values(…)`. */
+  #readStatic(name: string, values: readonly (ASTNode | undefined)[], path: Path): Texts {
+    const [value] = values;
+    switch (name) {
+      case "Object.freeze":
+      case "Object.values":
+      case "Array.from":
+        return values.length === 1 ? this.#read(value, path) : NOT_KNOWN;
+      case "Object.keys":
+        return path.length === 1 ? this.#readKeys(value) : NOT_KNOWN;
+      case "Object.entries": {
+        const [, part, ...rest] = path;
+        if (part === undefined) return NOT_KNOWN;
+        return merge([
+          part !== "1" && rest.length === 0 ? this.#readKeys(value) : NONE,
+          part !== "0" ? this.#read(value, [ANY, ...rest]) : NONE,
+        ]);
+      }
+      default:
+        return this.#readHook(name.slice(name.indexOf(".") + 1), values, path);
+    }
+  }
+
+  #readKeys(node: ASTNode | undefined): Texts {
+    const objects = isType(node, "Identifier")
+      ? this.#find(node)?.sources.flatMap(({ value, path }) => path.length === 0 ? [value] : []) ??
+        []
+      : [node];
+    const names = objects.flatMap((object) =>
+      isType(object, "ObjectExpression")
+        ? children(object, "properties").flatMap((item) =>
+          isType(item, "ObjectProperty") ? [readKey(item, "key")] : []
+        )
+        : []
+    ).filter((name) => name !== ANY);
+    return names.length > 0
+      ? { texts: new Set(names.slice(0, MAX_TEXTS)), sources: [] }
+      : NOT_KNOWN;
+  }
+
+  #readHook(name: string, values: readonly (ASTNode | undefined)[], path: Path): Texts {
+    const [value] = values;
+    if (name === "String") return this.#read(value, path);
+    if (name === "useState") return path[0] === "0" ? this.#read(value, path.slice(1)) : NOT_KNOWN;
+    if (name === "useRef") {
+      return path[0] === "current" ? this.#read(value, path.slice(1)) : NOT_KNOWN;
+    }
+    const callback = name === "useMemo" ? this.#findFunction(value) : undefined;
+    return callback ? this.#readReturned(callback, path) : NOT_KNOWN;
+  }
+
+  // Functions
+
+  #findFunction(node: ASTNode | undefined, wrappers = 0): ASTNode | undefined {
+    if (!node || wrappers > MAX_WRAPPERS) return undefined;
+    if (isFunction(node)) return node;
+    if (node.type === "Identifier") {
+      const sources = this.#find(node)?.sources ?? [];
+      const [source] = sources;
+      return sources.length === 1 && source!.value && source!.path.length === 0
+        ? this.#findFunction(source!.value, wrappers + 1)
+        : undefined;
+    }
+    return this.#isWrapper(node)
+      ? this.#findFunction(children(node, "arguments")[0], wrappers + 1)
+      : undefined;
+  }
+
+  /** Whether a call returns the function it gets, also with a name that the compiler adds. */
+  #isWrapper(node: ASTNode): boolean {
+    if (node.type !== "CallExpression") return false;
+    if (FUNCTION_WRAPPERS.has(this.#readCalled(node) ?? "")) return true;
+    const values = children(node, "arguments");
+    return values.length === 2 && isFunction(values[0]) && isType(values[1], "StringLiteral");
+  }
+
+  #readReturned(node: ASTNode, path: Path): Texts {
+    const body = child(node, "body");
+    if (!isType(body, "BlockStatement")) return this.#read(body, path);
+    return merge((this.#returns.get(node) ?? []).map((value) => this.#read(value, path)));
+  }
+
+  #readParameter(owner: ASTNode, index: number, path: Path): Texts {
+    return this.#readOnce(owner, `parameter ${index} ${path.join("\0")}`, () => {
+      let value = owner;
+      let parent = this.#parents.get(value);
+      while (parent && this.#isWrapper(parent) && children(parent, "arguments")[0] === value) {
+        value = parent;
+        parent = this.#parents.get(value);
+      }
+      const names = isType(owner, "FunctionDeclaration")
+        ? [child(owner, "id")]
+        : isType(parent, "VariableDeclarator", "AssignmentExpression")
+        ? [child(parent, "id") ?? child(parent, "left")]
+        : [];
+      const uses = [
+        value,
+        ...names.flatMap((name) =>
+          isType(name, "Identifier") ? this.#find(name)?.references ?? [] : []
+        ),
+      ];
+      const passed = merge(uses.map((use) => this.#readPassed(use, index, path)));
+      return passed.texts.size + passed.sources.length > 0 ? passed : NOT_KNOWN;
+    });
+  }
+
+  /** Read what a use of a function passes to one of its parameters. */
+  #readPassed(use: ASTNode, index: number, path: Path): Texts {
+    const parent = this.#parents.get(use);
+    if (isType(parent, "ExportDefaultDeclaration", "ExportSpecifier")) {
+      const isPage = index === 0 && this.#exports.get("default") === use;
+      return isPage ? this.#readPageData(path) : NONE;
+    }
+    if (!isType(parent, "CallExpression")) return NONE;
+    const values = children(parent, "arguments");
+    if (parent.callee === use) return this.#read(values[index], path);
+    if (index !== 0 || values[0] !== use) return NONE;
+    const name = this.#readCalled(parent) ?? "";
+    if (ELEMENT_FACTORIES.has(name)) return this.#read(values[1], path);
+    const callee = child(parent, "callee");
+    return ITEM_CALLBACKS.has(name) && isType(callee, "MemberExpression")
+      ? this.#read(child(callee, "object"), [ANY, ...path])
+      : NONE;
+  }
+
+  /** The data functions of a page return its props. */
+  #readPageData(path: Path): Texts {
+    return merge(SERVER_ONLY_EXPORTS.map((name) => {
+      const load = this.#findFunction(this.#exports.get(name));
+      return load ? this.#readReturned(load, ["props", ...path]) : NONE;
+    }));
+  }
+
+  // Scripts
+
+  #readScripts(): Texts {
+    const scripts = this.#calls.flatMap((call) => this.#readElement(call));
+    for (const { left, right } of this.#assignments) {
+      const target = left as ASTNode;
+      if (
+        isType(target, "MemberExpression") && this.#isScript(child(target, "object")) &&
+        /^(?:textContent|innerHTML|innerText|text)$/.test(readKey(target, "property"))
+      ) scripts.push(this.#toScript(this.#read(right as ASTNode, [])));
+    }
+    const content = ["scripts", ANY, "content"];
+    const metadata = this.#exports.get("metadata");
+    const generate = this.#findFunction(this.#exports.get("generateMetadata"));
+    if (metadata) scripts.push(this.#toScript(this.#read(metadata, content)));
+    if (generate) scripts.push(this.#toScript(this.#readReturned(generate, content)));
+    return merge(scripts);
+  }
+
+  #readElement(call: ASTNode): Texts[] {
+    if (!ELEMENT_FACTORIES.has(this.#readCalled(call) ?? "")) return [];
+    const [element, props, ...items] = children(call, "arguments");
+    const html = this.#read(props, ["dangerouslySetInnerHTML", "__html"]);
+    if (!isType(element, "StringLiteral") || element.value !== "script") {
+      return [...html.texts].some((text) => text.includes("<script")) ? [html] : [];
+    }
+    const types = [...this.#read(props, ["type"]).texts];
+    if (types.length > 0 && !types.some((type) => MODULE_SCRIPT_TYPE.test(type))) return [];
+    return [
+      html,
+      this.#read(props, ["children"]),
+      this.#read(props, ["children", ANY]),
+      ...items.map((item) => this.#read(item, [])),
+    ].map((text) => this.#toScript(text));
+  }
+
+  #toScript({ texts, sources }: Texts): Texts {
+    const scripts = [...texts].filter((text) => text !== UNKNOWN).map(toScript);
+    return { texts: new Set(scripts), sources };
+  }
+
+  /** Whether a name stands for `document.createElement("script")`. */
+  #isScript(node: ASTNode | undefined): boolean {
+    if (!isType(node, "Identifier")) return false;
+    return this.#find(node)?.sources.some(({ value }) =>
+      isType(value, "CallExpression") && this.#readCalled(value) === "createElement" &&
+      children(value, "arguments")[0]?.value === "script"
+    ) ?? false;
   }
 }
 
-/** Create a function that finds the paths that flow into an expression of the code. */
-export function createPathReader(code: string): (range: Range) => readonly string[] {
-  let values: PathValues | undefined;
-  return (range) => (values ??= new PathValues(code)).read(range);
+export function toScript(text: string): string {
+  return `<script type="module">${text}</script>`;
+}
+
+/** Read the texts at a path in a JSON file. The path starts with the name of the import. */
+export function readJsonTexts(source: string, path: Path): string[] {
+  let values: unknown[];
+  try {
+    values = [JSON.parse(source.replace(/^\uFEFF/, ""))];
+  } catch {
+    return []; // Such a file cannot be imported.
+  }
+  for (const key of path[0] === "default" ? path.slice(1) : path) {
+    values = values.flatMap((value) => {
+      if (value === null || typeof value !== "object") return [];
+      if (key === ANY) return Object.values(value);
+      return Object.hasOwn(value, key) ? [(value as Record<string, unknown>)[key]] : [];
+    });
+  }
+  return values.filter((value) => typeof value === "string").slice(0, MAX_TEXTS);
 }
