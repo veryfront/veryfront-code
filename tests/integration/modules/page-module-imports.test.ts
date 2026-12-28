@@ -32,6 +32,7 @@ import {
 import { serveModule } from "#veryfront/modules/server/module-server.ts";
 import { parseImports } from "#veryfront/transforms/esm/lexer.ts";
 import { compileContent } from "#veryfront/transforms/mdx/compiler/index.ts";
+import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import { VERSION } from "#veryfront/utils/version.ts";
 import { FakeTime } from "#std/testing/time";
 import { getReleaseManifestForPage } from "#veryfront/modules/server/project-browser-modules.ts";
@@ -160,7 +161,7 @@ describe("modules that pages import", () => {
       "pages/index.tsx": `import { a } from "../lib/a"; export default () => a;`,
       "lib/a.ts": `export const a = "MARK_A";`,
     };
-    const dir = await Deno.realPath(await Deno.makeTempDir({ prefix: "vf-page-imports-" }));
+    const dir = await Deno.realPath(await makeTempDir({ prefix: "vf-page-imports-" }));
     try {
       for (const [path, content] of Object.entries(files)) {
         await Deno.mkdir(`${dir}/${path}`.replace(/\/[^/]+$/, ""), { recursive: true });

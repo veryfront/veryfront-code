@@ -34,6 +34,10 @@ import {
   ESBUILD_SUPPORTED_FEATURES,
   getLoaderFromPath,
 } from "#veryfront/transforms/esm/transform-utils.ts";
+import {
+  extractFrontmatter,
+  isFrontmatterSyntaxError,
+} from "#veryfront/transforms/mdx/compiler/frontmatter-extractor.ts";
 import { compileContent } from "#veryfront/transforms/mdx/compiler/index.ts";
 import {
   SERVER_ONLY_EXPORTS,
@@ -79,7 +83,6 @@ const MODULE_PATH_STRING = /(["'`])((?:\.{1,2}|@)?\/[^"'`$\\\n]{1,500})\1/g;
 /** `import(`, `import.meta` or either with a comment or space in between. */
 const IMPORT_EXPRESSION = /\bimport\s*[(./]/;
 const MDX_FRONTMATTER = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---[^\S\n]*(?:\n|$)/;
-const FRONTMATTER_LAYOUT = /^["']?layout["']?\s*:\s*(?:"([^"]+)"|'([^']+)'|([^\s#"']+))/m;
 const MDX_STATEMENT = /^(?:import|export)\b/;
 const LAYOUT_EXTENSIONS = ["mdx", "md", "tsx", "jsx", "ts", "js"];
 const LAYOUT_FILE = /(?:^|\/)layout\.(?:mdx|md|tsx|jsx|ts|js)$/;
@@ -405,7 +408,7 @@ function applyServerAlias(alias: ServerAlias, specifier: string): string | null 
   if (end !== undefined) {
     if (!specifier.startsWith(start) || !specifier.endsWith(end)) return null;
     const rest = specifier.slice(start.length, specifier.length - end.length);
-    return alias.target.replace("*", () => rest);
+    return alias.target.replaceAll("*", () => rest);
   }
   if (specifier === alias.key) return alias.target;
   return alias.key.endsWith("/") && specifier.startsWith(alias.key)
@@ -458,9 +461,14 @@ function namedLayoutPaths(name: string, paths: ReadonlySet<string>): string[] {
 async function readPageLayout(source: string, path: string): Promise<string | null> {
   if (!/\blayout\b/.test(source)) return null;
   if (/\.mdx?$/.test(path)) {
-    const frontmatter = MDX_FRONTMATTER.exec(source)?.[1] ?? "";
-    return FRONTMATTER_LAYOUT.exec(frontmatter)
-      ?.slice(1).find(Boolean) ?? null;
+    try {
+      const { layout } = extractFrontmatter(source).frontmatter;
+      return typeof layout === "string" ? layout.trim() : null;
+    } catch (error) {
+      // The page can't be rendered either.
+      if (isFrontmatterSyntaxError(error)) return null;
+      throw error;
+    }
   }
   const { extractTsxLayoutSignal } = await import(
     "#veryfront/rendering/layouts/layout-collector.ts"

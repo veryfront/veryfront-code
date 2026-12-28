@@ -52,7 +52,7 @@ interface CacheEntry {
 interface SourceListing {
   getAllSourceFiles?: (
     options?: { waitForWarmup?: boolean },
-  ) => Promise<Array<{ path: string }>> | Array<{ path: string }>;
+  ) => Promise<Array<{ path: string; content?: string }>>;
 }
 
 const cache = new LRUCache<string, CacheEntry>({ maxEntries: MAX_CACHED_PROJECTS });
@@ -66,7 +66,10 @@ const manifests = new WeakMap<
   WeakMap<BrowserModules, ReleaseAssetManifest>
 >();
 
-async function listProjectFiles(scope: BrowserModuleScope): Promise<Set<string>> {
+/** List every project file, with its content when the listing already holds it. */
+async function listProjectFiles(
+  scope: BrowserModuleScope,
+): Promise<Map<string, string | undefined>> {
   const { adapter, projectDir } = scope;
   const fs = adapter.fs as { getUnderlyingAdapter?: () => unknown };
   const listing = typeof fs.getUnderlyingAdapter === "function"
@@ -74,15 +77,15 @@ async function listProjectFiles(scope: BrowserModuleScope): Promise<Set<string>>
     : null;
   if (typeof listing?.getAllSourceFiles === "function") {
     const files = await listing.getAllSourceFiles({ waitForWarmup: true });
-    return new Set(files.map((file) => file.path.replace(/^\/+/, "")));
+    return new Map(files.map((file) => [file.path.replace(/^\/+/, ""), file.content]));
   }
 
-  const paths = new Set<string>();
+  const paths = new Map<string, undefined>();
   const walk = async (directory: string): Promise<void> => {
     for await (const entry of adapter.fs.readDir(join(projectDir, directory))) {
       if (entry.name.startsWith(".")) continue;
       const path = directory ? `${directory}/${entry.name}` : entry.name;
-      if (entry.isFile) paths.add(path);
+      if (entry.isFile) paths.set(path, undefined);
       else if (entry.isDirectory && !SKIPPED_DIRECTORIES.has(entry.name)) await walk(path);
     }
   };
@@ -95,15 +98,17 @@ async function collect(scope: BrowserModuleScope): Promise<CacheEntry | null> {
   const startedAt = Date.now();
   try {
     const { fs } = scope.adapter;
-    const paths = await listProjectFiles(scope);
-    if (paths.size === 0) return null;
+    const files = await listProjectFiles(scope);
+    if (files.size === 0) return null;
     const sources: BrowserModuleSources = {
-      paths,
-      read: (path) =>
-        readServableModuleSource(
-          fs.readFileBytesWithinLimit?.bind(fs),
-          join(scope.projectDir, path),
-        ),
+      paths: new Set(files.keys()),
+      // A hosted listing holds every file. Reading them again costs one request per file.
+      read: async (path) =>
+        files.get(path) ??
+          await readServableModuleSource(
+            fs.readFileBytesWithinLimit?.bind(fs),
+            join(scope.projectDir, path),
+          ),
     };
     const modules = await collectBrowserModules({
       sources,
@@ -115,7 +120,7 @@ async function collect(scope: BrowserModuleScope): Promise<CacheEntry | null> {
     logger.debug("Collected browser modules", {
       projectId: scope.projectId,
       releaseId: scope.releaseId,
-      files: paths.size,
+      files: files.size,
       modules: modules.paths.size,
       durationMs: Date.now() - startedAt,
     });

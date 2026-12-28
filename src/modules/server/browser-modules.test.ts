@@ -67,6 +67,25 @@ describe("browser modules", () => {
     assertEquals(await collectPaths(files), ["app/page.tsx", ...listed]);
   });
 
+  it("reads the layout of a page as the renderer does", async () => {
+    for (
+      const [layout, isListed] of [
+        ["layout: Main", true],
+        [`"layout": "Main" # Default`, true],
+        ["layout: >-\n  Main", true],
+        [`layout: "M\\x61in"`, true],
+        ["layout: false", false],
+        ["layout: [Main", false],
+      ] as const
+    ) {
+      const paths = await collectPaths({
+        "pages/index.md": `---\n${layout}\n---\n# Title`,
+        "layouts/Main.tsx": `export default () => null;`,
+      });
+      assertEquals([layout, paths.includes("layouts/Main.tsx")], [layout, isListed]);
+    }
+  });
+
   it("ignores addresses that name no file", async () => {
     assertEquals(
       await collectPaths({
@@ -461,6 +480,33 @@ describe("browser modules", () => {
       "pages/index.tsx",
       "pages/lazy.tsx",
     ]);
+  });
+
+  it("reads no file that the project listing already holds", async () => {
+    const files = [
+      { path: "pages/index.tsx", content: `import "../lib/a"; import "../lib/b";` },
+      { path: "lib/a.ts", content: `export {};` },
+      { path: "lib/b.ts" },
+      { path: "lib/c.ts", content: "" },
+    ];
+    const reads: string[] = [];
+    const adapter = {
+      ...denoAdapter,
+      fs: {
+        readFileBytesWithinLimit: (path: string) => {
+          reads.push(path);
+          return Promise.resolve(encode(`import "./c";`));
+        },
+        getUnderlyingAdapter: () => ({ getAllSourceFiles: () => Promise.resolve(files) }),
+      },
+    } as unknown as typeof denoAdapter;
+    const modules = await getBrowserModules({
+      adapter,
+      projectDir: "/project",
+      projectId: "listed",
+    });
+    assertEquals([...modules!.paths].sort(), files.map(({ path }) => path).sort());
+    assertEquals(reads, ["/project/lib/b.ts"]);
   });
 
   it("lists the files again when the request that started the list fails", async () => {
