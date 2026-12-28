@@ -680,6 +680,31 @@ describe(
       );
     });
 
+    it("uses canonical module URLs for project aliases in RSC browser modules", async () => {
+      const adapter = createMockAdapter();
+      const entryPath = "/project/app/page.tsx";
+      adapter.fs.files.set(
+        entryPath,
+        `"use client";
+import { init } from "@/lib/i18n.ts";
+import Strict from "@/lib/strict.tsx";
+init();
+export default Strict;`,
+      );
+      for (const key of ["off", "on:54uvgwr2ih7p"]) {
+        const bundle = await bundleBrowserModuleWithMetadata(entryPath, {
+          adapter,
+          projectDir: "/project",
+          dependencyPinningCacheKey: key,
+          dependencyPinningDependencies: {},
+        });
+        const prefix = key === "off" ? "/_vf_modules/" : "/_vf_modules/_pins/on%3A54uvgwr2ih7p/";
+        assertStringIncludes(bundle.source, `from "${prefix}lib/i18n.js"`);
+        assertStringIncludes(bundle.source, `from "${prefix}lib/strict.js"`);
+        assertEquals(bundle.source.includes('from "@/'), false);
+      }
+    });
+
     it("accepts top-level await in browser modules", async () => {
       const projectDir = "/project";
       const entryPath = `${projectDir}/app/Counter.tsx`;
