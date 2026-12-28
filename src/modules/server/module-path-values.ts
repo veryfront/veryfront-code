@@ -36,6 +36,9 @@ const MAX_DEPTH = 100;
 const MAX_ADDRESSES = 10_000;
 const MAX_JOINED_LENGTH = 20_000_000;
 const MAX_WRAPPERS = 5;
+/** Methods such as `trim` are only run on a few short texts. */
+const MAX_METHOD_TEXTS = 100;
+const MAX_METHOD_TEXT = 200;
 /** How many calls inside each other are told apart. */
 const MAX_CALL_DEPTH = 5;
 /** How many picked rows, such as `rows[index]`, are told apart for one value. */
@@ -220,6 +223,12 @@ interface States {
 /** The calls that a text is read for, each inside the next one. */
 type Callers = readonly FunctionCall[];
 
+/**
+ * What a call leaves of the name of a file. The file does not show a passed or an open one.
+ * A passed one comes from the call or from an event. A blank one is empty or left out.
+ */
+type Name = "passed" | "open" | "fixed" | "blank";
+
 /** The parts of an object or a list. */
 interface Items {
   all: readonly ASTNode[];
@@ -310,6 +319,10 @@ function isLeftOut(node: ASTNode): boolean {
     : isType(node, "BooleanLiteral") && node.value === false;
 }
 
+function isEmptyList(node: ASTNode): boolean {
+  return isType(node, "ArrayExpression") && children(node, "elements").length === 0;
+}
+
 function isJoin(node: ASTNode | undefined): boolean {
   return isType(node, "TemplateLiteral") ||
     (isType(node, "BinaryExpression") && node.operator === "+");
@@ -375,6 +388,22 @@ function findChoices(parts: readonly Texts[]): Texts[] {
 
 function isMissing({ texts, sources, canBeEmpty }: Texts): boolean {
   return texts.size + sources.length === 0 && canBeEmpty === true;
+}
+
+function callTextMethod(
+  text: string,
+  name: string,
+  values: readonly (ASTNode | undefined)[],
+): string | null {
+  const method: unknown = Reflect.get(String.prototype, name);
+  try {
+    const result: unknown = typeof method === "function"
+      ? Reflect.apply(method, text, values.map((item) => item?.value))
+      : null;
+    return typeof result === "string" ? result : null;
+  } catch {
+    return null; // Such as `normalize("x")`.
+  }
 }
 
 /** Whether a value is empty or left out. */
@@ -475,6 +504,8 @@ export class CodeValues {
   readonly #methodCalls = new Map<Binding, Map<string, ASTNode[]>>();
   readonly #joinOwners = new Map<ASTNode, readonly ASTNode[]>();
   readonly #passedOwners = new Map<ASTNode, readonly ASTNode[]>();
+  readonly #judged = new Map<ASTNode, Map<number, Name>>();
+  #judging = 0;
   #callers = 0;
   #fixedTexts = 0;
   #context: CallContext | null = null;
@@ -558,27 +589,70 @@ export class CodeValues {
     for (const join of this.#joins) {
       if (this.#isDataCode(join)) continue;
       const parts = this.#listVariables(join);
-      passed.add(this.#inlineTexts(join, []));
+      passed.add(this.#inlineTexts(join, this.#listFixedParts(join, [])));
       if (passed.size > MAX_ADDRESSES) break;
       for (const calls of this.#listCallers(parts.flatMap((part) => this.#listOwners(part)))) {
         length += join.end! - join.start!;
         if (length > MAX_JOINED_LENGTH) break;
-        passed.add(this.#inlineTexts(join, calls));
+        for (const text of this.#inlineNames(join, calls)) passed.add(text);
       }
     }
     passed.delete("");
     return [...passed];
   }
 
+  /** Write what a call passes into an address, once for each name that it can choose. */
+  #inlineNames(join: ASTNode, calls: Callers): string[] {
+    const context = this.#getInnerContext(calls);
+    if (!context) return [];
+    const fixed = this.#listFixedParts(join, calls);
+    const nodes = new Set(fixed.map(([node]) => node));
+    const names = this.#listNames(join, nodes);
+    const outer = this.#context;
+    this.#context = context;
+    try {
+      const found = names.map((name) => this.#judge(name));
+      if (names.length === 0 || found.includes("passed") || found.includes("open")) {
+        const hasBlank = found.includes("blank") || fixed.some(([, text]) => text === "");
+        const isLeftOut = hasBlank && this.#judgeInputs(join) === "blank";
+        return isLeftOut ? [] : [this.#inlineTexts(join, fixed)];
+      }
+      const texts = names.map((name) =>
+        name
+          ? [...this.#read(name, []).texts].filter((text) =>
+            !text.includes(UNKNOWN) && ADDRESS_PART.test(text)
+          )
+          : []
+      );
+      // Two choices can belong together, so that some pairs of them never load.
+      if (texts.filter((choice) => choice.length !== 1).length > 1) return [];
+      const count = Math.max(...texts.map((choice) => choice.length));
+      return Array.from({ length: count }, (_, index) => {
+        const chosen = names.map((name, at): [ASTNode, string | undefined] => [
+          name!,
+          texts[at]!.length === 1 ? texts[at]![0] : texts[at]![index],
+        ]);
+        return this.#inlineTexts(join, [...fixed, ...chosen]);
+      });
+    } finally {
+      this.#context = outer;
+    }
+  }
+
+  #getInnerContext(calls: Callers): CallContext | null {
+    let context: CallContext | null = null;
+    for (const call of calls.toReversed()) {
+      context = this.#getContext(call, context);
+      if (!context) return null;
+    }
+    return context;
+  }
+
   /** Write fixed texts into an address. Empty when there are none, or it is no address. */
-  #inlineTexts(join: ASTNode, calls: Callers): string {
+  #inlineTexts(join: ASTNode, fixed: readonly [ASTNode, string | undefined][]): string {
     let inlined = "";
     let end = join.start ?? 0;
-    const fixed = this.#listFixedParts(join, calls);
-    if (calls.length > 0 && !this.#needsFolder(join, calls, new Set(fixed.map(([node]) => node)))) {
-      return "";
-    }
-    for (const [node, text] of fixed) {
+    for (const [node, text] of fixed.toSorted(([a], [b]) => a.start! - b.start!)) {
       if (text === undefined) return ""; // The code does not load anything without this part.
       const isInTemplate = isType(this.#parents.get(node), "TemplateLiteral");
       const start = node.start! - (isInTemplate ? 2 : 0); // `${`
@@ -591,45 +665,173 @@ export class CodeValues {
     return address.includes("/_vf_modules/") ? address : "";
   }
 
-  /** Whether some calls leave the name of the file open, so that any file of a folder can load. */
-  #needsFolder(join: ASTNode, calls: Callers, fixed: ReadonlySet<ASTNode>): boolean {
-    let context: CallContext | null = null;
-    for (const call of calls.toReversed()) {
-      context = this.#getContext(call, context);
-      if (!context) return false;
+  /** List the parts of an address before its query that are not fixed. */
+  #listNames(join: ASTNode, fixed: ReadonlySet<ASTNode>): (ASTNode | undefined)[] {
+    const parts = this.#listLeaves(join, fixed);
+    const end = parts.findIndex((part) => typeof part === "string" && /[?#]/.test(part));
+    return parts.slice(0, end < 0 ? undefined : end)
+      .filter((part) =>
+        typeof part !== "string" && !(part && fixed.has(part))
+      ) as (ASTNode | undefined)[];
+  }
+
+  /** Judge a part of an address for one call. */
+  #judge(node: ASTNode | undefined): Name {
+    if (!node) return "fixed";
+    return this.#judgeOnce(node, () => this.#judgeValue(node));
+  }
+
+  #judgeOnce(node: ASTNode, judge: () => Name): Name {
+    const key = this.#context?.id ?? 0;
+    let known = this.#judged.get(node);
+    if (!known) this.#judged.set(node, known = new Map());
+    let name = known.get(key);
+    if (!name) {
+      if (++this.#steps > MAX_STEPS || this.#judging >= MAX_DEPTH) return "blank";
+      known.set(key, "blank"); // A value can use itself.
+      this.#judging++;
+      name = judge();
+      this.#judging--;
+      known.set(key, name);
     }
-    let isFixed = true;
-    for (const part of this.#listLeaves(join, fixed)) {
-      if (typeof part === "string") {
-        if (/[?#]/.test(part)) break;
-        continue;
-      }
-      if (part && fixed.has(part)) continue;
-      isFixed = false;
-      const outer = this.#context;
-      this.#context = context;
-      try {
-        if (this.#isOpenName(part)) return true;
-      } finally {
-        this.#context = outer;
-      }
-    }
-    return isFixed;
+    return name;
+  }
+
+  #judgeValue(node: ASTNode): Name {
+    const value = this.#read(node, []);
+    if (isBlank(value) || isEmptyList(node) || this.#steps > MAX_STEPS) return "blank";
+    if (!isOpen(value)) return "fixed";
+    const binding = isType(node, "Identifier") ? this.#find(node) : undefined;
+    const hook = binding && this.#findStateHook(binding);
+    if (hook) return this.#judgeState(hook);
+    const choices = this.#listChoices(node);
+    return choices ? this.#judgeAll(choices) : this.#judgeInputs(node);
+  }
+
+  #judgeAll(nodes: readonly (ASTNode | undefined)[]): Name {
+    const found = new Set(nodes.map((node) => this.#judge(node)));
+    const name = (["passed", "open", "fixed"] as const).find((name) => found.has(name));
+    return name ?? "blank";
+  }
+
+  /** Find `useState(…)` for `name` in `const [name, setName] = useState(…)`. */
+  #findStateHook({ sources: [source, other] }: Binding): ASTNode | undefined {
+    const hook = source?.value;
+    const isState = !other && !source?.owner && source?.path[0] === "0" && isCall(hook) &&
+      /^use(?:State|Reducer)$/.test(this.#readCalled(hook) ?? "");
+    return isState ? hook : undefined;
+  }
+
+  /** Judge the first value of a state and those that it is set to. */
+  #judgeState(hook: ASTNode): Name {
+    const { own, updates, isKnown } = this.#listStates(hook);
+    return isKnown ? this.#judgeOnce(hook, () => this.#judgeAll([...own, ...updates])) : "passed";
   }
 
   /**
-   * Whether an expression can be a name that the file does not show. `slug(name)` cannot
-   * when `name` is left out.
+   * Judge a value by the parameters it is made of, whatever the code does with them. It is
+   * blank when the call leaves out one of them and passes nothing unknown for the others.
    */
-  #isOpenName(node: ASTNode | undefined, depth = 0): boolean {
-    if (!node || depth > MAX_DEPTH) return false;
-    const value = this.#read(node, []);
-    if (this.#steps > MAX_STEPS || !isOpen(value)) return false;
-    const choices = this.#listChoices(node);
-    if (choices) return choices.some((choice) => this.#isOpenName(choice, depth + 1));
-    const inputs = this.#listInputs(node).map((input) => this.#read(input, []));
-    if (inputs.length === 0) return true;
-    return !isBlank(inputs[0]!) && (inputs.some(isOpen) || !inputs.some(isBlank));
+  #judgeInputs(node: ASTNode): Name {
+    let name: Name = "open";
+    const seen = new Set<ASTNode | Binding>();
+    const nodes = [...eachChild(node)];
+    if (isType(node, "Identifier")) nodes.push(node);
+    for (let next = nodes.pop(); next; next = nodes.pop()) {
+      if (seen.has(next)) continue;
+      if (++this.#steps > MAX_STEPS) return "blank";
+      seen.add(next);
+      const binding = this.#findInput(next);
+      const input = this.#judgeInput(next, binding);
+      if (input === "passed") return input;
+      if (input === "blank") name = input;
+      if (input) continue;
+      nodes.push(...eachChild(next));
+      if (!binding || seen.has(binding)) continue;
+      seen.add(binding);
+      nodes.push(...this.#listOrigins(binding));
+    }
+    return name;
+  }
+
+  /** Find the binding of a name that belongs to a function. */
+  #findInput(node: ASTNode): Binding | undefined {
+    const binding = isType(node, "Identifier") && this.#isUse(node) ? this.#find(node) : undefined;
+    return binding?.isShared ? undefined : binding;
+  }
+
+  /** Judge a choice, a state or a parameter. Undefined for a value that has its own inputs. */
+  #judgeInput(node: ASTNode, binding: Binding | undefined): Name | undefined {
+    if (isType(node, "ConditionalExpression", "LogicalExpression")) {
+      return this.#judgeAll(this.#listChoices(node)!);
+    }
+    if (!binding) return undefined;
+    const hook = this.#findStateHook(binding);
+    if (hook) return this.#judgeState(hook);
+    const source = binding.sources.find(({ owner }) => owner);
+    return source && this.#judgeParameter(node, source);
+  }
+
+  #judgeParameter(node: ASTNode, source: ValueSource): Name | undefined {
+    const member = this.#findMember(node);
+    const values = [node, member].map((part) => this.#read(part, []));
+    if (values.some(isBlank)) return "blank";
+    if (!isOpen(values[1]!)) return "fixed";
+    let context = this.#context;
+    while (context && context.call.owner !== source.owner) context = context.parent;
+    if (context) return this.#judgePassed(member, source, context);
+    // The items of a list depend on the list.
+    return this.#findCalls(source.owner!).some((call) => call.list) ? undefined : "passed";
+  }
+
+  /** Judge what a call passes for a parameter. */
+  #judgePassed(node: ASTNode, source: ValueSource, { call, parent }: CallContext): Name {
+    const value = this.#findFixedArgument(node, source, call);
+    if (!value) return value === undefined ? "blank" : "passed";
+    const outer = this.#context;
+    this.#context = parent;
+    try {
+      const name = this.#judge(value);
+      return name === "open" ? "passed" : name;
+    } finally {
+      this.#context = outer;
+    }
+  }
+
+  /** Find `item.meta.file` for `item`, without the method in `item.file.trim()`. */
+  #findMember(node: ASTNode): ASTNode {
+    const member = this.#parents.get(node);
+    if (!isMember(member) || member.object !== node) return node;
+    const user = this.#parents.get(member);
+    return isCall(user) && user.callee === member ? node : this.#findMember(member);
+  }
+
+  /** List the values that a name gets, also later, and the lists whose items it stands for. */
+  #listOrigins(binding: Binding): ASTNode[] {
+    const values = binding.sources.flatMap(({ value, owner }) => {
+      const list = owner && this.#findCalls(owner).find((call) => call.list)?.list;
+      return [value, list].filter((item) => item !== undefined);
+    });
+    return [...values, ...binding.references.flatMap((use) => this.#listChanges(use))];
+  }
+
+  /** List what code puts into a name later: `name += file`, `list.push(file)`, `for (name of files)`. */
+  #listChanges(use: ASTNode): ASTNode[] {
+    let node = use;
+    let parent = this.#parents.get(node);
+    while (isMember(parent) && parent.object === node) {
+      node = parent;
+      parent = this.#parents.get(node);
+    }
+    if (!parent) return [];
+    if (parent.left === node && parent.right) return [child(parent, "right")!];
+    if (!isCall(parent)) return [];
+    const isOwn = parent.callee === node && node !== use;
+    const isTarget = children(parent, "arguments")[0] === node &&
+      this.#readCalled(parent) === "assign";
+    return isOwn || isTarget
+      ? children(parent, "arguments").filter((value) => value !== undefined)
+      : [];
   }
 
   /** List what an expression can stand for. */
@@ -642,39 +844,10 @@ export class CodeValues {
         ? [child(node, "right")]
         : [child(node, "left"), child(node, "right")];
     }
-    const value = isType(node, "Identifier") && !this.#find(node)?.isChanged
-      ? this.#findValue(node)
-      : undefined;
+    const binding = isType(node, "Identifier") ? this.#find(node) : undefined;
+    if (!binding || binding.isChanged) return undefined;
+    const value = this.#findValue(node);
     return value && [value];
-  }
-
-  /** List the values that an expression is made of, without the functions it calls. */
-  #listInputs(node: ASTNode): ASTNode[] {
-    if (isCall(node)) {
-      const callee = child(node, "callee");
-      const object = isMember(callee) ? child(callee, "object") : undefined;
-      const parts = [this.#isToolbox(object) ? undefined : object, ...children(node, "arguments")];
-      return parts.flatMap((part) => part ? this.#listInputs(part) : []);
-    }
-    if (isMember(node)) {
-      const key = node.computed ? child(node, "property") : undefined;
-      const keys = key ? this.#listInputs(key) : [];
-      return [
-        ...keys,
-        ...(this.#findRoot(node) ? [node] : this.#listInputs(child(node, "object")!)),
-      ];
-    }
-    if (isType(node, "Identifier", "LogicalExpression", "ConditionalExpression")) return [node];
-    if (isType(node, "ObjectProperty")) return this.#listInputs(child(node, "value")!);
-    if (isFunction(node)) return this.#listInputs(child(node, "body")!);
-    return [...eachChild(node)].flatMap((part) => this.#listInputs(part));
-  }
-
-  /** Whether this names functions, such as `Math` or an import, and no value. */
-  #isToolbox(node: ASTNode | undefined): boolean {
-    if (!isType(node, "Identifier")) return false;
-    const binding = this.#find(node);
-    return !binding || !!binding.imported || isType(this.#findValue(node), "ObjectExpression");
   }
 
   /** List the parts of an address, also of the joined texts in it that are not fixed. */
@@ -734,7 +907,7 @@ export class CodeValues {
       const name = child(this.#parents.get(object), "id");
       const { named, unnamed } = this.#listItems(object);
       const isReplaced = named.get(key)?.at(-1) !== item ||
-        (unnamed.at(-1)?.start ?? 0) > item.start!;
+        unnamed.some((other) => other.start! > item.start!);
       const value = child(item, "value");
       const isChanged = isType(value, "Identifier") && this.#find(value)?.sources.length !== 1;
       const isOwn = this.#findValue(name) === object && this.#onlyReadsItself(object);
@@ -906,7 +1079,10 @@ export class CodeValues {
     }
     if (!isCall(node)) return undefined;
     const callee = child(node, "callee");
-    if (isMember(callee)) return child(callee, "object");
+    if (isMember(callee)) {
+      const canAdd = /^(?:concat|pad(?:Start|End))$/.test(readKey(callee, "property"));
+      return canAdd ? undefined : child(callee, "object");
+    }
     return this.#isTextFunction(callee) ? children(node, "arguments")[0] : undefined;
   }
 
@@ -1589,6 +1765,9 @@ export class CodeValues {
     const object = child(node, "object");
     const key = readKey(node, "property");
     if (key !== ANY) return this.#read(object, [key, ...path]);
+    const only = this.#readOnlyKey(node);
+    if (only === null) return EMPTY;
+    if (only !== undefined) return this.#read(object, [only, ...path]);
     const pick = this.#findSamePick(node);
     for (let fixed = this.#fixedPick; fixed; fixed = fixed.parent) {
       if (fixed.node !== pick) continue;
@@ -1597,6 +1776,16 @@ export class CodeValues {
     const value = this.#read(object, [ANY, ...path]);
     const own = { ...NONE, picks: [{ node: pick, object, context: this.#context }] };
     return { ...value, picks: mergePicks([own, value]) };
+  }
+
+  /** Read the key of `NAMES[key]` when it can only be one fixed text. Null when it is left out. */
+  #readOnlyKey(node: ASTNode): string | null | undefined {
+    const value = this.#read(child(node, "property"), []);
+    if (isMissing(value)) return null;
+    const { texts, sources, canBeEmpty } = value;
+    const [key, other] = texts;
+    const isOnly = other === undefined && sources.length === 0 && !canBeEmpty;
+    return isOnly && key !== undefined && /^\w*$/.test(key) ? key : undefined;
   }
 
   /** Two uses of `rows[index]` pick the same row. */
@@ -1946,7 +2135,7 @@ export class CodeValues {
     values: readonly (ASTNode | undefined)[],
     path: Path,
   ): Texts | null {
-    const text = path.length === 0 ? this.#readTextMethod(name, object) : null;
+    const text = path.length === 0 ? this.#readTextMethod(name, object, values) : null;
     if (text) return text;
     if (name === "get") return merge([EMPTY, this.#read(object, [VALUE, ...path])]);
     if (ITEM_METHODS.has(name)) return merge([EMPTY, this.#read(object, [ITEM, ...path])]);
@@ -1965,11 +2154,26 @@ export class CodeValues {
     return name === "map" ? returned : merge([returned, readItem([ITEM, ...rest])]);
   }
 
-  /** Read what a method makes of a text that is empty or left out. */
-  #readTextMethod(name: string, object: ASTNode): Texts | null {
+  /** Read what a method makes of fixed texts, or of a text that is empty or left out. */
+  #readTextMethod(
+    name: string,
+    object: ASTNode,
+    values: readonly (ASTNode | undefined)[],
+  ): Texts | null {
     if (!TEXT_METHODS.has(name)) return null;
-    const text = this.#read(object, []);
-    return isBlank(text) ? text : null;
+    const value = this.#read(object, []);
+    if (value.texts.size === 0 || isOpen(value)) return isMissing(value) ? value : null;
+    const isFixed = values.every((item) => isType(item, "StringLiteral", "NumericLiteral"));
+    const all = [...value.texts, ...values.map((item) => String(item?.value))];
+    const isLong = value.texts.size > MAX_METHOD_TEXTS ||
+      all.some((text) => text.length > MAX_METHOD_TEXT) ||
+      (name.startsWith("pad") && Number(values[0]?.value) > MAX_METHOD_TEXT);
+    if (!isFixed || isLong) {
+      const canAdd = name === "concat" || name.startsWith("pad");
+      return isBlank(value) && !canAdd ? value : null;
+    }
+    const texts = [...value.texts].map((text) => callTextMethod(text, name, values));
+    return texts.includes(null) ? null : { ...value, texts: new Set(texts as string[]) };
   }
 
   /** Read an item that a method such as `slice` or `concat` keeps in its new list. */

@@ -1226,6 +1226,14 @@ describe("browser modules", () => {
         [box("name", `const file = (name ?? "").trim();`), `<Box dir="lib" />`, []],
         [box("name", "const [file] = useState(name);"), `<Box dir="lib" />`, []],
         [box("name", "const file = useMemo(() => name, [name]);"), `<Box dir="lib" />`, []],
+        ...["const [file] = useState(slug(name));", "const text = slug(name), file = slug(text);"]
+          .flatMap((code) => {
+            const all = box("name", code) + ` const slug = globalThis.slug;`;
+            return [
+              [all, `<Box dir="lib" />`, []],
+              [all, `<Box dir="lib" name={other} />`, ["lib/a.ts", "lib/b.ts", "lib/other.ts"]],
+            ] as const;
+          }),
         [box(`file = ""`), `<Box dir="lib" file={undefined} />`, []],
         [box(`file = "a"`), `<Box dir="lib" />`, ["lib/a.ts"]],
         [box("file"), `<Box dir="lib" file={other && "a"} />`, ["lib/a.ts"]],
@@ -1235,6 +1243,7 @@ describe("browser modules", () => {
         [url("name = globalThis.name"), `{url("lib", undefined)}`, all],
         ...[
           "slug(file)",
+          "slug(slug(file).trim())",
           `file.split(".")[0]`,
           `[file, "min"].join(".")`,
           "names[file]",
@@ -1290,6 +1299,97 @@ describe("browser modules", () => {
     }
   });
 
+  it("reads a passed folder when the name depends on what a call passes", async () => {
+    const all = ["lib/a.ts", "lib/b.ts"];
+    const box = (props: string, code: string, name: string, more = "") =>
+      `const Box = ({ dir, ${props} }) => { ${code} return <p>${more}
+        <script src={\`/_vf_modules/\${dir}/\${${name}}.js\`} /></p>; };`;
+    const input = "<input onChange={(event) => setName(event.target.value)} />";
+    const state = "const [name, setName] = useState(first);";
+    for (
+      const [code, passed, expected] of [
+        // The call leaves out the name, and other parts are not known.
+        ...[
+          "other.slug(name)",
+          "slug(other, name)",
+          "new URL(name, other).pathname",
+          "name + other",
+        ]
+          .flatMap((value) =>
+            [
+              [box("name", "", value), "", []],
+              [box("name", "", value), "name={other}", all],
+            ] as const
+          ),
+        [box("name", "let file = name; if (other) file += other;", "file"), "", []],
+        [box("name", "const list = []; list.push(name);", `list.join("-")`), "", []],
+        [box("name", "const { file } = other.useName({ name });", "file"), "", []],
+        // The call passes one of several parts.
+        [box("prefix, name", "", "slug(prefix, name)"), "name={other}", all],
+        [box("name", "", `"".concat(name)`), "name={other}", all],
+        // The component gets the name later.
+        [box("first", state, "slug(name)", input), "", all],
+        [box("first", state, "name", "<Picker onPick={setName} />"), "", all],
+        [box("first", state, "slug(name)"), "", []],
+        [box("name", "", "name || other"), "", all],
+        [box("label", "const file = other.useName();", "file", "<b>{label}</b>"), "", all],
+        [
+          box("items", "", "other", "{items.map((item) => <Box dir={dir} name={item} />)}"),
+          "items={other}",
+          all,
+        ],
+      ] as const
+    ) {
+      const page = `import { useState } from "react"; import { Picker, slug } from "../ui/slug";
+        const other = globalThis.other; ${code} export default () => <Box dir="lib" ${passed} />;`;
+      const paths = await collectPaths({ "lib/a.ts": "", "lib/b.ts": "", "pages/index.tsx": page });
+      assertEquals(paths.filter((path) => path !== "pages/index.tsx"), [...expected], page);
+    }
+  });
+
+  it("reads each name that a call chooses", async () => {
+    const files = Object.fromEntries(
+      ["lib", "ui"].flatMap((dir) => ["a", "b", "c"].map((name) => [`${dir}/${name}.ts`, ""])),
+    );
+    const box = "const Box = ({ dir, file }) => file ? " +
+      "<script src={`/_vf_modules/${dir}/${file}.js`} /> : null;";
+    const tabs = (used: string) =>
+      `const Tabs = () => { const [tab, setTab] = useState("a");
+      return <p onClick={() => setTab("b")}>${used}</p>; };`;
+    for (
+      const [code, used, names] of [
+        [box, `<Box dir="lib" file={other ? "a" : "b"} />`, "ab"],
+        [box, `<Box dir="lib" file={other && "a"} />`, "a"],
+        [box, `<Box dir="lib" file={other ? "a" : null} />`, "a"],
+        [`${box} ${tabs('<Box dir="lib" file={tab} />')}`, "<Tabs />", "ab"],
+        [`${box} const NAMES = { x: "a", y: "b" };`, `<Box dir="lib" file={NAMES[other]} />`, "ab"],
+        [
+          `const NAMES = { x: "a", y: "b", z: "c" }; const Box = ({ dir, id }) =>
+            <script src={\`/_vf_modules/\${dir}/\${NAMES[id]}.js\`} />;`,
+          `<Box dir="lib" id="y" />`,
+          "b",
+        ],
+        [box.replace("${file}", "${file.toLowerCase()}"), `<Box dir="lib" file="A" />`, "a"],
+        [box, `<Box dir={other ? "lib" : "ui"} file={other ? "a" : "b"} />`, ""],
+      ] as const
+    ) {
+      for (
+        const [second, more] of [["", []], [`<Box dir="ui" file="c" id="z" />`, [
+          "ui/c.ts",
+        ]]] as const
+      ) {
+        const page = `import { useState } from "react"; const other = globalThis.other;
+          ${code} export default () => <p>${used}${second}</p>;`;
+        const paths = await collectPaths({ ...files, "pages/index.tsx": page });
+        assertEquals(
+          paths.filter((path) => path !== "pages/index.tsx"),
+          [...[...names].map((name) => `lib/${name}.ts`), ...more],
+          code + used + second,
+        );
+      }
+    }
+  });
+
   it("reads some folders only where an address names them", async () => {
     const url = "const url = (dir, name) => `/_vf_modules/${dir}/${name}.js`;";
     const load = (address: string) => `await fetch(${address});`;
@@ -1319,6 +1419,7 @@ describe("browser modules", () => {
         assertEquals(await collect(dir, "`/_vf_modules/${DIR}/${key}.js`"), isOpen, folder);
         const isPassed = isOpen && page.startsWith("pages");
         assertEquals(await collect(url, `url("${folder}", key)`), isPassed, folder);
+        assertEquals(await collect(url, `url("${folder}", "a")`), isPassed, folder);
       }
     }
   });

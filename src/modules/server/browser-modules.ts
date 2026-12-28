@@ -205,7 +205,7 @@ type PathFilter = (path: string) => boolean;
 type Audience = "browser" | "server";
 
 /** Folders that only an address with the folder written in it can open. */
-const WRITTEN_ONLY_FOLDER = /(?:^|\/)(?:server|middleware|_private)\//;
+const WRITTEN_ONLY_FOLDER = /(?:^|\/)(?:server|middleware|_private)\//i;
 const isOpenFolder: PathFilter = (path) => !WRITTEN_ONLY_FOLDER.test(path);
 
 const NO_ADDRESSES: Addresses = Object.freeze({ addresses: [], addressPatterns: [] });
@@ -1402,7 +1402,8 @@ class BrowserModuleCollector {
       this.#addNamed(
         files.filter((file) => {
           const name = file.replace(LAST_EXTENSION, "");
-          return names.includes(name) || names.includes(name.replace(/\/index$/, ""));
+          return isOpenFolder(file) &&
+            (names.includes(name) || names.includes(name.replace(/\/index$/, "")));
         }),
         folder,
       );

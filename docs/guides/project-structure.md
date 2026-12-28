@@ -191,14 +191,18 @@ Veryfront logs a deprecation warning with the project-root-relative replacement.
 Update the import to the suggested specifier before the fallback is removed.
 
 When a page completes a module address in code, such as
-`"/_vf_modules/widgets/" + name + ".js"`, the matching files in that folder are
+`"/_vf_modules/lib/widgets/" + name + ".js"`, the matching files in that folder are
 public. This also applies when a constant of the file holds the folder, or when a call
-passes it as a fixed text, as in `getUrl("widgets", name)`. A folder that is written in
-a module address makes every file in it public, whatever the folder is called. Do not
-put server code in it. The folders `server`, `middleware` and `_private` work only when
-they are written in the address itself. On published sites, `name` can contain a `/`
-only if the code of the page writes it as a whole string, such as `"tabs/main"`.
-Server components and data functions can use a whole address or a fixed folder.
+passes it as a fixed text, as in `getUrl("lib/widgets", name)`. A folder that is
+written in a module address makes every file in it public, whatever the folder is
+called. Do not put server code in it. The folders `server`, `middleware` and `_private`
+work only when they are written in the address itself. On published sites, `name` can
+contain a `/` only if the code of the page writes it as a whole string, such as
+`"tabs/main"`. Server components and data functions can use a whole address or a fixed
+folder.
+
+Keep files that only an address names in `components/`, `layouts/`, `lib/` or `src/`.
+Published sites include files from other folders only when a page imports them.
 
 When a data function chooses the file, write the folder in the address of the page
 and return only the name:
@@ -209,7 +213,7 @@ export async function getServerData() {
 }
 
 export default function Page({ name }: { name: string }) {
-  return <script type="module" src={`/_vf_modules/widgets/${name}.js`} />;
+  return <script type="module" src={`/_vf_modules/lib/widgets/${name}.js`} />;
 }
 ```
 

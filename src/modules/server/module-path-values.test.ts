@@ -107,7 +107,6 @@ describe("module path values", () => {
         `const {id,...rest}={id:"other"};use(rest[key])/*end*/`,
         `const {id,...rest}={id:"other"};use(rest.id)/*end*/`,
         `const [id,...rest]=["other"];use(rest[0])/*end*/`,
-        `use("other".slice(0,2))/*end*/`,
         `use(["other"].slice(1).length)/*end*/`,
         `use([...["other"]].length)/*end*/`,
         `const [name,setName]=useState();use(name)/*end*/;store.setName("other")`,
@@ -201,14 +200,32 @@ describe("module path values", () => {
     }
   });
 
+  it("reads the entry and the text that a call asks for", async () => {
+    const names = `const names={x:"b",y:"d"};`;
+    const widget = `const Widget=({dir,kind})=>use(dir+"/"+names[kind])/*end*/;`;
+    for (
+      const [code, expected] of [
+        [
+          `${names}${widget}jsx(Widget,{dir:"a",kind:"x"});jsx(Widget,{dir:"c",kind:"y"})`,
+          ["a/b", "c/d"],
+        ],
+        [`use("A/B".toLowerCase())/*end*/`, ["a/b"]],
+        [`use("".padEnd(1,"a"))/*end*/`, ["a"]],
+        [`use("a".padEnd(1e9,"a"))/*end*/`, []],
+        [`use("a".replace("a",name))/*end*/`, []],
+        [`use("a".normalize("other"))/*end*/`, []],
+      ] as const
+    ) {
+      assertEquals(await readUsed(code), [...expected], code);
+    }
+  });
+
   it("keeps picked rows apart", async () => {
     const rows = `const rows=[{dir:"a",name:"b"},{dir:"c",name:"d"}];`;
     for (
       const code of [
         `${rows}const show=(x,y)=>use(rows[x].dir+"/"+rows[y].name)/*end*/`,
         `${rows}const show=(x,y)=>{const p=rows[x],q=rows[y];use(p.dir+"/"+q.name)/*end*/}`,
-        `const names={x:"b",y:"d"};const Widget=({dir,kind})=>use(dir+"/"+names[kind])/*end*/;
-         jsx(Widget,{dir:"a",kind:"x"});jsx(Widget,{dir:"c",kind:"y"})`,
         `const dirs=["a","c"],names=["b","d"];
          dirs.map((dir,index)=>use(dir+"/"+names[index])/*end*/)`,
         ...[
