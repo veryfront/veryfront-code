@@ -903,21 +903,21 @@ function unreadAssignments(expression: unknown): Node[] {
 
 /**
  * The module-scope code that gives a hook its value after its declaration, as
- * in `export let getServerData; getServerData = …`, with the keys of the
- * target and of the value. An assignment whose value other code uses stays.
+ * in `export let getServerData; getServerData = …`, with the key of the value.
+ * An assignment stays when other code uses its value or reads the hook, or when
+ * making the value runs code.
  */
 function hookAssignments(
   body: Node[],
   targets: Set<string>,
-): { node: Node; target: "left" | "id"; value: "right" | "init" }[] {
+): { node: Node; target: Node; value: "right" | "init" }[] {
   const declarations = new Set(body.flatMap(declarationsIn));
   const assignments: Node[] = [];
   const declarators: Node[] = [];
   const collect = (root: Node, hooks: Set<string>): void => {
-    const givesOnlyHooks = (target: unknown): boolean => {
-      const names = isNode(target) ? patternBoundNames(withoutCasts(target)) : [];
-      return names.length > 0 && names.every((name) => hooks.has(name));
-    };
+    const givesHook = (target: unknown, value: unknown): boolean =>
+      isNode(target) && hooks.has(nodeName(withoutCasts(target)) ?? "") &&
+      isNode(value) && isInert(value);
     walk(root, (node) => {
       if (isOwnScope(node)) return false;
       const bound = namesBoundIn(node);
@@ -928,21 +928,36 @@ function hookAssignments(
       }
       if (node.type === "ExpressionStatement") {
         assignments.push(
-          ...unreadAssignments(node.expression).filter(({ left }) => givesOnlyHooks(left)),
+          ...unreadAssignments(node.expression).filter(({ left, right }) => givesHook(left, right)),
         );
       }
       if (node.kind === "var" && !declarations.has(node)) {
         declarators.push(
-          ...declaratorsOf(node).filter(({ id, init }) => isNode(init) && givesOnlyHooks(id)),
+          ...declaratorsOf(node).filter(({ id, init }) => givesHook(id, init)),
         );
       }
     });
   };
   for (const statement of body) collect(statement, targets);
-  return [
-    ...assignments.map((node) => ({ node, target: "left", value: "right" }) as const),
-    ...declarators.map((node) => ({ node, target: "id", value: "init" }) as const),
-  ];
+  const found = [
+    ...assignments.map((node) => ({ node, target: node.left, value: "right" }) as const),
+    ...declarators.map((node) => ({ node, target: node.id, value: "init" }) as const),
+  ].flatMap(({ target, ...rest }) =>
+    isNode(target) ? [{ ...rest, target: withoutCasts(target) }] : []
+  );
+  const givenAt = new WeakSet(found.map(({ target }) => target));
+  for (const statement of body) {
+    walk(statement, ({ type, id }) => {
+      if (/Declar/.test(type) && isNode(id)) givenAt.add(id);
+    });
+  }
+  const read = namesWritten(
+    body.filter(({ type, declaration }) =>
+      type !== "ExportNamedDeclaration" || isNode(declaration)
+    ),
+    givenAt,
+  );
+  return found.filter(({ target }) => !read.has(nodeName(target) ?? ""));
 }
 
 function declarationsIn(statement: Node): Node[] {
@@ -998,14 +1013,7 @@ function emptyServerOnlyHooks(
 
 function emptyHookAssignments(body: Node[], targets: Set<string>, stub: Node): boolean {
   const assignments = hookAssignments(body, targets);
-  for (const { node, target, value } of assignments) {
-    const pattern = node[target];
-    // A pattern can hold code too, in its defaults.
-    if (isNode(pattern) && pattern.type.endsWith("Pattern")) {
-      node[target] = { type: "Identifier", name: patternBoundNames(pattern)[0] };
-    }
-    node[value] = structuredClone(stub);
-  }
+  for (const { node, value } of assignments) node[value] = structuredClone(stub);
   return assignments.length > 0;
 }
 
@@ -1071,59 +1079,57 @@ function namesWritten(body: Node[], excluded: WeakSet<Node>): Set<string> {
   return written;
 }
 
-/** The `a` in `a.b[0]`. */
-function rootNode(target: Node): Node {
-  const inner = withoutCasts(target);
-  return isNode(inner.object) ? rootNode(inner.object) : inner;
-}
-
-/** Whether evaluating a declaration calls other code or changes a value outside of it. */
-function changesOtherCode(declaration: Node, names: string[]): boolean {
-  const outside = freeReferencedIdentifiers(declaration);
-  // Names whose properties the declaration may set: its own, and the
-  // parameters of a function that it calls in place.
-  const own = new Set(names);
-  for (const name of names) outside.delete(name);
-  const calledInPlace = new WeakSet<Node>();
-  const changes = (target: unknown): boolean => {
-    if (!isNode(target)) return false;
-    const changed = withoutCasts(target);
-    if (changed.type === "Identifier") return outside.has(nodeName(changed) ?? "");
-    if (!isNode(changed.object)) return true;
-    const root = rootNode(changed);
-    return root.type !== "ThisExpression" && !own.has(nodeName(root) ?? "");
-  };
-  const evaluate = (root: Node): boolean => {
-    let found = false;
-    walk(root, (node) => {
-      if (found) return false;
-      const waits = /Function|Method/.test(node.type)
-        ? !calledInPlace.has(node)
-        : /^Class.*Property$/.test(node.type) && node.static !== true;
-      if (waits) {
-        // Only a computed name and decorators run with the declaration.
-        found = nodesOf(node.decorators).length > 0 ||
-          nodesOf(node.params).some((param) => nodesOf(param.decorators).length > 0) ||
-          (node.computed === true && isNode(node.key) && evaluate(node.key));
-        return false;
-      }
-      if (isNode(node.callee)) {
-        const callee = withoutCasts(node.callee);
-        if (/Function/.test(callee.type)) {
-          calledInPlace.add(callee);
-          for (const name of nodesOf(callee.params).flatMap(boundNames)) own.add(name);
-        } else found = true;
-      }
-      found ||= /^(TaggedTemplate|Import)Expression$|^Decorator$/.test(node.type) ||
-        (node.type === "AssignmentExpression" && changes(node.left)) ||
-        ((node.type === "UpdateExpression" || node.operator === "delete") &&
-          changes(node.argument)) ||
-        (/^For(Of|In)Statement$/.test(node.type) && isNode(node.left) &&
-          node.left.type !== "VariableDeclaration" && changes(node.left));
-    });
-    return found;
-  };
-  return evaluate(declaration);
+/**
+ * Whether evaluating a node only makes a value: it runs no code of the module
+ * and reads no property, which can run code too. Unknown syntax is not inert.
+ */
+function isInert(value: unknown): boolean {
+  if (!isNode(value)) return true;
+  const node = withoutCasts(value);
+  const parts = (list: unknown): boolean => nodesOf(list).every(isInert);
+  const hasPlainName = node.computed !== true && nodesOf(node.decorators).length === 0;
+  switch (node.type) {
+    case "Identifier":
+    case "FunctionDeclaration":
+    case "FunctionExpression":
+    case "ArrowFunctionExpression":
+      return true;
+    case "VariableDeclarator":
+      return isNode(node.id) && node.id.type === "Identifier" && isInert(node.init);
+    case "ClassDeclaration":
+    case "ClassExpression":
+      return hasPlainName && (!isNode(node.superClass) || node.superClass.type === "Identifier") &&
+        isNode(node.body) && parts(node.body.body);
+    case "ClassMethod":
+    case "ClassPrivateMethod":
+      return hasPlainName &&
+        nodesOf(node.params).every((param) => nodesOf(param.decorators).length === 0);
+    case "ClassProperty":
+    case "ClassPrivateProperty":
+      return hasPlainName && (node.static !== true || isInert(node.value));
+    case "ObjectMethod":
+      return hasPlainName;
+    case "ObjectProperty":
+      return hasPlainName && isInert(node.value);
+    case "ObjectExpression":
+      return parts(node.properties);
+    case "ArrayExpression":
+      return parts(node.elements);
+    case "TemplateLiteral":
+      return nodesOf(node.expressions).length === 0;
+    case "ConditionalExpression":
+      return parts([node.test, node.consequent, node.alternate]);
+    case "LogicalExpression":
+      return parts([node.left, node.right]);
+    case "TSEnumDeclaration":
+      return parts(isNode(node.body) ? node.body.members : node.members);
+    case "TSEnumMember":
+      return isInert(node.initializer);
+    default:
+      // Types and index signatures are erased.
+      return /^(String|Numeric|BigInt|Boolean|Null|RegExp)Literal$|^TS/.test(node.type) &&
+        !RUNTIME_TS_NODE_TYPES.has(node.type);
+  }
 }
 
 /** A top-level declaration and the binding names / binding-id nodes it owns. */
@@ -2332,15 +2338,10 @@ function dropUnusedModuleScopeBindings(
     }
     const written = namesWritten(current, excluded);
     const seemsUsed = (name: string): boolean => written.has(name) || seemedUsed.has(name);
-    // A class or enum can register itself with code that stays.
-    for (const { statement, declarator, names } of decls) {
-      const own = declarator ?? statement;
-      const namesItself = own.type === "TSEnumDeclaration" ||
-        names.some((name) => namesWritten([own], excluded).has(name));
-      if (namesItself && changesOtherCode(own, names)) {
-        for (const name of names) referenced.add(name);
-      }
-    }
+    const mayRunCode = decls.filter(({ statement, declarator, names }) =>
+      (/^TS/.test(statement.type) || names.some(seemsUsed)) && !isInert(declarator ?? statement)
+    );
+    for (const name of namesThatShareState(current, mayRunCode, excluded)) referenced.add(name);
     const destructuringDecisions = moduleScopeDestructuringDecisions(
       destructured,
       referenced,
@@ -2375,6 +2376,65 @@ function dropUnusedModuleScopeBindings(
     removeMarkedModuleDeclarators(removableDeclarators);
 
     current = current.filter((statement) => !removableStatements.has(statement));
+  }
+}
+
+/** Objects through which code can reach other code without a binding of the module. */
+const SHARED_GLOBALS = [
+  "customElements",
+  "document",
+  "global",
+  "globalThis",
+  "localStorage",
+  "self",
+  "sessionStorage",
+  "window",
+];
+
+/**
+ * The names of the declarations in `candidates` that use something the
+ * remaining code uses too, directly or through other declarations. Evaluating
+ * such a declaration can change what the page reads, so it has to stay.
+ */
+function namesThatShareState(
+  body: Node[],
+  candidates: ModuleScopeDecl[],
+  excluded: WeakSet<Node>,
+): Set<string> {
+  const found = new Set<string>();
+  if (candidates.length === 0) return found;
+  const { declarations } = analyzeModuleScopeDeclarations(body);
+  const uses = new Map<string, Set<string>>();
+  for (const { statement, declarator, names } of declarations) {
+    const used = freeReferencedIdentifiers(declarator ?? statement, excluded);
+    for (const name of names) uses.set(name, new Set([...uses.get(name) ?? [], ...used]));
+  }
+  // Two imports from one module share what that module holds.
+  for (const statement of body.filter(({ type }) => type === "ImportDeclaration")) {
+    const source = isNode(statement.source) ? statement.source.value : undefined;
+    for (const name of importedBindings(statement)) uses.set(name, new Set([`from ${source}`]));
+  }
+  const reach = (names: Iterable<string>): Set<string> => {
+    const reached = new Set(names);
+    // A set also visits what is added to it on the way.
+    for (const name of reached) uses.get(name)?.forEach((used) => reached.add(used));
+    return reached;
+  };
+  const owned = new Set(declarations.map(({ statement }) => statement));
+  const live = reach([
+    ...SHARED_GLOBALS,
+    ...body.filter((statement) => !owned.has(statement) && statement.type !== "ImportDeclaration")
+      .flatMap((statement) => [
+        ...freeReferencedIdentifiers({ type: "Program", body: [statement] }, excluded),
+      ]),
+  ]);
+  const waiting = candidates.map(({ names }) => ({ names, used: reach(names) }));
+  for (;;) {
+    const next = waiting.findIndex(({ used }) => [...used].some((name) => live.has(name)));
+    if (next < 0) return found;
+    const [{ names, used }] = waiting.splice(next, 1) as [typeof waiting[number]];
+    for (const name of names) found.add(name);
+    for (const name of used) live.add(name);
   }
 }
 
@@ -2673,11 +2733,9 @@ export async function stripServerOnlyExports(
   if (!emptyServerOnlyHooks(body, locals, stubs)) return code;
 
   const shared = takeSharedHooks(body, forwarded);
-  // With an export clause of its own, such a page has always been served. Its hook
-  // is exported as a stub, and the value it is taken out of stays.
   if (
     options.dropServerDestructuring !== true &&
-    shared.some((name) => SERVER_ONLY_EXPORTS.includes(name) && inline.has(name))
+    SERVER_ONLY_EXPORTS.some((name) => inline.has(name))
   ) {
     throw new ServerExportStripError(filePath, "it is exported as `export const { … } = …`");
   }

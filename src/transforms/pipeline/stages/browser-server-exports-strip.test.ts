@@ -583,6 +583,67 @@ export default function Page() { return null; }`,
       );
     });
 
+    it("keeps a value whose name a local reuses when making it changes the page", async () => {
+      const result = await stripServerOnlyExports(
+        `const labels = [];
+const client = labels.push("ready");
+function View({ client }) { return client; }
+export function getServerData() { return { props: { client } }; }
+export default function Page() { return View({ client: labels.join(",") }); }`,
+        "pages/x.jsx",
+      );
+
+      assertStringIncludes(result, `labels.push("ready")`);
+    });
+
+    it("keeps a value made by a module that the page imports from too", async () => {
+      const result = await stripServerOnlyExports(
+        `import { register, labels } from "./labels.js";
+const client = register("ready");
+function View({ client }) { return client; }
+export function getServerData() { return { props: { client } }; }
+export default function Page() { return View({ client: labels.join(",") }); }`,
+        "pages/x.jsx",
+      );
+
+      assertStringIncludes(result, `register("ready")`);
+    });
+
+    it("keeps an assignment to a hook that runs code or that the page reads", async () => {
+      for (
+        const assigned of [
+          `getServerData = register(() => 7);`,
+          `{ getServerData = register(() => 7); }`,
+          `namespace C { getServerData = register(() => 7); }`,
+          `getServerData = () => 7; labels.push(getServerData());`,
+        ]
+      ) {
+        const result = await stripServerOnlyExports(
+          `const labels = [];
+function register(value) { labels.push(1); return value; }
+export let getServerData;
+${assigned}
+export default function Page() { return labels.join(","); }`,
+          "pages/x.tsx",
+        );
+
+        assertStringIncludes(result, "() => 7");
+      }
+    });
+
+    it("refuses a hook that is exported where it is taken out of a value", async () => {
+      await assertRejects(
+        () =>
+          stripServerOnlyExports(
+            `export const { getServerData } = create("server value");
+export default function Page() { return null; }`,
+            "pages/x.tsx",
+          ),
+        Error,
+        "export const { … } = …",
+      );
+    });
+
     it("strips a hook next to a local of another hook's name", async () => {
       for (
         const block of [
@@ -616,6 +677,10 @@ export default function Page() { return null; }`,
           `class Status { static { const list = labels; list.ready = Status; } }`,
           `class Status { static { for (labels.ready of [Status]); } }`,
           `var Status = { [register("ready")]() { return Status; } };`,
+          `class Status { static { [labels.ready] = [Status]; } }`,
+          `class Status { static { const { list } = { list: labels }; list.ready = Status; } }`,
+          `class Status { static all = [...register(Status)]; }`,
+          `class Status { static text = \`\${labels}\`; static own = Status; }`,
           `enum Status { Ready = labels.push("ready") }`,
           `var Status = ((Status2) => {
   Status2[Status2["Ready"] = labels.push("ready")] = "Ready";
@@ -795,6 +860,7 @@ const key = "server value";
 export const { getServerData, title } = { getServerData: () => load(key), title: "client" };
 export default function Page() { return title; }`,
         "pages/x.tsx",
+        { dropServerDestructuring: true },
       );
 
       assertNotIncludes(result, "server value");
@@ -826,6 +892,7 @@ export default function Page() { return title; }`;
 export const { getServerData = () => load(), title } = { title: "client" };
 export default function Page() { return title; }`,
         "pages/x.jsx",
+        { dropServerDestructuring: true },
       );
 
       assertNotIncludes(result, "./loader.js");
@@ -915,8 +982,6 @@ export default function Page() { return null; }`,
     it("empties the other ways to give a hook its value", async () => {
       for (
         const value of [
-          `export let getServerData; ({ getServerData } = { getServerData: () => "server value" });`,
-          `export let getServerData; ({ getServerData = () => "server value" } = {});`,
           `export let getServerData; void (getServerData = () => "server value");`,
           `export { getServerData }; { var getServerData = () => "server value"; }`,
           `export function /*! server value */ getServerData() {}`,
