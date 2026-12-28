@@ -411,6 +411,11 @@ export class CodeValues {
   readonly #items = new Map<ASTNode, Items>();
   readonly #contexts = new Map<string, CallContext>();
   readonly #functionCalls = new Map<ASTNode, FunctionCall[]>();
+  readonly #browserCalls = new Map<ASTNode, readonly FunctionCall[]>();
+  readonly #methodCalls = new Map<Binding, Map<string, ASTNode[]>>();
+  readonly #passedOwners = new Map<ASTNode, readonly ASTNode[]>();
+  #callers = 0;
+  #fixedTexts = 0;
   #context: CallContext | null = null;
   readonly #fixedPicks = new Map<string, FixedPick>();
   /** The declaration at the top of the file that holds each part of the code. */
@@ -484,19 +489,15 @@ export class CodeValues {
   #inlineConstants(): { inlined: string[]; passed: string[] } {
     const inlined = new Set<string>();
     const passed = new Set<string>();
-    let calls = 0;
     let length = 0;
     for (const join of this.#joins) {
       const parts = this.#listVariables(join);
-      inlined.add(this.#inlineTexts(join, parts, (part) => this.#readConstant(part)));
+      inlined.add(this.#inlineTexts(join, []));
       if (inlined.size > MAX_ADDRESSES) break;
-      if (calls > MAX_ADDRESSES || length > MAX_JOINED_LENGTH) continue;
-      for (const call of this.#findBrowserCalls(parts)) {
+      for (const calls of this.#listCallers(parts.flatMap((part) => this.#listOwners(part)))) {
         length += join.end! - join.start!;
-        if (++calls > MAX_ADDRESSES || length > MAX_JOINED_LENGTH) break;
-        if (parts.every((part) => this.#readArgument(part, call) === null)) continue;
-        const read = (part: ASTNode) => this.#readArgument(part, call) ?? this.#readConstant(part);
-        passed.add(this.#inlineTexts(join, parts, read));
+        if (length > MAX_JOINED_LENGTH) break;
+        passed.add(this.#inlineTexts(join, calls));
       }
     }
     inlined.delete("");
@@ -505,16 +506,10 @@ export class CodeValues {
   }
 
   /** Write fixed texts into an address. Empty when there are none, or it is no address. */
-  #inlineTexts(
-    join: ASTNode,
-    parts: readonly ASTNode[],
-    read: (part: ASTNode) => string | null,
-  ): string {
+  #inlineTexts(join: ASTNode, calls: readonly FunctionCall[]): string {
     let inlined = "";
     let end = join.start ?? 0;
-    for (const node of parts) {
-      const text = read(node);
-      if (text === null) continue;
+    for (const [node, text] of this.#listFixedParts(join, calls)) {
       const isInTemplate = isType(this.#parents.get(node), "TemplateLiteral");
       const start = node.start! - (isInTemplate ? 2 : 0); // `${`
       inlined += this.#code.slice(end, start) + (isInTemplate ? text : `"${text}"`);
@@ -527,12 +522,107 @@ export class CodeValues {
     return address.includes("/_vf_modules/") ? address : "";
   }
 
-  /** Find the calls in browser code that pass the parameters among some names. */
-  #findBrowserCalls(names: readonly ASTNode[]): FunctionCall[] {
-    const owners = new Set(names.flatMap((name) => this.#findParameter(name)?.owner ?? []));
-    return [...owners].flatMap((owner) => this.#findCalls(owner)).filter((call) =>
-      isCall(call.node) && !call.list && !this.#isDataCode(call.node)
-    );
+  /** List the calls in browser code that some functions run for, each with the calls around it. */
+  *#listCallers(
+    owners: readonly ASTNode[],
+    calls: readonly FunctionCall[] = [],
+  ): Generator<readonly FunctionCall[]> {
+    for (const owner of new Set(owners)) {
+      if (calls.length >= MAX_CALL_DEPTH || calls.some((call) => call.owner === owner)) continue;
+      for (const call of this.#findBrowserCalls(owner)) {
+        if (++this.#callers > MAX_ADDRESSES) return;
+        const all = [...calls, call];
+        yield all;
+        const others = owners.filter((other) => other !== owner);
+        yield* this.#listCallers([...others, ...this.#listPassedOwners(call.node)], all);
+      }
+    }
+  }
+
+  #findBrowserCalls(owner: ASTNode): readonly FunctionCall[] {
+    let calls = this.#browserCalls.get(owner);
+    if (!calls) {
+      calls = [...this.#findCalls(owner), ...this.#findMethodCalls(owner)].filter((call) =>
+        isCall(call.node) && !call.list && !this.#isDataCode(call.node)
+      );
+      this.#browserCalls.set(owner, calls);
+    }
+    return calls;
+  }
+
+  /** Find calls such as `api.load(…)` for a function in `const api = { load: … }`. */
+  #findMethodCalls(owner: ASTNode): FunctionCall[] {
+    const uses = isType(owner, "ObjectMethod") ? [owner] : this.#findUses(owner);
+    return uses.flatMap((use) => {
+      const item = use === owner && isType(owner, "ObjectMethod") ? owner : this.#parents.get(use);
+      const object = item && this.#parents.get(item);
+      if (!item || item.key === use || !isType(object, "ObjectExpression")) return [];
+      const key = readKey(item, "key");
+      const name = child(this.#parents.get(object), "id");
+      if (this.#findValue(name) !== object || this.#changedKeys.has(key)) return [];
+      const calls = this.#listMethodCalls(this.#find(name!)!).get(key) ?? [];
+      return calls.map((node) => ({ node, owner, read: () => NOT_KNOWN }));
+    });
+  }
+
+  /** List the calls of each method of an object. */
+  #listMethodCalls(binding: Binding): ReadonlyMap<string, readonly ASTNode[]> {
+    let calls = this.#methodCalls.get(binding);
+    if (!calls) {
+      calls = new Map();
+      for (const use of binding.references) {
+        const callee = this.#parents.get(use);
+        const call = callee && this.#parents.get(callee);
+        if (!isMember(callee) || callee.object !== use || !isCall(call)) continue;
+        if (call.callee !== callee) continue;
+        const key = readKey(callee, "property");
+        if (!calls.get(key)?.push(call)) calls.set(key, [call]);
+      }
+      this.#methodCalls.set(binding, calls);
+    }
+    return calls;
+  }
+
+  /** List the functions whose parameters a call passes on. */
+  #listPassedOwners(call: ASTNode): readonly ASTNode[] {
+    let owners = this.#passedOwners.get(call);
+    if (!owners) {
+      const values = children(call, "arguments").flatMap((value) =>
+        isType(value, "ObjectExpression")
+          ? this.#listItems(value).all.flatMap((item) => child(item, "value") ?? [])
+          : [value]
+      );
+      owners = [...new Set(values.flatMap((value) => value ? this.#listOwners(value) : []))];
+      this.#passedOwners.set(call, owners);
+    }
+    return owners;
+  }
+
+  /** List the functions whose parameters a text contains, also through constants. */
+  #listOwners(node: ASTNode, depth = 0): ASTNode[] {
+    const join = this.#findJoin(node);
+    if (!join) {
+      const owner = this.#findParameter(node)?.owner;
+      return owner ? [owner] : [];
+    }
+    if (depth >= MAX_CALL_DEPTH) return [];
+    return this.#listVariables(join).flatMap((part) => this.#listOwners(part, depth + 1));
+  }
+
+  /** The joined text that some code or its constant holds. */
+  #findJoin(node: ASTNode): ASTNode | undefined {
+    const value = this.#findValue(node) ?? node;
+    return isJoin(value) ? value : undefined;
+  }
+
+  /** List the names and inner joined texts of an address that are fixed for some calls. */
+  #listFixedParts(join: ASTNode, calls: readonly FunctionCall[]): [ASTNode, string][] {
+    return (this.#listPartNodes(join) ?? []).flatMap((part) => {
+      if (typeof part === "string" || !part || isType(part, "StringLiteral")) return [];
+      const text = this.#readFixedText(part, calls);
+      if (text !== null) return [[part, text] as [ASTNode, string]];
+      return isJoin(part) ? this.#listFixedParts(part, calls) : [];
+    });
   }
 
   /** List the parts of a joined text that are names or their properties. */
@@ -558,19 +648,40 @@ export class CodeValues {
     return source?.owner && !source.omitted && !other ? source : undefined;
   }
 
-  /** Read the fixed text that a call passes for a parameter, such as `dir` or `props.dir`. */
-  #readArgument(node: ASTNode, call: FunctionCall): string | null {
+  /** Read a text that is fixed for some calls, each inside the next one. */
+  #readFixedText(node: ASTNode, calls: readonly FunctionCall[]): string | null {
+    if (++this.#fixedTexts > MAX_STEPS) return null;
     const source = this.#findParameter(node);
-    if (source?.owner !== call.owner) return null;
+    if (source) {
+      const index = calls.findIndex((call) => call.owner === source.owner);
+      const value = index < 0 ? undefined : this.#findFixedArgument(node, source, calls[index]!);
+      return value ? this.#readFixedText(value, calls.slice(index + 1)) : null;
+    }
+    const join = this.#findJoin(node);
+    const constant = join ? null : this.#readConstant(node);
+    if (constant !== null) return constant;
+    if (!join && !isType(node, "StringLiteral")) return null;
+    const text = join ? this.#readFixedJoin(join, calls) : String(node.value);
+    return ADDRESS_PART.test(text) ? text : null;
+  }
+
+  /** Read a joined text. Empty when a part is not fixed. */
+  #readFixedJoin(join: ASTNode, calls: readonly FunctionCall[]): string {
+    const texts = (this.#listPartNodes(join) ?? [undefined]).map((part) =>
+      typeof part === "string" ? part : part ? this.#readFixedText(part, calls) : null
+    );
+    return texts.includes(null) ? "" : texts.join("");
+  }
+
+  /** Find what a call passes for `dir` or `props.dir`. */
+  #findFixedArgument(node: ASTNode, source: ValueSource, call: FunctionCall): ASTNode | undefined {
     const keys: string[] = [];
     for (let part: ASTNode | undefined = node; isMember(part); part = child(part, "object")) {
       keys.unshift(readKey(part, "property"));
     }
     let value = this.#findArgument(call, source.index!);
     for (const key of [...source.path, ...keys]) value = this.#findOnlyItem(value, key);
-    if (!isType(value, "StringLiteral")) return value ? this.#readConstant(value) : null;
-    const text = String(value.value);
-    return ADDRESS_PART.test(text) ? text : null;
+    return value;
   }
 
   /** Find what a call passes for a parameter. A component gets its props. */

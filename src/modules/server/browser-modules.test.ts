@@ -966,6 +966,9 @@ describe("browser modules", () => {
       `function url({ dir, name }) { return "/_vf_modules/" + dir + "/" + name + ".js"; }`;
     const box =
       "const Box = (props) => <script src={`/_vf_modules/${props.dir}/${props.name}.js`} />;";
+    const method = "const api = { url: (dir, name) => `/_vf_modules/${dir}/${name}.js` };";
+    const base =
+      `const url = (dir, name) => { const base = "/_vf_modules/" + dir; return base + "/" + name + ".js"; };`;
     const lib = ["lib/a.ts", "lib/only.ts"];
     const widgets = ["widgets/a.ts", "widgets/b.ts"];
     const none: string[] = [];
@@ -986,6 +989,14 @@ describe("browser modules", () => {
         [`const DIR = "widgets"; ${url}`, script(`url(DIR, name)`), inline("widgets"), widgets],
         [join, script(`url({ dir: "widgets", name })`), inline("widgets"), widgets],
         [box, `<Box dir="widgets" name={name} />`, inline("widgets"), widgets],
+        [method, script(`api.url("widgets", name)`), inline("widgets"), widgets],
+        [base, script(`url("widgets", name)`), inline("widgets"), widgets],
+        [
+          `${url} const Box = ({ dir, name }) => ${script("url(dir, name)")};`,
+          `<><Box dir="widgets" name={name} /><Box dir="lib" name="a" /></>`,
+          `<>${inline("widgets")}${script(`"/_vf_modules/lib/a.js"`)}</>`,
+          ["lib/a.ts", ...widgets],
+        ],
         [url, script(`url(".private", name)`), inline(".private"), none],
         [url, script(`url(other, name)`), inline("${other}"), none],
         [url, script(`url(other, "server/db")`), "null", none],
