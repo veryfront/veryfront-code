@@ -146,6 +146,48 @@ describe("installed HTTP application surfaces", () => {
     assertStringIncludes(await response.text(), "Installed application home");
   });
 
+  it("serves fresh nonce-bearing release HTML even for a matching page ETag", async () => {
+    // The installed runtime uses bootstrapProd and a fixed release source. Its
+    // response nonce disables the nonce-free SSR 304 branch, even in release mode.
+    const request = (etag?: string) =>
+      runtime.handle(
+        new Request(`${origin}/`, {
+          headers: {
+            accept: "text/html",
+            origin: allowedOrigin,
+            ...(etag ? { "if-none-match": etag } : {}),
+          },
+        }),
+      );
+    async function assertPage(response: Response): Promise<string> {
+      assertEquals(response.status, 200);
+      assertStringIncludes(response.headers.get("content-type") ?? "", "text/html");
+      assert(response.headers.get("etag"), "Expected the installed release page to carry an ETag");
+      assertEquals(response.headers.get("access-control-allow-origin"), allowedOrigin);
+      assertEquals(response.headers.get("x-installed-middleware"), "applied");
+      const csp = [
+        response.headers.get("content-security-policy"),
+        response.headers.get("content-security-policy-report-only"),
+      ].join(" ");
+      const nonce = csp.match(/'nonce-([^']+)'/)?.[1];
+      assert(nonce, "Expected a response nonce in the page CSP");
+      const html = await response.text();
+      assertStringIncludes(html, "Installed application home");
+      assertStringIncludes(html, `nonce="${nonce}"`);
+      return nonce;
+    }
+
+    const first = await request();
+    const firstNonce = await assertPage(first);
+    const etag = first.headers.get("etag")!;
+
+    const matching = await request(etag);
+    assert((await assertPage(matching)) !== firstNonce, "Expected a fresh nonce on revalidation");
+
+    const different = await request('"different-page-etag"');
+    await assertPage(different);
+  });
+
   it("serves the fixture API GET with its query and middleware header", async () => {
     const response = await runtime.handle(new Request(`${origin}/api/echo?q=installed`));
     assertEquals(response.status, 200);
