@@ -17,7 +17,7 @@ import { isRenderCompileModeSegment } from "./render-compile-mode.ts";
 
 import { DEFAULT_EXCLUDED_QUERY_PARAMS, type QueryParamCacheOptions } from "./prefixes.ts";
 
-const querySegmentEncoder = new TextEncoder();
+const cacheKeyPartEncoder = new TextEncoder();
 const pathHashEncoder = new TextEncoder();
 
 // 64-bit FNV-1a parameters (run twice with independent seeds to yield a 128-bit
@@ -162,9 +162,7 @@ function normalizeQueryParamName(param: string): string {
 /**
  * Encode query params for use in internal cache-key construction.
  *
- * This encoding uses `*HH` byte escapes to avoid collisions between query
- * values. A key containing these escapes is not a valid concrete API cache key;
- * ApiCacheBackend maps the completed key to the API schema at its boundary.
+ * This encoding uses `_HH` byte escapes to avoid collisions between queries.
  *
  * @param url - URL or URLSearchParams to extract query params from
  * @param options - Query param handling options
@@ -184,16 +182,15 @@ export function sanitizeQueryParamsForCacheKey(
 
   // Build sanitized string using allowed characters:
   // - Use hyphen (-) instead of equals (=)
-  // - Use underscore (_) instead of ampersand (&)
-  // - Percent-encode special characters using * as the escape marker
+  // - Use two underscores (__) instead of ampersand (&), which no escape contains
+  // - Encode special characters as _HH, and the hyphen in names
   const sanitized = sorted
     .map(([key, value]) => {
-      // A name ends at the first hyphen and an entry at the first underscore.
-      const safeKey = encodeCacheKeySegment(key).replaceAll("-", "*2D").replaceAll("_", "*5F");
-      const safeValue = encodeCacheKeySegment(value).replaceAll("_", "*5F");
+      const safeKey = encodeCacheKeyPart(key, /[^a-zA-Z0-9.]/gu);
+      const safeValue = encodeCacheKeyPart(value, /[^a-zA-Z0-9.-]/gu);
       return `${safeKey}-${safeValue}`;
     })
-    .join("_");
+    .join("__");
 
   return sanitized;
 }
@@ -216,15 +213,20 @@ function sortQueryParamsForCacheKey(entries: Array<[string, string]>): Array<[st
     .flatMap((key) => grouped.get(key)!);
 }
 
-function encodeCacheKeySegment(value: string): string {
-  return Array.from(value, (char) => {
-    if (/^[a-zA-Z0-9_.-]$/.test(char)) return char;
-
-    return Array.from(
-      querySegmentEncoder.encode(char),
-      (byte) => `*${byte.toString(16).toUpperCase().padStart(2, "0")}`,
-    ).join("");
-  }).join("");
+/**
+ * Encode every character that `unsafe` matches as `_HH` bytes. `unsafe` must match the
+ * underscore. The result holds only characters that every cache store keeps as they are,
+ * so an entry can be cleared by the start of its key.
+ */
+export function encodeCacheKeyPart(value: string, unsafe: RegExp): string {
+  return value.replace(
+    unsafe,
+    (char) =>
+      Array.from(
+        cacheKeyPartEncoder.encode(char),
+        (byte) => `_${byte.toString(16).toUpperCase().padStart(2, "0")}`,
+      ).join(""),
+  );
 }
 
 // Keep these constraints aligned with veryfront-api's shared cache schemas.

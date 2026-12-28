@@ -550,14 +550,14 @@ describe("cache/keys", () => {
     it("should sanitize special characters in params", () => {
       const url = new URL("https://example.com/page?foo=bar&baz=qux");
       const result = sanitizeQueryParamsForCacheKey(url);
-      // Should use hyphens instead of equals, underscores instead of ampersands
-      assertEquals(result, "baz-qux_foo-bar");
+      // Should use hyphens instead of equals, two underscores instead of ampersands
+      assertEquals(result, "baz-qux__foo-bar");
     });
 
     it("should encode values with special characters without collisions", () => {
       const url = new URL("https://example.com/page?url=https://example.com");
       const result = sanitizeQueryParamsForCacheKey(url);
-      assertEquals(result, "url-https*3A*2F*2Fexample.com");
+      assertEquals(result, "url-https_3A_2F_2Fexample.com");
     });
 
     it("should keep distinct query values with different special characters", () => {
@@ -581,15 +581,27 @@ describe("cache/keys", () => {
     it("should preserve repeated query param value order while sorting keys", () => {
       const url = new URL("https://example.com/page?tag=b&tag=a&page=2");
       const result = sanitizeQueryParamsForCacheKey(url);
-      assertEquals(result, "page-2_tag-b_tag-a");
+      assertEquals(result, "page-2__tag-b__tag-a");
     });
 
     it("should keep names, values and entries apart", () => {
-      const queries = ["a-b=c", "a=b-c", "a=1_b-2", "a=1&b=2", "a_b=1", "a*5Fb=1", "a=", "a=-"];
+      const queries = [
+        "a-b=c",
+        "a=b-c",
+        "a=1_b-2",
+        "a=1&b=2",
+        "a_b=1",
+        "a_5Fb=1",
+        "a=1&_b=2",
+        "a=1_&b=2",
+        "a=",
+        "a=-",
+      ];
       const keys = queries.map((query) =>
         sanitizeQueryParamsForCacheKey(new URLSearchParams(query))
       );
       assertEquals(new Set(keys).size, queries.length);
+      assertEquals(keys.filter((key) => !isValidCacheKey(key)), []);
     });
 
     it("should keep different repeated query param orders distinct", () => {
@@ -626,6 +638,7 @@ describe("cache/keys", () => {
         ["blog|a-1", "blog_7Ca-1"],
         ["blog_3A", "blog_5F3A"],
         ["blog*", "blog_2A"],
+        ["caf\u00e9 [1]", "caf_C3_A9_20_5B1_5D"],
       ] as const;
       for (const [slug, name] of names) {
         assertEquals(buildQueryAwareCacheKey(slug), name);
@@ -642,7 +655,7 @@ describe("cache/keys", () => {
     it("should append sanitized query params with :q: prefix", () => {
       const url = new URL("https://example.com/blog?page=2&sort=desc");
       const result = buildQueryAwareCacheKey("/blog", url);
-      assertEquals(result, "/blog:q:page-2_sort-desc");
+      assertEquals(result, "/blog:q:page-2__sort-desc");
     });
 
     it("should ignore tracking params by default (exclude-list is default)", () => {

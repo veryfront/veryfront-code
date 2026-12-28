@@ -10,7 +10,7 @@
 import { VERSION } from "#veryfront/utils/version.ts";
 import { CacheKeyPrefix } from "../prefixes.ts";
 import type { QueryParamCacheOptions } from "../prefixes.ts";
-import { sanitizeQueryParamsForCacheKey } from "../utils.ts";
+import { encodeCacheKeyPart, sanitizeQueryParamsForCacheKey } from "../utils.ts";
 import { CACHE_INVARIANT_VIOLATION } from "#veryfront/errors";
 import { encodeCacheSourceIdentity } from "../source-identity.ts";
 import { buildDependencyPinningCacheVariant } from "../dependency-pinning.ts";
@@ -159,13 +159,11 @@ export function buildProxyManagerCacheKey(
 
 /**
  * Name a page in a cache key. The home page is `index`, so a page called `index` is `/index`.
- * Characters that separate the parts of a key are encoded, so no two pages share a name.
- * The encoding uses no `*`, because clearing by prefix treats that as a wildcard.
+ * Other characters than letters, digits and `./-` are encoded, so no two pages share a name.
  */
 export function getPageCacheName(slug: string): string {
   if (slug === "index") return "/index";
-  return slug.replace(/[_*:|]/g, (char) => `_${char.charCodeAt(0).toString(16).toUpperCase()}`) ||
-    "index";
+  return encodeCacheKeyPart(slug, /[^a-zA-Z0-9./-]/gu) || "index";
 }
 
 /**
