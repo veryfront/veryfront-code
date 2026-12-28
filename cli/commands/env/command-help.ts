@@ -4,8 +4,7 @@ import { ENV_SUBCOMMANDS } from "./subcommands.ts";
 export const envHelp: CommandHelp = {
   name: "env",
   category: "deploy",
-  description:
-    "List project environments, list an environment's variable keys, or mint a short-lived environment token",
+  description: "List environments or variable keys, or mint a short-lived token",
   usage: "veryfront env <list|token|vars> [options]",
   subcommands: ENV_SUBCOMMANDS,
   options: [
