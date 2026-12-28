@@ -38,7 +38,10 @@ import {
   buildDependencyPinnedRenderCacheKey,
   type RenderCacheKeyComposition,
 } from "#veryfront/cache/keys/dependency-pinning.ts";
-import { requestHasCacheSensitiveState } from "#veryfront/cache/request-cacheability.ts";
+import {
+  requestHasCacheSensitiveState,
+  urlHasUnkeyedQueryParams,
+} from "#veryfront/cache/request-cacheability.ts";
 import {
   extractRelativePath as extractRelativePathShared,
   extractRouteParams as extractRouteParamsShared,
@@ -1992,7 +1995,11 @@ export class RenderPipeline {
       options?.url?.origin,
     );
 
-    const cachedCss = getCachedPageCss(cssCacheKey);
+    const canShareCss = !urlHasUnkeyedQueryParams(
+      options?.url ?? (options?.request ? new URL(options.request.url) : undefined),
+      this.config.queryParamOptions,
+    );
+    const cachedCss = canShareCss ? getCachedPageCss(cssCacheKey) : undefined;
     if (cachedCss) {
       resolvePageDataLog.debug("CSS cache hit", { slug, cssLength: cachedCss.length });
       return { css: cachedCss, cssAction: undefined, cssError: undefined };
@@ -2003,7 +2010,13 @@ export class RenderPipeline {
       return await withDeadlineSignal(
         (signal) => {
           cssSignal = signal;
-          return this.generatePageDataCss(slug, options, dataResolution, cssCacheKey, signal);
+          return this.generatePageDataCss(
+            slug,
+            options,
+            dataResolution,
+            canShareCss ? cssCacheKey : null,
+            signal,
+          );
         },
         CSS_SSR_TIMEOUT_MS,
         `CSS SSR for ${slug}`,
@@ -2046,7 +2059,7 @@ export class RenderPipeline {
     slug: string,
     options: RenderOptions | undefined,
     dataResolution: DataResolutionResult,
-    cssCacheKey: string,
+    cssCacheKey: string | null,
     signal: AbortSignal,
   ): Promise<PageCssResult> {
     const cssRenderOptions: InternalRenderOptions = {
@@ -2101,7 +2114,7 @@ export class RenderPipeline {
     }
 
     throwIfAborted(signal);
-    if (css) cachePageCss(cssCacheKey, css);
+    if (css && cssCacheKey !== null) cachePageCss(cssCacheKey, css);
     return { css, cssAction, cssError: undefined };
   }
 
@@ -2151,6 +2164,12 @@ export class RenderPipeline {
       reactRuntimeScope: options?.reactRuntimeCacheScope,
     };
     const environment = options?.environment === "preview" ? "preview" : "production";
+    if (
+      urlHasUnkeyedQueryParams(
+        options?.url ?? (options?.request ? new URL(options.request.url) : undefined),
+        this.config.queryParamOptions,
+      )
+    ) return null;
     if (options?.cacheKey) {
       const cacheKey = `${options.cacheKey}:environment-${environment}`;
       return buildDependencyPinnedRenderCacheKey(
