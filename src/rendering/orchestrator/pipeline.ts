@@ -120,7 +120,6 @@ import { joinPrivateAbortSignals } from "#veryfront/security/private-abort.ts";
 import { assembleRenderResult } from "./render-result-assembly.ts";
 import { QueryReads } from "../query-reads.ts";
 import { isCapacityError } from "../capacity-error.ts";
-import type { QueryParamCacheOptions } from "#veryfront/cache/keys/prefixes.ts";
 import { isContentModulePath } from "#veryfront/routing/api/module-loader/isolated-page-entry.ts";
 import {
   isMdxEsmExportMismatchError,
@@ -1182,7 +1181,7 @@ export class RenderPipeline {
     pipelineStartTime: number;
   }): Promise<RenderResult> {
     const { slug, timing, cacheResult, cacheKey, shouldCache, pipelineStartTime } = input;
-    const queryReads = input.options.queryReads ?? this.createQueryReads();
+    const queryReads = input.options.queryReads ?? new QueryReads();
     queryReads.expectPage();
     const options: RenderOptions = { ...input.options, queryReads };
     const pageResolveStart = performance.now();
@@ -1731,7 +1730,7 @@ export class RenderPipeline {
       ),
       options?.abortSignal,
     );
-    const queryReads = this.createQueryReads();
+    const queryReads = new QueryReads();
     options = {
       ...options,
       queryReads,
@@ -1920,12 +1919,6 @@ export class RenderPipeline {
     };
   }
 
-  private createQueryReads(): QueryReads {
-    return new QueryReads(
-      this.config.config?.cache?.queryParams as QueryParamCacheOptions | undefined,
-    );
-  }
-
   private async extractMdxMetadata(
     pageType: PageDataResponse["pageType"],
     pageInfo: Awaited<ReturnType<PageResolver["resolvePage"]>>,
@@ -2106,7 +2099,7 @@ export class RenderPipeline {
     cssCacheKey: string | null,
     signal: AbortSignal,
   ): Promise<PageCssResult> {
-    const queryReads = this.createQueryReads();
+    const queryReads = new QueryReads();
     const cssRenderOptions: InternalRenderOptions = {
       ...options,
       queryReads,

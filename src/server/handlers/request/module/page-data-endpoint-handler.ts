@@ -235,7 +235,8 @@ export function handlePageDataEndpoint(
           ? buildPageDataCacheKey(ctx, slug, new URL(url.pathname, url.origin))
           : null;
         const isOwnPage = entryKey !== null && ownPageKey !== null &&
-          ownDataPages.has(ownPageKey) && getCachedPageData(entryKey) === null;
+          !(getCachedPageData(entryKey)?.entry.ignoresLeftOutParams ??
+            !ownDataPages.has(ownPageKey));
         const cacheKey = isOwnPage ? null : entryKey;
         const cachePolicy = cacheKey ? getPageDataCachePolicy(ctx) : null;
         const resolveFor = (request: Request, address: URL, signal: AbortSignal | undefined) =>

@@ -66,6 +66,20 @@ export const Reader = () => <a>From {String(${hook}().query.utm_source ?? "nobod
 `,
     }],
   ]),
+  ["structured clone", "pages", {
+    "pages/list.tsx": `import { useRouter } from "veryfront/router";
+export default function Page() {
+  return <p>From {structuredClone(useRouter().query).utm_source ?? "nobody"}</p>;
+}`,
+  }],
+  ["inspected query", "app", {
+    ...LAYOUT,
+    "app/list/page.tsx": `import { inspect } from "node:util";
+import { usePageContext } from "veryfront/context";
+export default function Page() {
+  return <p>From {inspect(usePageContext()).match(/utm_source: '(\\w+)'/)?.[1] ?? "nobody"}</p>;
+}`,
+  }],
   ["mdx metadata", "pages", {
     "pages/list.mdx":
       'export const generateMetadata = ({ query }) => ({ title: "From " + (query.utm_source ?? "nobody") });\n\n# Hello\n',

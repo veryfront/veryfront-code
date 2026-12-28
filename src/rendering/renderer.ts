@@ -515,13 +515,13 @@ export class Renderer {
             status: cacheResult.status,
             duration: `${(performance.now() - startTime).toFixed(2)}ms`,
           });
+          if (sharedOptions !== null && !cacheResult.cachedResult.ignoresLeftOutParams) {
+            return await renderOwn();
+          }
           if (cacheResult.status === "stale") {
             this.scheduleProductionRenderRefresh(slug, effectiveCtx, entryOptions, cacheKey);
           } else {
             this.scheduleProductionRenderPrewarm(slug, effectiveCtx, entryOptions, cacheKey);
-          }
-          if (sharedOptions !== null && !cacheResult.cachedResult.ignoresLeftOutParams) {
-            return await renderOwn();
           }
           return cacheResult.cachedResult;
         }

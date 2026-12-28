@@ -371,7 +371,7 @@ export function handleMDXPage(
     mode?: string;
     /** Cancels the page's module resolution when the render is aborted. */
     abortSignal?: AbortSignal;
-    /** Notes the query params that `generateMetadata` reads. */
+    /** Notes that `generateMetadata` gets the query. */
     queryReads?: QueryReads;
   },
 ): Promise<MDXPageResult> {
@@ -424,13 +424,14 @@ export function handleMDXPage(
         if (typeof mod.generateMetadata === "function") {
           try {
             const params = flattenRouteParams(options?.params);
+            options?.queryReads?.markDependent();
             const query = options?.url ? Object.fromEntries(options.url.searchParams) : {};
 
             // Project code may wait on I/O that ignores the render's signal.
             const gen = await awaitAbortable(
               mod.generateMetadata({
                 params,
-                query: options?.queryReads?.watch(query) ?? query,
+                query,
                 slug,
                 path,
                 frontmatter: frontmatter || {},

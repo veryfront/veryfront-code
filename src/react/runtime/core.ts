@@ -58,9 +58,10 @@ export interface RouterProviderProps {
   router?: RouterValue;
 }
 
-/** What the server render passes in addition, to note which query params the page reads. */
+/** What the server render passes in addition, to note whether a component takes the query. */
 interface ServerRouterProviderProps extends RouterProviderProps {
-  watchQuery?: (query: Record<string, string>) => Record<string, string>;
+  /** Called once per provider. Returns what to call when a component takes the query. */
+  watchQuery?: () => () => void;
 }
 
 /** Heading metadata extracted from MDX content. */
@@ -242,6 +243,50 @@ export function getNavigationStore(): NavigationStore {
   return store;
 }
 
+interface WatchedQuery {
+  query: Record<string, string>;
+  onTaken: () => void;
+}
+
+const WATCHED_QUERY = Symbol.for("veryfront.router.watchedQuery");
+const INSPECT = Symbol.for("nodejs.util.inspect.custom");
+
+/** The watched query of a context value, for the framework's own use: not noted. */
+function getWatchedQuery(value: object): WatchedQuery | undefined {
+  return (value as { [WATCHED_QUERY]?: WatchedQuery })[WATCHED_QUERY];
+}
+
+/** Call `onTaken` when a component takes `query` from the value. The query itself is unchanged. */
+function withWatchedQuery<T extends { query: Record<string, string> }>(
+  value: T,
+  onTaken: (() => void) | undefined,
+): T {
+  if (!onTaken) return value;
+  const { query } = value;
+  const setQuery = (next: Record<string, string>) => {
+    Object.defineProperty(value, "query", {
+      value: next,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  };
+  return Object.defineProperties(value, {
+    query: {
+      get: () => {
+        onTaken();
+        return query;
+      },
+      set: setQuery,
+      enumerable: true,
+      configurable: true,
+    },
+    [WATCHED_QUERY]: { value: { query, onTaken } satisfies WatchedQuery },
+    // An inspected value prints the query, not the accessor.
+    [INSPECT]: { value: () => ({ ...value }) },
+  });
+}
+
 function hrefFromRouter(router: RouterValue | undefined): string | undefined {
   if (!router) return undefined;
   const search = new URLSearchParams(router.query ?? {}).toString();
@@ -290,12 +335,10 @@ export function RouterProvider(
   const { pathname, search } = splitHref(href);
 
   const query = React.useMemo(
-    () => {
-      const params = Object.fromEntries(new URLSearchParams(search)) as Record<string, string>;
-      return watchQuery ? watchQuery(params) : params;
-    },
-    [search, watchQuery],
+    () => Object.fromEntries(new URLSearchParams(search)) as Record<string, string>,
+    [search],
   );
+  const onQueryTaken = React.useMemo(() => watchQuery?.(), [watchQuery]);
 
   // `isMounted` is `false` on the server and the first client render (so they
   // agree — hydration-safe), then flips `true` after mount. Consumers guard on
@@ -304,22 +347,23 @@ export function RouterProvider(
   React.useEffect(() => setIsMounted(true), []);
 
   const routerValue = React.useMemo<RouterValue>(
-    () => ({
-      domain: seed.domain || (globalThis.location?.hostname ?? ""),
-      path: pathname,
-      pathname,
-      params: seed.params,
-      query,
-      isPreview: seed.isPreview,
-      isMounted,
-      navigate: (url: string) => store.navigate(url, { history: "push" }),
-      push: (url: string) => store.navigate(url, { history: "push" }),
-      replace: (url: string) => store.navigate(url, { history: "replace" }),
-      reload: async () => {
-        globalThis.location?.reload();
-      },
-    }),
-    [pathname, query, seed.params, seed.domain, seed.isPreview, isMounted, store],
+    () =>
+      withWatchedQuery({
+        domain: seed.domain || (globalThis.location?.hostname ?? ""),
+        path: pathname,
+        pathname,
+        params: seed.params,
+        query,
+        isPreview: seed.isPreview,
+        isMounted,
+        navigate: (url: string) => store.navigate(url, { history: "push" }),
+        push: (url: string) => store.navigate(url, { history: "push" }),
+        replace: (url: string) => store.navigate(url, { history: "replace" }),
+        reload: async () => {
+          globalThis.location?.reload();
+        },
+      }, onQueryTaken),
+    [pathname, query, seed.params, seed.domain, seed.isPreview, isMounted, store, onQueryTaken],
   );
 
   return React.createElement(RouterContext.Provider, { value: routerValue }, children);
@@ -423,6 +467,9 @@ export function PageContextProvider({
 }: PageContextProviderProps): React.ReactElement {
   const router = React.useContext(RouterContext);
   const hasRouter = router !== defaultRouter;
+  const watched = getWatchedQuery(router);
+  const query = watched ? watched.query : router.query;
+  const onQueryTaken = watched?.onTaken;
 
   const value = React.useMemo<PageContextValue>(
     () => {
@@ -431,10 +478,13 @@ export function PageContextProvider({
       // JS callers never read `undefined` off the context.
       const seed: PageContextValue = { ...defaultPageContext, ...pageContext };
       return hasRouter
-        ? { ...seed, path: router.pathname, query: router.query, params: router.params }
+        ? withWatchedQuery(
+          { ...seed, path: router.pathname, query, params: router.params },
+          onQueryTaken,
+        )
         : seed;
     },
-    [pageContext, hasRouter, router.pathname, router.query, router.params],
+    [pageContext, hasRouter, router.pathname, query, router.params, onQueryTaken],
   );
 
   return React.createElement(PageContextContext.Provider, { value }, children);

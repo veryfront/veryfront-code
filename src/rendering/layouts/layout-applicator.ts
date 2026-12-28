@@ -273,7 +273,7 @@ export class LayoutApplicator {
           slug: pageInfo.entity.slug || "",
           path: pageFilePath,
           params: flatParams,
-          query: this.queryReads?.watch(query) ?? query,
+          query,
           frontmatter: this.frontmatter ?? pageInfo.entity.frontmatter ?? {},
           data: this.pageProps ?? {},
           headings: headingsArray,
@@ -310,7 +310,7 @@ export class LayoutApplicator {
 
         wrappedElement = React.createElement(RouterProvider, {
           router: ssrRouter,
-          watchQuery: this.queryReads?.watchRouter,
+          watchQuery: this.queryReads?.watchQuery,
           children: wrappedElement,
         }) as BundledReact.ReactElement;
 

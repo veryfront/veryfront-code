@@ -1592,6 +1592,49 @@ describe("Renderer release asset cache isolation", () => {
     assertEquals(store.data.get(cacheKey)?.result.html, "<html>fresh render</html>");
   });
 
+  it("doesn't refresh a stale page for a request that can't use it", async () => {
+    const store = createInMemoryStore();
+    const ctx = {
+      ...makeRenderContext(),
+      cachePrefix: crypto.randomUUID(),
+      adapter: { fs: { exists: () => Promise.resolve(true) } },
+    } as unknown as RenderContext;
+    const rendered: string[] = [];
+    const renderer = new Renderer({ cache: { store } });
+    Object.assign(renderer, {
+      initialized: true,
+      getAllPages: () => Promise.resolve([]),
+      pageExists: () => Promise.resolve(true),
+      createServicesForContext: () => ({
+        pipeline: {
+          renderPage: (_slug: string, options: RenderOptions) => {
+            rendered.push(options.url?.search ?? "");
+            return Promise.resolve({ html: "own", frontmatter: {}, headings: [], stream: null });
+          },
+        },
+      }),
+    });
+    const visit = (search: string) => {
+      const url = new URL(`https://example.test/stale-own${search}`);
+      return renderer.renderPage("/stale-own", ctx, {
+        url,
+        request: new Request(url),
+        environment: "production",
+        releaseId: "rel-1",
+        releaseAssetManifest: null,
+      });
+    };
+    await visit("");
+    assertEquals(store.data.size, 1);
+    for (const entry of store.data.values()) {
+      Object.assign(entry, { expiresAt: Date.now() - 1, staleUntil: Date.now() + 60_000 });
+    }
+    await visit("?utm_source=a");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assertEquals(rendered, ["", "?utm_source=a"]);
+    await renderer.destroy();
+  });
+
   it("serves stale HTML without queueing a refresh at project capacity", async () => {
     const projectId = `stale-capacity-project-${crypto.randomUUID()}`;
     const store = createInMemoryStore();

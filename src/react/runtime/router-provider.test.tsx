@@ -2,6 +2,7 @@ import * as React from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
+import { inspect } from "node:util";
 import { JSDOM } from "npm:jsdom@28.0.0";
 import { unmountReactRoot } from "#veryfront/react/react-root.test-helpers.ts";
 import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
@@ -568,4 +569,45 @@ describe("react/runtime/RouterProvider (reactive)", () => {
     assertEquals(serverHtml, clientHtml);
     assertStringIncludes(serverHtml, "/posts/42:42:comments");
   });
+});
+
+describe("a watched query", () => {
+  const seed = seedRouter("/list?q=1");
+  /** Render a component under both providers and count how often it took the query. */
+  function render(read: (router: RouterValue, page: PageContextValue) => unknown) {
+    let taken = 0;
+    const Reader = () => <p>{String(read(useRouter(), usePageContext()))}</p>;
+    const Provider = RouterProvider as unknown as React.ComponentType<Record<string, unknown>>;
+    const tree = (props: Record<string, unknown>) => (
+      <Provider router={seed} {...props}>
+        <PageContextProvider pageContext={seedPage()}>
+          <Reader />
+        </PageContextProvider>
+      </Provider>
+    );
+    const plain = renderToStaticMarkup(tree({}));
+    const watched = renderToStaticMarkup(tree({ watchQuery: () => () => taken++ }));
+    assertEquals(watched, plain);
+    return taken > 0;
+  }
+
+  const cases: Array<[string, Parameters<typeof render>[0], boolean]> = [
+    ["the path", (router, page) => router.pathname + page.path, false],
+    ["a router param", (router) => router.query.q, true],
+    ["a page context param", (_router, page) => page.query.q, true],
+    ["a copy of the router", (router) => ({ ...router }).query.q, true],
+    ["a JSON text", (_router, page) => JSON.stringify(page), true],
+    ["a structured clone", (router) => structuredClone(router.query).q, true],
+    ["a cloned page context", (_router, page) => structuredClone(page).query.q, true],
+    ["an inspected page context", (_router, page) => inspect(page), true],
+    ["a replaced query", (router) => {
+      router.query = { q: "2" };
+      return router.query.q;
+    }, false],
+  ];
+  for (const [name, read, taken] of cases) {
+    it(`${taken ? "notes" : "doesn't note"} ${name} and leaves the output as it is`, () => {
+      assertEquals(render(read), taken);
+    });
+  }
 });

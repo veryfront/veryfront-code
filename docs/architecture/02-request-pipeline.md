@@ -102,11 +102,10 @@ query uses the same `config.cache.queryParams` policy as HTML rendering. A cache
 page, its data and its CSS always belong to the address without the parameters
 that the policy leaves out, such as tracking parameters. Requests with such
 parameters share that entry when the page is known not to depend on them, and
-simultaneous misses share one render. The render notes whether the page,
-a layout or `generateMetadata` reads a left-out parameter from the router or page
-context, and the entry stores the answer. Every other page is rendered for the
-full address and not stored: a page that reads such a parameter, has a data
-function, sets cookies or response headers, fails without the parameters, gets
+simultaneous misses share one render. The render notes whether the page
+or a layout takes `query` from the router or page context, and the entry stores the
+answer. Every other page is rendered for the full address and not stored: a page
+that takes the query, has a data function or a `generateMetadata` that receives it, sets cookies or response headers, fails without the parameters, gets
 its color scheme from one, or renders in the project's own process.
 Requests with cache-sensitive state are not cached. Preview branch page data
 keeps the fresh TTL cache but does not serve stale responses after expiry.
