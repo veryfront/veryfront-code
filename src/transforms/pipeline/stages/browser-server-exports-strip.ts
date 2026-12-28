@@ -3023,6 +3023,8 @@ async function emptyHooksInText(code: string, filePath: string): Promise<string>
   }
   for (const id of body.flatMap(declarationsIn).flatMap(hookIdentifiers)) ownExports.add(id);
   const read = new Set([...referencedIdentifiers(body, ownExports), ...jsxPragmaBindings(ast)]);
+  // Compilers differ in which of several JSX comments counts, so each one does here.
+  for (const [, name] of code.matchAll(/@jsx(?:Frag)?\s+([^\s.*]+)/g)) if (name) read.add(name);
 
   // A hook that stays keeps the hooks that it calls.
   let unread = hooks;
