@@ -261,7 +261,7 @@ export async function runCheck(run: CheckRun): Promise<string> {
       closed = new Promise<void>((done) => {
         child!.once("error", (error) => {
           done();
-          reject(error);
+          reject(new Error("Unable to start source check.", { cause: error }));
         });
         child!.once("close", () => done());
       });
