@@ -311,6 +311,24 @@ describe("browser modules", () => {
     ]);
   });
 
+  it("follows module addresses in imported JSON files", async () => {
+    const files = {
+      "data/scripts.json": `[{"type":"module","src":"/_vf_modules/lib/start.js?v=1"}]`,
+      "data/unused.json": `["/_vf_modules/lib/unused.js"]`,
+      "lib/start.ts": `import "./dep";`,
+      "lib/dep.ts": `export {};`,
+      "lib/unused.ts": `export {};`,
+    };
+    const page = `import scripts from "../data/scripts.json" with { type: "json" };
+      export const generateMetadata = () => ({ scripts }); export default () => null;`;
+    const listed = ["lib/dep.ts", "lib/start.ts"];
+    assertEquals(await collectPaths({ ...files, "app/page.tsx": page }, {}, true), listed);
+    assertEquals(
+      await collectPaths({ ...files, "pages/index.tsx": page }),
+      ["data/scripts.json", ...listed, "pages/index.tsx"],
+    );
+  });
+
   it("follows CommonJS imports in server code only", async () => {
     const files = {
       "server/helper.js": `const { Chart } = require("../ui/Chart"); module.exports = { Chart };`,

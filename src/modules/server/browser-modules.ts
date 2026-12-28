@@ -1114,7 +1114,7 @@ class BrowserModuleCollector {
       if (this.#serverOnly.has(path) || this.#isProtected(path)) return;
       this.#browser.add(path);
     }
-    const isRead = path.endsWith(".md") ||
+    const isRead = /\.(?:md|json)$/.test(path) ||
       (audience === "server" ? SERVER_SCRIPT_FILE : SCRIPT_FILE).test(path);
     if (!isRead) return;
     this.#enqueue(path, audience, parentFolder(path));
@@ -1176,6 +1176,12 @@ class BrowserModuleCollector {
     if (source === null) return;
     if (/\.mdx?$/.test(path)) this.#addAddresses(findFrontmatterScripts(source));
     if (path.endsWith(".md")) return;
+    if (path.endsWith(".json")) {
+      // Page metadata can take its scripts from here.
+      const { addresses } = findModuleAddresses(source);
+      this.#addAddresses({ addresses, addressPatterns: [] });
+      return;
+    }
     if (audience === "server" && hasUseClientDirective(source, path)) {
       this.#add(path, "browser");
       return;
