@@ -78,8 +78,8 @@ const PIECES = [
   "%40",
 ];
 const ADDRESSES = [
-  ...["/", "//", "/admin", "/admin/", "/admin//", "//admin/", "/%61dmin/", "/en/", "/a/./b/../"],
-  ...["/admin/?a=%37", "/search/?q=x", "/search/?", "/docs//guide/", "/api/items/%37"],
+  ..."/ // /admin /admin/ /admin// //admin/ /%61dmin/ /en/ /a/./b/../".split(" "),
+  ..."/admin/?a=%37 /search/?q=x /search/? /docs//guide/ /api/items/%37".split(" "),
   ...PIECES.flatMap((first) => PIECES.map((second) => `/items/${first}${second}/`)),
 ];
 

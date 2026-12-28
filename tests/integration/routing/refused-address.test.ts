@@ -150,10 +150,9 @@ describe("a refused address", () => {
 
 /** Ways to write one character or a part of one. Pairs of them make up the params. */
 const PIECES = [
-  ...["7", "%37", "%", "%25", "%2", "%2f", "%FF", "%ff", "%25FF", "%C3", "%c3%a9", "%C3%A9", "é"],
-  ...["^", "%5e", "|", "%7C", "[", "%5B", "{", "%7b", '"', "%22", "'", "%27", "+", "%2B", "%20"],
-  ...["%00", "%0a", ".", "%2e", "\\", "%5C", ";", "%3b", "@", "%40", "~", "%7E", "%F0%9F%98%80"],
-];
+  "7 %37 % %25 %2 %2f %FF %ff %25FF %C3 %c3%a9 %C3%A9 é ^ %5e | %7C [ %5B { %7b",
+  "\" %22 ' %27 + %2B %20 %00 %0a . %2e \\ %5C ; %3b @ %40 ~ %7E %F0%9F%98%80",
+].flatMap((line) => line.split(" "));
 
 describe("an address with a param", () => {
   for (const router of ["app", "pages"] as const) {
