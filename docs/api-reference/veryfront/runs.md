@@ -126,9 +126,9 @@ import { RUNS_OPERATIONS, validateRunsResponse } from "veryfront/runs/contract";
 
 | Name                     | Description                                                                                  | Source                                                                                        |
 | ------------------------ | -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `RunsContractComponents` | Schemas of the pinned Runs contract, for example `RunsContractComponents["schemas"]["Run"]`. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/runs/target/index.ts)      |
-| `RunsContractOperations` | Operations of the pinned Runs contract, keyed by operation ID.                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/runs/target/index.ts)      |
-| `RunsContractPaths`      | Paths of the pinned Runs contract, keyed by URL template.                                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/runs/target/index.ts)      |
+| `RunsContractComponents` | Schemas of the pinned Runs contract, for example `RunsContractComponents["schemas"]["Run"]`. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/runs/contract/index.ts)    |
+| `RunsContractOperations` | Operations of the pinned Runs contract, keyed by operation ID.                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/runs/contract/index.ts)    |
+| `RunsContractPaths`      | Paths of the pinned Runs contract, keyed by URL template.                                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/runs/contract/index.ts)    |
 | `RunsOperationRoute`     | HTTP route of one Runs operation.                                                            | [source](https://github.com/veryfront/veryfront-code/blob/main/src/runs/target/operations.ts) |
 | `RunsResponseIssue`      | One place where a payload breaks the contract.                                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/runs/target/validate.ts)   |
 | `RunsResponseOf`         | The contract type of a validated response.                                                   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/runs/target/validate.ts)   |

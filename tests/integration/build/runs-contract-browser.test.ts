@@ -8,7 +8,7 @@ Deno.test("the Runs contract entry retains no Node builtin", async () => {
       "--no-check",
       "src/runs/contract/index.ts",
     ],
-    cwd: new URL("../../", import.meta.url),
+    cwd: new URL("../../../", import.meta.url),
     stdout: "piped",
     stderr: "piped",
   }).output();

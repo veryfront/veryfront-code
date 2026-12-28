@@ -1,12 +1,12 @@
+import config from "../../../deno.json" with { type: "json" };
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { RUNS_OPERATIONS, type RunsContractComponents, validateRunsResponse } from "./index.ts";
 import { RUNS_OPERATION_FIXTURES } from "./runs-fixtures.generated.ts";
 
 describe("Runs browser contract entry", () => {
-  it("publishes a separate contract entry without changing the SDK entry", async () => {
-    const config = await Deno.readTextFile(new URL("../../../deno.json", import.meta.url));
-    const { exports } = JSON.parse(config);
+  it("publishes a separate contract entry without changing the SDK entry", () => {
+    const { exports } = config;
     assertEquals(exports["./runs/contract"], "./src/runs/contract/index.ts");
     assertEquals(exports["./runs/target"], "./src/runs/target/index.ts");
   });

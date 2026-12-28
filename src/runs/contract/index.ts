@@ -21,8 +21,11 @@ export {
   validateRunsResponse,
 } from "../target/validate.ts";
 export { RUNS_OPERATIONS, type RunsOperationRoute } from "../target/operations.ts";
-export type {
-  RunsContractComponents,
-  RunsContractOperations,
-  RunsContractPaths,
-} from "../target/index.ts";
+import type { components, operations, paths } from "./runs-api.generated.ts";
+
+/** Schemas of the pinned Runs contract, for example `RunsContractComponents["schemas"]["Run"]`. */
+export type RunsContractComponents = components;
+/** Operations of the pinned Runs contract, keyed by operation ID. */
+export type RunsContractOperations = operations;
+/** Paths of the pinned Runs contract, keyed by URL template. */
+export type RunsContractPaths = paths;

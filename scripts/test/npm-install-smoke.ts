@@ -2386,7 +2386,7 @@ async function checkWorkflowTimeout(
 
 async function checkBrowserClientBuild(workDir: string): Promise<void> {
   console.log("== packed browser exports and pages client build (#5165)");
-  const { JSDOM } = await import("npm:jsdom@28.0.0");
+  const { JSDOM } = await import("jsdom");
   const { RUNS_OPERATION_FIXTURES } = await import(
     `${ROOT_DIR}/src/runs/contract/runs-fixtures.generated.ts`
   );
