@@ -1785,7 +1785,9 @@ export class WorkerPool {
   private sampleMemory(): void {
     // Runners have measures of their own, so their limits do not depend on the
     // host's figures being available.
-    this.enforceRunnerMemoryTotal(this.enforceRunnerMemoryBudgets());
+    const measured: MeasuredRunner[] = [];
+    this.enforceRunnerMemoryBudgets(measured);
+    this.enforceRunnerMemoryTotal(measured);
     this.enforceRunnerCpuBudgets();
     let sample: WorkerPoolMemorySample;
     try {
@@ -1853,28 +1855,31 @@ export class WorkerPool {
    * not about one project's use, so it counts the reported figure. The part
    * of it from before the runner connected is the part a sandboxed runtime
    * inflates, so that part counts up to `RUNNER_START_MEMORY_LIMIT_BYTES`.
+   * Runners within their budget are added to `measured` for that total.
    */
-  private enforceRunnerMemoryBudgets(): MeasuredRunner[] {
-    const measured: MeasuredRunner[] = [];
+  private enforceRunnerMemoryBudgets(measured?: MeasuredRunner[]): void {
     // Map iteration tolerates the deletions a breach makes.
     for (const [projectId, entry] of this.pool) {
       let bytes: number | undefined;
       let growth: number | undefined;
       try {
-        bytes = entry.worker.readRunnerMemoryBytes?.();
         growth = entry.worker.readRunnerMemoryGrowthBytes?.();
+        // Only the total needs this figure, and reading it is not free.
+        bytes = measured && entry.worker.readRunnerMemoryBytes?.();
       } catch (error) {
         logger.debug("Runner memory statistics unavailable for worker guard", { error });
         bytes = Number.POSITIVE_INFINITY;
         growth = Number.POSITIVE_INFINITY;
       }
-      if (bytes === undefined || growth === undefined) continue;
+      if (growth === undefined) continue;
       if (growth <= this.config.workerMemoryBudgetBytes) {
-        measured.push({
-          projectId,
-          entry,
-          bytes: Math.min(bytes, growth + RUNNER_START_MEMORY_LIMIT_BYTES),
-        });
+        if (measured && bytes !== undefined) {
+          measured.push({
+            projectId,
+            entry,
+            bytes: Math.min(bytes, growth + RUNNER_START_MEMORY_LIMIT_BYTES),
+          });
+        }
         continue;
       }
       this.breachWorker(
@@ -1888,7 +1893,6 @@ export class WorkerPool {
         ),
       );
     }
-    return measured;
   }
 
   /**

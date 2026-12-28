@@ -551,8 +551,9 @@ With workers in runner processes (`WORKER_ISOLATION_PROCESS`), the pool now
 compares each runner with `WORKER_MEMORY_BUDGET_BYTES` every 50 ms instead of
 every 250 ms. On Linux it reads the runner's resident memory from the system
 instead of waiting for the runner's report, which comes once a second. A runner
-that allocates quickly is stopped closer to its budget. The budget itself, its
-default and the error a request gets are unchanged.
+that allocates quickly is stopped closer to its budget. A runner that is over
+the budget only for a moment, which could go unnoticed before, is now stopped
+too. The budget itself, its default and the error a request gets are unchanged.
 
 Where the memory cannot be read directly, the runner's reports stay the
 measure, and a runner that stops reporting is still replaced. Set

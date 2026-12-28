@@ -401,23 +401,33 @@ describe("project runner process", () => {
     });
   });
 
-  bddIt("reads a runner's memory from the system on Linux", {
+  bddIt("reads a process's memory from the system on Linux", {
     ignore: !isDeno || Deno.build.os !== "linux",
   }, async () => {
-    await withReportingRunner({
-      // Less than the process holds: only the system's figure can be higher.
-      reportBytes: MIB,
-      afterwards: `globalThis.held = new Uint8Array(200 * 1024 * 1024).fill(1);`,
-    }, async (runner) => {
-      const deadline = Date.now() + 10_000;
-      let bytes = runner.readMemoryBytes() ?? 0;
-      while (bytes < 200 * MIB && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 10));
-        bytes = runner.readMemoryBytes() ?? 0;
-      }
-      assert(bytes >= 200 * MIB, `read ${bytes}`);
-      assert((runner.readMemoryGrowthBytes() ?? 0) >= 199 * MIB);
-    });
+    // Deno lets only a process with every permission read `/proc/<pid>`, as the
+    // compiled host has. The test process has fewer, so this runs in its own.
+    const moduleUrl = import.meta.resolve(
+      "#veryfront/security/sandbox/project-runner-process.ts",
+    );
+    const source = `
+      const { readProcessResidentMemory } = await import(${JSON.stringify(moduleUrl)});
+      const before = readProcessResidentMemory(Deno.pid);
+      globalThis.held = new Uint8Array(200 * 1024 * 1024).fill(1);
+      console.log(JSON.stringify([before, readProcessResidentMemory(Deno.pid)]));
+      Deno.exit(0);
+    `;
+    const output = await new Deno.Command(Deno.execPath(), {
+      args: [
+        "eval",
+        "--config",
+        new URL("../../../../deno.json", import.meta.url).pathname,
+        source,
+      ],
+    }).output();
+    const text = new TextDecoder().decode(output.stdout);
+    assert(output.success, new TextDecoder().decode(output.stderr));
+    const [before, after] = JSON.parse(text.trim().split("\n").at(-1)!);
+    assert(before > MIB && after - before >= 190 * MIB, `read ${text}`);
   });
 
   for (

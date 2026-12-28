@@ -177,11 +177,14 @@ function runnerEnvironment(): Record<string, string> {
  * `status` gives it in kB, so the page size does not matter. A process that
  * has exited but was not collected yet has no such line.
  */
-function readProcessResidentMemory(pid: number): number | undefined {
+export function readProcessResidentMemory(pid: number): number | undefined {
   if (Deno.build.os !== "linux") return undefined;
   const line = /^VmRSS:\s+(\d+) kB$/m.exec(Deno.readTextFileSync(`/proc/${pid}/status`));
   return line === null ? undefined : Number(line[1]) * 1024;
 }
+
+/** Whether a failed direct read was logged: one warning says it for the host. */
+let directReadFailureLogged = false;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -229,8 +232,8 @@ export class ProjectRunnerProcess {
   private memoryReportDueAt: number | null = null;
   private readonly memoryReportTimeoutMs: number;
   private readonly readProcessMemory: (pid: number) => number | undefined;
-  /** Whether the host has read, or failed to read, this runner's memory itself. */
-  private directMemoryRead: "untried" | "worked" | "failed" = "untried";
+  /** Whether the host has read this runner's memory itself. */
+  private directMemoryReadWorked = false;
   private readonly exit = Promise.withResolvers<void>();
   private spawned = false;
   private cleanup: Promise<void> = Promise.resolve();
@@ -346,18 +349,16 @@ export class ProjectRunnerProcess {
       cause = error;
     }
     if (bytes !== undefined && Number.isSafeInteger(bytes) && bytes > 0) {
-      this.directMemoryRead = "worked";
+      this.directMemoryReadWorked = true;
       return bytes;
     }
     // One read can fail because the runner is just ending. A runner whose
     // memory was never readable points at the host, so that is worth a warning.
-    if (this.directMemoryRead === "untried") {
-      this.directMemoryRead = "failed";
-      if (cause !== undefined) {
-        logger.warn("Runner memory cannot be read directly; using the runner's reports", {
-          error: cause,
-        });
-      }
+    if (cause !== undefined && !this.directMemoryReadWorked && !directReadFailureLogged) {
+      directReadFailureLogged = true;
+      logger.warn("Runner memory cannot be read directly; using the runners' reports", {
+        error: cause,
+      });
     }
     return undefined;
   }
@@ -370,12 +371,17 @@ export class ProjectRunnerProcess {
    * host can read the figure itself.
    */
   readMemoryBytes(): number | undefined {
+    const reported = this.readReportedMemoryBytes();
+    if (reported === undefined) return undefined;
+    return Math.max(reported, this.readDirectMemoryBytes() ?? 0);
+  }
+
+  private readReportedMemoryBytes(): number | undefined {
     if (this.ended || this.memoryReportDueAt === null) return undefined;
     if (Date.now() > this.memoryReportDueAt) {
       throw new Error("Project runner stopped reporting its memory");
     }
-    if (this.memoryBytes === undefined) return undefined;
-    return Math.max(this.memoryBytes, this.readDirectMemoryBytes() ?? 0);
+    return this.memoryBytes;
   }
 
   /**
@@ -401,10 +407,11 @@ export class ProjectRunnerProcess {
    * so; it is not worth a message of its own while the budget is 512 MiB.
    */
   readMemoryGrowthBytes(): number | undefined {
-    if (this.readMemoryBytes() === undefined) return undefined;
+    const bytes = this.readReportedMemoryBytes();
+    if (bytes === undefined) return undefined;
     // A figure that is smaller than the baseline is memory given back, not
     // growth; the budget is about what a runner has taken on beyond its start.
-    const reported = (this.memoryBytes ?? 0) - (this.baselineMemoryBytes ?? 0);
+    const reported = bytes - (this.baselineMemoryBytes ?? bytes);
     const direct = this.baselineDirectMemoryBytes === undefined
       ? 0
       : (this.readDirectMemoryBytes() ?? 0) - this.baselineDirectMemoryBytes;
