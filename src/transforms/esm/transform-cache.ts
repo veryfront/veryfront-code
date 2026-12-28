@@ -407,8 +407,15 @@ async function flushTransformReads(
   }
 }
 
-/** Share only concurrent reads. Later reads must observe writes and retries. */
-function getRawTransform(gateway: TransformGateway, key: string): Promise<string | null> {
+/**
+ * Read raw transform data without retaining settled hits or misses.
+ * Callers detokenize their own payload shape after the shared pending read.
+ * @internal
+ */
+export function readRawTransformCache(
+  gateway: TransformGateway,
+  key: string,
+): Promise<string | null> {
   const request = getRequestCacheContext();
   if (!request || gateway.type === "memory" || !gateway.getBatch) return gateway.get(key);
   const authority = resolveCacheRequestAuthority();
@@ -436,7 +443,7 @@ export async function getCachedTransformAsync(
   if (gateway) {
     try {
       // Batch raw JSON envelopes; detokenize only their code field below.
-      const raw = await getRawTransform(gateway, key);
+      const raw = await readRawTransformCache(gateway, key);
       if (raw) {
         const entry = JSON.parse(raw) as TransformCacheEntry;
         if (!entry.code) {

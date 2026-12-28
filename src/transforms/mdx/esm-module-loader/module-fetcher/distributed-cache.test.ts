@@ -21,6 +21,10 @@ import {
   writeDistributedCache,
 } from "./distributed-cache.ts";
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
+import { runWithCacheBatching } from "#veryfront/cache/request-cache-batcher.ts";
+import { runWithRuntimeRequestContext } from "#veryfront/platform/runtime-request-context.ts";
+import { CACHE_DIR_TOKEN } from "#veryfront/cache/paths.ts";
+import { getCacheBaseDir } from "#veryfront/utils/cache-dir.ts";
 
 interface LogEntry {
   level: "debug" | "warn" | "info" | "error";
@@ -59,6 +63,24 @@ class FakeDistributedCache implements CacheBackend {
     this.values.delete(key);
     return Promise.resolve();
   }
+}
+
+class BatchedDistributedCache extends FakeDistributedCache {
+  readonly batches: string[][] = [];
+
+  getBatch(keys: string[]): Promise<Map<string, string | null>> {
+    this.batches.push(keys);
+    return Promise.resolve(new Map(keys.map((key) => [key, this.values.get(key) ?? null])));
+  }
+}
+
+function runCacheRequest<T>(fn: () => Promise<T>): Promise<T> {
+  return runWithRuntimeRequestContext({
+    projectSlug: "project-a",
+    projectId: "project-a",
+    token: "test-token",
+    productionMode: false,
+  }, () => runWithCacheBatching(fn));
 }
 
 function createCapturingLogger(): { log: Logger; entries: LogEntry[] } {
@@ -114,6 +136,54 @@ async function readCache(
 describe("module-fetcher/distributed-cache", () => {
   afterEach(() => {
     __injectCachesForTests(null);
+  });
+
+  it("batches concurrent module misses without retaining a settled miss", async () => {
+    await withTempDir(async (projectDir) => {
+      const cache = new BatchedDistributedCache();
+      const { log } = createCapturingLogger();
+      await runCacheRequest(async () => {
+        const results = await Promise.all([
+          readCache(cache, "module-a", projectDir, log),
+          readCache(cache, "module-b", projectDir, log),
+        ]);
+        assertEquals(results.map((result) => result?.code), [null, null]);
+        assertEquals(cache.batches, [["module-a", "module-b"]]);
+        assertEquals(cache.getCalls, []);
+        cache.values.set("module-a", "export const value = 1;");
+        const later = await readCache(cache, "module-a", projectDir, log);
+        assertEquals(later?.code, "export const value = 1;");
+        assertEquals(cache.getCalls, ["module-a", "module-a:bm"]);
+      });
+    });
+  });
+
+  it("batches module and companion lookups while preserving detokenization and validation", async () => {
+    await withTempDir(async (projectDir) => {
+      await runWithCacheDir(projectDir, async () => {
+        await Deno.writeTextFile(join(getCacheBaseDir(), "bundle.js"), "export {};\n");
+        const cache = new BatchedDistributedCache();
+        const { log } = createCapturingLogger();
+        cache.values.set("module-a", `export const path = "file://${CACHE_DIR_TOKEN}/bundle.js";`);
+        // A stale unresolved framework import must still invalidate the cache hit.
+        cache.values.set("module-b", 'import "/_vf_modules/_veryfront/missing.js";');
+        await runCacheRequest(async () => {
+          const results = await Promise.all([
+            readCache(cache, "module-a", projectDir, log),
+            readCache(cache, "module-b", projectDir, log),
+          ]);
+          assertEquals(results.map((result) => result?.code), [
+            `export const path = "file://${getCacheBaseDir()}/bundle.js";`,
+            null,
+          ]);
+          assertEquals(cache.batches, [
+            ["module-a", "module-b"],
+            ["module-a:bm", "module-b:bm"],
+          ]);
+          assertEquals(cache.getCalls, []);
+        });
+      });
+    });
   });
 
   it("returns a reusable distributed cache handle on cache miss", async () => {
