@@ -2419,6 +2419,61 @@ export const RUNS_RESPONSE_SCHEMAS: Readonly<Record<string, unknown>> = {
       },
     ],
   },
+  "ExactRunEvent": {
+    "type": "object",
+    "allOf": [
+      {
+        "$ref": "#/components/schemas/TargetRunEvent",
+      },
+    ],
+    "properties": {
+      "id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 19,
+        "pattern": "^[1-9][0-9]{0,18}$",
+      },
+    },
+    "required": [
+      "id",
+    ],
+    "additionalProperties": true,
+  },
+  "ExactRunEventsResponse": {
+    "type": "object",
+    "properties": {
+      "data": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/ExactRunEvent",
+        },
+      },
+      "page_info": {
+        "type": "object",
+        "properties": {
+          "next_cursor": {
+            "type": [
+              "string",
+              "null",
+            ],
+          },
+          "has_more": {
+            "type": "boolean",
+          },
+        },
+        "required": [
+          "next_cursor",
+          "has_more",
+        ],
+        "additionalProperties": false,
+      },
+    },
+    "required": [
+      "data",
+      "page_info",
+    ],
+    "additionalProperties": false,
+  },
   "FileAttachedPayload": {
     "type": "object",
     "properties": {
@@ -4226,6 +4281,99 @@ export const RUNS_RESPONSE_SCHEMAS: Readonly<Record<string, unknown>> = {
     "required": [
       "data",
       "page_info",
+    ],
+  },
+  "ListRunEventTypesResponse": {
+    "type": "object",
+    "properties": {
+      "data": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "minLength": 1,
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+            },
+            "group": {
+              "type": [
+                "string",
+                "null",
+              ],
+              "minLength": 1,
+            },
+            "scope": {
+              "type": "string",
+              "enum": [
+                "ag-ui",
+                "control-plane",
+                "extension",
+              ],
+            },
+            "event_class": {
+              "type": "string",
+              "enum": [
+                "fact",
+                "delta",
+              ],
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "active",
+                "live_only",
+                "reserved",
+                "deprecated",
+              ],
+            },
+            "viewer_visibility": {
+              "type": "string",
+              "enum": [
+                "full",
+                "sanitised",
+                "type_only",
+              ],
+            },
+            "description": {
+              "type": "string",
+              "minLength": 1,
+            },
+            "fields": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+              },
+            },
+            "custom_names": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+              },
+            },
+          },
+          "required": [
+            "type",
+            "name",
+            "group",
+            "scope",
+            "event_class",
+            "status",
+            "viewer_visibility",
+            "description",
+            "fields",
+          ],
+          "additionalProperties": false,
+        },
+      },
+    },
+    "required": [
+      "data",
     ],
   },
   "ListRunsResponse": {
@@ -12254,6 +12402,201 @@ export const RUNS_RESPONSE_SCHEMAS: Readonly<Record<string, unknown>> = {
       },
     ],
   },
+  "RunEventSnapshot": {
+    "type": "object",
+    "properties": {
+      "after_event_id": {
+        "type": "integer",
+        "minimum": 0,
+        "format": "int64",
+      },
+      "events": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/RunSnapshotEvent",
+        },
+      },
+    },
+    "required": [
+      "after_event_id",
+      "events",
+    ],
+  },
+  "RunEventSummary": {
+    "type": "object",
+    "properties": {
+      "run_id": {
+        "type": "string",
+        "format": "uuid",
+      },
+      "total": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991,
+        "format": "int64",
+      },
+      "error_count": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991,
+        "format": "int64",
+      },
+      "first_event_id": {
+        "type": [
+          "integer",
+          "null",
+        ],
+        "minimum": 0,
+        "maximum": 9007199254740991,
+      },
+      "first_event_id_exact": {
+        "type": [
+          "string",
+          "null",
+        ],
+        "maxLength": 19,
+        "pattern": "^(0|[1-9]\\d*)$",
+      },
+      "last_event_id": {
+        "type": [
+          "integer",
+          "null",
+        ],
+        "minimum": 0,
+        "maximum": 9007199254740991,
+      },
+      "last_event_id_exact": {
+        "type": [
+          "string",
+          "null",
+        ],
+        "maxLength": 19,
+        "pattern": "^(0|[1-9]\\d*)$",
+      },
+      "first_event_at": {
+        "type": [
+          "string",
+          "null",
+        ],
+        "format": "date-time",
+      },
+      "last_event_at": {
+        "type": [
+          "string",
+          "null",
+        ],
+        "format": "date-time",
+      },
+      "by_event_class": {
+        "type": "object",
+        "properties": {
+          "fact": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "format": "int64",
+          },
+          "delta": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "format": "int64",
+          },
+        },
+        "required": [
+          "fact",
+          "delta",
+        ],
+        "additionalProperties": false,
+      },
+      "by_event_type": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "event_type": {
+              "type": "string",
+              "minLength": 1,
+            },
+            "event_class": {
+              "type": "string",
+              "enum": [
+                "fact",
+                "delta",
+              ],
+            },
+            "count": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991,
+              "format": "int64",
+            },
+            "error_count": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991,
+              "format": "int64",
+            },
+          },
+          "required": [
+            "event_type",
+            "event_class",
+            "count",
+            "error_count",
+          ],
+          "additionalProperties": false,
+        },
+      },
+      "buckets": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "start": {
+              "type": "string",
+              "format": "date-time",
+            },
+            "end": {
+              "type": "string",
+              "format": "date-time",
+            },
+            "count": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991,
+              "format": "int64",
+            },
+            "error_count": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991,
+              "format": "int64",
+            },
+          },
+          "required": [
+            "start",
+            "end",
+            "count",
+            "error_count",
+          ],
+          "additionalProperties": false,
+        },
+      },
+    },
+    "required": [
+      "run_id",
+      "total",
+      "error_count",
+      "first_event_id",
+      "last_event_id",
+      "first_event_at",
+      "last_event_at",
+      "by_event_class",
+      "by_event_type",
+      "buckets",
+    ],
+    "additionalProperties": false,
+  },
   "RunFailure": {
     "type": "object",
     "properties": {
@@ -12538,6 +12881,7197 @@ export const RUNS_RESPONSE_SCHEMAS: Readonly<Record<string, unknown>> = {
         "required": [
           "type",
           "id",
+        ],
+        "additionalProperties": false,
+      },
+    ],
+  },
+  "RunSnapshotEvent": {
+    "oneOf": [
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "RUN_STARTED",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunStartedPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "RUN_STARTED",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "RUN_FINISHED",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunFinishedPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "RUN_FINISHED",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "RUN_ERROR",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunErrorPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "RUN_ERROR",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "TEXT_MESSAGE_START",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TextMessageStartPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "TEXT_MESSAGE_START",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "TEXT_MESSAGE_CONTENT",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TextMessageContentPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "TEXT_MESSAGE_CONTENT",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "TEXT_MESSAGE_END",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TextMessageEndPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "TEXT_MESSAGE_END",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "TOOL_CALL_START",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ToolCallStartPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "TOOL_CALL_START",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "TOOL_CALL_ARGS",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ToolCallArgsPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "TOOL_CALL_ARGS",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "TOOL_CALL_CHUNK",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ToolCallChunkPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "TOOL_CALL_CHUNK",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "TOOL_CALL_END",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ToolCallEndPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "TOOL_CALL_END",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "TOOL_CALL_RESULT",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ToolCallResultPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "TOOL_CALL_RESULT",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "STATE_SNAPSHOT",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StateSnapshotPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "STATE_SNAPSHOT",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "STATE_DELTA",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StateDeltaPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "STATE_DELTA",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "MESSAGES_SNAPSHOT",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MessagesSnapshotPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "MESSAGES_SNAPSHOT",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "STEP_STARTED",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StepStartedPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "STEP_STARTED",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "STEP_FINISHED",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StepFinishedPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "STEP_FINISHED",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "REASONING_START",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReasoningStartPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "REASONING_START",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "REASONING_MESSAGE_START",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReasoningMessageStartPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "REASONING_MESSAGE_START",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "REASONING_MESSAGE_CONTENT",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReasoningMessageContentPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "REASONING_MESSAGE_CONTENT",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "REASONING_MESSAGE_END",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReasoningMessageEndPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "REASONING_MESSAGE_END",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "REASONING_CONTENT",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReasoningContentPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "REASONING_CONTENT",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "REASONING_END",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReasoningEndPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "REASONING_END",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "ACTIVITY_SNAPSHOT",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ActivitySnapshotPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "ACTIVITY_SNAPSHOT",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "ACTIVITY_DELTA",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ActivityDeltaPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "ACTIVITY_DELTA",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "AGENT_RUN_TASK_INPUT_ACCEPTED",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentRunTaskInputAcceptedPayload",
+              },
+              {
+                "$ref": "#/components/schemas/AgentRunTaskInputAcceptedPayloadRedacted",
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "AGENT_RUN_TASK_INPUT_ADMITTED",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentRunTaskInputAdmittedPayload",
+              },
+              {
+                "$ref": "#/components/schemas/AgentRunTaskInputAdmittedPayloadRedacted",
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "AGENT_RUN_AUTHORIZATION_SEALED",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentRunAuthorizationSealedPayload",
+              },
+              {
+                "$ref": "#/components/schemas/AgentRunAuthorizationSealedPayloadRedacted",
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "AGENT_RUN_REQUEST_ENQUEUED",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentRunRequestEnqueuedPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "AGENT_RUN_REQUEST_ENQUEUED",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "AGENT_RUN_DEFAULT_CHAT_START_ENQUEUED",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentRunDefaultChatStartEnqueuedPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "AGENT_RUN_DEFAULT_CHAT_START_ENQUEUED",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "AGENT_RUN_TOOL_RESULT_SUBMITTED",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentRunToolResultSubmittedPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "AGENT_RUN_TOOL_RESULT_SUBMITTED",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "AGENT_RUN_TOOL_RESULT_DELIVERY_FAILED",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentRunToolResultDeliveryFailedPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "AGENT_RUN_TOOL_RESULT_DELIVERY_FAILED",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "AGENT_RUN_INTEGRATION_CONNECTION_REFUSED",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentRunIntegrationConnectionRefusedPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "AGENT_RUN_INTEGRATION_CONNECTION_REFUSED",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "AGENT_RUN_DELEGATION_UNAVAILABLE",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentRunDelegationUnavailablePayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "AGENT_RUN_DELEGATION_UNAVAILABLE",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "AGENT_RUN_RUNTIME_OWNER_BOUND",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentRunRuntimeOwnerBoundPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "AGENT_RUN_RUNTIME_OWNER_BOUND",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "AGENT_RUN_WORKER_EXECUTION_ACCEPTED",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentRunWorkerExecutionAcceptedPayload",
+              },
+              {
+                "$ref": "#/components/schemas/AgentRunWorkerExecutionAcceptedPayloadRedacted",
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "AGENT_RUN_RUNTIME_INVOKE_RETRIED",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentRunRuntimeInvokeRetriedPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "AGENT_RUN_RUNTIME_INVOKE_RETRIED",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "AGENT_RUN_CONTEXT_COMPACTED",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentRunContextCompactedPayload",
+              },
+              {
+                "$ref": "#/components/schemas/AgentRunContextCompactedPayloadRedacted",
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "AGENT_RUN_TOOL_EXPOSURE_CHECKPOINTED",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentRunToolExposureCheckpointedPayload",
+              },
+              {
+                "$ref": "#/components/schemas/AgentRunToolExposureCheckpointedPayloadRedacted",
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "AGENT_RUN_PROVIDER_REPLAY_CHECKPOINTED",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentRunProviderReplayCheckpointedPayloadRead",
+              },
+              {
+                "$ref": "#/components/schemas/AgentRunProviderReplayCheckpointedPayloadRedacted",
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "AGENT_RUN_PROVIDER_REPLAY_TURN_STARTED",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentRunProviderReplayTurnStartedPayload",
+              },
+              {
+                "$ref": "#/components/schemas/AgentRunProviderReplayTurnStartedPayloadRedacted",
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "AGENT_RUN_PROVIDER_REPLAY_TURN_FINISHED",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentRunProviderReplayTurnFinishedPayload",
+              },
+              {
+                "$ref": "#/components/schemas/AgentRunProviderReplayTurnFinishedPayloadRedacted",
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentRunModelCallContextRecordedPayloadRead",
+              },
+              {
+                "$ref": "#/components/schemas/AgentRunModelCallContextRecordedPayloadRedacted",
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "AGENT_RUN_MODEL_CALL_PROVIDER_ATTEMPT_RECORDED",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentRunModelCallProviderAttemptRecordedPayload",
+              },
+              {
+                "$ref":
+                  "#/components/schemas/AgentRunModelCallProviderAttemptRecordedPayloadRedacted",
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "AGENT_RUN_CONTROL_PLANE_DISPATCH_ACCEPTED",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentRunControlPlaneDispatchAcceptedPayloadRead",
+              },
+              {
+                "$ref": "#/components/schemas/AgentRunControlPlaneDispatchAcceptedPayloadRedacted",
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "AGENT_RUN_DETACHED_ACCEPTED",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentRunDetachedAcceptedPayload",
+              },
+              {
+                "$ref": "#/components/schemas/AgentRunDetachedAcceptedPayloadRedacted",
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "AGENT_RUN_INVOKE_AGENT_BILLING_MODE_RETAINED",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentRunInvokeAgentBillingModeRetainedPayload",
+              },
+              {
+                "$ref":
+                  "#/components/schemas/AgentRunInvokeAgentBillingModeRetainedPayloadRedacted",
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "AGENT_RUN_BILLING_USAGE_RETAINED",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentRunBillingUsageRetainedPayload",
+              },
+              {
+                "$ref": "#/components/schemas/AgentRunBillingUsageRetainedPayloadRedacted",
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "AGENT_RUN_REPLAYED_UPLOADS_SEALED",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentRunReplayedUploadsSealedPayload",
+              },
+              {
+                "$ref": "#/components/schemas/AgentRunReplayedUploadsSealedPayloadRedacted",
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "AGENT_RUN_TOOL_CALL_ADMITTED",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentRunToolCallAdmittedPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "AGENT_RUN_TOOL_CALL_ADMITTED",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "AGENT_RUN_REQUEST_PROVENANCE_RECORDED",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentRunRequestProvenanceRecordedPayload",
+              },
+              {
+                "$ref": "#/components/schemas/AgentRunRequestProvenanceRecordedPayloadRedacted",
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "AGENT_RUN_EXECUTION_START_OBSERVED",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentRunExecutionStartObservedPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "AGENT_RUN_EXECUTION_START_OBSERVED",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "TOOL_CALL_STATUS_CHANGED",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ToolCallStatusChangedPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "TOOL_CALL_STATUS_CHANGED",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "INPUT_REQUEST_CREATED",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InputRequestCreatedPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "INPUT_REQUEST_CREATED",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "INPUT_REQUEST_UPDATED",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InputRequestUpdatedPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "INPUT_REQUEST_UPDATED",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "CHILD_RUN_STATUS_CHANGED",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChildRunStatusChangedPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "CHILD_RUN_STATUS_CHANGED",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "MODEL_CALL_COMPLETED",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelCallCompletedPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "MODEL_CALL_COMPLETED",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "RUN_PARKED",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunParkedPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "RUN_PARKED",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "RUN_LOG_CAPTURED",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunLogCapturedPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "RUN_LOG_CAPTURED",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "STREAM_HEARTBEAT_EMITTED",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StreamHeartbeatEmittedPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "STREAM_HEARTBEAT_EMITTED",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "URL_CITED",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UrlCitedPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "URL_CITED",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "DOCUMENT_CITED",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocumentCitedPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "DOCUMENT_CITED",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "FILE_ATTACHED",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FileAttachedPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "FILE_ATTACHED",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "FILES_CHANGED",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FilesChangedPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "FILES_CHANGED",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "RUNTIME_EVENT_RECORDED",
+            ],
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RuntimeEventRecordedPayload",
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "RUNTIME_EVENT_RECORDED",
+                    ],
+                  },
+                },
+                "required": [
+                  "type",
+                ],
+                "additionalProperties": false,
+              },
+            ],
+          },
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
+        ],
+        "additionalProperties": false,
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 0,
+          },
+          "event_type": {
+            "type": "string",
+            "not": {
+              "enum": [
+                "RUN_STARTED",
+                "RUN_FINISHED",
+                "RUN_ERROR",
+                "TEXT_MESSAGE_START",
+                "TEXT_MESSAGE_CONTENT",
+                "TEXT_MESSAGE_END",
+                "TOOL_CALL_START",
+                "TOOL_CALL_ARGS",
+                "TOOL_CALL_CHUNK",
+                "TOOL_CALL_END",
+                "TOOL_CALL_RESULT",
+                "STATE_SNAPSHOT",
+                "STATE_DELTA",
+                "MESSAGES_SNAPSHOT",
+                "STEP_STARTED",
+                "STEP_FINISHED",
+                "REASONING_START",
+                "REASONING_MESSAGE_START",
+                "REASONING_MESSAGE_CONTENT",
+                "REASONING_MESSAGE_END",
+                "REASONING_CONTENT",
+                "REASONING_END",
+                "ACTIVITY_SNAPSHOT",
+                "ACTIVITY_DELTA",
+                "AGENT_RUN_TASK_INPUT_ACCEPTED",
+                "AGENT_RUN_TASK_INPUT_ADMITTED",
+                "AGENT_RUN_AUTHORIZATION_SEALED",
+                "AGENT_RUN_REQUEST_ENQUEUED",
+                "AGENT_RUN_DEFAULT_CHAT_START_ENQUEUED",
+                "AGENT_RUN_TOOL_RESULT_SUBMITTED",
+                "AGENT_RUN_TOOL_RESULT_DELIVERY_FAILED",
+                "AGENT_RUN_INTEGRATION_CONNECTION_REFUSED",
+                "AGENT_RUN_DELEGATION_UNAVAILABLE",
+                "AGENT_RUN_RUNTIME_OWNER_BOUND",
+                "AGENT_RUN_WORKER_EXECUTION_ACCEPTED",
+                "AGENT_RUN_RUNTIME_INVOKE_RETRIED",
+                "AGENT_RUN_CONTEXT_COMPACTED",
+                "AGENT_RUN_TOOL_EXPOSURE_CHECKPOINTED",
+                "AGENT_RUN_PROVIDER_REPLAY_CHECKPOINTED",
+                "AGENT_RUN_PROVIDER_REPLAY_TURN_STARTED",
+                "AGENT_RUN_PROVIDER_REPLAY_TURN_FINISHED",
+                "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED",
+                "AGENT_RUN_MODEL_CALL_PROVIDER_ATTEMPT_RECORDED",
+                "AGENT_RUN_CONTROL_PLANE_DISPATCH_ACCEPTED",
+                "AGENT_RUN_DETACHED_ACCEPTED",
+                "AGENT_RUN_INVOKE_AGENT_BILLING_MODE_RETAINED",
+                "AGENT_RUN_BILLING_USAGE_RETAINED",
+                "AGENT_RUN_REPLAYED_UPLOADS_SEALED",
+                "AGENT_RUN_TOOL_CALL_ADMITTED",
+                "AGENT_RUN_REQUEST_PROVENANCE_RECORDED",
+                "AGENT_RUN_EXECUTION_START_OBSERVED",
+                "TOOL_CALL_STATUS_CHANGED",
+                "INPUT_REQUEST_CREATED",
+                "INPUT_REQUEST_UPDATED",
+                "CHILD_RUN_STATUS_CHANGED",
+                "MODEL_CALL_COMPLETED",
+                "RUN_PARKED",
+                "RUN_LOG_CAPTURED",
+                "STREAM_HEARTBEAT_EMITTED",
+                "URL_CITED",
+                "DOCUMENT_CITED",
+                "FILE_ATTACHED",
+                "FILES_CHANGED",
+                "RUNTIME_EVENT_RECORDED",
+              ],
+            },
+          },
+          "payload": {},
+          "is_error": {
+            "type": "boolean",
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "format": "date-time",
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+          },
+          "event_class": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "delta",
+            ],
+          },
+          "span_id": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "parent_span_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "origin_event_type": {
+            "type": "string",
+            "minLength": 1,
+          },
+          "origin_custom_name": {
+            "type": [
+              "string",
+              "null",
+            ],
+            "minLength": 1,
+          },
+          "unrecoverable_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+            },
+          },
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "payload",
+          "is_error",
+          "created_at",
+          "run_id",
+          "event_class",
+          "span_id",
+          "parent_span_id",
+          "turn_id",
+          "origin_event_type",
+          "origin_custom_name",
+          "unrecoverable_fields",
         ],
         "additionalProperties": false,
       },
