@@ -2,8 +2,10 @@ import { isBun, isNode } from "#veryfront/platform/compat/runtime.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { registerTailwindExtension } from "#veryfront/html/styles-builder/__tests__/css-processor-setup.ts";
 import {
+  assert,
   assertEquals,
   assertExists,
+  assertMatch,
   assertRejects,
   assertStrictEquals,
   assertStringIncludes,
@@ -456,24 +458,197 @@ describe("HTMLGenerator helpers", () => {
       }
     });
 
-    it("fails closed when a full-document component also declares React Head", async () => {
-      const generator = createHTMLGenerator();
+    const emptyHead = {
+      title: undefined,
+      description: undefined,
+      metas: [],
+      links: [],
+      styles: [],
+      scripts: [],
+    };
+    const documentWithHead = (head: string, body = "<main>Page</main>") =>
+      `<!DOCTYPE html><html><head>${head}</head><body>${body}</body></html>`;
+    const headOf = (html: string) => html.slice(html.indexOf("<head>"), html.indexOf("</head>"));
 
-      await assertRejects(
-        () =>
-          generator.generateFullHTML(createHTMLContext({
-            collectedHead: {
-              title: "Conflicting title",
-              description: undefined,
-              metas: [],
-              links: [],
-              styles: [],
-              scripts: [],
-            },
-          })),
-        Error,
-        "React <Head> cannot be combined with a component-authored full HTML document",
+    it("adds React Head entries to the head of a full document", async () => {
+      const html = await createHTMLGenerator().generateFullHTML(createHTMLContext({
+        html: documentWithHead(
+          '<title>Layout</title><meta name="description" content="Layout"><meta name="layout" content="kept">',
+        ),
+        collectedHead: {
+          ...emptyHead,
+          title: "Page & more",
+          metas: [{ name: "description", content: "Page" }, { name: "page", content: "added" }],
+          links: [{ rel: "canonical", href: "/page" }],
+          styles: ["main { color: red }"],
+          scripts: [{ content: "window.fromHead = true" }],
+        },
+        options: { nonce: "nonce-1" },
+      }));
+      const head = headOf(html);
+
+      assertEquals(head.match(/<title[^>]*>[^<]*/g), [
+        '<title data-vf-head="true">Page &amp; more',
+      ]);
+      assertEquals(head.match(/content="[^"]*" name="description"/g), [
+        'content="Page" name="description"',
+      ]);
+      assertEquals(head.includes('content="Layout"'), false);
+      assertStringIncludes(head, '<meta name="layout" content="kept">');
+      assertStringIncludes(head, 'content="added" name="page"');
+      assertStringIncludes(head, 'href="/page" rel="canonical"');
+      assertStringIncludes(head, "main { color: red }");
+      assertMatch(head, /<script [^>]*nonce="nonce-1"[^>]*>window\.fromHead = true<\/script>/);
+      assertEquals(head.indexOf("importmap") < head.indexOf("window.fromHead"), true);
+    });
+
+    it("keeps the head valid when React Head is rendered inside it", async () => {
+      const marker = '<div data-veryfront-head="1" style="display:none"></div>';
+      const html = await createHTMLGenerator().generateFullHTML(createHTMLContext({
+        html: documentWithHead(`${marker}<meta name="layout" content="kept">${marker}`),
+        collectedHead: { ...emptyHead, title: "Page" },
+      }));
+
+      assertEquals(headOf(html).includes("<div"), false);
+      assertStringIncludes(headOf(html), '<meta name="layout" content="kept">');
+      assertStringIncludes(html, `<body>${marker}${marker}<main>Page</main>`);
+    });
+
+    it("shows the metadata of a page in a full document", async () => {
+      const generate = (head: string, collectedMetadata: Record<string, unknown>) =>
+        createHTMLGenerator().generateFullHTML(createHTMLContext({
+          html: documentWithHead(head),
+          collectedMetadata,
+        })).then(headOf);
+      const titles = (head: string) => head.match(/<title[^>]*>[^<]*/g);
+      const shellTitle = '<title data-vf-shell-head="true">';
+
+      const declared = await generate("<title>Layout</title>", {
+        title: "Page",
+        description: "About the page",
+        og: { title: "Shared" },
+        icons: [{ href: "/icon.png" }],
+      });
+      assertEquals(titles(declared), [`${shellTitle}Page`]);
+      assertStringIncludes(declared, 'name="description" content="About the page"');
+      assertStringIncludes(declared, 'property="og:title" content="Shared"');
+      assertStringIncludes(declared, 'rel="icon" href="/icon.png"');
+      assertStringIncludes(declared, 'name="viewport"');
+
+      const authored = await generate(
+        '<title>Layout</title><meta name="viewport" content="width=500">',
+        {},
       );
+      assertEquals(titles(authored), ["<title>Layout"]);
+      assertEquals(authored.match(/name="viewport" content="[^"]*"/g), [
+        'name="viewport" content="width=500"',
+      ]);
+      assertEquals(titles(await generate("", {})), [`${shellTitle}Veryfront App`]);
+    });
+
+    it("keeps the author's text around a placeholder", async () => {
+      const head = headOf(
+        await createHTMLGenerator().generateFullHTML(createHTMLContext({
+          html: documentWithHead(
+            '<title>{{title}} | Site</title><meta name="description" content="{{description}} on Site">',
+          ),
+          collectedMetadata: { title: "Page", description: "About $&" },
+        })),
+      );
+
+      assertEquals(head.match(/<title[^>]*>[^<]*/g), ["<title>Page | Site"]);
+      assertEquals(head.match(/name="description" content="[^"]*"/g), [
+        'name="description" content="About $&amp; on Site"',
+      ]);
+    });
+
+    it("replaces an authored script and theme color with the same identity", async () => {
+      const head = headOf(
+        await createHTMLGenerator().generateFullHTML(createHTMLContext({
+          html: documentWithHead(
+            '<script src="/a.js?x=1&#38;y=2"></script><script src="/b.js"></script><meta name="theme-color" media="(width &gt; 1px)" content="red">',
+          ),
+          collectedHead: {
+            ...emptyHead,
+            metas: [{ name: "theme-color", media: "(width > 1px)", content: "blue" }],
+            scripts: [{ src: "/a.js?x=1&y=2", async: "" }],
+          },
+        })),
+      );
+
+      // The replacement stays before the script that may depend on it.
+      assertEquals(head.match(/src="\/[ab]\.js/g), ['src="/a.js', 'src="/b.js']);
+      assertEquals(head.match(/content="(?:red|blue)"/g), ['content="blue"']);
+    });
+
+    it("adds a module that replaces an authored script after the import map", async () => {
+      const head = headOf(
+        await createHTMLGenerator().generateFullHTML(createHTMLContext({
+          html: documentWithHead('<script id="start"></script>'),
+          collectedHead: {
+            ...emptyHead,
+            scripts: [{ id: "start", type: "module", content: 'import "react";' }],
+          },
+        })),
+      );
+
+      assertEquals(head.match(/id="start"/g)?.length, 1);
+      assert(head.indexOf('type="importmap"') < head.indexOf('id="start"'));
+    });
+
+    it("lets a page island take over authored tags in the browser", async () => {
+      const html = documentWithHead('<title>Layout</title><meta name="layout" content="kept">');
+      const generate = (options: Record<string, unknown>) =>
+        createHTMLGenerator().generateFullHTML(createHTMLContext({ html, options })).then(headOf);
+
+      const island = await generate({ clientPageIsland: { clientLayoutPaths: [] } });
+      assertStringIncludes(island, '<title data-vf-shell-head="true">Layout</title>');
+      assertStringIncludes(island, '<meta name="layout" content="kept">');
+      assertStringIncludes(await generate({}), "<title>Layout</title>");
+    });
+
+    it("keeps the head open when a placeholder stands before a Head entry", async () => {
+      const marker = '<div data-veryfront-head="1" style="display:none"></div>';
+      for (const name of ["meta", "links", "styles", "scripts"]) {
+        const html = await createHTMLGenerator().generateFullHTML(createHTMLContext({
+          html: documentWithHead(`{{${name}}}${marker}<link rel="canonical" href="/layout">`),
+          collectedMetadata: {
+            description: "About",
+            links: [{ rel: "canonical", href: "/page" }],
+          },
+        }));
+
+        assertEquals(headOf(html).includes("data-veryfront-head"), false, name);
+        assertStringIncludes(html, `<body>${marker}<main>Page</main>`);
+        assertEquals(headOf(html).includes('href="/layout"'), name === "links", name);
+      }
+    });
+
+    it("does not repeat metadata that a placeholder shows", async () => {
+      const html = await createHTMLGenerator().generateFullHTML(createHTMLContext({
+        html: documentWithHead("<title>{{title}}</title>{{meta}}{{links}}{{styles}}{{scripts}}"),
+        collectedMetadata: {
+          title: "Page",
+          description: "About",
+          meta: [{ name: "extra", content: "one" }],
+          links: [{ rel: "preconnect", href: "https://example.com" }],
+          styles: [{ content: ".once {}" }],
+          scripts: [{ content: "window.once = 1" }],
+        },
+      }));
+
+      for (
+        const text of [
+          "<title",
+          'name="description"',
+          'name="extra"',
+          "preconnect",
+          ".once",
+          ".once =",
+        ]
+      ) {
+        assertEquals(headOf(html).split(text).length - 1, 1 + Number(text === ".once"), text);
+      }
     });
 
     it("does not hydrate full documents for non-prologue use-client text", async () => {

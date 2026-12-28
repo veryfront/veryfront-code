@@ -7,6 +7,7 @@ import {
   generateScriptTags,
   generateStyleTags,
 } from "./tag-generators.ts";
+import { moveHeadMarkersIntoBody, readDocumentStructure } from "./document-structure.ts";
 import { buildNonceAttribute, escapeHTML } from "./html-escape.ts";
 import {
   escapeInlineJsonText,
@@ -134,6 +135,30 @@ function hasProjectStylesheet(html: string): boolean {
   return false;
 }
 
+function insertDocumentMarkup(
+  html: string,
+  headMarkup: string,
+  bodyStartMarkup: string,
+  bodyEndMarkup: string,
+): string {
+  if (!headMarkup && !bodyStartMarkup && !bodyEndMarkup) return html;
+
+  const { hasHead, headEnd, bodyStart, bodyEnd } = readDocumentStructure(html);
+  const insertions: Array<[position: number | undefined, markup: string]> = [
+    [hasHead ? headEnd : undefined, headMarkup],
+    [bodyStart, bodyStartMarkup],
+    [bodyEnd, bodyEndMarkup],
+  ];
+  let result = "";
+  let index = 0;
+  for (const [position, markup] of insertions) {
+    if (position === undefined || !markup) continue;
+    result += html.slice(index, position) + markup;
+    index = position;
+  }
+  return result + html.slice(index);
+}
+
 export function injectHTMLContent(
   template: string,
   content: string,
@@ -142,52 +167,59 @@ export function injectHTMLContent(
 ): string {
   let html = template;
 
-  html = html.replace(/{{\s*content\s*}}/gi, content);
+  html = html.replace(/{{\s*content\s*}}/gi, () => content);
   // Escape title and description: these come from user-authored frontmatter and
   // may appear in both text nodes and attribute values (e.g. <title> and <meta
   // content="">). escapeHTML handles &, <, >, ", and ' for both contexts.
-  html = html.replace(/{{\s*title\s*}}/gi, escapeHTML(metadata.title ?? ""));
-  html = html.replace(/{{\s*description\s*}}/gi, escapeHTML(metadata.description ?? ""));
+  html = html.replace(/{{\s*title\s*}}/gi, () => escapeHTML(metadata.title ?? ""));
+  html = html.replace(/{{\s*description\s*}}/gi, () => escapeHTML(metadata.description ?? ""));
 
   if (/{{\s*meta\s*}}/i.test(html)) {
-    html = html.replace(/{{\s*meta\s*}}/gi, generateMetaTags(metadata));
+    html = html.replace(/{{\s*meta\s*}}/gi, () => generateMetaTags(metadata));
   }
 
   if (/{{\s*links\s*}}/i.test(html)) {
-    html = html.replace(/{{\s*links\s*}}/gi, generateLinkTags(metadata));
+    html = html.replace(/{{\s*links\s*}}/gi, () => generateLinkTags(metadata));
   }
 
   if (/{{\s*scripts\s*}}/i.test(html)) {
-    html = html.replace(/{{\s*scripts\s*}}/gi, generateScriptTags(metadata));
+    html = html.replace(/{{\s*scripts\s*}}/gi, () => generateScriptTags(metadata));
   }
 
   if (/{{\s*styles\s*}}/i.test(html)) {
-    html = html.replace(/{{\s*styles\s*}}/gi, generateStyleTags(metadata));
+    html = html.replace(/{{\s*styles\s*}}/gi, () => generateStyleTags(metadata));
   }
 
+  // A placeholder reads as text, which ends the head, until it is replaced.
+  html = moveHeadMarkersIntoBody(html);
+
+  // Added once every placeholder is replaced, at positions that ignore tags in
+  // scripts, styles, comments and attributes.
+  let headMarkup = "";
+  let bodyEndMarkup = "";
+  const { hasHead, bodyStart, bodyEnd } = readDocumentStructure(html);
+  const hasBody = bodyStart !== undefined && bodyEnd !== undefined;
+
   // Inject import map into <head> for ESM module resolution (must be before any module scripts)
-  if (options.importMapJson && /<\/head>/i.test(html)) {
+  if (options.importMapJson && hasHead) {
     const nonceAttr = buildNonceAttribute(options.nonce);
     const importMapTag = `<script type="importmap"${nonceAttr}>\n${
       escapeInlineJsonText(options.importMapJson)
     }\n</script>`;
-    html = html.replace(/<\/head>/i, `${importMapTag}\n</head>`);
+    headMarkup += `${importMapTag}\n`;
   }
 
-  if (options.projectStylesheetHref && /<\/head>/i.test(html) && !hasProjectStylesheet(html)) {
+  if (options.projectStylesheetHref && hasHead && !hasProjectStylesheet(html)) {
     const projectStylesheetTag = `<link rel="stylesheet" href="${options.projectStylesheetHref}">`;
-    html = html.replace(/<\/head>/i, `${projectStylesheetTag}\n</head>`);
+    headMarkup += `${projectStylesheetTag}\n`;
   }
 
   const shouldUsePreviewStylesheet = options.mode === "development" ||
     options.environment === "preview";
 
-  if (shouldUsePreviewStylesheet && /<\/head>/i.test(html) && !hasProjectStylesheet(html)) {
-    html = html.replace(/<\/head>/i, `${getPreviewStylesheetLink()}\n</head>`);
+  if (shouldUsePreviewStylesheet && hasHead && !hasProjectStylesheet(html + headMarkup)) {
+    headMarkup += `${getPreviewStylesheetLink()}\n`;
   }
-
-  const hasBodyOpen = /<body\b[^>]*>/i.test(html);
-  const hasBodyClose = /<\/body>/i.test(html);
 
   const clientPagePath = options.isClientPage === true ? options.pagePath : undefined;
   const dependencyPinningCacheKey = options.dependencyPinningCacheKey?.startsWith("on:")
@@ -200,7 +232,7 @@ export function injectHTMLContent(
   // transport it starts remains on the document's snapshot.
   if (
     (options.hydrationData || clientPagePath || dependencyPinningCacheKey) &&
-    hasBodyOpen && hasBodyClose
+    hasBody
   ) {
     // Serialize with jsonForInlineScript, not raw JSON.stringify: route params
     // (and slug) are URL-derived and decoded, so a segment like `%3C/script%3E`
@@ -246,11 +278,8 @@ export function injectHTMLContent(
 
     html = html.replace(/{{\s*devStyles\s*}}/gi, getDevStyles(options.nonce));
 
-    if (!hasDevScriptsPlaceholder && hasBodyClose) {
-      html = html.replace(
-        /<\/body>/i,
-        `${getDevStyles(options.nonce)}${devScripts}</body>`,
-      );
+    if (!hasDevScriptsPlaceholder && hasBody) {
+      bodyEndMarkup += `${getDevStyles(options.nonce)}${devScripts}`;
     }
   } else {
     html = html.replace(/{{\s*devScripts\s*}}/gi, "");
@@ -263,13 +292,13 @@ export function injectHTMLContent(
 
     if (hasProdScriptsPlaceholder) {
       html = html.replace(/{{\s*prodScripts\s*}}/gi, prodScripts);
-    } else if (hasBodyClose) {
-      html = html.replace(/<\/body>/i, `${prodScripts}</body>`);
+    } else if (hasBody) {
+      bodyEndMarkup += prodScripts;
     }
   }
 
   // Inject Studio bridge script when embedded in Studio iframe
-  if (options.studioEmbed && hasBodyClose) {
+  if (options.studioEmbed && hasBody) {
     const studioScripts = getStudioScripts({
       projectId: options.projectId ?? options.slug,
       pageId: options.pageId ?? options.slug,
@@ -277,13 +306,9 @@ export function injectHTMLContent(
       wsUrl: options.wsUrl,
       yjsGuid: options.yjsGuid,
     });
-    html = html.replace(/<\/body>/i, `${studioScripts}</body>`);
+    bodyEndMarkup += studioScripts;
   }
 
-  // Added last, so that a placeholder in the page data stays as it is.
-  if (hydrationScript) {
-    html = html.replace(/<body\b[^>]*>/i, (openingBody) => `${openingBody}${hydrationScript}`);
-  }
-
-  return html;
+  // The page data goes in last, so that a placeholder in it stays as it is.
+  return insertDocumentMarkup(html, headMarkup, hydrationScript, bodyEndMarkup);
 }
