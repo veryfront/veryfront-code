@@ -19,7 +19,9 @@ export class StreamHandler {
   ): Promise<Response> {
     const pageParam = searchParams.get("page") ?? pathname ?? "/";
     const response = await this.renderHandler.handle(pageParam, searchParams, request);
-    if (response.status === 409 || response.status === 503) return response;
+    if (response.status === 404 || response.status === 409 || response.status === 503) {
+      return response;
+    }
     const finalPayload = await this.getFinalPayload(response);
     const stream = this.createStream(finalPayload.html, searchParams);
 

@@ -418,6 +418,48 @@ void checkTypes;
 
 // Exercise the canonical decoder boundary rather than a transport that already decoded emptiness.
 describe("contract response decoding", () => {
+  it("reads typed outcomes from exact worker claim and lease renewal responses", async () => {
+    const { readVeryfrontApiResponse } = await import(
+      "#veryfront/platform/adapters/veryfront-api-transport.ts"
+    );
+    const { createExecutionApi } = await import("./execution.generated.ts");
+    const path = { worker_id: "22222222-2222-4222-8222-222222222222", run_id: "run-1" };
+    const replies = [
+      { run: null, outcome: "idle" },
+      { run: null, outcome: "lease_lost" },
+      { run: null, outcome: "run_terminal" },
+    ];
+    const calls: string[] = [];
+    const api = createExecutionApi({
+      transport: {
+        request(route, init = {}) {
+          calls.push(route);
+          return readVeryfrontApiResponse(
+            Response.json(replies.shift()),
+            init,
+            "https://api.veryfront.org" + route,
+          );
+        },
+      },
+    });
+    const claim = await api.claimExactAgentWorkerRun({ path });
+    const claimOutcome: ApiResult<"claimAgentWorkerRun", false>["outcome"] = claim.outcome;
+    assertEquals(claimOutcome, "idle");
+    assertEquals(claim.run, null);
+    for (const expected of ["lease_lost", "run_terminal"]) {
+      const renewal = await api.renewExactAgentWorkerRunLease({ path });
+      const renewalOutcome: ApiResult<"renewAgentWorkerRunLease", false>["outcome"] =
+        renewal.outcome;
+      assertEquals(renewalOutcome, expected);
+      assertEquals(renewal.run, null);
+    }
+    assertEquals(calls, [
+      `/agent-workers/workers/${path.worker_id}/claim/exact`,
+      `/agent-workers/workers/${path.worker_id}/runs/${path.run_id}/lease/exact`,
+      `/agent-workers/workers/${path.worker_id}/runs/${path.run_id}/lease/exact`,
+    ]);
+  });
+
   type Timestamps = {
     created_at: string;
     claimed_at: string | null;
@@ -465,7 +507,7 @@ describe("contract response decoding", () => {
       transport: {
         request(path, init = {}) {
           const response = path.endsWith("/exact")
-            ? { run: exact }
+            ? { run: exact, outcome: path.endsWith("/claim/exact") ? "claimed" : "renewed" }
             : { run, outcome: path.endsWith("/claim") ? "claimed" : "renewed" };
           return readVeryfrontApiResponse(
             Response.json(response),
@@ -496,7 +538,8 @@ describe("contract response decoding", () => {
       { created_at, claimed_at: null, last_heartbeat_at: null, finished_at: null },
     ];
     for (const timestamps of cases) {
-      for (const result of await decodeWorkerLeases(timestamps, null)) {
+      for (const [index, result] of (await decodeWorkerLeases(timestamps, null)).entries()) {
+        assertEquals(result.outcome, index < 2 ? "claimed" : "renewed");
         assert(result.run);
         const { created_at, claimed_at, last_heartbeat_at, finished_at }: Timestamps = result.run;
         assertEquals({ created_at, claimed_at, last_heartbeat_at, finished_at }, timestamps);

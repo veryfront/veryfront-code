@@ -130473,6 +130473,14 @@
                 "schema": {
                   "type": "object",
                   "properties": {
+                    "outcome": {
+                      "type": "string",
+                      "enum": [
+                        "idle",
+                        "claimed"
+                      ],
+                      "description": "Idle returns a null run. Claimed returns the assigned run."
+                    },
                     "run": {
                       "type": [
                         "object",
@@ -132849,6 +132857,7 @@
                     }
                   },
                   "required": [
+                    "outcome",
                     "run"
                   ]
                 }
@@ -133014,6 +133023,15 @@
                 "schema": {
                   "type": "object",
                   "properties": {
+                    "outcome": {
+                      "type": "string",
+                      "enum": [
+                        "renewed",
+                        "lease_lost",
+                        "run_terminal"
+                      ],
+                      "description": "Continue only on renewed. Stop on lease_lost or run_terminal, even when a terminal run is returned."
+                    },
                     "run": {
                       "type": [
                         "object",
@@ -135390,6 +135408,7 @@
                     }
                   },
                   "required": [
+                    "outcome",
                     "run"
                   ]
                 }

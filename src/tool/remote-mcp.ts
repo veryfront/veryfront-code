@@ -1,6 +1,7 @@
 import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import { withSpan, withSpanSync } from "#veryfront/observability/tracing/otlp-setup.ts";
 import {
+  enclosingToolCall,
   readRegisteredMcpServer,
   registeredToolCall,
 } from "#veryfront/tool/registered-mcp-server.ts";
@@ -1878,11 +1879,17 @@ function createRemoteMCPToolSourceWithFetch(
     const admissionFetch = platformAdmission
       ? getHostedToolCallAdmissionRequestFetch(endpoint)
       : undefined;
-    const approvedCall =
-      platformAdmission && (admissionFetch || endpointBindsToolAuthorization(endpoint))
-        ? registeredToolCall(toolName)
-        : undefined;
-    const meta = approvedCall ? { ...runMeta, registered_tool_call: approvedCall } : runMeta;
+    const namesCalls = platformAdmission &&
+      (admissionFetch !== undefined || endpointBindsToolAuthorization(endpoint));
+    const approvedCall = namesCalls ? registeredToolCall(toolName) : undefined;
+    const enclosingCall = namesCalls ? enclosingToolCall(toolName) : undefined;
+    const meta = approvedCall || enclosingCall
+      ? {
+        ...runMeta,
+        ...(approvedCall ? { registered_tool_call: approvedCall } : {}),
+        ...(enclosingCall ? { enclosing_tool_call: enclosingCall } : {}),
+      }
+      : runMeta;
     const requestId = `${id}:tools:call:${toolName}`;
 
     try {

@@ -1,4 +1,5 @@
 import * as React from "react";
+import * as ReactDOMServer from "react-dom/server";
 import * as esbuild from "veryfront/extensions/bundler";
 import "#veryfront/schemas/_test-setup.ts";
 import "#veryfront/html/styles-builder/__tests__/css-processor-setup.ts";
@@ -23,6 +24,7 @@ import {
   __setServerModuleLoaderForTests,
   resetReactCache,
 } from "#veryfront/react/compat/ssr-adapter/server-loader.ts";
+import { collectAppRoutes } from "#veryfront/server/build-routes.ts";
 import { buildAppRoutes, buildPagesRoutes } from "./static-generation.ts";
 
 function createMockAdapter(): RuntimeAdapter {
@@ -231,6 +233,36 @@ describe(
         assertEquals(error instanceof VeryfrontError, true);
         assertEquals((error as VeryfrontError).slug, "ssg-generation-error");
         assertEquals((error as Error).message, "Failed to build app route /broken");
+      });
+
+      it("writes grouped pages at their public paths with the group layout", async () => {
+        const adapter = createMemoryAdapter();
+        __injectReactDOMServerForTests(ReactDOMServer);
+        const projectDir = "/project";
+        const outputDir = "/output";
+        adapter.fs.files.set(
+          "/project/app/(team)/layout.tsx",
+          "export default ({ children }) => <main>Team layout{children}</main>;",
+        );
+        adapter.fs.files.set(
+          "/project/app/(team)/plan/page.tsx",
+          "export default () => <p>Team plan</p>;",
+        );
+        const routes = await collectAppRoutes(adapter, projectDir);
+        const stats = await buildAppRoutes(routes, {
+          adapter,
+          projectDir,
+          outputDir,
+          renderer: createMockRenderer(),
+          config: createMockConfig(),
+          enablePrefetch: false,
+          chunkManifest: null,
+        });
+        assertEquals(stats.ssgPaths, ["/plan"]);
+        const html = adapter.fs.files.get("/output/plan/index.html") ?? "";
+        assertStringIncludes(html, "Team layout");
+        assertStringIncludes(html, "Team plan");
+        assertEquals(adapter.fs.files.has("/output/(team)/plan/index.html"), false);
       });
 
       it("writes and links generated CSS for app router pages", async () => {

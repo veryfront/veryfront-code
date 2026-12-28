@@ -887,6 +887,48 @@ describe("RenderPipeline behavior", () => {
     assertEquals(ssrCalls, 1, "skipCacheCheck must re-render the page");
   });
 
+  it("bypasses render and CSS sharing for omitted query inputs", async () => {
+    const pipeline = createPipeline("/project/pages/index.mdx");
+    const internals = pipeline as unknown as {
+      buildCacheKey: (slug: string, options: RenderOptions, pins: string) => string | null;
+      resolvePageDataCss: (
+        slug: string,
+        options: RenderOptions,
+        updated: undefined,
+        data: unknown,
+      ) => Promise<{ css: string }>;
+      generatePageDataCss: (
+        slug: string,
+        options: RenderOptions,
+        data: unknown,
+        key: string | null,
+      ) => Promise<{ css: string }>;
+    };
+    const slug = "/omitted-query-css";
+    const projectId = "omitted-query-project";
+    primeCssCache(slug, projectId);
+    const generatedKeys: Array<string | null> = [];
+    internals.generatePageDataCss = (_slug, options, _data, key) => {
+      generatedKeys.push(key);
+      return Promise.resolve({ css: options.url?.search ?? "" });
+    };
+    const url = new URL("https://example.test/?utm_source=example");
+    const options = { url, request: new Request(url), projectId };
+    assertEquals(internals.buildCacheKey(slug, options, "off"), null);
+    assertEquals(internals.buildCacheKey(slug, { ...options, cacheKey: "alias" }, "off"), null);
+    assertEquals(internals.buildCacheKey(slug, { request: new Request(url) }, "off"), null);
+    const result = await internals.resolvePageDataCss(slug, options, undefined, {});
+    assertEquals(result.css, url.search);
+    assertEquals(generatedKeys, [null]);
+    const plain = {
+      ...options,
+      url: new URL("https://example.test/"),
+      request: new Request("https://example.test/"),
+    };
+    const cached = await internals.resolvePageDataCss(slug, plain, undefined, {});
+    assertEquals(cached.css, "/* cached css */");
+  });
+
   it("isolates preview HTML from the production render cache", () => {
     const pipeline = createPipeline("/project/pages/index.mdx");
     const buildCacheKey = (pipeline as unknown as {
