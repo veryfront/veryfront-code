@@ -24,6 +24,22 @@ Affected exports
 - `./api/agents#createAgentsApi changed` (follow the removed-name migration below)
 - `./api/execution#createExecutionApi changed` (follow the removed-name migration below)
 
+### Added: Schedule health and next-run fields in REST responses
+
+Schedule list, get, update and create responses expose `health_status`,
+`next_run_at`, `cron`, `runtime_target` and `concurrency`. Read the evaluated
+health separately from the configured `health.max_staleness_seconds` budget.
+Existing flat schedule, runtime target and concurrency fields remain available.
+When constructing typed schedule response fixtures, include the new fields.
+
+Affected exports
+
+- `./api/agents#createAgentsApi changed`
+- `./api/execution#createExecutionApi changed`
+- `./api/identity-access#createIdentityAccessApi changed`
+- `./api/runtime#createRuntimeApi changed`
+- `src/api/contract/api.generated#operations changed`
+
 ### Breaking: One name for each setting
 
 Some settings had two names, and some modules named the same thing differently.
