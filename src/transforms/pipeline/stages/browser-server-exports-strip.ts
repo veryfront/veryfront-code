@@ -2127,9 +2127,8 @@ function compilerNameRegistrations(body: Node[]): CompilerNameRegistration[] {
   return registrations;
 }
 
-const JSX_PRAGMA_RUNTIME = /@jsxRuntime\s+(\S+)/;
-const JSX_PRAGMA_FACTORY = /@jsx\s+(\S+)/;
-const JSX_PRAGMA_FRAGMENT = /@jsxFrag\s+(\S+)/;
+const JSX_PRAGMA_CLASSIC = /@jsxRuntime\s+classic(?!\S)/;
+const JSX_PRAGMA_NAMES = /@jsx(?:Frag)?\s+(\S+)/g;
 const DEFAULT_CLASSIC_FACTORY_ROOT = "React";
 
 function pragmaRootBinding(expression: string | undefined): string | null {
@@ -2147,11 +2146,12 @@ function jsxPragmaBindings(ast: ASTNode): Set<string> {
     const text = isNode(comment) ? comment.value : undefined;
     if (typeof text === "string" && text.includes("@jsx")) texts.push(text);
   }
-  if (!texts.some((text) => JSX_PRAGMA_RUNTIME.exec(text)?.[1] === "classic")) return pinned;
+  if (!texts.some((text) => JSX_PRAGMA_CLASSIC.test(text))) return pinned;
 
+  // Compilers differ in which of several comments counts, so each one does here.
   for (const text of texts) {
-    for (const pattern of [JSX_PRAGMA_FACTORY, JSX_PRAGMA_FRAGMENT]) {
-      const root = pragmaRootBinding(pattern.exec(text)?.[1]);
+    for (const match of text.matchAll(JSX_PRAGMA_NAMES)) {
+      const root = pragmaRootBinding(match[1]);
       if (root) pinned.add(root);
     }
   }
@@ -2964,6 +2964,9 @@ interface HookText {
   reads: Set<string>;
 }
 
+/** Reads no name, because a module can have its own `Error`, even as a type. */
+const EMPTIED_HOOK = `{ throw "server-only"; }`;
+
 /** The exported hooks of a statement that are plain functions, which are emptied in the tree. */
 function takePlainHooks(statement: Node, locals: Set<string>, source: string): HookText[] {
   const taken: HookText[] = [];
@@ -2978,7 +2981,7 @@ function takePlainHooks(statement: Node, locals: Set<string>, source: string): H
     if (declaration.type === "FunctionDeclaration") {
       const name = nodeName(declaration.id);
       if (name && locals.has(name)) {
-        take(declaration, name, `function ${name}() { throw new Error("server-only"); }`);
+        take(declaration, name, `function ${name}() ${EMPTIED_HOOK}`);
       }
     }
     for (const declarator of declaratorsOf(declaration)) {
@@ -2987,7 +2990,7 @@ function takePlainHooks(statement: Node, locals: Set<string>, source: string): H
       if (name && fn && locals.has(name)) {
         // A type can follow a function expression, but not an arrow function.
         const head = fn.type === "FunctionExpression" ? "function ()" : "() =>";
-        take(fn, name, `${head} { throw new Error("server-only"); }`);
+        take(fn, name, `${head} ${EMPTIED_HOOK}`);
       }
     }
   }
@@ -3023,8 +3026,6 @@ async function emptyHooksInText(code: string, filePath: string): Promise<string>
   }
   for (const id of body.flatMap(declarationsIn).flatMap(hookIdentifiers)) ownExports.add(id);
   const read = new Set([...referencedIdentifiers(body, ownExports), ...jsxPragmaBindings(ast)]);
-  // Compilers differ in which of several JSX comments counts, so each one does here.
-  for (const [, name] of code.matchAll(/@jsx(?:Frag)?\s+([^\s.*]+)/g)) if (name) read.add(name);
 
   // A hook that stays keeps the hooks that it calls.
   let unread = hooks;

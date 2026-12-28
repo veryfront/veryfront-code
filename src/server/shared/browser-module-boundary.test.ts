@@ -193,7 +193,7 @@ describe("server/shared/browser-module-boundary", () => {
   });
 
   it("leaves out only the code of the data functions when a module cannot be taken apart", async () => {
-    const stub = `() { throw new Error("server-only"); }`;
+    const stub = `() { throw "server-only"; }`;
     const named = (load: string) =>
       `var dp = Object.defineProperty;
 var dp = Object.defineProperty;
@@ -221,15 +221,15 @@ export default function Page() { return new Shop().open(); }`;
         ],
         [
           "export const getServerData: Loader = async () => read(), limit = 5;",
-          `export const getServerData: Loader = () => { throw new Error("server-only"); }, limit = 5;`,
+          `export const getServerData: Loader = () => { throw "server-only"; }, limit = 5;`,
         ],
         [
           "export const getServerData = (async function () { return read(); }) satisfies Loader;",
-          `export const getServerData = (function () { throw new Error("server-only"); }) satisfies Loader;`,
+          `export const getServerData = (function () { throw "server-only"; }) satisfies Loader;`,
         ],
         [
           "export const getServerData = async function () { return read(); } satisfies Loader;",
-          `export const getServerData = function () { throw new Error("server-only"); } satisfies Loader;`,
+          `export const getServerData = function () { throw "server-only"; } satisfies Loader;`,
         ],
         [
           "function load() { return read(); }\nexport { load as getServerData };",
@@ -267,6 +267,20 @@ ${load}
 export default function Page() { return new Shop().open(); }`;
       assertEquals(await stripServerFunctions(source, "/project/app/page.tsx"), source);
     }
+  });
+
+  it("adds no use of a name that the module imports", async () => {
+    const code = await stripServerFunctions(
+      `import Error from "./errors.ts";
+class Shop { open(@log name: string = "x") { return name; } }
+export function getServerData(): Error { return load(); }
+export const getStaticData = (): Error => load();
+export const getStaticPaths = function (): Error { return load(); };
+export default function Page() { return new Shop().open(); }`,
+      "/project/app/page.tsx",
+    );
+    assertEquals(code.match(/\bError\b/g)?.length, 1);
+    assertEquals(code.includes("load()"), false);
   });
 
   it("logs why a module cannot be taken apart, without its text", async () => {
