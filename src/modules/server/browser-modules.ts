@@ -213,7 +213,12 @@ function decodeMdxImport(specifier: string): string {
 }
 
 function findModuleAddresses(text: string): string[] {
-  return [...text.matchAll(MODULE_ADDRESS)].map(([address]) => address);
+  // An address that ends in a folder or a variable names no file.
+  return [...text.matchAll(MODULE_ADDRESS)]
+    .filter(({ 0: address, index }) =>
+      !address.endsWith("/") && text[index + address.length] !== "$"
+    )
+    .map(([address]) => address);
 }
 
 async function parseFileImports(code: string, audience: Audience): Promise<FileImports> {
@@ -288,8 +293,10 @@ async function analyzeFile(
     });
   }
   const imports = await parseFileImports(await compileForBrowser(code, path), audience);
-  // The MDX compiler also turns imports in code blocks into addresses, so read the source.
-  return path.endsWith(".mdx") ? { ...imports, addresses: findModuleAddresses(source) } : imports;
+  if (!path.endsWith(".mdx")) return imports;
+  // The MDX compiler also turns imports in code blocks into addresses.
+  const written = new Set(findModuleAddresses(source));
+  return { ...imports, addresses: imports.addresses.filter((address) => written.has(address)) };
 }
 
 async function readFileImports(
@@ -630,7 +637,10 @@ class BrowserModuleCollector {
     for (const specifier of imports.specifiers) {
       const hasAlias = this.#resolveServerAliases(specifier, targets);
       if (!/^\.{0,2}\//.test(specifier) && !this.#isPackage(specifier)) {
-        for (const file of this.#findByName(specifier)) targets.add(file);
+        const name = specifier.slice(specifier.indexOf("/") + 1);
+        if (specifier.includes("/")) {
+          for (const file of this.#findByName(name)) targets.add(file);
+        }
       }
       if (unresolved.has(specifier) && !hasAlias && !this.#isPackage(specifier)) {
         missing.push(specifier);
@@ -697,6 +707,11 @@ class BrowserModuleCollector {
       const path = /^(?:@?\/|_vf_modules\/)/.test(target)
         ? target.replace(/^@/, "")
         : alias.base + target;
+      // `baseUrl` can move the target to another folder.
+      if (!/^(?:npm|jsr|node|https?|data):/.test(target)) {
+        const name = target.replace(/^(?:\.{0,2}\/)+/, "");
+        for (const file of this.#findByName(name)) targets.add(file);
+      }
       for (const file of resolveAddress(path, this.#paths)) {
         targets.add(file);
         found = true;
@@ -706,12 +721,12 @@ class BrowserModuleCollector {
   }
 
   /**
-   * Every file that ends like an aliased specifier. An alias may stand for a
+   * Every file whose path ends with this one. An alias may stand for a
    * different folder than the one a lookup finds first.
    */
-  #findByName(specifier: string): readonly string[] {
-    const name = specifier.slice(specifier.indexOf("/") + 1).replace(SERVER_SCRIPT_FILE, "");
-    if (!specifier.includes("/") || name === "") return [];
+  #findByName(path: string): readonly string[] {
+    const name = path.replace(SERVER_SCRIPT_FILE, "");
+    if (name === "") return [];
     let files = this.#serverNames.matches.get(name);
     if (!files) {
       files = [...this.#paths].filter((path) => {

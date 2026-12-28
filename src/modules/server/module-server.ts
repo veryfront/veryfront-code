@@ -955,7 +955,8 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
         return null;
       };
 
-      if (!requiresProductionManifestAdmission && dependencyState) {
+      // Other projects first check that a page still loads the file.
+      if (options.isLocalProject === true && dependencyState) {
         const cachedResponse = await readCachedReleaseModule(dependencyState);
         if (cachedResponse) return cachedResponse;
       }
@@ -1078,7 +1079,7 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
           }
         }
 
-        if (requiresProductionManifestAdmission && dependencyState) {
+        if (options.isLocalProject !== true && dependencyState) {
           const cachedResponse = await readCachedReleaseModule(dependencyState);
           if (cachedResponse) return cachedResponse;
         }

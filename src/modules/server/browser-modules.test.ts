@@ -64,6 +64,18 @@ describe("browser modules", () => {
     assertEquals(await collectPaths(files), ["app/page.tsx", ...listed]);
   });
 
+  it("ignores addresses that name no file", async () => {
+    assertEquals(
+      await collectPaths({
+        "pages/index.tsx":
+          "export default ({ n }) => <><script src={`/_vf_modules/lib/${n}.js`} /><script src={'/_vf_modules/lib/' + n} /><script src={`/_vf_modules/lib/a${n}`} /></>;",
+        "lib/index.ts": `export {};`,
+        "lib/a.ts": `export {};`,
+      }),
+      ["pages/index.tsx"],
+    );
+  });
+
   describe("computed imports", () => {
     const project = {
       "pages/index.tsx": [
@@ -168,6 +180,10 @@ describe("browser modules", () => {
         }],
         ["an alias that also matches another file", `import v from "~/secret";`, {
           "tsconfig.json": `{"compilerOptions":{"baseUrl":"./lib","paths":{"~/*":["./*"]}}}`,
+          "components/secret.tsx": `export default () => null;`,
+        }],
+        ["an alias to one file", `import v from "s";`, {
+          "tsconfig.json": `{"compilerOptions":{"baseUrl":"./lib","paths":{"s":["secret.ts"]}}}`,
           "components/secret.tsx": `export default () => null;`,
         }],
         ["an overriding scope", `import v from "#s";`, {

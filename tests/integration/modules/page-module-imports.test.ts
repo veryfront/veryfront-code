@@ -25,6 +25,13 @@ import {
   type BrowserModules,
   collectBrowserModules,
 } from "#veryfront/modules/server/browser-modules.ts";
+import { serveModule } from "#veryfront/modules/server/module-server.ts";
+import {
+  RELEASE_MODULE_RUNTIME_VERSION_PARAM,
+  RELEASE_MODULE_VERSION_PARAM,
+} from "#veryfront/release-assets/constants.ts";
+import { VERSION } from "#veryfront/utils/version.ts";
+import { FakeTime } from "#std/testing/time";
 import { getReleaseManifestForPage } from "#veryfront/modules/server/project-browser-modules.ts";
 
 const PAGE_FILES = [
@@ -143,6 +150,50 @@ describe("modules that pages import", () => {
   it("answers framework addresses only with framework files", async () => {
     for (const path of ["_veryfront/lib/report.js", "src/lib/report.js"]) {
       assertEquals([path, (await requestModule(release, path, "preview")).status], [path, 404]);
+    }
+  });
+
+  it("checks a stored response of a standalone server again", async () => {
+    const files: Record<string, string> = {
+      "pages/index.tsx": `import { a } from "../lib/a"; export default () => a;`,
+      "lib/a.ts": `export const a = "MARK_A";`,
+    };
+    const dir = await Deno.realPath(await Deno.makeTempDir({ prefix: "vf-page-imports-" }));
+    try {
+      for (const [path, content] of Object.entries(files)) {
+        await Deno.mkdir(`${dir}/${path}`.replace(/\/[^/]+$/, ""), { recursive: true });
+        await Deno.writeTextFile(`${dir}/${path}`, content);
+      }
+      const releaseId = crypto.randomUUID();
+      const query = new URLSearchParams({
+        [RELEASE_MODULE_VERSION_PARAM]: releaseId,
+        [RELEASE_MODULE_RUNTIME_VERSION_PARAM]: VERSION,
+      });
+      const request = async () => {
+        const response = await serveModule(
+          new Request(`http://localhost/_vf_modules/lib/a.js?${query}`),
+          {
+            projectId: releaseId,
+            projectDir: dir,
+            adapter: denoAdapter,
+            dev: false,
+            mode: "production",
+            releaseId,
+            isLocalProject: false,
+            isProxyMode: false,
+            config: {} as VeryfrontConfig,
+          },
+        );
+        await response.body?.cancel();
+        return response.status;
+      };
+      using time = new FakeTime(undefined, { advanceRate: 1 });
+      assertEquals([await request(), await request()], [200, 200]);
+      await Deno.writeTextFile(`${dir}/pages/index.tsx`, `export default () => null;`);
+      time.tick(31_000);
+      assertEquals(await request(), 404);
+    } finally {
+      await Deno.remove(dir, { recursive: true });
     }
   });
 
@@ -289,6 +340,25 @@ describe("modules that pages import", () => {
           `---\ntitle: A\n---\n\n- \`\`\`ts\n  const a = 1;\n  \`\`\`\n\nimport B from "@/ui/B"\n\n<B />`,
       }),
       ["pages/a.mdx", "ui/B.tsx"],
+    );
+  });
+
+  it("reads module addresses from the content of MDX pages", async () => {
+    assertEquals(
+      await collectPaths({
+        "pages/a.mdx": [
+          `---`,
+          `about: /_vf_modules/lib/a.js`,
+          `---`,
+          `{/* /_vf_modules/lib/b.js */}`,
+          ``,
+          `export async function getServerData() { return "/_vf_modules/lib/c.js"; }`,
+          ``,
+          `<script type="module" src="/_vf_modules/lib/d.js" />`,
+        ].join("\n"),
+        ...Object.fromEntries(["a", "b", "c", "d"].map((name) => [`lib/${name}.ts`, `export {};`])),
+      }),
+      ["lib/d.ts", "pages/a.mdx"],
     );
   });
 
