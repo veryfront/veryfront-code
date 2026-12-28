@@ -72,6 +72,20 @@ describe("agent tool approval rules", () => {
       assertEquals(described, [rule]);
       assertEquals(rules?.[0].tools, tools);
       assertEquals(agentToolApprovalPolicy(rules, { name: served }), rules?.[0].policy);
+      assertEquals(
+        agentToolApprovalPolicy(rules, {
+          name: "configured_list_write",
+          otherNames: ["unrelated", served],
+        }),
+        rules?.[0].policy,
+      );
+      assertEquals(
+        agentToolApprovalPolicy(rules, {
+          name: "configured_list_write",
+          otherNames: [`${served}_unrelated`],
+        }),
+        undefined,
+      );
       assertEquals(agentToolApprovalPolicy(rules, { name: "synthetic_98" }), rules?.[0].policy);
       assertEquals(agentToolApprovalPolicy(rules, { name: "unrelated" }), undefined);
       assertThrows(() =>
@@ -204,51 +218,58 @@ describe("agent tool approval rules", () => {
 describe("agent tool approval rules at the tool call", () => {
   const inputSchema = defineSchema((v) => v.object({ amount: v.number() }))();
 
-  it("enforces the full approval policy on a separately materialized creation alias", async () => {
-    toolRegistryInternal.clearAll();
-    let ran = 0;
-    const name = "persona__create_list_item";
-    const plain = markTrustedHostToolProvenance(tool({
-      id: name,
-      description: "Synthetic list write",
-      inputSchema,
-      execute: () => {
-        ran++;
-        return { ok: true };
-      },
-    }));
-    const tools = ["persona__add_*", ...Array.from({ length: 99 }, (_, i) => `synthetic_${i}`)];
-    const rule = {
-      tools,
-      serverResolvedAliases: [name],
-      approvers: [role("admin")],
-      expiresInSeconds: 60,
-    };
-    const parsed = getRuntimeAgentMarkdownDefinitionSchema().parse({
-      id: "agent",
-      name: "agent",
-      description: "",
-      instructions: "",
-      toolApproval: [rule],
+  for (
+    const [pattern, served] of [
+      ["persona__add_*", "persona__create_list_item"],
+      ["persona__create_*", "persona__add_list_item"],
+    ]
+  ) {
+    it(`enforces approval on configured alias of ${served}`, async () => {
+      toolRegistryInternal.clearAll();
+      let ran = 0;
+      const name = "configured_list_write";
+      const plain = markTrustedHostToolProvenance(tool({
+        id: served,
+        description: "Synthetic list write",
+        inputSchema,
+        execute: () => {
+          ran++;
+          return { ok: true };
+        },
+      }));
+      const tools = [pattern, ...Array.from({ length: 99 }, (_, i) => `synthetic_${i}`)];
+      const rule = {
+        tools,
+        serverResolvedAliases: [served],
+        approvers: [role("admin")],
+        expiresInSeconds: 60,
+      };
+      const parsed = getRuntimeAgentMarkdownDefinitionSchema().parse({
+        id: "agent",
+        name: "agent",
+        description: "",
+        instructions: "",
+        toolApproval: [rule],
+      });
+      const rules = snapshotAgentToolApprovalRules(parsed.toolApproval, "agent", true);
+      const asked: ToolApprovalRequest[] = [];
+      const result = await executeConfiguredTool(
+        name,
+        { amount: 1 },
+        { [name]: plain },
+        { toolCallId: "call-alias", requestToolApproval: approvingGate(asked, false) },
+        undefined,
+        undefined,
+        undefined,
+        { toolApprovalRules: rules },
+      );
+      assertEquals((result as { status: string }).status, "not_approved");
+      assertEquals(ran, 0);
+      assertEquals(asked.length, 1);
+      assertEquals(asked[0]!.policy.expiresInSeconds, 60);
+      assertEquals(asked[0]!.policy.approvers, [role("admin")]);
     });
-    const rules = snapshotAgentToolApprovalRules(parsed.toolApproval, "agent", true);
-    const asked: ToolApprovalRequest[] = [];
-    const result = await executeConfiguredTool(
-      name,
-      { amount: 1 },
-      { [name]: plain },
-      { toolCallId: "call-alias", requestToolApproval: approvingGate(asked, false) },
-      undefined,
-      undefined,
-      undefined,
-      { toolApprovalRules: rules },
-    );
-    assertEquals((result as { status: string }).status, "not_approved");
-    assertEquals(ran, 0);
-    assertEquals(asked.length, 1);
-    assertEquals(asked[0]!.policy.expiresInSeconds, 60);
-    assertEquals(asked[0]!.policy.approvers, [role("admin")]);
-  });
+  }
 
   it("asks before a tool with no approval of its own runs, and refuses when denied", async () => {
     toolRegistryInternal.clearAll();
