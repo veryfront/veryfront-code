@@ -251,6 +251,9 @@ export default function Page() { return new Shop().open(); }`;
         "export function getServerData() { return 1; }\nexport const run = (code: string) => eval(code);",
         "export function getServerData() { return /** @jsx h */ 1; }",
         `export { getServerData } from "./data.ts";`,
+        "export const getStaticPaths = () => 1;\nexport function getStaticData(value = getStaticPaths()) { return value; }\nexport function getServerData() { return getStaticData(); }\nexport const first = getServerData();",
+        "export function getStaticData() { return 1; }\nexport function getServerData(code: string) { return eval(code); }\nexport const first = getServerData('getStaticData()');",
+        "/** @jsxRuntime classic */\n/** @jsx getServerData */\nexport function getServerData() { return 1; }\nexport const text = <p />;",
       ]
     ) {
       const source = `class Shop { open(@log name: string = "x") { return name; } }

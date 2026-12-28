@@ -2960,6 +2960,8 @@ interface HookText {
   start: number;
   end: number;
   text: string;
+  /** The names that the hook reads. */
+  reads: Set<string>;
 }
 
 /** The exported hooks of a statement that are plain functions, which are emptied in the tree. */
@@ -2968,7 +2970,7 @@ function takePlainHooks(statement: Node, locals: Set<string>, source: string): H
   const take = (fn: Node, name: string, text: string): void => {
     const range = rangeOf(fn);
     if (!range || source.slice(range.start, range.end).includes("@jsx")) return;
-    taken.push({ name, ...range, text });
+    taken.push({ name, ...range, text, reads: referencedIdentifiers([fn]) });
     fn.params = [];
     fn.body = { type: "BlockStatement", body: [], directives: [] };
   };
@@ -2992,19 +2994,20 @@ function takePlainHooks(statement: Node, locals: Set<string>, source: string): H
 
 /**
  * Empty the hooks of a module in its text and leave everything else as it is
- * written. A hook that other code of the module reads stays.
+ * written. A hook that other code of the module or its JSX reads stays.
  */
 async function emptyHooksInText(code: string, filePath: string): Promise<string> {
   const parser = tryResolve<CodeParser>("CodeParser");
-  let body: Node[];
+  let ast: ASTNode;
   try {
     if (!parser) return code;
-    body = bodyOf(await parser.parse({ code, filePath }));
+    ast = await parser.parse({ code, filePath });
   } catch {
     /* expected: a file with a syntax error stays as it is, and the caller logs it */
     return code;
   }
 
+  const body = bodyOf(ast);
   const { locals } = exportedHookBindings(body);
   const hooks = body.flatMap((statement) => takePlainHooks(statement, locals, code));
   const ownExports = new WeakSet<Node>();
@@ -3017,10 +3020,20 @@ async function emptyHooksInText(code: string, filePath: string): Promise<string>
     }
   }
   for (const id of body.flatMap(declarationsIn).flatMap(hookIdentifiers)) ownExports.add(id);
-  const read = referencedIdentifiers(body, ownExports);
-  if (read.has("eval")) return code;
+  const read = new Set([...referencedIdentifiers(body, ownExports), ...jsxPragmaBindings(ast)]);
 
-  return hooks.filter(({ name }) => !read.has(name))
+  // A hook that stays keeps the hooks that it calls.
+  let unread = hooks;
+  for (;;) {
+    const stays = unread.filter(({ name }) => read.has(name));
+    if (stays.length === 0) break;
+    unread = unread.filter((hook) => !stays.includes(hook));
+    for (const name of stays.flatMap(({ reads }) => [...reads])) read.add(name);
+  }
+
+  // Code that is built from text can read any hook.
+  if (read.has("eval")) return code;
+  return unread
     .sort((a, b) => b.start - a.start)
     .reduce((text, hook) => text.slice(0, hook.start) + hook.text + text.slice(hook.end), code);
 }
