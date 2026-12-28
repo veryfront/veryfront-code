@@ -18,7 +18,7 @@ import {
 import {
   browserServerExportsStripInternals,
   browserServerExportsStripPlugin,
-  moduleReferenceWalkers,
+  moduleReferences,
   stripServerOnlyExports,
 } from "./browser-server-exports-strip.ts";
 import { runPipeline } from "../index.ts";
@@ -453,12 +453,76 @@ describe("browser-server-exports-strip", () => {
       assertStringIncludes((error as Error).message, "pages/x.tsx");
     });
 
-    it("fails the build when a hook is re-exported from another module", async () => {
-      const code = `export { loadIt as getServerData } from "./loader.ts";`;
+    it("exports a stub for a hook that comes from another module", async () => {
+      const page = `export default function Page() { return null; }`;
+      for (
+        const hook of [
+          `export { loadIt as getServerData } from "./loader.ts";`,
+          `export { other, loadIt as getServerData } from "./loader.ts";`,
+          `import { loadIt as getServerData } from "./loader.ts"; export { getServerData };`,
+          `import { loadIt } from "./loader.ts"; export { loadIt as getServerData };`,
+          `import getServerData from "./loader.ts"; export { getServerData };`,
+        ]
+      ) {
+        const result = await stripServerOnlyExports(`${hook}\n${page}`, "pages/x.tsx");
 
-      const error = await assertRejects(() => stripServerOnlyExports(code, "pages/x.tsx"));
+        assertStringIncludes(result, "as getServerData");
+        assertNotIncludes(result, "loadIt");
+        assertEquals(result.includes("./loader.ts"), hook.includes("other"), hook);
+        assertStringIncludes(result, "function Page");
+      }
+    });
 
-      assertStringIncludes((error as Error).message, "getServerData");
+    it("empties a hook that is assigned after its declaration", async () => {
+      const result = await stripServerOnlyExports(
+        `import { load } from "./loader.ts";
+export let getServerData;
+getServerData = async () => load("server value");
+export default function Page() { return null; }`,
+        "pages/x.jsx",
+      );
+
+      assertNotIncludes(result, "server value");
+      assertNotIncludes(result, "./loader.ts");
+    });
+
+    it("drops a declaration whose name a parameter or a local reuses", async () => {
+      const result = await stripServerOnlyExports(
+        `const rows = ["server value"].map(String);
+export function getServerData() { return { props: { rows } }; }
+export default function Page({ rows }) { return rows.map((row) => <p>{row}</p>); }`,
+        "pages/x.jsx",
+      );
+
+      assertNotIncludes(result, "server value");
+      assertStringIncludes(result, "rows.map");
+    });
+
+    it("drops the comments of removed declarations", async () => {
+      const result = await stripServerOnlyExports(
+        `/*! server note */
+const key = "server value";
+export function getServerData() { return key; }
+export default function Page() { return null; }`,
+        "pages/x.jsx",
+      );
+
+      assertNotIncludes(result, "server note");
+    });
+
+    it("drops destructuring that only a hook reads when asked to", async () => {
+      const code = `const { KEY = "server value", OTHER } = settings();
+export function getServerData() { return KEY; }
+export default function Page() { return null; }`;
+      const options = { dropServerDestructuring: true };
+
+      assertNotIncludes(await stripServerOnlyExports(code, "x.jsx", options), "server value");
+      const used = await stripServerOnlyExports(
+        `${code}\nexport const o = OTHER;`,
+        "x.jsx",
+        options,
+      );
+      assertStringIncludes(used, "settings()");
     });
 
     it("fails the build when a hook is exported from a destructuring pattern", async () => {
@@ -1959,41 +2023,30 @@ describe("browser-server-exports-strip", () => {
   });
 
   describe("TypeScript reference classification", () => {
-    /**
-     * Both walkers' answers restricted to `names`, so a fixture asserts which
-     * module-level bindings each one attributes to runtime code without
-     * listing every local it also sees.
-     */
+    /** The answer restricted to `names`, without every local it also sees. */
     async function referencesAmong(
       code: string,
       names: string[],
       filePath = "page.tsx",
-    ): Promise<{ referenced: string[]; free: string[] }> {
+    ): Promise<string[]> {
       const parser = tryResolve<CodeParser>("CodeParser");
       if (!parser) throw new Error("no CodeParser extension is registered");
       const ast = await parser.parse({ code, filePath });
-      const { referenced, free } = moduleReferenceWalkers(ast);
-      const pick = (found: Set<string>) => names.filter((name) => found.has(name));
-      return { referenced: pick(referenced), free: pick(free) };
+      const found = moduleReferences(ast);
+      return names.filter((name) => found.has(name));
     }
 
-    /**
-     * The defect this classification fixes is the two walkers disagreeing, so
-     * every fixture asserts the same expectation against both.
-     */
-    async function assertWalkers(
+    async function assertReferences(
       code: string,
       names: string[],
       expected: string[],
     ): Promise<void> {
-      const { referenced, free } = await referencesAmong(code, names);
-      assertEquals(referenced, expected, "referencedIdentifiers");
-      assertEquals(free, expected, "freeReferencedIdentifiers");
+      assertEquals(await referencesAmong(code, names), expected);
     }
 
     describe("erased type positions do not reference a binding", () => {
       it("ignores `typeof` in a parameter type annotation", async () => {
-        await assertWalkers(
+        await assertReferences(
           [
             `import { KEY, used } from "./server.ts";`,
             `export default function Page(p: { k: typeof KEY }) { return used(p); }`,
@@ -2004,7 +2057,7 @@ describe("browser-server-exports-strip", () => {
       });
 
       it("ignores a type alias over `ReturnType<typeof loadUser>`", async () => {
-        await assertWalkers(
+        await assertReferences(
           [
             `import { loadUser, render } from "./server.ts";`,
             `type User = ReturnType<typeof loadUser>;`,
@@ -2016,7 +2069,7 @@ describe("browser-server-exports-strip", () => {
       });
 
       it("ignores an interface member type", async () => {
-        await assertWalkers(
+        await assertReferences(
           `import { Loader, run } from "./server.ts";
 interface Shape { l: Loader; m(a: Loader): Loader }
 export default function Page() { return run(); }`,
@@ -2026,7 +2079,7 @@ export default function Page() { return run(); }`,
       });
 
       it("ignores the type operand of `as` and `satisfies` but keeps the value", async () => {
-        await assertWalkers(
+        await assertReferences(
           `import { Cast, raw, SAT } from "./server.ts";
 export const a = raw as Cast;
 export const b = raw satisfies typeof SAT;`,
@@ -2036,7 +2089,7 @@ export const b = raw satisfies typeof SAT;`,
       });
 
       it("ignores heritage clauses in a type position", async () => {
-        await assertWalkers(
+        await assertReferences(
           `import { Iface, Base, Mixin } from "./server.ts";
 interface Derived extends Base<Iface> { x: number }
 export class Page extends Mixin implements Iface {}`,
@@ -2046,7 +2099,7 @@ export class Page extends Mixin implements Iface {}`,
       });
 
       it("ignores type parameters and type arguments", async () => {
-        await assertWalkers(
+        await assertReferences(
           `import { Bound, TArg, call } from "./server.ts";
 export function f<T extends Bound>(x: T) { return call<TArg>(x); }`,
           ["Bound", "TArg", "call"],
@@ -2055,7 +2108,7 @@ export function f<T extends Bound>(x: T) { return call<TArg>(x); }`,
       });
 
       it("ignores type-only import and export specifiers", async () => {
-        await assertWalkers(
+        await assertReferences(
           `import { hashOf, type Cfg } from "./server.ts";
 import type { Only } from "./types.ts";
 export type { Cfg };
@@ -2067,7 +2120,7 @@ export const h = hashOf("x");`,
       });
 
       it("ignores `declare` forms and declared function signatures", async () => {
-        await assertWalkers(
+        await assertReferences(
           `import { Amb, live } from "./server.ts";
 declare const ambient: Amb;
 declare function ambientFn(a: Amb): Amb;
@@ -2126,7 +2179,7 @@ export const v = live();`,
       });
 
       it("ignores an ambient namespace but not its runtime sibling", async () => {
-        await assertWalkers(
+        await assertReferences(
           `import { AMBIENT_ONLY, RUNTIME_ONLY } from "./server.ts";
 declare namespace Ambient { const a: typeof AMBIENT_ONLY; }
 namespace Runtime { export const b = RUNTIME_ONLY; }
@@ -2139,7 +2192,7 @@ export const used = Runtime.b;`,
 
     describe("value-emitting TypeScript nodes do reference a binding", () => {
       it("keeps an enum member initialiser", async () => {
-        await assertWalkers(
+        await assertReferences(
           `import { compute, SEED } from "./server.ts";
 export enum Level { Low = compute(SEED) }`,
           ["compute", "SEED"],
@@ -2227,7 +2280,7 @@ export enum Level { Low = compute(SEED) }`,
       });
 
       it("keeps a runtime namespace body", async () => {
-        await assertWalkers(
+        await assertReferences(
           `import { NSREF } from "./server.ts";
 export namespace Runtime { export const value = NSREF; }`,
           ["NSREF"],
@@ -2236,7 +2289,7 @@ export namespace Runtime { export const value = NSREF; }`,
       });
 
       it("keeps a parameter property default", async () => {
-        await assertWalkers(
+        await assertReferences(
           `import { Dep, DEFAULT_DEP } from "./server.ts";
 export class Service { constructor(private readonly dep: Dep = DEFAULT_DEP) {} }`,
           ["Dep", "DEFAULT_DEP"],
@@ -2245,7 +2298,7 @@ export class Service { constructor(private readonly dep: Dep = DEFAULT_DEP) {} }
       });
 
       it("keeps an import-equals alias target", async () => {
-        await assertWalkers(
+        await assertReferences(
           `import { NS } from "./server.ts";
 import Alias = NS.Sub;
 export const v = Alias;`,
@@ -2255,7 +2308,7 @@ export const v = Alias;`,
       });
 
       it("keeps an export assignment operand", async () => {
-        await assertWalkers(
+        await assertReferences(
           `import { handler } from "./server.ts";
 export = handler;`,
           ["handler"],
@@ -2264,7 +2317,7 @@ export = handler;`,
       });
 
       it("keeps an `accessor` field initialiser", async () => {
-        await assertWalkers(
+        await assertReferences(
           `import { ACCESSOR_INIT } from "./server.ts";
 export class Page { accessor field = ACCESSOR_INIT; }`,
           ["ACCESSOR_INIT"],
@@ -2273,7 +2326,7 @@ export class Page { accessor field = ACCESSOR_INIT; }`,
       });
 
       it("keeps decorator arguments on a class and on its members", async () => {
-        await assertWalkers(
+        await assertReferences(
           `import { decorate, CLASS_TOKEN, inject, MEMBER_TOKEN, METHOD_TOKEN } from "./server.ts";
 @decorate(CLASS_TOKEN)
 export class Page {
@@ -2286,7 +2339,7 @@ export class Page {
       });
 
       it("keeps the value side of `as`, `satisfies`, `!` and instantiation", async () => {
-        await assertWalkers(
+        await assertReferences(
           `import { raw, maybe, generic, TArg } from "./server.ts";
 export const a = raw as unknown;
 export const b = maybe!;
@@ -2297,12 +2350,9 @@ export const c = generic<TArg>;`,
       });
 
       it("treats runtime TypeScript declaration names as bindings, not reads", async () => {
-        // The flat walker remains conservative for module-declaration
-        // liveness, but enum declaration and member IDs are fixed names, not
-        // reads. Import liveness uses the scope-aware walker. That walker must
-        // report none of the local names, because its answer also grows the
-        // hook dependency closure and can delete an unrelated declaration.
-        const { referenced, free } = await referencesAmong(
+        // The answer also grows the hook dependency closure, so a local name in
+        // it could delete an unrelated declaration.
+        const found = await referencesAmong(
           `import { Level, Low, Runtime, Alias } from "./server.ts";
 export function hook() {
   enum Level { Low = 1 }
@@ -2312,8 +2362,7 @@ export function hook() {
           ["Level", "Low", "Runtime", "Alias"],
         );
 
-        assertEquals(free, []);
-        assertEquals(referenced, ["Level", "Runtime"]);
+        assertEquals(found, []);
       });
     });
 

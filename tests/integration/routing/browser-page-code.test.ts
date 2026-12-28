@@ -11,8 +11,10 @@ export async function getServerData() {
 }`;
 const CONTENT_LOADER = LOADER.replace(
   'const table = "server constant"',
-  'export const table = ["server constant"]',
-);
+  `/* server comment */
+export const other = 1, table = ["server constant"];
+export const { extra } = { extra: ["server constant"] }`,
+).replace("load(table", "load(extra, table");
 const PAGE = `export default function Page() { return <p>Page text</p>; }`;
 const LAYOUT =
   "export default function Layout({ children }) { return <html><body>{children}</body></html>; }";
@@ -28,6 +30,15 @@ const FILES = {
     "app/client/page.tsx": `"use client";\nimport { Button } from "./button.tsx";\n${LOADER}
 export default function Page() { return <p>Page text <Button /></p>; }`,
     "app/client/button.tsx": `${LOADER}\nexport const Button = () => <button>Button text</button>;`,
+    "app/actions/page.tsx":
+      `export default function Page() { const query = "server component"; return <p>Page text {query}</p>; }`,
+    "app/shared/helper.ts": `const { NAME = "server constant", OTHER } = globalThis.settings ?? {};
+export { load as getServerData } from "../../lib/data.ts";
+export const getStaticData = () => NAME;
+export const label = "Button text";`,
+    "app/shared/page.tsx": `"use client";
+import { label } from "./helper.ts";
+export default function Page() { return <p>Page text {label}</p>; }`,
     "app/text/page.mdx": `${CONTENT_LOADER}\n\n# Page text\n`,
   },
   pages: {
@@ -43,7 +54,9 @@ async function read(request: SiteRequest, address: string): Promise<string[]> {
   const body = await response.text();
   return [
     String(response.status),
-    ...new Set(body.match(/server (?:constant|function|component|library)|(?:Page|Button) text/g)),
+    ...new Set(
+      body.match(/server (?:constant|function|component|library|comment)|(?:Page|Button) text/g),
+    ),
   ].sort();
 }
 
@@ -75,6 +88,10 @@ describe("the code of a page for the browser", () => {
             await read(request, "/_veryfront/rsc/module?rel=app/client/page.tsx"),
             ["200", "Button text", "Page text"],
           );
+          assertEquals(
+            await read(request, "/_veryfront/rsc/module?rel=app/shared/page.tsx"),
+            ["200", "Button text", "Page text"],
+          );
         });
       });
     }
@@ -82,11 +99,26 @@ describe("the code of a page for the browser", () => {
     it(`has none for a server component, ${environment}`, async () => {
       const site = { name: "server-page", router: "app", environment, files: FILES.app } as const;
       await withStoredSite(site, async (request) => {
-        for (const page of ["server", "items/7"]) {
+        for (const page of ["server", "items/7", "actions"]) {
           assertEquals(await read(request, `/_veryfront/pages/${page}.js`), ["404"]);
           assertEquals((await request(`/${page}`)).status, 200);
         }
       });
     });
   }
+
+  it("has the code of a Pages Router page inside the app directory", async () => {
+    const site = {
+      name: "nested-pages",
+      router: "pages",
+      environment: "preview",
+      directories: { app: "src", pages: "src/pages" },
+      files: {
+        "src/pages/about.tsx": PAGE,
+      },
+    } as const;
+    await withStoredSite(site, async (request) => {
+      assertEquals(await read(request, "/_veryfront/pages/about.js"), ["200", "Page text"]);
+    });
+  });
 });

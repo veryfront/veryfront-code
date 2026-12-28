@@ -65,5 +65,6 @@ export function stripServerFunctions(source: string, path: string): Promise<stri
   // The bundler erases the unused imports of a TypeScript file itself.
   return stripServerOnlyExports(source, path, {
     preserveUnownedUnusedImports: /\.[cm]?tsx?$/i.test(path),
+    dropServerDestructuring: true,
   });
 }

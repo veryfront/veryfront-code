@@ -80,6 +80,12 @@ export interface StripServerOnlyExportsOptions {
    * compilation error shape as the compiler stage.
    */
   classifySourceParseErrors?: boolean;
+  /**
+   * Drop module-scope destructuring that no browser code reads and a hook does,
+   * where the default is to reject the module because its initializer may have
+   * browser side effects.
+   */
+  dropServerDestructuring?: boolean;
 }
 
 // This pass runs before compile, so no compile map exists yet. Checked-in build
@@ -580,6 +586,76 @@ function exportedHookBindings(body: Node[]): { locals: Set<string>; unhandled: s
   return { locals, unhandled };
 }
 
+/**
+ * Export a stub for each hook this module takes from another module, in
+ * `export { load as getServerData } from "./loader"` and in the import and
+ * export spelling of the same. There is no body here to empty, and the other
+ * module must not be pulled into the graph. Adds the imported names to
+ * `forwarded`, so that imports nothing else reads are dropped.
+ */
+function stubForwardedHooks(body: Node[], stub: Node, forwarded: Set<string>): Node[] {
+  const imported = new Set(
+    body.flatMap((statement) =>
+      statement.type === "ImportDeclaration" && statement.importKind !== "type"
+        ? importedBindings(statement)
+        : []
+    ),
+  );
+  const isForwarded = (statement: Node, specifier: Node): boolean =>
+    specifier.exportKind !== "type" &&
+    SERVER_ONLY_EXPORTS.includes(exportName(specifier.exported) ?? "") &&
+    (isNode(statement.source) || imported.has(nodeName(specifier.local) ?? ""));
+
+  return body.flatMap((statement) => {
+    if (statement.type !== "ExportNamedDeclaration" || statement.exportKind === "type") {
+      return [statement];
+    }
+    const specifiers = Array.isArray(statement.specifiers)
+      ? statement.specifiers.filter(isNode)
+      : [];
+    const hooks = specifiers.filter((specifier) => isForwarded(statement, specifier));
+    if (hooks.length === 0) return [statement];
+
+    const stubs = hooks.flatMap((specifier): Node[] => {
+      const local = nodeName(specifier.local);
+      if (local && !isNode(statement.source)) forwarded.add(local);
+      const id = { type: "Identifier", name: `__vfServerOnly_${exportName(specifier.exported)}` };
+      return [
+        {
+          type: "VariableDeclaration",
+          kind: "const",
+          declarations: [{ type: "VariableDeclarator", id, init: structuredClone(stub) }],
+        },
+        {
+          type: "ExportNamedDeclaration",
+          declaration: null,
+          source: null,
+          specifiers: [{
+            type: "ExportSpecifier",
+            local: structuredClone(id),
+            exported: specifier.exported,
+          }],
+        },
+      ];
+    });
+    const others = specifiers.filter((specifier) => !hooks.includes(specifier));
+    return others.length > 0 ? [{ ...statement, specifiers: others }, ...stubs] : stubs;
+  });
+}
+
+/** Module-scope assignments to a hook: `export let getServerData; getServerData = …`. */
+function hookAssignments(body: Node[], targets: Set<string>): Node[] {
+  const found: Node[] = [];
+  for (const statement of body) {
+    walk(statement, (node) => {
+      if (/Function|Method|^Class/.test(node.type)) return false;
+      if (node.type !== "AssignmentExpression" || !isNode(node.left)) return;
+      if (targets.has(nodeName(node.left) ?? "")) found.push(node);
+    });
+  }
+  return found;
+}
+
 function declarationsIn(statement: Node): Node[] {
   const declaration = statement.type === "ExportNamedDeclaration"
     ? statement.declaration
@@ -626,102 +702,29 @@ function emptyServerOnlyHooks(
   for (const statement of body) {
     for (const declaration of declarationsIn(statement)) emptyDeclaration(declaration);
   }
+  for (const assignment of hookAssignments(body, targets)) {
+    assignment.right = structuredClone(stubs.init);
+  }
 
   return changed;
 }
 
 /**
- * Identifiers the module reads, ignoring import statements and the positions
- * where an identifier is a fixed name rather than a reference (`a.hashOf`,
- * `{ hashOf: 1 }`). This flat walk is used for module-declaration liveness;
- * import liveness uses the scope-aware walker below.
- *
- * `excluded` holds identifier nodes that are binding *positions* rather than
- * references (the `id` a declaration introduces), so a declaration is not
- * counted as a use of itself when deciding whether it is dead.
+ * The module bindings that the code of `body` reads. Each declaration is walked
+ * on its own, so a declaration does not count as a use of itself and a
+ * parameter or local that shares a binding's name does not count as a use of it.
  */
-function referencedIdentifiers(body: Node[], excluded?: WeakSet<Node>): Set<string> {
-  const referenced = new Set<string>();
-  // Filled in as each parent is visited, which always happens before its
-  // children.
-  const fixedNames = new WeakSet<Node>();
-
-  const markFixedName = (node: Node): void => {
-    let property: unknown;
-    switch (node.type) {
-      case "MemberExpression":
-      case "OptionalMemberExpression":
-        property = node.property;
-        break;
-      case "ObjectProperty":
-      case "ObjectMethod":
-      case "ClassMethod":
-      case "ClassProperty":
-      case "ClassAccessorProperty":
-        property = node.key;
-        break;
-      case "TSEnumDeclaration":
-      case "TSEnumMember":
-        property = node.id;
-        break;
-      case "TSQualifiedName":
-        property = node.right;
-        break;
-    }
-
-    if (node.computed === true) return;
-    if (isNode(property)) fixedNames.add(property);
-  };
-
-  const markEnumLocalReferences = (node: Node): void => {
-    if (node.type !== "TSEnumDeclaration") return;
-    const container = isNode(node.body) ? node.body : node;
-    const members = Array.isArray(container.members) ? container.members : [];
-    const localNames = new Set<string>();
-    const enumName = nodeName(node.id);
-    if (enumName) localNames.add(enumName);
-    for (const member of members) {
-      if (!isNode(member)) continue;
-      const memberId = isNode(member.id) ? member.id : undefined;
-      const memberName = nodeName(memberId) ?? stringLiteralText(memberId);
-      if (memberName) localNames.add(memberName);
-    }
-    for (const member of members) {
-      if (!isNode(member) || !isNode(member.initializer)) continue;
-      walk(member.initializer, (candidate) => {
-        if (
-          candidate.type === "Identifier" &&
-          localNames.has(nodeName(candidate) ?? "")
-        ) fixedNames.add(candidate);
-      });
-    }
-  };
-
-  for (const statement of body) {
-    if (statement.type === "ImportDeclaration") continue;
-
-    walk(statement, (node) => {
-      if (node.type === "ImportDeclaration") return false;
-      // A type position is not a runtime read. Without this the walker counts
-      // `p: typeof KEY` as a use of `KEY` and keeps the server-only import it
-      // came from.
-      if (isErasedTypeNode(node)) return false;
-
-      markEnumLocalReferences(node);
-      markFixedName(node);
-
-      if (node.type === "Identifier" || node.type === "JSXIdentifier") {
-        if (fixedNames.has(node)) return true;
-        if (excluded?.has(node)) return true;
-        const name = nodeName(node);
-        if (name) referenced.add(name);
-      }
-
-      return true;
-    });
-  }
-
-  return referenced;
+function moduleBindingsRead(body: Node[], excluded: WeakSet<Node>): Set<string> {
+  const parts = body.flatMap((statement) =>
+    statement.type === "VariableDeclaration" && Array.isArray(statement.declarations)
+      ? statement.declarations.map((declarator) => ({ ...statement, declarations: [declarator] }))
+      : [statement]
+  );
+  return new Set(
+    parts.flatMap((part) => [
+      ...freeReferencedIdentifiers({ type: "Program", body: [part] }, excluded),
+    ]),
+  );
 }
 
 /** A top-level declaration and the binding names / binding-id nodes it owns. */
@@ -754,6 +757,7 @@ function analyzeModuleScopeDeclarator(
   statement: Node,
   variableDecls: ModuleScopeDecl[],
   destructured: DestructuredModuleScopeDecl[],
+  includeEvaluated: boolean,
 ): void {
   if (!isNode(declarator)) return;
   const id = declarator.id;
@@ -766,7 +770,8 @@ function analyzeModuleScopeDeclarator(
       analysis,
     });
   }
-  if (analysis.hazards.size > 0) return;
+  if (analysis.hazards.size > 0 && !includeEvaluated) return;
+  if (analysis.hazards.has("unknown-syntax")) return;
   const bindingIds = analysis.bindingIds;
   const names = bindingIds.map(nodeName).filter((name): name is string => Boolean(name));
   if (names.length === 0 || names.length !== bindingIds.length) return;
@@ -778,10 +783,14 @@ function analyzeModuleScopeDeclarator(
  * whose bindings we could safely drop if nothing references them. Exported
  * declarations are part of the module's contract and are never candidates.
  * Patterns with defaults or computed keys are classified separately so an
- * unsafe hook-related declaration can fail closed. In supported patterns,
+ * unsafe hook-related declaration can fail closed, unless `includeEvaluated`
+ * asks for them too. In supported patterns,
  * only binding positions are excluded from liveness analysis.
  */
-function analyzeModuleScopeDeclarations(body: Node[]): ModuleScopeDeclarationAnalysis {
+function analyzeModuleScopeDeclarations(
+  body: Node[],
+  includeEvaluated: boolean,
+): ModuleScopeDeclarationAnalysis {
   const decls: ModuleScopeDecl[] = [];
   const destructured: DestructuredModuleScopeDecl[] = [];
 
@@ -805,7 +814,13 @@ function analyzeModuleScopeDeclarations(body: Node[]): ModuleScopeDeclarationAna
       for (
         const declarator of Array.isArray(statement.declarations) ? statement.declarations : []
       ) {
-        analyzeModuleScopeDeclarator(declarator, statement, variableDecls, destructured);
+        analyzeModuleScopeDeclarator(
+          declarator,
+          statement,
+          variableDecls,
+          destructured,
+          includeEvaluated,
+        );
       }
 
       decls.push(...variableDecls);
@@ -827,12 +842,12 @@ function isLexicallyBound(name: string, scopes: LexicalScope[]): boolean {
 
 /**
  * Free identifiers read by a hook body or by a declaration in the stripped
- * hook's dependency closure. Unlike `referencedIdentifiers`, this is
+ * hook's dependency closure. This is
  * scope-aware: a nested declaration that shadows `loadJob` must not hide a
  * real outer hook read of the imported `loadJob`, and a nested local inside a
  * pruned helper must not add an unrelated import to the hook closure.
  */
-function freeReferencedIdentifiers(root: Node): Set<string> {
+function freeReferencedIdentifiers(root: Node, excluded?: WeakSet<Node>): Set<string> {
   const free = new Set<string>();
   const rootScope: LexicalScope = { kind: "function", names: new Set() };
 
@@ -1240,7 +1255,7 @@ function freeReferencedIdentifiers(root: Node): Set<string> {
     if (isErasedTypeNode(node)) return;
     if (node.type === "Identifier" || node.type === "JSXIdentifier") {
       const name = nodeName(node);
-      if (name && !isLexicallyBound(name, scopes)) free.add(name);
+      if (name && !excluded?.has(node) && !isLexicallyBound(name, scopes)) free.add(name);
       return;
     }
     if (visitScopedStatement(node, scopes)) return;
@@ -1285,35 +1300,17 @@ function hookReferencedIdentifiers(body: Node[], targets: Set<string>): Set<stri
   for (const statement of body) {
     for (const declaration of declarationsIn(statement)) collectDeclaration(declaration);
   }
+  for (const assignment of hookAssignments(body, targets)) {
+    if (isNode(assignment.right)) collect(assignment.right);
+  }
 
   return referenced;
 }
 
-/**
- * Both reference walkers' answers for one parsed module.
- *
- * `referenced` is the flat over-approximation that decides whether a
- * declaration or an import binding is still live. `free` is the scope-aware
- * walk that seeds and grows the stripped hooks' dependency closure. The two
- * must classify TypeScript syntax identically: if one counts a type-position
- * read as a runtime reference and the other does not, a hook-only import stays
- * in the browser artifact, and if one skips a value-emitting TypeScript node
- * the pass deletes live code.
- *
- * Exported so that agreement can be tested directly. It is not observable
- * through `stripServerOnlyExports` on compiled input, because the compile stage
- * erases every TypeScript node before this stage runs today.
- */
-export function moduleReferenceWalkers(ast: ASTNode): {
-  referenced: Set<string>;
-  free: Set<string>;
-} {
+/** The bindings a parsed module reads at run time. Exported for its tests. */
+export function moduleReferences(ast: ASTNode): Set<string> {
   const program = (ast as { program?: unknown }).program;
-  const root: Node = isNode(program) ? program : ast;
-  return {
-    referenced: referencedIdentifiers(bodyOf(ast)),
-    free: freeReferencedIdentifiers(root),
-  };
+  return freeReferencedIdentifiers(isNode(program) ? program : ast);
 }
 
 function literalText(node: Node | undefined): string | null {
@@ -1561,15 +1558,9 @@ function failOnAmbiguousCompilerNameHelperDuplicates(
   if (candidates.length === 0) return;
 
   const excluded = new WeakSet<Node>();
-  const scopeDeclarations = analyzeModuleScopeDeclarations(body);
-  excludeModuleScopeBindingPositions(
-    excluded,
-    scopeDeclarations.declarations,
-    scopeDeclarations.destructured,
-  );
   for (const registration of compilerNameRegistrations(body)) excluded.add(registration.target);
   for (const candidate of candidates) excluded.add(candidate.target);
-  const referenced = referencedIdentifiers(body, excluded);
+  const referenced = moduleBindingsRead(body, excluded);
 
   for (const candidate of candidates) {
     if (hookClosure.has(candidate.targetName) && !referenced.has(candidate.targetName)) {
@@ -1706,6 +1697,7 @@ interface DestructuringDecisionInput {
   hookClosure: Set<string>;
   initializerIsKnownServer: boolean;
   pinned: Set<string>;
+  dropUnread: boolean;
 }
 
 function decideDestructuringDisposition(
@@ -1719,6 +1711,7 @@ function decideDestructuringDisposition(
   if (names.some((name) => clientReferences.has(name) || pinned.has(name))) {
     return "keep-client-live";
   }
+  if (input.dropUnread) return "remove";
   if (analysis.hazards.size > 0) return "reject-pattern";
   if (names.length > 0 && names.every((name) => hookClosure.has(name))) return "remove";
   return initializerIsKnownServer ? "remove" : "reject-initializer";
@@ -1767,15 +1760,6 @@ export const browserServerExportsStripInternals = Object.freeze({
   },
 });
 
-function excludeModuleScopeBindingPositions(
-  excluded: WeakSet<Node>,
-  decls: ModuleScopeDecl[],
-  destructured: DestructuredModuleScopeDecl[],
-): void {
-  for (const decl of decls) for (const id of decl.bindingIds) excluded.add(id);
-  for (const decl of destructured) for (const id of decl.bindingIds) excluded.add(id);
-}
-
 function moduleScopeDestructuringDecisions(
   destructured: DestructuredModuleScopeDecl[],
   referenced: Set<string>,
@@ -1783,6 +1767,7 @@ function moduleScopeDestructuringDecisions(
   trustedBindings: Set<string>,
   pinned: Set<string>,
   filePath: string | undefined,
+  dropUnread: boolean,
 ): Map<Node, DestructuringDisposition> {
   const destructuringDecisions = new Map<Node, DestructuringDisposition>();
   for (const decl of destructured) {
@@ -1795,6 +1780,7 @@ function moduleScopeDestructuringDecisions(
         trustedBindings,
       ),
       pinned,
+      dropUnread,
     });
     if (disposition === "reject-initializer" || disposition === "reject-pattern") {
       throwUnsafeServerDestructuring(
@@ -1909,17 +1895,20 @@ function dropUnusedModuleScopeBindings(
   hookClosure: Set<string>,
   filePath: string | undefined,
   pinned: Set<string>,
+  dropUnread: boolean,
 ): Node[] {
   let current = body;
   const trustedBindings = knownServerImportBindings(body);
 
   for (;;) {
-    const { declarations: decls, destructured } = analyzeModuleScopeDeclarations(current);
+    const { declarations: decls, destructured } = analyzeModuleScopeDeclarations(
+      current,
+      dropUnread,
+    );
     if (decls.length === 0 && destructured.length === 0) return current;
     failOnAmbiguousCompilerNameHelperDuplicates(current, hookClosure, filePath);
 
     const excluded = new WeakSet<Node>();
-    excludeModuleScopeBindingPositions(excluded, decls, destructured);
 
     // Esbuild's generated name-registration call is metadata for a declaration,
     // not an independent browser consumer of it. Ignore that target reference
@@ -1928,7 +1917,7 @@ function dropUnusedModuleScopeBindings(
     const nameRegistrations = compilerNameRegistrations(current);
     for (const registration of nameRegistrations) excluded.add(registration.target);
 
-    const referenced = referencedIdentifiers(current, excluded);
+    const referenced = moduleBindingsRead(current, excluded);
     const destructuringDecisions = moduleScopeDestructuringDecisions(
       destructured,
       referenced,
@@ -1936,6 +1925,7 @@ function dropUnusedModuleScopeBindings(
       trustedBindings,
       pinned,
       filePath,
+      dropUnread,
     );
 
     const { removableStatements, removableDeclarators, removedDecls } = planModuleScopeRemovals(
@@ -2038,6 +2028,10 @@ function dropUnusedImportBindings(
   });
 }
 
+function isJsxPragmaComment(comment: unknown): boolean {
+  return isNode(comment) && typeof comment.value === "string" && comment.value.includes("@jsx");
+}
+
 function retainLeadingComments(before: Node[], after: Node[]): Node[] {
   const kept = new Set<Node>(after);
   let orphaned: unknown[] = [];
@@ -2045,8 +2039,9 @@ function retainLeadingComments(before: Node[], after: Node[]): Node[] {
 
   for (const statement of before) {
     if (!kept.has(statement)) {
+      // Other comments of a removed statement describe removed code.
       const comments = statement.leadingComments;
-      if (Array.isArray(comments)) orphaned = [...orphaned, ...comments];
+      if (Array.isArray(comments)) orphaned = [...orphaned, ...comments.filter(isJsxPragmaComment)];
       continue;
     }
 
@@ -2097,25 +2092,46 @@ class ServerExportStripError extends Error {
 /** Exports of a content page that the framework reads. */
 const CONTENT_PAGE_EXPORTS = new Set(["frontmatter", "headings", "layout", "metadata"]);
 
+/** `export const a = 1, b = 2` as one statement for each declaration. */
+function splitExportedDeclarations(body: Node[]): Node[] {
+  return body.flatMap((statement) => {
+    const declaration = statement.declaration;
+    if (statement.type !== "ExportNamedDeclaration" || !isNode(declaration)) return [statement];
+    if (!Array.isArray(declaration.declarations)) return [statement];
+    return declaration.declarations.map((declarator) => ({
+      ...statement,
+      declaration: { ...declaration, declarations: [declarator] },
+    }));
+  });
+}
+
 /**
- * The single declarations an MDX page exports, by their export statement. MDX
- * has no private declarations, so its exports that only a hook uses are
- * dropped as the private ones of other modules are.
+ * The declarations an MDX page exports, by their export statement. MDX has no
+ * private declarations, so its exports that only a hook uses are dropped as the
+ * private ones of other modules are.
  */
 function contentExportsOf(body: Node[], hooks: Set<string>): Map<Node, Node> {
   const found = new Map<Node, Node>();
   for (const statement of body) {
     const declaration = statement.declaration;
     if (statement.type !== "ExportNamedDeclaration" || !isNode(declaration)) continue;
-    const declarators = declaration.type === "VariableDeclaration"
-      ? declaration.declarations
-      : [declaration];
-    if (!Array.isArray(declarators) || declarators.length !== 1) continue;
-    const name = isNode(declarators[0]) ? nodeName(declarators[0].id) : undefined;
-    if (!name || hooks.has(name) || CONTENT_PAGE_EXPORTS.has(name)) continue;
+    const declared = Array.isArray(declaration.declarations)
+      ? declaration.declarations[0]
+      : declaration;
+    const names = isNode(declared) && isNode(declared.id) ? patternBoundNames(declared.id) : [];
+    if (names.length === 0) continue;
+    if (names.some((name) => hooks.has(name) || CONTENT_PAGE_EXPORTS.has(name))) continue;
     found.set(statement, declaration);
   }
   return found;
+}
+
+/** Remove the comments of a module: they can describe the code that was removed. */
+function dropComments(node: Node): void {
+  delete node.leadingComments;
+  delete node.trailingComments;
+  delete node.innerComments;
+  for (const child of children(node)) dropComments(child);
 }
 
 /**
@@ -2164,6 +2180,11 @@ export async function stripServerOnlyExports(
     throw new ServerExportStripError(filePath, errorMessage(error));
   }
 
+  const isContent = /\.mdx?$/i.test(filePath ?? "");
+  if (isContent) body = splitExportedDeclarations(body);
+  const forwarded = new Set<string>();
+  body = stubForwardedHooks(body, stubs.init, forwarded);
+
   const { locals, unhandled } = exportedHookBindings(body);
   if (unhandled.length > 0) {
     throw new ServerExportStripError(filePath, `it is exported as \`${unhandled[0]}\``);
@@ -2173,6 +2194,7 @@ export async function stripServerOnlyExports(
   // scoped to the hooks' dependency closure and never touches unrelated
   // top-level declarations (which may run browser side effects).
   const hookClosure = hookReferencedIdentifiers(body, locals);
+  for (const name of forwarded) hookClosure.add(name);
 
   if (!emptyServerOnlyHooks(body, locals, stubs)) return code;
 
@@ -2185,14 +2207,18 @@ export async function stripServerOnlyExports(
   // them. Moving this pass back after compile must restore a later
   // unused-import erasure step or revisit that policy.
   const pinned = jsxPragmaBindings(ast);
-  const contentExports = /\.mdx?$/i.test(filePath ?? "")
-    ? contentExportsOf(body, locals)
-    : new Map<Node, Node>();
+  const contentExports = isContent ? contentExportsOf(body, locals) : new Map<Node, Node>();
   const declared = body.map((statement) => contentExports.get(statement) ?? statement);
   const exports = new Map([...contentExports].map(([statement, inner]) => [inner, statement]));
   const pruned = retainLeadingComments(
     body,
-    dropUnusedModuleScopeBindings(declared, hookClosure, filePath, pinned)
+    dropUnusedModuleScopeBindings(
+      declared,
+      hookClosure,
+      filePath,
+      pinned,
+      options.dropServerDestructuring === true,
+    )
       .map((statement) => exports.get(statement) ?? statement),
   );
   setBody(
@@ -2200,6 +2226,7 @@ export async function stripServerOnlyExports(
     retainLeadingComments(pruned, dropUnusedImportBindings(pruned, hookClosure, pinned, options)),
   );
 
+  if (isContent) bodyOf(ast).forEach(dropComments);
   const generated = await parser.generate(ast);
   return dropSourceMapSuffix(generated.code);
 }
