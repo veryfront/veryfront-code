@@ -455,6 +455,8 @@ describe("redirect that adds the slash and changes the address", () => {
       await open("three", "/www/");
       await open("three", "/@me/?q=private");
       await open("three", "/%61way/");
+      await open("three", "/%6cist/?q=private");
+      await open("four", "/%61bout/");
       await open("three", "/list/");
       for (let index = 0; index < 60; index++) await open("many", `/${index}/?q=private`);
     } finally {
@@ -464,15 +466,16 @@ describe("redirect that adds the slash and changes the address", () => {
     const logged = warnings.map(({ context }) =>
       `${context?.projectId} ${context?.path} ${context?.changes}`
     );
-    assertEquals(logged.slice(0, 6), [
+    assertEquals(logged.slice(0, 7), [
       "one /search query",
       "one /list query",
       "two /search query",
       `long /${"a".repeat(199)} query`,
       "three /www origin",
       "three /@me encoding,query",
+      "three /list query",
     ]);
-    assertEquals(logged.length, 56);
+    assertEquals(logged.length, 57);
     assertEquals(JSON.stringify(warnings).includes("private"), false);
   });
 });

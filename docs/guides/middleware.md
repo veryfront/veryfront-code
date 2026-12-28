@@ -283,11 +283,9 @@ Before you turn it on, check your root middleware:
 - Compare addresses without a trailing slash: `/admin`, not `/admin/`. For a prefix such as `/en/`, also check for `/en`.
 - The address the visitor requested is in `c.get("originalUrl")`. Use it to verify a signature over the full address.
 - To redirect `/guide/` to `/guide`, look for the slash in `c.get("originalUrl")` and redirect to `c.request.url`.
-- To redirect `/guide` to `/guide/`, build the address from `c.request.url` and keep the origin, the path and the query. When middleware redirects to the address that was requested, Veryfront runs it a second time with that address, so the visitor gets the page. Put this redirect before other checks, such as a one-time token, and before code that handles a form, so that they run once. The checks that follow it then see addresses with a slash.
+- To redirect `/guide` to `/guide/`, take the path and the query from `c.request.url` and only add the slash, as in `c.redirect(pathname + "/" + search)`. Leave out the scheme and host: behind a proxy, your own server can see other ones than the visitor, and the redirect then repeats without end. When middleware redirects to the address that was requested, Veryfront runs it a second time with that address, so the visitor gets the page. Put this redirect before other checks, such as a one-time token, and before code that handles a form, so that they run once. The checks that follow it then see addresses with a slash.
 - Relative redirects start from `c.request.url`.
 - API routes still get the address as it was requested.
-
-On your own server behind a proxy, a redirect with a fixed origin works if the server knows its public address. Set `VERYFRONT_TRUST_FORWARDED_HEADERS=1`, but only if your proxy sets `X-Forwarded-Host` and `X-Forwarded-Proto` itself and visitors can't reach the server without it.
 
 Production middleware is cached by project, environment, and immutable release or preview branch. Preview cache invalidation reloads the file after source changes, and the cache has a fixed entry limit. A missing file passes through normally.
 

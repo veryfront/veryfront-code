@@ -66,19 +66,24 @@ export function normalizeReferer(headers: Headers): void {
   else headers.delete("referer");
 }
 
-/** What a redirect to the slash form changes in the requested address. */
+/** What a redirect that adds a slash to the page's own address changes besides. */
 export type SlashRedirectChange = "origin" | "encoding" | "query";
 
+interface SlashRedirect {
+  changes: SlashRedirectChange[];
+  /** Whether it leads to exactly the address that was requested. */
+  isRequested: boolean;
+}
+
 /**
- * Whether middleware redirects to the page's own address with a slash, and what
- * else the redirect changes. Without a change it is the address that was requested.
+ * Whether middleware redirects to the page's own address with a slash.
  * The redirect starts from the address that middleware saw.
  */
 function findSlashRedirect(
   response: Response | undefined,
   request: Request,
   pageAddress: string,
-): SlashRedirectChange[] | undefined {
+): SlashRedirect | undefined {
   const location = response?.headers.get("location");
   if (!response || !location || !REDIRECT_STATUSES.has(response.status)) return undefined;
   // This one always continues with another request.
@@ -96,11 +101,9 @@ function findSlashRedirect(
   if (target.origin !== requested.origin || target.username !== "" || target.password !== "") {
     changes.push("origin");
   }
-  if (target.pathname !== requested.pathname || target.pathname !== `${pathname}/`) {
-    changes.push("encoding");
-  }
+  if (target.pathname !== `${pathname}/`) changes.push("encoding");
   if (target.search !== requested.search) changes.push("query");
-  return changes;
+  return { changes, isRequested: !changes.length && target.pathname === requested.pathname };
 }
 
 /**
@@ -151,9 +154,11 @@ export async function askForPageAddress(
   });
   // The request must not reach its handler twice.
   if (continued) return answer;
-  const changes = findSlashRedirect(answer, request, pageAddress);
-  if (changes?.length) onOtherRedirect?.(new URL(pageAddress).pathname, changes);
-  if (changes?.length !== 0) return resolveRedirect(answer, request, pageAddress);
+  const redirect = findSlashRedirect(answer, request, pageAddress);
+  if (redirect?.changes.length) {
+    onOtherRedirect?.(new URL(pageAddress).pathname, redirect.changes);
+  }
+  if (!redirect?.isRequested) return resolveRedirect(answer, request, pageAddress);
   // Not awaited: a copy of a response can wait for whoever holds the other copy.
   answer?.body?.cancel().catch(() => {});
   return await ask(request.url, next);
