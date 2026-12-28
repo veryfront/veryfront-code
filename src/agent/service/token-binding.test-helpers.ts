@@ -13,6 +13,16 @@ import {
 export { RUN_BINDING, RUN_CONTROL_BINDING, RUN_EVENTS_BINDING };
 export type { TokenBinding };
 
+/**
+ * The source read binding veryfront-api stamps on `managed_source_read` and
+ * `published_source_read` tokens, which `src/knowledge/hosted-runtime-lookup.ts`
+ * verifies.
+ */
+export const SOURCE_READ_BINDING: TokenBinding = Object.freeze({
+  audience: "veryfront-api/source-read",
+  type: "vf-source-read+jwt",
+});
+
 function base64UrlJson(value: unknown): string {
   return btoa(JSON.stringify(value)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
@@ -34,6 +44,9 @@ export function apiTokenBinding(tokenUse: unknown): TokenBinding | undefined {
       return RUN_EVENTS_BINDING;
     case "projectless_run_cancellation":
       return RUN_CONTROL_BINDING;
+    case "managed_source_read":
+    case "published_source_read":
+      return SOURCE_READ_BINDING;
     default:
       return undefined;
   }

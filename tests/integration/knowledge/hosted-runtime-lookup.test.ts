@@ -35,6 +35,10 @@ import {
 import { AgentRunSessionManager } from "#veryfront/internal-agents/session-manager.ts";
 import { createEmptyDiscoveryResult } from "#veryfront/discovery";
 import { runWithVerifiedHostedKnowledge as runWithVerifiedHostedKnowledgeContext } from "#veryfront/knowledge/verified-hosted-knowledge-context.ts";
+import {
+  apiTokenBinding,
+  SOURCE_READ_BINDING,
+} from "#veryfront/agent/service/token-binding.test-helpers.ts";
 function runWithVerifiedHostedKnowledge<T>(
   claims: Parameters<typeof runWithVerifiedHostedKnowledgeContext>[0],
   fn: () => T,
@@ -65,8 +69,12 @@ function withoutNextPage<T extends { page_info: { next: string | null } }>(value
   return { ...value, page_info };
 }
 function token(overrides: Record<string, unknown> = {}) {
-  const header = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT" })).toString("base64url");
+  // Stamped like the API: the binding for the token's use.
+  const binding = apiTokenBinding(overrides.tokenUse ?? "project_scoped_service_account");
+  const header = Buffer.from(JSON.stringify({ alg: "RS256", typ: binding?.type ?? "JWT" }))
+    .toString("base64url");
   const payload = Buffer.from(JSON.stringify({
+    ...(binding ? { aud: binding.audience } : {}),
     userId: "server-1",
     serviceAccountId: "server-1",
     actorType: "service_account",
@@ -1551,10 +1559,18 @@ const sharedIds = {
   canonical: "10000000-1000-4000-8000-100000000004",
   server: "10000000-1000-4000-8000-100000000005",
 };
-function sharedSourceToken(overrides: Record<string, unknown> = {}, typ = "JWT") {
+/**
+ * A source read token stamped like the API, with the source read binding.
+ * Override `aud` (or set it to `undefined`) and `typ` to sign another shape.
+ */
+function sharedSourceToken(
+  overrides: Record<string, unknown> = {},
+  typ = SOURCE_READ_BINDING.type,
+) {
   const header = Buffer.from(JSON.stringify({ alg: "RS256", typ })).toString("base64url");
   const now = Math.floor(Date.now() / 1000);
   const payload = Buffer.from(JSON.stringify({
+    aud: SOURCE_READ_BINDING.audience,
     userId: sharedIds.server,
     serviceAccountId: sharedIds.server,
     actorType: "service_account",
@@ -1884,6 +1900,17 @@ describe("shared credential and source boundaries", () => {
           await prepareShared(sharedBody(undefined, sharedSourceToken({}, "vf-run+jwt"))),
           null,
         );
+        // A source token signed before the API stamped the source read
+        // binding, or with only half of it, is refused.
+        for (
+          const legacy of [
+            sharedSourceToken({ aud: undefined }, "JWT"),
+            sharedSourceToken({ aud: undefined }),
+            sharedSourceToken({}, "JWT"),
+          ]
+        ) {
+          assertEquals(await prepareShared(sharedBody(undefined, legacy)), null);
+        }
         assertEquals(
           await prepareShared(sharedBody(undefined, sharedSourceToken({ aud: "veryfront-api" }))),
           null,
