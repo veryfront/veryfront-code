@@ -3026,6 +3026,16 @@ function unreadHooks(hooks: HookText[], read: Set<string>): HookText[] {
   );
 }
 
+/** The comments that point to a source map, which can hold code that is left out. */
+function sourceMapComments(ast: ASTNode): Array<{ start: number; end: number; text: string }> {
+  return nodesOf((ast as { comments?: unknown }).comments).flatMap((comment) => {
+    const range = rangeOf(comment);
+    const isMap = typeof comment.value === "string" &&
+      /^[#@][\t ]*sourceMappingURL=/.test(comment.value);
+    return range && isMap ? [{ ...range, text: " " }] : [];
+  });
+}
+
 /**
  * Empty the hooks of a module in its text and leave everything else as it is
  * written. A hook that other code of the module or its JSX reads stays, and
@@ -3062,11 +3072,12 @@ async function emptyHooksInText(
   const emptied = new Set(unread.map(({ name }) => name));
   const kept = [...[...locals].filter((name) => !emptied.has(name)), ...unhandled];
   if (unread.length === 0) return { code, kept };
-  const text = unread
+  const maps = sourceMapComments(ast)
+    .filter((map) => !unread.some((hook) => hook.start <= map.start && map.end <= hook.end));
+  const text = [...unread, ...maps]
     .toSorted((a, b) => b.start - a.start)
-    .reduce((text, hook) => text.slice(0, hook.start) + hook.text + text.slice(hook.end), code);
-  // A source map can hold the code that was left out.
-  return { code: dropSourceMapSuffix(text), kept };
+    .reduce((text, part) => text.slice(0, part.start) + part.text + text.slice(part.end), code);
+  return { code: text, kept };
 }
 
 /**

@@ -289,13 +289,24 @@ export default function Page() { return new Shop().open(); }`,
   it("leaves out a source map with the code of a data function", async () => {
     const source = `class Shop { open(@log name: string = "x") { return name; } }
 export default function Page() { return new Shop().open(); }`;
-    const map = "\n//# sourceMappingURL=data:application/json;base64,e30=\n";
-    const code = await stripServerFunctions(
-      `${source}\nexport function getServerData() { return 1; }${map}`,
-      "/project/app/page.tsx",
-    );
-    assertEquals(code.includes("sourceMappingURL"), false);
-    assertEquals(await stripServerFunctions(source + map, "/project/app/page.tsx"), source + map);
+    const hook = "export function getServerData() { return 1; }";
+    const line = "//# sourceMappingURL=data:application/json;base64,e30=";
+    for (
+      const map of [`\n${line}`, `\n${line}\n\n`, `\n${line}\nlog();`, `\n/*${line.slice(2)} */`]
+    ) {
+      const code = await stripServerFunctions(`${source}\n${hook}${map}`, "/project/app/page.tsx");
+      assertEquals(code.includes("sourceMappingURL"), false, map);
+      assertEquals(await stripServerFunctions(source + map, "/project/app/page.tsx"), source + map);
+    }
+    // Text that only looks like such a comment stays.
+    for (const text of [`/*\n${line}*/`, `export const text = <p>\n${line}</p>;`]) {
+      const code = await stripServerFunctions(
+        `${source}\n${hook}\n${text}`,
+        "/project/app/page.tsx",
+      );
+      assertEquals(code.includes("return 1"), false);
+      assertEquals(code.endsWith(text), true, text);
+    }
   });
 
   it("logs which data functions stay in a module", async () => {
