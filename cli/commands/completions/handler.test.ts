@@ -101,6 +101,13 @@ describe("Completions Command", () => {
   });
 
   describe("generateBashCompletions", () => {
+    it("offers schedule actions only at the second argument", () => {
+      const branch = /schedule\)(.*?) ;;/s.exec(generateBashCompletions())?.[1] ?? "";
+      assertStringIncludes(branch, "if [[ $COMP_CWORD -eq 2 ]]");
+      assertStringIncludes(branch, 'subcommands="list run activate"');
+      assertStringIncludes(branch, 'compgen -W "$subcommands --input');
+    });
+
     it("adds integration subcommands only at the second argument", () => {
       const branch = /integration\)(.*?) ;;/s.exec(generateBashCompletions())?.[1] ?? "";
       assertStringIncludes(branch, "if [[ $COMP_CWORD -eq 2 ]]");
@@ -146,6 +153,14 @@ describe("Completions Command", () => {
   });
 
   describe("generateZshCompletions", () => {
+    it("offers schedule actions only at the second argument", () => {
+      const branch = /schedule\)(.*?) ;;/s.exec(generateZshCompletions())?.[1] ?? "";
+      assertStringIncludes(branch, "if (( CURRENT == 2 ))");
+      assertStringIncludes(branch, 'subcommands="list run activate"');
+      assertStringIncludes(branch, `_arguments "1:subcommand:($subcommands)" '*:arg:()'`);
+      assertStringIncludes(branch, "--input[");
+    });
+
     it("completes the first integration argument alongside its flags", () => {
       const branch = /integration\)(.*?) ;;/s.exec(generateZshCompletions())?.[1] ?? "";
       assertStringIncludes(branch, "if (( CURRENT == 2 ))");
@@ -189,6 +204,15 @@ describe("Completions Command", () => {
   });
 
   describe("generateFishCompletions", () => {
+    it("offers schedule actions only at the second argument", () => {
+      const script = generateFishCompletions();
+      assertStringIncludes(
+        script,
+        "-n '__fish_seen_subcommand_from schedule; and test (count (commandline -opc)) -eq 2' -f -a 'list run activate'",
+      );
+      assertStringIncludes(script, "-n '__fish_seen_subcommand_from schedule' -l 'input'");
+    });
+
     it("offers integration subcommands only immediately after integration", () => {
       const script = generateFishCompletions();
       assertStringIncludes(

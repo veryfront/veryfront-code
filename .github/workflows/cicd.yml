@@ -329,9 +329,15 @@ jobs:
         run: scripts/ci/install-qlty.sh
       - name: Check changed lines
         env:
-          UPSTREAM: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
+          UPSTREAM: ${{ github.event.merge_group.base_sha }}
         run: |
           set -euo pipefail
+          # A pull request runs on its merge commit, whose first parent is the
+          # main commit it was merged into. The event's base.sha can be older, and
+          # would blame the change for lines other pull requests merged since.
+          if [[ -z "$UPSTREAM" ]] && git rev-parse --verify --quiet "HEAD^2" >/dev/null; then
+            UPSTREAM="$(git rev-parse --verify "HEAD^1")"
+          fi
           [[ "$UPSTREAM" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::No base commit to compare against"; exit 1; }
           # Keep file and rule diagnostics in CI logs so a failing gate is actionable.
           qlty check --upstream "$UPSTREAM" --no-progress --no-upgrade-check

@@ -149,6 +149,11 @@ veryfront integration list --search gmail --project "$VERYFRONT_PROJECT" --json
 veryfront integration tools gmail --project "$VERYFRONT_PROJECT" --json
 ```
 
+Without `--json`, `integration tools` prints one line per tool and appends
+`[write]` to tools classified as changing data. Read tools remain unmarked. Tools without catalog classification, including registered
+MCP server tools, show `[unknown]`. JSON output preserves discovery rows; use
+`integration get <integration> --json` to inspect catalog write flags.
+
 Before you connect Gmail, the second command returns `tools: []` under `data`
 because the project lists only tools from connected integrations. Look for
 `connected: false`, read the tool definitions in `catalog_tools`, and follow
@@ -431,6 +436,13 @@ veryfront integration call gmail__list_emails --project "$VERYFRONT_PROJECT" \
   --args '{"q":"in:inbox","maxResults":1}' --json
 ```
 
+Without `--json`, `veryfront integration connect` prints the integration, scope,
+and connection outcome, followed by a next command. Setup requirements are reported
+without claiming a connection. Text output excludes consent URLs and credential
+details. An OAuth `--no-browser --redirect-uri` handoff requires `--json` before a
+connect session is created. Use `--json` to receive the one-time URL. JSON output
+retains the complete envelope.
+
 Without `--json`, `veryfront integration connections` prints one line per connection
 with its ID, scope (`user` or `project`), and status (`connected`, `expired`, or
 `disconnected`). An empty list points you to `veryfront integration connect`.
@@ -475,6 +487,12 @@ For project scope, the command includes `--scope project`.
 Connectors configured through project environment variables get no connect hint.
 Status still exits 0 when disconnected. Use `--json` for `status`, `connections`,
 and any `selected_connection` and `next_step` fields.
+
+Run `veryfront integration status github --tool github__get_current_user`
+to check local eligibility. The CLI shows the tool's selection state and any
+connection ID, scope and recorded account name. Each blocker and pending check
+appears on its own line. This check uses stored metadata and does not contact
+GitHub. Use `--json` for the full `selected_readiness` result.
 
 ### Call with MCP
 

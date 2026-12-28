@@ -158,19 +158,24 @@ describe("schedule and webhook listings skip the linked-login check", () => {
   }
 
   for (const [command, list] of SCHEDULE_LISTINGS) {
-    it(`${command} shows health and preserves a missing run start as null`, async () => {
-      const dir = await linkedProject(["daily", "weekly"]);
+    it(`${command} shows the recorded last run or never and preserves null in JSON`, async () => {
+      const dir = await linkedProject(["daily", "monthly", "weekly", "yearly"]);
       const daily = stored("daily", "active");
+      const monthly = stored("monthly", "active");
       const weekly = stored("weekly", "paused");
-      const stale = { state: "stale", last_run_at: "2026-12-01T08:00:00.000Z" };
+      const yearly = stored("yearly", "active");
+      const stale = { state: "stale", last_run_at: "2026-12-01T08:00:00.12345Z" };
       const ignored = { state: "ignored", last_run_at: null };
+      const multiline = { last_run_at: "2026-01-01\n08:00:00Z" };
       const evaluated_at = "2026-12-03T08:00:00.000Z";
       installMockFetch(
         (() =>
           Promise.resolve(Response.json({
             data: [
               { ...daily, health_status: { ...stale, evaluated_at, age_seconds: 172800 } },
+              { ...monthly, health_status: { state: "unknown" } },
               { ...weekly, health_status: { ...ignored, evaluated_at, age_seconds: null } },
+              { ...yearly, health_status: multiline },
             ],
             page_info: { next: null },
           }))) as typeof fetch,
@@ -180,8 +185,10 @@ describe("schedule and webhook listings skip the linked-login check", () => {
       cliLogger.info = (line) => lines.push(String(line));
       await list(dir);
       assertEquals(lines, [
-        "daily -> task:digest (0 8 * * *) [stored: active, health: stale]",
-        "weekly -> task:digest (0 8 * * *) [stored: paused, health: ignored]",
+        "daily -> task:digest (0 8 * * *) [stored: active, health: stale, last run: 2026-12-01T08:00:00.12345Z]",
+        "monthly -> task:digest (0 8 * * *) [stored: active, health: unknown]",
+        "weekly -> task:digest (0 8 * * *) [stored: paused, health: ignored, last run: never]",
+        "yearly -> task:digest (0 8 * * *) [stored: active, last run: 2026-01-01 08:00:00Z]",
       ]);
 
       const output: string[] = [];
@@ -191,7 +198,9 @@ describe("schedule and webhook listings skip the linked-login check", () => {
       const { data } = JSON.parse(output[0]!);
       assertEquals(data.items.map((item: { storedSchedule: unknown }) => item.storedSchedule), [
         { id: daily.id, status: "active", health_status: stale },
+        { id: monthly.id, status: "active", health_status: { state: "unknown" } },
         { id: weekly.id, status: "paused", health_status: ignored },
+        { id: yearly.id, status: "active", health_status: multiline },
       ]);
     });
 
@@ -216,7 +225,7 @@ describe("schedule and webhook listings skip the linked-login check", () => {
         await list(dir);
         assertEquals(lines, [
           "daily -> task:digest (0 8 * * *) [stored: active]",
-          "weekly -> task:digest (0 8 * * *) [stored: paused, health: healthy]",
+          "weekly -> task:digest (0 8 * * *) [stored: paused, health: healthy, last run: never]",
         ]);
         const output: string[] = [];
         setJsonMode(true);

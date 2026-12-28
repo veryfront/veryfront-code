@@ -2,7 +2,12 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertInstanceOf, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { VeryfrontError } from "veryfront/errors";
-import type { IntegrationClient, IntegrationClientConnection } from "veryfront/integrations";
+import {
+  IntegrationApiError,
+  type IntegrationClient,
+  type IntegrationClientConnection,
+  type IntegrationSelectedReadiness,
+} from "veryfront/integrations";
 import { setJsonMode } from "../../shared/json-output.ts";
 import { handleIntegrationCommand } from "./handler.ts";
 
@@ -361,10 +366,46 @@ describe("integration status output", () => {
     status: "expired",
   };
   const user = { ...selected, id: "connection-b", scope: "user", status: "connected" };
-  const readiness = { ready: false, reasons: ["missing_scope"] };
+  const tool = "github__get_current_user";
+  const eligible: IntegrationSelectedReadiness = {
+    version: 1,
+    selection: {
+      project_id: "22222222-2222-4222-8222-222222222222",
+      integration: "github",
+      tool_name: tool,
+      requested_connection_id: null,
+      state: "selected",
+      mode: "oauth_connection",
+      scope: "project",
+      connection_id: selected.id,
+      connection_generation_id: "33333333-3333-4333-8333-333333333333",
+    },
+    connection: { state: "connected" },
+    account: {
+      state: "recorded",
+      id: "123",
+      display_name: "Octo\nCat\u001b",
+      evidence: "stored_metadata",
+    },
+    credentials: { evidence: "connection_metadata", missing_keys: [] },
+    local_eligibility: {
+      state: "eligible",
+      basis: "metadata_only",
+      required_capability: "project.integrations.read",
+      blockers: [],
+      pending_checks: ["provider_authorization"],
+    },
+    provider_verification: { state: "not_checked" },
+  };
 
   async function render(
-    flags: { scope?: string; connection?: string; tool?: string; json?: boolean } = {},
+    { readiness = eligible, ...flags }: {
+      scope?: string;
+      connection?: string;
+      tool?: string;
+      json?: boolean;
+      readiness?: IntegrationSelectedReadiness;
+    } = {},
     connections = [user, selected],
     mode = "oauth_connection",
   ) {
@@ -460,11 +501,77 @@ describe("integration status output", () => {
     ]);
   });
 
-  it("keeps tool readiness as indented JSON in text mode", async () => {
-    assertEquals(await render({ tool: "github__get_current_user" }), [
-      JSON.stringify({ selected_readiness: readiness }, null, 2),
+  it("shows the selected tool and local eligibility without implying provider access", async () => {
+    assertEquals(await render({ tool }), [
+      "github__get_current_user: selected",
+      `Connection: ${selected.id} (project)`,
+      "Account: Octo Cat",
+      "Local eligibility: eligible",
+      "Pending check: provider_authorization",
+      "Provider not checked.",
     ]);
   });
+
+  const blocked: IntegrationSelectedReadiness = {
+    ...eligible,
+    selection: {
+      ...eligible.selection,
+      state: "missing",
+      connection_id: null,
+      connection_generation_id: null,
+      scope: null,
+    },
+    connection: { state: "missing" },
+    account: { state: "unknown", id: null, display_name: null, evidence: "none" },
+    credentials: { evidence: "absent", missing_keys: [] },
+    local_eligibility: {
+      ...eligible.local_eligibility,
+      state: "blocked",
+      blockers: ["connection_missing", "missing\r\nscope"],
+      pending_checks: ["provider_authorization", "account\u0000access"],
+    },
+  };
+
+  it("lists each blocker and pending check without an account or connection", async () => {
+    assertEquals(await render({ tool, readiness: blocked }), [
+      "github__get_current_user: missing",
+      "Local eligibility: blocked",
+      "Blocker: connection_missing",
+      "Blocker: missing scope",
+      "Pending check: provider_authorization",
+      "Pending check: account access",
+      "Provider not checked.",
+    ]);
+  });
+
+  it("shows a project scope even without a connection ID", async () => {
+    const readiness: IntegrationSelectedReadiness = {
+      ...blocked,
+      selection: { ...blocked.selection, mode: "project_credentials", scope: "project" },
+      local_eligibility: {
+        ...blocked.local_eligibility,
+        blockers: ["missing_keys"],
+        pending_checks: [],
+      },
+    };
+    assertEquals(await render({ tool, readiness }), [
+      "github__get_current_user: missing",
+      "Scope: project",
+      "Local eligibility: blocked",
+      "Blocker: missing_keys",
+      "Provider not checked.",
+    ]);
+  });
+
+  for (const readiness of [eligible, blocked]) {
+    const state = readiness.local_eligibility.state;
+    it(`preserves the full ${state} tool readiness JSON envelope`, async () => {
+      const data = { selected_readiness: readiness };
+      assertEquals(await render({ tool, readiness, json: true }), [
+        JSON.stringify({ success: true, command: "integration", data }, null, 2),
+      ]);
+    });
+  }
 });
 
 describe("integration connection inventory output", () => {
@@ -564,19 +671,104 @@ describe("integration discovery output", () => {
     description: "Get the current user",
     inputSchema: {},
   };
+  it("fails a text tool listing when catalog classification cannot be read", async () => {
+    const output: string[] = [];
+    const prior = console.log;
+    console.log = (value) => output.push(String(value));
+    setJsonMode(false);
+    try {
+      await assertRejects(
+        () =>
+          handleIntegrationCommand({ _: ["integration", "tools", "github"] }, {
+            resolveConfig: () =>
+              Promise.resolve({
+                apiUrl: "https://api.example.test",
+                apiToken: "synthetic-token",
+                projectSlug: "example",
+              }),
+            createClient: () =>
+              Promise.resolve({
+                listTools: async function* () {
+                  yield tool;
+                },
+                getIntegration: () => Promise.reject(new Error("Catalog unavailable")),
+              } as unknown as IntegrationClient),
+            registerSignals: () => () => {},
+          }),
+        Error,
+        "Catalog unavailable",
+      );
+      assertEquals(output, []);
+    } finally {
+      console.log = prior;
+      setJsonMode(false);
+    }
+  });
+  for (const scenario of ["missing tool", "missing flag", "MCP catalog 404"] as const) {
+    it(`marks unknown classifications (${scenario})`, async () => {
+      const output: string[] = [];
+      const prior = console.log;
+      console.log = (value) => output.push(String(value));
+      setJsonMode(false);
+      const target = scenario === "MCP catalog 404" ? "acme" : "github";
+      const name = `${target}__delete_all`;
+      try {
+        await handleIntegrationCommand({ _: ["integration", "tools", target] }, {
+          resolveConfig: () =>
+            Promise.resolve({
+              apiUrl: "https://api.example.test",
+              apiToken: "synthetic-token",
+              projectSlug: "example",
+            }),
+          createClient: () =>
+            Promise.resolve({
+              listTools: async function* () {
+                yield { name, description: "Delete data" };
+              },
+              getIntegration: () =>
+                scenario === "MCP catalog 404"
+                  ? Promise.reject(new IntegrationApiError("http", 404, false))
+                  : Promise.resolve({
+                    tools: scenario === "missing flag" ? [{ id: "delete_all" }] : [],
+                  }),
+            } as unknown as IntegrationClient),
+          registerSignals: () => () => {},
+        });
+        assertEquals(output, [`${name} - Delete data [unknown]`]);
+      } finally {
+        console.log = prior;
+        setJsonMode(false);
+      }
+    });
+  }
   function registerDiscoveryTests(json: boolean) {
     for (const subcommand of ["list", "tools"] as const) {
       for (const empty of [false, true]) {
         const first = subcommand === "list" ? integration : tool;
         const emptyMessage = subcommand === "list" ? "No integrations found." : "No tools found.";
         const textRows = empty ? [emptyMessage] : [
-          `${first.name} - ${first.description}`,
-          "another",
-          "multiline - A short description here",
-          "control [2Jname - A [2J description here",
+          `${first.name} - ${first.description}${subcommand === "tools" ? " [unknown]" : ""}`,
+          `another${subcommand === "tools" ? " [unknown]" : ""}`,
+          `github__write - Change data${subcommand === "tools" ? " [write]" : ""}`,
+          `github__write_empty${subcommand === "tools" ? " [write]" : ""}`,
+          "github__read - Read data",
+          `multiline - A short description here${subcommand === "tools" ? " [unknown]" : ""}`,
+          `control [2Jname - A [2J description here${subcommand === "tools" ? " [unknown]" : ""}`,
         ];
         it(`renders ${subcommand} rows (json=${json}, empty=${empty})`, async () => {
           const rows = empty ? [] : [first, { ...first, name: "another", description: "" }, {
+            ...first,
+            name: "github__write",
+            description: "Change data",
+          }, {
+            ...first,
+            name: "github__write_empty",
+            description: "",
+          }, {
+            ...first,
+            name: "github__read",
+            description: "Read data",
+          }, {
             ...first,
             name: "multiline",
             description: " A short\n description\t here ",
@@ -601,6 +793,19 @@ describe("integration discovery output", () => {
                 }),
               createClient: () =>
                 Promise.resolve({
+                  getIntegration: (target: string) => {
+                    assertEquals(target, "github");
+                    assertEquals(json, false);
+                    assertEquals(subcommand, "tools");
+                    assertEquals(empty, false);
+                    return Promise.resolve({
+                      tools: [
+                        { id: "write", requires_write: true },
+                        { id: "github__write_empty", requires_write: true },
+                        { id: "read", requires_write: false },
+                      ],
+                    });
+                  },
                   listIntegrations: async function* () {
                     yield* rows;
                   },
@@ -744,6 +949,87 @@ describe("integration get output", () => {
           setJsonMode(false);
         }
       });
+    }
+  }
+});
+
+describe("integration connect output", () => {
+  for (const scope of ["user", "project"] as const) {
+    for (
+      const status of ["connection_observed", "setup_required", "unsupported_auth", "oauth_handoff"]
+    ) {
+      for (const json of status === "oauth_handoff" ? [true] : [false, true]) {
+        it(`renders ${status} for ${scope} (json=${json})`, async () => {
+          const result = {
+            status,
+            integration: "github",
+            scope,
+            project_id: "example",
+            connect_url: "https://consent.example.test/synthetic-secret",
+            expires_at: "2099-01-01T00:00:00.000Z",
+            details: { secret: "synthetic-secret" },
+          };
+          const output: string[] = [];
+          const prior = console.log;
+          let calls = 0;
+          console.log = (value) => output.push(String(value));
+          setJsonMode(json);
+          try {
+            await handleIntegrationCommand({
+              _: ["integration", "connect", "github"],
+              scope,
+              "no-browser": true,
+              "redirect-uri": "veryfront:callback",
+            }, {
+              resolveConfig: () =>
+                Promise.resolve({
+                  apiUrl: "https://api.example.test",
+                  apiToken: "synthetic-token",
+                  projectSlug: "example",
+                }),
+              createClient: () =>
+                Promise.resolve({
+                  project: { id: "example", slug: "example" },
+                  connect: (target: string, options: { scope: string }) => {
+                    assertEquals([target, options.scope], ["github", scope]);
+                    calls++;
+                    return Promise.resolve(result);
+                  },
+                } as unknown as IntegrationClient),
+              registerSignals: () => () => {},
+            });
+            const data = status === "oauth_handoff"
+              ? {
+                status,
+                integration: "github",
+                project_id: "example",
+                scope,
+                connect_url: result.connect_url,
+                expires_at: result.expires_at,
+              }
+              : result;
+            const messages: Record<string, string> = {
+              connection_observed: "connected",
+              setup_required: "setup required",
+              unsupported_auth: "connection method not supported",
+              oauth_handoff: "connection pending",
+            };
+            const next = status === "setup_required" || status === "unsupported_auth"
+              ? "Next: veryfront integration get github --project example"
+              : `Next: veryfront integration status github --project example --scope ${scope}`;
+            assertEquals(
+              output,
+              json
+                ? [JSON.stringify({ success: true, command: "integration", data }, null, 2)]
+                : [`github (${scope}): ${messages[status]}`, next],
+            );
+            assertEquals(calls, 1);
+          } finally {
+            console.log = prior;
+            setJsonMode(false);
+          }
+        });
+      }
     }
   }
 });
