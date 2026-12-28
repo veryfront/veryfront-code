@@ -1158,6 +1158,49 @@ describe("EsbuildBundler service crash recovery", () => {
     }
   });
 
+  for (const recoverThroughStop of [false, true]) {
+    it(`restores a full burst after delayed recovery through ${recoverThroughStop ? "stop" : "transform"}`, async () => {
+      const observation = observeEsbuildServices();
+      const bundler = new EsbuildBundler();
+      const original = Object.getOwnPropertyDescriptor(performance, "now");
+      let clock = Math.ceil(performance.now());
+      Object.defineProperty(performance, "now", { configurable: true, value: () => clock });
+      const killService = async () => {
+        const service = observation.services.at(-1)!;
+        service.child.ref();
+        service.child.kill("SIGKILL");
+        await service.close;
+      };
+      try {
+        await bundler.transform({ code: "export const seed = 0;" });
+        await killService();
+        clock += 5 * 60_000;
+        if (recoverThroughStop) await bundler.stop();
+        await bundler.transform({ code: "export const delayed = 1;" });
+        clock += 24 * 60 * 60_000;
+        for (let index = 0; index < MAX_SERVICE_RESTARTS; index++) {
+          await killService();
+          const result = await new EsbuildBundler().transform({
+            code: "export const healthy = 1;",
+          });
+          assertStringIncludes(result.code, "healthy = 1");
+        }
+        await killService();
+        const error = await assertRejects(() =>
+          bundler.transform({ code: "export const bounded = 1;" })
+        );
+        assertStringIncludes((error as Error).message, "restart cooldown");
+      } finally {
+        if (original) Object.defineProperty(performance, "now", original);
+        else Reflect.deleteProperty(performance, "now");
+        await bundler.stop().catch(() => undefined);
+        __resetServiceRecoveryForTests();
+        await bundler.stop();
+        observation.restore();
+      }
+    });
+  }
+
   it("does not postpone burst recovery when an answer is refused", async () => {
     const observation = observeEsbuildServices();
     const bundler = new EsbuildBundler();
