@@ -118,6 +118,7 @@ export function __setPathValidationFastPathModeForTests(
 
 const IntrinsicWeakSet = WeakSet;
 const ReflectApply = Reflect.apply;
+const ObjectPrototypeHasOwnProperty = Object.prototype.hasOwnProperty;
 const WeakSetPrototypeAdd = IntrinsicWeakSet.prototype.add;
 const WeakSetPrototypeHas = IntrinsicWeakSet.prototype.has;
 
@@ -142,13 +143,31 @@ export function registerNativePathForwarder(
   forwarder: PathResolver,
   source: RuntimeAdapter["fs"],
 ): void {
-  if (!isNativeFileSystemAdapter(source) && !isRegisteredForwarder(source)) return;
+  if (!isUnpatchedNativeAdapter(source) && !isRegisteredForwarder(source)) return;
   ReflectApply(WeakSetPrototypeAdd, nativePathForwarders, [forwarder]);
+}
+
+function hasOwn(target: object, key: PropertyKey): boolean {
+  return ReflectApply(ObjectPrototypeHasOwnProperty, target, [key]) as boolean;
+}
+
+/**
+ * A built-in native adapter whose lstat and realPath are still the class's
+ * own methods. Adapter instances are not frozen, so an instance-level
+ * override (a test double, a wrapper patched in place) keeps the adapter's
+ * provenance while dropping the native semantics the fast path relies on.
+ */
+function isUnpatchedNativeAdapter(fs: RuntimeAdapter["fs"]): boolean {
+  try {
+    return isNativeFileSystemAdapter(fs) && !hasOwn(fs, "lstat") && !hasOwn(fs, "realPath");
+  } catch {
+    return false;
+  }
 }
 
 function hasNativePathSemantics(fs: RuntimeAdapter["fs"]): boolean {
   if (typeof fs.lstat !== "function" || typeof fs.realPath !== "function") return false;
-  return isNativeFileSystemAdapter(fs) || isRegisteredForwarder(fs);
+  return isUnpatchedNativeAdapter(fs) || isRegisteredForwarder(fs);
 }
 
 /** Whether the fast path may answer for this policy and filesystem. */

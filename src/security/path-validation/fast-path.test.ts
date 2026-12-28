@@ -34,6 +34,22 @@ describe("path validation fast path eligibility", () => {
     assertEquals(isFastPathEligible(native, "normal", true), false);
     assertEquals(isFastPathEligible(copied, "normal", false), false);
   });
+
+  it("refuses a native adapter whose lstat or realPath was overridden in place", {
+    ignore: isWindows,
+  }, () => {
+    for (const method of ["lstat", "realPath"] as const) {
+      const fs = new DenoFileSystemAdapter();
+      const original = fs[method]!.bind(fs) as (path: string) => Promise<unknown>;
+      Object.defineProperty(fs, method, { value: (path: string) => original(path) });
+
+      assertEquals(
+        isFastPathEligible({ fs } as unknown as RuntimeAdapter, "normal", false),
+        false,
+        `an own ${method} must drop native trust`,
+      );
+    }
+  });
 });
 
 describe("path validation fast path filesystem calls", () => {
