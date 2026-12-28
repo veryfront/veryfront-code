@@ -130349,6 +130349,10 @@
               }
             }
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited",
+            "description": "A delegated grant exceeded its run or user limit before the permission check. Retry-After gives the wait in whole seconds. This limit does not apply to worker tokens."
+          },
           "500": {
             "description": "Server error",
             "content": {
@@ -132894,6 +132898,10 @@
               }
             }
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited",
+            "description": "A delegated grant exceeded its run or user limit before the permission check. Retry-After gives the wait in whole seconds. This limit does not apply to worker tokens."
+          },
           "500": {
             "description": "Server error",
             "content": {
@@ -133008,6 +133016,11 @@
                     "type": "integer",
                     "minimum": 5,
                     "maximum": 300
+                  },
+                  "execution_id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Send the execution_id from the claim to reject writes after the same worker reclaims the run."
                   }
                 },
                 "additionalProperties": false
@@ -135445,6 +135458,10 @@
               }
             }
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited",
+            "description": "A delegated grant exceeded its run or user limit before the permission check. Retry-After gives the wait in whole seconds. This limit does not apply to worker tokens."
+          },
           "500": {
             "description": "Server error",
             "content": {
@@ -135789,6 +135806,10 @@
               }
             }
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited",
+            "description": "A delegated grant exceeded its run or user limit before the permission check. Retry-After gives the wait in whole seconds. This limit does not apply to worker tokens."
+          },
           "500": {
             "description": "Server error",
             "content": {
@@ -135919,6 +135940,11 @@
                       "null"
                     ],
                     "additionalProperties": {}
+                  },
+                  "execution_id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Send the execution_id from the claim to reject writes after the same worker reclaims the run."
                   }
                 },
                 "required": [
@@ -136422,6 +136448,11 @@
                     "type": "integer",
                     "minimum": 5,
                     "maximum": 300
+                  },
+                  "execution_id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Send the execution_id from the claim to reject writes after the same worker reclaims the run."
                   }
                 },
                 "additionalProperties": false
@@ -138851,6 +138882,10 @@
                 }
               }
             }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited",
+            "description": "A delegated grant exceeded its run or user limit before the permission check. Retry-After gives the wait in whole seconds. This limit does not apply to worker tokens."
           },
           "500": {
             "description": "Server error",

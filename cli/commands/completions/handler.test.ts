@@ -144,10 +144,10 @@ describe("Completions Command", () => {
   });
 
   describe("generateBashCompletions", () => {
-    it("offers list and token only immediately after env alongside its flags", () => {
+    it("offers list, token and vars only immediately after env alongside its flags", () => {
       const branch = /env\)(.*?) ;;/s.exec(generateBashCompletions())?.[1] ?? "";
       assertStringIncludes(branch, "if [[ $COMP_CWORD -eq 2 ]]");
-      assertStringIncludes(branch, 'subcommands="list token"');
+      assertStringIncludes(branch, 'subcommands="list token vars"');
       assertStringIncludes(branch, 'compgen -W "$subcommands --env');
     });
 
@@ -203,10 +203,10 @@ describe("Completions Command", () => {
   });
 
   describe("generateZshCompletions", () => {
-    it("offers list and token only immediately after env alongside its flags", () => {
+    it("offers list, token and vars only immediately after env alongside its flags", () => {
       const branch = /env\)(.*?) ;;/s.exec(generateZshCompletions())?.[1] ?? "";
       assertStringIncludes(branch, "if (( CURRENT == 2 ))");
-      assertStringIncludes(branch, 'subcommands="list token"');
+      assertStringIncludes(branch, 'subcommands="list token vars"');
       assertStringIncludes(branch, `_arguments "1:subcommand:($subcommands)" '*:arg:()'`);
       assertStringIncludes(branch, "--env[");
     });
@@ -262,11 +262,11 @@ describe("Completions Command", () => {
   });
 
   describe("generateFishCompletions", () => {
-    it("offers list and token only immediately after env alongside its flags", () => {
+    it("offers list, token and vars only immediately after env alongside its flags", () => {
       const script = generateFishCompletions();
       assertStringIncludes(
         script,
-        "-n '__fish_seen_subcommand_from env; and test (count (commandline -opc)) -eq 2' -f -a 'list token'",
+        "-n '__fish_seen_subcommand_from env; and test (count (commandline -opc)) -eq 2' -f -a 'list token vars'",
       );
       assertStringIncludes(script, "-n '__fish_seen_subcommand_from env' -l 'env'");
     });

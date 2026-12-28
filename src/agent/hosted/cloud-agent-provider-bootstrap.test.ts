@@ -94,6 +94,8 @@ Deno.test("hosted routes preserve custom telemetry providers without a Node API"
 });
 
 Deno.test("standalone hosted run denials use Node telemetry when the server shim is absent", async () => {
+  // Capture the no-op host before runtime construction can attach the Node bridge.
+  const hostTracerProvider = getGlobalTracerProvider();
   const exporter = new InMemorySpanExporter();
   const provider = new BasicTracerProvider({
     spanProcessors: [new SimpleSpanProcessor(exporter)],
@@ -104,7 +106,7 @@ Deno.test("standalone hosted run denials use Node telemetry when the server shim
     for (const enabled of [true, false]) {
       const context = await hostedContext(enabled);
       const runtime = createNodeVeryfrontCloudAgentServiceRuntimeOptions(context);
-      const installation = installGlobalTelemetryAPI({ tracerProvider: getGlobalTracerProvider() });
+      const installation = installGlobalTelemetryAPI({ tracerProvider: hostTracerProvider });
       try {
         assert(runtime.trace);
         await runtime.trace("host.owned", () => Promise.resolve());
@@ -164,8 +166,11 @@ Deno.test("standalone hosted run denials use Node telemetry when the server shim
         assertEquals(traceContext, {});
       }
       exporter.reset();
+      // Each configuration represents a fresh host without a framework provider.
+      installGlobalTelemetryAPI({}).dispose();
     }
   } finally {
+    installGlobalTelemetryAPI({}).dispose();
     otelContext.disable();
     trace.disable();
     await provider.shutdown();

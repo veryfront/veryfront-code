@@ -64,6 +64,7 @@ const CHECK_INPUT = Symbol("veryfront.project-worker.check-input");
 const SUPPORTED_AGENT_SETTINGS: ReadonlySet<string> = new Set(
   [
     "id",
+    "actsForPeople",
     "name",
     "avatarUrl",
     "avatar_url",
@@ -191,6 +192,7 @@ function createToolStandIn(
       mcp: description.mcp,
       sensitiveArguments: description.sensitiveArguments,
       delegatedPlatformTools: description.delegatedPlatformTools,
+      actsForPerson: description.actsForPerson,
       approval: description.approval,
       execute: async (input: unknown, context?: ToolExecutionContext) => {
         const refusal = describeWorkerToolRefusal(standIn);

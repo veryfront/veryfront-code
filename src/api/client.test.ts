@@ -57,6 +57,62 @@ describe("generated API request transport", () => {
     }
   });
 
+  it("sends execution fences on both worker renewals and session updates", async () => {
+    const { createExecutionApi } = await import("./execution.generated.ts");
+    const { config, calls } = recorder();
+    const api = createExecutionApi(config);
+    const path = { worker_id: "22222222-2222-4222-8222-222222222222", run_id: "run-1" };
+    const execution_id = "77777777-7777-4777-8777-777777777777";
+    await api.renewAgentWorkerRunLease({
+      path,
+      body: { execution_id, lease_duration_seconds: 60 },
+    });
+    await api.renewExactAgentWorkerRunLease({ path, body: { execution_id } });
+    await api.updateAgentWorkerRunSession({
+      path,
+      body: { execution_id, session_key: "worker-session" },
+    });
+    // Older servers can still receive requests without an execution fence.
+    await api.renewAgentWorkerRunLease({ path, body: { lease_duration_seconds: 60 } });
+    await api.renewExactAgentWorkerRunLease({ path });
+    await api.updateAgentWorkerRunSession({ path, body: { session_key: "worker-session" } });
+    assertEquals(calls.map(({ init }) => init?.body), [
+      JSON.stringify({ execution_id, lease_duration_seconds: 60 }),
+      JSON.stringify({ execution_id }),
+      JSON.stringify({ execution_id, session_key: "worker-session" }),
+      JSON.stringify({ lease_duration_seconds: 60 }),
+      undefined,
+      JSON.stringify({ session_key: "worker-session" }),
+    ]);
+  });
+
+  it("declares typed 429 problems on worker claims, renewals and keep-alive", () => {
+    type Operations = import("./contract/api.generated.ts").operations;
+    const problem = { type: "about:blank", title: "Too Many Requests", status: 429 } satisfies
+      & Operations["claimAgentWorkerRun"]["responses"][429]["content"]["application/problem+json"]
+      & Operations["claimExactAgentWorkerRun"]["responses"][429]["content"][
+        "application/problem+json"
+      ]
+      & Operations["renewAgentWorkerRunLease"]["responses"][429]["content"][
+        "application/problem+json"
+      ]
+      & Operations["renewExactAgentWorkerRunLease"]["responses"][429]["content"][
+        "application/problem+json"
+      ]
+      & Operations["heartbeatAgentWorker"]["responses"][429]["content"]["application/problem+json"];
+    const routes = [
+      "/agent-workers/workers/{worker_id}/claim",
+      "/agent-workers/workers/{worker_id}/claim/exact",
+      "/agent-workers/workers/{worker_id}/runs/{run_id}/lease",
+      "/agent-workers/workers/{worker_id}/runs/{run_id}/lease/exact",
+      "/agent-workers/workers/{worker_id}/heartbeat",
+    ] as const;
+    for (const route of routes) {
+      assert("429" in apiContract.paths[route].post.responses, route);
+    }
+    assertEquals(problem.status, 429);
+  });
+
   it("reads the calling key metadata without a secret", async () => {
     const { createIdentityAccessApi } = await import("./identity-access.generated.ts");
     const record = {
