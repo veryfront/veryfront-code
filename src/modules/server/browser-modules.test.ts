@@ -292,6 +292,38 @@ describe("browser modules", () => {
     ]);
   });
 
+  it("finds the files of App Router pages with other names", async () => {
+    const page = (name: string) =>
+      `import C from "@/components/${name}"; import { n } from "@/lib/server"; export default () => [C, n];`;
+    const component = `"use client"; import { h } from "../lib/h"; export default () => h;`;
+    const files: Record<string, string> = {
+      "app/index.tsx": page("Home"),
+      "app/about.tsx": page("About"),
+      "app/docs/index.jsx": page("Docs"),
+      "app/team.js": page("Team"),
+      "app/(shop)/sale.tsx": page("Unused"),
+      "app/_parts/part.tsx": page("Unused"),
+      "app/about.test.tsx": page("Unused"),
+      "app/feed/route.ts": page("Unused"),
+      "app/helper.ts": `export const secret = 1;`,
+      "lib/server.ts": `export const n = 1;`,
+      "lib/h.ts": `export const h = 1;`,
+    };
+    const names = ["About", "Docs", "Home", "Team"];
+    for (const name of [...names, "Unused"]) files[`components/${name}.tsx`] = component;
+    const components = names.map((name) => `components/${name}.tsx`);
+
+    assertEquals(await collectPaths(files, {}, true), [...components, "lib/h.ts"]);
+    assertEquals(await collectPaths(files, {}, false), [
+      "app/about.tsx",
+      "app/docs/index.jsx",
+      "app/index.tsx",
+      ...components,
+      "lib/h.ts",
+      "lib/server.ts",
+    ]);
+  });
+
   it("lists no server files for module addresses that code completes", async () => {
     const files = [
       "agents/a.ts",

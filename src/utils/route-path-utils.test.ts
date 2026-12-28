@@ -8,6 +8,8 @@ import {
   extractRelativePath,
   extractRouteParams,
   extractRouterBasePath,
+  getAppPageStems,
+  isAppPageStem,
   isCatchAllSegment,
   isDynamicRoute,
   isDynamicSegment,
@@ -17,6 +19,22 @@ import {
 } from "./route-path-utils.ts";
 
 describe("route-path-utils", () => {
+  describe("isAppPageStem", () => {
+    it("accepts every file that holds a page of an address", () => {
+      for (const slug of ["", "about", "docs/about", "docs/index", "blog/layout"]) {
+        for (const stem of getAppPageStems(slug)) {
+          assertEquals([stem, isAppPageStem(stem)], [stem, true]);
+        }
+      }
+    });
+
+    it("rejects files with another role, and names in groups and slots", () => {
+      for (const stem of ["layout", "docs/route", "docs/error", "(shop)/sale", "@cart/index"]) {
+        assertEquals([stem, isAppPageStem(stem)], [stem, false]);
+      }
+    });
+  });
+
   describe("containsPathControlCharacters", () => {
     it("rejects C0, DEL, and C1 control characters", () => {
       assertEquals(containsPathControlCharacters("a\u0000b"), true, "NUL must be rejected");

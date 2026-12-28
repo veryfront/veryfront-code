@@ -161,6 +161,30 @@ describe("modules that pages import", () => {
     });
   }
 
+  for (const rsc of [true, false]) {
+    it(`serves the files of App Router pages with other names (server components ${rsc ? "on" : "off"})`, async () => {
+      const project = appProject(rsc);
+      const { "app/page.tsx": page, ...files } = project.files;
+      for (const path of ["app/about.tsx", "app/index.tsx", "app/about/index.tsx"]) {
+        const depth = path.split("/").length - 1;
+        const source = page!.replaceAll('"../', `"${"../".repeat(depth)}`);
+        const named = await buildRelease({ ...project, files: { ...files, [path]: source } });
+        try {
+          for (const mode of ["production", "preview"] as const) {
+            for (const file of ["components/Counter.tsx", "lib/step.ts"]) {
+              const { status } = await requestModule(named, file, mode);
+              assertEquals([path, mode, file, status], [path, mode, file, 200]);
+            }
+            const { status } = await requestModule(named, "lib/unused.ts", mode);
+            assertEquals([path, mode, status], [path, mode, 404]);
+          }
+        } finally {
+          await named.dispose();
+        }
+      }
+    });
+  }
+
   it("answers framework addresses only with framework files", async () => {
     for (const path of ["_veryfront/lib/report.js", "src/lib/report.js"]) {
       assertEquals([path, (await requestModule(release, path, "preview")).status], [path, 404]);

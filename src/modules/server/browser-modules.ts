@@ -51,6 +51,7 @@ import {
 import { ensureDefaultParserContracts } from "#veryfront/extensions/parser/defaults.ts";
 import { serverLogger } from "#veryfront/utils";
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
+import { isAppPageStem } from "#veryfront/utils/route-path-utils.ts";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
 import { registerLRUCache } from "#veryfront/cache";
 import { classifyBrowserModuleSourcePath } from "./browser-module-admission.ts";
@@ -106,6 +107,16 @@ const MDX_PROJECT_DIR = "/project";
 
 function isAppRouterFile(path: string): boolean {
   return APP_ROUTER_FILE.test(path) && !path.split("/").slice(0, -1).some(isPrivateRouteFolder);
+}
+
+/** A page with another name, such as `app/about.tsx` or `app/about/index.tsx`. */
+function isNamedAppPage(path: string): boolean {
+  const extension = /\.(?:mdx?|[jt]sx?)$/.exec(path)?.[0];
+  if (extension === undefined || NEVER_BROWSER_FILE.test(path.replace(/\.md$/, ".mdx"))) {
+    return false;
+  }
+  return isAppPageStem(path.slice("app/".length, -extension.length)) &&
+    !path.split("/").slice(0, -1).some(isPrivateRouteFolder);
 }
 const READ_CONCURRENCY = 16;
 const MAX_CACHED_FILES = 20_000;
@@ -859,6 +870,13 @@ class BrowserModuleCollector {
       const appPath = configuredRoutePath(path, directories, "app");
       if (appPath !== null && isAppRouterFile(appPath)) {
         this.#add(path, rscEnabled ? "server" : "browser");
+        pages.push(path);
+        continue;
+      }
+      if (appPath !== null && isNamedAppPage(appPath)) {
+        // Any script in the folder can have such a name. Those without markup are often
+        // helpers, so only the client components behind them count.
+        this.#add(path, rscEnabled || /\.[jt]s$/.test(path) ? "server" : "browser");
         pages.push(path);
         continue;
       }
