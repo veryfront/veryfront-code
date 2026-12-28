@@ -24,6 +24,23 @@ export default defineConfig({
 - `compileMarkdown(options)` runs a unified Markdown pipeline (`remark-parse` to `remark-rehype` to `rehype-sanitize` to `rehype-stringify`) producing sanitized HTML wrapped in a React component.
 - `getRemarkPlugins()` / `getRehypePlugins()` returns the configured plugin list so callers can build a custom pipeline.
 
+### Document complexity
+
+MDX accepts up to 262,144 source characters and 25,000 syntax tree nodes, including
+the document root. Documents that exceed either limit receive an error asking
+you to split the content into smaller documents. The source check runs before
+parsing. The node check runs before tree transforms and HTML conversion to bound
+repeated sibling scans in those plugins. Text and code samples within these
+limits remain supported.
+
+### Code highlighting
+
+MDX highlights code fences up to 16,384 characters each, with a total of 65,536
+highlighted characters per document. Larger fences and fences that exceed the
+remaining document budget render as plain code. Their content, language class,
+and line-number metadata remain intact. These limits bound syntax grammar work
+and generated token output while keeping large samples readable.
+
 ### Import preservation
 
 `compileMdx` accepts `preserveImports: true`. Authored import specifiers remain unchanged for a later scoped resolver. The default is `false`, which retains the server or browser import rewriting. This option does not grant filesystem access.

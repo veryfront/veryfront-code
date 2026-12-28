@@ -2,6 +2,7 @@ import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { IntegrationClient, IntegrationConnectOptions } from "veryfront/integrations";
 import { connectIntegration } from "./connect.ts";
+import { setJsonMode } from "../../shared/json-output.ts";
 const options = {
   subcommand: "connect" as const,
   target: "github",
@@ -30,6 +31,28 @@ describe("bounded integration handoff", () => {
       "--redirect-uri",
     );
   });
+  it("rejects headless OAuth text before creating a connect session", async () => {
+    let sessions = 0;
+    const client = {
+      connect: async (_: string, input: IntegrationConnectOptions) => {
+        await (input.redirectUri as () => Promise<string>)();
+        sessions++;
+        return { status: "oauth_handoff" };
+      },
+    } as unknown as IntegrationClient;
+    setJsonMode(false);
+    await assertRejects(
+      () =>
+        connectIntegration(client, {
+          ...options,
+          noBrowser: true,
+          redirectUri: "veryfront:callback",
+        }),
+      Error,
+      "--json",
+    );
+    assertEquals(sessions, 0);
+  });
   it("exposes the handoff URL only in explicit headless output and never waits for a callback", async () => {
     const client = {
       connect: async (_: string, input: IntegrationConnectOptions) => {
@@ -44,21 +67,26 @@ describe("bounded integration handoff", () => {
         };
       },
     } as unknown as IntegrationClient;
-    assertEquals(
-      await connectIntegration(client, {
-        ...options,
-        noBrowser: true,
-        redirectUri: "veryfront:callback",
-      }),
-      {
-        status: "oauth_handoff",
-        integration: "github",
-        project_id: "project",
-        scope: "user",
-        connect_url: "https://synthetic.example/handoff",
-        expires_at: "2099-01-01T00:00:00.000Z",
-      },
-    );
+    setJsonMode(true);
+    try {
+      assertEquals(
+        await connectIntegration(client, {
+          ...options,
+          noBrowser: true,
+          redirectUri: "veryfront:callback",
+        }),
+        {
+          status: "oauth_handoff",
+          integration: "github",
+          project_id: "project",
+          scope: "user",
+          connect_url: "https://synthetic.example/handoff",
+          expires_at: "2099-01-01T00:00:00.000Z",
+        },
+      );
+    } finally {
+      setJsonMode(false);
+    }
   });
 });
 

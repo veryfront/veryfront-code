@@ -1689,6 +1689,7 @@ export {
   type ExternalAgentWorkerRequestSnapshot,
   ExternalAgentWorkerRequestSnapshotSchema,
   type ExternalAgentWorkerRun,
+  ExternalAgentWorkerRunLeaseLostError,
   ExternalAgentWorkerRunSchema,
   ExternalAgentWorkerSchema,
   type ExternalAgentWorkerSession,

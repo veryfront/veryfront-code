@@ -18,7 +18,10 @@ import { createBundleManifest, storeBundleManifest } from "../../../esm/bundle-m
 import { validateCachedBundlesByManifestOrCode } from "../../../esm/cached-bundle-validation.ts";
 import { getHttpBundleCacheDir, getMdxEsmCacheDir } from "#veryfront/utils/cache-dir.ts";
 import { FRAMEWORK_ROOT, LOG_PREFIX_MDX_LOADER } from "../constants.ts";
-import { getDistributedTransformBackend } from "#veryfront/transforms/esm/transform-cache.ts";
+import {
+  getDistributedTransformBackend,
+  readRawTransformCache,
+} from "#veryfront/transforms/esm/transform-cache.ts";
 import { TRANSFORM_DISTRIBUTED_TTL_SEC } from "#veryfront/utils/constants/cache.ts";
 import { hasUnresolvedImports } from "./nested-imports.ts";
 import {
@@ -126,7 +129,8 @@ export async function readDistributedCache(
   if (!distributedCache) return null;
 
   try {
-    const cached = await distributedCache.get(
+    const cached = await readRawTransformCache(
+      distributedCache,
       await resolveMdxDistributedTransformCacheKey(transformCacheKey),
     );
     if (!cached) return { code: null, distributedCache };
@@ -140,7 +144,8 @@ export async function readDistributedCache(
     });
 
     const bundleManifestKey = `${transformCacheKey}:bm`;
-    const manifestId = await distributedCache.get(
+    const manifestId = await readRawTransformCache(
+      distributedCache,
       await resolveMdxDistributedTransformCacheKey(bundleManifestKey),
     ).catch((error) => {
       log.warn(`${LOG_PREFIX_MDX_LOADER} Distributed cache get failed for bundle manifest key`, {

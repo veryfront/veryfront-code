@@ -369,13 +369,17 @@ async function validateApiKey(
   try {
     const apiBaseUrl = options.apiBaseUrl ?? getApiUrl(env);
     const transport = options.transport ?? fetch;
-    const url = new URL(`${replaceString(apiBaseUrl, /\/$/, "")}/projects`);
-    url.searchParams.set("limit", "1");
-    const response = await transport(url, {
+    const base = replaceString(apiBaseUrl, /\/$/, "");
+    const init = {
       headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
       signal: requestSignal(options),
-    });
+    };
+    let response = await transport(new URL(`${base}/api-keys/self`), init);
     await response.body?.cancel();
+    if (response.status === 404) {
+      response = await transport(new URL(`${base}/projects?limit=1`), init);
+      await response.body?.cancel();
+    }
     if (!response.ok) {
       handleRejectedCredentialResponse(response, options);
       return false;

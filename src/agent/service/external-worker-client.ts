@@ -551,6 +551,10 @@ export interface ExternalAgentWorkerClient {
    * Update the worker session for a claimed run. Calls the Veryfront API operation
    * `updateAgentWorkerRunSession`
    * (`PUT /agent-workers/workers/{worker_id}/runs/{run_id}/session`).
+   * Throws {@link ExternalAgentWorkerRunLeaseLostError} (code `RUN_LEASE_LOST`)
+   * when the API reports a lost lease with HTTP 400. Stop updating the session
+   * on that outcome, as with `renewRunLeaseWithOutcome`'s `lease_lost` outcome.
+   * Older API errors without this code retain the `NETWORK_ERROR` behavior.
    */
   updateRunSession(input: UpdateExternalAgentWorkerRunSessionInput): Promise<
     ExternalAgentWorkerSession
@@ -568,6 +572,16 @@ export interface ExternalAgentWorkerClient {
   deleteWorker(workerId: string): Promise<ExternalAgentWorkerDeletion>;
   appendRunEvents(input: AppendExternalAgentWorkerRunEventsInput): Promise<void>;
   completeRun(input: CompleteExternalAgentWorkerRunInput): Promise<void>;
+}
+
+/** A session update was refused because the worker no longer holds the run lease. */
+export class ExternalAgentWorkerRunLeaseLostError extends Error {
+  readonly code = "RUN_LEASE_LOST" as const;
+
+  constructor() {
+    super("The worker no longer holds the run lease.");
+    this.name = "ExternalAgentWorkerRunLeaseLostError";
+  }
 }
 
 class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
@@ -595,7 +609,7 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
     path: string,
     schema: Schema<T>,
     init: RequestInit = {},
-    options: { workerId?: string } = {},
+    options: { workerId?: string; sessionUpdate?: boolean } = {},
   ): Promise<T> {
     const token = options.workerId
       ? (apply(mapGet, this.#workerTokensByWorkerId, [options.workerId]) as string | undefined) ??
@@ -612,6 +626,20 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
 
     if (!apply(responseOk, response, [])) {
       const body = await (apply(responseText, response, []) as Promise<string>).catch(() => "");
+      if (options.sessionUpdate && apply(responseStatus, response, []) === 400) {
+        let problem: unknown;
+        try {
+          problem = JSON.parse(body);
+        } catch {
+          // Older API responses can contain plain text instead of problem details.
+        }
+        if (
+          problem !== null && typeof problem === "object" &&
+          "code" in problem && problem.code === "RUN_LEASE_LOST"
+        ) {
+          throw new ExternalAgentWorkerRunLeaseLostError();
+        }
+      }
       throw NETWORK_ERROR.create({
         detail: body || `Veryfront API returned HTTP ${apply(responseStatus, response, [])}`,
       });
@@ -1004,7 +1032,7 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
           metadata: input.metadata,
         }),
       },
-      { workerId: input.workerId },
+      { workerId: input.workerId, sessionUpdate: true },
     );
     return response.session;
   }

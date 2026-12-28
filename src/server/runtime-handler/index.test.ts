@@ -42,6 +42,11 @@ import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { installCredentialProbes } from "#veryfront/security/http/credential-probes.test-helpers.ts";
 import { createMockOidcProvider } from "#veryfront/security/application-auth/mock-oidc-provider.ts";
 import { createSessionCookie } from "#veryfront/security/application-auth/cookies.ts";
+import { generateCsrfToken } from "#veryfront/security/csrf/helpers.ts";
+import { runWorkerMiddleware } from "#veryfront/middleware/worker-middleware-work.ts";
+import { runMiddlewareInWorker } from "./worker-middleware.ts";
+import { createProxyContextHeaders } from "#veryfront/proxy/handler.ts";
+import { parseProjectDomain } from "../utils/domain-parser.ts";
 import type { MiddlewareFunction } from "#veryfront/server/dev-server/middleware.ts";
 import {
   ProjectMiddlewareRuntime,
@@ -886,6 +891,185 @@ describe("server/runtime-handler/index", () => {
     for (const secret of secrets) assertEquals(probes.saw(secret), false, secret);
   });
 
+  for (const mode of ["server", "worker"]) {
+    it(`keeps the public origin for middleware redirects in the ${mode}`, async () => {
+      const projectDir = testProjectDir("public-origin-" + mode);
+      const redirect: MiddlewareFunction = (c) => {
+        const url = new URL(c.request.url);
+        assertEquals(url.pathname + url.search, "/old?tag=a%2Fb&tag=b");
+        assertEquals(c.request.headers.get("x-forwarded-host"), null);
+        return Response.redirect(new URL("/about", url), 302);
+      };
+      const handler = createVeryfrontHandler(projectDir, createRouteMockAdapter(), {
+        projectDir,
+        config: { middleware: { custom: [redirect] } },
+        allowHostProjectCodeExecution: true,
+      });
+      if (mode === "worker") {
+        Object.defineProperty(projectMiddlewareRuntime, "execute", {
+          configurable: true,
+          value: ({ request, next }: Parameters<ProjectMiddlewareRuntime["execute"]>[0]) =>
+            runMiddlewareInWorker({
+              sourceFile: "middleware.ts",
+              request,
+              next,
+              identity: null,
+              run: (input, { signal }) =>
+                runWorkerMiddleware({
+                  module: { default: redirect },
+                  moduleId: "test",
+                  input,
+                  signal: signal ?? request.signal,
+                }),
+            }),
+        });
+      }
+      try {
+        const send = (headers: Headers) =>
+          handler(new Request("http://example.test:8080/old?tag=a%2Fb&tag=b", { headers }));
+        const visitor = new Headers({
+          "x-forwarded-host": "other.example.test",
+          "x-forwarded-proto": "https",
+        });
+        Deno.env.delete("VERYFRONT_TRUST_FORWARDED_HEADERS");
+        const direct = await send(visitor);
+        assertEquals(direct.headers.get("location"), "http://example.test:8080/about");
+        Deno.env.set("VERYFRONT_TRUST_FORWARDED_HEADERS", "1");
+        for (
+          const host of [
+            "site.production.example.test",
+            "custom.example.test:8443",
+            "site.preview.example.test",
+          ]
+        ) {
+          const headers = createProxyContextHeaders(visitor, {
+            host,
+            requestAuthority: host,
+            parsedDomain: parseProjectDomain(host),
+            environment: host.includes(".preview.") ? "preview" : "production",
+            isLocalProject: false,
+            contentSourceId: "fixture",
+          });
+          headers.set("host", "example.test:8080");
+          const response = await send(headers);
+          assertEquals(response.status, 302);
+          assertEquals(response.headers.get("location"), `https://${host}/about`);
+        }
+      } finally {
+        if (mode === "worker") Reflect.deleteProperty(projectMiddlewareRuntime, "execute");
+        await handler.close();
+      }
+    });
+  }
+
+  it("rejects an invalid trusted origin before middleware can redirect", async () => {
+    Deno.env.set("VERYFRONT_TRUST_FORWARDED_HEADERS", "1");
+    const projectDir = testProjectDir("invalid-origin");
+    const redirect: MiddlewareFunction = (c) => Response.redirect(new URL("/about", c.request.url));
+    const handler = createVeryfrontHandler(projectDir, createRouteMockAdapter(), {
+      projectDir,
+      config: { middleware: { custom: [redirect] } },
+      allowHostProjectCodeExecution: true,
+    });
+    try {
+      const response = await handler(
+        new Request("http://example.test/old", {
+          headers: { "x-forwarded-host": "site.example.test", "x-forwarded-proto": "invalid" },
+        }),
+      );
+      assertEquals(response.status, 400);
+      assertEquals(response.headers.get("location"), null);
+    } finally {
+      await handler.close();
+    }
+  });
+
+  for (const router of ["pages", "app"] as const) {
+    it(`passes the public origin and the POST body to ${router} API routes`, async () => {
+      Deno.env.set("VERYFRONT_TRUST_FORWARDED_HEADERS", "1");
+      const projectDir = testProjectDir("public-origin-api-" + router);
+      const adapter = createRouteMockAdapter();
+      const file = router === "pages" ? "pages/api/echo.ts" : "app/api/echo/route.ts";
+      adapter.fs.files.set(
+        `${projectDir}/${file}`,
+        `
+      export async function POST(${router === "pages" ? "{ request }" : "request"}) {
+        return Response.json([request.url, request.headers.get("host"), await request.text()]);
+      }
+    `,
+      );
+      const handler = createVeryfrontHandler(projectDir, adapter, {
+        projectDir,
+        config: { router },
+        allowHostProjectCodeExecution: true,
+      });
+      try {
+        const { token } = generateCsrfToken();
+        const response = await handler(
+          new Request("http://example.test:8080/api/echo?q=one%20two", {
+            method: "POST",
+            headers: {
+              host: "example.test:8080",
+              cookie: `__Host-vf_csrf=${token}`,
+              "x-csrf-token": token,
+              "x-forwarded-host": "site.example.test",
+              "x-forwarded-proto": "https",
+            },
+            body: "payload",
+          }),
+        );
+        assertEquals(response.status, 200);
+        assertEquals(await response.json(), [
+          "https://site.example.test/api/echo?q=one%20two",
+          "site.example.test",
+          "payload",
+        ]);
+      } finally {
+        await handler.close();
+      }
+    });
+  }
+
+  it("passes the public origin to page data and page context", async () => {
+    Deno.env.set("VERYFRONT_TRUST_FORWARDED_HEADERS", "1");
+    const projectDir = testProjectDir("public-origin-page");
+    const adapter = createRouteMockAdapter();
+    adapter.fs.files.set(
+      `${projectDir}/pages/about.tsx`,
+      `
+      export function getServerData({ request, url }) {
+        return { props: { address: new URL(request.url).origin + "|" + url.origin } };
+      }
+      export default function About({ address }) { return <p>{address}</p>; }
+    `,
+    );
+    const handler = createVeryfrontHandler(projectDir, adapter, {
+      projectDir,
+      config: { router: "pages" },
+      allowHostProjectCodeExecution: true,
+    });
+    try {
+      for (
+        const path of ["/about", "/_veryfront/page-data/about.json", "/_veryfront/data/about.json"]
+      ) {
+        const response = await handler(
+          new Request("http://example.test:8080" + path, {
+            headers: { "x-forwarded-host": "site.example.test", "x-forwarded-proto": "https" },
+          }),
+        );
+        const body = await response.text();
+        assertEquals(response.status, 200, path);
+        assertEquals(
+          body.includes("https://site.example.test|https://site.example.test"),
+          true,
+          path,
+        );
+      }
+    } finally {
+      await handler.close();
+    }
+  });
+
   it("runs application auth admission before project middleware and registry", async () => {
     let middlewareCalls = 0;
     const handler = createVeryfrontHandler("/tmp/test-project", createMockAdapter(), {
@@ -1280,6 +1464,7 @@ describe("server/runtime-handler/index", () => {
         method: "GET",
         status: 200,
         calls: 2,
+        stopReason: undefined,
       },
       {
         name: "bounds replay when the document snapshot keeps changing",
@@ -1288,6 +1473,7 @@ describe("server/runtime-handler/index", () => {
         method: "GET",
         status: 503,
         calls: 3,
+        stopReason: "retry-limit-reached",
       },
       {
         name: "does not replay a document after project middleware starts",
@@ -1296,6 +1482,7 @@ describe("server/runtime-handler/index", () => {
         method: "GET",
         status: 503,
         calls: 1,
+        stopReason: "project-middleware-started",
       },
       {
         name: "does not replay a POST after a downstream snapshot change",
@@ -1304,6 +1491,7 @@ describe("server/runtime-handler/index", () => {
         method: "POST",
         status: 503,
         calls: 1,
+        stopReason: "method-not-replayable",
       },
     ]
   ) {
@@ -1312,6 +1500,7 @@ describe("server/runtime-handler/index", () => {
       let renderCalls = 0;
       let middlewareCalls = 0;
       const otelRequests = captureOtelHttpRequestCount();
+      const logs = captureDebugLogs();
       SSRHandler.prototype.handle = () => {
         renderCalls++;
         if (renderCalls <= scenario.failures) {
@@ -1346,9 +1535,27 @@ describe("server/runtime-handler/index", () => {
         assertEquals(middlewareCalls, scenario.middleware ? 1 : 0);
         assertEquals(createSnapshot().requests, 1);
         assertEquals(otelRequests.count(), 1);
-        if (response.ok) assertEquals(await response.text(), "saved project");
-        else assertEquals((await response.json()).status, 503);
+        const terminalLogs = logs.entries.filter((entry) =>
+          entry.message === "Request rejected because source snapshot changed"
+        );
+        assertEquals(terminalLogs.length, scenario.stopReason === undefined ? 0 : 1);
+        assertEquals(
+          logs.entries.some((entry) => entry.message === "Unhandled error in request handler"),
+          false,
+        );
+        if (response.ok) {
+          assertEquals(await response.text(), "saved project");
+          assertEquals(response.headers.get("retry-after"), null);
+        } else {
+          assertEquals((await response.json()).status, 503);
+          assertEquals(terminalLogs[0]?.level, "warn");
+          assertEquals(terminalLogs[0]?.context?.retries, scenario.calls - 1);
+          assertEquals(terminalLogs[0]?.context?.reason, scenario.stopReason);
+          assertEquals(terminalLogs[0]?.context?.projectMiddlewareStarted, scenario.middleware);
+          assertEquals(response.headers.get("retry-after"), scenario.method === "GET" ? "1" : null);
+        }
       } finally {
+        logs.restore();
         SSRHandler.prototype.handle = originalHandle;
       }
     });

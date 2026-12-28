@@ -6,6 +6,48 @@ versions are listed at
 
 ## Unreleased
 
+### Changed: Child runs and release manifests no longer need a setting
+
+Remove `VERYFRONT_ENABLE_DURABLE_INVOKE_AGENT`, `VERYFRONT_ENABLE_DURABLE_TASK`
+and `VERYFRONT_RELEASE_ASSET_MANIFEST` from your environment. They have no
+effect any more.
+
+- `invoke_agent` records a child run through the API when the parent run has a
+  conversation. Without a conversation it runs the child locally, as before. If
+  you run your own agent service and send it conversation runs, child runs are
+  now stored through the API. A child that the API refuses fails, it does not
+  run locally.
+- A server uses a release's asset manifest whenever there is one. If you had
+  `VERYFRONT_RELEASE_ASSET_MANIFEST` off, a production page can now wait up to
+  10 seconds for the manifest when your API is slow or unreachable. The server
+  then renders without it and asks again after a short time.
+- A page of a release without a manifest now loads its modules with
+  `vf_release` and `vf_runtime` in the URL. This includes a standalone
+  production server. Pages without a release keep their normal module URLs.
+- `VERYFRONT_ENABLE_DURABLE_TASK` never changed any behaviour.
+
+If you call `createDefaultHostedInvokeAgentTool` yourself, remove
+`enableDurableInvokeAgent` from its config.
+
+### Changed: Runs responses expose runtime timing and approval authority
+
+The shared Runs contract now follows the maintained API source. Runs expose
+runtime completion time, runtime instance details, redaction metadata, and the
+server's input-request approval authority. Include the public `run_id` in typed
+Run fixtures. Handle string arrays alongside scalar input response values and
+choice-field defaults for multiple selections. History can contain type-only
+redacted events and events with omitted payload fields. Existing native SDK
+methods and canonical-v1 parsers continue to work. Use `RunsContractOperations`
+for the complete API declaration.
+
+Affected exports
+
+- `./runs#VeryfrontRunsClient changed`
+- `src/runs/contract/runs-api.generated#components changed`
+- `src/runs/contract/runs-api.generated#operations changed`
+- `src/runs/target/client#RunsOperationId changed`
+- `src/runs/target/client#RunsOutput changed`
+
 ### Breaking: Type exact worker claim and lease outcomes
 
 Exact worker claim and lease renewal responses now require `outcome`, matching

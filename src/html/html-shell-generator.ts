@@ -5,10 +5,7 @@ import { profilePhase, SpanNames } from "#veryfront/observability";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { serverLogger } from "#veryfront/utils";
 import { isMarkdownPreview as checkMarkdownPreview } from "#veryfront/transforms/md/utils.ts";
-import {
-  getReadyManifestForRenderAsync,
-  isReleaseAssetManifestEnabled,
-} from "#veryfront/release-assets/manifest-cache.ts";
+import { getReadyManifestForRenderAsync } from "#veryfront/release-assets/manifest-cache.ts";
 import {
   RELEASE_MODULE_RUNTIME_VERSION_PARAM,
   RELEASE_MODULE_VERSION_PARAM,
@@ -121,10 +118,7 @@ function generateModulePreloadHints(
   const addedUrls = new Set<string>();
   const projectDir = options.projectDir ?? "";
   const studioEmbed = options.studioEmbed;
-  const fallbackReleaseId = !studioEmbed && !releaseManifest && options.releaseId &&
-      isReleaseAssetManifestEnabled()
-    ? options.releaseId
-    : undefined;
+  const fallbackReleaseId = !studioEmbed && !releaseManifest ? options.releaseId : undefined;
   const relativePagePath = options.pagePath
     ? getRelativePagePath(options.pagePath, projectDir)
     : "";

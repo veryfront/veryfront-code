@@ -1,6 +1,7 @@
 import { defineError, INVALID_ARGUMENT, retryWithBackoff } from "veryfront/errors";
 import type { ConnectionStatus, IntegrationClient } from "veryfront/integrations";
 import { canOpenBrowser, openBrowser } from "../../auth/browser.ts";
+import { isJsonMode } from "../../shared/json-output.ts";
 import { getCallbackUrl } from "../../auth/callback-server.ts";
 import {
   type LoopbackCallbackServer,
@@ -70,6 +71,11 @@ export async function connectIntegration(
               detail: "OAuth --no-browser requires --redirect-uri.",
             });
           }
+          if (!isJsonMode()) {
+            throw INVALID_ARGUMENT.create({
+              detail: "OAuth --no-browser requires --json to return the one-time handoff URL.",
+            });
+          }
           return options.redirectUri;
         }
         if (options.redirectUri) {
@@ -81,7 +87,7 @@ export async function connectIntegration(
         if (!(dependencies.canOpenBrowser ?? canOpenBrowser)()) {
           throw INVALID_ARGUMENT.create({
             detail:
-              "Browser access is unavailable. Use --no-browser --redirect-uri <uri> for an explicit handoff.",
+              "Browser access is unavailable. Use --no-browser --redirect-uri <uri> --json for an explicit handoff.",
           });
         }
         before = await client.getConnectionStatus(integration, options.scope);

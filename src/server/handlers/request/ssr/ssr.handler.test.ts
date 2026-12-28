@@ -113,7 +113,22 @@ describe("server/handlers/request/ssr/ssr.handler", () => {
       assertEquals(result.response, undefined);
     });
 
-    it("still renders dot-segment paths outside production", async () => {
+    it("continues for dot-segment paths in a hosted Preview", async () => {
+      const handler = new SSRHandler(createMockSSRService());
+      const ctx = makeCtx({ isLocalProject: false, resolvedEnvironment: "preview" });
+      for (const pathname of ["/.veryfront/notes", "/.notes", "/docs/.draft/page"]) {
+        const result = await handler.handle(new Request(`http://localhost${pathname}`), ctx);
+        assertEquals(result.continue, true, pathname);
+        assertEquals(result.response, undefined, pathname);
+      }
+      const shown = await handler.handle(
+        new Request("http://localhost/.well-known/security"),
+        ctx,
+      );
+      assertEquals(shown.response?.status, 200);
+    });
+
+    it("still renders dot-segment paths in local development", async () => {
       const handler = new SSRHandler(createMockSSRService());
       const req = new Request("http://localhost/.veryfront/secrets");
       const ctx = makeCtx({
@@ -128,7 +143,7 @@ describe("server/handlers/request/ssr/ssr.handler", () => {
         },
       });
       const result = await handler.handle(req, ctx);
-      assertEquals(result.response?.status, 200, "dot routes must still render outside production");
+      assertEquals(result.response?.status, 200, "dot routes must still render locally");
     });
 
     it("continues for /_veryfront/ deeply nested paths", async () => {
@@ -1449,6 +1464,42 @@ describe("server/handlers/request/ssr/ssr.handler", () => {
               kind: "app-router-error-boundary",
               html: "<html><body>segment boundary</body></html>",
               error: new Error("Render failed"),
+            } as const,
+            slug: "broken",
+          }),
+      });
+      const adapter = createMockAdapter();
+      const statted: string[] = [];
+      const inner = adapter.fs.stat;
+      adapter.fs.stat = (path: string) => {
+        statted.push(path);
+        return inner(path);
+      };
+      const handler = new SSRHandler(mockService);
+
+      const result = await handler.handle(
+        new Request("http://localhost/broken"),
+        makeCtx({ adapter }),
+      );
+
+      assertEquals(result.continue, false);
+      assertEquals(result.response!.status, 500);
+      assertStringIncludes(await result.response!.text(), "segment boundary");
+      assertEquals(statted.some((path) => path.endsWith("/pages")), false);
+    });
+
+    it("preserves completed boundary HTML when the cause is execution unavailable", async () => {
+      const mockService = createMockSSRService({
+        renderPage: () =>
+          Promise.resolve({
+            status: 500,
+            html: "<html><body>segment boundary</body></html>",
+            isStreaming: false,
+            cacheStrategy: "no-cache" as const,
+            failure: {
+              kind: "app-router-error-boundary",
+              html: "<html><body>segment boundary</body></html>",
+              error: isolatedRenderUnsupported("page feature"),
             } as const,
             slug: "broken",
           }),

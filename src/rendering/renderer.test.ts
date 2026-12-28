@@ -8,11 +8,9 @@ import {
   assertThrows,
 } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { buildDependencyPinnedRenderCacheKey } from "#veryfront/cache/keys/dependency-pinning.ts";
 import { buildRenderCachePrefix } from "#veryfront/cache/keys.ts";
-import {
-  DEPENDENCY_PINNING_ENV_FLAG,
-  RELEASE_ASSET_MANIFEST_ENV_FLAG,
-} from "#veryfront/release-assets/constants.ts";
+import { DEPENDENCY_PINNING_ENV_FLAG } from "#veryfront/release-assets/constants.ts";
 import {
   clearReleaseAssetManifestCache,
   registerManifestFetcherForRelease,
@@ -1178,10 +1176,7 @@ describe("Renderer response metadata", () => {
 });
 
 describe("Renderer release asset cache isolation", () => {
-  const originalManifestFlag = getHostEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG);
-
   afterEach(() => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, originalManifestFlag ?? "");
     clearReleaseAssetManifestCache();
   });
 
@@ -1225,7 +1220,6 @@ describe("Renderer release asset cache isolation", () => {
   });
 
   it("checks the manifest-versioned cache prefix after awaiting a ready manifest", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     registerManifestFetcherForRelease(
       "rel-1",
       () => Promise.resolve({ state: "ready", manifest_version: 1, manifest: makeReadyManifest() }),
@@ -1261,7 +1255,6 @@ describe("Renderer release asset cache isolation", () => {
   });
 
   it("persists rendered HTML under the manifest-versioned cache prefix", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     registerManifestFetcherForRelease(
       "rel-1",
       () => Promise.resolve({ state: "ready", manifest_version: 1, manifest: makeReadyManifest() }),
@@ -1311,7 +1304,6 @@ describe("Renderer release asset cache isolation", () => {
   });
 
   it("keeps studio-embed renders off the manifest-versioned cache prefix", async () => {
-    setEnv(RELEASE_ASSET_MANIFEST_ENV_FLAG, "1");
     registerManifestFetcherForRelease(
       "rel-1",
       () => Promise.resolve({ state: "ready", manifest_version: 1, manifest: makeReadyManifest() }),
@@ -1939,9 +1931,16 @@ describe("Renderer release asset cache isolation", () => {
     assertEquals(renderedSlugs.includes("about"), false);
     assertEquals(renderedSlugs.includes("/docs/[slug]"), false);
     assertEquals(renderedSlugs.some((slug) => slug.startsWith("/aa-stale-")), false);
-    assertEquals(store.data.has(`${prefix}:page:/blog`), true);
-    assertEquals(store.data.has(`${prefix}:page:/about`), true);
-    assertEquals(store.data.has(`${prefix}:page:about`), false);
+    const cache = new ContextAwareCacheCoordinator({ store });
+    const cached = async (slug: string, requestOrigin = url.origin) => {
+      const key = buildDependencyPinnedRenderCacheKey(slug, "off", url.origin, { requestOrigin });
+      const entry = await cache.checkCache(slug, { ...ctx, cachePrefix: prefix }, undefined, key);
+      return entry.hit;
+    };
+    assertEquals(await cached("/blog"), true);
+    assertEquals(await cached("/about"), true);
+    assertEquals(await cached("about"), false);
+    assertEquals(await cached("/about", "https://other.example.test"), false);
 
     for (const slug of ["/blog", "/about", "/index"]) {
       const prewarm = renderRequests.get(slug);
@@ -1953,6 +1952,21 @@ describe("Renderer release asset cache isolation", () => {
       assertEquals(prewarm?.request?.headers.has("cookie"), false);
       assertEquals(prewarm?.request?.headers.has("x-preview-context"), false);
     }
+
+    // A different port needs its own HTML, but shares the release's prewarm budget.
+    const otherUrl = new URL("https://preview.example.test:8443/?page=smoke");
+    await renderer.renderPage("/", ctx, {
+      environment: "production",
+      releaseId: "rel-1",
+      releaseAssetManifest: null,
+      nonce: "nonce-123",
+      request: new Request(otherUrl),
+      url: otherUrl,
+    });
+    await waitForProductionPrewarm(renderer);
+    assertEquals(renderedSlugs.filter((slug) => slug === "/").length, 2);
+    assertEquals(renderedSlugs.filter((slug) => slug === "/about").length, 1);
+    assertEquals(await cached("/about", otherUrl.origin), false);
   });
 
   it("bounds remembered prewarm contexts", async () => {
@@ -3385,6 +3399,23 @@ describe("Renderer dependency pin cache isolation", () => {
       }),
       legacyKey,
     );
+  });
+
+  it("separates anonymous render requests by public origin with pinning off", () => {
+    const renderer = new Renderer() as unknown as {
+      buildCacheKey(slug: string, ctx: RenderContext, options: RenderOptions): string | null;
+    };
+    const ctx = makeRenderContext();
+    const key = (host: string) => {
+      const url = new URL(`https://${host}/about`);
+      return renderer.buildCacheKey("about", ctx, {
+        request: new Request(url),
+        url,
+        dependencyPinningCacheKey: "off",
+      });
+    };
+    assertEquals(typeof key("site.example.test"), "string");
+    assertEquals(key("site.example.test") === key("custom.example.test"), false);
   });
 
   it("returns no render cache key for an admitted application identity", () => {

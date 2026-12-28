@@ -263,6 +263,25 @@ describe("server/handlers/request/module/page-data-endpoint-handler", () => {
     assertEquals(await first.text(), await second.text());
   });
 
+  it("separates cached page data by public origin", async () => {
+    let calls = 0;
+    setRendererInitializer(
+      createInitializer((slug) => Promise.resolve(createPageData(slug, ++calls))),
+    );
+    const ctx = makeCtx();
+    for (const host of ["site.example.test", "custom.example.test", "site.example.test"]) {
+      const response = await callPageDataEndpoint(
+        new Request(`https://${host}/_veryfront/page-data/about.json`),
+        ctx,
+      );
+      assertEquals(
+        (await response.json()).frontmatter.sequence,
+        host === "site.example.test" ? 1 : 2,
+      );
+    }
+    assertEquals(calls, 2);
+  });
+
   it("does not share page-data cache entries for admitted application identity", async () => {
     let calls = 0;
     setRendererInitializer(
@@ -1448,6 +1467,34 @@ describe("server/handlers/request/module/page-data-endpoint-handler", () => {
       branch: null,
       environmentName: "production",
     });
+  });
+
+  it("answers 404 for a dot-segment slug outside local development", async () => {
+    const statuses: Record<string, number> = {};
+    let resolved = 0;
+    setRendererInitializer(createInitializer(() => {
+      resolved++;
+      return Promise.reject(new Error("resolved"));
+    }));
+    for (
+      const [name, overrides] of Object.entries(
+        {
+          production: { resolvedEnvironment: "production" },
+          preview: { resolvedEnvironment: "preview" },
+          local: { resolvedEnvironment: "preview", isLocalProject: true },
+        } satisfies Record<string, Partial<HandlerContext>>,
+      )
+    ) {
+      const response = await callPageDataEndpoint(
+        new Request("http://localhost/_veryfront/page-data/.veryfront/notes.json"),
+        { ...makeCtx(), ...overrides },
+      );
+      await response.body?.cancel();
+      __clearPageDataEndpointCacheForTests();
+      statuses[name] = response.status;
+    }
+    assertEquals(statuses, { production: 404, preview: 404, local: 500 });
+    assertEquals(resolved, 1, "only local development resolves the page");
   });
 
   describe("404-vs-500 classification", () => {

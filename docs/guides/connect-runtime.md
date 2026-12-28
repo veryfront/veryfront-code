@@ -307,3 +307,13 @@ permission, and the worker stops claiming runs.
 Each worker is one of the project's agent runtimes. Studio lists them on the
 project's Runtimes tab, and the `list_agent_runtimes` MCP tool lists them one
 page at a time.
+
+### Handle a refused session update
+
+`updateRunSession` and its deprecated alias `recordSession` throw
+`ExternalAgentWorkerRunLeaseLostError` when the API answers HTTP 400 with
+`code: RUN_LEASE_LOST`. Import the error from `veryfront/agent/service` and use
+`instanceof ExternalAgentWorkerRunLeaseLostError` or check its stable `code`
+property to stop session updates after a lost lease. The success value remains
+the worker session. Older API responses without that code and other HTTP errors
+keep the existing `NETWORK_ERROR` behavior.

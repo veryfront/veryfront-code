@@ -246,8 +246,10 @@ refetches the remote dependencies it needs.
   project root. Veryfront auto-discovers them there, not inside `app/` or
   `src/`. See [Customizing discovery paths](#customizing-discovery-paths).
 - Start a component that uses state, effects, or event handlers with
-  `"use client"`. Without it, the component renders only on the server and its
-  handlers never run. See [Pages and routing](./pages-and-routing.md).
+  `"use client"`. With React Server Components on, a component without it renders
+  only on the server and its handlers never run, unless a client component
+  imports it. See
+  [Pages and routing](./pages-and-routing.md#client-components).
 - Without an `id`, an agent, tool or prompt is named after its file in camelCase:
   `tools/get-weather.ts` registers as `getWeather`.
 - Set `maxSteps` on an agent that calls many tools. Without it, the agent stops

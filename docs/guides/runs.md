@@ -225,15 +225,18 @@ compaction raises `ContextCompactionError` before generating a summary.
 
 ## Typed Runs contract SDK
 
-`veryfront/runs/target` publishes the typed SDK for the 0.8.9 contract pinned by the npm package. It has one method per contract operation, and its request
-and response types come from that pinned contract. The SDK sends every request
+`veryfront/runs/target` publishes the typed SDK for the 0.8.2 contract pinned
+from maintained API main by the npm package. Its existing methods derive request
+and response types from the pinned contract. `RunsContractOperations` also exposes
+the complete API declarations. The SDK sends every request
 through the canonical Veryfront API transport from `createRunsApiTransport`,
 which handles the API origin, credentials, retries, body limits and telemetry. Set
 `authMode: "api-key"` to send a project API key as `X-API-Key`. Set `apiUrl` to your API origin. The legacy client at
 `veryfront/runs` uses the canonical wire contract and adapts the grouped Run
 resource for existing framework callers. Creation returns either this full
 resource or a compact receipt with only `run_id` and `status`. Both variants
-use `run_id` as the canonical UUID. Narrow with `"output" in accepted.run`
+include `run_id`, the public run identifier. Full resources also carry the UUID
+in `id`. Narrow with `"output" in accepted.run`
 before reading full-resource fields, or call `runs.getRun(accepted.run.run_id)`
 to read the current run.
 Caller-selected aliases and workflow `startMode` are rejected; retries use
@@ -280,15 +283,15 @@ const review = await sdk.createRun({
 });
 ```
 
-The package ships the pinned contract as TypeScript types, not runtime
-validators. An app that consumes the SDK at its own boundary uses these types
-instead of copying the contract, for example `RunsOutput<"getRun">` or
-`RunsContractComponents["schemas"]["Run"]`. If it also validates responses at
-runtime, it types each validator against them. Then a contract change that
-removes or retypes a field fails to compile. A new optional field still
-compiles, so update the validator when the pinned contract changes. Error
-responses reject with a `VeryfrontError`, and `runsProblemOf(error)` returns the
-RFC 9457 problem body.
+The package ships the pinned contract as TypeScript types and shared response
+validators. Use `RunsOutput<"getRun">` or `RunsContractComponents["schemas"]["Run"]`
+for static types, and `validateRunsResponse("Run", body)` to check an unknown
+response at your app boundary. The validator returns a typed value on success or
+contract issues with JSON Pointer paths. Input request validation retains the
+server's `can_respond` value. Use `ListRunEventsResponse` for native history and
+`RunStreamFrame` for native stream frames. The canonical-v1 facade exposes its
+own event parsers. Error responses reject with a `VeryfrontError`, and
+`runsProblemOf(error)` returns the RFC 9457 problem body.
 
 ### Error codes
 
@@ -333,8 +336,9 @@ definitions. Scheduler and runtime-adapter details stay behind the platform API.
 Run `veryfront schedule list` or `veryfront schedules` to list local definitions.
 For a linked project, each line shows the stored schedule status on the main
 branch (`active`, `paused`, or `deleting`) or `[not stored on main]` when no match exists.
-When Cloud reports health, the same line shows both values, for example
-`[stored: active, health: stale]`.
+When Cloud reports health and the last run start time, the same line shows
+`[stored: active, health: stale, last run: 2026-12-01T08:00:00.000Z]`.
+If Cloud reports a null start time, the line shows `last run: never`.
 The CLI matches by source trigger ID, so a match does not confirm that you
 pushed your latest edits.
 
@@ -384,8 +388,8 @@ own result.
 
 ## Runs target CLI reference
 
-Use `veryfront project runs <command>` with an API that serves the Runs 0.8.9
-contract. The CLI calls the typed Runs SDK.
+Use `veryfront project runs <command>` with an API that serves the Runs 0.8.2
+contract from maintained API main. The CLI calls the typed Runs SDK.
 
 Set `VERYFRONT_API_URL` to your API origin. Use your normal CLI login or a project API key with `--credential-mode api-key`.
 

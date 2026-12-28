@@ -39,6 +39,7 @@ interface UrlMaskResult {
 function maskHttpUrls(code: string): UrlMaskResult {
   const urlMap = new Map<string, string>();
   let counter = 0;
+  const occupied = new Set(code.match(/__VFURL_\d+__/g) ?? []);
 
   const masked = code.replace(
     HTTP_URL_PATTERN,
@@ -46,7 +47,7 @@ function maskHttpUrls(code: string): UrlMaskResult {
       let placeholder: string;
       do {
         placeholder = `__VFURL_${counter++}__`;
-      } while (code.includes(placeholder) || urlMap.has(placeholder));
+      } while (occupied.has(placeholder));
       urlMap.set(placeholder, url);
       return `${quote}${placeholder}${quote}`;
     },
@@ -58,13 +59,10 @@ function maskHttpUrls(code: string): UrlMaskResult {
 function unmaskUrl(specifier: string, urlMap: Map<string, string>): string {
   if (urlMap.size === 0) return specifier;
 
-  for (const [placeholder, url] of urlMap) {
-    if (specifier.includes(placeholder)) {
-      return specifier.replace(placeholder, url);
-    }
-  }
-
-  return specifier;
+  return specifier.replace(
+    /__VFURL_\d+__/g,
+    (placeholder) => urlMap.get(placeholder) ?? placeholder,
+  );
 }
 
 /**
@@ -122,10 +120,7 @@ const COMPUTED_DYNAMIC_IMPORT_MARKER = "__vf_dependency_pinned__";
 function restoreMaskedUrls(result: string, urlMap: Map<string, string>): string {
   if (urlMap.size === 0) return result;
 
-  for (const [placeholder, url] of urlMap) {
-    result = result.replaceAll(placeholder, url);
-  }
-  return result;
+  return result.replace(/__VFURL_\d+__/g, (placeholder) => urlMap.get(placeholder) ?? placeholder);
 }
 
 function buildComputedDynamicImportHelper(name: string, isSSR: boolean): string {
@@ -228,15 +223,29 @@ export function applyComputedDynamicImportPinning(
   let helperName = "__veryfrontPinDynamicImport";
   while (parsed.maskedCode.includes(helperName)) helperName += "_";
 
-  let result = parsed.maskedCode;
-  for (const imported of pending.sort((left, right) => right.start - left.start)) {
-    const expression = parsed.maskedCode.slice(imported.start, imported.end);
-    const replacement = `/*${COMPUTED_DYNAMIC_IMPORT_MARKER}*/${helperName}(` +
-      `${expression},import.meta.url,${modulePath ? JSON.stringify(modulePath) : "undefined"})`;
-    result = result.slice(0, imported.start) + replacement + result.slice(imported.end);
+  // Insert wrappers at expression boundaries so nested imports retain both
+  // wrappers. Each source span is copied once, rather than rebuilding the
+  // entire file for every computed import.
+  const insertions: Array<{ position: number; text: string }> = [];
+  const suffix = `,import.meta.url,${modulePath ? JSON.stringify(modulePath) : "undefined"})`;
+  for (const imported of pending) {
+    insertions.push({
+      position: imported.start,
+      text: `/*${COMPUTED_DYNAMIC_IMPORT_MARKER}*/${helperName}(`,
+    }, { position: imported.end, text: suffix });
   }
-
-  result += `\n${buildComputedDynamicImportHelper(helperName, options.ssr === true)}\n`;
+  insertions.sort((left, right) => left.position - right.position);
+  const chunks: string[] = [];
+  let cursor = 0;
+  for (const insertion of insertions) {
+    chunks.push(parsed.maskedCode.slice(cursor, insertion.position), insertion.text);
+    cursor = insertion.position;
+  }
+  chunks.push(
+    parsed.maskedCode.slice(cursor),
+    `\n${buildComputedDynamicImportHelper(helperName, options.ssr === true)}\n`,
+  );
+  const result = chunks.join("");
   return restoreMaskedUrls(result, parsed.urlMap);
 }
 
@@ -254,7 +263,8 @@ export function applyImportEdits(
   parsed: ParsedImportEdits,
   rewrites: Map<number, { specifier?: string | null; statement?: string }>,
 ): string {
-  let result = parsed.maskedCode;
+  const source = parsed.maskedCode;
+  const edits: Array<{ start: number; end: number; replacement: string }> = [];
 
   const sortedIndices = Array.from(rewrites.keys()).sort((a, b) => {
     const startA = parsed.imports[a]?.start ?? 0;
@@ -268,34 +278,35 @@ export function applyImportEdits(
     if (!imp || !rewrite) continue;
 
     if (rewrite.statement !== undefined) {
-      result = result.substring(0, imp.statementStart) +
-        rewrite.statement +
-        result.substring(imp.statementEnd);
+      edits.push({
+        start: imp.statementStart,
+        end: imp.statementEnd,
+        replacement: rewrite.statement,
+      });
       continue;
     }
 
     const specifier = rewrite.specifier;
     if (specifier === null || specifier === undefined) continue;
-
-    if (!imp.isDynamic) {
-      result = result.substring(0, imp.start) + specifier + result.substring(imp.end);
-      continue;
-    }
-
-    const quote = result[imp.start];
-    if (quote === `"` || quote === `'` || quote === "`") {
-      result = result.substring(0, imp.start) +
-        quote +
-        specifier +
-        quote +
-        result.substring(imp.end);
-      continue;
-    }
-
-    result = result.substring(0, imp.start) + specifier + result.substring(imp.end);
+    const quote = imp.isDynamic ? source[imp.start] : undefined;
+    const quoted = quote === '"' || quote === "'" || quote === "`";
+    edits.push({
+      start: imp.start,
+      end: imp.end,
+      replacement: quoted ? quote + specifier + quote : specifier,
+    });
   }
-
-  return restoreMaskedUrls(result, parsed.urlMap);
+  const chunks: string[] = [];
+  let cursor = 0;
+  for (let index = edits.length - 1; index >= 0; index--) {
+    const edit = edits[index]!;
+    // An outer statement owns the nested imports it replaces.
+    if (edit.start < cursor) continue;
+    chunks.push(source.substring(cursor, edit.start), edit.replacement);
+    cursor = edit.end;
+  }
+  chunks.push(source.substring(cursor));
+  return restoreMaskedUrls(chunks.join(""), parsed.urlMap);
 }
 
 /**

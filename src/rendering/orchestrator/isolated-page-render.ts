@@ -334,6 +334,7 @@ export function renderPageInProjectWorker(
     };
 
     let shownErrorPath: string | undefined;
+    let errorBoundaryCause: unknown;
     let rendered: Awaited<ReturnType<typeof render>> & {
       stylesheets: PreparedRenderModule["stylesheets"];
     };
@@ -344,6 +345,7 @@ export function renderPageInProjectWorker(
       if (!(error instanceof ProjectRenderError) || errorPath === undefined) throw error;
       rendered = await renderErrorComponent(errorPath, error);
       shownErrorPath = errorPath;
+      errorBoundaryCause = error;
     }
 
     const collectedHead = collectHeadFromWorkerRegistrations(rendered.head);
@@ -369,7 +371,9 @@ export function renderPageInProjectWorker(
       },
       documentOptions,
     ));
-    if (shownErrorPath) throw errorBoundaryRendered(ssrResult.fullHtml, ssrResult.ssrHash);
+    if (shownErrorPath) {
+      throw errorBoundaryRendered(ssrResult.fullHtml, ssrResult.ssrHash, errorBoundaryCause);
+    }
     return { ssrResult, pageBundle };
   }, { "render.slug": input.slug, "render.isolated": true });
 }

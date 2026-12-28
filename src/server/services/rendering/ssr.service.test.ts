@@ -1,6 +1,11 @@
 import "#veryfront/schemas/_test-setup.ts";
 import "../../../transforms/mdx/compiler/__tests__/content-processor-setup.ts";
-import { assertEquals, assertInstanceOf, assertRejects } from "#veryfront/testing/assert.ts";
+import {
+  assertEquals,
+  assertInstanceOf,
+  assertRejects,
+  assertStrictEquals,
+} from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { SSRService } from "./ssr.service.ts";
 import type { RendererProvider, SSRRenderOptions, SSRRenderResult } from "./ssr.service.ts";
@@ -9,7 +14,12 @@ import type { RendererAdapter } from "../../shared/renderer-factory.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { ApplicationIdentity } from "#veryfront/security/application-auth/types.ts";
 import { compileMDXRuntime } from "#veryfront/transforms/mdx/compiler/mdx-compiler.ts";
-import { RENDER_ERROR, SERVICE_OVERLOADED, VeryfrontError } from "#veryfront/errors/index.ts";
+import {
+  FILE_NOT_FOUND,
+  RENDER_ERROR,
+  SERVICE_OVERLOADED,
+  VeryfrontError,
+} from "#veryfront/errors/index.ts";
 import { WorkerPoolLimitError } from "#veryfront/security/sandbox/worker-pool.ts";
 import { notFound, redirect } from "#veryfront/data/helpers.ts";
 import {
@@ -1500,7 +1510,9 @@ describe("server/services/rendering/ssr.service", () => {
           },
           flush: () => Promise.resolve(true),
         });
-        const boundaryError = Object.assign(new Error("App router render failed"), {
+        const pageError = new TypeError("App router render failed");
+        const boundaryError = Object.assign(new Error("app-router-error-boundary-rendered"), {
+          errorBoundaryCause: pageError,
           errorBoundaryHtml: "<!doctype html><html><body>Error boundary</body></html>",
         });
         const renderError = wrapDataResponseMetadataError(
@@ -1527,12 +1539,59 @@ describe("server/services/rendering/ssr.service", () => {
           assertEquals(result.headers, { "x-error-state": "reported" });
           assertEquals(result.cookies, [{ name: "error-seen", value: "1", path: "/" }]);
           assertEquals(captured.length, 1);
-          assertEquals((captured[0]?.error as Error).message, "App router render failed");
+          assertStrictEquals(captured[0]?.error, pageError);
+          assertEquals(result.cacheStrategy, "no-cache");
           assertEquals(captured[0]?.context, {
             boundary: "ssr.app-router-error-boundary",
             method: "GET",
           });
         } finally {
+          setApplicationErrorReporter(undefined);
+        }
+      });
+
+      it("logs expected boundary causes while keeping the reporter policy and response", async () => {
+        const entries: LogEntry[] = [];
+        const captured: unknown[] = [];
+        const unsubscribe = __subscribeLogRecordEmitter((entry) => entries.push(entry));
+        setApplicationErrorReporter({
+          capture(error) {
+            captured.push(error);
+            return "event-id";
+          },
+          flush: () => Promise.resolve(true),
+        });
+        try {
+          for (
+            const cause of [
+              FILE_NOT_FOUND.create({ detail: "missing page input" }),
+              new DOMException("cancelled", "AbortError"),
+            ]
+          ) {
+            const adapter = createMockRendererAdapter({
+              renderPage: () => {
+                throw Object.assign(new Error("app-router-error-boundary-rendered"), {
+                  errorBoundaryCause: cause,
+                  errorBoundaryHtml: "<html>boundary</html>",
+                });
+              },
+            });
+            const service = new SSRService({
+              rendererProvider: createMockRendererProvider(adapter),
+            });
+            const result = await service.renderPage(makeCtx(), makeRenderOptions());
+            assertEquals(result.status, 500);
+            assertEquals(result.html, "<html>boundary</html>");
+            assertEquals(result.cacheStrategy, "no-cache");
+          }
+          assertEquals(captured.length, 0);
+          const boundaries = entries.filter((entry) =>
+            entry.message === "Rendered app-router error boundary"
+          );
+          assertEquals(boundaries.length, 2);
+          assertEquals(boundaries.map((entry) => entry.level), ["warn", "warn"]);
+        } finally {
+          unsubscribe();
           setApplicationErrorReporter(undefined);
         }
       });

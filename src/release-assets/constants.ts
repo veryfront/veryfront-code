@@ -71,9 +71,6 @@ export const RELEASE_MODULE_RUNTIME_VERSION_PARAM = "vf_runtime" as const;
 /** Bounded upload concurrency when posting assets during a build. */
 export const RELEASE_ASSET_UPLOAD_CONCURRENCY = 8;
 
-/** Env flag that enables HTML manifest consumption in production (default OFF). */
-export const RELEASE_ASSET_MANIFEST_ENV_FLAG = "VERYFRONT_RELEASE_ASSET_MANIFEST";
-
 /** Env flag that enables manifest dependency import-map rewrites (default OFF). */
 export const RELEASE_ASSET_DEPENDENCY_IMPORT_MAP_ENV_FLAG =
   "VERYFRONT_RELEASE_ASSET_DEPENDENCY_IMPORT_MAP";

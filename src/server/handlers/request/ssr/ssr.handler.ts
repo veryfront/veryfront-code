@@ -49,7 +49,7 @@ import {
   snapshotStoreFailureResponse,
   stripSnapshotHeader,
 } from "#veryfront/server/handlers/utils/dependency-snapshot-protocol.ts";
-import { isProductionMode, shouldHideRouteInProduction } from "../route-visibility-policy.ts";
+import { isProductionMode, shouldHideRoute } from "../route-visibility-policy.ts";
 import {
   createErrorResponseFromDefinition,
   PROJECT_EXECUTION_UNAVAILABLE,
@@ -136,8 +136,8 @@ export class SSRHandler extends BaseHandler {
     const slug = pathname === "/" ? "" : pathname.replace(/^\//, "").replace(/\/$/, "");
     const requestId = `${slug || "index"}-${Date.now()}`;
 
-    if (shouldHideRouteInProduction(ctx, slug)) {
-      this.logDebug("Dot path blocked in production", { slug }, ctx);
+    if (shouldHideRoute(ctx, slug)) {
+      this.logDebug("Dot path hidden", { slug }, ctx);
       return Promise.resolve(this.continue());
     }
 
@@ -625,9 +625,10 @@ export class SSRHandler extends BaseHandler {
     const failure = rendered.failure;
     // A page isolated rendering cannot serve yet: say which feature, never
     // fall back to a host-rendered error page.
-    const unavailable = failure && "error" in failure
-      ? projectExecutionUnavailableDetail(failure.error)
-      : undefined;
+    const unavailable =
+      failure && failure.kind !== "app-router-error-boundary" && "error" in failure
+        ? projectExecutionUnavailableDetail(failure.error)
+        : undefined;
     if (unavailable !== undefined) {
       return this.projectExecutionUnavailable(req, ctx, new URL(req.url).pathname, unavailable);
     }

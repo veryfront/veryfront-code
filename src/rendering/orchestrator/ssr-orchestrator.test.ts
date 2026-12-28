@@ -409,6 +409,10 @@ describe("rendering/orchestrator/ssr-orchestrator", () => {
 
       assert(signal);
       assertEquals(signal.message, "app-router-error-boundary-rendered");
+      assertStrictEquals(
+        (signal as Error & { errorBoundaryCause?: unknown }).errorBoundaryCause,
+        pageError,
+      );
       assertEquals(signal.errorBoundaryHtml?.includes("wrapped error"), true);
       assertEquals(renderCount, 2);
       assertEquals(wrappedUrl, url);
