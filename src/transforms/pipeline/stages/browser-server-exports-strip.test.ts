@@ -2878,6 +2878,41 @@ export function hook() {
         // Another module can import it.
         assertStringIncludes(await stripServerOnlyExports(code, "page.mdx"), "export const table");
       });
+
+      it("drops the second names an MDX page exports for its hook only", async () => {
+        const code = [
+          `import { load, query } from "../lib/data.ts";`,
+          `import { Chart } from "../components/chart.tsx";`,
+          `export async function loadRows() { return await load(token); }`,
+          `const token = "row-token";`,
+          `export const title = ["Orders"];`,
+          `export { loadRows as rows, query, title as heading, Chart as Graph };`,
+          `export { token as "second token" };`,
+          `export { note as metadata, page as default };`,
+          `const note = { list: ["Orders"] };`,
+          `const table = query("orders");`,
+          `export async function getServerData() { return [await loadRows(), title, note, table]; }`,
+          `function page() { return title; }`,
+        ].join("\n");
+
+        const options = { dropContentExports: true };
+        const result = await stripServerOnlyExports(code, "page.mdx", options);
+
+        for (const gone of ["loadRows", "rows", "token", "query", "lib/data.ts"]) {
+          assertNotIncludes(result, gone);
+        }
+        assertStringIncludes(result, "title as heading");
+        assertStringIncludes(result, "Chart as Graph");
+        assertStringIncludes(result, "components/chart.tsx");
+        assertStringIncludes(result, "note as metadata");
+        assertStringIncludes(result, "page as default");
+        assertStringIncludes(result, "getServerData");
+
+        // Other modules keep every name they export.
+        const script = await stripServerOnlyExports(code, "page.tsx", options);
+        assertStringIncludes(script, "loadRows as rows");
+        assertStringIncludes(await stripServerOnlyExports(code, "page.mdx"), "loadRows as rows");
+      });
     });
   });
 });

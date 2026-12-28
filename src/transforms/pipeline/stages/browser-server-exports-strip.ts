@@ -2415,6 +2415,49 @@ function contentExportsOf(body: Node[], hooks: Set<string>): Map<Node, Node> {
   return found;
 }
 
+/**
+ * The clauses of an MDX page such as `export { load as query }`, each with a
+ * copy that leaves out the names that can go when only a hook uses them.
+ */
+function contentClausesOf(body: Node[], hooks: Set<string>): Map<Node, Node> {
+  const found = new Map<Node, Node>();
+  for (const statement of body) {
+    if (statement.type !== "ExportNamedDeclaration") continue;
+    if (isNode(statement.source) || isNode(statement.declaration)) continue;
+    const specifiers = nodesOf(statement.specifiers).filter((specifier) => {
+      const exported = exportName(specifier.exported) ?? "default";
+      return exported === "default" || CONTENT_PAGE_EXPORTS.has(exported) ||
+        hooks.has(nodeName(specifier.local) ?? "");
+    });
+    found.set(statement, { ...statement, specifiers });
+  }
+  return found;
+}
+
+/** Drop the names of MDX clauses that only a removed hook used. */
+function dropHookOnlyClauseNames(
+  body: Node[],
+  clauses: Map<Node, Node>,
+  hookClosure: Set<string>,
+): Node[] {
+  const referenced = moduleBindingsRead(
+    body.map((statement) => clauses.get(statement) ?? statement),
+    new WeakSet(),
+  );
+  return body.filter((statement) => {
+    const fixed = clauses.get(statement);
+    if (!fixed) return true;
+    const kept = nodesOf(fixed.specifiers);
+    const before = nodesOf(statement.specifiers);
+    const after = before.filter((specifier) => {
+      const local = nodeName(specifier.local) ?? "";
+      return kept.includes(specifier) || referenced.has(local) || !hookClosure.has(local);
+    });
+    statement.specifiers = after;
+    return after.length > 0 || before.length === 0;
+  });
+}
+
 /** Remove the comments of a module: they can describe the code that was removed. */
 function dropComments(node: Node): void {
   delete node.leadingComments;
@@ -2511,22 +2554,28 @@ export async function stripServerOnlyExports(
   // them. Moving this pass back after compile must restore a later
   // unused-import erasure step or revisit that policy.
   const pinned = jsxPragmaBindings(ast);
-  const contentExports = isContent && options.dropContentExports === true
-    ? contentExportsOf(body, locals)
-    : new Map<Node, Node>();
+  const dropsExports = isContent && options.dropContentExports === true;
+  const clauses = dropsExports ? contentClausesOf(body, locals) : new Map<Node, Node>();
+  const contentExports = dropsExports
+    ? new Map([...contentExportsOf(body, locals), ...clauses])
+    : clauses;
   const declared = body.map((statement) => contentExports.get(statement) ?? statement);
   const exports = new Map([...contentExports].map(([statement, inner]) => [inner, statement]));
   const pruned = retainLeadingComments(
     body,
-    dropUnusedModuleScopeBindings(
-      declared,
+    dropHookOnlyClauseNames(
+      dropUnusedModuleScopeBindings(
+        declared,
+        hookClosure,
+        filePath,
+        pinned,
+        (names) =>
+          options.dropServerDestructuring === true || names.some((name) => forwarded.has(name)),
+      )
+        .map((statement) => exports.get(statement) ?? statement),
+      clauses,
       hookClosure,
-      filePath,
-      pinned,
-      (names) =>
-        options.dropServerDestructuring === true || names.some((name) => forwarded.has(name)),
-    )
-      .map((statement) => exports.get(statement) ?? statement),
+    ),
   );
   setBody(
     ast,

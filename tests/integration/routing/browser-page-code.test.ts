@@ -13,7 +13,8 @@ const CONTENT_LOADER = LOADER.replace(
   'const table = "server constant"',
   `/* server comment */
 export const other = 1, table = ["server constant"];
-export const { extra } = { extra: ["server constant"] }`,
+export const { extra } = { extra: ["server constant"] };
+export { extra as more, load as again }`,
 ).replace("load(table", "load(extra, table");
 const PAGE = `export default function Page() { return <p>Page text</p>; }`;
 const LAYOUT =
