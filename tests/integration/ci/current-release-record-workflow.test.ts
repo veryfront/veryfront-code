@@ -159,10 +159,10 @@ async function dispatchPin(
   const step = job.steps.map((entry) => asRecord(entry, "step"))
     .find((entry) => entry.name === "Trigger framework pin");
   const inputs = asRecord(step?.with, "dispatch inputs");
-  assert(
-    typeof inputs.script === "string",
-    "dispatch must run the bounded retry script",
-  );
+  const script = inputs.script;
+  if (typeof script !== "string") {
+    throw new Error("dispatch must run the bounded retry script");
+  }
   const calls: unknown[] = [], waits: number[] = [];
   const run = new Function(
     "github",
@@ -170,7 +170,7 @@ async function dispatchPin(
     "process",
     "setTimeout",
     "AbortSignal",
-    `return (async () => { ${inputs.script} })()`,
+    `return (async () => { ${script} })()`,
   );
   let error: unknown;
   try {
