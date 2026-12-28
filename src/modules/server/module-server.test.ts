@@ -12,6 +12,7 @@ import "#veryfront/schemas/_test-setup.ts";
 
 import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { withTempDir } from "#veryfront/testing/deno-compat.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import {
   buildServerTimingHeader,
@@ -1276,10 +1277,9 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
   });
 
   it("fetches the normalized path of a cross-project module", async () => {
-    const projectDir = await Deno.makeTempDir({ prefix: "vf-cross-project-path-" });
+    const { serveModule } = await import("./module-server.ts");
     const fetched: string[] = [];
-    try {
-      const { serveModule } = await import("./module-server.ts");
+    await withTempDir(async (projectDir) => {
       for (const path of ["components/Button.js", "components//Button.js"]) {
         await withMockFetch(
           (input) => {
@@ -1293,13 +1293,11 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
             ),
         );
       }
-      assertEquals(fetched, [
-        "/remote@1.0.0/@/components/Button.js",
-        "/remote@1.0.0/@/components/Button.js",
-      ]);
-    } finally {
-      await Deno.remove(projectDir, { recursive: true });
-    }
+    });
+    assertEquals(fetched, [
+      "/remote@1.0.0/@/components/Button.js",
+      "/remote@1.0.0/@/components/Button.js",
+    ]);
   });
 
   it("rejects encoded cross-project paths before registry access", async () => {
