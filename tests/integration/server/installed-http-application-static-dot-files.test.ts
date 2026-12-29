@@ -54,6 +54,9 @@ describe("installed HTTP application dot-named static files", () => {
     await mkdir(`${projectDir}/public/.well-known`, { recursive: true });
     await writeTextFile(`${projectDir}/public/.well-known/probe.txt`, probeContents);
     await writeTextFile(`${projectDir}/public/.hidden.txt`, hiddenContents);
+    // Literal encoded names on disk: without the `%2e` rule these would be served.
+    await writeTextFile(`${projectDir}/public/%2ehidden.txt`, hiddenContents);
+    await writeTextFile(`${projectDir}/public/%2Ehidden.txt`, hiddenContents);
     runtime = await withEnv(
       { PROXY_MODE: "0" },
       () =>
