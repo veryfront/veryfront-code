@@ -410,7 +410,25 @@ export async function handleIntegrationCommand(
         ? connections
         : connections.filter((row) => row.scope === options.scope);
       if (isJsonMode()) {
-        await outputJson(createSuccessEnvelope("integration", { connections: rows }));
+        const target = requireIntegrationTarget(options);
+        const expiredScopes = new Set(
+          rows.filter((row) => row.status === "expired").map((row) => row.scope),
+        );
+        let nextStep: string | undefined;
+        if (expiredScopes.size) {
+          nextStep = [...expiredScopes].map((scope) => connectCommand(client, target, scope)).join(
+            "\n",
+          );
+        } else if (
+          rows.length === 0 && options.search === undefined && options.status === undefined &&
+          args.scope === undefined
+        ) {
+          nextStep = connectCommand(client, target, options.scope);
+        }
+        await outputJson(createSuccessEnvelope("integration", {
+          connections: rows,
+          ...(nextStep ? { next_step: nextStep } : {}),
+        }));
       } else {
         outputConnections(
           rows,
