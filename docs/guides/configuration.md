@@ -135,6 +135,26 @@ defineConfig({
 });
 ```
 
+#### Layouts that render their own `<html>`
+
+A layout can render a whole document: `<html>`, `<head>` and `<body>`. By
+default, Veryfront places that document inside its own, so the page has two.
+
+A server merges the two documents when its environment sets
+`VERYFRONT_LAYOUT_DOCUMENTS=1`. The setting is off by default and is read by
+the server, not from `veryfront.config.ts`. With it on:
+
+- The attributes of the layout's `<html>` and `<body>` are kept, together with
+  the ones Veryfront adds.
+- Each head tag appears once. `Head` wins over page metadata, page metadata
+  over the layout, and the layout over Veryfront's defaults.
+- Rendered pages are cached apart from pages rendered with the setting off, so
+  servers with different settings can share a cache.
+
+One known exception: when the layout also runs in the browser and puts a
+provider around `<html>` or sits in a route group, its head tags can appear
+twice on pages that have no release files.
+
 ### App wrapper
 
 ```ts
