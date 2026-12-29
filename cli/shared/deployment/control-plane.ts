@@ -172,6 +172,7 @@ export interface WireEnvironment {
     status: string;
   } | null;
   domains?: string[];
+  updated_at?: string | null;
 }
 
 interface WireRelease {
