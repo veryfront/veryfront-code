@@ -2148,7 +2148,7 @@ describe("integration endpoint specs", () => {
       ["drive", 9],
       ["docs-google", 6],
       ["sheets", 19],
-      ["onedrive", 7],
+      ["onedrive", 23],
       ["sharepoint", 30],
     ]);
 
