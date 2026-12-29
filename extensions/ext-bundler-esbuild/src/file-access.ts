@@ -131,7 +131,7 @@ export class FileAccess {
       setup: (build: any) => {
         build.onLoad({ filter: /.*/, namespace: "file" }, async (args: OnLoadArgs) => {
           if (!await this.allows(args.path)) return { errors: [{ text: REFUSED_FILE }] };
-          if (!this.#options.sourcemap || args.with?.type || !HAS_SOURCE_MAP.test(args.path)) {
+          if (!this.#options.sourcemap || args.with?.type || !this.#mayHaveMap(args.path)) {
             return null;
           }
           const code = await readFile(args.path, "utf8").catch(() => null);
@@ -142,6 +142,12 @@ export class FileAccess {
         });
       },
     };
+  }
+
+  #mayHaveMap(path: string): boolean {
+    const loaders = Object.entries(this.#options.loader ?? {});
+    return HAS_SOURCE_MAP.test(path) ||
+      loaders.some(([extension, loader]) => path.endsWith(extension) && CODE_LOADERS.has(loader));
   }
 
   /** Prepare what a plugin loaded. */
