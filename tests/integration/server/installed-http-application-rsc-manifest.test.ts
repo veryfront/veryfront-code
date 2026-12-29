@@ -82,9 +82,11 @@ describe("installed HTTP application RSC manifest", () => {
     assertStringIncludes(response.headers.get("content-type") ?? "", "application/json");
     const manifest = await response.json();
     assertStringIncludes(
-      manifest.components.Button,
+      manifest.components["app/Button.client.tsx"],
       "/_veryfront/rsc/module?rel=app%2FButton.client.tsx&v=",
     );
-    assertEquals(manifest.modules.map((module: { id: string }) => module.id), ["Button"]);
+    assertEquals(manifest.modules.map((module: { id: string }) => module.id), [
+      "app/Button.client.tsx",
+    ]);
   });
 });
