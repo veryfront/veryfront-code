@@ -8,7 +8,7 @@ import {
   assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { observeFetchRequestInit, withMockFetch } from "#veryfront/testing/mock-fetch.ts";
+import { observeFetchRequestInit } from "#veryfront/testing/mock-fetch.ts";
 import { parseCliArgs } from "#cli/shared/args";
 import type { ResolvedConfig } from "#cli/shared/config";
 import type { ParsedArgs } from "#cli/shared/types";
@@ -916,9 +916,7 @@ describe("veryfront env vars set", () => {
           releaseLock: () => {},
         };
       },
-    };
-    const run = (argv: string[]) =>
-      withMockFetch((input, init) => {
+      transport: ((input, init) => {
         const { method, body } = observeFetchRequestInit(init);
         const url = new URL(String(input));
         calls.push([method, url.pathname + url.search, body]);
@@ -932,7 +930,9 @@ describe("veryfront env vars set", () => {
             ? Response.json({ detail: problem }, { status: 503 })
             : Response.json({ key: "LOG_LEVEL", value: "debug" }),
         );
-      }, () => handleEnvCommand(parseCliArgs(argv), deps));
+      }) satisfies typeof fetch,
+    };
+    const run = (argv: string[]) => handleEnvCommand(parseCliArgs(argv), deps);
     return { calls, run };
   }
 

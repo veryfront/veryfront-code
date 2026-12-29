@@ -103,7 +103,7 @@ const getSetVariableArgsSchema = defineSchema((v) =>
     environment: v.string().min(1),
     projectReference: v.string().min(1).optional(),
     projectDir: v.string().optional(),
-    key: v.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, "Provide a valid environment variable key"),
+    key: v.string().regex(/^[A-Za-z_]\w*$/, "Provide a valid environment variable key"),
     value: v.string().optional(),
   })
 );
@@ -145,6 +145,7 @@ export interface EnvironmentTokenDependencies {
 export interface EnvironmentWriteDependencies {
   resolveConfig?: (projectDir?: string) => Promise<ResolvedConfig>;
   getStdinReader?: typeof getStdinReader;
+  transport?: typeof fetch;
 }
 
 export interface EnvironmentListDependencies {
@@ -250,7 +251,7 @@ export async function setEnvironmentVariable(
   dependencies: EnvironmentWriteDependencies = {},
 ): Promise<{ key: string; environment_id: string }> {
   const { targetConfig, projectReference } = await resolveEnvironmentTarget(options, dependencies);
-  const client = createApiClient(targetConfig);
+  const client = createApiClient(targetConfig, dependencies.transport);
   const environment = await resolveVariableEnvironment(
     client,
     projectReference,
