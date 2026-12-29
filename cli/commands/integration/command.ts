@@ -282,8 +282,11 @@ export async function runIntegrationOperation(
         ? connections.find((row) => row.id === options.connectionId && row.scope === options.scope)
         : undefined;
       if (options.connectionId && !selected) {
+        const otherScopeConnection = connections.find((row) => row.id === options.connectionId);
         throw INVALID_ARGUMENT.create({
-          detail: "The selected connection is not visible in the requested scope.",
+          detail: otherScopeConnection
+            ? `Connection ${options.connectionId} is in ${otherScopeConnection.scope} scope; add --scope ${otherScopeConnection.scope}.`
+            : "The selected connection is not visible in the requested scope.",
         });
       }
       let nextStep: string | undefined;

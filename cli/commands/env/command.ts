@@ -156,7 +156,7 @@ export interface EnvironmentListDependencies {
   createListClient?: (config: ResolvedConfig) => Pick<ApiClient, "get">;
 }
 
-async function resolveEnvironmentTarget(
+export async function resolveEnvironmentTarget(
   options: Pick<EnvironmentListOptions, "projectReference" | "projectDir">,
   dependencies: Pick<EnvironmentTokenDependencies, "resolveConfig">,
 ) {
@@ -203,7 +203,7 @@ export async function listEnvironments(
   return environments;
 }
 
-async function resolveVariableEnvironment(
+export async function resolveNamedEnvironment(
   client: Pick<ApiClient, "get">,
   projectReference: string,
   name: string,
@@ -255,7 +255,7 @@ export async function setEnvironmentVariable(
 ): Promise<{ key: string; environment_id: string }> {
   const { targetConfig, projectReference } = await resolveEnvironmentTarget(options, dependencies);
   const client = createApiClient(targetConfig, dependencies.transport);
-  const environment = await resolveVariableEnvironment(
+  const environment = await resolveNamedEnvironment(
     client,
     projectReference,
     options.environment,
@@ -341,7 +341,7 @@ async function resolveExistingVariable(
 ) {
   const { targetConfig, projectReference } = await resolveEnvironmentTarget(options, dependencies);
   const client = createApiClient(targetConfig, dependencies.transport);
-  const environment = await resolveVariableEnvironment(
+  const environment = await resolveNamedEnvironment(
     client,
     projectReference,
     options.environment,
@@ -400,7 +400,7 @@ export async function listEnvironmentVariables(
   const { targetConfig, projectReference } = await resolveEnvironmentTarget(options, dependencies);
   const client = (dependencies.createListClient ?? createApiClient)(targetConfig);
 
-  const environment = await resolveVariableEnvironment(
+  const environment = await resolveNamedEnvironment(
     client,
     projectReference,
     options.environment,

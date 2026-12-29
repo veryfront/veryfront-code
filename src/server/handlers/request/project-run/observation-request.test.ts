@@ -1,6 +1,10 @@
 import { assertEquals } from "#veryfront/testing/assert.ts";
-import { describe, it } from "#veryfront/testing/bdd.ts";
-import { readRejectionCode } from "./observation-request.ts";
+import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
+import {
+  _resetShimForTests,
+  setGlobalActiveSpanAccessor,
+} from "#veryfront/observability/tracing/api-shim.ts";
+import { readRejectionCode, recordGenericObservationFailureCode } from "./observation-request.ts";
 
 function reply(body: string | null, status = 400) {
   return { status, body: body === null ? null : new Response(body).body };
@@ -34,5 +38,64 @@ describe("readRejectionCode", () => {
       await readRejectionCode(reply('{"code":"TOO_LATE","pad":"' + "x".repeat(8000) + '"}')),
       undefined,
     );
+  });
+});
+
+describe("recordGenericObservationFailureCode", () => {
+  const originalConsole = { log: console.log, warn: console.warn, error: console.error };
+  afterEach(() => {
+    Object.assign(console, originalConsole);
+    _resetShimForTests();
+  });
+
+  function capture() {
+    const logs: unknown[][] = [];
+    const events: Array<{ name: string; attributes: unknown }> = [];
+    const sink = (...args: unknown[]) => {
+      logs.push(args);
+    };
+    console.log = sink;
+    console.warn = sink;
+    console.error = sink;
+    const span = {
+      addEvent: (name: string, attributes?: unknown) => events.push({ name, attributes }),
+      setAttribute: () => {},
+      isRecording: () => true,
+    };
+    setGlobalActiveSpanAccessor({
+      getActiveSpan: () => span as never,
+      getSpan: () => span as never,
+    });
+    return { logs, events };
+  }
+
+  it("logs the code and records it on the active span", () => {
+    const { logs, events } = capture();
+    recordGenericObservationFailureCode("RUN_CONTEXT_UNAVAILABLE");
+    assertEquals(logs.length, 1);
+    assertEquals(JSON.stringify(logs).includes("RUN_CONTEXT_UNAVAILABLE"), true);
+    assertEquals(events.length, 1);
+    assertEquals(JSON.stringify(events).includes("RUN_CONTEXT_UNAVAILABLE"), true);
+  });
+
+  it("neither logs nor records a token, a connection string or other text", () => {
+    const { logs, events } = capture();
+    const values: unknown[] = [
+      "sk-ant-abc123DEF",
+      "ghp_AbC123",
+      "AKIAIOSFODNN7EXAMPLE",
+      "db.internal:5432",
+      "postgres:hunter2",
+      "postgres://user:pw@db.internal/x",
+      "Run failed: private detail",
+      "lower_case_code",
+      "SINGLEWORD",
+      `${"A".repeat(40)}_${"B".repeat(40)}`,
+      undefined,
+      42,
+    ];
+    for (const value of values) recordGenericObservationFailureCode(value);
+    assertEquals(logs, []);
+    assertEquals(events, []);
   });
 });
