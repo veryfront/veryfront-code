@@ -195,7 +195,10 @@ export function generateHTMLShellParts(
   props?: ComponentProps,
   contentForTailwind?: string,
   projectCSSPromise?: Promise<ProjectCSSResult>,
-  hydrationDataOverrides?: { managedHeadPayload?: string },
+  hydrationDataOverrides?: {
+    managedHeadPayload?: string;
+    requiresFullDocumentNavigation?: boolean;
+  },
 ): Promise<{ start: string; end: string }> {
   return withSpan(
     SpanNames.HTML_GENERATE_SHELL_PARTS,
@@ -225,7 +228,10 @@ async function generateHTMLShellPartsImpl(
   props?: ComponentProps,
   contentForTailwind?: string,
   prefetchedProjectCSSPromise?: Promise<ProjectCSSResult>,
-  hydrationDataOverrides?: { managedHeadPayload?: string },
+  hydrationDataOverrides?: {
+    managedHeadPayload?: string;
+    requiresFullDocumentNavigation?: boolean;
+  },
 ): Promise<{ start: string; end: string }> {
   const stylesheetContent = options.globalCSS;
 
@@ -316,6 +322,7 @@ async function generateHTMLShellPartsImpl(
     {
       pretty: useDevScripts,
       managedHeadPayload: hydrationDataOverrides?.managedHeadPayload ?? managedHeadPayload,
+      requiresFullDocumentNavigation: hydrationDataOverrides?.requiresFullDocumentNavigation,
     },
   );
 
