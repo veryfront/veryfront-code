@@ -400,6 +400,9 @@ function createPluginDisposalBarrier(scope: OperationScope): {
       if (activated) return;
       activated = true;
       if (callbacks.length === 0 || callbacks.every((callback) => callback.settled)) return;
+      if (isServiceLost) {
+        for (const callback of callbacks) callback.scheduled = true;
+      }
 
       holdingOperation = true;
       beginOperation();
@@ -411,7 +414,7 @@ function createPluginDisposalBarrier(scope: OperationScope): {
       // that started async cleanup retain the operation until they settle.
       setTimeout(() => {
         for (const callback of callbacks) {
-          if (callback.scheduled || isServiceLost) start(callback);
+          if (callback.scheduled) start(callback);
           else if (!callback.started) settle(callback);
         }
         releaseIfSettled();
