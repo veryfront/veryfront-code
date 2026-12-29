@@ -94,9 +94,9 @@ export interface BundleOptions {
    */
   readableFolders?: readonly string[];
   /**
-   * Whether the files of the project are on this computer, also when plugins load them. If not,
-   * an import that is only known when it runs, such as `./lib/${name}.js`, finds no files. The
-   * default is whether the build names {@link BundleOptions.readableFolders}.
+   * Whether the files that plugins load, and the source in the options, are on this computer. If
+   * not, their imports that are only known when they run, such as `./lib/${name}.js`, find no
+   * files. The default is whether the build names {@link BundleOptions.readableFolders}.
    */
   hasLocalFiles?: boolean;
   /** Bundle an in-memory source string instead of reading from disk. */

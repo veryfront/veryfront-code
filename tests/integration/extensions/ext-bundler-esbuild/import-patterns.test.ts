@@ -14,6 +14,7 @@ import { dirname, join } from "node:path";
 import process from "node:process";
 
 import { EsbuildBundler } from "../../../../extensions/ext-bundler-esbuild/src/esbuild-bundler.ts";
+import { ImportPatterns } from "../../../../extensions/ext-bundler-esbuild/src/import-patterns.ts";
 
 const bundler = new EsbuildBundler();
 let root = "";
@@ -440,6 +441,25 @@ describe("imports that are only known when they run", () => {
       if (previous === undefined) delete process.env.TMPDIR;
       else process.env.TMPDIR = previous;
     }
+  });
+
+  it("are not looked for after a build was cancelled", async () => {
+    const contents = "export const it = (name) => import(`./${name}.js`);";
+    const check = async (isCancelled: boolean) => {
+      const stop = new AbortController();
+      const patterns = new ImportPatterns({ bundle: true, signal: stop.signal }, () => {
+        builds++;
+        if (isCancelled) stop.abort(new Error("cancelled"));
+        return Promise.resolve({ outputFiles: [{ text: "" }] });
+      }, false);
+      let builds = 0;
+      const result = await patterns.ofPlugin({ contents }, { path: "main", namespace: "own" })
+        .then(() => "done", (error) => error.message);
+      await patterns.dispose();
+      return [result, builds];
+    };
+    assertEquals(await check(false), ["done", 2]);
+    assertEquals(await check(true), ["cancelled", 1]);
   });
 
   it("work in incremental builds", async () => {

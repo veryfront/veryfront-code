@@ -830,7 +830,7 @@ function mapOptions(
     (path) => fileAccess.allows(path),
   );
   const importPatterns = new ImportPatterns(
-    mapped,
+    { ...mapped, signal: options.signal },
     (request) => invokeEsbuild(() => esbuild.build(request)),
     hasLocalFiles,
   );
