@@ -46,6 +46,9 @@ export const compilePlugin: TransformPlugin = {
         )
         : ctx.code;
       const result = await esbuild.transform(source, {
+        tsconfigRaw: ctx.metadata.get("experimentalDecorators") === true
+          ? { compilerOptions: { experimentalDecorators: true } }
+          : undefined,
         loader,
         format: "esm",
         target: "es2022",

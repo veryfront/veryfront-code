@@ -547,6 +547,7 @@ export class SSRDependencyValidator {
       filePath,
       this.projectDir,
       this.adapter,
+      dependencyHashCache,
     );
 
     // Register CSS imports from cached modules for HTML inclusion
