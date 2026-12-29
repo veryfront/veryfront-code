@@ -1,5 +1,5 @@
 // Cold installation groups retain their existing 25-second child budget.
-// Keep at most two cold project installations per group; every executor binds port 8081.
+// Each cold install runs alone. All groups run sequentially because every executor binds port 8081.
 export const executorBootstrapInstallations = [
   ["runtime", false, undefined],
   ["runtime", true, undefined],
@@ -28,41 +28,22 @@ export function executorBootstrapTestGroups(): readonly {
   pattern: string;
   expectedTests: number;
 }[] {
-  const installation = "loads a real project only after fixed";
+  const coldTests = [
+    ...executorBootstrapInstallations.map(executorBootstrapInstallationName),
+    "rejects borrowed captured run context before loading project code",
+    "installs exact captured run context before project code",
+  ];
+  const suite = "^fixed Node executor bootstrap ";
   return [
-    {
-      name: "runtime installation",
-      pattern: `${installation} runtime(?: selected-source)? installation$`,
-      expectedTests: 2,
-    },
-    {
-      name: "project-tools legacy and captured A",
-      pattern: `${installation} project-tools(?: selected-source captured-a)? installation$`,
-      expectedTests: 2,
-    },
-    {
-      name: "project-tools updated and retained",
-      pattern:
-        `${installation} project-tools selected-source captured-(?:b|retained) installation$`,
-      expectedTests: 2,
-    },
-    {
-      name: "project-tools missing and mismatched",
-      pattern:
-        `${installation} project-tools selected-source captured-(?:missing|mismatch) installation$`,
-      expectedTests: 2,
-    },
-    {
-      name: "project-tools reserved settings",
-      pattern: `${installation} project-tools selected-source captured-reserved installation$`,
+    ...coldTests.map((test) => ({
+      name: test.replace("loads a real project only after fixed ", ""),
+      pattern: `${suite}${test}$`,
       expectedTests: 1,
-    },
-    { name: "HTTP installation", pattern: `${installation} http installation$`, expectedTests: 1 },
+    })),
     {
       name: "bootstrap and TLS channel",
-      pattern:
-        `^fixed Node executor bootstrap (?!${installation} (?:runtime(?: selected-source)?|project-tools(?: selected-source(?: captured-[a-z]+)?)?|http) installation$).+`,
-      expectedTests: 24,
+      pattern: `${suite}(?!(?:${coldTests.join("|")})$).+`,
+      expectedTests: 22,
     },
   ];
 }

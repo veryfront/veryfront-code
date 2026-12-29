@@ -9,7 +9,7 @@
  */
 
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { createRequire } from "node:module";
+import Module, { createRequire } from "node:module";
 import { dirname, resolve as pathResolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -492,31 +492,64 @@ export async function load(url, context, nextLoad) {
 const requireFromResolver = createRequire(import.meta.url);
 let syncEsbuild;
 
+// Cold executor installs load thousands of modules inside the transport lifetime.
+// Strip types in-process, preserving offsets without a worker round trip or source map.
+function compileTypeScript(source, url) {
+  try {
+    return Module.stripTypeScriptTypes(source);
+  } catch (error) {
+    // Enums and parameter properties require code generation.
+    if (error.code !== "ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX") throw error;
+    return Module.stripTypeScriptTypes(source, {
+      mode: "transform",
+      sourceMap: process.sourceMapsEnabled,
+      sourceUrl: url,
+    });
+  }
+}
+
+// Node 22 cannot parse explicit resource management, and type stripping does not lower it.
+const USING_DECLARATION = /^\s*(?:await\s+)?using\s+[\w$]+\s*=/m;
+
+export function needsEsbuildLowering(source) {
+  return USING_DECLARATION.test(source);
+}
+
+function transformSyncWithEsbuild(source, filePath, loader) {
+  syncEsbuild ??= requireFromResolver("esbuild");
+  return syncEsbuild.transformSync(source, {
+    loader,
+    format: "esm",
+    sourcefile: filePath,
+    sourcemap: process.sourceMapsEnabled ? "inline" : false,
+    jsx: "automatic",
+    jsxImportSource: "react",
+    target: "node20",
+  }).code;
+}
+
 export function loadSync(url, context, nextLoad) {
   if (!url.startsWith("file://")) return nextLoad(url, context);
   const filePath = fileURLToPath(url);
   if (filePath.endsWith(".json")) {
     return { shortCircuit: true, format: "json", source: readFileSync(filePath, "utf-8") };
   }
-  const loader = filePath.endsWith(".tsx")
-    ? "tsx"
-    : filePath.endsWith(".jsx")
-    ? "jsx"
-    : filePath.endsWith(".ts") && !filePath.endsWith(".d.ts")
-    ? "ts"
-    : null;
+  if (filePath.endsWith(".ts") && !filePath.endsWith(".d.ts")) {
+    const raw = readFileSync(filePath, "utf-8");
+    const source = needsEsbuildLowering(raw)
+      ? transformSyncWithEsbuild(raw, filePath, "ts")
+      : compileTypeScript(raw, url);
+    return { shortCircuit: true, format: "module", source };
+  }
+  let loader = null;
+  if (filePath.endsWith(".tsx")) {
+    loader = "tsx";
+  } else if (filePath.endsWith(".jsx")) {
+    loader = "jsx";
+  }
   if (loader) {
-    syncEsbuild ??= requireFromResolver("esbuild");
-    const result = syncEsbuild.transformSync(readFileSync(filePath, "utf-8"), {
-      loader,
-      format: "esm",
-      sourcefile: filePath,
-      sourcemap: process.sourceMapsEnabled ? "inline" : false,
-      jsx: "automatic",
-      jsxImportSource: "react",
-      target: "node20",
-    });
-    return { shortCircuit: true, format: "module", source: result.code };
+    const source = transformSyncWithEsbuild(readFileSync(filePath, "utf-8"), filePath, loader);
+    return { shortCircuit: true, format: "module", source };
   }
   return nextLoad(url, context);
 }
