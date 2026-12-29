@@ -508,14 +508,14 @@
     }
   },
   {
-    "reason": "IntegrationClient.listIntegrations accepts an optional category filter. Omitting it leaves the catalog query unchanged.",
-    "migration": "None.",
+    "reason": "IntegrationClient accepts optional category and connection status filters. Existing calls keep their parameters and return types.",
+    "migration": "None. Both filter fields are optional and omitted queries are unchanged.",
     "compatible": true,
     "breaks": [
       "./integrations#IntegrationClient changed"
     ],
     "digests": {
-      "./integrations#IntegrationClient changed": "d3740f710791"
+      "./integrations#IntegrationClient changed": "76d02d99bba5"
     }
   }
 ]
