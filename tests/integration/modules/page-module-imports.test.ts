@@ -587,6 +587,62 @@ describe("modules that pages import", () => {
     }
   });
 
+  it("keeps unlisted files out of the bundles of unused client components", async () => {
+    const files: Record<string, string> = {
+      "app/page.tsx": `import Go from "../ui/Go"; export default () => <Go path="./a.js" />;`,
+      "ui/Go.tsx": `"use client"; export default ({ path }) => <i onClick={() => import(path)} />;`,
+      "lib/keys.ts": `export const key = "MARK_KEY";`,
+      "lib/size.ts": `export const size = "MARK_SIZE";`,
+      "lib/more.mts": `export { key } from "./keys";`,
+      "lib/dir/index.mts": `export { key } from "../keys";`,
+      "tools/find.ts": `import { key } from "../lib/keys"; export default key;`,
+    };
+    const imports: Record<string, string> = {
+      Size: `import { size } from "../../lib/size"; export const a = size;`,
+      Direct: `import { key } from "../../lib/keys"; export const a = key;`,
+      Helper: `import { key } from "../../lib/more.mts"; export const a = key;`,
+      Folder: `import { key } from "../../lib/dir"; export const a = key;`,
+      Required: `export const a = require("../../lib/keys").key;`,
+      Slashes: `import { key } from "//lib/keys"; export const a = key;`,
+      Template: "export const a = (name) => import(`../../lib/${name}.ts`);",
+      Joined: `export const a = (name) => import("../../lib/" + name + ".ts");`,
+    };
+    for (const [name, code] of Object.entries(imports)) {
+      files[`app/(old)/${name}.tsx`] = `"use client"; ${code} export default () => null;`;
+    }
+    const dir = await Deno.realPath(await makeTempDir({ prefix: "vf-page-imports-" }));
+    try {
+      for (const [path, content] of Object.entries(files)) {
+        await Deno.mkdir(`${dir}/${path}`.replace(/\/[^/]+$/, ""), { recursive: true });
+        await Deno.writeTextFile(`${dir}/${path}`, content);
+      }
+      for (const isProxyMode of [true, false]) {
+        const projectId = crypto.randomUUID();
+        for (const path of ["ui/Go", ...Object.keys(imports).map((name) => `app/(old)/${name}`)]) {
+          const response = await serveModule(
+            new Request(`http://localhost/_vf_modules/${path}.js`),
+            {
+              projectId,
+              projectDir: dir,
+              adapter: denoAdapter,
+              dev: false,
+              mode: isProxyMode ? "preview" : "production",
+              isLocalProject: false,
+              isProxyMode,
+              config: { experimental: { rsc: true } } as VeryfrontConfig,
+            },
+          );
+          const code = await response.text();
+          const isListed = path === "ui/Go" || path.endsWith("/Size");
+          assertEquals([path, response.status], [path, isListed ? 200 : 404]);
+          assertEquals([path, code.includes("MARK_KEY")], [path, false]);
+        }
+      }
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
+  });
+
   it("checks a stored response of a standalone server again", async () => {
     const files: Record<string, string> = {
       "pages/index.tsx": `import { a } from "../lib/a"; export default () => a;`,

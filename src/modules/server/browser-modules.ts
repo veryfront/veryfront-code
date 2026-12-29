@@ -1290,10 +1290,10 @@ interface ServerFiles {
 }
 
 /**
- * Who runs a file on the server: `server` code, a `page` that also runs in the browser,
- * or a `script` that no other code is known to use.
+ * Who runs a file on the server: `server` code, a server `component`, a `page` that also
+ * runs in the browser, or a `script` that no other code is known to use.
  */
-type ServerUse = "server" | "page" | "script";
+type ServerUse = "server" | "component" | "page" | "script";
 
 class BrowserModuleCollector {
   readonly #browser = new Set<string>();
@@ -1331,10 +1331,6 @@ class BrowserModuleCollector {
   readonly #unresolved = new Map<string, Set<string>>();
   /** True when code completes an address without a fixed folder. */
   #hasOpenAddress = false;
-  /** Loose files that import server code. */
-  readonly #refused = new Set<string>();
-  /** The loose files that import a file. */
-  readonly #importers = new Map<string, Set<string>>();
   /** Files that server code reaches. Null until loose files are added. */
   #serverFiles: ReadonlySet<string> | null = null;
 
@@ -1408,15 +1404,8 @@ class BrowserModuleCollector {
       !this.#provisional;
     if (!isKnown) files = [];
     this.#serverFiles = server.paths;
-    const linked = new Set(this.#browser);
     for (const path of files) this.#add(path, "browser");
     await this.#followQueue();
-    // A client bundle holds what it imports, so a file with an import of server code goes, too.
-    for (const path of this.#refused) {
-      if (linked.has(path)) continue;
-      this.#browser.delete(path);
-      for (const importer of this.#importers.get(path) ?? []) this.#refused.add(importer);
-    }
     logger.info("Listed files for computed imports", {
       files: files.length,
       serverFiles: server.paths.size,
@@ -1435,7 +1424,8 @@ class BrowserModuleCollector {
       resolve: (path) => resolveAddress(path, this.#project, "server").files,
     });
     const roots: Record<ServerUse, Set<string>> = {
-      server: new Set(this.#serverComponents),
+      server: new Set(),
+      component: new Set(this.#serverComponents),
       page: new Set(entries),
       script: new Set(),
     };
@@ -1453,9 +1443,10 @@ class BrowserModuleCollector {
         for (const target of targets) roots.server.add(target);
       }
     });
-    for (const use of ["server", "script", "page"] as const) {
+    for (const use of ["server", "component", "script", "page"] as const) {
       await this.#walkServerFiles(roots, use, names, files);
     }
+    files.computed ||= !names.isKnown;
     return files;
   }
 
@@ -1492,8 +1483,8 @@ class BrowserModuleCollector {
       const batch = queue.filter((path) => SERVER_SCRIPT_FILE.test(path));
       queue = [];
       await forEachLimited(batch, async (path) => {
-        const source = use === "page" ? null : await this.#read(path);
-        // The server renders a client component with the code that the browser runs.
+        const source = use === "component" ? await this.#read(path) : null;
+        // A server component can only render a client component, not call its functions.
         if (source !== null && hasUseClientDirective(source, path)) {
           roots.page.add(path);
           return;
@@ -1866,12 +1857,6 @@ class BrowserModuleCollector {
     this.#browser.delete(path);
   }
 
-  #addImporter(target: string, importer: string): void {
-    if (this.#serverFiles?.has(target) && !this.#browser.has(target)) this.#refused.add(importer);
-    const importers = this.#importers.get(target) ?? new Set();
-    this.#importers.set(target, importers.add(importer));
-  }
-
   #addUnresolved(path: string, specifier: string): void {
     const specifiers = this.#unresolved.get(path) ?? new Set();
     this.#unresolved.set(path, specifiers.add(specifier));
@@ -1890,10 +1875,7 @@ class BrowserModuleCollector {
           audience,
         );
         isFound ||= files.length > 0;
-        for (const target of files) {
-          this.#add(target, audience, folder);
-          if (isBrowser && this.#serverFiles) this.#addImporter(target, path);
-        }
+        for (const target of files) this.#add(target, audience, folder);
       }
       if (isBrowser && !isFound) this.#addUnresolved(path, specifier);
     }

@@ -2729,6 +2729,16 @@ describe("browser modules", () => {
           ],
           [
             {
+              "pages/a.tsx": `export default ({ path }) => <i onClick={() => import(path)} />;`,
+              "pages/api/a.ts":
+                `import { lazy } from "../../ui/lazy"; export default () => lazy("./key.ts");`,
+              "ui/lazy.ts": `"use client"; export const lazy = (path) => import(path);`,
+            },
+            false,
+            false,
+          ],
+          [
+            {
               "app/page.tsx":
                 `${imported} import B from "../ui/B"; lazy("./key.ts"); export default () => <B />;`,
               "ui/B.tsx": `"use client"; ${imported} export default ({ path }) => ${element};`,
@@ -2752,25 +2762,17 @@ describe("browser modules", () => {
       }
     });
 
-    it("leaves out loose files that import server code", async () => {
-      const paths = await listForPreview({
-        ...project,
-        "widgets/Old.tsx": `"use client"; import { db } from "../lib/db"; export default () => db;`,
-        "widgets/Older.tsx": `import Old from "./Old"; export default Old;`,
-        "widgets/Oldest.tsx": `import Older from "./Older"; export default Older;`,
-        "widgets/Data.tsx": `import data from "../lib/data.json"; export default () => data;`,
-      });
-      assertEquals(paths, listed);
-    });
-
     it("leaves out what unused server files import", async () => {
       const paths = await listForPreview({
         ...project,
         "lib/admin.ts": `import "server-only"; import { a } from "./a"; export default a;`,
         "lib/act.ts":
           `import { b } from "./b"; export const act = () => { "use server"; return b; };`,
+        "lib/old.ts":
+          `import { c } from "./c"; export const act = () => { "use strict"; "use server"; return c; };`,
         "lib/a.ts": `export const a = 1;`,
         "lib/b.ts": `export const b = 1;`,
+        "lib/c.ts": `export const c = 1;`,
       });
       assertEquals(paths, listed);
     });
@@ -2899,6 +2901,11 @@ describe("browser modules", () => {
         [
           "a worker thread",
           `import { Worker } from "node:worker_threads"; const v = new Worker("./lib/secret.ts");`,
+          {},
+        ],
+        [
+          "a child process",
+          `import { fork } from "node:child_process"; const v = () => fork("./lib/secret.ts");`,
           {},
         ],
         ["a CommonJS module", `import v from "../lib/load.cjs";`, {

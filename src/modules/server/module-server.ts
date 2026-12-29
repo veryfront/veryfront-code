@@ -266,6 +266,8 @@ function validateBundledClientDependencies(
     projectDir: string;
     config?: VeryfrontConfig;
     admissionManifest?: ReleaseAssetManifest | null;
+    /** The only files that the bundle may contain. */
+    listedFiles?: ReadonlySet<string> | null;
   },
 ): { valid: true } | { valid: false; path: string | null; reason: string } {
   for (const dependency of bundle.dependencies) {
@@ -290,6 +292,9 @@ function validateBundledClientDependencies(
       !Object.hasOwn(options.admissionManifest.modules, path)
     ) {
       return { valid: false, path, reason: "absent-from-release-manifest" };
+    }
+    if (options.listedFiles && !options.listedFiles.has(path)) {
+      return { valid: false, path, reason: "absent-from-browser-files" };
     }
   }
 
@@ -1075,6 +1080,7 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
           productionAdmissionManifest = admissionManifest;
         }
 
+        let listedFiles: ReadonlySet<string> | null = null;
         // `veryfront dev` serves the developer's own folder, so it answers for every file.
         if (!isSSR && !isFrameworkFile && options.isLocalProject !== true && exactSourceKey) {
           const browserModules = await profilePhase(
@@ -1106,6 +1112,8 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
             });
             return moduleRejected(method);
           }
+          // No page is known to load a loose file, so its bundle may hold listed files only.
+          if (browserModules?.loose.has(exactSourceKey)) listedFiles = browserModules.paths;
         }
 
         if (options.isLocalProject !== true && dependencyState) {
@@ -1187,6 +1195,7 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
                 projectDir,
                 config: options.config,
                 admissionManifest: productionAdmissionManifest,
+                listedFiles,
               },
             );
             if (!dependencyAdmission.valid) {

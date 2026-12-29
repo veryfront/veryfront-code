@@ -20,8 +20,12 @@ const PACKAGE_VERSION = /^(?:npm:|[\^~<>=v\s]*\d|\*|latest$|next$)/;
 const FRAMEWORK_PACKAGE = /^(?:veryfront|@veryfront\/.+|react|react-dom)$/;
 /** Settings that can declare aliases in files or ways this module does not read. */
 const INDIRECT_ALIASES = /"(?:extends|workspaces?|links|references)"\s*:|\\u/;
+/** A name at the start of a text, up to its end, a folder or a `*`. */
+const QUOTED_NAME = /"([^"/\\*\n]+)(?=["/\\*])/g;
 const ALIAS_ENTRY = /"([^"\n]+)"\s*:\s*(?:\[\s*)?"([^"\n]+)"/g;
 const BUILTINS: ReadonlySet<string> = new Set(NODE_BUILTINS);
+/** More aliases with a `*` or a folder take too long to try on every import. */
+const MAX_PATTERNS = 1_000;
 /** Longer import paths name no project file. */
 const MAX_SPECIFIER_LENGTH = 2_000;
 const OTHER_SITE = /^(?:(?:https?|npm|node|jsr|data|bun):|\/\/)/;
@@ -44,18 +48,22 @@ function readAliases(source: string, path: string): ServerAlias[] {
   }));
 }
 
-/** Apply one alias. Returns null when it does not cover the specifier. */
-function applyAlias(alias: ServerAlias, specifier: string): string | null {
+/** Apply an alias with a `*` or a folder. Returns null when it does not cover the specifier. */
+function applyPattern(alias: ServerAlias, specifier: string): string | null {
+  // Most aliases do not match, so rule them out first.
+  if (alias.key[0] !== "*" && alias.key[0] !== specifier[0]) return null;
   const [start, end] = alias.key.split("*") as [string, string?];
   if (end !== undefined) {
     if (!specifier.startsWith(start) || !specifier.endsWith(end)) return null;
     const rest = specifier.slice(start.length, specifier.length - end.length);
     return alias.target.replaceAll("*", () => rest);
   }
-  if (specifier === alias.key) return alias.target;
-  return alias.key.endsWith("/") && specifier.startsWith(alias.key)
-    ? alias.target + specifier.slice(alias.key.length)
-    : null;
+  return specifier.startsWith(alias.key) ? alias.target + specifier.slice(alias.key.length) : null;
+}
+
+interface AliasTarget {
+  alias: ServerAlias;
+  target: string;
 }
 
 export interface ServerImportSources {
@@ -68,27 +76,32 @@ export interface ServerImportSources {
 
 export class ServerImportNames {
   readonly #sources: ServerImportSources;
-  readonly #aliases: ServerAlias[];
+  /** Aliases for one name. */
+  readonly #exact = new Map<string, ServerAlias[]>();
+  /** Aliases with a `*`, or for a folder. */
+  readonly #patterns: ServerAlias[] = [];
+  /** What the aliases make of each specifier, once every alias is known. */
+  readonly #targets = new Map<string, readonly AliasTarget[]>();
   /** Packages that a `package.json` in the project describes. */
   readonly #localPackages = new Set<string>();
   /** Packages that a `package.json` depends on. */
   readonly #packages = new Set<string>();
   /** Names of every folder and file, without extensions. */
   readonly #names = new Set<string>();
-  /** Files by the last part of their path without an extension, or of their folder. */
-  readonly #stems = new Map<string, { stem: string; path: string }[]>();
-  /** Text of every file that can declare aliases. */
-  #settings = "";
-  /** Code that can declare aliases. */
-  #code = "";
+  /** Files by every end of their path, without an extension. */
+  readonly #stems = new Map<string, string[]>();
+  /** Names in files that can declare aliases. */
+  readonly #hints = new Set<string>();
+  #hasIndirectAliases = false;
 
   private constructor(sources: ServerImportSources) {
     this.#sources = sources;
     const configured = sources.config?.resolve?.importMap;
-    this.#aliases = [configured?.imports ?? {}, ...Object.values(configured?.scopes ?? {})]
-      .flatMap((imports) =>
-        Object.entries(imports).map(([key, target]) => ({ key, target, base: "" }))
-      );
+    for (const imports of [configured?.imports, ...Object.values(configured?.scopes ?? {})]) {
+      for (const [key, target] of Object.entries(imports ?? {})) {
+        this.#addAlias({ key, target, base: "" });
+      }
+    }
     for (const path of sources.paths) {
       for (const name of path.split("/")) this.#names.add(name.replace(/\..*$/, ""));
       const stem = path.replace(SCRIPT_EXTENSION, "");
@@ -101,6 +114,11 @@ export class ServerImportNames {
     const names = new ServerImportNames(sources);
     await names.#readSettings();
     return names;
+  }
+
+  /** False when there are too many aliases to know what an import names. */
+  get isKnown(): boolean {
+    return this.#patterns.length <= MAX_PATTERNS;
   }
 
   /** Add the files a specifier can name. Returns false when none of its aliases names one. */
@@ -116,9 +134,7 @@ export class ServerImportNames {
 
   addAliased(specifier: string, files: Set<string>): boolean {
     let isFound = false;
-    for (const alias of this.#aliases) {
-      const target = applyAlias(alias, specifier);
-      if (target === null) continue;
+    for (const { alias, target } of this.#findTargets(specifier)) {
       const path = /^(?:@?\/|_vf_modules\/)/.test(target)
         ? target.replace(/^@/, "")
         : alias.base + target;
@@ -135,7 +151,7 @@ export class ServerImportNames {
   /** True when a specifier is known not to name a project file. */
   isPackage(specifier: string): boolean {
     if (OTHER_SITE.test(specifier)) return true;
-    const targets = this.#aliases.flatMap((alias) => applyAlias(alias, specifier) ?? []);
+    const targets = this.#findTargets(specifier).map(({ target }) => target);
     if (targets.some((target) => /^(?:\.{0,2}\/|@\/|file:)/.test(target))) return false;
     if (targets.some((target) => OTHER_SITE.test(target))) return true;
     if (BUILTINS.has(specifier)) return true;
@@ -145,9 +161,9 @@ export class ServerImportNames {
     const name = parts.slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
     if (this.#packages.has(name) || FRAMEWORK_PACKAGE.test(name)) return true;
     // Without a declaration, nothing in the project may hint at an alias or folder.
-    return !this.#names.has(parts[0]!.replace(/^@/, "")) && !this.#code.includes(parts[0]!) &&
-      !['"', "/", "\\", "*"].some((end) => this.#settings.includes(`"${parts[0]}${end}`)) &&
-      !INDIRECT_ALIASES.test(this.#settings);
+    const hints = [parts[0]!, parts[0]!.split(".", 1)[0]!];
+    return !this.#names.has(parts[0]!.replace(/^@/, "")) &&
+      !hints.some((hint) => this.#hints.has(hint)) && !this.#hasIndirectAliases;
   }
 
   /** True for a package whose own code is in the project. */
@@ -156,16 +172,45 @@ export class ServerImportNames {
     return this.#localPackages.has(parts[0]!) || this.#localPackages.has(parts.join("/"));
   }
 
+  #addAlias(alias: ServerAlias): void {
+    if (alias.key.includes("*") || alias.key.endsWith("/")) this.#patterns.push(alias);
+    if (alias.key.includes("*")) return;
+    const aliases = this.#exact.get(alias.key) ?? [];
+    aliases.push(alias);
+    this.#exact.set(alias.key, aliases);
+  }
+
+  #findTargets(specifier: string): readonly AliasTarget[] {
+    let targets = this.#targets.get(specifier);
+    if (!targets) this.#targets.set(specifier, targets = this.#applyAliases(specifier));
+    return targets;
+  }
+
+  #applyAliases(specifier: string): AliasTarget[] {
+    const exact = this.#exact.get(specifier) ?? [];
+    const found = exact.map((alias) => ({ alias, target: alias.target }));
+    if (!this.isKnown) return found;
+    for (const alias of this.#patterns) {
+      const target = alias.key === specifier ? null : applyPattern(alias, specifier);
+      if (target !== null) found.push({ alias, target });
+    }
+    return found;
+  }
+
   async #readSettings(): Promise<void> {
     const { paths, read } = this.#sources;
-    const texts: string[] = [];
-    const code: string[] = [];
+    const maps: string[] = [];
     const readFile = async (path: string) => {
       const source = await read(path);
       if (source === null) return;
-      texts.push(source);
+      this.#hasIndirectAliases ||= INDIRECT_ALIASES.test(source);
+      for (const match of source.matchAll(QUOTED_NAME)) this.#hints.add(match[1]!);
       const aliases = readAliases(source, path);
-      this.#aliases.push(...aliases);
+      for (const alias of aliases) {
+        this.#addAlias(alias);
+        // `"importMap": "./maps/server.json"` names one more file.
+        if (alias.key === "importMap") maps.push(alias.base + alias.target);
+      }
       if (!/(?:^|\/)package\.json$/.test(path)) return;
       for (const { key, target } of aliases) {
         if (key === "name") this.#localPackages.add(target);
@@ -173,23 +218,22 @@ export class ServerImportNames {
       }
     };
     for (const path of paths) if (ALIAS_FILE.test(path)) await readFile(path);
-    // `"importMap": "./maps/server.json"` names one more file.
-    for (const { key, target, base } of [...this.#aliases]) {
-      const path = key === "importMap" ? normalizeLogicalPath(base + target) : null;
+    for (const map of maps.splice(0)) {
+      const path = normalizeLogicalPath(map);
       if (path && paths.has(path)) await readFile(path);
     }
     for (const path of paths) {
-      if (path.startsWith("veryfront.config.")) code.push(await read(path) ?? "");
+      if (!path.startsWith("veryfront.config.")) continue;
+      for (const [name] of (await read(path) ?? "").matchAll(/[\w@-]+/g)) this.#hints.add(name);
     }
-    this.#settings = texts.join("\n");
-    this.#code = code.join("\n");
   }
 
   #addStem(stem: string, path: string): void {
-    const name = stem.slice(stem.lastIndexOf("/") + 1);
-    const files = this.#stems.get(name) ?? [];
-    files.push({ stem: `/${stem}`, path });
-    this.#stems.set(name, files);
+    for (let end = stem; end !== ""; end = end.slice(end.indexOf("/") + 1 || end.length)) {
+      const files = this.#stems.get(end) ?? [];
+      files.push(path);
+      this.#stems.set(end, files);
+    }
   }
 
   /**
@@ -200,9 +244,6 @@ export class ServerImportNames {
     if (path.length > MAX_SPECIFIER_LENGTH) return;
     const parts = path.split("/").filter((part) => part !== "" && part !== "." && part !== "..");
     const stem = parts.join("/").replace(SCRIPT_EXTENSION, "");
-    if (stem === "") return;
-    for (const file of this.#stems.get(stem.slice(stem.lastIndexOf("/") + 1)) ?? []) {
-      if (file.stem.endsWith(`/${stem}`)) files.add(file.path);
-    }
+    for (const file of this.#stems.get(stem) ?? []) files.add(file);
   }
 }

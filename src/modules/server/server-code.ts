@@ -14,7 +14,7 @@ export interface ServerCode {
   specifiers: readonly string[];
   /** Number of calls that can load a file this module can't tell. */
   unknown: number;
-  /** Paths of workers, and of scripts in a file that knows its own address. */
+  /** Paths of workers, and of scripts in a file that can load a path. */
   paths: readonly string[];
   /** True when a function of the file runs on the server for the browser. */
   hasAction: boolean;
@@ -24,11 +24,12 @@ type LoadedCode = Omit<ServerCode, "hasAction">;
 
 const LOADS_CODE = /\b(?:require|createRequire|Worker)\b/;
 const WORKER_NAME = /\bWorker as ([\w$]+)/g;
-const OWN_ADDRESS = /\bimport\s*\.\s*meta\b|\b__(?:dirname|filename)\b/;
+/** Code that can load a file by a path in any of its texts. */
+const NAMES_PATHS = /\bimport\s*\.\s*meta\b|\b(?:__dirname|__filename|child_process)\b/;
 const SCRIPT_PATH = /["'`}]([^\s"'`$\\{}]{1,500})(?=["'`])/g;
 const SCRIPT_NAME = /\.(?:[cm]?[jt]s|[jt]sx|json)$/;
-const ACTION = /\{["']use server["']/;
-const LAST_EXPORTS = /\bexport\{([^}]*)\};?\s*$/;
+const ACTION = /\{(?:["'][^"'\\]{0,100}["'];){0,5}["']use server["']/;
+const EXPORTS = /^export\{([^}]*)\};?\s*$/;
 /** An import whose path isn't one fixed text. */
 const COMPUTED_CALL =
   /\b(?:import|require)(?:\?\.)?\s*\((?!\s*(?:"[^"\\\n]*"|'[^'\\\n]*'|`[^`$\\\n]*`)\s*[,)])/;
@@ -103,7 +104,7 @@ export async function readServerCode(code: string): Promise<ServerCode> {
     const workers = ["Worker", ...Array.from(code.matchAll(WORKER_NAME), (match) => match[1]!)];
     loaded = program ? readLoadedCode(program, workers) : { specifiers: [], unknown: 1, paths: [] };
   }
-  const paths = OWN_ADDRESS.test(code)
+  const paths = NAMES_PATHS.test(code)
     ? Array.from(code.matchAll(SCRIPT_PATH), (match) => match[1]!)
       .filter((path) => SCRIPT_NAME.test(path))
     : [];
@@ -125,12 +126,15 @@ export async function keepDataFunctions(code: string): Promise<string> {
     logLevel: "silent",
   } as const;
   const { code: compiled } = await transform(code, { ...options, loader: "js" });
-  const kept = compiled.replace(LAST_EXPORTS, (_, list: string) => {
+  // The compiler writes one list of exports, at the end.
+  const start = Math.max(0, compiled.lastIndexOf("export{"));
+  const exports = compiled.slice(start).replace(EXPORTS, (_, list: string) => {
     const names = list.split(",").filter((entry) =>
       SERVER_ONLY_EXPORTS.includes(entry.split(" as ").at(-1)!.trim().replace(/["']/g, ""))
     );
     return `export{${names.join(",")}};`;
   });
+  const kept = compiled.slice(0, start) + exports;
   const { code: used } = await transform(kept, { ...options, loader: "js" });
   // JavaScript keeps imports without a use. TypeScript drops them.
   return (await transform(used, { ...options, loader: "ts" })).code;
