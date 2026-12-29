@@ -35,10 +35,10 @@ describe("path validation fast path eligibility", () => {
     assertEquals(isFastPathEligible(copied, "normal", false), false);
   });
 
-  it("refuses a native adapter whose lstat or realPath was overridden in place", {
+  it("refuses a native adapter whose lstat, realPath or stat was overridden in place", {
     ignore: isWindows,
   }, () => {
-    for (const method of ["lstat", "realPath"] as const) {
+    for (const method of ["lstat", "realPath", "stat"] as const) {
       const fs = new DenoFileSystemAdapter();
       const original = fs[method]!.bind(fs) as (path: string) => Promise<unknown>;
       Object.defineProperty(fs, method, { value: (path: string) => original(path) });

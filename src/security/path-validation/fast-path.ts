@@ -147,19 +147,23 @@ export function registerNativePathForwarder(
   ReflectApply(WeakSetPrototypeAdd, nativePathForwarders, [forwarder]);
 }
 
-function hasOwn(fs: RuntimeAdapter["fs"], key: "lstat" | "realPath"): boolean {
+function hasOwn(fs: RuntimeAdapter["fs"], key: "lstat" | "realPath" | "stat"): boolean {
   return ReflectApply(ObjectPrototypeHasOwnProperty, fs, [key]) as boolean;
 }
 
 /**
- * A built-in native adapter whose lstat and realPath are still the class's
- * own methods. Adapter instances are not frozen, so an instance-level
- * override (a test double, a wrapper patched in place) keeps the adapter's
- * provenance while dropping the native semantics the fast path relies on.
+ * A built-in native adapter whose lstat, realPath and stat are still the
+ * class's own methods. Adapter instances are not frozen, so an
+ * instance-level override (a test double, a wrapper patched in place) keeps
+ * the adapter's provenance while dropping the native semantics the fast path
+ * relies on. stat is included because the fast path stands in for the
+ * general path's existence check. SecureFs snapshots forward all three
+ * unchanged, so checking the source covers them as well.
  */
 function isUnpatchedNativeAdapter(fs: RuntimeAdapter["fs"]): boolean {
   try {
-    return isNativeFileSystemAdapter(fs) && !hasOwn(fs, "lstat") && !hasOwn(fs, "realPath");
+    return isNativeFileSystemAdapter(fs) && !hasOwn(fs, "lstat") && !hasOwn(fs, "realPath") &&
+      !hasOwn(fs, "stat");
   } catch {
     return false;
   }
