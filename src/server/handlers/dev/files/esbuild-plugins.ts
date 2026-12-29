@@ -1,3 +1,5 @@
+import { tryResolve } from "#veryfront/extensions/contracts.ts";
+import type { ASTNode, CodeParser, NodePath } from "#veryfront/extensions/parser/index.ts";
 import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/dependency-snapshot.ts";
 import type { OnLoadArgs, OnResolveArgs, Plugin, PluginBuild } from "veryfront/extensions/bundler";
 import { isVeryfrontError, NETWORK_ERROR, SERVER_ONLY_IN_CLIENT } from "#veryfront/errors";
@@ -35,7 +37,10 @@ import {
   resolveDependencyPinningSnapshot,
 } from "#veryfront/transforms/esm/package-registry.ts";
 import { resolveDependencyPinForImport } from "#veryfront/transforms/import-rewriter/dependency-resolution.ts";
-import { assertNoConfiguredCommonJsBrowserImports } from "#veryfront/transforms/import-rewriter/commonjs-policy.ts";
+import {
+  assertNoConfiguredCommonJsBrowserImports,
+  findStaticCommonJsBrowserImports,
+} from "#veryfront/transforms/import-rewriter/commonjs-policy.ts";
 import { parseBarePackageSpecifier } from "#veryfront/transforms/shared/package-specifier.ts";
 import {
   describeServerExternalBrowserViolation,
@@ -163,6 +168,82 @@ function getProjectFsPluginPath(args: OnLoadArgs): string | null {
   return typeof pluginData?.absolutePath === "string" ? pluginData.absolutePath : null;
 }
 
+/** A computed match can name a server marker without ever being loaded by the page. */
+async function hasServerOnlyMarker(source: string, filePath: string): Promise<boolean> {
+  const parser = tryResolve<CodeParser>("CodeParser");
+  if (!parser) throw new Error("Browser dependency could not be safely analyzed");
+  const marker = /^(?:npm:)?server-only(?:@[^/]*)?$/;
+  let found = false;
+  const ast = await parser.parse({ code: source, filePath });
+  const templateString = (node: ASTNode, depth: number): string | undefined => {
+    const quasis = node.quasis as { value: { cooked: string | null } }[];
+    const expressions = node.expressions as unknown[];
+    let value = "";
+    for (const [index, quasi] of quasis.entries()) {
+      const cooked = quasi?.value?.cooked;
+      if (typeof cooked !== "string") return undefined;
+      value += cooked;
+      if (index < expressions.length) {
+        const expression = staticString(expressions[index], depth + 1);
+        if (expression === undefined) return undefined;
+        value += expression;
+      }
+    }
+    return value;
+  };
+  const staticString = (source: unknown, depth = 0): string | undefined => {
+    if (depth > 32) throw new Error("Browser dependency import exceeds the analysis limit");
+    if (!source || typeof source !== "object") return undefined;
+    const node = source as ASTNode;
+    if (typeof node.value === "string") return node.value;
+    if (
+      [
+        "TSAsExpression",
+        "TSTypeAssertion",
+        "TSSatisfiesExpression",
+        "TSNonNullExpression",
+        "ParenthesizedExpression",
+      ].includes(node.type)
+    ) return staticString(node.expression, depth + 1);
+    if (node.type === "BinaryExpression" && node.operator === "+") {
+      const left = staticString(node.left, depth + 1);
+      const right = staticString(node.right, depth + 1);
+      return left === undefined || right === undefined ? undefined : left + right;
+    }
+    if (node.type !== "TemplateLiteral") return undefined;
+    return templateString(node, depth);
+  };
+  const inspectSpecifier = (source: unknown) => {
+    const value = staticString(source);
+    if (value !== undefined && marker.test(value)) found = true;
+  };
+  const inspect = ({ node }: NodePath) => {
+    // A type-only declaration is erased from the bundle and never loads the module.
+    if (node.importKind === "type" || node.exportKind === "type") return;
+    const specifiers = node.specifiers as ASTNode[] | undefined;
+    if (
+      specifiers?.length &&
+      specifiers.every((specifier) =>
+        specifier.importKind === "type" || specifier.exportKind === "type"
+      )
+    ) return;
+    inspectSpecifier(node.source);
+  };
+  parser.traverse(ast, {
+    ImportDeclaration: inspect,
+    ExportNamedDeclaration: inspect,
+    ExportAllDeclaration: inspect,
+    ImportExpression: inspect,
+    CallExpression({ node }) {
+      const callee = node.callee as { type?: string } | undefined;
+      if (callee?.type !== "Import") return;
+      inspectSpecifier((node.arguments as unknown[] | undefined)?.[0]);
+    },
+  });
+  const required = await findStaticCommonJsBrowserImports(source, filePath);
+  return found || required.some((name) => marker.test(name));
+}
+
 /** Create relative file system plugin for resolving imports via adapter's fs */
 export function createRelativeFsPlugin(
   projectDir: string,
@@ -256,6 +337,7 @@ export function createRelativeFsPlugin(
         filePath: string,
         enforceBrowserBoundaries: boolean,
         readFile?: (path: string) => Promise<Uint8Array>,
+        deferServerOnly = false,
       ) {
         // VULN-FS-6: belt-and-braces — reject any onLoad call whose path
         // escapes the project root or carries a NUL byte. onResolve already
@@ -312,6 +394,16 @@ export function createRelativeFsPlugin(
               };
             }
             const violation = await inspectBrowserModuleBoundary(contents, filePath);
+            if (
+              deferServerOnly && violation?.kind !== "parse-error" &&
+              (violation || await hasServerOnlyMarker(contents, filePath))
+            ) {
+              return {
+                contents: 'throw new Error("Cannot load a server-only module in the browser");',
+                loader: "js" as const,
+                watchFiles: [filePath],
+              };
+            }
             if (violation) {
               return {
                 errors: [{
@@ -356,7 +448,7 @@ export function createRelativeFsPlugin(
       // Only scripts go through the client source transforms.
       async function loadPattern(args: OnLoadArgs) {
         if (LOADABLE_PATH_PATTERN.test(args.path)) {
-          return loadModule(args.path, Boolean(options.enforceBrowserBoundaries));
+          return loadModule(args.path, Boolean(options.enforceBrowserBoundaries), undefined, true);
         }
         const loader = getLoaderForOtherFile(args);
         if (!loader) {
@@ -365,7 +457,7 @@ export function createRelativeFsPlugin(
           };
         }
         const loaded = loader === "js"
-          ? await loadModule(args.path, true)
+          ? await loadModule(args.path, true, undefined, true)
           : await loadModule(args.path, false, options.readBrowserFile);
         return "contents" in loaded ? { ...loaded, loader } : loaded;
       }

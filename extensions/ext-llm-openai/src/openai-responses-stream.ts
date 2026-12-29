@@ -66,6 +66,8 @@ type OpenAIResponsesStreamMessagePartState = OpenAIResponsesStreamRetainedTextSt
   kind: "output_text" | "refusal";
   annotations: Map<number, string>;
   annotationSnapshot?: string[];
+  itemPartPending?: boolean;
+  introducedByItem?: boolean;
 };
 
 type OpenAIResponsesStreamReasoningState = {
@@ -970,13 +972,43 @@ export async function* streamOpenAIResponsesParts(
         if (item.content !== undefined && !Array.isArray(item.content)) {
           throw invalidOpenAIResponsesStream(context, "added message content was not an array");
         }
-        if (
-          (Array.isArray(item.content) && item.content.length > 0) ||
-          (item.status !== undefined && item.status !== "in_progress")
-        ) {
+        if (item.status !== undefined && item.status !== "in_progress") {
           throw invalidOpenAIResponsesStream(context, "added message was not in its initial state");
         }
-        messageItems.set(itemId, { parts: new Map() });
+        const message: OpenAIResponsesStreamMessageState = { parts: new Map() };
+        messageItems.set(itemId, message);
+        // Some Responses endpoints include content in the first item snapshot.
+        // Seed the same bounded state used by deltas, without marking it final.
+        for (const [contentIndex, rawPart] of ((item.content ?? []) as unknown[]).entries()) {
+          const part = readRecord(rawPart);
+          if (!part) {
+            throw invalidOpenAIResponsesStream(
+              context,
+              "added message content part was not an object",
+            );
+          }
+          const kind = validateMessageContentPart(part, "added message content part");
+          const state = getOrCreateMessagePart(
+            message,
+            contentIndex,
+            kind,
+            "added message content part",
+          );
+          state.itemPartPending = true;
+          state.introducedByItem = true;
+          const value = (kind === "output_text" ? part.text : part.refusal) as string;
+          reconcileMessageAnnotations(state, part, value, "added message content part");
+          for (const [index, annotation] of (state.annotationSnapshot ?? []).entries()) {
+            state.annotations.set(index, annotation);
+          }
+          state.annotationSnapshot = undefined;
+          appendRetainedTextDelta(state, value);
+          if (value.length > 0) {
+            state.sawDelta = true;
+            state.emittedValue = true;
+            yield { type: "text-delta", delta: value };
+          }
+        }
       } else if (itemType === "web_search_call") {
         if (!context.webSearchToolName) {
           throw invalidOpenAIResponsesStream(
@@ -1125,10 +1157,16 @@ export async function* streamOpenAIResponsesParts(
         );
       }
       const existing = message.parts.get(contentIndex);
-      if (type === "response.content_part.added" && existing) {
+      if (
+        type === "response.content_part.added" && existing &&
+        (!existing.itemPartPending || existing.valueDone || existing.contentPartDone)
+      ) {
         throw invalidOpenAIResponsesStream(context, "message content part was added twice");
       }
-      if (type === "response.content_part.done" && !existing?.contentPartAdded) {
+      if (
+        type === "response.content_part.done" && !existing?.contentPartAdded &&
+        !existing?.introducedByItem
+      ) {
         throw invalidOpenAIResponsesStream(
           context,
           "message content part completed before it was added",
@@ -1149,6 +1187,7 @@ export async function* streamOpenAIResponsesParts(
           );
         }
         state.contentPartAdded = true;
+        state.itemPartPending = false;
       }
       if (type === "response.content_part.done") {
         if (state.contentPartDone) {
@@ -1191,6 +1230,7 @@ export async function* streamOpenAIResponsesParts(
       const contentIndex = readContentIndex(record);
       const kind = type === "response.refusal.delta" ? "refusal" : "output_text";
       const part = getOrCreateMessagePart(message, contentIndex, kind, "message delta");
+      part.itemPartPending = false;
       if (part.valueDone || part.contentPartDone) {
         throw invalidOpenAIResponsesStream(context, "message delta followed a completed part");
       }

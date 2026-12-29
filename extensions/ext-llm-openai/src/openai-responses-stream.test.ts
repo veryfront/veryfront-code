@@ -74,6 +74,194 @@ function data(payload: unknown): string {
 }
 
 describe("ext-llm-openai/openai-responses-stream", () => {
+  it("accepts message content on output_item.added without losing or duplicating text", async () => {
+    const cases = (["output_text", "refusal"] as const).flatMap((kind) =>
+      ["none", "full", "done-only"].flatMap((lifecycle) =>
+        ["", "Hello"].map((initial) => ({ kind, lifecycle, initial }))
+      )
+    );
+    for (const { kind, lifecycle, initial } of cases) {
+      const part = (value: string) =>
+        kind === "output_text"
+          ? { type: kind, text: value, annotations: [] }
+          : { type: kind, refusal: value };
+      const item = { id: "msg_snapshot", type: "message", role: "assistant" };
+      const parts = await collectParts(streamFromText([
+        data({
+          type: "response.output_item.added",
+          output_index: 0,
+          item: { ...item, status: "in_progress", content: [part(initial)] },
+        }),
+        ...(lifecycle === "full"
+          ? [
+            data({
+              type: "response.content_part.added",
+              item_id: item.id,
+              content_index: 0,
+              part: part(""),
+            }),
+          ]
+          : []),
+        data({
+          type: `response.${kind}.delta`,
+          item_id: item.id,
+          content_index: 0,
+          delta: " world",
+        }),
+        ...(lifecycle !== "none"
+          ? [
+            data({
+              type: `response.${kind}.done`,
+              item_id: item.id,
+              content_index: 0,
+              ...(kind === "output_text"
+                ? { text: initial + " world" }
+                : { refusal: initial + " world" }),
+            }),
+            data({
+              type: "response.content_part.done",
+              item_id: item.id,
+              content_index: 0,
+              part: part(initial + " world"),
+            }),
+          ]
+          : []),
+        data({
+          type: "response.output_item.done",
+          output_index: 0,
+          item: { ...item, status: "completed", content: [part(initial + " world")] },
+        }),
+        data({ type: "response.completed", response: { status: "completed" } }),
+      ].join("")));
+      assertEquals(
+        parts.filter((p) => (p as { type: string }).type === "text-delta")
+          .map((p) => (p as { delta: string }).delta).join(""),
+        initial + " world",
+      );
+      assertEquals((parts.at(-1) as { type: string }).type, "finish");
+    }
+  });
+
+  it("reconciles an initial message snapshot with its final snapshot", async () => {
+    const item = { id: "msg_initial", type: "message", role: "assistant" };
+    const content = [{ type: "output_text", text: "Done", annotations: [] }];
+    const parts = await collectParts(streamFromText([
+      data({ type: "response.output_item.added", item: { ...item, content } }),
+      data({ type: "response.output_item.done", item: { ...item, content } }),
+      data({ type: "response.completed", response: { status: "completed" } }),
+    ].join("")));
+    assertEquals(parts.filter((p) => (p as { type: string }).type === "text-delta"), [
+      { type: "text-delta", delta: "Done" },
+    ]);
+  });
+
+  it("keeps validation and bounds for content supplied on added messages", async () => {
+    const item = { id: "msg_invalid", type: "message", role: "assistant" };
+    for (
+      const content of [
+        [null],
+        [{ type: "output_text", text: 1 }],
+        [{ type: "unknown", text: "Done" }],
+        [{
+          type: "output_text",
+          text: "Done",
+          annotations: [{
+            type: "url_citation",
+            start_index: 0,
+            end_index: 9,
+            url: "https://example.test",
+            title: "Source",
+          }],
+        }],
+        [{
+          type: "output_text",
+          text: "é".repeat(MAX_OPENAI_STREAM_MESSAGE_SNAPSHOT_BYTES / 2 + 1),
+        }],
+        Array.from(
+          { length: MAX_OPENAI_RESPONSES_STREAM_CONTENT_PARTS + 1 },
+          () => ({ type: "output_text", text: "" }),
+        ),
+      ]
+    ) {
+      await assertRejects(() =>
+        collectParts(streamFromText(data({
+          type: "response.output_item.added",
+          item: { ...item, content },
+        }))), ProviderStreamProtocolError);
+    }
+    for (const content of [[], [{ type: "output_text", text: "Changed" }]]) {
+      await assertRejects(() =>
+        collectParts(streamFromText([
+          data({
+            type: "response.output_item.added",
+            item: { ...item, content: [{ type: "output_text", text: "Done" }] },
+          }),
+          data({ type: "response.output_item.done", item: { ...item, content } }),
+        ].join(""))), ProviderStreamProtocolError);
+    }
+  });
+
+  it("rejects repeated or late content-part additions after an item snapshot", async () => {
+    const item = { id: "msg_late", type: "message", role: "assistant" };
+    const part = { type: "output_text", text: "", annotations: [] };
+    const added = { type: "response.content_part.added", item_id: item.id, content_index: 0, part };
+    for (
+      const prior of [
+        added,
+        { type: "response.output_text.done", item_id: item.id, content_index: 0, text: "" },
+        { type: "response.content_part.done", item_id: item.id, content_index: 0, part },
+      ]
+    ) {
+      await assertRejects(
+        () =>
+          collectParts(streamFromText([
+            data({ type: "response.output_item.added", item: { ...item, content: [part] } }),
+            data(prior),
+            data(added),
+          ].join(""))),
+        ProviderStreamProtocolError,
+        "message content part was added twice",
+      );
+    }
+  });
+
+  it("retains fixed diagnostics for malformed initial message content", async () => {
+    const error = await assertRejects(
+      () =>
+        collectParts(streamFromText(data({
+          type: "response.output_item.added",
+          item: { id: "msg_invalid", type: "message", role: "assistant", content: [null] },
+        }))),
+      ProviderStreamProtocolError,
+    );
+    const causes = summarizeErrorCausesForLog(createRuntimeProviderStreamFailure(error));
+    assertEquals(
+      causes?.find((cause) => cause.streamIssue)?.streamIssue,
+      "added message content part was not an object",
+    );
+  });
+
+  it("rejects populated content-part additions even when they repeat an item snapshot", async () => {
+    const part = { type: "output_text", text: "Hello", annotations: [] };
+    await assertRejects(
+      () =>
+        collectParts(streamFromText([
+          data({
+            type: "response.output_item.added",
+            item: { id: "msg_repeat", type: "message", role: "assistant", content: [part] },
+          }),
+          data({
+            type: "response.content_part.added",
+            item_id: "msg_repeat",
+            content_index: 0,
+            part,
+          }),
+        ].join(""))),
+      ProviderStreamProtocolError,
+      "added message content part was not empty",
+    );
+  });
+
   it("retains only allowlisted streamed rejection diagnostics through nested telemetry", async () => {
     for (const known of [true, false]) {
       const fields = {

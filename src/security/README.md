@@ -428,6 +428,12 @@ The worker pool provides:
   metadata, and other non-global destinations by default; and
 - deterministic cleanup of workers, streams, timers, and egress brokers.
 
+When you run a project in a separate process from source, Veryfront caches the
+framework worker and the declared npm packages it links into project modules.
+The runner then uses Deno's `--cached-only` mode. Runtime imports cannot download
+new packages. Packages already in the cache can still resolve. Compiled servers
+use their embedded module graph.
+
 The `WORKER_ISOLATION_ENABLED` and surface-specific
 `WORKER_ISOLATION_API`, `WORKER_ISOLATION_DATA`, and `WORKER_ISOLATION_SSR`
 flags opt trusted local projects into worker execution. They cannot disable the
