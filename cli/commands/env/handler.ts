@@ -7,6 +7,7 @@ import {
   type EnvironmentListDependencies,
   type EnvironmentRenameDependencies,
   type EnvironmentTokenDependencies,
+  type EnvironmentVariableRenameDependencies,
   listEnvironments,
   listEnvironmentVariables,
   mintEnvironmentAccessToken,
@@ -14,7 +15,9 @@ import {
   parseEnvironmentRenameArgs,
   parseEnvironmentTokenArgs,
   parseEnvironmentVariablesArgs,
+  parseRenameVariableArgs,
   renameEnvironment,
+  renameEnvironmentVariable,
 } from "./command.ts";
 import { ENV_SUBCOMMANDS } from "./subcommands.ts";
 
@@ -23,7 +26,8 @@ export async function handleEnvCommand(
   dependencies:
     & EnvironmentTokenDependencies
     & EnvironmentListDependencies
-    & EnvironmentRenameDependencies = {},
+    & EnvironmentRenameDependencies
+    & EnvironmentVariableRenameDependencies = {},
 ): Promise<void> {
   const subcommand = args._[1];
   if (typeof subcommand !== "string" || subcommand.length === 0) {
@@ -92,6 +96,23 @@ export async function handleEnvCommand(
   }
 
   if (subcommand === "vars") {
+    if (args._[2] !== undefined) {
+      if (args._[2] !== "rename" || args._.length !== 5) {
+        throw INVALID_ARGUMENT.create({
+          detail: "Usage: veryfront env vars rename <KEY> <NEW_KEY> --env <name>",
+        });
+      }
+      const options = parseArgsOrThrow(parseRenameVariableArgs, "env vars rename", args);
+      const result = await renameEnvironmentVariable(options, dependencies);
+      if (isJsonMode()) {
+        await outputJson(createSuccessEnvelope("env", result));
+        return;
+      }
+      console.log(
+        `Renamed ${result.key} to ${result.new_key} in ${JSON.stringify(options.environment)}.`,
+      );
+      return;
+    }
     const options = parseArgsOrThrow(parseEnvironmentVariablesArgs, "env vars", args);
     const result = await listEnvironmentVariables(options, dependencies);
     const { variables, missing = [] } = result;

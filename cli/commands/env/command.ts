@@ -172,21 +172,19 @@ export async function listEnvironments(
   return environments;
 }
 
-export async function listEnvironmentVariables(
-  options: EnvironmentVariablesOptions,
-  dependencies: EnvironmentListDependencies = {},
-): Promise<{ variables: WireEnvironmentVariable[]; missing?: string[] }> {
-  const { targetConfig, projectReference } = await resolveEnvironmentTarget(options, dependencies);
-  const client = (dependencies.createListClient ?? createApiClient)(targetConfig);
-
+async function resolveVariableEnvironment(
+  client: Pick<ApiClient, "get">,
+  projectReference: string,
+  name: string,
+): Promise<WireEnvironment> {
   // Older APIs can ignore the name filter, so the exact name is checked here.
   const matches: WireEnvironment[] = [];
   for await (
-    const environment of readEnvironments(client, projectReference, options.environment)
+    const environment of readEnvironments(client, projectReference, name)
   ) {
-    if (environment.name === options.environment) matches.push(environment);
+    if (environment.name === name) matches.push(environment);
   }
-  const quotedName = JSON.stringify(options.environment);
+  const quotedName = JSON.stringify(name);
   const [environment] = matches;
   if (!environment) {
     throw new Error(`Environment ${quotedName} not found in project ${projectReference}.`);
@@ -196,6 +194,75 @@ export async function listEnvironmentVariables(
       `Found ${matches.length} environments named ${quotedName}. Choose a unique environment name.`,
     );
   }
+  return environment;
+}
+
+const ENVIRONMENT_VARIABLE_KEY = /^[A-Za-z_]\w*$/;
+
+const getRenameVariableArgsSchema = defineSchema((v) =>
+  v.object({
+    environment: v.string().min(1),
+    projectReference: v.string().min(1).optional(),
+    projectDir: v.string().optional(),
+    // Stored keys can predate the identifier rule, so only the new key is checked strictly.
+    key: v.string().refine(
+      (key) => key.trim().length > 0 && key !== "." && key !== "..",
+      "Provide the existing variable key",
+    ),
+    newKey: v.string().regex(ENVIRONMENT_VARIABLE_KEY, "Provide a valid new variable key"),
+  })
+);
+
+export type RenameVariableOptions = InferSchema<ReturnType<typeof getRenameVariableArgsSchema>>;
+
+export const parseRenameVariableArgs = createArgParser(lazySchema(getRenameVariableArgsSchema), {
+  environment: CommonArgs.env,
+  projectReference: CommonArgs.projectSlug,
+  projectDir: CommonArgs.projectDir,
+  key: { keys: [], type: "string", positional: 2 },
+  newKey: { keys: [], type: "string", positional: 3 },
+}, { rejectUnknown: true });
+
+export interface EnvironmentVariableRenameDependencies {
+  resolveConfig?: (projectDir?: string) => Promise<ResolvedConfig>;
+  createVariableRenameClient?: (config: ResolvedConfig) => Pick<ApiClient, "get" | "patch">;
+}
+
+/** Renames one variable. Sends only the new key: the stored value is never read or sent. */
+export async function renameEnvironmentVariable(
+  options: RenameVariableOptions,
+  dependencies: EnvironmentVariableRenameDependencies = {},
+): Promise<{ key: string; new_key: string; environment_id: string }> {
+  const { targetConfig, projectReference } = await resolveEnvironmentTarget(options, dependencies);
+  const client = (dependencies.createVariableRenameClient ?? createApiClient)(targetConfig);
+  const environment = await resolveVariableEnvironment(
+    client,
+    projectReference,
+    options.environment,
+  );
+  // No retry: a lost success would make a second attempt report the old key as unknown.
+  await client.patch(
+    `/projects/${projectReference}/environments/${environment.id}/variables/${
+      encodeURIComponent(options.key)
+    }`,
+    { new_key: options.newKey },
+    { retryPolicy: "none" },
+  );
+  return { key: options.key, new_key: options.newKey, environment_id: environment.id };
+}
+
+export async function listEnvironmentVariables(
+  options: EnvironmentVariablesOptions,
+  dependencies: EnvironmentListDependencies = {},
+): Promise<{ variables: WireEnvironmentVariable[]; missing?: string[] }> {
+  const { targetConfig, projectReference } = await resolveEnvironmentTarget(options, dependencies);
+  const client = (dependencies.createListClient ?? createApiClient)(targetConfig);
+
+  const environment = await resolveVariableEnvironment(
+    client,
+    projectReference,
+    options.environment,
+  );
 
   if (options.keys !== undefined) {
     const response = await client.get<{ data: WireEnvironmentVariable[]; missing: string[] }>(

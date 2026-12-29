@@ -9,7 +9,7 @@ import {
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { parseCliArgs } from "#cli/shared/args";
-import type { ResolvedConfig } from "#cli/shared/config";
+import { createApiClient, type ResolvedConfig } from "#cli/shared/config";
 import type { ParsedArgs } from "#cli/shared/types";
 import { VeryfrontError } from "veryfront/errors";
 import type { WireEnvironment } from "../../shared/deployment/control-plane.ts";
@@ -1038,5 +1038,142 @@ describe("veryfront env rename", () => {
       assertEquals(resolved, false);
       assertEquals(calls, []);
     }
+  });
+});
+
+describe("veryfront env vars rename", () => {
+  const args = ["env", "vars", "rename", "LOG_LEVEL", "APP_LOG_LEVEL", "--env", "preview"];
+
+  function fixture(
+    names = ["preview-old", "preview"],
+    problem?: { status: number; detail: string },
+  ) {
+    const calls: unknown[] = [];
+    const transport = ((input, init) => {
+      const url = new URL(String(input));
+      const method = init?.method ?? "GET";
+      calls.push([method, url.pathname + url.search, init?.body]);
+      if (method === "GET") {
+        return Promise.resolve(Response.json({
+          data: names.map((name, i) => ({ id: `env-${i}`, name })),
+        }));
+      }
+      return Promise.resolve(
+        problem
+          ? Response.json({ detail: problem.detail }, { status: problem.status })
+          : Response.json({ key: "APP_LOG_LEVEL", value: "debug-secret" }),
+      );
+    }) satisfies typeof fetch;
+    const deps = {
+      resolveConfig: dependencies.resolveConfig,
+      createVariableRenameClient: (config: ResolvedConfig) => createApiClient(config, transport),
+    };
+    const run = (argv: string[]) => handleEnvCommand(parseCliArgs(argv), deps);
+    return { calls, run };
+  }
+
+  it("patches only new_key and prints both keys without the value", async () => {
+    setJsonMode(false);
+    const { calls, run } = fixture();
+    const output = await captureConsole(() => run([...args, "--project", "app"]));
+    assertEquals(calls, [
+      ["GET", "/api/projects/app/environments?limit=100&name=preview", undefined],
+      [
+        "PATCH",
+        "/api/projects/app/environments/env-1/variables/LOG_LEVEL",
+        '{"new_key":"APP_LOG_LEVEL"}',
+      ],
+    ]);
+    assertEquals(output, {
+      stdout: ['Renamed LOG_LEVEL to APP_LOG_LEVEL in "preview".'],
+      stderr: [],
+    });
+  });
+
+  it("renames an existing nonstandard key with an encoded path segment", async () => {
+    setJsonMode(false);
+    const { calls, run } = fixture();
+    await captureConsole(() =>
+      run(["env", "vars", "rename", "APP-REGION/x", "APP_REGION", "--env", "preview"])
+    );
+    assertEquals(calls[1], [
+      "PATCH",
+      "/api/projects/my-project/environments/env-1/variables/APP-REGION%2Fx",
+      '{"new_key":"APP_REGION"}',
+    ]);
+  });
+
+  it("returns both keys and the environment id in the JSON envelope", async () => {
+    const { run } = fixture();
+    setJsonMode(true);
+    try {
+      const output = await captureConsole(() => run([...args, "--json"]));
+      assertEquals(output.stderr, []);
+      const stdout = output.stdout.join("");
+      assertEquals(stdout.includes("debug-secret"), false);
+      assertEquals(JSON.parse(stdout), {
+        success: true,
+        command: "env",
+        data: { key: "LOG_LEVEL", new_key: "APP_LOG_LEVEL", environment_id: "env-1" },
+      });
+    } finally {
+      setJsonMode(false);
+    }
+  });
+
+  for (
+    const [names, message] of [
+      [["preview-old"], 'Environment "preview" not found in project my-project.'],
+      [
+        ["preview", "preview"],
+        'Found 2 environments named "preview". Choose a unique environment name.',
+      ],
+    ] as const
+  ) {
+    it(message, async () => {
+      const { calls, run } = fixture([...names]);
+      await assertRejects(() => run(args), Error, message);
+      assertEquals(calls.length, 1);
+    });
+  }
+
+  it("shows the problem detail for an existing target key and does not retry", async () => {
+    const { calls, run } = fixture(undefined, {
+      status: 409,
+      detail: "Environment variable APP_LOG_LEVEL already exists",
+    });
+    await assertRejects(
+      () => run(args),
+      Error,
+      "Environment variable APP_LOG_LEVEL already exists",
+    );
+    assertEquals(calls.length, 2);
+  });
+
+  it("rejects malformed renames before making any request", async () => {
+    const { calls, run } = fixture();
+    for (
+      const argv of [
+        ["env", "vars", "rename", "LOG_LEVEL", "--env", "preview"],
+        [...args, "extra"],
+        [...args, "--keys", "OTHER"],
+        ["env", "vars", "rename", "LOG_LEVEL", "APP_LOG_LEVEL"],
+        ["env", "vars", "rename", "LOG_LEVEL", "1BAD", "--env", "preview"],
+        ["env", "vars", "rename", "..", "APP_LOG_LEVEL", "--env", "preview"],
+        ["env", "vars", "unknown", "LOG_LEVEL", "--env", "preview"],
+      ]
+    ) {
+      await assertRejects(() => run(argv), VeryfrontError);
+    }
+    assertEquals(calls, []);
+  });
+
+  it("documents rename in help and examples", () => {
+    assertEquals(envHelp.nestedSubcommands?.vars, ["rename"]);
+    assertStringIncludes(envHelp.usage, "env vars rename <KEY> <NEW_KEY> --env <name>");
+    assertEquals(
+      envHelp.examples?.includes("veryfront env vars rename LOG_LEVEL APP_LOG_LEVEL --env preview"),
+      true,
+    );
   });
 });

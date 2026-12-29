@@ -345,6 +345,25 @@ describe("Completions Command", () => {
     });
   });
 
+  it("offers rename after env vars in each shell", () => {
+    const bash = /env\)(.*?) ;;/s.exec(generateBashCompletions())?.[1] ?? "";
+    assertStringIncludes(
+      bash,
+      'if [[ $COMP_CWORD -eq 3 && "${COMP_WORDS[2]}" == vars ]]; then\n        subcommands="rename"',
+    );
+    const zsh = /env\)(.*?) ;;/s.exec(generateZshCompletions())?.[1] ?? "";
+    assertStringIncludes(
+      zsh,
+      'if [[ $CURRENT -eq 3 && "${words[2]}" == vars ]]; then\n            actions="rename"',
+    );
+    assertStringIncludes(zsh, '_arguments "1:subcommand:($subcommands)" "2:action:($actions)"');
+    assertStringIncludes(zsh, "--keys[");
+    assertStringIncludes(
+      generateFishCompletions(),
+      "test (count (commandline -opc)) -eq 3; and test (commandline -opc)[2] = env; and test (commandline -opc)[3] = vars' -f -a 'rename'",
+    );
+  });
+
   describe("generateBashCompletions", () => {
     it("offers list, token, vars and rename only immediately after env alongside its flags", () => {
       const branch = /env\)(.*?) ;;/s.exec(generateBashCompletions())?.[1] ?? "";
@@ -430,7 +449,10 @@ describe("Completions Command", () => {
       const branch = /env\)(.*?) ;;/s.exec(generateZshCompletions())?.[1] ?? "";
       assertStringIncludes(branch, "if (( CURRENT == 2 ))");
       assertStringIncludes(branch, 'subcommands="list token vars rename"');
-      assertStringIncludes(branch, `_arguments "1:subcommand:($subcommands)" '*:arg:()'`);
+      assertStringIncludes(
+        branch,
+        `_arguments "1:subcommand:($subcommands)" "2:action:($actions)" '*:arg:()'`,
+      );
       assertStringIncludes(branch, "--env[");
       assertStringIncludes(branch, "--search[");
       assertStringIncludes(branch, "--private[");

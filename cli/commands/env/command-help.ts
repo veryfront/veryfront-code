@@ -4,10 +4,12 @@ import { ENV_SUBCOMMANDS } from "./subcommands.ts";
 export const envHelp: CommandHelp = {
   name: "env",
   category: "deploy",
-  description: "List or rename environments, check variable keys, or mint a short-lived token",
+  description:
+    "List or rename environments, check or rename variables, or mint a short-lived token",
   usage:
-    "veryfront env <list|token|vars> [options] | veryfront env rename <name> <new-name> [options]",
+    "veryfront env <list|token|vars> [options] | veryfront env rename <name> <new-name> [options] | veryfront env vars rename <KEY> <NEW_KEY> --env <name> [options]",
   subcommands: ENV_SUBCOMMANDS,
+  nestedSubcommands: { vars: ["rename"] },
   options: [
     {
       flag: "-e, --env, --environment <name>",
@@ -70,6 +72,8 @@ export const envHelp: CommandHelp = {
     "veryfront env vars --env preview --sort updated",
     "veryfront env vars --env preview --keys LOG_LEVEL,API_URL",
     "veryfront env vars --env preview --keys LOG_LEVEL,API_URL --json",
+    "veryfront env vars rename LOG_LEVEL APP_LOG_LEVEL --env preview",
+    "veryfront env vars rename LOG_LEVEL APP_LOG_LEVEL --env preview --json",
     "veryfront env token --env production",
     "veryfront env token --env staging --project my-app",
     "veryfront env token --env production --json",
@@ -85,6 +89,7 @@ export const envHelp: CommandHelp = {
     "--private and --public are mutually exclusive and intersect with --name and --search",
     'List shows the name, environment ID, hostname if assigned, active release ID, any attached domains, "private" for protected environments, and last update time in UTC when available',
     'Vars shows each variable key, "no value" when it has none, and its last update time. Values are never printed',
+    "Use vars rename <KEY> <NEW_KEY> to rename one variable. Its value is kept and is never read, sent or printed",
     'With --keys, vars reads only the named keys and prints each absent key as "missing". JSON includes variables and missing arrays. More than 100 keys are refused before any request',
     "The token is bound to one project and environment and expires after the API-provided lifetime",
     "Human output for token contains only the credential. Capture it with command substitution instead of pasting it into another command",
