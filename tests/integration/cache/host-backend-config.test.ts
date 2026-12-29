@@ -4,6 +4,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { runWithProjectEnv } from "#veryfront/server/project-env/storage.ts";
 import { deleteEnv, setEnv } from "#veryfront/testing/deno-compat.ts";
 import { register, unregister } from "#veryfront/extensions/contracts.ts";
+import { cacheRegistry } from "#veryfront/cache/registry.ts";
 import { RedisCacheBackend } from "#veryfront/cache/backends/redis.ts";
 import type { RedisClientOptions } from "#veryfront/utils/redis-client.ts";
 import type { RedisClient, RedisRuntimeProvider } from "#veryfront/extensions/distributed";
@@ -51,12 +52,12 @@ function createProvider(
 }
 
 describe("host cache configuration", () => {
-  it("detects the host Redis configuration regardless of project variables", async () => {
+  it("detects the host Redis configuration regardless of project variables", () => {
     setEnv("REDIS_URL", "redis://127.0.0.1:6379");
     try {
-      await runWithProjectEnv({}, () => assertEquals(isRedisConfigured(), true));
+      runWithProjectEnv({}, () => assertEquals(isRedisConfigured(), true));
       deleteEnv("REDIS_URL");
-      await runWithProjectEnv(
+      runWithProjectEnv(
         { REDIS_URL: "redis://127.0.0.1:6380" },
         () => assertEquals(isRedisConfigured(), false),
       );
@@ -67,24 +68,45 @@ describe("host cache configuration", () => {
 
   it("connects the cache backend with the host Redis URL", async () => {
     const hostUrl = "redis://127.0.0.1:6379";
-    const urls: Array<string | undefined> = [];
+    const optionsReceived: RedisClientOptions[] = [];
     const provider = createProvider("cache-host", {
       getClient: (options) => {
-        urls.push(options?.url);
+        optionsReceived.push(options!);
         return Promise.resolve(createClient());
       },
     });
     setEnv("REDIS_URL", hostUrl);
+    setEnv("REDIS_USERNAME", "host-user");
+    setEnv("REDIS_PASSWORD", "host-password");
     register(RedisRuntimeProviderName, provider);
     try {
-      for (const projectEnv of [{}, { REDIS_URL: "redis://127.0.0.1:6380" }]) {
+      for (
+        const projectEnv of [{}, {
+          REDIS_URL: "redis://127.0.0.1:6380",
+          REDIS_USERNAME: "project-user",
+          REDIS_PASSWORD: "project-password",
+        }]
+      ) {
         await runWithProjectEnv(projectEnv, async () => {
           assertEquals(await new RedisCacheBackend().initialize(), true);
+          await cacheRegistry.scanRedisKeys("*");
+          await cacheRegistry.deleteRedisKeysForProject("project");
+          await cacheRegistry.deleteAllKeysForProjectEnvironmentAsync("project", "preview");
         });
       }
-      assertEquals(urls, [hostUrl, hostUrl]);
+      assertEquals(optionsReceived.length > 6, true);
+      for (const options of optionsReceived) {
+        assertEquals(options, {
+          url: hostUrl,
+          username: "host-user",
+          password: "host-password",
+          environmentFallback: false,
+        });
+      }
     } finally {
       deleteEnv("REDIS_URL");
+      deleteEnv("REDIS_USERNAME");
+      deleteEnv("REDIS_PASSWORD");
       unregister(RedisRuntimeProviderName);
       await disconnectRedisClient();
     }

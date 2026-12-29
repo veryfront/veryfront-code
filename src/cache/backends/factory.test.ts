@@ -47,7 +47,7 @@ describe("cache backend factory", () => {
       });
       deleteEnv("VF_CACHE_BACKEND");
       deleteEnv("VF_DISK_CACHE_DIR");
-      await runWithProjectEnv(
+      runWithProjectEnv(
         { VF_CACHE_BACKEND: "disk", VF_DISK_CACHE_DIR: "project-cache" },
         () => {
           assertEquals(isDiskCacheConfigured(), false);

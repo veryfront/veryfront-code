@@ -136,7 +136,8 @@ export function createCacheBackend(config: CacheBackendConfig = {}): Promise<Cac
       const shouldUseDisk = preferredBackend === "disk" ||
         (!preferredBackend && isDiskCacheConfigured());
       if (shouldUseDisk) {
-        const diskDir = getHostEnv("VF_DISK_CACHE_DIR") || undefined;
+        const configuredDiskDir = getHostEnv("VF_DISK_CACHE_DIR");
+        const diskDir = configuredDiskDir === "" ? undefined : configuredDiskDir;
         logger.debug("Using disk backend");
         span?.setAttribute("cache.backend.type", "disk");
         return new DiskCacheBackend(diskDir, keyPrefix || undefined);
