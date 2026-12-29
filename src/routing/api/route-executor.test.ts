@@ -1530,7 +1530,7 @@ describe("routing/api/route-executor", () => {
       await Promise.all([request("shop", 300, 500), request("blog", 50, 503)]);
       const lines = entries.filter((entry) => entry.message === OWN_ERROR)
         .map((entry) => [entry.project_slug, entry.project_id, entry.context?.status]);
-      assertEquals(lines.sort(), [["blog", "blog", 503], ["shop", "shop", 500]]);
+      assertEquals(lines.toSorted(), [["blog", "blog", 503], ["shop", "shop", 500]]);
     });
 
     it("reads the status of the response itself after project code changed the getter", async () => {
