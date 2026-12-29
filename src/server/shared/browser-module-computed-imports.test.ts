@@ -13,6 +13,31 @@ describe("browser computed imports", () => {
     );
   });
 
+  it("reports relative patterns even when esbuild retains their asset loaders", async () => {
+    for (
+      const expression of [
+        "import(`./texts/${name}.txt`)",
+        "require(`./texts/${name}.txt`)",
+        "import('./texts/' + name + '.txt')",
+        "import(`./texts/${name}.txt`, { with: { type: 'text' } })",
+        "import(flag ? `./texts/${name}.txt` : './fixed.txt')",
+      ]
+    ) {
+      let patterns = 0;
+      const source = `const load = name => ${expression};`;
+      const output = await preserveBrowserComputedImports(
+        source,
+        "/project/entry.ts",
+        "/project",
+        undefined,
+        undefined,
+        () => patterns++,
+      );
+      assertEquals(patterns, 1, expression);
+      assertEquals(output, source);
+    }
+  });
+
   it("resolves templates and concatenations relative to the authored module", async () => {
     const source =
       'const load = name => import(`../widgets/${name}.js`); const concat = name => import("../widgets/" + name + ".js");';

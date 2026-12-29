@@ -17,8 +17,9 @@ export async function preserveBrowserComputedImports(
   projectDir: string,
   dependencyPinningCacheKey?: string,
   resolvePattern?: ResolveBrowserImportPattern,
+  onPattern?: () => void,
 ): Promise<string> {
-  if (!source.includes("import")) return source;
+  if (!source.includes("import") && !source.includes("require")) return source;
   const parser = resolve<CodeParser>("CodeParser");
   const ast = await parser.parse({ code: source, filePath });
   const patterns: Array<{ start: number; parts: string[][] }> = [];
@@ -92,7 +93,8 @@ export async function preserveBrowserComputedImports(
   };
   const visit = ({ node }: NodePath): void => {
     const callee = node.callee as ASTNode | undefined;
-    if (node.type === "CallExpression" && callee?.type !== "Import") return;
+    const isRequire = callee?.type === "Identifier" && callee.name === "require";
+    if (node.type === "CallExpression" && callee?.type !== "Import" && !isRequire) return;
     const argument = node.type === "ImportExpression"
       ? node.source as ASTNode
       : (node.arguments as ASTNode[])[0];
@@ -108,6 +110,12 @@ export async function preserveBrowserComputedImports(
     const parts = argument
       ? branches(argument).map(patternParts).filter((part): part is string[] => !!part)
       : [];
+    // Asset patterns retain esbuild's loaders, but their match set can change
+    // without any existing dependency changing. Track them before rewriting.
+    if (parts.some((part) => part.length > 1 && /^\.\.?\//.test(part[0] ?? ""))) {
+      onPattern?.();
+    }
+    if (isRequire) return;
     if (
       resolvePattern && !hasOptions && parts.every((part) =>
         part.length === 1 ||

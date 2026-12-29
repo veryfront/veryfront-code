@@ -817,7 +817,6 @@ function createComputedImportTransformer(
       options.projectDir,
       options.dependencyPinningCacheKey,
       async (parts) => {
-        patterns = true;
         return await createBrowserImportPatternResolver(
           path,
           options.projectDir,
@@ -828,6 +827,9 @@ function createComputedImportTransformer(
           chargeProbe,
           options.config,
         )(parts);
+      },
+      () => {
+        patterns = true;
       },
     );
   return { transform, hasPatterns: () => patterns };

@@ -534,6 +534,38 @@ describe("modules that pages import", () => {
     }
   });
 
+  it("invalidates bundles when computed asset imports gain a matching file", async () => {
+    const projectDir = await Deno.realPath(await makeTempDir({ prefix: "vf-page-imports-" }));
+    const options = { adapter: denoAdapter, projectDir };
+    try {
+      await Deno.mkdir(`${projectDir}/texts`);
+      await Deno.writeTextFile(`${projectDir}/texts/intro.txt`, "INTRO_TEXT");
+      const entryPath = `${projectDir}/Entry.tsx`;
+      for (
+        const expression of [
+          "import(`./texts/${name}.txt`)",
+          "require(`./texts/${name}.txt`)",
+          "import('./texts/' + name + '.txt')",
+          "import(`./texts/${name}.txt`, { with: { type: 'text' } })",
+        ]
+      ) {
+        await Deno.writeTextFile(
+          entryPath,
+          `"use client"; export const load = (name) => ${expression};`,
+        );
+        const bundle = await bundleBrowserModuleWithMetadata(entryPath, options);
+        assertStringIncludes(bundle.source, "INTRO_TEXT");
+        await Deno.writeTextFile(`${projectDir}/texts/new.txt`, "NEW_TEXT");
+        assertEquals(await validateBrowserModuleBundle(bundle, options), false, expression);
+        const rebuilt = await bundleBrowserModuleWithMetadata(entryPath, options);
+        assertStringIncludes(rebuilt.source, "NEW_TEXT");
+        await Deno.remove(`${projectDir}/texts/new.txt`);
+      }
+    } finally {
+      await Deno.remove(projectDir, { recursive: true });
+    }
+  });
+
   it("keeps the bytes of a file that isn't text", async () => {
     const projectDir = await Deno.realPath(await makeTempDir({ prefix: "vf-page-imports-" }));
     const options = { adapter: denoAdapter, projectDir };
@@ -557,7 +589,10 @@ describe("modules that pages import", () => {
           .filter(({ path }) => path === font),
         [{ path: font, byteLength: 100_000, bytes: true }],
       );
-      assertEquals(await validateBrowserModuleBundle(bundle, options), true);
+      assertEquals(await validateBrowserModuleBundle(bundle, options), false);
+      // Exercise byte-content validation separately from pattern invalidation.
+      const contentOnlyBundle = { ...bundle, computedPatterns: false };
+      assertEquals(await validateBrowserModuleBundle(contentOnlyBundle, options), true);
       // Each of the two files fits into the smaller limit, but not both.
       const withLimit = (maxAggregateInputBytes: number) =>
         bundleBrowserModuleWithMetadata(entryPath, {
@@ -581,7 +616,7 @@ describe("modules that pages import", () => {
       );
       content[2] = 254;
       await Deno.writeFile(font, content);
-      assertEquals(await validateBrowserModuleBundle(bundle, options), false);
+      assertEquals(await validateBrowserModuleBundle(contentOnlyBundle, options), false);
     } finally {
       await Deno.remove(projectDir, { recursive: true });
     }
