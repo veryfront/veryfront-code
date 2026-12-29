@@ -318,8 +318,8 @@ export default function Counter() {
 ```
 
 A context provider in a layout that stays on the server doesn't reach client components in the browser.
-Put it in a client component that wraps the components that need it. The server log names each layout
-that has such a provider.
+Put it in a client component that wraps the components that need it. The server log warns
+about most layouts that wrap `children` in such a provider.
 
 ## Navigation
 

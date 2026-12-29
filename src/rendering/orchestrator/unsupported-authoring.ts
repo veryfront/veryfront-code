@@ -1,7 +1,7 @@
 /**
  * Warns a developer about page and layout code that has no effect.
  *
- * Each file is checked once per process, and only the log changes: a check
+ * Each file is checked once per release and process, and only the log changes: a check
  * never delays, changes or fails a render.
  *
  * @module rendering/orchestrator/unsupported-authoring
@@ -16,10 +16,10 @@ import { hasUseClientDirective } from "#veryfront/rendering/rsc/page-island.ts";
 import { rendererLogger as logger } from "#veryfront/utils";
 import { relative } from "#veryfront/compat/path/index.ts";
 
-/** Bounds the memory: files after this many go unchecked. */
+/** Bounds the memory: beyond this many checks, the oldest is forgotten. */
 const MAX_CHECKED_FILES = 20_000;
-/** Parsing a larger file would hold up other requests. */
-const MAX_SOURCE_LENGTH = 100_000;
+/** Parsing blocks other work for several milliseconds at this size. */
+const MAX_SOURCE_LENGTH = 20_000;
 const checked = new Set<string>();
 const METADATA_EXPORTS = ["metadata", "generateMetadata"];
 
@@ -35,6 +35,8 @@ export interface AuthoredFile {
 
 export interface UnsupportedAuthoringInput {
   projectId: string;
+  /** A new release is checked again. Previews have none. */
+  releaseId?: string;
   projectDir: string;
   fs: FileSystemAdapter | undefined;
   files: readonly AuthoredFile[];
@@ -45,13 +47,15 @@ function elementName(node: ASTNode | undefined): string {
   return typeof node?.name === "string" ? node.name : "";
 }
 
+/** A provider around `children`: consumers elsewhere in the layout may work. */
 async function findProvider(source: string, filePath: string): Promise<string | undefined> {
   const parser = resolve<CodeParser>("CodeParser");
   let provider: string | undefined;
   parser.traverse(await parser.parse({ code: source, filePath }), {
-    JSXOpeningElement({ node }) {
-      const name = elementName(node.name as ASTNode);
-      if (name.endsWith("Provider")) provider ??= name;
+    JSXElement({ node }) {
+      const name = elementName((node.openingElement as ASTNode).name as ASTNode);
+      const content = source.slice(node.start as number, node.end as number);
+      if (name.endsWith("Provider") && /\bchildren\b/.test(content)) provider ??= name;
     },
   });
   return provider;
@@ -78,7 +82,7 @@ async function checkFile(
     const unused = METADATA_EXPORTS.find((candidate) => exported.includes(candidate));
     if (unused) {
       warn(
-        `The "${unused}" export in ${name} has no effect. Set the title and other head tags with Head from "veryfront/head".`,
+        `The "${unused}" export in ${name} does not set head tags. Set the title and other head tags with Head from "veryfront/head".`,
         { file: name },
       );
     }
@@ -86,7 +90,7 @@ async function checkFile(
   const provider = mayProvide ? await findProvider(source, file.path) : undefined;
   if (provider) {
     warn(
-      `${provider} in ${name} does not reach client components in the browser, because this layout runs on the server only. Move it to a component that starts with "use client" and wraps the components that need it.`,
+      `${provider} in ${name} may not reach client components in the browser, because this layout runs on the server only. If they use its context, move it to a component that starts with "use client" and wraps the components that need it.`,
       { file: name },
     );
   }
@@ -95,21 +99,23 @@ async function checkFile(
 /** Whether this is the first time, and remember it. */
 function isFirst(...key: string[]): boolean {
   const entry = JSON.stringify(key);
-  if (checked.has(entry) || checked.size >= MAX_CHECKED_FILES) return false;
+  if (checked.has(entry)) return false;
+  if (checked.size >= MAX_CHECKED_FILES) checked.delete(checked.values().next().value!);
   checked.add(entry);
   return true;
 }
 
-/** Check each script file once. Never throws or rejects. */
+/** Check each script file once per release. Never throws or rejects. */
 export async function warnAboutUnsupportedAuthoring(
   input: UnsupportedAuthoringInput,
   warn: Warn = (message, context) => logger.warn(message, context),
 ): Promise<void> {
+  const scope = [input.projectId, input.releaseId ?? ""];
   for (const file of input.files) {
     if (!/\.[jt]sx?$/.test(file.path)) continue;
     const checks = {
-      metadata: isFirst("metadata", input.projectId, file.path),
-      provider: file.staysOnServer === true && isFirst("provider", input.projectId, file.path),
+      metadata: isFirst("metadata", ...scope, file.path),
+      provider: file.staysOnServer === true && isFirst("provider", ...scope, file.path),
     };
     if (!checks.metadata && !checks.provider) continue;
     try {

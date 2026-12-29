@@ -567,6 +567,7 @@ export class RenderPipeline {
     nestedLayouts: LayoutItem[],
     clientBoundaries: boolean,
     pageIslandPlan: ClientPageIslandPlan | null,
+    options: RenderOptions | undefined,
   ): void {
     const serverPaths = new Set(pageIslandPlan?.serverLayouts.map((layout) => layout.path));
     const layouts = nestedLayouts.map((layout) => {
@@ -574,7 +575,8 @@ export class RenderPipeline {
       return { path, staysOnServer: clientBoundaries || serverPaths.has(path) };
     });
     void warnAboutUnsupportedAuthoring({
-      projectId: this.config.projectId ?? this.config.projectDir,
+      projectId: options?.projectId ?? this.config.projectId ?? this.config.projectDir,
+      releaseId: options?.releaseId,
       projectDir: this.config.projectDir,
       fs: this.config.adapter.fs,
       files: [{ path: pageInfo.entity.path, source: pageInfo.entity.content }, ...layouts],
@@ -1434,7 +1436,13 @@ export class RenderPipeline {
           this.planClientPageIsland(pageInfo, layoutResult.nestedLayouts, mergedOptions),
           options?.abortSignal,
         );
-        this.checkAuthoring(pageInfo, layoutResult.nestedLayouts, clientBoundaries, clientPage);
+        this.checkAuthoring(
+          pageInfo,
+          layoutResult.nestedLayouts,
+          clientBoundaries,
+          clientPage,
+          options,
+        );
         const { ssrResult, pageBundle } = await profilePhase(
           "render.ssr_isolated",
           () =>
@@ -1534,7 +1542,13 @@ export class RenderPipeline {
         ),
         options?.abortSignal,
       );
-      this.checkAuthoring(pageInfo, layoutResult.nestedLayouts, clientBoundaries, pageIslandPlan);
+      this.checkAuthoring(
+        pageInfo,
+        layoutResult.nestedLayouts,
+        clientBoundaries,
+        pageIslandPlan,
+        options,
+      );
       const clientPageIsland = buildClientPageIslandOptions(pageIslandPlan);
       const serializedLayoutProps = serializeLayoutProps(
         layoutDataMap,

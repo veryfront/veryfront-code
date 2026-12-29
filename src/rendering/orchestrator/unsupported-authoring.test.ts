@@ -1,5 +1,8 @@
 import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { rendererLogger } from "#veryfront/utils";
+import { __subscribeLogRecordEmitter, type LogEntry } from "#veryfront/utils/logger/logger.ts";
+import { runWithRequestContextAsync } from "#veryfront/utils/logger/request-context.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import {
   __resetUnsupportedAuthoringForTests,
@@ -15,15 +18,16 @@ describe("page and layout code that has no effect", () => {
     __resetUnsupportedAuthoringForTests();
   });
 
-  const check = (file: Partial<AuthoredFile>, projectId = "one") =>
+  const check = (file: Partial<AuthoredFile>, projectId = "one", releaseId?: string) =>
     warnAboutUnsupportedAuthoring({
       projectId,
+      releaseId,
       projectDir: "/project",
       fs: createMockAdapter().fs,
       files: [{ path: "/project/app/layout.tsx", ...file }],
     }, (message) => messages.push(message));
 
-  it("warns about a metadata export once per file and project", async () => {
+  it("warns about a metadata export once per file, project and release", async () => {
     const source = `export const metadata = { title: "A" };`;
     await check({ source });
     await check({ source, staysOnServer: true });
@@ -32,6 +36,40 @@ describe("page and layout code that has no effect", () => {
 
     await check({ source }, "two");
     assertEquals(messages.length, 2);
+
+    await check({ source }, "two", "release");
+    await check({ source }, "two", "release");
+    assertEquals(messages.length, 3);
+  });
+
+  it("logs the warning under the project whose page is rendering", async () => {
+    const lines: LogEntry[] = [];
+    const unsubscribe = __subscribeLogRecordEmitter((entry) => lines.push(entry));
+    const secret = "text from the file";
+    const warnFor = (projectId: string) =>
+      runWithRequestContextAsync({
+        logger: rendererLogger.child({ project_id: projectId }),
+        requestId: projectId,
+        projectId,
+      }, () =>
+        warnAboutUnsupportedAuthoring({
+          projectId,
+          projectDir: "/project",
+          fs: createMockAdapter().fs,
+          files: [{
+            path: "/project/app/layout.tsx",
+            source: `export const metadata = { title: "${secret}" };`,
+          }],
+        }));
+    try {
+      await Promise.all([warnFor("one"), warnFor("two")]);
+    } finally {
+      unsubscribe();
+    }
+    const warnings = lines.filter(({ message }) => message.includes("does not set head tags"));
+    assertEquals(warnings.map((entry) => entry.project_id).sort(), ["one", "two"]);
+    assertEquals(JSON.stringify(warnings).includes(secret), false);
+    assertEquals(JSON.stringify(warnings).includes("/project/"), false);
   });
 
   it("warns about a generateMetadata export", async () => {
@@ -41,6 +79,7 @@ describe("page and layout code that has no effect", () => {
 
   it("warns about a provider in a layout that stays on the server", async () => {
     const source = `export default ({ children }) => <Theme.Provider>{children}</Theme.Provider>;`;
+    await check({ source, staysOnServer: true });
     await check({ source, staysOnServer: true });
     assertEquals(messages.length, 1);
     assertStringIncludes(messages[0]!, "Provider in app/layout.tsx");
@@ -54,6 +93,12 @@ describe("page and layout code that has no effect", () => {
       { path: "/project/app/c.tsx", source: `const metadata = {}; // export const metadata` },
       { path: "/project/app/d.tsx", source: `export type metadata = string;` },
       { path: "/project/app/e.tsx", source: `// <AppProvider>\nexport {};`, staysOnServer: true },
+      {
+        path: "/project/app/g.tsx",
+        source:
+          `export default ({ children }) => <><AppProvider><Menu /></AppProvider>{children}</>;`,
+        staysOnServer: true,
+      },
       { path: "/project/app/f.mdx", source: `export const metadata = {};` },
     ];
     for (const file of files) await check(file);
@@ -74,7 +119,7 @@ describe("page and layout code that has no effect", () => {
     assertEquals(reads, 1);
     const source = `export const metadata = {};`;
     await check({ path: "/project/app/a.tsx", source: `${source}{` });
-    await check({ path: "/project/app/b.tsx", source: source + " ".repeat(100_000) });
+    await check({ path: "/project/app/b.tsx", source: source + " ".repeat(20_000) });
     assertEquals(messages, []);
   });
 });
