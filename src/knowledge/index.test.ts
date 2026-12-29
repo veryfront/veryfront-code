@@ -1400,8 +1400,7 @@ describe("projectKnowledge", () => {
       if (
         parsed.pathname === "/projects/acme/releases/release-1/files" &&
         parsed.searchParams.get("include_server_functions") === "true" &&
-        parsed.searchParams.get("path") === "knowledge/" &&
-        !parsed.searchParams.has("pattern")
+        parsed.searchParams.get("pattern") === "knowledge/**.md"
       ) {
         return new Response(
           JSON.stringify({
@@ -1471,7 +1470,7 @@ describe("projectKnowledge", () => {
     );
     assertEquals(requestedUrls.length, 1);
     assertStringIncludes(requestedUrls[0] ?? "", "/projects/acme/releases/release-1/files");
-    assertStringIncludes(requestedUrls[0] ?? "", "path=knowledge%2F");
+    assertEquals(new URL(requestedUrls[0]!).searchParams.get("pattern"), "knowledge/**.md");
   });
 
   it("looks up hosted OKF knowledge from the request-scoped environment context", async () => {
@@ -1482,6 +1481,7 @@ describe("projectKnowledge", () => {
 
       const parsed = new URL(url);
       if (parsed.pathname === "/projects/acme/environments/Production/files") {
+        assertEquals(parsed.searchParams.get("pattern"), "knowledge/**.md");
         return new Response(
           JSON.stringify({
             data: [
@@ -1620,6 +1620,7 @@ describe("projectKnowledge", () => {
 
       const parsed = new URL(url);
       if (parsed.pathname === "/projects/acme/files") {
+        assertEquals(parsed.searchParams.get("pattern"), "knowledge/**.md");
         return new Response(
           JSON.stringify({
             data: [
@@ -1675,6 +1676,25 @@ describe("projectKnowledge", () => {
       "branch:feature-x",
       "a non-production request reads the requested branch",
     );
+  });
+
+  it("keeps the custom Markdown folder filter on every branch page", async () => {
+    const requests: string[] = [];
+    await withMockFetch((input) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      requests.push(url.searchParams.get("pattern") ?? "");
+      const next = url.searchParams.has("cursor") ? null : "continue";
+      return Promise.resolve(Response.json({
+        data: [],
+        page_info: { self: null, first: null, next, prev: null },
+      }));
+    }, () =>
+      searchProjectKnowledge(
+        { query: "policy" },
+        { contentDir: "./docs/team notes/" },
+        { projectSlug: "acme", authToken: "fixture", branch: "one" },
+      ));
+    assertEquals(requests, ["docs/team notes/**.md", "docs/team notes/**.md"]);
   });
 
   it("indexes project knowledge when requested explicitly", async () => {

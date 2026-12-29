@@ -443,12 +443,14 @@ describe("schedule command", () => {
     status: "active",
   };
   const schedulesUrl = `${TEST_PUBLIC_API_ORIGIN}/projects/test-project/schedules`;
-  const lookup = `GET ${schedulesUrl}?source_trigger_id=weekday-digest`;
+  const lookup =
+    `GET ${schedulesUrl}?runtime_target_kind=main_branch&limit=200&source_trigger_id=weekday-digest`;
 
   async function statusCommand(
     action: string,
     responses: unknown[],
-    { json = false, yes = false, cursor = undefined as string | undefined } = {},
+    { id = "weekday-digest", json = false, yes = false, cursor = undefined as string | undefined } =
+      {},
   ) {
     const dir = await makeTempDirWithOptions({ prefix: "vf-schedule-status-" });
     const requests: string[] = [];
@@ -479,7 +481,7 @@ describe("schedule command", () => {
         }) as typeof fetch,
       );
       await handleScheduleCommand({
-        _: ["schedule", action, "weekday-digest"],
+        _: ["schedule", action, id],
         "project-dir": dir,
         json,
         yes,
@@ -492,30 +494,145 @@ describe("schedule command", () => {
     }
   }
 
-  it("prints one line per recent scheduled run without following the next page", async () => {
+  const detail = {
+    ...stored,
+    name: "Weekday digest",
+    cron: "0 9 * * 1-5",
+    timezone: "Europe/Berlin",
+    runtime_target: { kind: "main_branch", environment_id: null, branch_id: null },
+    concurrency: { policy: "Forbid" },
+    health_status: { state: "healthy", last_run_at: null },
+  };
+
+  it("reads a stored UUID directly and shows the runtime destination", async () => {
+    const result = await statusCommand("get", [{
+      ...detail,
+      definition_source: "manual",
+      source_trigger_id: null,
+      runtime_target_kind: "environment",
+      runtime_target: { kind: "environment", environment_id: projectId, branch_id: null },
+    }], { id: scheduleId });
+    assertEquals(result.requests, [`GET ${schedulesUrl}/${scheduleId}`]);
+    assertEquals(result.output, [
+      `Weekday digest (${scheduleId})`,
+      "Cron: 0 9 * * 1-5",
+      "Timezone: Europe/Berlin",
+      `Runtime target: environment ${projectId}`,
+      "Concurrency: Forbid",
+      "Health: healthy",
+    ]);
+  });
+
+  it("shows a preview branch and sanitizes terminal output for a stored UUID", async () => {
+    const id = "abcd1234-3333-4333-8333-333333333333";
+    const result = await statusCommand("get", [{
+      ...detail,
+      id,
+      name: "\x1b[31mDigest\x1b[0m",
+      runtime_target_kind: "preview_branch",
+      runtime_target: { kind: "preview_branch", branch_id: projectId, environment_id: null },
+    }], { id: id.toUpperCase() });
+    assertEquals(result.requests, [`GET ${schedulesUrl}/${id}`]);
+    assertEquals(result.output[0], `Digest (${id})`);
+    assertEquals(result.output[3], `Runtime target: preview_branch ${projectId}`);
+  });
+
+  it("resolves a source ID and returns the original schedule in the JSON envelope", async () => {
+    const schedule = { ...detail, status: "deleting", extra: { retained: true } };
+    const result = await statusCommand("get", [
+      { data: [schedule], page_info: { next: null } },
+      schedule,
+    ], { json: true });
+    assertEquals(result.requests, [lookup, `GET ${schedulesUrl}/${scheduleId}`]);
+    assertEquals(result.output.map((line) => JSON.parse(line)), [{
+      success: true,
+      command: "schedule",
+      data: schedule,
+    }]);
+  });
+
+  it("reports missing schedules for empty lookups and detail 404s", async () => {
+    const page = { data: [stored], page_info: { next: null } };
+    for (
+      const [id, responses] of [
+        ["weekday-digest", [{ data: [], page_info: { next: null } }]],
+        ["weekday-digest", [page, jsonResponse({}, 404)]],
+        [scheduleId, [jsonResponse({}, 404)]],
+      ] as const
+    ) {
+      const error = await assertRejects(
+        () => statusCommand("get", [...responses], { id }),
+        VeryfrontError,
+        `Schedule "${id}" not found`,
+      );
+      assertInstanceOf(error, VeryfrontError);
+      assertEquals(error.slug, "resource-not-found");
+    }
+  });
+
+  it("keeps a detail refusal distinct from a missing schedule", async () => {
+    await assertRejects(
+      () =>
+        statusCommand("get", [jsonResponse({ detail: "Access denied" }, 403)], { id: scheduleId }),
+      Error,
+      "Access denied",
+    );
+  });
+
+  it("rejects malformed or mismatched schedule details", async () => {
+    for (
+      const response of [null, new Response("{"), { ...detail, id: projectId }, {
+        ...detail,
+        health_status: null,
+      }]
+    ) {
+      await assertRejects(
+        () => statusCommand("get", [response], { id: scheduleId }),
+        VeryfrontError,
+        `Could not read schedule "${scheduleId}".`,
+      );
+    }
+  });
+
+  const runsUrl =
+    `${TEST_PUBLIC_API_ORIGIN}/projects/test-project/runs?schedule_id=${scheduleId}&trigger_type=schedule&trigger_id=${scheduleId}`;
+
+  it("prints scheduled agent, task and workflow runs without following the next page", async () => {
     const result = await statusCommand("runs", [
       { data: [stored], page_info: { next: null } },
       {
         data: [
-          { run_id: runId, status: "completed", started_at: "2026-12-28T10:00:00Z" },
-          { run_id: "run_pending", status: "pending", started_at: null },
+          {
+            run_id: runId,
+            target: { type: "agent" },
+            status: "completed",
+            started_at: "2026-12-28T10:00:00Z",
+          },
+          { run_id: "run_task", target: { type: "task" }, status: "pending" },
+          {
+            run_id: "run_workflow",
+            target: { type: "workflow" },
+            status: "running",
+            started_at: "2026-12-28T09:00:00Z",
+          },
         ],
         page_info: { next: "another-page" },
       },
     ]);
     assertEquals(result.requests, [
       lookup,
-      `GET ${schedulesUrl}/${scheduleId}/agent-run-summaries`,
+      `GET ${runsUrl}`,
     ]);
     assertEquals(result.output, [
       `2026-12-28T10:00:00Z  completed  ${runId}`,
-      "not started  pending  run_pending",
-      "More agent runs are available. Use --json to read the next cursor, then pass it with --cursor <value>.",
+      "not started  pending  run_task",
+      "2026-12-28T09:00:00Z  running  run_workflow",
+      "More runs are available. Use --json to read the next cursor, then pass it with --cursor <value>.",
     ]);
   });
 
   for (const json of [false, true]) {
-    it(`passes the run-summary cursor in ${json ? "JSON" : "readable"} output`, async () => {
+    it(`passes the runs cursor in ${json ? "JSON" : "readable"} output`, async () => {
       const page = {
         data: [{ run_id: runId, status: "completed", started_at: null }],
         page_info: { next: null },
@@ -526,7 +643,7 @@ describe("schedule command", () => {
       ], { json, cursor: "page+/=?&" });
       assertEquals(result.requests, [
         lookup,
-        `GET ${schedulesUrl}/${scheduleId}/agent-run-summaries?cursor=page%2B%2F%3D%3F%26`,
+        `GET ${runsUrl}&cursor=page%2B%2F%3D%3F%26`,
       ]);
       if (json) {
         assertEquals(result.output.map((line) => JSON.parse(line)), [{
@@ -540,7 +657,7 @@ describe("schedule command", () => {
     });
   }
 
-  it("refuses an empty or whitespace-only run-summary cursor before making requests", async () => {
+  it("refuses an empty or whitespace-only runs cursor before making requests", async () => {
     for (const cursor of ["", "   "]) {
       await assertRejects(
         () => statusCommand("runs", [], { cursor }),
@@ -551,7 +668,7 @@ describe("schedule command", () => {
   });
 
   it("refuses a cursor outside the runs action", async () => {
-    for (const action of ["list", "run", "activate", "pause", "resume", "delete"]) {
+    for (const action of ["list", "get", "run", "activate", "pause", "resume", "delete"]) {
       await assertRejects(
         () => statusCommand(action, [], { cursor: "next-page" }),
         Error,
@@ -560,15 +677,15 @@ describe("schedule command", () => {
     }
   });
 
-  it("reports no recent agent runs", async () => {
+  it("reports no recent runs", async () => {
     const result = await statusCommand("runs", [
       { data: [stored], page_info: { next: null } },
       { data: [], page_info: { next: null } },
     ]);
-    assertEquals(result.output, ['No recent agent runs found for schedule "weekday-digest".']);
+    assertEquals(result.output, ['No recent runs found for schedule "weekday-digest".']);
   });
 
-  it("does not infer never ran from an empty agent summary page", async () => {
+  it("does not infer never ran from an empty run page", async () => {
     for (const next of [null, "next-page"]) {
       const result = await statusCommand("runs", [
         {
@@ -578,17 +695,17 @@ describe("schedule command", () => {
         { data: [], page_info: { next } },
       ]);
       assertEquals(result.output, [
-        'No recent agent runs found for schedule "weekday-digest".',
+        'No recent runs found for schedule "weekday-digest".',
         ...(next
           ? [
-            "More agent runs are available. Use --json to read the next cursor, then pass it with --cursor <value>.",
+            "More runs are available. Use --json to read the next cursor, then pass it with --cursor <value>.",
           ]
           : []),
       ]);
     }
   });
 
-  it("returns the original summary page in the JSON envelope", async () => {
+  it("returns the original project runs page in the JSON envelope", async () => {
     const page = {
       data: [{ run_id: runId, status: "completed", started_at: null, extra: "retained" }],
       page_info: { next: "next-page" },
@@ -799,7 +916,7 @@ describe("schedule command", () => {
   });
 
   it("requires a single schedule id for stored schedule commands", async () => {
-    for (const action of ["pause", "resume", "runs", "delete"]) {
+    for (const action of ["get", "pause", "resume", "runs", "delete"]) {
       for (
         const args of [
           { _: ["schedule", action] },
@@ -823,7 +940,7 @@ describe("schedule command", () => {
   it("lists stored schedule commands in schedule help", () => {
     assertEquals(
       scheduleHelp.usage,
-      "veryfront schedule <list|run|runs|activate|pause|resume|delete> [options]",
+      "veryfront schedule <list|get|run|runs|activate|pause|resume|delete> [options]",
     );
   });
 

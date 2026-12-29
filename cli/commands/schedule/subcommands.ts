@@ -1,5 +1,6 @@
 export const SCHEDULE_SUBCOMMANDS = [
   "list",
+  "get",
   "run",
   "runs",
   "activate",

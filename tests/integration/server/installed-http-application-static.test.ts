@@ -1,18 +1,10 @@
 import "#veryfront/schemas/_test-setup.ts";
-import {
-  assert,
-  assertEquals,
-  assertStringIncludes,
-} from "#veryfront/testing/assert.ts";
+import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { afterAll, beforeAll, describe, it } from "#veryfront/testing/bdd.ts";
 import { makeTempDir, withEnv } from "#veryfront/testing";
 import { createExecutorHttpApplicationRuntime } from "#veryfront/server/isolated-http/application-runtime.ts";
 import type { ExecutorHttpInstall } from "#veryfront/agent/hosted/executor-runtime-install-schema.ts";
-import {
-  mkdir,
-  remove,
-  writeTextFile,
-} from "#veryfront/testing/deno-compat.ts";
+import { mkdir, remove, writeTextFile } from "#veryfront/testing/deno-compat.ts";
 import { cleanupBundler } from "#veryfront/rendering/cleanup.ts";
 
 const origin = "https://installed.example.test";
@@ -123,5 +115,32 @@ describe("installed HTTP application static files", () => {
     const response = await runtime.handle(new Request(`${origin}/missing.txt`));
     assertEquals(response.status, 404);
     await response.arrayBuffer();
+  });
+
+  it("redirects GET and HEAD for /favicon.ico only when /favicon.svg exists", async () => {
+    const url = `${origin}/favicon.ico`;
+    const missing = await runtime.handle(new Request(url));
+    assertEquals(missing.status, 404);
+    assertEquals(missing.headers.get("location"), null);
+    await missing.arrayBuffer();
+
+    const svg = `${projectDir}/public/favicon.svg`;
+    await writeTextFile(svg, '<svg xmlns="http://www.w3.org/2000/svg"/>');
+    try {
+      for (const method of ["GET", "HEAD"]) {
+        const response = await runtime.handle(new Request(url, { method }));
+        assertEquals(response.status, 307);
+        assertEquals(response.headers.get("location"), `${origin}/favicon.svg`);
+        assertEquals(
+          response.headers.get("cache-control"),
+          "no-cache, no-store, must-revalidate",
+        );
+        assertEquals(response.headers.get("pragma"), "no-cache");
+        assertEquals(response.headers.get("expires"), "0");
+        assertEquals(await response.text(), "");
+      }
+    } finally {
+      await remove(svg);
+    }
   });
 });

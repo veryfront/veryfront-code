@@ -25118,6 +25118,19 @@ export interface components {
       kind: string;
       value: unknown;
     };
+    /** @description Opaque pagination cursors and the total number of matching rows across all pages. */
+    CountedPageInfo: {
+      /** @description Cursor pointing to the current page */
+      self: string | null;
+      /** @description First page cursor (always null for cursor-based pagination) */
+      first: null;
+      /** @description Cursor for the next page (null if no more pages) */
+      next: string | null;
+      /** @description Cursor for the previous page (null if on first page) */
+      prev: string | null;
+      /** @description Number of visible rows matching all filters across every page. */
+      total: number;
+    };
   };
   responses: {
     /** @description Rate limit exceeded. Retry after the number of seconds in the `Retry-After` header. */
@@ -77216,6 +77229,10 @@ export interface operations {
         limit?: number;
         /** @description Match the environment name exactly, including case. All matches are paginated. */
         name?: string;
+        /** @description Case-insensitive literal substring of the environment name or an attached domain. Intersects other filters. */
+        search?: string;
+        /** @description Filter by environment visibility: true for private, false for public. */
+        protected?: "true" | "false";
         /** @description Sort field: "name" or "updated_at". */
         sort_by?: "name" | "updated_at";
         /** @description Sort order: "asc" or "desc". */
@@ -77236,9 +77253,64 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
+          /**
+           * @example {
+           *       "data": [
+           *         {
+           *           "id": "00c9c35d-bd1f-425a-836a-536b21b0662f",
+           *           "project_id": "2b4c6d8e-1f3a-4b5c-8d9e-0a1b2c3d4e5f",
+           *           "name": "preview",
+           *           "protected": true,
+           *           "domains": [],
+           *           "domain_metadata": [],
+           *           "hostname": null,
+           *           "environment_variables": [
+           *             {
+           *               "id": "5c63a650-f740-435f-8ee8-c0d85b98cc55",
+           *               "key": "API_KEY",
+           *               "value": "********",
+           *               "has_value": true,
+           *               "secret": true
+           *             }
+           *           ],
+           *           "active_deployment": {
+           *             "id": "10ea54c3-fca5-443f-8f5c-b507cc85fd20",
+           *             "environment_id": "00c9c35d-bd1f-425a-836a-536b21b0662f",
+           *             "release_id": "6a788a7e-7dc5-419a-935d-240635c1567b",
+           *             "status": "deployed",
+           *             "created_at": "2026-02-18T09:10:00.000Z",
+           *             "updated_at": "2026-02-18T09:11:00.000Z"
+           *           },
+           *           "created_at": "2026-02-18T09:00:00.000Z",
+           *           "updated_at": "2026-02-18T09:05:00.000Z",
+           *           "deployment": {
+           *             "id": "10ea54c3-fca5-443f-8f5c-b507cc85fd20",
+           *             "created_at": "2026-02-18T09:10:00.000Z",
+           *             "updated_at": "2026-02-18T09:11:00.000Z",
+           *             "release": {
+           *               "id": "6a788a7e-7dc5-419a-935d-240635c1567b",
+           *               "name": "v1.2.4",
+           *               "export_status": "completed",
+           *               "build_status": "completed",
+           *               "deploy_status": "deployed",
+           *               "created_at": "2026-02-18T09:06:00.000Z",
+           *               "updated_at": "2026-02-18T09:11:00.000Z"
+           *             }
+           *           }
+           *         }
+           *       ],
+           *       "page_info": {
+           *         "self": null,
+           *         "first": null,
+           *         "next": null,
+           *         "prev": null,
+           *         "total": 1
+           *       }
+           *     }
+           */
           "application/json": {
             data: components["schemas"]["Environment"][];
-            page_info: components["schemas"]["PageInfo"];
+            page_info: components["schemas"]["CountedPageInfo"];
           };
         };
       };

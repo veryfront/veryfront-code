@@ -261,8 +261,10 @@ function createHandler(
   port: number,
   apiBasePath = "",
   logger?: Parameters<typeof createProxyHandler>[0]["logger"],
+  requireProfileRouting = false,
 ) {
   return createProxyHandler({
+    requireProfileRouting,
     config: {
       apiBaseUrl: `http://127.0.0.1:${port}${apiBasePath}`,
       apiClientId: "test-client",
@@ -451,6 +453,62 @@ describe("Proxy Handler", () => {
       assertEquals((await handler.processRequest(req)).error?.status, 302);
       assertEquals(reads, 2);
     } finally {
+      await handler.close();
+      await server.shutdown();
+    }
+  });
+
+  it("keeps a release and profile together through upgrade, rollback and access drift", async () => {
+    const previous = `sha256:${"a".repeat(64)}`;
+    const current = `sha256:${"b".repeat(64)}`;
+    const project = { id: "proj-123", slug: "my-project" };
+    const env = { id: "env-1", name: "production", domains: ["example.com"] };
+    let digest = previous;
+    let accessDrift = false;
+    let missingRouting = false;
+    const { server, port } = createMockServer((req: Request) => {
+      const { pathname } = new URL(req.url);
+      if (pathname === "/auth/token") return createTokenResponse();
+      const routing = pathname.startsWith("/projects/-/proxy-routing/");
+      const access = pathname.startsWith("/projects/-/proxy-access/");
+      if (routing && missingRouting) return createNotFoundResponse();
+      return Response.json({
+        ...project,
+        environments: [{
+          ...env,
+          id: access && accessDrift ? "env-other" : env.id,
+          protected: false,
+          active_release_id: digest === previous ? "rel-1" : "rel-2",
+          ...(routing && { active_framework_profile_digest: digest }),
+        }],
+      });
+    });
+    const handler = createHandler(port, "", undefined, true);
+    const unconfigured = createHandler(port);
+    try {
+      assertEquals(
+        (await unconfigured.processRequest(new Request("https://example.com/"))).error?.status,
+        503,
+      );
+      const request = (host: string) =>
+        handler.processRequest(new Request(`https://${host}/`, { headers: { host } }));
+      for (const profile of [previous, current, previous]) {
+        digest = profile;
+        handler.invalidateRoutingLookup({ projectId: project.id, projectSlug: project.slug });
+        for (const host of ["example.com", "my-project.production.veryfront.org", "example.com"]) {
+          const ctx = await request(host);
+          assertEquals(ctx.error, undefined);
+          assertEquals(ctx.releaseId, profile === previous ? "rel-1" : "rel-2");
+          assertEquals(ctx.frameworkProfileDigest, profile);
+        }
+      }
+      accessDrift = true;
+      assertEquals((await request("example.com")).error?.status, 503);
+      accessDrift = false;
+      missingRouting = true;
+      assertEquals((await request("example.com")).error?.status, 503);
+    } finally {
+      await unconfigured.close();
       await handler.close();
       await server.shutdown();
     }

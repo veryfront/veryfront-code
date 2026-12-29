@@ -535,5 +535,25 @@
     "digests": {
       "./integrations#IntegrationClient changed": "76d02d99bba5"
     }
+  },
+  {
+    "reason": "listEnvironments now requires page_info.total, returned by the API as the number of matching environments across all pages, and accepts optional search and protected filters. Four client factories reference the shared operations type; the shared components type gains CountedPageInfo.",
+    "migration": "Set page_info.total on each typed listEnvironments response fixture. Existing calls need no changes.",
+    "breaks": [
+      "./api/agents#createAgentsApi changed",
+      "./api/execution#createExecutionApi changed",
+      "./api/identity-access#createIdentityAccessApi changed",
+      "./api/runtime#createRuntimeApi changed",
+      "src/api/contract/api.generated#components changed",
+      "src/api/contract/api.generated#operations changed"
+    ],
+    "digests": {
+      "./api/agents#createAgentsApi changed": "9a8404702bac",
+      "./api/execution#createExecutionApi changed": "15dad27f9677",
+      "./api/identity-access#createIdentityAccessApi changed": "ef4486393a47",
+      "./api/runtime#createRuntimeApi changed": "c28b1c6e0851",
+      "src/api/contract/api.generated#components changed": "16a64c36c3b6",
+      "src/api/contract/api.generated#operations changed": "c89a007aa122"
+    }
   }
 ]

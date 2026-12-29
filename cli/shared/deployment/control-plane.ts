@@ -318,6 +318,7 @@ export async function* readEnvironments(
   name?: string,
   signal?: AbortSignal,
   search?: string,
+  isProtected?: boolean,
 ): AsyncIterable<WireEnvironment> {
   let cursor: string | null | undefined;
   do {
@@ -325,6 +326,7 @@ export async function* readEnvironments(
     const params: Record<string, string> = { limit: "100" };
     if (name !== undefined) params.name = name;
     if (search !== undefined) params.search = search;
+    if (isProtected !== undefined) params.protected = String(isProtected);
     if (cursor) params.cursor = cursor;
 
     const response = await client.get<ListEnvironmentsResponse>(

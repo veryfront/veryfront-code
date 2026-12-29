@@ -216,7 +216,7 @@ describe("integration CLI envelopes", () => {
           },
         }),
       Error,
-      "--connection",
+      "--connection is not supported by this integration operation. Supported subcommands: call, status, disconnect.",
     );
     assertEquals(resolutions, 0);
   });
@@ -602,6 +602,7 @@ describe("integration connection inventory output", () => {
   const connections = [
     {
       id: "connection-a",
+      display_name: "Personal GitHub",
       integration: "github",
       connection_generation_id: "generation-a",
       scope: "user",
@@ -609,6 +610,7 @@ describe("integration connection inventory output", () => {
     },
     {
       id: "connection-b",
+      display_name: null,
       integration: "github",
       connection_generation_id: "generation-b",
       scope: "project",
@@ -616,6 +618,7 @@ describe("integration connection inventory output", () => {
     },
     {
       id: "connection-c",
+      display_name: "Team\nGitHub\taccount",
       integration: "github",
       connection_generation_id: "generation-c",
       scope: "user",
@@ -624,9 +627,9 @@ describe("integration connection inventory output", () => {
   ] as const satisfies readonly IntegrationClientConnection[];
   const [first, second, third] = connections;
   const lines = [
-    "connection-a  user  connected  generation-a",
+    "connection-a  user  connected  generation-a  Personal GitHub",
     "connection-b  project  expired  generation-b",
-    "connection-c  user  disconnected  generation-c",
+    "connection-c  user  disconnected  generation-c  Team GitHub account",
   ] as const;
   const empty = "No connections found. Run veryfront integration connect github --project explicit";
   for (const json of [false, true]) {
@@ -786,6 +789,23 @@ describe("integration discovery output", () => {
       }
     });
   }
+  const catalogTools = [
+    {
+      id: tool.name,
+      name: "Get Current User",
+      description: tool.description,
+      requires_write: false,
+    },
+    {
+      id: "create_issue",
+      name: "Create Issue",
+      description: " Create\nissue\t ",
+      requires_write: true,
+    },
+    { id: "github__other", name: "Other", description: "" },
+    { name: "Unnamed ID", description: null, requires_write: false },
+    { description: "Missing identifier" },
+  ];
   function registerDiscoveryTests(json: boolean) {
     for (const subcommand of ["list", "tools"] as const) {
       for (const empty of [false, true]) {
@@ -889,8 +909,36 @@ describe("integration discovery output", () => {
         });
       }
     }
-    for (const kind of [undefined, "read", "write"]) {
-      it(`preserves the unconnected tools next step (json=${json}, kind=${kind})`, async () => {
+    const readRow = "github__get_current_user - Get the current user";
+    const writeRow = "github__create_issue - Create issue [write]";
+    const catalogCases = [
+      {
+        label: "all",
+        flags: {},
+        expectedTools: catalogTools,
+        rows: [readRow, writeRow, "github__other [unknown]", "Unnamed ID"],
+      },
+      {
+        label: "read",
+        flags: { kind: "read" },
+        expectedTools: [catalogTools[0], catalogTools[3]],
+        rows: [readRow, "Unnamed ID"],
+      },
+      {
+        label: "write",
+        flags: { kind: "write" },
+        expectedTools: [catalogTools[1]],
+        rows: [writeRow],
+      },
+      {
+        label: "no matching writes",
+        flags: { kind: "write", search: "user" },
+        expectedTools: [],
+        rows: ["No tools found."],
+      },
+    ];
+    for (const { label, flags, expectedTools, rows } of catalogCases) {
+      it(`renders unconnected catalog tools and next step (json=${json}, ${label})`, async () => {
         const output: string[] = [];
         const prior = console.log;
         console.log = (value) => output.push(String(value));
@@ -900,7 +948,7 @@ describe("integration discovery output", () => {
         try {
           await handleIntegrationCommand({
             _: ["integration", "tools", "github"],
-            ...(kind ? { kind } : {}),
+            ...flags,
           }, {
             resolveConfig: () =>
               Promise.resolve({
@@ -916,7 +964,7 @@ describe("integration discovery output", () => {
                 getIntegration: () =>
                   Promise.resolve({
                     credential_requirement: { mode: "oauth_connection" },
-                    tools: [tool],
+                    tools: catalogTools,
                   }),
               } as unknown as IntegrationClient),
             registerSignals: () => () => {},
@@ -929,17 +977,18 @@ describe("integration discovery output", () => {
                   {
                     success: true,
                     command: "integration",
-                    data: { tools: [], connected: false, catalog_tools: [tool], next_step: next },
+                    data: {
+                      tools: [],
+                      connected: false,
+                      catalog_tools: expectedTools,
+                      next_step: next,
+                    },
                   },
                   null,
                   2,
                 ),
               ]
-              : [
-                "No tools found.",
-                "Catalog tools are available. Use --json to inspect catalog_tools before connecting.",
-                next,
-              ],
+              : [...rows, next],
           );
         } finally {
           console.log = prior;
@@ -972,63 +1021,73 @@ describe("integration get output", () => {
   ];
   for (const json of [false, true]) {
     for (const { minimal, slug, hint } of cases) {
-      it(`summarizes catalog details (json=${json}, slug=${slug})`, async () => {
-        const details = minimal ? { name: "github", auth: {}, credential_requirement: {} } : {
-          name: "github",
-          description: " Browse\nrepositories\x07 ",
-          auth: {},
-          credential_requirement: {},
-          setup_guide: {
-            steps: [
-              { title: "Create\ta token", description: "Do not print full instructions" },
-              { title: "Configure\x1b[2J access", code: "Do not print code" },
-            ],
-          },
-          env_vars: [{ name: "GITHUB_TOKEN\n", required: true }],
-          tools: [{ name: "github__get_current_user" }, { name: "github__list_repos" }],
-        };
-        const output: string[] = [];
-        const prior = console.log;
-        let calls = 0;
-        console.log = (value) => output.push(String(value));
-        setJsonMode(json);
-        try {
-          await handleIntegrationCommand({ _: ["integration", "get", "github"] }, {
-            resolveConfig: () =>
-              Promise.resolve({
-                apiUrl: "https://api.example.test",
-                apiToken: "synthetic-token",
-                projectSlug: "example",
-              }),
-            createClient: () =>
-              Promise.resolve({
-                project: slug ? { slug } : undefined,
-                getIntegration: (target: string) => {
-                  assertEquals(target, "github");
-                  calls++;
-                  return Promise.resolve(details);
-                },
-              } as unknown as IntegrationClient),
-            registerSignals: () => () => {},
-          });
-          const text = minimal ? ["github", hint] : [
-            "github - Browse repositories",
-            "Setup:",
-            "1. Create a token",
-            "2. Configure [2J access",
-            "Environment variables: GITHUB_TOKEN",
-            hint,
-          ];
-          const expected = json
-            ? [JSON.stringify({ success: true, command: "integration", data: details }, null, 2)]
-            : text;
-          assertEquals(output, expected);
-          assertEquals(calls, 1);
-        } finally {
-          console.log = prior;
-          setJsonMode(false);
-        }
-      });
+      for (const mode of ["oauth_connection", "project_credentials", undefined]) {
+        it(`summarizes catalog details (json=${json}, slug=${slug}, mode=${mode})`, async () => {
+          const details = minimal
+            ? { name: "github", auth: {}, credential_requirement: { mode } }
+            : {
+              name: "github",
+              description: " Browse\nrepositories\x07 ",
+              auth: {},
+              credential_requirement: { mode },
+              setup_guide: {
+                steps: [
+                  { title: "Create\ta token", description: "Do not print full instructions" },
+                  { title: "Configure\x1b[2J access", code: "Do not print code" },
+                ],
+              },
+              env_vars: [{ name: "GITHUB_TOKEN\n", required: true }],
+              tools: [{ name: "github__get_current_user" }, { name: "github__list_repos" }],
+            };
+          const output: string[] = [];
+          const prior = console.log;
+          let calls = 0;
+          console.log = (value) => output.push(String(value));
+          setJsonMode(json);
+          try {
+            await handleIntegrationCommand({ _: ["integration", "get", "github"] }, {
+              resolveConfig: () =>
+                Promise.resolve({
+                  apiUrl: "https://api.example.test",
+                  apiToken: "synthetic-token",
+                  projectSlug: "example",
+                }),
+              createClient: () =>
+                Promise.resolve({
+                  project: slug ? { slug } : undefined,
+                  getIntegration: (target: string) => {
+                    assertEquals(target, "github");
+                    calls++;
+                    return Promise.resolve(details);
+                  },
+                } as unknown as IntegrationClient),
+              registerSignals: () => () => {},
+            });
+            const text = minimal ? ["github", hint] : [
+              "github - Browse repositories",
+              "Setup:",
+              "1. Create a token",
+              "2. Configure [2J access",
+              "Environment variables: GITHUB_TOKEN",
+              hint,
+            ];
+            if (mode === "oauth_connection") {
+              text.push(
+                "Connect: veryfront integration connect github" +
+                  (slug === "my-app" ? " --project my-app" : ""),
+              );
+            }
+            const expected = json
+              ? [JSON.stringify({ success: true, command: "integration", data: details }, null, 2)]
+              : text;
+            assertEquals(output, expected);
+            assertEquals(calls, 1);
+          } finally {
+            console.log = prior;
+            setJsonMode(false);
+          }
+        });
+      }
     }
   }
 });
@@ -1401,7 +1460,7 @@ describe("integration connection status filter", () => {
             subcommand,
             ...(subcommand === "list" ? [] : [target]),
             "--status",
-            "expired",
+            "connected",
           ]),
           {
             resolveConfig: () => {
@@ -1413,7 +1472,12 @@ describe("integration connection status filter", () => {
       );
       assertInstanceOf(error, VeryfrontError);
       assertEquals(error.slug, "invalid-argument");
-      assertEquals(error.message.includes("not supported by this integration operation"), true);
+      assertEquals(
+        error.message.includes(
+          "--status is not supported by this integration operation. Supported subcommands: connections.",
+        ),
+        true,
+      );
       assertEquals(calls, 0);
     });
   }

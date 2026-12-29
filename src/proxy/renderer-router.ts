@@ -172,7 +172,7 @@ function parseEnvironmentInteger(
   );
 }
 
-function normalizeFallbackUrl(value: unknown): string {
+export function normalizeRendererOrigin(value: unknown): string {
   if (
     typeof value !== "string" ||
     value.length === 0 ||
@@ -313,7 +313,7 @@ export class RendererRouter {
     options: RendererRouterOptions = {},
   ) {
     assertPlainOptions(options);
-    this.fallbackUrl = normalizeFallbackUrl(fallbackUrl);
+    this.fallbackUrl = normalizeRendererOrigin(fallbackUrl);
     this.refreshMs = resolveInteger(
       readOwnOption(options, "refreshMs"),
       DEFAULT_REFRESH_MS,

@@ -1,6 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertMatch, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { envHelp } from "../env/command-help.ts";
 import { integrationHelp } from "../integration/command-help.ts";
 import { INTEGRATION_SUBCOMMANDS } from "../integration/command.ts";
 import {
@@ -13,6 +14,46 @@ import {
 } from "./command.ts";
 
 describe("Completions Command", () => {
+  describe("integration file arguments", () => {
+    it("completes files before falling back to flags in bash", () => {
+      const branch = /integration\)(.*?) ;;/s.exec(generateBashCompletions())?.[1] ?? "";
+      const afterFlag =
+        branch.split('if [[ "${COMP_WORDS[COMP_CWORD-1]}" == --args-file ]]; then')[1] ?? "";
+      const action = afterFlag.split("fi\n")[0]!;
+      assertStringIncludes(action, 'compgen -f -- "${cur}"');
+      assertStringIncludes(action, 'COMPREPLY+=("$file")');
+      assertStringIncludes(action, "return");
+      assertStringIncludes(afterFlag, 'compgen -W "$subcommands');
+    });
+
+    it("declares a file action for --args-file in zsh", () => {
+      const branch = /integration\)(.*?) ;;/s.exec(generateZshCompletions())?.[1] ?? "";
+      assertMatch(branch, /--args-file\[[^\]\n]*\]:args-file:_files/);
+    });
+
+    it("requires a file argument for --args-file in fish", () => {
+      assertStringIncludes(
+        generateFishCompletions(),
+        "-n '__fish_seen_subcommand_from integration' -l 'args-file' -r -F",
+      );
+    });
+
+    it("derives file completion from the path placeholder", () => {
+      const option = integrationHelp.options!.find((option) =>
+        option.flag === "--args-file <path>"
+      )!;
+      const original = option.flag;
+      try {
+        option.flag = "--input-file <path>";
+        assertStringIncludes(generateBashCompletions(), "== --input-file ]]");
+        assertMatch(generateZshCompletions(), /--input-file\[[^\]\n]*\]:input-file:_files/);
+        assertStringIncludes(generateFishCompletions(), "-l 'input-file' -r -F");
+      } finally {
+        option.flag = original;
+      }
+    });
+  });
+
   describe("integration scope values", () => {
     it("offers only the declared values after --scope in bash", () => {
       const script = generateBashCompletions();
@@ -53,6 +94,31 @@ describe("Completions Command", () => {
           line.includes("__fish_seen_subcommand_from integration") && line.includes("-l 'kind'")
         ) ?? "";
       assertStringIncludes(line, " -r -f -a 'read write'");
+    });
+
+    it("offers only connected, expired and disconnected after --status in bash", () => {
+      const script = generateBashCompletions();
+      assertStringIncludes(
+        script,
+        'if [[ "${COMP_WORDS[COMP_CWORD-1]}" == --status ]]; then\n' +
+          '        COMPREPLY=( $(compgen -W "connected expired disconnected" -- "${cur}") )\n',
+      );
+      assertEquals(script.split("== --status ]]; then").length, 2);
+    });
+
+    it("declares a status value action in zsh", () => {
+      assertMatch(
+        generateZshCompletions(),
+        /--status\[[^\]\n]*\]:status:\(connected expired disconnected\)/,
+      );
+    });
+
+    it("requires a status argument and disables file candidates in fish", () => {
+      const line =
+        generateFishCompletions().split("\n").find((line) =>
+          line.includes("__fish_seen_subcommand_from integration") && line.includes("-l 'status'")
+        ) ?? "";
+      assertStringIncludes(line, " -r -f -a 'connected expired disconnected'");
     });
 
     it("offers no declared values after free-form integration flags", () => {
@@ -104,6 +170,83 @@ describe("Completions Command", () => {
         }
       } finally {
         option.flag = original;
+      }
+    });
+  });
+
+  describe("env sort values", () => {
+    const envFishLine = (flag: string) =>
+      generateFishCompletions().split("\n").find((line) =>
+        line.includes("__fish_seen_subcommand_from env") && line.includes(`-l '${flag}'`)
+      ) ?? "";
+
+    it("offers only key and updated after --sort in bash", () => {
+      const branch = /\n {4}env\)(.*?) ;;/s.exec(generateBashCompletions())?.[1] ?? "";
+      assertStringIncludes(
+        branch,
+        'if [[ "${COMP_WORDS[COMP_CWORD-1]}" == --sort ]]; then\n' +
+          '        COMPREPLY=( $(compgen -W "key updated" -- "${cur}") )\n' +
+          "        return\n",
+      );
+    });
+
+    it("declares a sort value action in zsh", () => {
+      const branch = /\n {8}env\)(.*?) ;;/s.exec(generateZshCompletions())?.[1] ?? "";
+      assertMatch(branch, /--sort\[[^\]\n]*\]:sort:\(key updated\)/);
+    });
+
+    it("requires a sort argument and disables file candidates in fish", () => {
+      assertStringIncludes(envFishLine("sort"), " -r -f -a 'key updated'");
+    });
+
+    it("offers no declared values after free-form env flags", () => {
+      const bash = /\n {4}env\)(.*?) ;;/s.exec(generateBashCompletions())?.[1] ?? "";
+      const zsh = /\n {8}env\)(.*?) ;;/s.exec(generateZshCompletions())?.[1] ?? "";
+      for (const flag of ["env", "environment", "keys", "search", "name", "project", "dir"]) {
+        assertEquals(bash.includes(`== --${flag} ]]`), false, flag);
+        assertMatch(zsh, new RegExp(`\\$'--${flag}\\[[^\\]\\n]*\\]'`));
+        assertEquals(envFishLine(flag).includes(" -r"), false, flag);
+        assertEquals(envFishLine(flag).includes(" -a '"), false, flag);
+      }
+    });
+
+    it("keeps placeholder flags of other commands without values", () => {
+      assertEquals(generateBashCompletions().includes("== --account ]]"), false);
+      assertMatch(generateZshCompletions(), /\$'--account\[[^\]\n]*\]'/);
+      assertEquals(generateZshCompletions().includes(":account:("), false);
+      assertEquals(generateFishCompletions().includes("-l 'account' -r"), false);
+    });
+
+    it("reads sort candidates from the env help declaration in every shell", () => {
+      const option = envHelp.options!.find((option) => option.flag.startsWith("--sort "))!;
+      const original = option.flag;
+      try {
+        option.flag = "--sort <oldest|newest>";
+        for (
+          const generate of [
+            generateBashCompletions,
+            generateZshCompletions,
+            generateFishCompletions,
+          ]
+        ) {
+          const script = generate();
+          assertStringIncludes(script, "oldest newest");
+          assertEquals(script.includes("key updated"), false);
+        }
+      } finally {
+        option.flag = original;
+      }
+    });
+
+    it("merges the candidates of a flag declared twice", () => {
+      const options = envHelp.options!;
+      options.push({ flag: "--sort <name|updated>", description: "Sort the list" });
+      try {
+        assertStringIncludes(generateBashCompletions(), 'compgen -W "key updated name"');
+        assertMatch(generateZshCompletions(), /--sort\[[^\]\n]*\]:sort:\(key updated name\)/);
+        assertStringIncludes(envFishLine("sort"), " -r -f -a 'key updated name'");
+      } finally {
+        options.pop();
       }
     });
   });
@@ -203,12 +346,14 @@ describe("Completions Command", () => {
       assertStringIncludes(branch, 'subcommands="list token vars"');
       assertStringIncludes(branch, 'compgen -W "$subcommands --env');
       assertStringIncludes(branch, "--search");
+      assertStringIncludes(branch, "--private");
+      assertStringIncludes(branch, "--public");
     });
 
     it("offers schedule actions only at the second argument", () => {
       const branch = /schedule\)(.*?) ;;/s.exec(generateBashCompletions())?.[1] ?? "";
       assertStringIncludes(branch, "if [[ $COMP_CWORD -eq 2 ]]");
-      assertStringIncludes(branch, 'subcommands="list run runs activate pause resume delete"');
+      assertStringIncludes(branch, 'subcommands="list get run runs activate pause resume delete"');
       assertStringIncludes(branch, 'compgen -W "$subcommands --input');
       assertStringIncludes(branch, "--cursor");
     });
@@ -265,12 +410,14 @@ describe("Completions Command", () => {
       assertStringIncludes(branch, `_arguments "1:subcommand:($subcommands)" '*:arg:()'`);
       assertStringIncludes(branch, "--env[");
       assertStringIncludes(branch, "--search[");
+      assertStringIncludes(branch, "--private[");
+      assertStringIncludes(branch, "--public[");
     });
 
     it("offers schedule actions only at the second argument", () => {
       const branch = /schedule\)(.*?) ;;/s.exec(generateZshCompletions())?.[1] ?? "";
       assertStringIncludes(branch, "if (( CURRENT == 2 ))");
-      assertStringIncludes(branch, 'subcommands="list run runs activate pause resume delete"');
+      assertStringIncludes(branch, 'subcommands="list get run runs activate pause resume delete"');
       assertStringIncludes(branch, `_arguments "1:subcommand:($subcommands)" '*:arg:()'`);
       assertStringIncludes(branch, "--input[");
       assertStringIncludes(branch, "--cursor[");
@@ -327,13 +474,15 @@ describe("Completions Command", () => {
       );
       assertStringIncludes(script, "-n '__fish_seen_subcommand_from env' -l 'env'");
       assertStringIncludes(script, "-n '__fish_seen_subcommand_from env' -l 'search'");
+      assertStringIncludes(script, "-n '__fish_seen_subcommand_from env' -l 'private'");
+      assertStringIncludes(script, "-n '__fish_seen_subcommand_from env' -l 'public'");
     });
 
     it("offers schedule actions only at the second argument", () => {
       const script = generateFishCompletions();
       assertStringIncludes(
         script,
-        "-n '__fish_seen_subcommand_from schedule; and test (count (commandline -opc)) -eq 2' -f -a 'list run runs activate pause resume delete'",
+        "-n '__fish_seen_subcommand_from schedule; and test (count (commandline -opc)) -eq 2' -f -a 'list get run runs activate pause resume delete'",
       );
       assertStringIncludes(script, "-n '__fish_seen_subcommand_from schedule' -l 'input'");
       assertStringIncludes(script, "-n '__fish_seen_subcommand_from schedule' -l 'cursor'");

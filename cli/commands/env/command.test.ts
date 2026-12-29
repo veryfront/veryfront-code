@@ -23,6 +23,23 @@ describe("veryfront env list", () => {
     assertEquals(result.success && result.data.name, "preview");
     assertEquals(parseEnvironmentListArgs(parseCliArgs(["env", "list", "--name"])).success, false);
   });
+
+  it("parses --private and --public and refuses both together", () => {
+    const privateOnly = parseEnvironmentListArgs(parseCliArgs(["env", "list", "--private"]));
+    assertEquals(privateOnly.success && privateOnly.data.private, true);
+    const publicOnly = parseEnvironmentListArgs(parseCliArgs(["env", "list", "--public"]));
+    assertEquals(publicOnly.success && publicOnly.data.public, true);
+    assertEquals(
+      parseEnvironmentListArgs(parseCliArgs(["env", "list", "--private", "--public"])).success,
+      false,
+    );
+  });
+
+  it("combines a visibility flag with --search", () => {
+    const parsed = parseCliArgs(["env", "list", "--public", "--search", "prev"]);
+    const result = parseEnvironmentListArgs(parsed);
+    assertEquals(result.success && result.data, { public: true, search: "prev" });
+  });
 });
 
 describe("veryfront env token", () => {

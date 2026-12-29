@@ -14,6 +14,7 @@ import {
  * - VERYFRONT_PROXY_API_CLIENT_ID: OAuth client ID
  * - VERYFRONT_PROXY_API_CLIENT_SECRET: OAuth client secret
  * - VERYFRONT_PROXY_API_BASE_URL: Veryfront API base URL
+ * - VERYFRONT_FRAMEWORK_POOLS: Host-provided JSON pairs of profile digest and renderer origin
  * - VERYFRONT_SERVER_URL: URL of the production server service
  * - VERYFRONT_PROXY_URL: Optional proxy bind URL (e.g. http://0.0.0.0:8080)
  * - LOCAL_PROJECTS: JSON map of slug → filesystem path (for dev)
@@ -86,6 +87,7 @@ import {
 } from "./shutdown-lifecycle.ts";
 import { proxyLogger, runWithProxyRequestContext } from "./logger.ts";
 import { getProxyFailureLogLevel } from "./log-noise.ts";
+import { createFrameworkPools, FrameworkPoolUnavailable } from "./framework-pools.ts";
 import { createRendererRouterFromEnvironment } from "./renderer-router.ts";
 import { DedicatedServerLookupUnavailable, ServerResolver } from "./server-resolver.ts";
 import {
@@ -228,6 +230,12 @@ const proxyHttpIsolation = await startProxyHttpIsolation({
   localProjects: config.localProjects ?? {},
 });
 
+const frameworkPools = createFrameworkPools(
+  getHostEnvExcludingEnvFile("VERYFRONT_FRAMEWORK_POOLS"),
+  dedicatedRoutingMode,
+  !!proxyHttpIsolation,
+);
+
 const { hostname: HOST, port: PORT } = resolveProxyBinding();
 const WS_CONNECT_TIMEOUT_MS = 30_000;
 // Timeout for forwarding requests to production server (SSR can take time on cold start)
@@ -308,6 +316,7 @@ const routingInvalidationLogger = {
     proxyLogger.error(msg, extra ?? {}, error),
 };
 const proxyHandler = createProxyHandler({
+  requireProfileRouting: frameworkPools.enabled,
   config,
   cache,
   logger: routingInvalidationLogger,
@@ -377,8 +386,10 @@ async function handleWebSocketUpgrade(req: Request, url: URL): Promise<HttpHandl
   const projectSlug = context.projectSlug;
 
   let dedicatedWebSocketUrl: string | null = null;
-  if (requireDedicatedRouting) {
-    try {
+  let poolOrigin: string | undefined;
+  try {
+    poolOrigin = await frameworkPools.resolve(context, (id) => serverResolver.resolve(id));
+    if (!poolOrigin && requireDedicatedRouting) {
       if (
         !hasDedicatedAssignmentContext(
           context.projectSlug,
@@ -389,12 +400,15 @@ async function handleWebSocketUpgrade(req: Request, url: URL): Promise<HttpHandl
         throw new DedicatedServerLookupUnavailable();
       }
       dedicatedWebSocketUrl = await serverResolver.resolve(context.environmentId);
-    } catch {
-      // Refuse before the WebSocket upgrade; never bridge an unknown assignment
-      // to the shared renderer or reveal the private control-plane error.
-      proxyLogger.warn("503 WebSocket dedicated assignment unavailable");
-      return createDedicatedRuntimeUnavailableResponse();
     }
+  } catch (error) {
+    if (error instanceof FrameworkPoolUnavailable) {
+      return jsonErrorResponse(503, { error: error.message });
+    }
+    // Refuse before the WebSocket upgrade; never bridge an unknown assignment
+    // to the shared renderer or reveal the private control-plane error.
+    proxyLogger.warn("503 WebSocket dedicated assignment unavailable");
+    return createDedicatedRuntimeUnavailableResponse();
   }
 
   const { url: targetUrl, headers: bridgeHeaders } = buildRendererBridgeRequest(
@@ -402,7 +416,7 @@ async function handleWebSocketUpgrade(req: Request, url: URL): Promise<HttpHandl
     url,
     context,
     websocketRendererOrigin(
-      PRODUCTION_SERVER_URL,
+      poolOrigin ?? PRODUCTION_SERVER_URL,
       dedicatedWebSocketUrl,
       requireDedicatedRouting,
     ),
@@ -598,6 +612,8 @@ function forwardToServer(req: Request, url: URL): Promise<Response> {
           ) {
             throw new DedicatedServerLookupUnavailable();
           }
+          // Resolve once, before any body is consumed. Retries stay on this profile.
+          const poolOrigin = await frameworkPools.resolve(ctx, (id) => serverResolver.resolve(id));
           let pinnedDedicatedUrl: string | null = null;
           if (proxyHttpIsolation) {
             const route = await proxyHttpIsolation.route(
@@ -627,7 +643,7 @@ function forwardToServer(req: Request, url: URL): Promise<Response> {
           let usedSharedServer = false;
           // Required dedicated routing pins the first assigned endpoint for this request. A
           // connection failure may retry that same endpoint, never shared code.
-          let skipDedicated = false;
+          let skipDedicated = poolOrigin !== undefined;
 
           for (let attempt = 0; attempt <= maxRetries; attempt++) {
             req.signal.throwIfAborted();
@@ -638,7 +654,7 @@ function forwardToServer(req: Request, url: URL): Promise<Response> {
                 () => serverResolver.resolve(ctx.environmentId),
               ));
             if (!dedicatedServerUrl) usedSharedServer = true;
-            const baseUrl = dedicatedServerUrl ??
+            const baseUrl = poolOrigin ?? dedicatedServerUrl ??
               rendererRouter?.resolve(ctx.projectSlug) ??
               PRODUCTION_SERVER_URL;
             // Collapse leading slashes to prevent protocol-relative URL interpretation (e.g. "//cms/..." → hostname "cms")
@@ -827,6 +843,10 @@ function forwardToServer(req: Request, url: URL): Promise<Response> {
     } catch (error) {
       if (req.signal.aborted) throw error;
       const ms = Math.round(performance.now() - startTime);
+      if (error instanceof FrameworkPoolUnavailable) {
+        lifecycle.end(503, error);
+        return withProxyTiming(jsonErrorResponse(503, { error: error.message }));
+      }
       if (error instanceof DedicatedServerLookupUnavailable) {
         proxyLogger.warn(`503 ${req.method} ${url.pathname}`, { ms });
         lifecycle.end(503, error);

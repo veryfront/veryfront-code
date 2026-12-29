@@ -1,7 +1,8 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertMatch, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { afterAll, beforeAll, describe, it } from "#veryfront/testing/bdd.ts";
 import { makeTempDir, withEnv } from "#veryfront/testing";
+import type { RuntimeAgentListResponse } from "#veryfront/channels/control-plane.ts";
 import { mkdir, remove, writeTextFile } from "#veryfront/testing/deno-compat.ts";
 import { createExecutorHttpApplicationRuntime } from "#veryfront/server/isolated-http/application-runtime.ts";
 import { createControlPlaneSignature } from "#veryfront/server/handlers/request/internal-agent-run.test-helpers.ts";
@@ -19,6 +20,8 @@ const configuration = {
 const url = new URL("https://other.example.test/api/control-plane/agents/list");
 
 describe("installed HTTP application project discovery", () => {
+  const { projectId, projectSlug, releaseId } = configuration;
+  const requestId = "discovery-request";
   let projectDir: string;
   let runtime: Awaited<ReturnType<typeof createExecutorHttpApplicationRuntime>>;
 
@@ -34,14 +37,19 @@ describe("installed HTTP application project discovery", () => {
       `${projectDir}/agents/guide.md`,
       "---\nname: Guide\n---\nGuide visitors.",
     );
+    // Display names sort in the opposite order to the agent IDs.
+    await writeTextFile(
+      `${projectDir}/agents/support.md`,
+      "---\nname: Assistant\n---\nAnswer support questions.",
+    );
     runtime = await withEnv({ PROXY_MODE: "0" }, () =>
       createExecutorHttpApplicationRuntime({
         installation: {
           version: 1,
           mode: "http",
           root: "project",
-          owner: { scopeKind: "project", projectId: configuration.projectId },
-          source: { type: "release", releaseId: configuration.releaseId },
+          owner: { scopeKind: "project", projectId },
+          source: { type: "release", releaseId },
           binding: {
             allocationId: "allocation-one",
             invocationId: "invocation-one",
@@ -69,17 +77,14 @@ describe("installed HTTP application project discovery", () => {
     }
   });
 
-  it("discovers only the installed project's release and agent", async () => {
-    const { projectId, projectSlug, releaseId } = configuration;
-    const requestId = "discovery-request";
-    const body = JSON.stringify({ requestId, projectId, surface: "studio" });
+  async function postAgentsList(body: string) {
     const { jws, publicKeyPem } = await createControlPlaneSignature(body, {
       audience: projectSlug,
       projectId,
       requestId,
       requestPath: url.pathname,
     });
-    const response = await withEnv(
+    return withEnv(
       { CHANNEL_DISPATCH_SIGNING_PUBLIC_KEY: publicKeyPem },
       () =>
         runtime.handle(
@@ -90,17 +95,47 @@ describe("installed HTTP application project discovery", () => {
           }),
         ),
     );
-    const result = await response.json();
+  }
+
+  it("lists the installed release's agents by name and reports discovery timing", async () => {
+    const response = await postAgentsList(
+      JSON.stringify({ requestId, projectId, surface: "studio" }),
+    );
     assertEquals(response.status, 200);
+    assertStringIncludes(response.headers.get("content-type") ?? "", "application/json");
+    assertMatch(
+      response.headers.get("Server-Timing") ?? "",
+      /(?:^|,\s*)discovery;dur=\d+\.\d{2}(?:,|$)/,
+    );
+    const result: RuntimeAgentListResponse = await response.json();
     assertEquals(Object.keys(result).sort(), ["agent_sharing_manifest", "agents"]);
+    assertEquals(
+      result.agents.map(({ id, name }) => ({ id, name })),
+      [{ id: "support", name: "Assistant" }, { id: "guide", name: "Guide" }],
+    );
     assertEquals(result.agent_sharing_manifest, {
       version: 1,
       project_id: projectId,
       release_id: releaseId,
-      agents: [{ id: "guide", source_path: "agents/guide.md", visibility: null, listed: true }],
+      agents: [
+        { id: "guide", source_path: "agents/guide.md", visibility: null, listed: true },
+        { id: "support", source_path: "agents/support.md", visibility: null, listed: true },
+      ],
     });
-    assertEquals(result.agents.map((agent: { id: string }) => agent.id), ["guide"]);
   });
+
+  for (
+    const [reason, body] of [
+      ["malformed JSON", "{"],
+      ["missing surface", JSON.stringify({ requestId, projectId })],
+    ] as const
+  ) {
+    it(`rejects a signed agents list request with ${reason}`, async () => {
+      const response = await postAgentsList(body);
+      assertEquals(response.status, 400);
+      assertEquals(await response.json(), { error: "Invalid internal agents request" });
+    });
+  }
 
   it("refuses GET on the discovery route", async () => {
     const response = await runtime.handle(new Request(url));
