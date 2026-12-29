@@ -508,6 +508,26 @@ function compileTypeScript(source, url) {
   }
 }
 
+// Node 22 cannot parse explicit resource management, and type stripping does not lower it.
+const USING_DECLARATION = /^\s*(?:await\s+)?using\s+[\w$]+\s*=/m;
+
+export function needsEsbuildLowering(source) {
+  return USING_DECLARATION.test(source);
+}
+
+function transformSyncWithEsbuild(source, filePath, loader) {
+  syncEsbuild ??= requireFromResolver("esbuild");
+  return syncEsbuild.transformSync(source, {
+    loader,
+    format: "esm",
+    sourcefile: filePath,
+    sourcemap: process.sourceMapsEnabled ? "inline" : false,
+    jsx: "automatic",
+    jsxImportSource: "react",
+    target: "node20",
+  }).code;
+}
+
 export function loadSync(url, context, nextLoad) {
   if (!url.startsWith("file://")) return nextLoad(url, context);
   const filePath = fileURLToPath(url);
@@ -515,22 +535,16 @@ export function loadSync(url, context, nextLoad) {
     return { shortCircuit: true, format: "json", source: readFileSync(filePath, "utf-8") };
   }
   if (filePath.endsWith(".ts") && !filePath.endsWith(".d.ts")) {
-    const source = compileTypeScript(readFileSync(filePath, "utf-8"), url);
+    const raw = readFileSync(filePath, "utf-8");
+    const source = needsEsbuildLowering(raw)
+      ? transformSyncWithEsbuild(raw, filePath, "ts")
+      : compileTypeScript(raw, url);
     return { shortCircuit: true, format: "module", source };
   }
   const loader = filePath.endsWith(".tsx") ? "tsx" : filePath.endsWith(".jsx") ? "jsx" : null;
   if (loader) {
-    syncEsbuild ??= requireFromResolver("esbuild");
-    const result = syncEsbuild.transformSync(readFileSync(filePath, "utf-8"), {
-      loader,
-      format: "esm",
-      sourcefile: filePath,
-      sourcemap: process.sourceMapsEnabled ? "inline" : false,
-      jsx: "automatic",
-      jsxImportSource: "react",
-      target: "node20",
-    });
-    return { shortCircuit: true, format: "module", source: result.code };
+    const source = transformSyncWithEsbuild(readFileSync(filePath, "utf-8"), filePath, loader);
+    return { shortCircuit: true, format: "module", source };
   }
   return nextLoad(url, context);
 }

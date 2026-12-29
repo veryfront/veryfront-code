@@ -145,11 +145,16 @@ it("transforms executor TypeScript without starting esbuild and retains the JSX 
   const typed = "export const value: number = 42;";
   const ts = join(dir, "enum.ts");
   const tsx = join(dir, "view.tsx");
+  const disposable = join(dir, "disposable.ts");
   const source = "enum Answer { Value = 42 }; export default Answer.Value;";
   try {
     await writeFile(plain, typed);
     await writeFile(ts, source);
     await writeFile(tsx, "export default <div />;");
+    await writeFile(
+      disposable,
+      "const log: string[] = [];\nexport async function run(): Promise<string[]> {\n  await using _res = { async [Symbol.asyncDispose]() { log.push(\"disposed\"); } };\n  return log;\n}\nexport const after = () => log.slice();",
+    );
     const resolver = fileURLToPath(new URL("../../node/resolver-sync.mjs", import.meta.url));
     const hooks = new URL("../../node/resolver-hooks.mjs", import.meta.url).href;
     const child = spawn("node", [
@@ -174,9 +179,14 @@ it("transforms executor TypeScript without starting esbuild and retains the JSX 
       const result = loadSync(ts, {}, () => { throw new Error("Unexpected fallback"); });
       const value = (await import(ts)).default;
       guard.deregister();
+      const using = pathToFileURL(${JSON.stringify(disposable)}).href;
+      const lowered = loadSync(using, {}, () => { throw new Error("Unexpected fallback"); });
+      const mod = await import(using);
+      await mod.run();
+      const disposed = mod.after();
       const view = loadSync(tsx, {}, () => { throw new Error("Unexpected fallback"); });
       console.log(JSON.stringify({
-        plain: stripped.source, format: result.format, source: result.source, value, jsxFormat: view.format
+        plain: stripped.source, loweredUsing: !/\\busing\\s/.test(lowered.source), disposed, format: result.format, source: result.source, value, jsxFormat: view.format
       }));`,
     ], { stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
@@ -194,6 +204,8 @@ it("transforms executor TypeScript without starting esbuild and retains the JSX 
     assertEquals(result.format, "module");
     assertEquals(result.value, 42);
     assertEquals(result.jsxFormat, "module");
+    assert(result.loweredUsing, "await using must be lowered for Node 22");
+    assertEquals(result.disposed, ["disposed"]);
     assert(!result.source.includes("enum Answer"));
     assert(result.source.includes("sourceMappingURL="));
   } finally {
