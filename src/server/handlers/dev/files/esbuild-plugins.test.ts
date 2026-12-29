@@ -1071,7 +1071,7 @@ describe(
         })],
       });
       const module = await import(
-        "data:text/javascript;base64," + btoa(result.outputFiles![0].text)
+        "data:text/javascript;base64," + btoa(result.outputFiles![0]!.text)
       );
       const computed = await module.load();
       assertEquals(module.store === computed.store, true);

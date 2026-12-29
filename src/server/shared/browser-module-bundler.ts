@@ -1,4 +1,7 @@
-import { createBrowserImportPatternResolver } from "./browser-import-patterns.ts";
+import {
+  BrowserModuleEncodingError,
+  createBrowserImportPatternResolver,
+} from "./browser-import-patterns.ts";
 import { preserveBrowserComputedImports } from "./browser-module-computed-imports.ts";
 import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/dependency-snapshot.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
@@ -130,14 +133,20 @@ export class BrowserModuleDependencySnapshotError extends Error {
   }
 }
 
-function createIgnoreCSSImportsPlugin(): Plugin {
+function createIgnoreCSSImportsPlugin(
+  resolveComputedImport: (specifier: string) => string | undefined,
+): Plugin {
   return {
     name: "veryfront-ignore-css-imports",
     setup(build: PluginBuild) {
-      build.onResolve({ filter: /\.css(?:\?.*)?$/ }, (args: OnResolveArgs) => ({
-        path: args.path,
-        namespace: "veryfront-empty-css",
-      }));
+      build.onResolve(
+        { filter: /(?:\.css(?:\?.*)?$|^veryfront-computed:)/ },
+        (args: OnResolveArgs) => {
+          const path = resolveComputedImport(args.path) ?? args.path;
+          if (!/\.css(?:\?.*)?$/.test(path)) return undefined;
+          return { path, namespace: "veryfront-empty-css" };
+        },
+      );
       build.onLoad({ filter: /.*/, namespace: "veryfront-empty-css" }, (_args: OnLoadArgs) => ({
         contents: "",
         loader: "js",
@@ -269,7 +278,9 @@ function decodeBrowserModuleSource(bytes: Uint8Array): string {
   try {
     return apply(decodeUtf8, strictUtf8Decoder, [bytes]) as string;
   } catch (cause) {
-    throw new TypeError("Browser module source must contain valid UTF-8", { cause });
+    throw new BrowserModuleEncodingError("Browser module source must contain valid UTF-8", {
+      cause,
+    });
   }
 }
 
@@ -439,9 +450,11 @@ function createTrackingAdapter(
         }
         throw error;
       }
+      // Every successful read consumes the budget, even when decoding rejects
+      // a candidate that discovery can ignore as a non-script.
+      aggregateInputBytes += admitted.byteLength;
       const content = decode(admitted.bytes);
       throwIfAborted(signal);
-      aggregateInputBytes += admitted.byteLength;
       contentsByPath?.set(path, content);
       return content;
     });
@@ -1020,7 +1033,7 @@ export function bundleBrowserModuleWithMetadata(
               sourcefile: getSafeBrowserModuleIdentity(absPath, options.projectDir),
             },
             plugins: [
-              createIgnoreCSSImportsPlugin(),
+              createIgnoreCSSImportsPlugin(computedImports.resolveComputedImport),
               createRelativeFsPlugin(options.projectDir, tracked.adapter, {
                 enforceBrowserBoundaries: true,
                 readBrowserModule: tracked.readSource,

@@ -2,7 +2,10 @@ import "#veryfront/transforms/plugins/__tests__/code-parser-setup.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { createBrowserImportPatternResolver } from "./browser-import-patterns.ts";
+import {
+  BrowserModuleEncodingError,
+  createBrowserImportPatternResolver,
+} from "./browser-import-patterns.ts";
 
 describe("browser import patterns", () => {
   it("does not read extensionless files outside the requested pattern", async () => {
@@ -26,6 +29,36 @@ describe("browser import patterns", () => {
       { specifier: "../widgets/Map.js", path: "../widgets/Map.ts" },
     ]);
     assertEquals(reads, ["/project/widgets/Map.ts"]);
+  });
+
+  it("only treats encoding failures as non-script candidates", async () => {
+    const adapter = createMockAdapter();
+    adapter.fs.files.set("/project/widgets/plain", "export default 1;");
+    for (
+      const error of [
+        new BrowserModuleEncodingError("encoding"),
+        new Error("filesystem"),
+        new RangeError("budget"),
+        new TypeError("reader"),
+      ]
+    ) {
+      const resolve = createBrowserImportPatternResolver(
+        "/project/app/page.ts",
+        "/project",
+        adapter,
+        () => Promise.reject(error),
+        () => {},
+      );
+      if (error instanceof BrowserModuleEncodingError) {
+        assertEquals(await resolve(["../widgets/", ""]), []);
+      } else {
+        await assertRejects(
+          () => resolve(["../widgets/", ""]),
+          error.constructor as typeof Error,
+          error.message,
+        );
+      }
+    }
   });
 
   it("keeps extensionless scripts whose addresses match the requested pattern", async () => {

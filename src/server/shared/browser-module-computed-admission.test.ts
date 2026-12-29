@@ -2,10 +2,11 @@ import "#veryfront/schemas/_test-setup.ts";
 import "#veryfront/transforms/plugins/__tests__/code-parser-setup.ts";
 import { collectBrowserModules } from "../../modules/server/browser-modules.ts";
 import { stop } from "#veryfront/platform/compat/esbuild.ts";
-import { assertEquals } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterAll, describe, it } from "#veryfront/testing/bdd.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import {
+  BrowserModuleBundleError,
   bundleBrowserModuleWithMetadata,
   validateBrowserModuleBundle,
 } from "./browser-module-bundler.ts";
@@ -31,6 +32,59 @@ async function collect(
 
 describe("computed import release admission", () => {
   afterAll(stop);
+  for (
+    const expression of ["import(`./themes/${name}.css`)", 'require("./themes/" + name + ".css")']
+  ) {
+    it(`preserves empty CSS modules for ${expression}`, async () => {
+      const adapter = createMockAdapter();
+      const projectDir = "/computed-css";
+      const entry = `${projectDir}/entry.ts`;
+      adapter.fs.files.set(entry, `"use client"; export const load = name => ${expression};`);
+      adapter.fs.files.set(`${projectDir}/themes/plain.css`, "body { color: red; }");
+      const bundle = await bundleBrowserModuleWithMetadata(entry, { adapter, projectDir });
+      const module = await import("data:text/javascript;base64," + btoa(bundle.source));
+      const stylesheet = await module.load("plain");
+      assertEquals(Object.keys(stylesheet.default ?? stylesheet), []);
+    });
+  }
+  it("ignores binary extensionless candidates beside open-ended script imports", async () => {
+    const adapter = createMockAdapter();
+    const projectDir = "/computed-binary";
+    const entry = `${projectDir}/entry.ts`;
+    adapter.fs.files.set(
+      entry,
+      '"use client"; export const load = name => import(`./widgets/${name}`);',
+    );
+    adapter.fs.files.set(`${projectDir}/widgets/Map.ts`, 'export const marker = "MAP";');
+    adapter.fs.byteFiles.set(`${projectDir}/widgets/Binary`, new Uint8Array([0xff]));
+    const bundle = await bundleBrowserModuleWithMetadata(entry, { adapter, projectDir });
+    const module = await import("data:text/javascript;base64," + btoa(bundle.source));
+    assertEquals((await module.load("Map.ts")).marker, "MAP");
+    assertEquals(bundle.dependencies.some(({ path }) => path.endsWith("/Binary")), false);
+  });
+  it("charges ignored binary candidates against the aggregate input limit", async () => {
+    const adapter = createMockAdapter();
+    const projectDir = "/computed-budget";
+    const entry = `${projectDir}/entry.ts`;
+    adapter.fs.files.set(
+      entry,
+      '"use client"; export const load = name => import(`./widgets/${name}`);',
+    );
+    for (const name of ["BinaryA", "BinaryB", "BinaryC"]) {
+      adapter.fs.byteFiles.set(`${projectDir}/widgets/${name}`, new Uint8Array(512).fill(0xff));
+    }
+    const error = await assertRejects(
+      () =>
+        bundleBrowserModuleWithMetadata(entry, {
+          adapter,
+          projectDir,
+          importMapJson: "{}",
+          limits: { maxAggregateInputBytes: 1024 },
+        }),
+      BrowserModuleBundleError,
+    );
+    assertEquals((error as BrowserModuleBundleError).kind, "limit");
+  });
   it("rebuilds exact computed targets after a deferred module becomes browser-safe", async () => {
     const adapter = createMockAdapter();
     const projectDir = "/computed-release";

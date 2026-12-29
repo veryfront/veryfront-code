@@ -17,6 +17,9 @@ import { normalizeExtension } from "#veryfront/transforms/import-rewriter/url-bu
 import { inspectBrowserModuleBoundary } from "./browser-module-boundary.ts";
 import type { ResolveBrowserImportPattern } from "./browser-module-computed-imports.ts";
 
+/** A bounded discovery read succeeded, but its bytes are not script text. */
+export class BrowserModuleEncodingError extends TypeError {}
+
 function matchesPattern(parts: string[], specifier: string): boolean {
   const prefix = parts[0];
   if (prefix === undefined || !specifier.startsWith(prefix)) return false;
@@ -123,7 +126,13 @@ async function isScriptTarget(
 ): Promise<boolean> {
   if (/\.(?:[cm]?[jt]sx?)$/.test(path)) return true;
   if (/\.[^/]+$/.test(path)) return false;
-  const source = await readSource(path);
+  let source: string;
+  try {
+    source = await readSource(path);
+  } catch (error) {
+    if (error instanceof BrowserModuleEncodingError) return false;
+    throw error;
+  }
   return (await inspectBrowserModuleBoundary(source, path))?.kind !== "parse-error";
 }
 
