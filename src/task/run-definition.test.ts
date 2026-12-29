@@ -46,14 +46,10 @@ describe("captured task lifecycle settlement", () => {
           },
         },
       });
-      assertEquals(
-        events,
-        outcome === "rejected"
-          ? []
-          : outcome === "cancelled"
-          ? ["started"]
-          : ["started", outcome === "valid"],
-      );
+      let expectedEvents: unknown[] = ["started", outcome === "valid"];
+      if (outcome === "rejected") expectedEvents = [];
+      if (outcome === "cancelled") expectedEvents = ["started"];
+      assertEquals(events, expectedEvents);
       if (outcome !== "cancelled") assertEquals(result.success, outcome === "valid");
     });
   }
