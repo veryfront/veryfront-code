@@ -434,7 +434,7 @@ describe("HTMLGenerator helpers", () => {
         readFile: async (path) => path.endsWith("/app/page.tsx") ? "'use client';" : "",
       }).generateFullHTML(createHTMLContext({
         html:
-          '<!DOCTYPE html><html lang="de"><head></head><body class="own"><main>Hello</main></body></html>',
+          '<!DOCTYPE html><html lang="de"><head><meta name="robots" content="all"/></head><body class="own"><main>Hello</main></body></html>',
         nestedLayouts: [{ kind: "tsx", path: layout, componentPath: layout }],
         options: {
           props: { greeting: "hello" },
@@ -444,6 +444,7 @@ describe("HTMLGenerator helpers", () => {
 
       assertStringIncludes(html, '<body class="own"><script id="veryfront-hydration-data"');
       assertStringIncludes(html, '<div id="veryfront-page-island"><main>Hello</main></div>');
+      assertStringIncludes(html, '<meta data-vf-shell-head="true" name="robots" content="all"/>');
       const payload = /<script id="veryfront-hydration-data"[^>]*>([\s\S]*?)<\/script>/.exec(html)
         ?.[1];
       assertExists(payload);

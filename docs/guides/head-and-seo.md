@@ -43,6 +43,10 @@ The `Head` component renders its children into the document's `<head>`. When mul
 
 So you can define defaults in a layout and override the single-valued ones per page.
 
+`.tsx` and `.jsx` files set head tags with `Head`. A `metadata` or `generateMetadata` export in these
+files has no effect, and the server log names each file that has one. In MDX files, use
+[frontmatter](#mdx-frontmatter).
+
 Children may be grouped in a fragment (`<>…</>`) or produced with `.map()`; both are treated the same as direct children.
 
 ## Open Graph
