@@ -97,6 +97,7 @@ import {
   MAX_WORKER_MODULE_SOURCE_BYTES,
   type PreparedWorkerModule,
 } from "#veryfront/security/sandbox/worker-types.ts";
+import { deniesUnlistedImports } from "#veryfront/security/project-execution.ts";
 import { isExplicitHostProjectCodeExecutionAllowed } from "#veryfront/security/project-locality.ts";
 import {
   isIsolatedApiPreparationSupported,
@@ -356,6 +357,7 @@ function prepareWorkerModule(
         );
       }
 
+      const acceptVariableKeys = deniesUnlistedImports();
       try {
         const source = await getProjectBuildLimiter().run(
           buildProjectKey(projectDir),
@@ -370,6 +372,7 @@ function prepareWorkerModule(
               frameworkLinkage: "worker",
               inertComponentImports: kind === "data",
               workerRender: kind === "render" || kind === "component",
+              acceptVariableKeys,
               ...render,
             }),
         );
@@ -383,6 +386,7 @@ function prepareWorkerModule(
         return Object.freeze({
           source,
           sha256: await computeHash(source),
+          ...(acceptVariableKeys ? { runsIn: "project-process" as const } : {}),
         });
       } catch (error: unknown) {
         if (error instanceof ProjectBuildLimitError || error instanceof PreparedHandlerSizeError) {
@@ -981,6 +985,18 @@ async function canonicalDirectGraphPath(path: string): Promise<string | null> {
 }
 
 /**
+ * Whether a file is the project's own source and not an installed package,
+ * also when a link inside the project leads to the package.
+ */
+async function isProjectOwnFile(
+  sourceSnapshot: ProjectSourceSnapshot,
+  path: string,
+): Promise<boolean> {
+  const { logicalPath, readPath } = await sourceSnapshot.read(path);
+  return ![logicalPath, readPath].some((file) => /(^|[\\/])node_modules[\\/]/i.test(file));
+}
+
+/**
  * Whether a bundled file may be a CommonJS dependency, where a top-level
  * `return` is legal: a `.cjs` file, or a `.js` file under `node_modules`. A
  * route and every other project module is ESM and must parse as one.
@@ -1552,6 +1568,7 @@ function createImportMapPlugin(options: {
   denoImports: DenoImportMap;
   workerImportMap: DenoImportMap | null;
   analyze: SourceAnalyzer;
+  acceptVariableKeys: boolean;
   config?: VeryfrontConfig;
   /** Resolve a mapping onto React as an import of its own, for the renderer's React. */
   linksReact?: boolean;
@@ -1564,6 +1581,7 @@ function createImportMapPlugin(options: {
     denoImports,
     workerImportMap,
     analyze,
+    acceptVariableKeys,
     config,
     linksReact = false,
   } = options;
@@ -1692,6 +1710,7 @@ function createImportMapPlugin(options: {
           allowedHosts,
           analyze,
           workerImportMap,
+          acceptVariableKeys,
         }),
       );
     },
@@ -1706,6 +1725,7 @@ function createNamespaceOnLoadHandler(options: {
   allowedHosts: string[];
   analyze: SourceAnalyzer;
   workerImportMap: DenoImportMap | null;
+  acceptVariableKeys: boolean;
 }) {
   const {
     sourceSnapshot,
@@ -1715,6 +1735,7 @@ function createNamespaceOnLoadHandler(options: {
     allowedHosts,
     analyze,
     workerImportMap,
+    acceptVariableKeys,
   } = options;
 
   return wrapWithCurrentContext(async (args: { path: string }) => {
@@ -1734,6 +1755,8 @@ function createNamespaceOnLoadHandler(options: {
           commonJS: mayBeCommonJSDependency(filePath),
           path: projectModuleLabel(filePath, projectDir),
           analyze,
+          acceptVariableKeys: acceptVariableKeys &&
+            await isProjectOwnFile(sourceSnapshot, filePath),
         });
         await validateBundledLocalWorkerEntries({
           sourceSnapshot,
@@ -2295,6 +2318,7 @@ function createProjectAliasPlugin(
   allowedHosts: string[],
   workerImportMap: DenoImportMap | null,
   analyze: SourceAnalyzer,
+  acceptVariableKeys: boolean,
 ): Plugin {
   const projectRoot = pathHelper.resolve(projectDir);
 
@@ -2330,6 +2354,7 @@ function createProjectAliasPlugin(
           allowedHosts,
           analyze,
           workerImportMap,
+          acceptVariableKeys,
         }),
       );
     },
@@ -2344,6 +2369,7 @@ function createAdapterResolvePlugin(
   allowedHosts: string[],
   workerImportMap: DenoImportMap | null,
   analyze: SourceAnalyzer,
+  acceptVariableKeys: boolean,
 ): Plugin {
   return {
     name: "vf-adapter-resolve",
@@ -2395,6 +2421,7 @@ function createAdapterResolvePlugin(
           allowedHosts,
           analyze,
           workerImportMap,
+          acceptVariableKeys,
         }),
       );
     },
@@ -2435,6 +2462,7 @@ function createProjectBoundaryPlugin(
   allowedHosts: string[],
   workerImportMap: DenoImportMap | null,
   analyze: SourceAnalyzer,
+  acceptVariableKeys: boolean,
 ): Plugin {
   return {
     name: "vf-project-boundary",
@@ -2449,6 +2477,8 @@ function createProjectBoundaryPlugin(
               commonJS: mayBeCommonJSDependency(source.logicalPath),
               path: projectModuleLabel(source.logicalPath, projectDir),
               analyze,
+              acceptVariableKeys: acceptVariableKeys &&
+                await isProjectOwnFile(sourceSnapshot, source.logicalPath),
             });
             await validateBundledLocalWorkerEntries({
               sourceSnapshot,
@@ -2650,6 +2680,11 @@ function buildTranspiledModuleSourceUncached(options: {
   /** The package map to build with instead of the project's `package.json`. */
   renderDependencies?: Readonly<Record<string, string>>;
   renderClientBoundaries?: boolean;
+  /**
+   * The build runs only in a process of the project's own, so its own files may
+   * read a variable key such as `texts[key]`. A host build refuses the option.
+   */
+  acceptVariableKeys?: boolean;
 }, projectSource: ProjectSourceSnapshot): Promise<string> {
   const {
     projectDir,
@@ -2664,6 +2699,10 @@ function buildTranspiledModuleSourceUncached(options: {
     renderStylesheets = [],
     renderDependencies,
   } = options;
+  const acceptVariableKeys = options.acceptVariableKeys === true;
+  if (acceptVariableKeys && frameworkLinkage !== "worker") {
+    throw new TypeError("A module for a process of its project cannot be loaded by the server");
+  }
   // The bundler resolves a relative entry `sourcefile` against the entry's
   // `resolveDir`, so a relative module path ("app/page.tsx") would claim to
   // live at "app/app/page.tsx" and its relative imports would resolve one
@@ -2740,6 +2779,8 @@ function buildTranspiledModuleSourceUncached(options: {
         commonJS: mayBeCommonJSDependency(resolvedPath),
         path: projectModuleLabel(resolvedPath, projectDir),
         analyze,
+        acceptVariableKeys: acceptVariableKeys &&
+          await isProjectOwnFile(sourceSnapshot, resolvedPath),
       });
       await validateBundledLocalWorkerEntries({
         sourceSnapshot,
@@ -2928,6 +2969,7 @@ function buildTranspiledModuleSourceUncached(options: {
             denoImports,
             workerImportMap,
             analyze,
+            acceptVariableKeys,
             config,
             linksReact: workerRender,
           }),
@@ -2938,6 +2980,7 @@ function buildTranspiledModuleSourceUncached(options: {
             allowedHosts,
             workerImportMap,
             analyze,
+            acceptVariableKeys,
           ),
           createAdapterResolvePlugin(
             sourceSnapshot,
@@ -2946,6 +2989,7 @@ function buildTranspiledModuleSourceUncached(options: {
             allowedHosts,
             workerImportMap,
             analyze,
+            acceptVariableKeys,
           ),
           // Before the remote import plugin, which would otherwise fetch an
           // esm.sh package and run the capability analysis on third-party code.
@@ -2978,6 +3022,7 @@ function buildTranspiledModuleSourceUncached(options: {
             allowedHosts,
             workerImportMap,
             analyze,
+            acceptVariableKeys,
           ),
         ],
         // A data build reads which deferred imports its data functions use
@@ -3303,6 +3348,7 @@ function buildTranspiledModuleSource(
         ? "rsc-boundaries"
         : "plain-render",
       suppliedDependenciesKey(options.renderDependencies),
+      options.acceptVariableKeys === true ? "variable-keys" : "checked-keys",
     ]
     : undefined;
   return reuseTranspiledModuleSource(

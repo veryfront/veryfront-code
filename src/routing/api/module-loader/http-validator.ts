@@ -190,6 +190,11 @@ export interface HTTPImportValidationOptions extends SourceParseOptions {
   /** The module's path or URL, named in a rejection so the reader can find it. */
   readonly path?: string;
   /**
+   * Accept reads such as `texts[key]`. Only for a project's own file in a build
+   * that runs in the project's process. Absent refuses them.
+   */
+  readonly acceptVariableKeys?: boolean;
+  /**
    * Where the analysis runs. A server build passes its project-scoped worker
    * analyzer so the analysis cannot block the request event loop. Defaults to
    * analyzing in-process.
@@ -256,7 +261,9 @@ export async function validateHTTPImports(
       `[API] handler build failed: ${workerViolationDetail(workerViolation)}.`,
     );
   }
-  if (analysis.hasDynamicCodeGeneration) {
+  const acceptsVariableKeys = options.acceptVariableKeys === true &&
+    analysis.onlyReadsVariableKeys;
+  if (analysis.hasDynamicCodeGeneration && !acceptsVariableKeys) {
     throw createApiImportRejection(
       dynamicCodeGenerationMessage(analysis.unresolvedComputedRead, options.path),
     );
