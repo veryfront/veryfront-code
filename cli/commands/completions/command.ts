@@ -57,7 +57,8 @@ function declaredFlagValues(
   if (!VALUE_COMPLETION_COMMANDS.has(cmd.name)) return values;
   for (const option of cmd.options ?? []) {
     if (option.subcommands && !option.subcommands.includes(subcommand ?? "")) continue;
-    const match = /^--([\w-]+) <(path|file|[\w-]+(?:\|[\w-]+)+)>$/.exec(option.flag);
+    const longFlag = option.flag.split(",").at(-1)!.trim();
+    const match = /^--([\w-]+) <(path|file|[\w-]+(?:\|[\w-]+)+)>$/.exec(longFlag);
     if (!match) continue;
     const flag = match[1]!;
     const argument = match[2]!;
