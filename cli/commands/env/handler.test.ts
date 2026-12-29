@@ -213,6 +213,47 @@ describe("veryfront env list", () => {
     }
   }
 
+  for (const flags of [[], ["--sort", "updated"]]) {
+    it(`shows UTC update times when available (${flags.join(" ") || "default order"})`, async () => {
+      const records = [
+        { ...environments[1]!, updated_at: "2026-12-28T13:00:00.123456Z" },
+        { ...environments[0]!, updated_at: "2026-12-27T09:00:00.000Z" },
+        { id: "env-3", name: "legacy", protected: false },
+        { id: "env-4", name: "unrecorded", protected: false, updated_at: null },
+      ];
+      const { listDependencies } = mockList(records);
+      const args = ["env", "list", ...flags];
+      setJsonMode(false);
+      const human = await captureConsole(() =>
+        handleEnvCommand(parseCliArgs(args), listDependencies)
+      );
+      assertEquals(human, {
+        stdout: [
+          "staging  env-2  no active deployment  updated 2026-12-28T13:00:00.123456Z",
+          "production  env-1  app.example.test  release release-1  shop.example.test, custom.example.test  updated 2026-12-27T09:00:00.000Z",
+          "legacy  env-3  no active deployment",
+          "unrecorded  env-4  no active deployment",
+        ],
+        stderr: [],
+      });
+
+      setJsonMode(true);
+      try {
+        const json = await captureConsole(() =>
+          handleEnvCommand(parseCliArgs([...args, "--json"]), listDependencies)
+        );
+        assertEquals(json.stderr, []);
+        assertEquals(JSON.parse(json.stdout.join("\n")), {
+          success: true,
+          command: "env",
+          data: { environments: records },
+        });
+      } finally {
+        setJsonMode(false);
+      }
+    });
+  }
+
   it("rejects unknown, missing and empty sort before config or HTTP", async () => {
     for (const flags of [["--sort", "created"], ["--sort"], ["--sort", ""], ["--sort="]]) {
       const { calls, listDependencies } = mockList(environments);
