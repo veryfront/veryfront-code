@@ -1,4 +1,5 @@
 import { resolve } from "#veryfront/extensions/contracts.ts";
+import { loadDefaultCodeParser } from "#veryfront/extensions/parser/defaults.ts";
 import type { ASTNode, CodeParser, NodePath } from "#veryfront/extensions/parser/index.ts";
 import { relative } from "#veryfront/compat/path/index.ts";
 import {
@@ -39,7 +40,14 @@ export async function preserveBrowserComputedImports(
   onPattern?: () => void,
 ): Promise<string> {
   if (!source.includes("import") && !source.includes("require")) return source;
-  const parser = resolve<CodeParser>("CodeParser");
+  let parser = resolve<CodeParser>("CodeParser");
+  if (source.includes("require") && !parser.isUnboundCommonJsCall) {
+    const fallback = await loadDefaultCodeParser();
+    if (!fallback?.isUnboundCommonJsCall) {
+      throw new Error("CodeParser cannot analyze CommonJS bindings");
+    }
+    parser = fallback;
+  }
   const ast = await parser.parse({ code: source, filePath });
   const patterns: Array<{
     start: number;
@@ -124,21 +132,31 @@ export async function preserveBrowserComputedImports(
     }
     return undefined;
   };
-  const visit = ({ node }: NodePath): void => {
+  const branches = (node: ASTNode): ASTNode[] => {
+    node = unwrap(node);
+    return node.type === "ConditionalExpression"
+      ? [...branches(node.consequent as ASTNode), ...branches(node.alternate as ASTNode)]
+      : [node];
+  };
+  const importCall = (path: NodePath) => {
+    const { node } = path;
     const callee = node.callee as ASTNode | undefined;
     const commonJS = callee?.type === "Identifier" && callee.name === "require";
+    if (commonJS && !parser.isUnboundCommonJsCall?.(path)) return;
     if (node.type === "CallExpression" && callee?.type !== "Import" && !commonJS) return;
     const args = node.arguments as ASTNode[] | undefined;
     if (commonJS && args?.length !== 1) return;
     const argument = node.type === "ImportExpression" ? node.source as ASTNode : args?.[0];
     const options = node.type === "ImportExpression" ? node.options as ASTNode : args?.[1];
+    const start = callee?.start ?? node.start;
+    const end = callee?.end ?? (start === undefined ? undefined : start + 6);
+    return { commonJS, argument, options, start, end };
+  };
+  const visit = (path: NodePath): void => {
+    const call = importCall(path);
+    if (!call) return;
+    const { commonJS, argument, options, start, end } = call;
     const attributes = options ? attributeLiteral(options) : undefined;
-    const branches = (node: ASTNode): ASTNode[] => {
-      node = unwrap(node);
-      return node.type === "ConditionalExpression"
-        ? [...branches(node.consequent as ASTNode), ...branches(node.alternate as ASTNode)]
-        : [node];
-    };
     const parts = argument
       ? branches(argument).map(patternParts).filter((part): part is string[] => !!part)
       : [];
@@ -146,8 +164,6 @@ export async function preserveBrowserComputedImports(
       if (argument) branches(argument).forEach(trackPattern);
       return;
     }
-    const start = callee?.start ?? node.start;
-    const end = callee?.end ?? (start === undefined ? undefined : start + 6);
     if (
       resolvePattern && (!options || attributes) && start !== undefined && end !== undefined &&
       parts.some((part) => part.length > 1 && /^\.\.?\//.test(part[0] ?? ""))

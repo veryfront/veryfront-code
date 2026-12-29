@@ -1,4 +1,6 @@
 import "#veryfront/transforms/plugins/__tests__/code-parser-setup.ts";
+import { register, resolve } from "#veryfront/extensions/contracts.ts";
+import type { CodeParser } from "#veryfront/extensions/parser/index.ts";
 import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { preserveBrowserComputedImports } from "./browser-module-computed-imports.ts";
@@ -11,6 +13,66 @@ describe("browser computed imports", () => {
       await preserveBrowserComputedImports(source, "/project/app/page.ts", "/project"),
       source,
     );
+  });
+
+  it("leaves locally bound require calls and their arguments unchanged", async () => {
+    for (
+      const source of [
+        'const load = (require, name) => require("./texts/" + name + ".txt");',
+        "function load(name) { const require = path => path; return require(`./texts/${name}.txt`); }",
+        'import require from "loader"; const load = name => require(`./texts/${name}.txt`);',
+        "function load(name) { return require(`./texts/${name}.txt`); function require(path) { return path; } }",
+        "const load = ({require}, name) => require(`./texts/${name}.txt`);",
+      ]
+    ) {
+      let discoveries = 0;
+      let notifications = 0;
+      assertEquals(
+        await preserveBrowserComputedImports(
+          source,
+          "/project/app/page.ts",
+          "/project",
+          undefined,
+          () => {
+            discoveries++;
+            return Promise.resolve([{ specifier: "./texts/a.txt", path: "computed:a" }]);
+          },
+          () => notifications++,
+        ),
+        source,
+      );
+      assertEquals(discoveries, 0);
+      assertEquals(notifications, 0);
+    }
+  });
+
+  it("uses a capable first-party parser for legacy parser contracts", async () => {
+    const parser = resolve<CodeParser>("CodeParser");
+    const legacy = Object.create(parser) as CodeParser;
+    legacy.isUnboundCommonJsCall = undefined;
+    register("CodeParser", legacy);
+    try {
+      let discoveries = 0;
+      const output = await preserveBrowserComputedImports(
+        "const load = name => require(`./texts/${name}.txt`);",
+        "/project/app/page.ts",
+        "/project",
+        undefined,
+        () => {
+          discoveries++;
+          return Promise.resolve([{ specifier: "./texts/a.txt", path: "computed:a" }]);
+        },
+      );
+      assertEquals(discoveries, 1);
+      assertStringIncludes(output, 'require("computed:a")');
+      const local = "const load = (require, name) => require(`./texts/${name}.txt`);";
+      assertEquals(
+        await preserveBrowserComputedImports(local, "/project/app/page.ts", "/project"),
+        local,
+      );
+    } finally {
+      register("CodeParser", parser);
+    }
   });
 
   it("reports relative patterns even when esbuild retains their asset loaders", async () => {

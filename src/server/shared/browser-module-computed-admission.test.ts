@@ -5,7 +5,10 @@ import { stop } from "#veryfront/platform/compat/esbuild.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { afterAll, describe, it } from "#veryfront/testing/bdd.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
-import { bundleBrowserModuleWithMetadata } from "./browser-module-bundler.ts";
+import {
+  bundleBrowserModuleWithMetadata,
+  validateBrowserModuleBundle,
+} from "./browser-module-bundler.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 
 async function collect(
@@ -28,6 +31,24 @@ async function collect(
 
 describe("computed import release admission", () => {
   afterAll(stop);
+  it("rebuilds exact computed targets after a deferred module becomes browser-safe", async () => {
+    const adapter = createMockAdapter();
+    const projectDir = "/computed-release";
+    const entry = `${projectDir}/app/page.ts`;
+    const target = `${projectDir}/widgets/Map.ts`;
+    adapter.fs.files.set(
+      entry,
+      '"use client"; export const load = name => require("../widgets/" + name + ".ts");',
+    );
+    adapter.fs.files.set(target, '"use server"; export const marker = "PRIVATE";');
+    const bundle = await bundleBrowserModuleWithMetadata(entry, { adapter, projectDir });
+    assertEquals(bundle.dependencies.some(({ path }) => path === target), false);
+    adapter.fs.files.set(target, 'export const marker = "PUBLIC";');
+    assertEquals(await validateBrowserModuleBundle(bundle, { adapter, projectDir }), false);
+    const rebuilt = await bundleBrowserModuleWithMetadata(entry, { adapter, projectDir });
+    const module = await import("data:text/javascript;base64," + btoa(rebuilt.source));
+    assertEquals(module.load("Map").marker, "PUBLIC");
+  });
   it("admits fixed-prefix App Router computed targets in frozen releases", async () => {
     for (const rscEnabled of [false, true]) {
       const modules = await collect(

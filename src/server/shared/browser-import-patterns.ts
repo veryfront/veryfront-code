@@ -148,7 +148,6 @@ export function createBrowserImportPatternResolver(
     const recursive = !exact || prefix === folder ||
       parts.slice(1).some((part) => part.includes("/"));
     for await (const path of listFiles(root, projectDir, adapter, chargeProbe, recursive)) {
-      if (!exact && !await isScriptTarget(path, readSource)) continue;
       const name = relative(root, path).replaceAll("\\", "/");
       const specifier = folder + name;
       const address = exact || matchesPattern(parts, specifier)
@@ -156,6 +155,7 @@ export function createBrowserImportPatternResolver(
         : normalizeExtension(specifier);
       if (
         !matchesPattern(parts, address) ||
+        (!exact && !await isScriptTarget(path, readSource)) ||
         !await admittedTarget(path, projectDir, readSource, config, deferServerOnly)
       ) continue;
       // Prefer a file whose authored extension matches the address.

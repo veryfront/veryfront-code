@@ -863,6 +863,9 @@ function createComputedImportTransformer(
     transform,
     assetPatterns,
     hasPatterns: () => patterns,
+    markDeferred: () => {
+      patterns = true;
+    },
     resolveComputedImport: (specifier: string) => computedTargets.get(specifier),
   };
 }
@@ -1021,6 +1024,8 @@ export function bundleBrowserModuleWithMetadata(
               createRelativeFsPlugin(options.projectDir, tracked.adapter, {
                 enforceBrowserBoundaries: true,
                 readBrowserModule: tracked.readSource,
+                readBrowserMetadata: tracked.readMetadataSource,
+                onDeferredBrowserModule: computedImports.markDeferred,
                 transformBrowserModule: computedImports.transform,
                 readBrowserFile: tracked.readBytes,
                 resolveComputedImport: computedImports.resolveComputedImport,

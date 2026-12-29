@@ -84,6 +84,10 @@ export interface RelativeFsPluginOptions {
    * supplied, the read itself replaces mutable directory-walk admission.
    */
   readBrowserModule?: (path: string) => Promise<string>;
+  /** Inspect candidates without admitting them as release dependencies. */
+  readBrowserMetadata?: (path: string) => Promise<string>;
+  /** Notify the bundle cache when a computed target becomes a throwing stub. */
+  onDeferredBrowserModule?: () => void;
   /** Transform admitted browser source before bundling. */
   transformBrowserModule?: (source: string, path: string) => Promise<string>;
   /** The same authority for files that needn't be text. */
@@ -326,9 +330,11 @@ export function createRelativeFsPlugin(
                       };
                     }
                   }
+                  const deferred = Boolean(computedPath && await needsDeferredBoundary(f));
+                  if (deferred) options.onDeferredBrowserModule?.();
                   return {
                     path: getProjectModuleIdentity(projectDir, f),
-                    namespace: computedPath ? COMPUTED_PROJECT_FS_NAMESPACE : PROJECT_FS_NAMESPACE,
+                    namespace: deferred ? COMPUTED_PROJECT_FS_NAMESPACE : PROJECT_FS_NAMESPACE,
                     pluginData: { absolutePath: f } satisfies ProjectFsPluginData,
                   };
                 }
@@ -343,6 +349,21 @@ export function createRelativeFsPlugin(
           return undefined;
         }),
       );
+
+      // Only rejected computed targets need a separate throwing module. Browser-safe
+      // targets keep one identity, including when a static import also reaches them.
+      async function needsDeferredBoundary(filePath: string): Promise<boolean> {
+        if (JSON_PATH_PATTERN.test(filePath)) return false;
+        if (
+          !LOADABLE_PATH_PATTERN.test(filePath) &&
+          getLoaderForOtherFile({ path: filePath } as OnLoadArgs) !== "js"
+        ) return false;
+        const reader = options.readBrowserMetadata ?? options.readBrowserModule;
+        const contents = reader ? await reader(filePath) : await adapter.fs.readFile(filePath);
+        const violation = await inspectBrowserModuleBoundary(contents, filePath);
+        return violation?.kind !== "parse-error" &&
+          Boolean(violation || await hasServerOnlyMarker(contents, filePath));
+      }
 
       async function loadModule(
         filePath: string,
@@ -384,8 +405,11 @@ export function createRelativeFsPlugin(
         }
         try {
           if (readFile) return { contents: await readFile(filePath) };
-          const contents = enforceBrowserBoundaries && options.readBrowserModule
-            ? await options.readBrowserModule(filePath)
+          const reader = deferServerOnly
+            ? options.readBrowserMetadata ?? options.readBrowserModule
+            : options.readBrowserModule;
+          const contents = enforceBrowserBoundaries && reader
+            ? await reader(filePath)
             : await adapter.fs.readFile(filePath);
           if (enforceBrowserBoundaries && !JSON_PATH_PATTERN.test(filePath)) {
             try {

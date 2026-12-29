@@ -1048,6 +1048,37 @@ describe(
       assertEquals(output.includes(marker), false);
     });
 
+    it("shares browser-safe module instances across static and computed imports", async () => {
+      const adapter = createMockAdapter();
+      const projectDir = "/module-identity";
+      const dependencyPath = `${projectDir}/store.js`;
+      adapter.fs.files.set(dependencyPath, "export const store = {}; export const state = [];");
+      const { build } = await import("veryfront/extensions/bundler");
+      const result = await build({
+        bundle: true,
+        write: false,
+        format: "esm",
+        platform: "browser",
+        stdin: {
+          contents:
+            'import { store, state } from "./store.js"; export { store, state }; export const load = () => import("veryfront-computed:store");',
+          loader: "js",
+          sourcefile: "entry.js",
+        },
+        plugins: [createRelativeFsPlugin(projectDir, adapter, {
+          enforceBrowserBoundaries: true,
+          resolveComputedImport: () => dependencyPath,
+        })],
+      });
+      const module = await import(
+        "data:text/javascript;base64," + btoa(result.outputFiles![0].text)
+      );
+      const computed = await module.load();
+      assertEquals(module.store === computed.store, true);
+      module.state.push("shared");
+      assertEquals(computed.state, ["shared"]);
+    });
+
     it("keeps static dependency boundaries when a computed import shares the target", async () => {
       const marker = "STATIC_SERVER_DEPENDENCY_MARKER";
       const { errors, output } = await bundleClientDependency(

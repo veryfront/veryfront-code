@@ -5,6 +5,44 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { createBrowserImportPatternResolver } from "./browser-import-patterns.ts";
 
 describe("browser import patterns", () => {
+  it("does not read extensionless files outside the requested pattern", async () => {
+    const adapter = createMockAdapter();
+    adapter.fs.files.set("/project/widgets/Map.ts", "export default 1;");
+    adapter.fs.byteFiles.set("/project/widgets/Binary", new Uint8Array([0xff]));
+    const reads: string[] = [];
+    const resolve = createBrowserImportPatternResolver(
+      "/project/app/page.ts",
+      "/project",
+      adapter,
+      async (path) => {
+        reads.push(path);
+        return new TextDecoder("utf-8", { fatal: true }).decode(
+          await adapter.fs.readFileBytes!(path),
+        );
+      },
+      () => {},
+    );
+    assertEquals(await resolve(["../widgets/", ".js"]), [
+      { specifier: "../widgets/Map.js", path: "../widgets/Map.ts" },
+    ]);
+    assertEquals(reads, ["/project/widgets/Map.ts"]);
+  });
+
+  it("keeps extensionless scripts whose addresses match the requested pattern", async () => {
+    const adapter = createMockAdapter();
+    adapter.fs.files.set("/project/widgets/plain", "export default 1;");
+    const resolve = createBrowserImportPatternResolver(
+      "/project/app/page.ts",
+      "/project",
+      adapter,
+      (path) => adapter.fs.readFile(path),
+      () => {},
+    );
+    assertEquals(await resolve(["../widgets/pl", ""]), [
+      { specifier: "../widgets/plain", path: "../widgets/plain" },
+    ]);
+  });
+
   it("matches virtual script addresses and excludes server-only targets", async () => {
     const adapter = createMockAdapter();
     for (
