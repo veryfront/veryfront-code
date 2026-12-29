@@ -149,10 +149,12 @@ The task rows below describe runtimes with task schema validation. Older runtime
 | An agent's final text does not parse or validate against `outputSchema`               | Fails. The run stores no partial output. A run that stops at its step limit completes only with a valid structured result; otherwise it fails with `error.code: "agent-step-budget-exhausted"`.  |
 | Submitted eval `input` violates `inputSchema`                                         | Fails before evaluation with `error.code: "INPUT_VALIDATION_FAILED"`, structured validation errors, and `output: null`.                                                                          |
 
-An agent's raw JSON Schema `outputSchema` that the registered validator fails
-to compile fails the run before the model is called. A missing compiler or a compilation failure raises
-`OUTPUT_VALIDATION_FAILED` with `error.details.reason: "schema_uncompilable"`.
-No provider call is made and no unvalidated output is returned.
+Direct agent `generate()` and `stream()` calls reject a raw JSON Schema `outputSchema`
+before calling the model when the registered validator has no compiler or compilation throws.
+The thrown error has `code: "OUTPUT_VALIDATION_FAILED"` and
+`detail.reason: "schema_uncompilable"`. No provider call is made and no unvalidated
+output is returned. Hosted agent responses and stored workflow step errors can normalize
+this setup error; they do not guarantee the same code and detail.
 
 Older warning-phase task runtimes record a mismatch in `metadata.schema_violation`
 without failing the run. A recorded mismatch has this shape. A run

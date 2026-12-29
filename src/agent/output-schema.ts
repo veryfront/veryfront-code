@@ -43,8 +43,8 @@ const RESPONSE_FORMAT_NAME = "response";
 export interface ResolvedAgentOutputSchema {
   readonly responseFormat: RuntimeResponseFormat;
   /**
-   * `enforced` when `parseOutput` validates against the schema. `schema_uncompilable` when the
-   * legacy parser reports an uncompilable raw JSON Schema. Resolution now rejects such schemas
+   * `enforced` when `parseOutput` validates against the schema. The `schema_uncompilable`
+   * member is retained for type compatibility only; resolution rejects unusable schemas
    * before calling the model.
    */
   readonly enforcement: "enforced" | "schema_uncompilable";
@@ -145,12 +145,15 @@ export function resolveAgentOutputSchema(
     let validate: ReturnType<typeof tryCompileJsonSchemaValidator>;
     try {
       validate = tryCompileJsonSchemaValidator(jsonSchema);
-    } catch {
-      validate = undefined;
+    } catch (cause) {
+      throw new UncompilableOutputSchemaValidationError(
+        `Agent "${agentId}" outputSchema compilation failed`,
+        { cause },
+      );
     }
     if (!validate) {
       throw new UncompilableOutputSchemaValidationError(
-        `Agent "${agentId}" outputSchema could not be compiled`,
+        `Agent "${agentId}" outputSchema has no JSON Schema compiler`,
       );
     }
     return {

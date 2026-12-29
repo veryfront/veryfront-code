@@ -12,8 +12,9 @@ Agents now reject a raw `outputSchema` before calling the model when the registe
 validator has no JSON Schema compiler or compilation throws. The error code is
 `OUTPUT_VALIDATION_FAILED` with `detail.reason: "schema_uncompilable"`. Install a
 validator with JSON Schema compilation support or use a materialized schema.
-Workflow workers preserve this code and reason. Compilable schemas keep their
-existing behavior.
+Direct `generate()` and `stream()` calls expose this code and reason. Workflow
+worker transport preserves them, but stored workflow step errors and hosted agent
+responses can normalize setup errors. Compilable schemas keep their existing behavior.
 
 The API terminal writer enforces `OUTPUT_SCHEMA_IDENTITY_MISMATCH` when a
 successful task or workflow response omits or changes its pinned output schema

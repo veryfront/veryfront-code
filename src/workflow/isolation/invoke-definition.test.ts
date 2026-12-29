@@ -711,10 +711,17 @@ describe("errors in messages", () => {
   });
 
   it("keeps an uncompilable output schema failure across a worker boundary", () => {
-    const error = roundTrip(new UncompilableOutputSchemaValidationError("cannot compile"));
+    const error = roundTrip(
+      new UncompilableOutputSchemaValidationError("cannot compile", {
+        cause: new Error("unsupported keyword"),
+      }),
+    );
     assert(error instanceof OutputSchemaValidationError);
     assertEquals(error.code, "OUTPUT_VALIDATION_FAILED");
-    assertEquals(error.detail, { reason: "schema_uncompilable", errors: [] });
+    assert(error.cause instanceof Error);
+    assertEquals(error.cause.message, "unsupported keyword");
+    assertEquals(Reflect.get(error.detail, "reason"), "schema_uncompilable");
+    assertEquals(error.detail.errors, []);
   });
 
   it("keeps small fields beside one that is too large", () => {

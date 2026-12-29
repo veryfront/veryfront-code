@@ -2,6 +2,7 @@ import { parseExecutorDataEvent } from "./streaming/executor-data-schema.ts";
 import { readStructuredAgentOutput } from "./output-schema.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import {
+  assert,
   assertEquals,
   assertExists,
   assertRejects,
@@ -24,6 +25,7 @@ import type { BaseAgentResponse } from "./types.ts";
 import { agentRegistry } from "./composition/index.ts";
 import { agent } from "./factory.ts";
 import { resolveAgentOutputSchema } from "./output-schema.ts";
+import { UncompilableOutputSchemaValidationError } from "#veryfront/schemas/validation-errors.ts";
 
 const getTemperatureSchema = defineSchema((v) => v.object({ city: v.string(), tempC: v.number() }));
 
@@ -161,13 +163,24 @@ describe("agent output schema", () => {
                 required: ["headline"],
               },
               "news",
-            )
-          );
-          assertEquals("code" in error ? error.code : undefined, "OUTPUT_VALIDATION_FAILED");
-          assertEquals("detail" in error ? error.detail : undefined, {
+            ), UncompilableOutputSchemaValidationError);
+          assert(error instanceof UncompilableOutputSchemaValidationError);
+          assertEquals(error.code, "OUTPUT_VALIDATION_FAILED");
+          assertEquals(error.detail, {
             reason: "schema_uncompilable",
             errors: [],
           });
+          if (compiler === "throws") {
+            assert(error.cause instanceof Error);
+            assertEquals(
+              error.cause.message,
+              "The registered SchemaValidator failed to compile JSON Schema",
+            );
+            assert(error.cause.cause instanceof Error);
+            assertEquals(error.cause.cause.message, "unsupported schema");
+          } else {
+            assertStringIncludes(error.message, "no JSON Schema compiler");
+          }
         } finally {
           reset();
           register<SchemaValidator>("SchemaValidator", createZodAdapter());
@@ -214,8 +227,9 @@ describe("agent output schema", () => {
           resolveModelTransport: () => Promise.resolve({ model }),
         });
         const error = await assertRejects(() => news[method]({ input: "Headline?" }));
-        assertEquals("code" in error ? error.code : undefined, "OUTPUT_VALIDATION_FAILED");
-        assertEquals("detail" in error ? error.detail : undefined, {
+        assert(error instanceof UncompilableOutputSchemaValidationError);
+        assertEquals(error.code, "OUTPUT_VALIDATION_FAILED");
+        assertEquals(error.detail, {
           reason: "schema_uncompilable",
           errors: [],
         });

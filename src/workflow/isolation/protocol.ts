@@ -548,6 +548,7 @@ function encodeError(thrown: unknown, causes: number): ProjectErrorMessage {
   if (error instanceof OutputSchemaValidationError) {
     return {
       ...message,
+      ...encodeCause(error.cause, causes),
       outputErrors: error.detail.errors,
       ...(error instanceof UncompilableOutputSchemaValidationError
         ? { outputSchemaUncompilable: true }
@@ -595,7 +596,7 @@ function createError(message: ProjectErrorMessage): Error {
   const outputErrors = readSchemaValidationErrors(message.outputErrors);
   if (outputErrors) {
     if (message.outputSchemaUncompilable === true) {
-      return new UncompilableOutputSchemaValidationError(message.message);
+      return new UncompilableOutputSchemaValidationError(message.message, { cause });
     }
     return new OutputSchemaValidationError(message.message, outputErrors);
   }

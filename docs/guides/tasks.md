@@ -230,7 +230,7 @@ Invalid input fails before `run()` starts. Invalid output fails before successfu
 | Config-only run (no `input`) whose `config` violates `inputSchema`                             | Fails before `run()` with `INPUT_VALIDATION_FAILED` and `output: null`.                                                                                           |
 | `run()` returns a value that violates `outputSchema`                                           | Fails with `OUTPUT_VALIDATION_FAILED` and `output: null`.                                                                                                         |
 | A raw JSON Schema that no registered validator can compile, or an output validator that throws | Fails with the input or output validation code and `error.details.reason: "schema_uncompilable"`.                                                                 |
-| The execution result lacks the admitted output schema identity                                 | Fails with `OUTPUT_SCHEMA_IDENTITY_MISMATCH`, `output: null`, and diagnostics in `error.detail`.                                                                  |
+| The execution result lacks the admitted output schema identity                                 | Fails with `OUTPUT_SCHEMA_IDENTITY_MISMATCH`, `output: null`, and diagnostics in `error.details`.                                                                 |
 
 When submitted `input` is valid, `run.input` keeps the submitted value and
 `ctx.input` receives the parsed value, with schema defaults and transforms

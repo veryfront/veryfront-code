@@ -39,8 +39,9 @@ export class OutputSchemaValidationError extends Error {
 export class UncompilableOutputSchemaValidationError extends OutputSchemaValidationError {
   override readonly detail: { errors: SchemaValidationError[]; reason: "schema_uncompilable" };
 
-  constructor(message: string) {
+  constructor(message: string, options?: ErrorOptions) {
     super(message, []);
+    if (options && "cause" in options) this.cause = options.cause;
     this.detail = { errors: [], reason: "schema_uncompilable" };
   }
 }
