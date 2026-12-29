@@ -421,6 +421,7 @@ export async function handleIntegrationCommand(
       result = {
         ...toolListing,
         tools: toolListing.tools.filter((tool) => markers.get(tool.name) === selectedMarker),
+        ...(unclassifiedCount > 0 ? { excluded_unclassified: unclassifiedCount } : {}),
       };
     }
     if (isJsonMode()) await outputJson(createSuccessEnvelope("integration", result));
