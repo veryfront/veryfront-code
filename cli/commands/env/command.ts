@@ -294,7 +294,7 @@ export async function setEnvironmentVariable(
   return { key: options.key, environment_id: environment.id };
 }
 
-const getRenameVariableArgsSchema = defineSchema((v) =>
+const getExistingVariableArgsSchema = defineSchema((v) =>
   v.object({
     environment: v.string().min(1),
     projectReference: v.string().min(1).optional(),
@@ -304,6 +304,69 @@ const getRenameVariableArgsSchema = defineSchema((v) =>
       (key) => key.trim().length > 0 && key !== "." && key !== "..",
       "Provide the existing variable key",
     ),
+  })
+);
+
+type ExistingVariableOptions = InferSchema<ReturnType<typeof getExistingVariableArgsSchema>>;
+
+const existingVariableArgs = {
+  environment: CommonArgs.env,
+  projectReference: CommonArgs.projectSlug,
+  projectDir: CommonArgs.projectDir,
+  key: { keys: [], type: "string" as const, positional: 2 },
+};
+
+export const parseGetVariableArgs = createArgParser(
+  lazySchema(getExistingVariableArgsSchema),
+  existingVariableArgs,
+  { rejectUnknown: true },
+);
+
+// Only expose the REST mask and the documented metadata, even if the API adds fields.
+const getMaskedVariableSchema = defineSchema((v) =>
+  v.object({
+    key: v.string(),
+    has_value: v.boolean(),
+    value: v.literal("********"),
+    created_at: v.string().datetime().optional(),
+    updated_at: v.string().datetime().optional(),
+  }).strip()
+);
+
+type VariableDependencies = Pick<EnvironmentWriteDependencies, "resolveConfig" | "transport">;
+
+async function resolveExistingVariable(
+  options: ExistingVariableOptions,
+  dependencies: VariableDependencies,
+) {
+  const { targetConfig, projectReference } = await resolveEnvironmentTarget(options, dependencies);
+  const client = createApiClient(targetConfig, dependencies.transport);
+  const environment = await resolveVariableEnvironment(
+    client,
+    projectReference,
+    options.environment,
+  );
+  const path = `/projects/${projectReference}/environments/${environment.id}/variables/${
+    encodeURIComponent(options.key)
+  }`;
+  return { client, path, environment };
+}
+
+export async function getEnvironmentVariable(
+  options: ExistingVariableOptions,
+  dependencies: VariableDependencies = {},
+) {
+  const { client, path } = await resolveExistingVariable(options, dependencies);
+  const response = await client.get<unknown>(path);
+  const result = getMaskedVariableSchema().safeParse(response);
+  if (!result.success || result.data.key !== options.key) {
+    throw new Error("Invalid masked environment variable response.");
+  }
+  return result.data;
+}
+
+const getRenameVariableArgsSchema = defineSchema((v) =>
+  getExistingVariableArgsSchema().extend({
     newKey: v.string().regex(ENVIRONMENT_VARIABLE_KEY, "Provide a valid new variable key"),
   })
 );
@@ -311,10 +374,7 @@ const getRenameVariableArgsSchema = defineSchema((v) =>
 type RenameVariableOptions = InferSchema<ReturnType<typeof getRenameVariableArgsSchema>>;
 
 export const parseRenameVariableArgs = createArgParser(lazySchema(getRenameVariableArgsSchema), {
-  environment: CommonArgs.env,
-  projectReference: CommonArgs.projectSlug,
-  projectDir: CommonArgs.projectDir,
-  key: { keys: [], type: "string", positional: 2 },
+  ...existingVariableArgs,
   newKey: { keys: [], type: "string", positional: 3 },
 }, { rejectUnknown: true });
 
@@ -323,18 +383,10 @@ export async function renameEnvironmentVariable(
   options: RenameVariableOptions,
   dependencies: EnvironmentWriteDependencies = {},
 ): Promise<{ key: string; new_key: string; environment_id: string }> {
-  const { targetConfig, projectReference } = await resolveEnvironmentTarget(options, dependencies);
-  const client = createApiClient(targetConfig, dependencies.transport);
-  const environment = await resolveVariableEnvironment(
-    client,
-    projectReference,
-    options.environment,
-  );
+  const { client, path, environment } = await resolveExistingVariable(options, dependencies);
   // No retry: a lost success would make a second attempt report the old key as unknown.
   await client.patch(
-    `/projects/${projectReference}/environments/${environment.id}/variables/${
-      encodeURIComponent(options.key)
-    }`,
+    path,
     { new_key: options.newKey },
     { retryPolicy: "none" },
   );

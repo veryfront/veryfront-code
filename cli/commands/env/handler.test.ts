@@ -114,7 +114,7 @@ describe("handleEnvCommand", () => {
       assertEquals(error.exitCode, 2);
       assertEquals(
         error.detail,
-        `Unknown env subcommand: ${subcommand}. ${suggestion}Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env vars set|rename ... | veryfront env rename <name> <new-name>`,
+        `Unknown env subcommand: ${subcommand}. ${suggestion}Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env vars get|set|rename ... | veryfront env rename <name> <new-name>`,
       );
     });
   }
@@ -127,7 +127,7 @@ describe("handleEnvCommand", () => {
     assertStringIncludes(String(error), "Environment subcommand is required");
     assertStringIncludes(
       String(error),
-      "Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env vars set|rename ... | veryfront env rename <name> <new-name>",
+      "Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env vars get|set|rename ... | veryfront env rename <name> <new-name>",
     );
     assertEquals((error as { exitCode?: number }).exitCode, 2);
   });
@@ -1328,11 +1328,129 @@ describe("veryfront env vars rename", () => {
   });
 
   it("documents rename in help and examples", () => {
-    assertEquals(envHelp.nestedSubcommands?.vars, ["set", "rename"]);
+    assertEquals(envHelp.nestedSubcommands?.vars, ["get", "set", "rename"]);
     assertStringIncludes(envHelp.usage, "env vars rename <KEY> <NEW_KEY> --env <name>");
     assertEquals(
       envHelp.examples?.includes("veryfront env vars rename LOG_LEVEL APP_LOG_LEVEL --env preview"),
       true,
     );
+  });
+});
+
+describe("veryfront env vars get", () => {
+  const args = ["env", "vars", "get", "LOG_LEVEL", "--env", "preview"];
+  const row = {
+    key: "LOG_LEVEL",
+    has_value: true,
+    value: "********",
+    created_at: "2026-01-02T03:04:05.000Z",
+    updated_at: "2026-02-03T04:05:06.000Z",
+  };
+
+  function fixture(body: unknown, status = 200) {
+    const calls: string[] = [];
+    const transport = ((input, init) => {
+      const url = new URL(String(input));
+      calls.push(`${init?.method} ${url.pathname}${url.search}`);
+      return Promise.resolve(
+        calls.length === 1
+          ? Response.json({
+            data: [{ id: "old", name: "preview-old" }, { id: "env-1", name: "preview" }],
+          })
+          : Response.json(body, { status }),
+      );
+    }) satisfies typeof fetch;
+    const run = (argv = args) =>
+      handleEnvCommand(parseCliArgs(argv), {
+        resolveConfig: dependencies.resolveConfig,
+        transport,
+      });
+    return { calls, run };
+  }
+
+  it("documents get in help with a JSON example", () => {
+    assertStringIncludes(envHelp.usage, "env vars get <KEY> --env <name>");
+    assertEquals(
+      envHelp.examples?.includes("veryfront env vars get LOG_LEVEL --env preview --json"),
+      true,
+    );
+  });
+
+  it("reads just the requested key in the exact environment and prints stored metadata", async () => {
+    const { calls, run } = fixture({ ...row, key: "LOG-LEVEL/x" });
+    const output = await captureConsole(() =>
+      run(["env", "vars", "get", "LOG-LEVEL/x", "--env", "preview", "--project", "app"])
+    );
+    assertEquals(calls, [
+      "GET /api/projects/app/environments?limit=100&name=preview",
+      "GET /api/projects/app/environments/env-1/variables/LOG-LEVEL%2Fx",
+    ]);
+    assertEquals(output, {
+      stdout: [
+        "LOG-LEVEL/x  has_value=true  value=********  created_at=2026-01-02T03:04:05.000Z  updated_at=2026-02-03T04:05:06.000Z",
+      ],
+      stderr: [],
+    });
+  });
+
+  it("returns only the masked fields in the env JSON envelope", async () => {
+    const { run } = fixture({ ...row, id: "variable-id", secret: true, extra: "unexpected" });
+    setJsonMode(true);
+    try {
+      const output = await captureConsole(() => run([...args, "--json"]));
+      assertEquals(output.stderr, []);
+      assertEquals(JSON.parse(output.stdout.join("")), {
+        success: true,
+        command: "env",
+        data: row,
+      });
+    } finally {
+      setJsonMode(false);
+    }
+  });
+
+  it("distinguishes an empty stored variable from a missing key without inventing timestamps", async () => {
+    const { run } = fixture({ key: row.key, has_value: false, value: row.value });
+    assertEquals(await captureConsole(run), {
+      stdout: ["LOG_LEVEL  has_value=false  value=********"],
+      stderr: [],
+    });
+  });
+
+  it("propagates the missing variable error without printing a row", async () => {
+    const { run } = fixture({ detail: "Environment variable not found" }, 404);
+    const output = await captureConsole(async () => {
+      await assertRejects(run, Error, "Environment variable not found");
+    });
+    assertEquals(output, { stdout: [], stderr: [] });
+  });
+
+  it("rejects unmasked or mismatched rows without echoing their contents", async () => {
+    for (const field of ["value", "key", "created_at"]) {
+      const { run } = fixture({ ...row, [field]: "unexpected" });
+      const output = await captureConsole(async () => {
+        const error = await assertRejects(run, Error);
+        assertInstanceOf(error, Error);
+        assertEquals(error.message, "Invalid masked environment variable response.");
+      });
+      assertEquals(output, { stdout: [], stderr: [] });
+    }
+  });
+
+  it("rejects missing or extra arguments and list or write flags before requests", async () => {
+    const { calls, run } = fixture(row);
+    for (
+      const argv of [
+        ["env", "vars", "get", "--env", "preview"],
+        ["env", "vars", "get", "LOG_LEVEL"],
+        ["env", "vars", "get", "..", "--env", "preview"],
+        [...args, "extra"],
+        [...args, "--keys", "OTHER"],
+        [...args, "--value", "unused"],
+      ]
+    ) {
+      await assertRejects(() => run(argv), VeryfrontError);
+    }
+    assertEquals(calls, []);
   });
 });
