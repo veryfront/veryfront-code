@@ -296,6 +296,12 @@ describe("build/embedded/preset", () => {
   });
 
   describe("isPageFile", () => {
+    it("distinguishes test modules from regular Markdown pages", () => {
+      assertEquals(isPageFile("sample.test.mdx"), false);
+      assertEquals(isPageFile("sample.SPEC.md"), false);
+      assertEquals(isPageFile("test.md"), true);
+    });
+
     it("should accept .mdx files", () => {
       assertEquals(isPageFile("page.mdx"), true, "should accept .mdx");
     });

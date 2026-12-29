@@ -10,6 +10,7 @@ import { PageResolver } from "#veryfront/rendering/page-resolution/index.ts";
 import { getAppRouterRole, isPlainScript } from "#veryfront/modules/server/browser-modules.ts";
 import {
   configuredRoutePath,
+  isTestPageFile,
   normalizeLogicalPath,
   pathBelowRoot,
   routeForPage,
@@ -18,7 +19,6 @@ import type { EntityInfo, RenderResult } from "#veryfront/types";
 import { isRSCEnabled } from "#veryfront/utils";
 
 const SCRIPT_PAGE = /\.[jt]sx?$/;
-const TEST_FILE = /\.(?:test|spec)\.[^/]+$/i;
 
 interface PageProject {
   projectDir: string;
@@ -64,14 +64,20 @@ function toProjectPath(path: string, projectDir: string): string | null {
  */
 export async function hasBrowserPageCode(
   slug: string,
-  project: PageProject,
+  project: PageProject & { expectedFile?: string },
   signal?: AbortSignal,
 ): Promise<boolean> {
   const { projectDir, projectId, config = {}, adapter } = project;
   const resolver = new PageResolver({ projectDir, projectId, config, adapter });
   const { entity } = await resolver.resolvePage(slug, { signal });
   const path = toProjectPath(entity.path, projectDir);
-  if (path === null || TEST_FILE.test(path)) return false;
+  if (path === null || isTestPageFile(path)) return false;
+  // A different router or extension can win the same slug as a discovered entry.
+  if (
+    project.expectedFile !== undefined && path !== toProjectPath(project.expectedFile, projectDir)
+  ) {
+    return false;
+  }
   const role = getAppRouterRole(path, config);
   if (role === "reserved") return true;
   if (role === "named" || (role === "shared" && isPlainScript(path))) {

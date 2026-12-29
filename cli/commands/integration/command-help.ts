@@ -44,7 +44,7 @@ export const integrationHelp: CommandHelp = {
       flag: "--status <connected|expired|disconnected>",
       description: "Connections only: connected, expired or disconnected, comma-separated",
     },
-    { flag: "--search <text>", description: "Catalog search or tool-name filter" },
+    { flag: "--search <text>", description: "Search the catalog, connections or tool names" },
     { flag: "--category <name>", description: "Filter list results by one catalog category" },
     {
       flag: "--kind <read|write>",
@@ -71,6 +71,7 @@ export const integrationHelp: CommandHelp = {
     "veryfront integration get github --project my-app --json",
     "veryfront integration connect github",
     "veryfront integration connections github --json",
+    'veryfront integration connections github --search "Platform team"',
     "veryfront integration connections github --status expired,disconnected",
     "veryfront integration connections github --scope project",
     "veryfront integration disconnect github --connection 11111111-1111-4111-8111-111111111111",

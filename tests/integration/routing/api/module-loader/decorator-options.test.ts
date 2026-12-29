@@ -1,4 +1,10 @@
+import { loadModule } from "#veryfront/rendering/orchestrator/module-loader/index.ts";
 import "#veryfront/schemas/_test-setup.ts";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { CIRCUIT_BREAKER_THRESHOLD } from "#veryfront/modules/react-loader/ssr-module-loader/index.ts";
+import { loadComponentFromSource } from "#veryfront/modules/react-loader/component-loader.ts";
+import { transformToESM } from "#veryfront/transforms/esm/index.ts";
 import { EsbuildBundler } from "@veryfront/ext-bundler-esbuild";
 import {
   assertEquals,
@@ -128,6 +134,162 @@ describe("isolated page data decorator options", () => {
       });
     });
   }
+
+  const decoratedPage = `
+    let index = -1;
+    function parameter(_target: unknown, _key: unknown, n: number) { index = n; }
+    class Subject { constructor(@parameter public value: string) {} }
+    export function getServerData() {
+      return { props: { message: new Subject("decorated").value + "-" + index } };
+    }
+    export default function Page({ message }: { message: string }) {
+      return <main>{message + "-render-" + index}</main>;
+    }
+  `;
+
+  it("renders decorated page data on cold and cached SSR loads and observes config changes", async () => {
+    await withPage(decoratedPage, '{"extends":"./base"}', async (options, files) => {
+      const { projectDir, modulePath, adapter } = options;
+      const base = join(projectDir, "base.json");
+      files.set(base, '{"compilerOptions":{"experimentalDecorators":true}}');
+      const prepared = await prepareDataModule(options);
+      const data = await import(`data:text/javascript,${encodeURIComponent(prepared.source)}`);
+      const { props } = data.getServerData();
+      assertEquals(props.message, "decorated-0");
+      const load = () =>
+        loadComponentFromSource(decoratedPage, modulePath, projectDir, adapter, {
+          dev: false,
+          mode: "preview",
+          contentSourceId: "preview",
+          dependencyPinningCacheKey: "off",
+        });
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const Page = await load();
+        assertStringIncludes(
+          renderToStaticMarkup(createElement(Page, props)),
+          "decorated-0-render-0",
+        );
+      }
+      files.set(base, '{"compilerOptions":{"experimentalDecorators":false}}');
+      for (let failure = 0; failure < CIRCUIT_BREAKER_THRESHOLD; failure++) {
+        await assertRejects(load, Error, "experimental decorators");
+      }
+      await assertRejects(load, Error, "temporarily blocked");
+      // The corrected configuration must not inherit the previous failures.
+      files.set(base, '{"compilerOptions":{"experimentalDecorators":true}}');
+      assertStringIncludes(
+        renderToStaticMarkup(createElement(await load(), props)),
+        "decorated-0-render-0",
+      );
+    });
+  });
+
+  for (const parameter of [false, true]) {
+    it(`refreshes undecorated importers after config changes (parameter=${parameter})`, async () => {
+      const source = `import { value } from "./subject.ts";
+        export default function Page() { return <main>{value}</main>; }`;
+      await withPage(source, "{}", async ({ projectDir, modulePath, adapter }, files) => {
+        files.set(
+          join(projectDir, "app/decor/subject.ts"),
+          parameter
+            ? `
+          let index = -1;
+          function parameter(_target: unknown, _key: unknown, n: number) { index = n; }
+          class Subject { constructor(@parameter public value: string) {} }
+          export const value = new Subject("dependency").value + index;
+        `
+            : `
+          export let value = "";
+          function decorator(...args: unknown[]) { value = args.length === 1 ? "legacy" : "standard"; }
+          @decorator class Subject {}
+          export { Subject };
+        `,
+        );
+        await Deno.mkdir(join(projectDir, "app/decor"), { recursive: true });
+        await Deno.writeTextFile(
+          join(projectDir, "app/decor/subject.ts"),
+          files.get(join(projectDir, "app/decor/subject.ts"))!,
+        );
+        const load = () =>
+          loadComponentFromSource(source, modulePath, projectDir, adapter, {
+            dev: false,
+            mode: "preview",
+            contentSourceId: "preview",
+            dependencyPinningCacheKey: "off",
+          });
+        if (parameter) {
+          for (let failure = 0; failure < CIRCUIT_BREAKER_THRESHOLD; failure++) {
+            await assertRejects(load, Error, "experimental decorators");
+          }
+          await assertRejects(load, Error, "temporarily blocked");
+        } else {
+          assertStringIncludes(renderToStaticMarkup(createElement(await load())), "standard");
+        }
+        files.set(
+          join(projectDir, "tsconfig.json"),
+          '{"compilerOptions":{"experimentalDecorators":true}}',
+        );
+        assertStringIncludes(
+          renderToStaticMarkup(createElement(await load())),
+          parameter ? "dependency0" : "legacy",
+        );
+      });
+    });
+  }
+
+  it("refreshes the orchestrator loaded-module cache after decorator configuration changes", async () => {
+    const source = `export { value } from "./subject.ts";`;
+    await withPage(source, "{}", async ({ projectDir, modulePath, adapter }, files) => {
+      const subject = `export let value = "";
+        function decorator(...args: unknown[]) { value = args.length === 1 ? "legacy" : "standard"; }
+        @decorator class Subject {}
+        export { Subject };`;
+      files.set(join(projectDir, "app/decor/subject.ts"), subject);
+      await Deno.mkdir(join(projectDir, "app/decor"), { recursive: true });
+      await Deno.writeTextFile(modulePath, source);
+      await Deno.writeTextFile(join(projectDir, "app/decor/subject.ts"), subject);
+      const config = {
+        projectDir,
+        adapter,
+        mode: "development" as const,
+        moduleCache: new Map<string, string>(),
+        esmCache: new Map<string, string>(),
+      };
+      assertEquals((await loadModule(modulePath, config)).value, "standard");
+      files.set(
+        join(projectDir, "tsconfig.json"),
+        '{"compilerOptions":{"experimentalDecorators":true}}',
+      );
+      assertEquals((await loadModule(modulePath, config)).value, "legacy");
+      files.set(join(projectDir, "tsconfig.json"), "{}");
+      assertEquals((await loadModule(modulePath, config)).value, "standard");
+    });
+  });
+
+  it("keys browser compilation by the project decorator setting", async () => {
+    const source = `
+      function parameter() {}
+      class Subject { constructor(@parameter public value: string) {} }
+      export default function Page() { return <main>{new Subject("browser").value}</main>; }
+    `;
+    await withPage(
+      source,
+      '{"compilerOptions":{"experimentalDecorators":true}}',
+      async (options, files) => {
+        const { projectDir, modulePath, adapter } = options;
+        const compile = () =>
+          transformToESM(source, modulePath, projectDir, adapter, {
+            projectId: projectDir,
+            dev: false,
+            ssr: false,
+            dependencyPinningCacheKey: "off",
+          });
+        assertStringIncludes(await compile(), "browser");
+        files.set(join(projectDir, "tsconfig.json"), "{}");
+        await assertRejects(compile, Error, "experimental decorators");
+      },
+    );
+  });
 
   const page = `
     export function getServerData() { return "ordinary"; }

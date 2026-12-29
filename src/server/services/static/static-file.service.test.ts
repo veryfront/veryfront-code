@@ -277,37 +277,38 @@ describe("server/services/static/static-file.service", () => {
   });
 
   describe("manifest resolution", () => {
-    it("resolves file from manifest when manifest exists", async () => {
+    it("indexes splitter paths under the service worker's chunk directory", async () => {
       const manifest = {
         chunks: {
           chunks: {
-            main: { file: "app.js" },
+            main: { file: "app.js", css: "./app.css", imports: ["chunks/import.js"] },
           },
-          shared: [],
+          shared: ["chunks/shared.js"],
         },
-        routes: [],
+        routes: [{ chunks: ["chunks/route.js", "/assets/absolute.js"] }],
       };
-      const manifestJson = JSON.stringify(manifest);
-      const fileData = new TextEncoder().encode("app code");
-
-      const files = new Map<string, Uint8Array>([
-        ["/project/dist/_veryfront/manifest.json", new TextEncoder().encode(manifestJson)],
-        ["/project/dist/_veryfront/app.js", fileData],
+      const urls = [
+        "/_veryfront/chunks/app.js",
+        "/_veryfront/chunks/app.css",
+        "/_veryfront/chunks/chunks/import.js",
+        "/_veryfront/chunks/chunks/shared.js",
+        "/_veryfront/chunks/chunks/route.js",
+        "/assets/absolute.js",
+      ];
+      const encoder = new TextEncoder();
+      const files = new Map([
+        ["/project/dist/_veryfront/manifest.json", encoder.encode(JSON.stringify(manifest))],
       ]);
-      const repo = createMockFsRepo(files);
+      for (const url of urls) files.set(`/project/dist${url}`, encoder.encode(url));
 
-      __injectDepsForTests({
-        manifestCache: new Map(),
-        manifestLoading: new Map(),
-      });
-
-      const service = new StaticFileService(repo);
+      __injectDepsForTests({ manifestCache: new Map(), manifestLoading: new Map() });
+      const service = new StaticFileService(createMockFsRepo(files));
       const options = makeOptions();
-
-      const result = await service.resolveFile("/_veryfront/app.js", options);
-      if (result) {
-        assertEquals(result.source, "manifest");
-        assertEquals(result.data, fileData);
+      for (const url of urls) {
+        const result = await service.resolveFile(url, options);
+        assertExists(result, url);
+        assertEquals(result.source, "manifest", url);
+        assertEquals(result.data, encoder.encode(url), url);
       }
     });
 
@@ -323,8 +324,8 @@ describe("server/services/static/static-file.service", () => {
       const manifestPath = "/project/dist/_veryfront/manifest.json";
       const files = new Map<string, Uint8Array>([
         [manifestPath, buildManifest("old.js")],
-        ["/project/dist/_veryfront/old.js", fileData],
-        ["/project/dist/_veryfront/new.js", fileData],
+        ["/project/dist/_veryfront/chunks/old.js", fileData],
+        ["/project/dist/_veryfront/chunks/new.js", fileData],
       ]);
       let manifestMtime = 1_000;
       const repo = {
@@ -356,21 +357,21 @@ describe("server/services/static/static-file.service", () => {
       const service = new StaticFileService(repo);
       const options = makeOptions();
 
-      const first = await service.resolveFile("/_veryfront/old.js", options);
+      const first = await service.resolveFile("/_veryfront/chunks/old.js", options);
       assertExists(first, "the initial manifest entry resolves");
       assertEquals(first.source, "manifest");
 
       files.set(manifestPath, buildManifest("new.js"));
       manifestMtime = 2_000;
 
-      const updated = await service.resolveFile("/_veryfront/new.js", options);
+      const updated = await service.resolveFile("/_veryfront/chunks/new.js", options);
       assertExists(updated, "a rebuilt manifest.json must invalidate the stale manifest index");
       assertEquals(
         updated.source,
         "manifest",
         "the new chunk must be served from the reloaded manifest index",
       );
-      const stale = await service.resolveFile("/_veryfront/old.js", options);
+      const stale = await service.resolveFile("/_veryfront/chunks/old.js", options);
       assertExists(stale, "the old chunk still exists on disk");
       assertEquals(
         stale.source,

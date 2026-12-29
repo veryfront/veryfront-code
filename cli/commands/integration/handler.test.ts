@@ -631,12 +631,29 @@ describe("integration connection inventory output", () => {
     "connection-b  project  expired  generation-b",
     "connection-c  user  disconnected  generation-c  Team GitHub account",
   ] as const;
+  const search = "R&D + ops";
   const empty = "No connections found. Run veryfront integration connect github --project explicit";
   const reconnect =
     "Run veryfront integration connect github --project explicit --scope project to reconnect expired connections.";
   for (const json of [false, true]) {
     for (
-      const { scope, rows, visible, readable } of [
+      const { scope, rows, visible, readable, flags = [], filters = {} } of [
+        {
+          scope: undefined,
+          flags: ["--search", search],
+          filters: { search },
+          rows: [second],
+          visible: [second],
+          readable: [lines[1], reconnect],
+        },
+        {
+          scope: "user",
+          flags: ["--search", search, "--status", "expired"],
+          filters: { search, status: "expired" },
+          rows: [second],
+          visible: [],
+          readable: ["No connections match the search and selected filters."],
+        },
         {
           scope: undefined,
           rows: connections,
@@ -684,7 +701,7 @@ describe("integration connection inventory output", () => {
         },
       ]
     ) {
-      it(`lists ${scope ?? "all"} connections (rows=${rows.length}, json=${json})`, async () => {
+      it(`lists ${scope ?? "all"} connections ${flags.join(" ")} (rows=${rows.length}, json=${json})`, async () => {
         const output: string[] = [];
         const prior = console.log;
         let calls = 0, disposed = 0;
@@ -695,6 +712,7 @@ describe("integration connection inventory output", () => {
             "integration",
             "connections",
             "github",
+            ...flags,
             ...(scope ? ["--scope", scope] : []),
             ...(json ? ["--json"] : []),
           ]);
@@ -708,8 +726,9 @@ describe("integration connection inventory output", () => {
             createClient: () =>
               Promise.resolve({
                 project: { slug: "explicit" },
-                listConnections: async function* (target: string) {
+                listConnections: async function* (target: string, options: unknown) {
                   assertEquals(target, "github");
+                  assertEquals(options, filters);
                   calls++;
                   yield* rows;
                 },

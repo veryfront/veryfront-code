@@ -2,6 +2,7 @@ import { assertEquals, assertRejects, assertThrows } from "#std/assert";
 import { ensureDir } from "#std/fs/ensure-dir";
 import { dirname, join } from "#std/path";
 import { describe, it } from "#std/testing/bdd";
+import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import {
   classifyTestPath,
   collectExecutableTestFiles,
@@ -77,6 +78,37 @@ describe("test path executable classification", () => {
           "unsupported test-like filename",
         ],
       );
+    } finally {
+      await Deno.remove(root, { recursive: true });
+    }
+  });
+});
+
+describe("test layout cache isolation", () => {
+  it("excludes generated startup copies while retaining repository tests", async () => {
+    // Concurrent CLI startup copies must not become repository test inventory.
+    const root = await makeTempDir();
+    try {
+      await writeFixture(root, "src/owned.test.ts");
+      await writeFixture(
+        root,
+        ".cache/cli-startup-copies/case/cli/generated.test.ts",
+      );
+      await writeFixture(
+        root,
+        ".cache/cli-startup-copies/case/cli/generated.spec.ts",
+      );
+      // A dangling entry proves discovery does not descend into transient copies.
+      await ensureDir(join(root, ".cache/cli-startup-copies/case/cli"));
+      await Deno.symlink(
+        join(root, "removed.test.ts"),
+        join(root, ".cache/cli-startup-copies/case/cli/removed.test.ts"),
+      );
+      const result = await discoverTests({ root });
+      assertEquals(result.inventory.map((entry) => entry.path), [
+        "src/owned.test.ts",
+      ]);
+      assertEquals(result.violations, []);
     } finally {
       await Deno.remove(root, { recursive: true });
     }

@@ -218,6 +218,9 @@ export const UNIT_SERIAL_FILES: readonly string[] = Object.freeze([
  * that file fails.
  */
 const PROCESS_ISOLATED_TEST_FILES = new Set([
+  // Reads the source tree twice; CLI startup fixtures create and remove source
+  // copies there. Finish their batches before this audit walks and reads paths.
+  "tests/integration/ci/process-isolated-cwd.test.ts",
   ...UNIT_CWD_FILES,
   ...UNIT_SERIAL_FILES,
   "cli/commands/demo/demo.test.ts",
