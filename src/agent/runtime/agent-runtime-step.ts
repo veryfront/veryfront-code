@@ -1,3 +1,4 @@
+import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import type { RuntimeAgentConfig } from "#veryfront/agent/runtime-agent-config.ts";
 import { resolveRenamedPlatformToolName } from "#veryfront/tool/platform-tool-renames.ts";
@@ -318,15 +319,19 @@ export async function prepareAgentRuntimeStep(
   const hasTrustedBranch = input.toolContextBase !== undefined &&
     ObjectHasOwn(input.toolContextBase, "branch");
   const trustedBranch = input.toolContextBase?.branch;
-  const runtimeState = await input.resolveRuntimeState(
-    input.messages,
-    hasTrustedBranch ? { ...input.runtimeContext, branch: trustedBranch } : input.runtimeContext,
-    input.mode,
-    input.step,
-    input.systemPrompt,
-    input.providerOptionKey ??
-      resolveModelProviderOptionKey(input.effectiveModel ?? input.config.model, input.modelRuntime),
-  );
+  const runtimeState = await withSpan("chat.resolveStepState", () =>
+    input.resolveRuntimeState(
+      input.messages,
+      hasTrustedBranch ? { ...input.runtimeContext, branch: trustedBranch } : input.runtimeContext,
+      input.mode,
+      input.step,
+      input.systemPrompt,
+      input.providerOptionKey ??
+        resolveModelProviderOptionKey(
+          input.effectiveModel ?? input.config.model,
+          input.modelRuntime,
+        ),
+    ));
   const toolContext: ToolExecutionContext = inheritTerminalRunControl(
     runtimeState.context,
     inheritTerminalRunControl(input.toolContextBase, {
@@ -372,23 +377,24 @@ export async function prepareAgentRuntimeStep(
   );
   const authorizedCatalog = input.supportsToolCalling || input.includeStartupAuthorizedTools ||
       configuredBootstrapNames.length > 0
-    ? await input.getAvailableTools(input.config.tools, {
-      callerAgentId: input.agentId,
-      includeSkillTools: shouldIncludeSkillTools(input.config, input.agentId),
-      allowedRemoteToolNames: input.allowedRemoteToolNames,
-      forwardedRemoteToolDefinitions: input.forwardedRemoteToolDefinitions,
-      remoteToolSources: input.remoteToolSources,
-      remoteToolContext: toolContext,
-      unavailableOptionalRemoteToolNames: input.unavailableOptionalRemoteToolNames,
-      unavailableOptionalRemoteToolPrefixes: input.unavailableOptionalRemoteToolPrefixes,
-      onIntegrationToolDiscovery: (result) => {
-        if (input.supportsToolCalling) integrationToolDiscovery = result;
-      },
-      sourceIntegrationPolicy: input.sourceIntegrationPolicy,
-      strictConfiguredToolsOnly: input.strictConfiguredToolsOnly,
-      frameworkLocalTools: input.frameworkLocalTools,
-      includeProviderSchemaHiddenTools: true,
-    })
+    ? await withSpan("chat.loadStepTools", () =>
+      input.getAvailableTools(input.config.tools, {
+        callerAgentId: input.agentId,
+        includeSkillTools: shouldIncludeSkillTools(input.config, input.agentId),
+        allowedRemoteToolNames: input.allowedRemoteToolNames,
+        forwardedRemoteToolDefinitions: input.forwardedRemoteToolDefinitions,
+        remoteToolSources: input.remoteToolSources,
+        remoteToolContext: toolContext,
+        unavailableOptionalRemoteToolNames: input.unavailableOptionalRemoteToolNames,
+        unavailableOptionalRemoteToolPrefixes: input.unavailableOptionalRemoteToolPrefixes,
+        onIntegrationToolDiscovery: (result) => {
+          if (input.supportsToolCalling) integrationToolDiscovery = result;
+        },
+        sourceIntegrationPolicy: input.sourceIntegrationPolicy,
+        strictConfiguredToolsOnly: input.strictConfiguredToolsOnly,
+        frameworkLocalTools: input.frameworkLocalTools,
+        includeProviderSchemaHiddenTools: true,
+      }))
     : [];
   let tools = input.supportsToolCalling ? authorizedCatalog : [];
 

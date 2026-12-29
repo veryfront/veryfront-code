@@ -17,6 +17,10 @@ import {
 
 const DateParse = Date.parse;
 const NumberIsFinite = Number.isFinite;
+const NativeNumber = Number;
+const NumberIsSafeInteger = Number.isSafeInteger;
+const regExpExec = RegExp.prototype.exec;
+const RETRY_AFTER_SECONDS = /^\d+$/;
 
 /** Public API contract for external agent worker. */
 export interface ExternalAgentWorker {
@@ -315,6 +319,8 @@ const apply = Reflect.apply;
 const responseJson = Response.prototype.json;
 const responseText = Response.prototype.text;
 const responseOk = Object.getOwnPropertyDescriptor(Response.prototype, "ok")!.get!;
+const responseHeaders = Object.getOwnPropertyDescriptor(Response.prototype, "headers")!.get!;
+const headersGet = Headers.prototype.get;
 const responseStatus = Object.getOwnPropertyDescriptor(Response.prototype, "status")!.get!;
 const stringIncludes = String.prototype.includes;
 const parseJson = JSON.parse;
@@ -661,9 +667,19 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
       if (options.sessionUpdate && httpStatus === 400 && code === "RUN_LEASE_LOST") {
         throw new ExternalAgentWorkerRunLeaseLostError();
       }
+      const context: { httpStatus: number; code?: string; retryAfterSeconds?: number } =
+        code === undefined ? { httpStatus } : { httpStatus, code };
+      if (httpStatus === 429) {
+        const headers = apply(responseHeaders, response, []) as Headers;
+        const retryAfter = apply(headersGet, headers, ["Retry-After"]) as string | null;
+        if (retryAfter !== null && apply(regExpExec, RETRY_AFTER_SECONDS, [retryAfter]) !== null) {
+          const seconds = NativeNumber(retryAfter);
+          if (NumberIsSafeInteger(seconds)) context.retryAfterSeconds = seconds;
+        }
+      }
       throw NETWORK_ERROR.create({
         detail: body || `Veryfront API returned HTTP ${httpStatus}`,
-        context: code === undefined ? { httpStatus } : { httpStatus, code },
+        context,
       });
     }
 

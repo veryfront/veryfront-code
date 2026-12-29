@@ -218,6 +218,9 @@ export const UNIT_SERIAL_FILES: readonly string[] = Object.freeze([
  * that file fails.
  */
 const PROCESS_ISOLATED_TEST_FILES = new Set([
+  // Reads the source tree twice; CLI startup fixtures create and remove source
+  // copies there. Finish their batches before this audit walks and reads paths.
+  "tests/integration/ci/process-isolated-cwd.test.ts",
   ...UNIT_CWD_FILES,
   ...UNIT_SERIAL_FILES,
   "cli/commands/demo/demo.test.ts",
@@ -264,6 +267,10 @@ const PROCESS_ISOLATED_TEST_FILES = new Set([
   "tests/integration/security/isolated-task-runs.test.ts",
   "tests/integration/security/isolated-workflow-runs.test.ts",
   "tests/integration/security/project-work.test.ts",
+  // Both rebuild dist/framework-src by removing it first. Source runners
+  // audit that tree before starting a worker and reject a disappearing path.
+  "tests/integration/transforms/framework-capture-binary.test.ts",
+  "tests/integration/vfs-proxy-mode-e2e.test.ts",
   "tests/integration/semantic-unit-boundary/cli/scaffold/missing-parent-race.test.ts",
   "tests/integration/semantic-unit-boundary/cli/shared/project-api-url.test.ts",
 ]);

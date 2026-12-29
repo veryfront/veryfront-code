@@ -115,6 +115,56 @@ describe("native filesystem watcher measurement isolation", () => {
   });
 });
 
+describe("repository source audit scheduling", () => {
+  it("keeps the cwd audit apart from temporary CLI source copies", () => {
+    const audit = "tests/integration/ci/process-isolated-cwd.test.ts";
+    const fixtures = [
+      "tests/integration/cli/diagnostics-startup.test.ts",
+      "tests/integration/cli/ndjson-startup.test.ts",
+      "tests/integration/cli/mcp-startup-output.test.ts",
+    ];
+    for (const fixture of fixtures) {
+      for (const files of [[audit, fixture], [fixture, audit]]) {
+        for (const limit of [50, 100, null]) {
+          assertEquals(
+            partitionDenoSuiteFiles(files, limit),
+            files.map((file) => [file]),
+          );
+        }
+      }
+    }
+    for (
+      const suite of [
+        "integration:legacy-tests-root",
+        "coverage:integration",
+      ] as const
+    ) {
+      assertEquals(
+        buildDenoSuiteCommandArgs(suite, [audit], {
+          parallel: shouldRunDenoBatchInParallel(true, [audit]),
+        }).includes("--parallel"),
+        false,
+      );
+    }
+  });
+});
+
+describe("framework source preparation", () => {
+  it("keeps rebuilds apart from worker read audits and each other", () => {
+    const marker = "tests/integration/security/project-code-marker.test.ts";
+    const capture =
+      "tests/integration/transforms/framework-capture-binary.test.ts";
+    const proxy = "tests/integration/vfs-proxy-mode-e2e.test.ts";
+    const runner = "tests/integration/security/runner-api-route.test.ts";
+    for (const limit of [50, 100, null]) {
+      assertEquals(
+        partitionDenoSuiteFiles([marker, capture, proxy, runner], limit),
+        [[marker], [capture], [proxy], [runner]],
+      );
+    }
+  });
+});
+
 describe("worker memory accounting", () => {
   it("isolates the worker from process-wide RSS growth in integration and coverage", () => {
     const errorPages =

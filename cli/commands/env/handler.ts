@@ -2,35 +2,65 @@ import type { ParsedArgs } from "#cli/shared/types";
 import { parseArgsOrThrow } from "#cli/shared/args";
 import { INVALID_ARGUMENT } from "veryfront/errors";
 import { createSuccessEnvelope, isJsonMode, outputJson } from "../../shared/json-output.ts";
+import { suggestCommand } from "../../shared/suggest.ts";
 import {
   type EnvironmentListDependencies,
+  type EnvironmentRenameDependencies,
   type EnvironmentTokenDependencies,
+  type EnvironmentWriteDependencies,
   listEnvironments,
   listEnvironmentVariables,
   mintEnvironmentAccessToken,
   parseEnvironmentListArgs,
+  parseEnvironmentRenameArgs,
   parseEnvironmentTokenArgs,
   parseEnvironmentVariablesArgs,
+  parseSetVariableArgs,
+  renameEnvironment,
+  setEnvironmentVariable,
 } from "./command.ts";
 import { ENV_SUBCOMMANDS } from "./subcommands.ts";
 
 export async function handleEnvCommand(
   args: ParsedArgs,
-  dependencies: EnvironmentTokenDependencies & EnvironmentListDependencies = {},
+  dependencies:
+    & EnvironmentTokenDependencies
+    & EnvironmentListDependencies
+    & EnvironmentWriteDependencies
+    & EnvironmentRenameDependencies = {},
 ): Promise<void> {
   const subcommand = args._[1];
   if (typeof subcommand !== "string" || subcommand.length === 0) {
     throw INVALID_ARGUMENT.create({
       detail:
-        "Environment subcommand is required. Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name>",
+        "Environment subcommand is required. Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env rename <name> <new-name>",
     });
   }
   if (!ENV_SUBCOMMANDS.some((command) => command === subcommand)) {
+    const suggestion = suggestCommand(subcommand, [...ENV_SUBCOMMANDS])[0];
     throw INVALID_ARGUMENT.create({
-      detail: `Unknown env subcommand: ${
-        String(subcommand)
-      }. Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name>`,
+      detail: `Unknown env subcommand: ${subcommand}. ` +
+        (suggestion ? `Did you mean ${suggestion}? ` : "") +
+        "Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env rename <name> <new-name>",
     });
+  }
+
+  if (subcommand === "rename") {
+    if (args._.length !== 4) {
+      throw INVALID_ARGUMENT.create({ detail: "Usage: veryfront env rename <name> <new-name>" });
+    }
+    const options = parseArgsOrThrow(parseEnvironmentRenameArgs, "env rename", args);
+    const environment = await renameEnvironment(options, dependencies);
+    if (isJsonMode()) {
+      await outputJson(createSuccessEnvelope("env", { environment }));
+      return;
+    }
+    console.log(
+      `Renamed environment ${JSON.stringify(options.environment)} to ${
+        JSON.stringify(environment.name)
+      } (${environment.id}).`,
+    );
+    return;
   }
 
   if (subcommand === "list") {
@@ -49,7 +79,15 @@ export async function handleEnvCommand(
         ? `release ${environment.active_deployment.release_id}`
         : "no active deployment";
       console.log(
-        [environment.name, environment.id, environment.hostname, release].filter(Boolean).join(
+        [
+          environment.name,
+          environment.id,
+          environment.hostname,
+          release,
+          environment.domains?.join(", "),
+          environment.protected ? "private" : "",
+          environment.updated_at ? `updated ${environment.updated_at}` : undefined,
+        ].filter(Boolean).join(
           "  ",
         ),
       );
@@ -58,6 +96,21 @@ export async function handleEnvCommand(
   }
 
   if (subcommand === "vars") {
+    if (args._[2] !== undefined) {
+      if (args._[2] !== "set" || args._.length !== 4) {
+        throw INVALID_ARGUMENT.create({
+          detail: "Usage: veryfront env vars set <KEY> --env <name> [--value <value>]",
+        });
+      }
+      const options = parseArgsOrThrow(parseSetVariableArgs, "env vars set", args);
+      const result = await setEnvironmentVariable(options, dependencies);
+      if (isJsonMode()) {
+        await outputJson(createSuccessEnvelope("env", result));
+        return;
+      }
+      console.log(`Set ${result.key} in ${options.environment}.`);
+      return;
+    }
     const options = parseArgsOrThrow(parseEnvironmentVariablesArgs, "env vars", args);
     const result = await listEnvironmentVariables(options, dependencies);
     const { variables, missing = [] } = result;

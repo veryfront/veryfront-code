@@ -94,10 +94,16 @@ async function toolListingMarkers(
 function outputConnections(
   connections: IntegrationClientConnection[],
   command?: string,
-  status?: string,
+  { status, search, scope }: { status?: string; search?: string; scope?: string } = {},
+  commandForScope?: (scope: IntegrationClientConnection["scope"]) => string,
 ): void {
-  if (connections.length === 0 && status !== undefined) {
-    console.log(`No connections match --status ${status}.`);
+  const filters = [
+    ["search", search],
+    ["status", status],
+    ["scope", scope],
+  ].flatMap(([flag, value]) => value === undefined ? [] : [`--${flag} ${line(value)}`]);
+  if (connections.length === 0 && filters.length) {
+    console.log(`No connections match ${filters.join(" ")}.`);
     return;
   }
   if (connections.length === 0 && command) {
@@ -112,15 +118,30 @@ function outputConnections(
       `${connection.id}  ${connection.scope}  ${connection.status}  ${connection.connection_generation_id}${name}`,
     );
   }
+  if (commandForScope) {
+    const expiredScopes = new Set(
+      connections.filter((connection) => connection.status === "expired").map((row) => row.scope),
+    );
+    for (const scope of expiredScopes) {
+      console.log(`Run ${commandForScope(scope)} to reconnect expired connections.`);
+    }
+  }
 }
 
 function line(value: string): string {
   return value.replace(/[\p{Cc}\s]+/gu, " ").trim();
 }
 
-function formatListingRow(name: string, description: string, marker: string): string {
+function requiredArgumentsHint(schema: unknown): string {
+  if (!schema || typeof schema !== "object" || !("required" in schema)) return "";
+  if (!Array.isArray(schema.required)) return "";
+  const names = schema.required.filter((key) => typeof key === "string").map(line).filter(Boolean);
+  return names.length ? ` (requires ${names.join(", ")})` : "";
+}
+
+function formatListingRow(name: string, description: string, suffix: string): string {
   const text = line(description);
-  return (text ? `${name} - ${text}` : name) + marker;
+  return (text ? `${name} - ${text}` : name) + suffix;
 }
 
 function catalogListingRows(target: string, tools: Record<string, unknown>[]): string[] {
@@ -131,7 +152,9 @@ function catalogListingRows(target: string, tools: Record<string, unknown>[]): s
     if (!displayName) return [];
     const description = typeof tool.description === "string" ? tool.description : "";
     const marker = toolListingMarker(tool.requires_write) ?? " [unknown]";
-    return [formatListingRow(displayName, description, marker)];
+    return [
+      formatListingRow(displayName, description, requiredArgumentsHint(tool.input_schema) + marker),
+    ];
   });
 }
 
@@ -150,8 +173,10 @@ function outputSetupSteps(guide: IntegrationDetails["setup_guide"] | undefined):
 
 function outputIntegrationDetails(details: IntegrationDetails, client: IntegrationClient): void {
   const name = line(details.name);
+  const category = typeof details.category === "string" ? line(details.category) : "";
+  const summaryName = name + (category ? ` (${category})` : "");
   const description = typeof details.description === "string" ? line(details.description) : "";
-  console.log(description ? `${name} - ${description}` : name);
+  console.log(description ? `${summaryName} - ${description}` : summaryName);
   outputSetupSteps(details.setup_guide);
   if (Array.isArray(details.env_vars)) {
     const names = details.env_vars.flatMap((variable) =>
@@ -161,6 +186,21 @@ function outputIntegrationDetails(details: IntegrationDetails, client: Integrati
         : []
     ).filter(Boolean);
     if (names.length) console.log(`Environment variables: ${names.join(", ")}`);
+  }
+  for (
+    const [label, counts] of [
+      ["Project connections", details.project_connections],
+      ["Your connections", details.project_user_connections],
+    ] as const
+  ) {
+    if (!counts || typeof counts !== "object" || Array.isArray(counts)) continue;
+    if (
+      typeof counts.connected !== "number" || typeof counts.expired !== "number" ||
+      typeof counts.disconnected !== "number"
+    ) continue;
+    console.log(
+      `${label}: ${counts.connected} connected, ${counts.expired} expired, ${counts.disconnected} disconnected`,
+    );
   }
   const count = Array.isArray(details.tools) ? details.tools.length : 0;
   const project = projectFlag(client.project?.slug);
@@ -274,7 +314,7 @@ export async function handleIntegrationCommand(
   }
   allowed(options.argumentsJson !== undefined, ["call"], "--args");
   allowed(options.argumentsFile !== undefined, ["call"], "--args-file");
-  allowed(options.search !== undefined, ["list", "tools"], "--search");
+  allowed(options.search !== undefined, ["list", "connections", "tools"], "--search");
   allowed(options.status !== undefined, ["connections"], "--status");
   allowed(options.category !== undefined, ["list"], "--category");
   allowed(options.kind !== undefined, ["tools"], "--kind");
@@ -348,7 +388,8 @@ export async function handleIntegrationCommand(
         outputConnections(
           rows,
           connectCommand(client, requireIntegrationTarget(options), options.scope),
-          options.status,
+          { ...options, scope: args.scope === undefined ? undefined : options.scope },
+          (scope) => connectCommand(client, requireIntegrationTarget(options), scope),
         );
       }
       return;
@@ -411,7 +452,36 @@ export async function handleIntegrationCommand(
         ? catalogListingRows(requireIntegrationTarget(options), listing.catalog_tools ?? [])
         : [];
       if (rows.length === 0 && catalogRows.length === 0) {
-        console.log(options.subcommand === "list" ? "No integrations found." : "No tools found.");
+        const noun = options.subcommand === "list" ? "integrations" : "tools";
+        const filters = [
+          ["search", options.search],
+          ["category", options.category],
+          ["kind", options.kind],
+        ].flatMap(([flag, value]) => value === undefined ? [] : [`--${flag} ${line(value)}`]);
+        console.log(
+          filters.length ? `No ${noun} match ${filters.join(" ")}.` : `No ${noun} found.`,
+        );
+        if (options.subcommand === "list" && options.category !== undefined) {
+          try {
+            const categories = new Set<string>();
+            for await (const integration of client.listIntegrations()) {
+              const category = typeof integration.category === "string"
+                ? line(integration.category)
+                : "";
+              if (category) categories.add(category);
+            }
+            if (categories.size) {
+              console.log(
+                `Available categories: ${
+                  [...categories].sort((a, b) => a.localeCompare(b)).join(", ")
+                }.`,
+              );
+            }
+          } catch {
+            // Advisory only: keep the successful empty listing result.
+            controller.signal.throwIfAborted();
+          }
+        }
       }
       const markers = options.subcommand === "tools" && rows.length > 0
         ? filteredMarkers ?? await toolListingMarkers(client, requireIntegrationTarget(options))
@@ -422,7 +492,8 @@ export async function handleIntegrationCommand(
           : "";
         const name = line(row.name) + (category ? ` (${category})` : "");
         const marker = options.subcommand === "tools" ? markers.get(row.name) ?? " [unknown]" : "";
-        console.log(formatListingRow(name, row.description, marker));
+        const hint = options.subcommand === "tools" ? requiredArgumentsHint(row.inputSchema) : "";
+        console.log(formatListingRow(name, row.description, hint + marker));
       }
       if (unclassifiedCount > 0) {
         const noun = unclassifiedCount === 1 ? "tool" : "tools";

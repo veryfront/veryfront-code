@@ -7,7 +7,8 @@
  * followed.
  *
  * A computed import, such as `import(props.path)`, can load files that are not
- * on the list. The list only says whether browser code has one.
+ * on the list. A preview with one also lists its loose files: scripts that no
+ * server code is known to import.
  *
  * @module modules/server/browser-modules
  */
@@ -23,6 +24,7 @@ import {
 import {
   configuredRoutePath,
   isPrivateRouteFolder,
+  pathBelowRoot,
   routeForConfiguredPage,
 } from "#veryfront/release-assets/route-path.ts";
 import {
@@ -62,6 +64,13 @@ import { inlineConstants, parseCode } from "./module-path-constants.ts";
 import { CodeValues, readJsonTexts, type TextSource, toScript } from "./module-path-values.ts";
 import { UnservableModuleSourceError } from "./module-source-reader.ts";
 import {
+  hasComputedCall,
+  keepDataFunctions,
+  readServerCode,
+  type ServerCode,
+} from "./server-code.ts";
+import { ServerImportNames } from "./server-import-names.ts";
+import {
   listModuleSourceCandidates,
   listModuleSourceStems,
   readModuleSourceStem,
@@ -79,6 +88,10 @@ const IMPORTABLE_FILE = /(?<!\.d)\.(?:tsx?|jsx?|mjs|mdx|json)$/;
 /** Tests, configuration, type declarations and plain Markdown are never browser code. */
 export const NEVER_BROWSER_FILE =
   /(?:^|\/)(?:tests?|__tests__|__mocks__)\/|\.(?:test|spec|config)\.[^/]+$|\.d\.ts$|\.md$/;
+const TEST_SCRIPT = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
+/** App Router files that only the server runs. */
+const APP_METADATA_FILE =
+  /(?:^|\/)(?:sitemap|robots|manifest|icon|apple-icon|opengraph-image|twitter-image)\d*\.(?:tsx?|jsx?)$/;
 /** The code before `import.meta.url` in `new URL("./worker.js", import.meta.url)`. */
 const NEW_URL_START = /\bnew URL\(\s*(["'`])([^"'`$\\]{1,1000})\1\s*,\s*$/;
 /** The code after `import.meta` in `import.meta.resolve("@/lib/worker.js")`. */
@@ -125,8 +138,8 @@ const ROOTED_PATH =
 const TOO_DEEP = /call stack/i;
 /** The MDX compiler refuses these files, so the browser cannot load them either. */
 const MDX_LIMIT_ERROR = /\bMDX (?:source|document) exceeds \d+ (?:characters|nodes)\b/;
-/** A CommonJS import in compiled server code. */
-const REQUIRE_CALL = /\brequire\(\s*(["'`])([^"'`$\\]{1,1000})\1\s*\)/g;
+/** Logging the address of a file loads nothing. */
+const LOG_CALL = /\bconsole\.\w+\((?:[^()]*,)?\s*$/;
 /** The fixed start of `import(`../widgets/${name}.js`)` or `import("../widgets/" + name)`. */
 const COMPUTED_IMPORT_START = /^\s*(?:`([^`$\\]*)\$\{|"([^"\\]*)"\s*\+)/;
 /** `import(`, `import.meta` or either with a comment or space in between. */
@@ -138,20 +151,48 @@ const LAYOUT_FILE = /(?:^|\/)layout\.(?:mdx|md|tsx|jsx|ts|js)$/;
 const APP_ROUTER_FILE =
   /(?:^|\/)(?:page|layout|template|loading|error|global-error|not-found|default)\.(?:mdx|md|tsx|jsx|ts|js)$/;
 const MDX_PROJECT_DIR = "/project";
+/** Importing this package marks a file that only server code may use. */
+const SERVER_MARKER = /^(?:npm:)?server-only(?:@[^/]*)?$/;
 
-function isAppRouterFile(path: string): boolean {
-  return APP_ROUTER_FILE.test(path) && !path.split("/").slice(0, -1).some(isPrivateRouteFolder);
+type AppRouterRole = "reserved" | "named" | "shared";
+
+/** Whether the Pages Router opens a file of the app directory. */
+function isInPagesDirectory(path: string, config?: VeryfrontConfig): boolean {
+  const { app = "app", pages = "pages" } = config?.directories ?? {};
+  if (pathBelowRoot(path, pages) === null) return false;
+  // A pages directory inside the app directory needs no setting. In one directory for
+  // both routers, the files don't tell which router opens them.
+  return config?.router === "pages" || Boolean(pathBelowRoot(pages, app));
 }
 
-/** A page with another name, such as `app/about.tsx` or `app/about/index.tsx`. */
-function isNamedAppPage(path: string): boolean {
-  const extension = /\.(?:mdx?|[jt]sx?)$/.exec(path)?.[0];
-  if (extension === undefined || NEVER_BROWSER_FILE.test(path.replace(/\.md$/, ".mdx"))) {
-    return false;
+/**
+ * How the App Router uses a file: `reserved` for `page.tsx`, `layout.tsx` and the like,
+ * `named` for a page such as `app/about.tsx` or `app/about/index.tsx`, and `shared` for
+ * such a file when it is also in the directory of the Pages Router. Null for files
+ * outside the app directory and for files that it doesn't open there.
+ */
+export function getAppRouterRole(path: string, config?: VeryfrontConfig): AppRouterRole | null {
+  const appPath = configuredRoutePath(path, config?.directories, "app");
+  if (appPath === null || appPath.split("/").slice(0, -1).some(isPrivateRouteFolder)) return null;
+  if (APP_ROUTER_FILE.test(appPath)) return "reserved";
+  const extension = /\.(?:mdx?|[jt]sx?)$/.exec(appPath)?.[0];
+  if (extension === undefined || NEVER_BROWSER_FILE.test(appPath.replace(/\.md$/, ".mdx"))) {
+    return null;
   }
-  return isAppPageStem(path.slice("app/".length, -extension.length)) &&
-    !path.split("/").slice(0, -1).some(isPrivateRouteFolder);
+  if (!isAppPageStem(appPath.slice("app/".length, -extension.length))) return null;
+  return isInPagesDirectory(path, config) ? "shared" : "named";
 }
+
+/** Whether a file can be a page, whatever its name. Every page has a default export. */
+function canBePage(path: string, source: string): boolean {
+  return path.endsWith(".mdx") || /\b(?:default|exports)\b/.test(source);
+}
+
+/** Whether a script has no markup. In the app directory, such files are often helpers. */
+export function isPlainScript(path: string): boolean {
+  return /\.[jt]s$/.test(path);
+}
+
 const READ_CONCURRENCY = 16;
 const MAX_CACHED_FILES = 20_000;
 
@@ -166,12 +207,21 @@ export interface BrowserModuleInput {
   sources: BrowserModuleSources;
   config?: VeryfrontConfig;
   rscEnabled: boolean;
+  /**
+   * What makes loose files part of the list: a computed import, or also an address
+   * that code completes without a fixed folder. Releases have no loose files.
+   */
+  looseFilesFor?: "imports" | "addresses";
+  /** The project's last list. Keeps its loose files while a server file does not compile. */
+  previous?: BrowserModules;
 }
 
 export interface BrowserModules {
   paths: ReadonlySet<string>;
-  /** True when browser code has a computed import, which can name files that `paths` lacks. */
-  hasComputedImport: boolean;
+  /** The files in `paths` that are listed only because code can name any file. */
+  loose: ReadonlySet<string>;
+  /** The files that the bundle of a loose file may contain. */
+  bundleable: ReadonlySet<string>;
   /** False when a file could not be read, so files may be missing from `paths`. */
   complete: boolean;
   /** True when the check of a file did not finish. A later list can hold what it imports. */
@@ -194,6 +244,10 @@ interface FileImports {
   prefixes: readonly string[];
   /** Number of computed imports without any fixed start. */
   unknown: number;
+  /** What only server code can load. */
+  server?: ServerCode;
+  /** True when the file does not compile, so what it imports is not known. */
+  unread?: boolean;
   /** Addresses with the texts of constants. In browser code also with those that calls pass. */
   passed: Addresses;
   /** Addresses that code puts together from paths in the same file. */
@@ -209,6 +263,8 @@ interface FileImports {
 type DataAddresses = Pick<FileImports, "addresses" | "addressPatterns" | "passed">;
 type PathFilter = (path: string) => boolean;
 type Audience = "browser" | "server";
+/** What a file is read as: `data` stands for its data functions and what they use. */
+type Reading = Audience | "data";
 
 /** Folders that only an address with the folder written in it can open. */
 const WRITTEN_ONLY_FOLDER = /(?:^|\/)(?:server|middleware|_private)\//i;
@@ -227,6 +283,7 @@ const NO_IMPORTS: FileImports = Object.freeze({
   importPaths: [],
   textSources: [],
 });
+const UNREAD_IMPORTS: FileImports = Object.freeze({ ...NO_IMPORTS, unread: true });
 const fileImportsCache = new LRUCache<string, FileImports>({ maxEntries: MAX_CACHED_FILES });
 registerLRUCache("browser-module-imports", fileImportsCache);
 
@@ -313,7 +370,11 @@ function removeMdxCodeBlocks(source: string): string {
   return lines.join("\n");
 }
 
-async function compileForBrowser(source: string, path: string): Promise<string> {
+async function compileForBrowser(
+  source: string,
+  path: string,
+  keepNames = true,
+): Promise<string> {
   // The same options as the browser pipeline: they decide which unused imports remain.
   const result = await getEsbuild().transform(source, {
     loader: getLoaderFromPath(path.replace(/\.[cm]ts$/, ".ts")),
@@ -324,7 +385,7 @@ async function compileForBrowser(source: string, path: string): Promise<string> 
     jsxImportSource: "react",
     minify: true,
     treeShaking: true,
-    keepNames: true,
+    keepNames,
     logLevel: "silent",
   });
   return result.code;
@@ -673,6 +734,7 @@ function findScriptTextImports(code: string, statements: readonly Range[]): Addr
 function readMetaUrlPath(code: string, start: number, end: number): string | null | undefined {
   if (!/^\s*\.\s*url\s*,?\s*\)/.test(code.slice(end, end + 100))) return undefined;
   const before = code.slice(Math.max(0, start - 1100), start);
+  if (LOG_CALL.test(before)) return undefined;
   return NEW_URL_START.exec(before)?.[2] ?? (/,\s*$/.test(before) ? null : undefined);
 }
 
@@ -798,8 +860,9 @@ function stripForBundle(code: string, path: string): Promise<string> {
 async function analyzeFile(
   source: string,
   path: string,
-  audience: Audience,
+  reading: Reading,
 ): Promise<FileImports> {
+  const audience = reading === "browser" ? "browser" : "server";
   const statements = path.endsWith(".mdx") ? readMdxStatements(source) : null;
   if (statements !== null) {
     if (statements === "") return NO_IMPORTS;
@@ -823,7 +886,10 @@ async function analyzeFile(
     code = compiledCode;
   }
   const stripped = audience === "browser" ? await stripForBrowser(code, path) : code;
-  const compiled = await compileForBrowser(stripped ?? await stripForBundle(code, path), path);
+  const compiled = reading === "data"
+    // Kept names are calls, which would keep the code of the page.
+    ? await keepDataFunctions(await compileForBrowser(code, path, false))
+    : await compileForBrowser(stripped ?? await stripForBundle(code, path), path);
   let imports = await parseFileImports(compiled, audience);
   if (stripped === null) {
     // The bundle also holds the imports, so the browser asks only for addresses.
@@ -832,8 +898,13 @@ async function analyzeFile(
   }
   if (audience === "browser") imports = { ...imports, data: await readDataAddresses(code, path) };
   if (audience === "server") {
-    const required = Array.from(compiled.matchAll(REQUIRE_CALL), (match) => match[2]!);
-    imports = { ...imports, specifiers: [...imports.specifiers, ...required] };
+    const server = await readServerCode(compiled);
+    imports = {
+      ...imports,
+      specifiers: [...imports.specifiers, ...server.specifiers],
+      unknown: imports.unknown + server.unknown,
+      server,
+    };
   }
   if (!path.endsWith(".mdx")) return imports;
   // The MDX compiler also turns imports in code blocks into addresses.
@@ -881,14 +952,14 @@ async function checkFile<T>(
 async function readFileImports(
   source: string,
   path: string,
-  audience: Audience,
+  reading: Reading,
 ): Promise<FileImports> {
   const hash = await computeHash(source);
-  const key = `${audience}\0${path}\0${hash}`;
+  const key = `${reading}\0${path}\0${hash}`;
   const cached = fileImportsCache.get(key);
   if (cached) return cached;
-  const imports = await checkFile(path, hash, () => analyzeFile(source, path, audience)) ??
-    NO_IMPORTS;
+  const imports = await checkFile(path, hash, () => analyzeFile(source, path, reading)) ??
+    UNREAD_IMPORTS;
   fileImportsCache.set(key, imports);
   return imports;
 }
@@ -1218,9 +1289,30 @@ export async function collectBrowserModules(input: BrowserModuleInput): Promise<
   return await new BrowserModuleCollector(input).collect();
 }
 
+interface ServerFiles {
+  paths: Set<string>;
+  /** Sources that do not compile, so what they import is not known. */
+  unread: { path: string; source: string }[];
+  /** True when some of the files can't be known. */
+  computed: boolean;
+}
+
+/** A file that code can name in ways this module can't read. */
+interface LooseFile {
+  path: string;
+  /** Folder of the address that names it. */
+  folder: string;
+}
+
+/**
+ * Who runs a file on the server: `server` code, a server `component`, a `page` that also
+ * runs in the browser, or a `script` that no other code is known to use.
+ */
+type ServerUse = "server" | "component" | "page" | "script";
+
 class BrowserModuleCollector {
   readonly #browser = new Set<string>();
-  /** Files with `use server`, which the browser never loads. */
+  /** Files with `use server` or `import "server-only"`, which the browser never loads. */
   readonly #serverOnly = new Set<string>();
   readonly #contents = new Map<string, Promise<string | null>>();
   readonly #input: BrowserModuleInput;
@@ -1240,7 +1332,26 @@ class BrowserModuleCollector {
   readonly #followed = new Set<string>();
   #complete = true;
   #provisional = false;
-  #hasComputedImport = false;
+  /** Number of loose files left out because another file does not compile. */
+  #unlisted = 0;
+  /** True when a file was too large to read, so what it imports is not known. */
+  #hasUnservableFile = false;
+  /** Computed imports that no fixed folder limits, by browser file. */
+  readonly #computed = new Map<string, number>();
+  /** Files that render only on the server. */
+  readonly #serverComponents = new Set<string>();
+  /** What computed imports with a fixed folder start with, by browser file. */
+  readonly #starts = new Map<string, ReadonlySet<string>>();
+  /** Files that such an import can find in another folder. */
+  readonly #otherFolders: LooseFile[] = [];
+  readonly #otherFolderKeys = new Set<string>();
+  #hasTakenScripts = false;
+  /** Imports that name no known file, by browser file. */
+  readonly #unresolved = new Map<string, Set<string>>();
+  /** True when code completes an address without a fixed folder. */
+  #hasOpenAddress = false;
+  /** Files that server code reaches. Null until loose files are added. */
+  #serverFiles: ReadonlySet<string> | null = null;
 
   constructor(input: BrowserModuleInput) {
     this.#input = input;
@@ -1257,6 +1368,51 @@ class BrowserModuleCollector {
     this.#addAppComponent();
     this.#addSharedLayouts();
     await forEachLimited(pages, (path) => this.#addPageLayout(path));
+    const entries = this.#queue.map(({ path }) => path);
+    await this.#followQueue();
+
+    const linked = new Set(this.#browser);
+    let server: ServerFiles | null = null;
+    // A loose file can import more files in ways this module can't read.
+    for (let files = this.#takeLooseFiles(); files.length > 0; files = this.#takeLooseFiles()) {
+      server ??= await this.#collectServerFiles(entries);
+      await this.#addLooseFiles(files, server);
+    }
+    const loose = new Set([...this.#browser].filter((path) => !linked.has(path)));
+    if (server) {
+      logger.info("Listed files for computed imports", {
+        files: loose.size,
+        serverFiles: server.paths.size,
+        unread: server.unread.length,
+        isKnown: this.#isKnown(server),
+      });
+      if (this.#unlisted > 0) {
+        logger.warn("Computed imports can't load some files until these files compile", {
+          files: this.#unlisted,
+          paths: server.unread.slice(0, 10).map(({ path }) => path),
+        });
+      }
+    }
+    return {
+      paths: this.#browser,
+      loose,
+      bundleable: server ? this.#listBundleable(server) : this.#browser,
+      complete: this.#complete,
+      provisional: this.#provisional,
+    };
+  }
+
+  /** Every file that is not known to be server code. */
+  #listBundleable(server: ServerFiles): Set<string> {
+    return new Set([...this.#paths].filter((path) =>
+      this.#browser.has(path) ||
+      // It is only known of scripts and JSON files whether server code uses them.
+      ((SERVER_SCRIPT_FILE.test(path) || path.endsWith(".json")) &&
+        !NEVER_BROWSER_FILE.test(path) && isOpenFolder(path) && !server.paths.has(path))
+    ));
+  }
+
+  async #followQueue(): Promise<void> {
     while (this.#queue.length > 0) {
       const batch = this.#queue;
       this.#queue = [];
@@ -1268,12 +1424,248 @@ class BrowserModuleCollector {
             : this.#follow(path, audience, folder),
       );
     }
-    return {
-      paths: this.#browser,
-      hasComputedImport: this.#hasComputedImport,
-      complete: this.#complete,
-      provisional: this.#provisional,
+  }
+
+  /** List the scripts that code can name in ways this module can't read, each one once. */
+  #takeLooseFiles(): LooseFile[] {
+    const { looseFilesFor } = this.#input;
+    if (!looseFilesFor) return [];
+    const files = this.#otherFolders.splice(0);
+    const isOpen = this.#computed.size > 0 ||
+      (looseFilesFor === "addresses" && this.#hasOpenAddress);
+    if (isOpen && !this.#hasTakenScripts) {
+      this.#hasTakenScripts = true;
+      for (const path of this.#paths) {
+        if (!SCRIPT_FILE.test(path) || path.endsWith(".mdx")) continue;
+        files.push({ path, folder: parentFolder(path) });
+      }
+    }
+    return files;
+  }
+
+  /** Whether it is known which files only server code uses. */
+  #isKnown(server: ServerFiles): boolean {
+    return !server.computed && !this.#hasUnservableFile && this.#complete && !this.#provisional;
+  }
+
+  /** Add loose files, except server code. */
+  async #addLooseFiles(files: readonly LooseFile[], server: ServerFiles): Promise<void> {
+    this.#serverFiles = server.paths;
+    if (!this.#isKnown(server)) return;
+    const previous = this.#input.previous?.loose;
+    for (const { path, folder } of files) {
+      if (NEVER_BROWSER_FILE.test(path) || !isOpenFolder(path)) continue;
+      if (server.unread.length > 0 && !this.#browser.has(path)) {
+        // A broken file may have just started to import a file that was loose before.
+        const name = path.slice(path.lastIndexOf("/") + 1).replace(SCRIPT_FILE, "");
+        if (!previous?.has(path) || server.unread.some(({ source }) => source.includes(name))) {
+          this.#unlisted++;
+          continue;
+        }
+      }
+      this.#add(path, "browser", folder);
+    }
+    await this.#followQueue();
+  }
+
+  /** Collect every file that server code imports, including through data functions. */
+  async #collectServerFiles(entries: readonly string[]): Promise<ServerFiles> {
+    const files: ServerFiles = { paths: new Set(), unread: [], computed: false };
+    const names = await ServerImportNames.load({
+      paths: this.#paths,
+      config: this.#input.config,
+      read: (path) => this.#read(path),
+      resolve: (path) => resolveAddress(path, this.#project, "server").files,
+    });
+    const roots: Record<ServerUse, Set<string>> = {
+      server: new Set(),
+      component: new Set(this.#serverComponents),
+      page: new Set(entries),
+      script: new Set(),
     };
+    // Files in this folder are public as they are.
+    const scripts = [...this.#paths].filter((path) =>
+      SERVER_SCRIPT_FILE.test(path) && !path.startsWith("public/")
+    );
+    await forEachLimited(scripts, async (path) => {
+      const source = await this.#read(path);
+      if (source === null) return;
+      const use = await this.#readServerUse(path, source);
+      if (use) roots[use].add(path);
+      // A test can name data functions without having any.
+      const isTest = TEST_SCRIPT.test(path) && !canBePage(path, source);
+      const hasDataFunction = use !== "server" && !isTest &&
+        SERVER_ONLY_EXPORTS.some((name) => source.includes(name));
+      if (hasDataFunction) {
+        const targets = await this.#loadServerImports(path, names, files, "server", "data");
+        for (const target of targets) roots.server.add(target);
+      }
+    });
+    for (const use of ["server", "component", "script", "page"] as const) {
+      await this.#walkServerFiles(roots, use, names, files);
+    }
+    files.computed ||= !names.isKnown;
+    return files;
+  }
+
+  /** Tell which server code a file is by itself. Null when that depends on who imports it. */
+  async #readServerUse(path: string, source: string): Promise<ServerUse | null> {
+    const use = this.#readPathUse(path, source);
+    if (use !== undefined) return use;
+    if (this.#browser.has(path) || !/node:|server-only|use server/.test(source)) return null;
+    const server = await this.#readImports(source, path, "server");
+    if (server?.server?.hasAction) return "server";
+    const browser = await this.#readImports(source, path, "browser");
+    const specifiers = browser?.specifiers ?? [];
+    if (specifiers.some((name) => SERVER_MARKER.test(name))) return "server";
+    // Browsers cannot load these modules.
+    return specifiers.some((name) => name.startsWith("node:")) ? "script" : null;
+  }
+
+  /** Tell it from the path alone, if possible. Undefined when the imports decide. */
+  #readPathUse(path: string, source: string): ServerUse | null | undefined {
+    if (this.#serverOnly.has(path) || hasUseServerDirective(source)) return "server";
+    const isMdx = path.endsWith(".mdx");
+    if (!isMdx && this.#isProtected(path)) return "server";
+    const appPath = configuredRoutePath(path, this.#input.config?.directories, "app");
+    if (NEVER_BROWSER_FILE.test(path)) {
+      // The App Router opens pages in any folder, also in one such as `app/test`.
+      return appPath !== null && canBePage(path, source) ? "component" : null;
+    }
+    if (isMdx) return null;
+    if (!isOpenFolder(path)) return "server";
+    return appPath !== null && APP_METADATA_FILE.test(path) ? "server" : undefined;
+  }
+
+  async #walkServerFiles(
+    roots: Record<ServerUse, Set<string>>,
+    use: ServerUse,
+    names: ServerImportNames,
+    files: ServerFiles,
+  ): Promise<void> {
+    const reached = roots[use];
+    let queue = [...reached];
+    while (queue.length > 0) {
+      const batch = queue.filter((path) => SERVER_SCRIPT_FILE.test(path));
+      queue = [];
+      await forEachLimited(batch, async (path) => {
+        const source = use === "component" ? await this.#read(path) : null;
+        // A server component can only render a client component, not call its functions.
+        if (source !== null && hasUseClientDirective(source, path)) {
+          roots.page.add(path);
+          return;
+        }
+        for (const target of await this.#loadServerImports(path, names, files, use)) {
+          if (reached.has(target)) continue;
+          reached.add(target);
+          queue.push(target);
+        }
+      });
+    }
+    for (const path of reached) files.paths.add(path);
+  }
+
+  /** Find what a file imports on the server. Sets `computed` when some of it is not known. */
+  async #loadServerImports(
+    path: string,
+    names: ServerImportNames,
+    files: ServerFiles,
+    use: ServerUse,
+    reading: "server" | "data" = "server",
+  ): Promise<Set<string>> {
+    const source = await this.#read(path);
+    const imports = source === null ? null : await this.#readImports(source, path, reading);
+    if (source === null || !imports) return new Set();
+    const isPage = use === "page";
+    const starts = isPage ? this.#starts.get(path) : undefined;
+    const targets = this.#resolveImports(imports, path, "server", starts);
+    // A file that knows its own address can load what its texts name.
+    for (const text of imports.server?.paths ?? []) {
+      for (const target of this.#findImport(text, path, "server")) targets.add(target);
+      names.addNamed(text, targets);
+    }
+    if (imports.unread) this.#addUnread(source, path, names, files, targets);
+
+    const missing = imports.specifiers.filter((specifier) =>
+      !names.addFiles(specifier, targets) && !names.isPackage(specifier) &&
+      this.#findImport(specifier, path, "server").length === 0
+    );
+    // A page may contain the same computed imports as its browser code.
+    const known = isPage ? this.#unresolved.get(path) : undefined;
+    const openImports = this.#countOpenImports(imports, path) -
+      (isPage ? this.#computed.get(path) ?? 0 : 0);
+    const hasUnknownPrefix = !isPage &&
+      imports.prefixes.some((prefix) =>
+        this.#lookups(prefix).every((lookup) => resolvePrefix(prefix, path, lookup) === null) &&
+        !names.isPackage(prefix)
+      );
+    const isUnknown = openImports > 0 || hasUnknownPrefix ||
+      missing.some((specifier) => !known?.has(specifier));
+    if (isUnknown && use !== "script") {
+      files.computed = true;
+      logger.warn("Computed imports can only load listed files because of a server file", {
+        path,
+      });
+    }
+    return targets;
+  }
+
+  /** Any string in a file that does not compile may be an import. */
+  #addUnread(
+    source: string,
+    path: string,
+    names: ServerImportNames,
+    files: ServerFiles,
+    targets: Set<string>,
+  ): void {
+    files.unread.push({ path, source });
+    if (hasComputedCall(source)) files.computed = true;
+    for (const [, , text] of source.matchAll(/(["'`])([^"'`\n]{1,500})\1/g)) {
+      for (const target of this.#findImport(text!, path, "server")) targets.add(target);
+      names.addAliased(text!, targets);
+      if (names.isLocalPackage(text!)) files.computed = true;
+    }
+  }
+
+  #findImport(specifier: string, address: string, audience: Audience): string[] {
+    return this.#lookups(specifier).flatMap((lookup) =>
+      resolveImport(specifier, address, this.#project, lookup, audience).files
+    );
+  }
+
+  /** Find the files that imports name, without what script elements load. */
+  #resolveImports(
+    imports: FileImports,
+    address: string,
+    audience: Audience,
+    browserStarts?: ReadonlySet<string>,
+  ): Set<string> {
+    const files = [...imports.specifiers, ...imports.named].flatMap((specifier) =>
+      this.#findImport(specifier, address, audience)
+    );
+    for (const start of this.#findStarts(imports.prefixes, address)) {
+      if (start === "") continue;
+      files.push(...findByStart(this.#sortedPaths, start));
+      // The browser loads the files in the other folders itself.
+      if (browserStarts?.has(start)) continue;
+      for (const stem of listModuleSourceStems(start).slice(1)) {
+        const found = findByStart(this.#sortedPaths, stem);
+        files.push(...(stem === "" ? found.filter((path) => !path.includes("/")) : found));
+      }
+    }
+    return new Set(files);
+  }
+
+  /** What the computed imports of a file start with. Empty when no folder limits one. */
+  #findStarts(prefixes: readonly string[], address: string): string[] {
+    return prefixes.flatMap((prefix) =>
+      this.#lookups(prefix).flatMap((lookup) => resolvePrefix(prefix, address, lookup) ?? [])
+    );
+  }
+
+  /** Count the computed imports that can name any file. */
+  #countOpenImports({ prefixes, unknown }: FileImports, address: string): number {
+    return unknown + this.#findStarts(prefixes, address).filter((start) => start === "").length;
   }
 
   /** Add pages and the files that routes load by name. Returns the pages. */
@@ -1297,13 +1689,12 @@ class BrowserModuleCollector {
   #pageAudience(path: string): Audience | null {
     const { config, rscEnabled } = this.#input;
     const directories = config?.directories;
-    const appPath = configuredRoutePath(path, directories, "app");
-    if (appPath !== null && isAppRouterFile(appPath)) return rscEnabled ? "server" : "browser";
-    if (appPath !== null && isNamedAppPage(appPath)) {
-      // Any script in the folder can have such a name. Those without markup are often
-      // helpers, so only the client components behind them count.
-      return rscEnabled || /\.[jt]s$/.test(path) ? "server" : "browser";
-    }
+    const role = getAppRouterRole(path, config);
+    if (role === "reserved") return rscEnabled ? "server" : "browser";
+    // The server renders these pages. Any script in the folder can have such a name, so
+    // only the client components behind them count.
+    if (role === "named") return "server";
+    if (role === "shared" && (rscEnabled || isPlainScript(path))) return "server";
     const page = routeForConfiguredPage(path.replace(/\.md$/, ".mdx"), directories);
     return page === null ? null : "browser";
   }
@@ -1347,6 +1738,7 @@ class BrowserModuleCollector {
     if (!this.#paths.has(path)) return;
     if (audience === "browser") {
       if (this.#serverOnly.has(path) || this.#isProtected(path)) return;
+      if (this.#serverFiles?.has(path) && !this.#browser.has(path)) return;
       this.#browser.add(path);
     }
     const isRead = /\.(?:md|json)$/.test(path) ||
@@ -1397,6 +1789,7 @@ class BrowserModuleCollector {
 
   /** The module server refuses this file, so nothing is reached through it. */
   #skipUnservableFile(path: string): void {
+    this.#hasUnservableFile = true;
     logger.warn("Skipped a file that is too large or not UTF-8", { path });
   }
 
@@ -1510,19 +1903,35 @@ class BrowserModuleCollector {
       return;
     }
     if (audience === "browser" && hasUseServerDirective(source)) {
-      this.#serverOnly.add(path);
-      this.#browser.delete(path);
+      this.#keepOnServer(path);
       return;
     }
 
+    if (audience === "server") this.#serverComponents.add(path);
     const imports = await this.#readImports(source, path, audience);
     if (!imports) return;
+    if (audience === "browser" && imports.specifiers.some((name) => SERVER_MARKER.test(name))) {
+      this.#keepOnServer(path);
+      return;
+    }
     const name = path.slice(path.lastIndexOf("/") + 1);
-    this.#addImports(imports, folder ? `${folder}/${name}` : name, audience);
+    this.#addImports(imports, path, folder ? `${folder}/${name}` : name, audience);
   }
 
-  #addImports(imports: FileImports, address: string, audience: Audience): void {
+  #keepOnServer(path: string): void {
+    this.#serverOnly.add(path);
+    this.#browser.delete(path);
+  }
+
+  #addUnresolved(path: string, specifier: string): void {
+    const specifiers = this.#unresolved.get(path) ?? new Set();
+    this.#unresolved.set(path, specifiers.add(specifier));
+  }
+
+  #addImports(imports: FileImports, path: string, address: string, audience: Audience): void {
+    const isBrowser = audience === "browser";
     for (const specifier of [...imports.specifiers, ...imports.named]) {
+      let isFound = false;
       for (const lookup of this.#lookups(specifier)) {
         const { files, folder } = resolveImport(
           specifier,
@@ -1531,31 +1940,26 @@ class BrowserModuleCollector {
           lookup,
           audience,
         );
+        isFound ||= files.length > 0;
         for (const target of files) this.#add(target, audience, folder);
       }
+      if (isBrowser && !isFound) this.#addUnresolved(path, specifier);
     }
-    const hasPrefix = this.#addPrefixes(imports.prefixes, address, audience);
-    const hasComputedImport = hasPrefix || imports.unknown > 0;
-    if (hasComputedImport && audience === "browser") this.#hasComputedImport = true;
+    this.#addStarts(new Set(this.#findStarts(imports.prefixes, address)), path, audience);
+    const openImports = this.#countOpenImports(imports, address);
+    if (isBrowser && openImports > 0) this.#computed.set(path, openImports);
     this.#addAddresses(imports);
     this.#addAddresses(imports.passed, isOpenFolder);
-    if (audience === "browser") this.#addCompleted(imports, address);
+    if (isBrowser) this.#addCompleted(imports, address);
     this.#addTextSources(imports.textSources, address, audience);
     if (imports.data) this.#addPageAddresses(imports.data);
   }
 
-  /** Add what computed imports with a fixed start can name. False when there are none. */
-  #addPrefixes(prefixes: readonly string[], address: string, audience: Audience): boolean {
-    let hasPrefix = false;
-    for (const prefix of new Set(prefixes)) {
-      for (const lookup of this.#lookups(prefix)) {
-        const start = resolvePrefix(prefix, address, lookup);
-        if (start === null) continue;
-        hasPrefix = true;
-        this.#addComputedStart(start, audience);
-      }
+  #addStarts(starts: ReadonlySet<string>, path: string, audience: Audience): void {
+    if (audience === "browser" && starts.size > 0) {
+      this.#starts.set(path, new Set([...this.#starts.get(path) ?? [], ...starts]));
     }
-    return hasPrefix;
+    for (const start of starts) this.#addComputedStart(start, audience);
   }
 
   /** The page can only use the addresses themselves, so other files stay unlisted. */
@@ -1572,22 +1976,33 @@ class BrowserModuleCollector {
     if (start === "" || this.#computedStarts.has(key)) return;
     this.#computedStarts.add(key);
     for (const target of findImportable(this.#sortedPaths, start)) this.#add(target, audience);
+    if (audience === "server" || !this.#input.looseFilesFor) return;
+    // A lookup finds a name that is missing in this folder in some other folders.
+    for (const stem of listModuleSourceStems(start).slice(1)) {
+      for (const path of findImportable(this.#sortedPaths, stem)) {
+        if (!SCRIPT_FILE.test(path) || (stem === "" && path.includes("/"))) continue;
+        // The browser resolves the imports of the file from the address it asked for.
+        const folder = parentFolder(start + path.slice(stem.length));
+        const fileKey = `${path}\0${folder}`;
+        if (this.#otherFolderKeys.has(fileKey)) continue;
+        this.#otherFolderKeys.add(fileKey);
+        this.#otherFolders.push({ path, folder });
+      }
+    }
   }
 
   /** Add what strings and script elements name. */
   #addAddresses({ addresses, addressPatterns }: Addresses, accepts?: PathFilter): void {
-    for (const pattern of new Set(addressPatterns)) this.#addAddressPattern(pattern, accepts);
+    for (const pattern of new Set(addressPatterns)) {
+      if (splitAddressPattern(pattern) === null) this.#hasOpenAddress = true;
+      this.#addPatternFiles(pattern, accepts);
+    }
     for (const address of new Set(addresses)) {
       const { files, folder } = resolveAddress(address, this.#project, "browser");
       for (const target of files) {
         if (accepts?.(target) !== false) this.#add(target, "browser", folder);
       }
     }
-  }
-
-  #addAddressPattern(pattern: string, accepts?: PathFilter): void {
-    this.#hasComputedImport = true;
-    this.#addPatternFiles(pattern, accepts);
   }
 
   #addPatternFiles(pattern: string, accepts?: PathFilter): void {
@@ -1606,10 +2021,10 @@ class BrowserModuleCollector {
   async #readImports(
     source: string,
     path: string,
-    audience: Audience,
+    reading: Reading,
   ): Promise<FileImports | null> {
     try {
-      return await readFileImports(source, path, audience);
+      return await readFileImports(source, path, reading);
     } catch (error) {
       this.#reportUnread(path, error);
       return null;

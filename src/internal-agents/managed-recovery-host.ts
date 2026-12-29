@@ -1,8 +1,13 @@
 import {
+  createNativeRecoveryExecutionView,
+  getVerifiedNativeRecoveryExecutionView,
+} from "./native-recovery-execution-view.ts";
+import { getVerifiedControlPlaneNativeRecoveryAdmission } from "./control-plane-auth.ts";
+import {
   materializeAuthenticatedRecoverySuffix,
   readAuthenticatedRecoverySuffix,
 } from "./recovery-suffix.ts";
-import { parseRecoverySnapshot } from "./recovery-snapshot.ts";
+import { parseExecutionRecoverySnapshot as parseRecoverySnapshot } from "./recovery-snapshot.ts";
 import {
   createManagedRecoveryWriter,
   type RecoveryEventAppend,
@@ -70,41 +75,135 @@ export function createManagedRecoveryHostFactory(input: {
     ) {
       throw new Error("Managed recovery immutable release source does not match");
     }
-    const owner = await RecoverySessionOwner.acquire({
+    return await startRecoveryExecution({
       claims,
-      directory: join(directory, admission.identity.canonicalRunId),
-      validateCurrentOwnership: () => validateOwnership(claims),
+      admission,
+      directory,
+      validateOwnership,
+      loadSnapshot,
+      readSuffixPage,
+      createEventAppender: input.createEventAppender,
+      createToolAdmissionBinder: input.createToolAdmissionBinder,
       awaitRetiredPreviousOwner,
+      onOwnerAcquired,
     });
-    await onOwnerAcquired?.(owner);
-    let snapshot = await loadSnapshot(admission.identity);
-    if (readSuffixPage && (snapshot !== undefined || owner.requiresRestoredSnapshot)) {
-      const parsed = snapshot === undefined ? undefined : parseRecoverySnapshot(snapshot);
-      const suffix = await readAuthenticatedRecoverySuffix({
-        snapshot: parsed,
-        claims,
-        readPage: (request) => readSuffixPage(claims, request),
-        assertCurrentOwnership: () => owner.assertCurrentOwnership(),
-      });
-      snapshot = materializeAuthenticatedRecoverySuffix({ snapshot: suffix.snapshot, suffix });
-    }
-    const restoredSnapshot = snapshot === undefined
-      ? undefined
-      : await owner.validateRestoredSnapshot(snapshot);
-    const writer = input.createEventAppender && input.createToolAdmissionBinder
-      ? await createManagedRecoveryWriter({
-        claims,
-        owner,
-        directory,
-        append: await input.createEventAppender(claims),
-        bindAdmissionWriter: input.createToolAdmissionBinder(claims),
-        ...(restoredSnapshot ? { restoredSnapshot } : {}),
-      })
-      : undefined;
-    return {
+  };
+}
+
+type RecoveryHostOptions = Parameters<typeof createManagedRecoveryHostFactory>[0];
+type RecoveryHostInvocation = Parameters<ManagedRecoveryOwnerFactory>[0];
+
+/** Shared journal, suffix materialization, owner and writer for both actual source kinds. */
+async function startRecoveryExecution(
+  {
+    claims,
+    admission,
+    directory,
+    validateOwnership,
+    loadSnapshot,
+    readSuffixPage,
+    createEventAppender,
+    createToolAdmissionBinder,
+    awaitRetiredPreviousOwner,
+    onOwnerAcquired,
+  }: {
+    claims: RecoveryHostInvocation["claims"];
+    admission: { identity: DurableRunIdentity };
+    directory: string;
+    validateOwnership: RecoveryHostOptions["validateCurrentOwnership"];
+    loadSnapshot: RecoveryHostOptions["loadAcknowledgedSnapshot"];
+    readSuffixPage: RecoveryHostOptions["readRecoverySuffixPage"];
+    createEventAppender: RecoveryHostOptions["createEventAppender"];
+    createToolAdmissionBinder: RecoveryHostOptions["createToolAdmissionBinder"];
+    awaitRetiredPreviousOwner: RecoveryHostInvocation["awaitRetiredPreviousOwner"];
+    onOwnerAcquired: RecoveryHostInvocation["onOwnerAcquired"];
+  },
+) {
+  const owner = await RecoverySessionOwner.acquire({
+    claims,
+    directory: join(directory, admission.identity.canonicalRunId),
+    validateCurrentOwnership: () => validateOwnership(claims),
+    awaitRetiredPreviousOwner,
+  });
+  await onOwnerAcquired?.(owner);
+  let snapshot = await loadSnapshot(admission.identity);
+  if (readSuffixPage && (snapshot !== undefined || owner.requiresRestoredSnapshot)) {
+    const parsed = snapshot === undefined ? undefined : parseRecoverySnapshot(snapshot);
+    const suffix = await readAuthenticatedRecoverySuffix({
+      snapshot: parsed,
+      claims,
+      readPage: (request) => readSuffixPage(claims, request),
+      assertCurrentOwnership: () => owner.assertCurrentOwnership(),
+    });
+    snapshot = materializeAuthenticatedRecoverySuffix({ snapshot: suffix.snapshot, suffix });
+  }
+  const restoredSnapshot = snapshot === undefined
+    ? undefined
+    : await owner.validateRestoredSnapshot(snapshot);
+  const writer = createEventAppender && createToolAdmissionBinder
+    ? await createManagedRecoveryWriter({
+      claims,
       owner,
-      ...(snapshot === undefined ? {} : { snapshot }),
-      ...(writer ? { writer } : {}),
-    };
+      directory,
+      append: await createEventAppender(claims),
+      bindAdmissionWriter: createToolAdmissionBinder(claims),
+      ...(restoredSnapshot ? { restoredSnapshot } : {}),
+    })
+    : undefined;
+  return {
+    owner,
+    ...(snapshot === undefined ? {} : { snapshot }),
+    ...(writer ? { writer } : {}),
+  };
+}
+
+/** The native factory never accepts a caller-selected directory or a release alias. */
+export function createNativeRecoveryHostFactory(input: {
+  boot: unknown;
+  validateCurrentOwnership: RecoveryHostOptions["validateCurrentOwnership"];
+  readNativeSource: (
+    claims: VerifiedControlPlaneRequestClaims,
+    assertCurrent: () => Promise<void>,
+  ) => Promise<{ source: unknown }>;
+  loadAcknowledgedSnapshot: RecoveryHostOptions["loadAcknowledgedSnapshot"];
+  readRecoverySuffixPage: RecoveryHostOptions["readRecoverySuffixPage"];
+  createEventAppender: NonNullable<RecoveryHostOptions["createEventAppender"]>;
+  createToolAdmissionBinder: NonNullable<RecoveryHostOptions["createToolAdmissionBinder"]>;
+}): ManagedRecoveryOwnerFactory {
+  const boot = input.boot;
+  const validateOwnership = input.validateCurrentOwnership;
+  const readNativeSource = input.readNativeSource;
+  const loadSnapshot = input.loadAcknowledgedSnapshot;
+  const readSuffixPage = input.readRecoverySuffixPage;
+  const createEventAppender = input.createEventAppender;
+  const createToolAdmissionBinder = input.createToolAdmissionBinder;
+  return async ({ claims, awaitRetiredPreviousOwner, onOwnerAcquired }) => {
+    if (!getVerifiedControlPlaneNativeRecoveryAdmission(claims)) {
+      throw new Error("Native recovery lacks signed admission");
+    }
+    const admission = getVerifiedNativeRecoveryExecutionView(claims) ??
+      await createNativeRecoveryExecutionView({
+        claims,
+        boot,
+        validateCurrentOwnership: () => validateOwnership(claims),
+      });
+    const listing = await readNativeSource(claims, async () => {
+      await admission.assertCurrentOwnership();
+    });
+    if (privateJsonStringify(listing.source) !== privateJsonStringify(admission.source)) {
+      throw new Error("Native source does not match signed custody");
+    }
+    return await startRecoveryExecution({
+      claims,
+      admission,
+      directory: "/data",
+      validateOwnership,
+      loadSnapshot,
+      readSuffixPage,
+      createEventAppender,
+      createToolAdmissionBinder,
+      awaitRetiredPreviousOwner,
+      onOwnerAcquired,
+    });
   };
 }

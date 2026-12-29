@@ -2066,36 +2066,109 @@ describe("push in a folder with no linked project", () => {
   const UNLINKED_MESSAGE =
     "No Veryfront project is linked to this folder. Run veryfront up to create one, or pass --project <slug> to push to an existing project.";
 
+  // These tests cover project selection, not Git or subprocess deadlines. Keep
+  // their source witness stable without starting a host Git process. Real Git
+  // and timeout behavior remain covered by the provenance and process tests.
+  async function withProjectGitProbes(
+    projectDir: string,
+    test: () => Promise<void>,
+  ): Promise<void> {
+    const probes = new Map<string, { stdout: string; code?: number }>([
+      ["rev-parse HEAD", { stdout: `${"a".repeat(40)}\n` }],
+      ["rev-parse --show-toplevel", { stdout: `${projectDir}\n` }],
+      [
+        "status --porcelain=v1 --untracked-files=all -- . :(exclude).veryfront :(exclude).veryfront/**",
+        { stdout: "?? package.json\n" },
+      ],
+      ["ls-files --cached -z", { stdout: "app.ts\0" }],
+      ["check-ignore --quiet ./", { stdout: "", code: 1 }],
+      [
+        "-c core.quotePath=false check-ignore ./app.ts ./package.json ./veryfront.json",
+        { stdout: "", code: 1 },
+      ],
+      ["ls-files --others --ignored --exclude-standard --directory -z", { stdout: "" }],
+      ["ls-files --stage -z", { stdout: `100644 ${"b".repeat(40)} 0\tapp.ts\0` }],
+      ["ls-files --others --exclude-standard -z", { stdout: "package.json\0" }],
+    ]);
+    const unexpectedProbes: string[] = [];
+    const OriginalCommand = Deno.Command;
+    const originalGithubSha = Deno.env.get("GITHUB_SHA");
+    Deno.env.delete("GITHUB_SHA");
+    Deno.Command = class extends OriginalCommand {
+      constructor(
+        private readonly command: string | URL,
+        private readonly options: Deno.CommandOptions = {},
+      ) {
+        super(command, options);
+      }
+
+      override spawn(): Deno.ChildProcess {
+        if (this.command !== "git" || this.options.cwd !== projectDir) return super.spawn();
+        const argv = this.options.args ?? [];
+        // Directory iteration order varies between filesystems.
+        const args = argv[2] === "check-ignore"
+          ? [...argv.slice(0, 3), ...argv.slice(3).sort()].join(" ")
+          : argv.join(" ");
+        const probe = probes.get(args);
+        if (!probe) {
+          unexpectedProbes.push(args);
+          throw new Error(`Unexpected Git probe: ${args}`);
+        }
+        const { stdout, code = 0 } = probe;
+        return {
+          status: Promise.resolve({ success: code === 0, code, signal: null }),
+          stdout: new Response(stdout).body!,
+          stderr: new Response("").body!,
+          kill: () => {},
+        } as unknown as Deno.ChildProcess;
+      }
+    };
+    try {
+      await test();
+      // Git discovery can catch spawn errors and treat the directory as unversioned.
+      assertEquals(unexpectedProbes, []);
+    } finally {
+      Deno.Command = OriginalCommand;
+      restoreEnv("GITHUB_SHA", originalGithubSha);
+    }
+  }
+
   async function withUnlinkedProject(
     test: (projectDir: string, requests: string[]) => Promise<void>,
     respond: (request: Request, url: URL) => Promise<Response | null> | Response | null = () =>
       null,
   ): Promise<void> {
     const savedEnv = ENV_KEYS.map((key) => Deno.env.get(key));
-    await withGitProject(async ({ projectDir }) => {
-      const requests: string[] = [];
-      try {
-        Deno.env.set("VERYFRONT_API_TOKEN", "<TOKEN>");
-        Deno.env.set("VERYFRONT_API_URL", "https://control.example.test");
-        for (const key of ENV_KEYS.slice(2)) Deno.env.delete(key);
-        await Deno.writeTextFile(
-          `${projectDir}/package.json`,
-          `${JSON.stringify({ name: "my-project" }, null, 2)}\n`,
-        );
-        _resetEnvironmentConfig();
-        await withMockFetch(async (input: string | URL | Request, init?: RequestInit) => {
-          const request = input instanceof Request ? input : new Request(input, init);
-          const url = new URL(request.url);
-          requests.push(`${request.method} ${url.pathname}`);
-          const response = await respond(request, url);
-          if (response) return response;
-          throw new Error(`Unexpected request: ${request.method} ${url.pathname}`);
-        }, () => test(projectDir, requests));
-      } finally {
-        ENV_KEYS.forEach((key, index) => restoreEnv(key, savedEnv[index]));
-        _resetEnvironmentConfig();
-      }
-    });
+    const projectDir = await makeTempDir();
+    try {
+      await Deno.writeTextFile(`${projectDir}/app.ts`, "export const value = 1;\n");
+      await withProjectGitProbes(projectDir, async () => {
+        const requests: string[] = [];
+        try {
+          Deno.env.set("VERYFRONT_API_TOKEN", "<TOKEN>");
+          Deno.env.set("VERYFRONT_API_URL", "https://control.example.test");
+          for (const key of ENV_KEYS.slice(2)) Deno.env.delete(key);
+          await Deno.writeTextFile(
+            `${projectDir}/package.json`,
+            `${JSON.stringify({ name: "my-project" }, null, 2)}\n`,
+          );
+          _resetEnvironmentConfig();
+          await withMockFetch(async (input: string | URL | Request, init?: RequestInit) => {
+            const request = input instanceof Request ? input : new Request(input, init);
+            const url = new URL(request.url);
+            requests.push(`${request.method} ${url.pathname}`);
+            const response = await respond(request, url);
+            if (response) return response;
+            throw new Error(`Unexpected request: ${request.method} ${url.pathname}`);
+          }, () => test(projectDir, requests));
+        } finally {
+          ENV_KEYS.forEach((key, index) => restoreEnv(key, savedEnv[index]));
+          _resetEnvironmentConfig();
+        }
+      });
+    } finally {
+      await Deno.remove(projectDir, { recursive: true });
+    }
   }
 
   /** Run `test` with stdout as a terminal, answering every prompt with `answer`. */

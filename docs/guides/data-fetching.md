@@ -329,9 +329,13 @@ export default function Search() {
 
 ### Variable keys in data functions
 
-A data function prepared for a project worker can read a variable key from a
-plain object declared in the same module. Keep a translation table beside the
-helper that reads it, and import that helper from your page:
+Your own files can read a variable key, such as `texts[lang][key]`, when the
+compiled server runs them in a separate process for the project. The table can
+come from the same file, another file, a prop or a parameter.
+
+In every other project worker, a data function can read a variable key only from
+a plain object declared in the same module. To support both, keep a translation
+table beside the helper that reads it, and import that helper from your page:
 
 ```ts
 const texts: Record<string, string> = { greeting: "Hello" };
@@ -341,11 +345,11 @@ export function text(key: string) {
 }
 ```
 
-Nested lookups such as `texts[lang][key]` are also refused, even when the table
+Nested lookups such as `texts[lang][key]` are refused there, even when the table
 is declared in the same module. Use a flat table or a `Map` for these lookups.
 
-For a table passed as a parameter or imported from another module, use a `Map`
-and its `get(key)` method. The module check cannot prove that an arbitrary value
+In those workers, use a `Map` and its `get(key)` method for a table that is
+passed as a parameter or imported from another module. The module check cannot prove that an arbitrary value
 is a plain object. A variable property key on a function can reach its
 `constructor` and execute code outside the remote import checks, so that lookup
 is refused before the module runs.

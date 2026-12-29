@@ -194,7 +194,9 @@ When a page completes a module address in code, such as
 `"/_vf_modules/lib/widgets/" + name + ".js"`, the matching files in that folder are
 public. This also applies when a constant of the file holds the folder. A folder that
 is written in a module address makes every file in it public, whatever the folder is
-called. Do not put server code in it. The folders `server`, `middleware` and `_private`
+called. Do not put server code in it. The whole folder with its subfolders is public when
+Veryfront cannot read how the code completes the address, or when a project has more than
+200 different addresses of this kind. The folders `server`, `middleware` and `_private`
 work only when they are written in the address itself. On published sites, `name` can
 contain a `/` only if the code of the page writes it as a whole string, such as
 `"tabs/main"`. Server components and data functions can use a whole address or a fixed
@@ -202,7 +204,8 @@ folder.
 
 A folder that a call or a component passes works only for file names that the code
 writes out, as in `getUrl("lib/widgets", "chart")`. For any other name, write the folder
-in the address. A preview can still load such a file when the published site does not:
+in the address. Previews and published sites answer such a file with 404. A standalone
+server can still load it if no server code uses the file:
 
 ```tsx
 // Only for names in the code, such as <Widget dir="lib/widgets" name="chart" />
@@ -232,6 +235,13 @@ An address that takes its folder from the data function, such as
 `"/_vf_modules/" + path + ".js"`, is not completed. Without a fixed folder, keep the
 list of paths in the browser code of the page and return the key. Every file that such
 a list names is public, also when the page shows only some of them.
+
+A computed import without a fixed folder, such as `import(path)`, works in previews and
+on standalone servers. It loads the files that pages use and scripts that no server code
+imports. If Veryfront cannot tell what the server code imports, such as a tool with its
+own `import(path)`, it loads only the files that pages use. The same happens after a
+restart while a file does not compile, until you fix that file. The server log names it.
+Release builds do not support these imports.
 
 ## Generated directories
 

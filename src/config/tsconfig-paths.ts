@@ -36,5 +36,5 @@ export function resolveTsconfigPath(
     best.prefix.length,
     specifier.length - best.suffix.length,
   );
-  return best.target.replaceAll("*", matched);
+  return best.target.replaceAll("*", () => matched);
 }

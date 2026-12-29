@@ -511,6 +511,28 @@ describe(
         assertEquals(html.includes("react@19.2.4"), false);
       });
 
+      it("keeps dollar signs in the page data as written", async () => {
+        const adapter = createMemoryAdapter();
+        const title = "$$ $' $`";
+        await buildPagesRoutes([{ slug: "page", path: "/page", file: "pages/page.mdx" }], {
+          adapter,
+          renderer: {
+            renderPage: () =>
+              Promise.resolve({
+                html: "<html><head></head><body>content</body></html>",
+                frontmatter: { title },
+              }),
+          } as unknown as VeryfrontRenderer,
+          projectDir: "/tmp/dollar",
+          outputDir: "/tmp/dollar-out",
+          config: createMockConfig(),
+          enablePrefetch: false,
+          chunkManifest: null,
+        });
+        const html = adapter.fs.files.get("/tmp/dollar-out/page/index.html") ?? "";
+        assertStringIncludes(html, JSON.stringify({ title }));
+      });
+
       it("should return empty stats for empty routes", async () => {
         const stats = await buildPagesRoutes([], {
           adapter: createMockAdapter(),
@@ -614,6 +636,44 @@ export default function MDXContent() { return "notes"; }`,
         assertEquals(written("notes")?.includes("server value"), false);
       });
 
+      it("follows the names of page files for the code of a page", async () => {
+        const adapter = createMemoryAdapter();
+        const page = "export default function Page() { return null; }";
+        const pages = {
+          about: ["app/about.tsx", page, false],
+          open: ["app/open.tsx", `"use client"; ${page}`, true],
+          start: ["pages/start.tsx", page, true],
+          _row: ["pages/_row.tsx", page, false],
+        } as const;
+        for (const [path, source] of Object.values(pages)) {
+          adapter.fs.files.set(`/project/${path}`, source);
+        }
+        const renderer = {
+          renderPage: (slug: string) =>
+            Promise.resolve({
+              html: "<html><head></head><body></body></html>",
+              frontmatter: {},
+              headings: [],
+              pageModule: { slug, code: page, type: "component" },
+            }),
+        } as unknown as VeryfrontRenderer;
+        for (const [slug, [file, , isWritten]] of Object.entries(pages)) {
+          await buildPagesRoutes([{ slug, path: `/${slug}`, file }], {
+            adapter,
+            projectDir: "/project",
+            outputDir: "/output",
+            renderer,
+            config: { router: file.startsWith("app/") ? "app" : "pages" },
+            enablePrefetch: false,
+            chunkManifest: null,
+          });
+          assertEquals(
+            [slug, adapter.fs.files.has(`/output/_veryfront/pages/${slug}.js`)],
+            [slug, isWritten],
+          );
+        }
+      });
+
       it("writes the index slug to the output root", async () => {
         const adapter = createMemoryAdapter();
         await buildPagesRoutes(
@@ -659,7 +719,7 @@ export default function MDXContent() { return "notes"; }`,
                 "/about": {
                   entry: "about.js",
                   chunks: ["about.js"],
-                  preload: ["shared.js"],
+                  preload: ["shared.js", "shared-$$-$&.js"],
                   css: ["about.css"],
                 },
               },
@@ -681,11 +741,31 @@ export default function MDXContent() { return "notes"; }`,
           '<link rel="modulepreload" href="/_veryfront/chunks/shared.js">',
           "chunks listed for preload are preloaded",
         );
+        assertStringIncludes(html, 'href="/_veryfront/chunks/shared-$$-$&.js"');
         assertStringIncludes(
           html,
           '<link rel="preload" as="style" href="/_veryfront/chunks/about.css">',
           "route stylesheets are preloaded",
         );
+      });
+
+      it("preserves literal dollar sequences in the client route slug", async () => {
+        const adapter = createMemoryAdapter();
+        await buildPagesRoutes(
+          [{ slug: "price-$$", path: "/price-$$", file: "pages/price-$$.mdx" }],
+          {
+            adapter,
+            projectDir: "/tmp/project",
+            outputDir: "/tmp/output",
+            renderer: createMockRenderer(),
+            config: createMockConfig(),
+            enablePrefetch: false,
+            chunkManifest: null,
+          },
+        );
+
+        const html = adapter.fs.files.get("/tmp/output/price-$$/index.html") ?? "";
+        assertStringIncludes(html, 'boot({ slug: "price-$$" })');
       });
 
       it("writes transition data with root content instead of the full HTML document", async () => {

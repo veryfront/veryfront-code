@@ -647,6 +647,80 @@ for (const exact of [false, true]) {
   });
 }
 
+for (
+  const method of [
+    "heartbeat",
+    "claimRun",
+    "claimExactRun",
+    "renewRunLease",
+    "renewRunLeaseWithOutcome",
+    "renewExactRunLease",
+    "renewExactRunLeaseWithOutcome",
+  ] as const
+) {
+  for (
+    const header of [
+      "7",
+      "0",
+      undefined,
+      "unreadable",
+      "-1",
+      "1.5",
+      "7seconds",
+      "1e2",
+      "Infinity",
+      "9007199254740993",
+    ]
+  ) {
+    for (const body of ['{"code":"RATE_LIMITED"}', "Too many requests"]) {
+      it(`${method} exposes only valid Retry-After seconds (${header}) for ${body}`, async () => {
+        const client = createExternalAgentWorkerClient({
+          apiUrl: "https://api.example.test",
+          authToken: "owner",
+          fetch: () =>
+            Promise.resolve(
+              new Response(body, {
+                status: 429,
+                headers: header === undefined ? {} : { "Retry-After": header },
+              }),
+            ),
+        });
+        const error = await assertRejects(
+          () => method === "heartbeat" ? client.heartbeat(id) : client[method](input),
+          VeryfrontError,
+        );
+        assertInstanceOf(error, VeryfrontError);
+        assertEquals(error.slug, NETWORK_ERROR.slug);
+        assertEquals(error.status, NETWORK_ERROR.status);
+        assertEquals(error.message, NETWORK_ERROR.create({ detail: body }).message);
+        assertEquals(error.detail, body);
+        assertEquals(error.context, {
+          httpStatus: 429,
+          ...(body.startsWith("{") ? { code: "RATE_LIMITED" } : {}),
+          ...(header === "7" || header === "0" ? { retryAfterSeconds: Number(header) } : {}),
+        });
+      });
+    }
+  }
+}
+
+it("other HTTP statuses ignore Retry-After", async () => {
+  const client = createExternalAgentWorkerClient({
+    apiUrl: "https://api.example.test",
+    authToken: "owner",
+    fetch: () =>
+      Promise.resolve(
+        new Response("Unavailable", {
+          status: 503,
+          headers: { "Retry-After": "7" },
+        }),
+      ),
+  });
+  const error = await assertRejects(() => client.claimRun(input), VeryfrontError);
+  assertInstanceOf(error, VeryfrontError);
+  assertEquals(error.context, { httpStatus: 503 });
+});
+
 for (const method of ["claimRun", "claimExactRun"] as const) {
   for (
     const [status, body, context] of [

@@ -15,6 +15,7 @@ import { VeryfrontError } from "veryfront/errors";
 import type { CreateScheduleRunFromSourceResult, VeryfrontRunsClient } from "veryfront/runs";
 import type { ScheduleDefinition } from "veryfront/schedule";
 import { cliLogger } from "#cli/utils";
+import { parseCliArgs } from "../../shared/args.ts";
 import { setJsonMode } from "../../shared/json-output.ts";
 import type { ParsedArgs } from "../../shared/types.ts";
 import { scheduleHelp } from "./command-help.ts";
@@ -449,8 +450,13 @@ describe("schedule command", () => {
   async function statusCommand(
     action: string,
     responses: unknown[],
-    { id = "weekday-digest", json = false, yes = false, cursor = undefined as string | undefined } =
-      {},
+    {
+      id = "weekday-digest",
+      json = false,
+      yes = false,
+      cursor = undefined as string | undefined,
+      flags = [] as string[],
+    } = {},
   ) {
     const dir = await makeTempDirWithOptions({ prefix: "vf-schedule-status-" });
     const requests: string[] = [];
@@ -481,7 +487,7 @@ describe("schedule command", () => {
         }) as typeof fetch,
       );
       await handleScheduleCommand({
-        _: ["schedule", action, id],
+        ...parseCliArgs(["schedule", action, id, ...flags]),
         "project-dir": dir,
         json,
         yes,
@@ -496,6 +502,7 @@ describe("schedule command", () => {
 
   const detail = {
     ...stored,
+    next_run_at: "2026-12-29T08:00:00.000Z",
     name: "Weekday digest",
     cron: "0 9 * * 1-5",
     timezone: "Europe/Berlin",
@@ -503,6 +510,153 @@ describe("schedule command", () => {
     concurrency: { policy: "Forbid" },
     health_status: { state: "healthy", last_run_at: null },
   };
+
+  for (
+    const [flag, field, value] of [
+      ["--name", "name", "Updated digest"],
+      ["--cron", "schedule", "0 8 * * *"],
+      ["--timezone", "timezone", "UTC"],
+    ]
+  ) {
+    it(`updates only ${field} in one request`, async () => {
+      const result = await statusCommand("update", [detail], {
+        id: scheduleId,
+        flags: [flag!, value!],
+        json: true,
+      });
+      assertEquals(result.requests, [
+        `PATCH ${schedulesUrl}/${scheduleId} ${JSON.stringify({ [field!]: value })}`,
+      ]);
+      assertEquals(JSON.parse(result.output.join("\n")), {
+        success: true,
+        command: "schedule",
+        data: detail,
+      });
+    });
+  }
+
+  it("updates all three fields together and prints schedule details", async () => {
+    const updated = { ...detail, name: "Morning", cron: "0 8 * * *", timezone: "UTC" };
+    const result = await statusCommand("update", [updated], {
+      id: scheduleId,
+      flags: ["--name", "Morning", "--cron", "0 8 * * *", "--timezone", "UTC"],
+    });
+    assertEquals(result.requests, [
+      `PATCH ${schedulesUrl}/${scheduleId} {"name":"Morning","schedule":"0 8 * * *","timezone":"UTC"}`,
+    ]);
+    assertEquals(result.output.slice(0, 3), [
+      `Morning (${scheduleId})`,
+      "Cron: 0 8 * * *",
+      "Timezone: UTC",
+    ]);
+  });
+
+  it("resolves a source ID before updating it", async () => {
+    const result = await statusCommand("update", [
+      { data: [stored], page_info: { next: null } },
+      detail,
+    ], { flags: ["--name", "Morning"] });
+    assertEquals(result.requests, [
+      lookup,
+      `PATCH ${schedulesUrl}/${scheduleId} {"name":"Morning"}`,
+    ]);
+  });
+
+  it("rejects updates without flags before any request", async () => {
+    await assertRejects(
+      () => statusCommand("update", [], { id: scheduleId }),
+      VeryfrontError,
+      "Provide at least one of --name, --cron, or --timezone.",
+    );
+  });
+
+  for (const flag of ["--name", "--cron", "--timezone"]) {
+    it(`rejects a missing ${flag} value before any request`, async () => {
+      await assertRejects(
+        () => statusCommand("update", [], { id: scheduleId, flags: [flag] }),
+        VeryfrontError,
+        flag,
+      );
+    });
+  }
+
+  for (const action of ["get", "pause", "resume", "run", "activate", "list", "delete"]) {
+    it(`rejects update flags on ${action} before any request`, async () => {
+      await assertRejects(
+        () => statusCommand(action, [], { flags: ["--name", "Morning"] }),
+        VeryfrontError,
+        "only supported by schedule update",
+      );
+    });
+  }
+
+  it("rejects malformed or mismatched update responses", async () => {
+    for (const response of [null, {}, { ...detail, id: projectId }]) {
+      await assertRejects(
+        () => statusCommand("update", [response], { id: scheduleId, flags: ["--name", "Morning"] }),
+        VeryfrontError,
+        "Could not confirm the update",
+      );
+    }
+  });
+
+  it("refuses to update a deleting source schedule before PATCH", async () => {
+    await assertRejects(
+      () =>
+        statusCommand("update", [
+          { data: [{ ...stored, status: "deleting" }], page_info: { next: null } },
+        ], { flags: ["--name", "Morning"] }),
+      VeryfrontError,
+      'Schedule "weekday-digest" is being deleted. You cannot update it.',
+    );
+  });
+
+  it("classifies update 404s for both stored and source IDs", async () => {
+    for (const id of [scheduleId, "weekday-digest"]) {
+      const responses = id === scheduleId ? [] : [
+        { data: [stored], page_info: { next: null } },
+      ];
+      const error = await assertRejects(
+        () =>
+          statusCommand("update", [...responses, jsonResponse({}, 404)], {
+            id,
+            flags: ["--name", "Morning"],
+          }),
+        VeryfrontError,
+        `Schedule "${id}" not found`,
+      );
+      assertInstanceOf(error, VeryfrontError);
+      assertEquals(error.slug, "resource-not-found");
+    }
+  });
+
+  it("explains how to confirm an update with an unreadable response", async () => {
+    for (const response of [new Response("<html>"), jsonResponse({})]) {
+      const error = await assertRejects(
+        () =>
+          statusCommand("update", [response], {
+            id: scheduleId,
+            flags: ["--name", "Morning"],
+          }),
+        VeryfrontError,
+        `Could not confirm the update of schedule "${scheduleId}". Run \`veryfront schedule get ${scheduleId}\` to check it.`,
+      );
+      assertInstanceOf(error, VeryfrontError);
+      assertEquals(error.slug, "api-client-error");
+    }
+  });
+
+  it("preserves the API problem detail when an update is refused", async () => {
+    await assertRejects(
+      () =>
+        statusCommand("update", [jsonResponse({ detail: "Invalid cron expression" }, 422)], {
+          id: scheduleId,
+          flags: ["--cron", "invalid"],
+        }),
+      Error,
+      "Invalid cron expression",
+    );
+  });
 
   it("reads a stored UUID directly and shows the runtime destination", async () => {
     const result = await statusCommand("get", [{
@@ -520,8 +674,45 @@ describe("schedule command", () => {
       `Runtime target: environment ${projectId}`,
       "Concurrency: Forbid",
       "Health: healthy",
+      "Status: active",
+      "Next run: 2026-12-29T08:00:00.000Z",
     ]);
   });
+
+  it("shows a paused schedule with no next run", async () => {
+    const result = await statusCommand("get", [{
+      ...detail,
+      status: "paused",
+      next_run_at: null,
+    }], { id: scheduleId });
+    assertEquals(result.output, [
+      `Weekday digest (${scheduleId})`,
+      "Cron: 0 9 * * 1-5",
+      "Timezone: Europe/Berlin",
+      "Runtime target: main_branch",
+      "Concurrency: Forbid",
+      "Health: healthy",
+      "Status: paused",
+      "Next run: none",
+    ]);
+  });
+
+  for (const status of ["active", "paused"] as const) {
+    it(`preserves the original ${status} schedule in JSON output`, async () => {
+      const schedule = {
+        ...detail,
+        status,
+        next_run_at: status === "paused" ? null : detail.next_run_at,
+        extra: { retained: true },
+      };
+      const result = await statusCommand("get", [schedule], { id: scheduleId, json: true });
+      assertEquals(result.output.map((line) => JSON.parse(line)), [{
+        success: true,
+        command: "schedule",
+        data: schedule,
+      }]);
+    });
+  }
 
   it("shows a preview branch and sanitizes terminal output for a stored UUID", async () => {
     const id = "abcd1234-3333-4333-8333-333333333333";
@@ -581,10 +772,22 @@ describe("schedule command", () => {
 
   it("rejects malformed or mismatched schedule details", async () => {
     for (
-      const response of [null, new Response("{"), { ...detail, id: projectId }, {
-        ...detail,
-        health_status: null,
-      }]
+      const response of [
+        null,
+        new Response("{"),
+        { ...detail, id: projectId },
+        {
+          ...detail,
+          health_status: null,
+        },
+        { ...detail, status: undefined },
+        { ...detail, status: 42 },
+        {
+          ...detail,
+          next_run_at: undefined,
+        },
+        { ...detail, next_run_at: 42 },
+      ]
     ) {
       await assertRejects(
         () => statusCommand("get", [response], { id: scheduleId }),
@@ -656,6 +859,81 @@ describe("schedule command", () => {
       }
     });
   }
+
+  it("filters by run status without changing the schedule lookup or trigger filters", async () => {
+    const result = await statusCommand("runs", [
+      { data: [stored], page_info: { next: null } },
+      { data: [], page_info: { next: null } },
+    ], { flags: ["--status", "failed"] });
+    assertEquals(result.requests, [lookup, `GET ${runsUrl}&status=failed`]);
+    assertEquals(result.output, [
+      'No recent runs found for schedule "weekday-digest" with --status failed.',
+    ]);
+  });
+
+  for (
+    const flags of [
+      ["--status", "failed,cancelled"],
+      ["--status", "failed", "--status=cancelled"],
+      ["--status", "failed, cancelled", "--status", "failed"],
+    ]
+  ) {
+    it(`combines ${flags.join(" ")} with a cursor and preserves the JSON page`, async () => {
+      const page = {
+        data: [{ run_id: runId, status: "failed", target: { type: "task" } }],
+        page_info: { next: "another-page" },
+      };
+      const result = await statusCommand("runs", [
+        { data: [stored], page_info: { next: null } },
+        page,
+      ], { json: true, cursor: "a+b", flags });
+      assertEquals(result.requests, [
+        lookup,
+        `GET ${runsUrl}&cursor=a%2Bb&status=failed&status=cancelled`,
+      ]);
+      assertEquals(result.output.map((line) => JSON.parse(line)), [{
+        success: true,
+        command: "schedule",
+        data: page,
+      }]);
+    });
+  }
+
+  it("rejects unknown and missing status values before looking up the schedule", async () => {
+    for (
+      const flags of [
+        ["--status", "failed,unknown"],
+        ["--status", "unknown", "--status", "failed"],
+        ["--status", "failed,"],
+        ["--status"],
+        ["--status="],
+      ]
+    ) {
+      await assertRejects(
+        () => statusCommand("runs", [], { flags }),
+        Error,
+        "pending, running, waiting, completed, failed, cancelled",
+      );
+    }
+  });
+
+  it("refuses --status outside the runs action", async () => {
+    for (const action of ["list", "get", "run", "activate", "pause", "resume", "delete"]) {
+      await assertRejects(
+        () => statusCommand(action, [], { flags: ["--status", "failed"] }),
+        Error,
+        "--status is only supported by schedule runs",
+      );
+    }
+  });
+
+  it("documents the runs status filter", () => {
+    assertEquals(scheduleHelp.options?.some((option) => option.flag.startsWith("--status ")), true);
+    assertEquals(
+      scheduleHelp.examples?.includes("veryfront schedule runs daily-triage --status failed"),
+      true,
+    );
+  });
 
   it("refuses an empty or whitespace-only runs cursor before making requests", async () => {
     for (const cursor of ["", "   "]) {
@@ -940,7 +1218,7 @@ describe("schedule command", () => {
   it("lists stored schedule commands in schedule help", () => {
     assertEquals(
       scheduleHelp.usage,
-      "veryfront schedule <list|get|run|runs|activate|pause|resume|delete> [options]",
+      "veryfront schedule <list|get|update|run|runs|activate|pause|resume|delete> [options]",
     );
   });
 

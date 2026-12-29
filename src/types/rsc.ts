@@ -36,6 +36,8 @@ export interface ClientComponentMeta {
   rel?: string;
   /** Source-content fingerprint used to invalidate browser module identity. */
   contentHash?: string;
+  /** Selected component export, independent of the unique module ID. */
+  exportName?: string;
   exports: string[];
 }
 

@@ -1,3 +1,4 @@
+import { serverClientBoundaryScope } from "#veryfront/rendering/rsc/server-jsx/config.ts";
 import type { LocalReactPeerSnapshot } from "#veryfront/platform/compat/react-paths.ts";
 import { buildClientManifest } from "#veryfront/rendering/rsc/component-analyzer.ts";
 import { RSCRenderer } from "#veryfront/rendering/rsc/server-renderer/index.ts";
@@ -212,6 +213,7 @@ export class RSCDevServerHandler {
     this.manifestHandler.clearCache();
     this.renderer = new RSCRenderer({
       clientManifest,
+      clientBoundaryScope: serverClientBoundaryScope(this.dependencyPinningSource, this.projectDir),
       projectDir: this.projectDir,
       mode: this.mode,
       clientModuleStrategy: this.isLocalProject ? "fs" : "rsc-module",

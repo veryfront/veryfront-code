@@ -50,7 +50,7 @@ describe("installed HTTP application RSC surfaces", () => {
     );
     await writeTextFile(
       `${projectDir}/app/Button.client.tsx`,
-      '"use client"; export default function Button() { return <button>Installed client button</button>; }',
+      '"use client"; import { useState } from "react"; export default function Button() { const [label] = useState("Installed client button"); return <button>{label}</button>; }',
     );
     await mkdir(`${projectDir}/app/moved`, { recursive: true });
     await writeTextFile(
@@ -118,10 +118,11 @@ describe("installed HTTP application RSC surfaces", () => {
     assertStringIncludes(response.headers.get("content-type") ?? "", "application/json");
     const payload = await response.json();
     assertStringIncludes(payload.html, "Installed RSC page");
-    assertStringIncludes(
-      payload.clientRefs.Button,
-      "/_veryfront/rsc/module?rel=app%2FButton.client.tsx&v=",
-    );
+    const references = Object.values(payload.clientRefs) as string[];
+    assertEquals(references.length, 1);
+    assertEquals(references[0], "/_vf_modules/app/Button.client.js#default");
+    assertStringIncludes(payload.html, "data-client-ref=");
+    assertEquals(payload.html.includes("Installed client button"), false);
   });
 
   it("returns not found for an unknown RSC endpoint", async () => {

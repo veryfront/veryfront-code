@@ -59,8 +59,8 @@ export function buildDenoTestCommandArgs(
 ): string[] {
   return [
     "test",
-    "--preload=src/testing/preload.ts",
     "--preload=scripts/test/coverage-progress-preload.ts",
+    "--preload=src/testing/preload.ts",
     "--no-check",
     ...((options.parallel ?? true) ? ["--parallel"] : []),
     // Leaks here are load-dependent and do not reproduce on demand, so the
@@ -589,7 +589,7 @@ export async function runShardBatches(
     for (const batch of batches) {
       await withCoverageProgress(
         batch,
-        (progressDir) =>
+        (progressDir, signal) =>
           run(
             buildDenoTestCommandArgs({
               coverageDir,
@@ -599,7 +599,11 @@ export async function runShardBatches(
             {
               ...UNIT_COVERAGE_ENV,
               VERYFRONT_COVERAGE_PROGRESS_DIR: progressDir,
+              VERYFRONT_COVERAGE_TIMEOUT_MS: String(
+                progressOptions?.timeoutMs ?? 120_000,
+              ),
             },
+            signal,
           ),
         progressOptions,
       );
@@ -631,6 +635,7 @@ export async function runShardBatches(
 }
 
 interface CoverageProgressOptions {
+  timeoutMs?: number;
   intervalMs?: number;
   warn?: (message: string) => void;
 }
@@ -638,7 +643,7 @@ interface CoverageProgressOptions {
 /** Track worker unload independently of Deno's interleaved test result output. */
 async function withCoverageProgress(
   files: readonly string[],
-  run: (progressDir: string) => Promise<void>,
+  run: (progressDir: string, signal: AbortSignal) => Promise<void>,
   { intervalMs = 60_000, warn = console.warn }: CoverageProgressOptions = {},
 ): Promise<void> {
   const planned = files.map((file) => ({
@@ -649,14 +654,17 @@ async function withCoverageProgress(
   const progressDir = await Deno.makeTempDir({
     prefix: "vf-coverage-progress-",
   });
+  const controller = new AbortController();
   let previousPending = planned.length;
   const timer = setInterval(() => {
     const unloaded = new Set<string>();
+    let checkpoint: string | undefined;
     try {
       for (const entry of Deno.readDirSync(progressDir)) {
-        if (entry.isFile) {
-          unloaded.add(Deno.readTextFileSync(join(progressDir, entry.name)));
-        }
+        if (!entry.isFile) continue;
+        const contents = Deno.readTextFileSync(join(progressDir, entry.name));
+        if (entry.name === "composer.watch") checkpoint = contents;
+        else unloaded.add(contents);
       }
     } catch (error) {
       warn(
@@ -667,6 +675,23 @@ async function withCoverageProgress(
       return;
     }
     const pending = planned.filter(({ url }) => !unloaded.has(url));
+    // A blocked JS thread cannot fire its own timeout. Allow one progress
+    // interval for the in-worker diagnostic to report pending promises.
+    if (checkpoint && !controller.signal.aborted) {
+      const [deadline, file, ...stack] = checkpoint.split("\n");
+      if (
+        file && !unloaded.has(file) &&
+        Date.now() >= Number(deadline) + intervalMs
+      ) {
+        const message =
+          `Coverage file timed out: ${file}\nLast worker checkpoint:\n${
+            stack.join("\n")
+          }`;
+        warn(message);
+        controller.abort(new Error(message));
+        return;
+      }
+    }
     if (pending.length === previousPending) {
       warn(
         pending.length === 0
@@ -680,7 +705,8 @@ async function withCoverageProgress(
     previousPending = pending.length;
   }, intervalMs);
   try {
-    await run(progressDir);
+    await run(progressDir, controller.signal);
+    controller.signal.throwIfAborted();
   } finally {
     clearInterval(timer);
     try {
@@ -898,6 +924,7 @@ export function describeDenoExit(
 async function runDeno(
   args: string[],
   env?: Record<string, string>,
+  signal?: AbortSignal,
 ): Promise<void> {
   const child = new Deno.Command("deno", {
     args,
@@ -905,6 +932,7 @@ async function runDeno(
     env: buildTestProcessEnv(Deno.env.toObject(), env),
     stdout: "piped",
     stderr: "inherit",
+    signal,
   }).spawn();
   // Stream stdout through unchanged, keeping the tail to name the last file reported before a crash.
   const decoder = new TextDecoder();
@@ -914,6 +942,7 @@ async function runDeno(
     tail = (tail + decoder.decode(chunk, { stream: true })).slice(-64 * 1024);
   }
   const status = await child.status;
+  signal?.throwIfAborted();
   if (!status.success) {
     const message = describeDenoExit(args, status, lastReportedTestFile(tail));
     const summary = Deno.env.get("GITHUB_STEP_SUMMARY");

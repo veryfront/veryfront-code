@@ -101,6 +101,7 @@ import {
 import { clearSSRModuleCacheForProject } from "#veryfront/modules/react-loader/index.ts";
 import { setupSSRGlobals } from "../ssr-globals.ts";
 import { LAYOUT_EXTENSIONS } from "../layouts/types.ts";
+import { isLayoutDocumentsEnabled } from "../layout-documents-setting.ts";
 import {
   type ProgressTimeoutControl,
   TimeoutError,
@@ -579,7 +580,14 @@ export class RenderPipeline {
       releaseId: options?.releaseId,
       projectDir: this.config.projectDir,
       fs: this.config.adapter.fs,
-      files: [{ path: pageInfo.entity.path, source: pageInfo.entity.content }, ...layouts],
+      isLocalProject: this.config.isLocalProject,
+      serverComponents: isRSCEnabled(this.config.config),
+      appDir: this.config.directories?.app ?? this.config.config?.directories?.app ?? "app",
+      files: [{
+        path: pageInfo.entity.path,
+        source: pageInfo.entity.content,
+        isPage: true,
+      }, ...layouts],
     });
   }
 
@@ -1995,8 +2003,11 @@ export class RenderPipeline {
       () => this.resolvePageDataCss(slug, options, projectUpdatedAt, dataResolution),
     );
 
+    // Whether a layout renders its own <html> is known only once the page is
+    // rendered, so with layout documents on every route is entered by a
+    // document load, which applies the layout's head as a direct visit does.
     const requiresFullDocumentNavigation = pageIslandPlan?.serverLayouts.length ||
-        clientBoundaries
+        clientBoundaries || isLayoutDocumentsEnabled()
       ? true
       : undefined;
 

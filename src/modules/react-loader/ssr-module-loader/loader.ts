@@ -15,6 +15,7 @@ import {
  */
 
 import type * as React from "react";
+import { projectUsesExperimentalDecorators } from "#veryfront/transforms/shared/decorator-options.ts";
 import { transformToESM } from "#veryfront/transforms/esm/index.ts";
 import type { TransformOptions } from "#veryfront/transforms/esm/types.ts";
 import {
@@ -818,6 +819,20 @@ export class SSRModuleLoader {
     return null;
   }
 
+  // Failure tracking and cache invalidation need the same variant as the
+  // transform. A corrected tsconfig must recover even after repeated failures.
+  private async moduleRuntimeScope(
+    graph: DependencyHashCache,
+  ): Promise<string> {
+    const reactScope = await getGraphReactRuntimeScope(graph);
+    const enabled = await projectUsesExperimentalDecorators(
+      this.options.projectDir,
+      this.options.adapter,
+      graph,
+    );
+    return enabled ? reactScope + ":experimentalDecorators" : reactScope;
+  }
+
   loadRawModule(
     filePath: string,
     source: string,
@@ -835,7 +850,7 @@ export class SSRModuleLoader {
             scope: getSSRReactRuntimeCacheScope(this.options.reactPeers),
           });
         }
-        const runtimeScope = await getGraphReactRuntimeScope(dependencyHashCache);
+        const runtimeScope = await this.moduleRuntimeScope(dependencyHashCache);
         const circuitKey = this.cache.getCacheKey(filePath, runtimeScope);
         this.circuitBreaker.check(circuitKey, filePath);
 
@@ -995,7 +1010,7 @@ export class SSRModuleLoader {
     }
 
     const reactRuntimeIdentity = getGraphReactRuntimeIdentity(dependencyHashCache);
-    const runtimeScope = await reactRuntimeIdentity.scope;
+    const runtimeScope = await this.moduleRuntimeScope(dependencyHashCache);
     const contentHash = await this.cache.hashContentAsync(code);
     const contentCacheKey = this.cache.getCacheKey(`${filePath}:${contentHash}`, runtimeScope);
     const filePathCacheKey = this.cache.getCacheKey(filePath, runtimeScope);
@@ -1233,6 +1248,7 @@ export class SSRModuleLoader {
           filePath,
           this.options.projectDir,
           this.options.adapter,
+          dependencyHashCache,
         );
 
         // Register CSS imports for later inclusion in HTML output.

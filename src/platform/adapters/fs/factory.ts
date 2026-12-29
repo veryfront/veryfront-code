@@ -1,3 +1,4 @@
+import { getHostApiOriginExcludingEnvFile } from "#veryfront/platform/compat/process.ts";
 import type { FSAdapter, FSAdapterConfig } from "./veryfront/types.ts";
 import { createError, toError } from "#veryfront/errors/veryfront-error.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
@@ -29,7 +30,16 @@ export function createFSAdapter(config: FSAdapterConfig): Promise<FSAdapter> {
 
         if (proxyMode) {
           const { MultiProjectFSAdapter } = await import("./veryfront/multi-project-adapter.ts");
-          const adapter = new MultiProjectFSAdapter(configWithCallbacks);
+          // Keep hosted filesystem reads on the same host-owned route as project
+          // environment reads. The public API can require an unreliable hairpin.
+          const internalApiUrl = getHostApiOriginExcludingEnvFile("VERYFRONT_API_INTERNAL_URL");
+          const adapter = new MultiProjectFSAdapter({
+            ...configWithCallbacks,
+            veryfront: {
+              ...configWithCallbacks.veryfront,
+              apiBaseUrl: internalApiUrl ?? configWithCallbacks.veryfront?.apiBaseUrl,
+            },
+          });
           await adapter.initialize?.();
           return adapter;
         }

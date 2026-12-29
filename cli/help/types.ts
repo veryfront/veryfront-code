@@ -24,6 +24,8 @@ export interface CommandHelp {
   usage: string;
   /** Literal choices for completion immediately after the command name. */
   subcommands?: readonly string[];
+  /** Literal choices immediately after a given subcommand. */
+  nestedSubcommands?: Readonly<Record<string, readonly string[]>>;
   options?: CommandOption[];
   examples?: string[];
   notes?: string[];

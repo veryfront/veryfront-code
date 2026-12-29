@@ -1,3 +1,4 @@
+import { projectUsesExperimentalDecorators } from "#veryfront/transforms/shared/decorator-options.ts";
 import {
   serverClientBoundaryCacheScope,
   serverClientBoundaryScope,
@@ -70,6 +71,7 @@ interface BundleValidationResult {
 }
 
 interface TransformOptions {
+  importMapAdapter?: RuntimeAdapter;
   reactPeers?: LocalReactPeerSnapshot;
   projectId: string;
   dev: boolean;
@@ -248,6 +250,9 @@ export async function transformModuleCodeWithCache(
     input.mode,
     reactVersion,
     runtimeScope,
+    ...(await projectUsesExperimentalDecorators(input.projectDir, input.adapter)
+      ? ["experimental-decorators"]
+      : []),
     // Compiled code embeds the boundary scope its client registrations belong to.
     ...(clientBoundaries
       ? [serverClientBoundaryScope(input.dependencyPinningSource, input.effectiveProjectId)]
@@ -274,6 +279,7 @@ export async function transformModuleCodeWithCache(
     DependencyResolutionObservation
   >();
   const transformOptions: TransformOptions = {
+    importMapAdapter: input.adapter,
     projectId: input.effectiveProjectId,
     dev: input.mode === "development",
     ssr: true,

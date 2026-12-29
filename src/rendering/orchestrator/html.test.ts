@@ -434,7 +434,7 @@ describe("HTMLGenerator helpers", () => {
         readFile: async (path) => path.endsWith("/app/page.tsx") ? "'use client';" : "",
       }).generateFullHTML(createHTMLContext({
         html:
-          '<!DOCTYPE html><html lang="de"><head></head><body class="own"><main>Hello</main></body></html>',
+          '<!DOCTYPE html><html lang="de"><head><meta name="robots" content="all"/></head><body class="own"><main>Hello</main></body></html>',
         nestedLayouts: [{ kind: "tsx", path: layout, componentPath: layout }],
         options: {
           props: { greeting: "hello" },
@@ -444,6 +444,7 @@ describe("HTMLGenerator helpers", () => {
 
       assertStringIncludes(html, '<body class="own"><script id="veryfront-hydration-data"');
       assertStringIncludes(html, '<div id="veryfront-page-island"><main>Hello</main></div>');
+      assertStringIncludes(html, '<meta data-vf-shell-head="true" name="robots" content="all"/>');
       const payload = /<script id="veryfront-hydration-data"[^>]*>([\s\S]*?)<\/script>/.exec(html)
         ?.[1];
       assertExists(payload);
@@ -1146,6 +1147,32 @@ describe("HTMLGenerator helpers", () => {
         false,
         "attributes must not be spliced mid-value",
       );
+    });
+
+    it("keeps the values on the html tag unchanged when a theme is set", async () => {
+      const theme = "color-scheme: dark;";
+      for (
+        const [authored, expected] of [
+          [`style="--a:$&amp;b"`, `style="--a:$&amp;b; ${theme}" data-theme="dark"`],
+          [`style="--a:$$b"`, `style="--a:$$b; ${theme}" data-theme="dark"`],
+          [`style='--a:"b"'`, `style="--a:&quot;b&quot;; ${theme}" data-theme="dark"`],
+          [`style=--a:b`, `style="--a:b; ${theme}" data-theme="dark"`],
+          [
+            `title="a style=" lang="b c"`,
+            `title="a style=" lang="b c" data-theme="dark" style="${theme}"`,
+          ],
+          [
+            `title="a data-theme=" lang="b c"`,
+            `title="a data-theme=" lang="b c" data-theme="dark" style="${theme}"`,
+          ],
+        ]
+      ) {
+        const html = await createHTMLGenerator().generateFullHTML(createHTMLContext({
+          html: `<!DOCTYPE html><html ${authored}><head></head><body>Hello</body></html>`,
+          options: { colorScheme: "dark", colorSchemeFromParam: true },
+        }));
+        assertStringIncludes(html, `<html ${expected}>`);
+      }
     });
 
     it("replaces a layout's own data-theme and color-scheme declarations", async () => {

@@ -97,7 +97,9 @@ describe("server/services/rsc/orchestrators/manifest-handler", () => {
       const body = await (await handler.handle(null)).json();
 
       assertEquals(
-        body.components.Counter.startsWith("/_veryfront/rsc/module?rel=frontend%2FCounter.tsx"),
+        body.components["frontend/Counter.tsx"].startsWith(
+          "/_veryfront/rsc/module?rel=frontend%2FCounter.tsx",
+        ),
         true,
       );
     });
@@ -466,8 +468,9 @@ describe("server/services/rsc/orchestrators/manifest-handler", () => {
       const restarted = await (await preInvalidation).json();
       const cached = await (await handler.handle(null)).json();
 
-      assertEquals(restarted.components.Counter, fresh.components.Counter);
-      assertEquals(cached.components.Counter, fresh.components.Counter);
+      assertEquals(typeof fresh.components["app/Counter.tsx"], "string");
+      assertEquals(restarted.components["app/Counter.tsx"], fresh.components["app/Counter.tsx"]);
+      assertEquals(cached.components["app/Counter.tsx"], fresh.components["app/Counter.tsx"]);
       assertEquals(readCount, 2);
     });
   });

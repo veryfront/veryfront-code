@@ -124,7 +124,9 @@ override is needed, and other outbound requests keep their existing restrictions
 ### Discover the tool
 
 Use `veryfront integration get gmail --project "$VERYFRONT_PROJECT"` to read
-its description, setup step titles, environment variable names and tool count.
+its description, category, setup step titles, environment variable names and tool count.
+When the response includes connection counts, it also prints separate project and
+user summaries with connected, expired and disconnected counts.
 Add `--json` for full catalog details, including setup instructions and tool metadata.
 
 Tool discovery works before any connection exists. The response lists each
@@ -142,19 +144,25 @@ PROJECT_ID=$(curl -sS -o /dev/null -D - \
 ```
 
 In the CLI, search the catalog by name, then use the integration name from
-`data.integrations` to list its tools. Without `--json`, `integration list` shows
-the category in parentheses after the name when available. To filter by one category, run
+`data.integrations` to list its tools. Without `--json`, `integration list` and
+`integration get` show the category in parentheses after the name when available. To filter by one category, run
 `veryfront integration list --category communication`. You can combine
-`--category` with `--search`.
+`--category` with `--search`. If no integrations match `--category`, readable output
+lists the available categories from the full catalog in sorted order. JSON output
+remains unchanged.
 
 ```bash
 veryfront integration list --search gmail --project "$VERYFRONT_PROJECT" --json
 veryfront integration tools gmail --project "$VERYFRONT_PROJECT" --json
 ```
 
-Without `--json`, `integration tools` prints one line per tool and appends
-`[write]` to tools classified as changing data. Read tools remain unmarked. Tools
-without catalog classification, including registered MCP server tools, show
+Without `--json`, `integration tools` prints one line per tool. Each line lists any
+required argument names, including catalog tools shown before you connect. If you see
+`(requires labelId)`, include `labelId` in the JSON object you pass to
+`integration call` with `--args`. Use `--json` for the full input schema.
+
+The CLI appends `[write]` to tools classified as changing data. Read tools remain
+unmarked. Tools without catalog classification, including registered MCP server tools, show
 `[unknown]`. Use `--kind read` or `--kind write` to list only tools with that catalog
 classification:
 
@@ -467,18 +475,26 @@ connect session is created. Use `--json` to receive the one-time URL. JSON outpu
 retains the complete envelope.
 
 `veryfront integration connections` lists all visible connections by default.
+Use `--search "Platform team"` to match text in the integration name, connection
+display name, provider account name, project name or project slug. The search
+ignores case. In TypeScript, use
+`client.listConnections("gmail", { search: "Platform team" })`.
+
+Combine `--search` with `--status` and `--scope` to narrow the results.
+
 Readable rows show the ID, scope, status and connection generation ID, followed by the display name
 when available. Use `--json` for the complete connection rows.
 Use `--status expired,disconnected` to list only those states. The server applies
-the filter before pagination. Accepted values are `connected`, `expired` and
+both search and status filters before pagination. Accepted status values are `connected`, `expired` and
 `disconnected`, separated by commas. The TypeScript client accepts the same list
 as `client.listConnections("gmail", { status: "expired,disconnected" })`.
 Use `--scope user` or `--scope project` to list only that scope in either output format.
 
 Without `--json`, the command prints one line per connection
 with its ID, scope (`user` or `project`), status (`connected`, `expired`, or
-`disconnected`), and connection generation ID. An empty list points you to
-`veryfront integration connect`. Use `--json` for the complete connection rows.
+`disconnected`), and connection generation ID. An empty list without a search or status filter
+points you to `veryfront integration connect`. A list containing expired connections ends with
+one connect command per expired scope to reconnect them. Use `--json` for the complete connection rows.
 
 To remove one connection, use the ID and scope from `integration connections`.
 

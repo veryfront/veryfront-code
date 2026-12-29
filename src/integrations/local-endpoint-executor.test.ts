@@ -323,6 +323,41 @@ describe("local integration endpoint executor", () => {
     },
   );
 
+  it("preserves a OneDrive copy monitor as data without following it", async () => {
+    for (
+      const location of [
+        "https://contoso.sharepoint.com/_api/v2.0/monitor/copy-id?token=synthetic",
+        "",
+        "http://example.test/monitor",
+        "https://user:pass@example.test/monitor",
+      ]
+    ) {
+      let calls = 0;
+      const result = await executeLocalIntegrationEndpoint({
+        connectorName: "onedrive",
+        toolId: "onedrive__copy_item",
+        endpoint: {
+          method: "POST",
+          url: "https://graph.microsoft.com/v1.0/me/drive/items/file/copy",
+        },
+        args: {},
+        authHeaders: {},
+        allowedOrigin: "https://graph.microsoft.com",
+        transport: () => {
+          calls++;
+          return Promise.resolve(
+            new Response(null, { status: 202, headers: { Location: location } }),
+          );
+        },
+      });
+      assertEquals(calls, 1);
+      assertEquals(result, {
+        status: "accepted",
+        monitor_url: location.startsWith("https://contoso.") ? location : null,
+      });
+    }
+  });
+
   it("returns the result ID of an accepted operation from Operation-Location", async () => {
     const execute = (operationLocation: string) =>
       executeLocalIntegrationEndpoint({

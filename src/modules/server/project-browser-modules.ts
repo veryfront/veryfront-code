@@ -13,7 +13,6 @@ import {
   type BrowserModules,
   type BrowserModuleSources,
   collectBrowserModules,
-  NEVER_BROWSER_FILE,
   UNCHECKED_FILE_RETRY_MS,
 } from "./browser-modules.ts";
 import { readServableModuleSource } from "./module-source-reader.ts";
@@ -43,6 +42,11 @@ export interface BrowserModuleScope {
   releaseId?: string | null;
   branch?: string | null;
   config?: VeryfrontConfig;
+  /**
+   * True on a standalone server. Its pages can also load loose files through an address
+   * without a fixed folder. A preview refuses these, as the published site does.
+   */
+  isStandalone?: boolean;
 }
 
 interface CacheEntry {
@@ -58,6 +62,9 @@ interface SourceListing {
 
 const cache = new LRUCache<string, CacheEntry>({ maxEntries: MAX_CACHED_PROJECTS });
 registerLRUCache("project-browser-modules", cache);
+/** The last complete list of each project whose files can change. */
+const latest = new LRUCache<string, BrowserModules>({ maxEntries: MAX_CACHED_PROJECTS });
+registerLRUCache("project-browser-modules-latest", latest);
 const pending = new Map<string, Promise<CacheEntry | null>>();
 const manifests = new WeakMap<
   ReleaseAssetManifest,
@@ -96,6 +103,7 @@ async function listProjectFiles(
 
 async function collect(scope: BrowserModuleScope): Promise<CacheEntry | null> {
   const startedAt = Date.now();
+  const latestKey = scope.releaseId ? null : buildKey(scope, null);
   try {
     const { fs } = scope.adapter;
     const files = await listProjectFiles(scope);
@@ -114,7 +122,14 @@ async function collect(scope: BrowserModuleScope): Promise<CacheEntry | null> {
       sources,
       config: scope.config,
       rscEnabled: isRSCEnabled(scope.config),
+      ...(latestKey === null ? {} : {
+        looseFilesFor: scope.isStandalone ? "addresses" : "imports",
+        previous: latest.get(latestKey),
+      }),
     });
+    if (latestKey !== null && modules.complete && !modules.provisional) {
+      latest.set(latestKey, modules);
+    }
     logger.debug("Collected browser modules", {
       projectId: scope.projectId,
       releaseId: scope.releaseId,
@@ -141,6 +156,8 @@ function buildKey(scope: BrowserModuleScope, version: number | null): string {
     scope.releaseId ?? null,
     scope.releaseId ? null : scope.branch ?? null,
     version,
+    scope.isStandalone === true,
+    config?.router ?? null,
     config?.directories ?? null,
     config?.app ?? null,
     config?.layout ?? null,
@@ -153,16 +170,6 @@ function startCollection(key: string, scope: BrowserModuleScope): Promise<CacheE
   const collection = collect(scope).finally(() => pending.delete(key));
   pending.set(key, collection);
   return collection;
-}
-
-/**
- * True when the browser may load a file. Outside releases, a computed import may
- * name any browser file, so then the list does not limit them. Release builds
- * accept no computed imports.
- */
-export function acceptsModule(modules: BrowserModules, path: string, isRelease: boolean): boolean {
-  return modules.paths.has(path) ||
-    (!isRelease && modules.hasComputedImport && !NEVER_BROWSER_FILE.test(path));
 }
 
 /**
@@ -185,7 +192,7 @@ export async function getBrowserModules(
     const interval = provisional ? UNCHECKED_FILE_RETRY_MS : REFRESH_INTERVAL_MS;
     const age = Date.now() - cached.collectedAt;
     const found = wanted !== undefined &&
-      acceptsModule(cached.modules, wanted, Boolean(scope.releaseId)) &&
+      cached.modules.paths.has(wanted) &&
       (Boolean(scope.releaseId) || version !== null || age < UNVERSIONED_LIST_TTL_MS);
     if (settled || found || age < interval) {
       return cached.modules;

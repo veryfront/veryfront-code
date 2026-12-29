@@ -1,15 +1,35 @@
 /** What a browser may receive as the code of a page. @module server/shared/page-module-source */
 
+import { isAbsolute } from "#veryfront/compat/path/index.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import { ensureDefaultParserContracts } from "#veryfront/extensions/parser/defaults.ts";
 import { hasClientFileName, hasUseClientDirective } from "#veryfront/rendering/rsc/page-island.ts";
 import { stripServerOnlyExportsWhereSupported } from "#veryfront/transforms/pipeline/stages/browser-server-exports-strip.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { PageResolver } from "#veryfront/rendering/page-resolution/index.ts";
-import type { RenderResult } from "#veryfront/types";
+import { getAppRouterRole, isPlainScript } from "#veryfront/modules/server/browser-modules.ts";
+import {
+  configuredRoutePath,
+  isTestPageFile,
+  normalizeLogicalPath,
+  pathBelowRoot,
+  routeForPage,
+} from "#veryfront/release-assets/route-path.ts";
+import type { EntityInfo, RenderResult } from "#veryfront/types";
 import { isRSCEnabled } from "#veryfront/utils";
 
 const SCRIPT_PAGE = /\.[jt]sx?$/;
+
+interface PageProject {
+  projectDir: string;
+  projectId?: string;
+  config?: VeryfrontConfig;
+  adapter: RuntimeAdapter;
+}
+
+function hasClientBoundary({ content, path }: EntityInfo["entity"]): boolean {
+  return hasUseClientDirective(content, path) || hasClientFileName(path);
+}
 
 /**
  * Whether a page renders only on the server, so that no browser code belongs to
@@ -17,20 +37,54 @@ const SCRIPT_PAGE = /\.[jt]sx?$/;
  */
 export async function isServerRenderedPage(
   slug: string,
-  project: {
-    projectDir: string;
-    projectId?: string;
-    config?: VeryfrontConfig;
-    adapter: RuntimeAdapter;
-  },
+  project: PageProject,
   signal?: AbortSignal,
 ): Promise<boolean> {
   const { projectDir, projectId, config = {}, adapter } = project;
   if (!isRSCEnabled(config)) return false;
   const resolver = new PageResolver({ projectDir, projectId, config, adapter });
   const page = (await resolver.resolveAppPage(slug, { signal }))?.entity;
-  return page !== undefined && SCRIPT_PAGE.test(page.path) &&
-    !hasUseClientDirective(page.content, page.path) && !hasClientFileName(page.path);
+  return page !== undefined && SCRIPT_PAGE.test(page.path) && !hasClientBoundary(page);
+}
+
+/**
+ * Adapters name a file with the project directory in front, or from inside it when
+ * they don't use the directory. Null for a file outside the project.
+ */
+function toProjectPath(path: string, projectDir: string): string | null {
+  if (isAbsolute(path)) return pathBelowRoot(path, projectDir);
+  const below = isAbsolute(projectDir) ? null : pathBelowRoot(path, projectDir);
+  return below ?? normalizeLogicalPath(path);
+}
+
+/**
+ * Whether the browser may receive the code of a page from a server that isn't
+ * local development. Test files and private folders hold no pages for it. An App
+ * Router page with its own file name, such as `app/about.tsx`, needs a client boundary.
+ */
+export async function hasBrowserPageCode(
+  slug: string,
+  project: PageProject & { expectedFile?: string },
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const { projectDir, projectId, config = {}, adapter } = project;
+  const resolver = new PageResolver({ projectDir, projectId, config, adapter });
+  const { entity } = await resolver.resolvePage(slug, { signal });
+  const path = toProjectPath(entity.path, projectDir);
+  if (path === null || isTestPageFile(path)) return false;
+  // A different router or extension can win the same slug as a discovered entry.
+  if (
+    project.expectedFile !== undefined && path !== toProjectPath(project.expectedFile, projectDir)
+  ) {
+    return false;
+  }
+  const role = getAppRouterRole(path, config);
+  if (role === "reserved") return true;
+  if (role === "named" || (role === "shared" && isPlainScript(path))) {
+    return hasClientBoundary(entity);
+  }
+  const pagePath = configuredRoutePath(path, config.directories, "pages");
+  return pagePath !== null && routeForPage(pagePath.replace(/\.md$/, ".mdx")) !== null;
 }
 
 /**

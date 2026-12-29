@@ -9,6 +9,7 @@
  */
 
 import type {
+  BundlerMessage,
   BundlerPlugin,
   BundlerPluginBuild,
   OnLoadArgs,
@@ -28,6 +29,7 @@ export function toEsbuildPlugin(
   wrapDispose: PluginDisposeWrapper,
   checkLoaded: (result: OnLoadResult, args: OnLoadArgs) => Promise<OnLoadResult>,
   onResolved: (path: string) => void,
+  checkMessages: (messages: BundlerMessage[]) => Promise<BundlerMessage[]>,
 ): EsbuildPlugin {
   return {
     name: plugin.name,
@@ -36,7 +38,12 @@ export function toEsbuildPlugin(
       const bridged: BundlerPluginBuild = {
         resolve(path, options) {
           return runInContext(async () => {
-            return await build.resolve(path, options) as OnResolveResult;
+            const result = await build.resolve(path, options);
+            return {
+              ...result,
+              errors: await checkMessages(result.errors),
+              warnings: await checkMessages(result.warnings),
+            } as OnResolveResult;
           });
         },
         onResolve(options, callback) {
