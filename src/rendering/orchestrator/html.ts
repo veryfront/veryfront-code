@@ -62,6 +62,7 @@ import {
   resolveCommittedHeadFromHTML,
 } from "./html-head.ts";
 import {
+  buildLayoutHeadScript,
   type LayoutDocument,
   mergeLayoutDocument,
   readLayoutDocument,
@@ -694,9 +695,15 @@ export class HTMLGenerator {
         nonce: context.options?.nonce,
         adoptAuthoredTags: true,
       });
+      const runsInBrowser = (htmlOptions.nestedLayouts?.length ?? 0) > 0;
       return {
         start: applyExplicitThemeToDocument(
-          document,
+          runsInBrowser
+            ? insertAtHeadEnd(
+              document,
+              buildLayoutHeadScript(layoutDocument, context.options?.nonce),
+            )
+            : document,
           context.options?.colorScheme,
           context.options?.colorSchemeFromParam,
         ),

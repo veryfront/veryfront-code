@@ -145,12 +145,31 @@ describe("a layout that renders its own document", () => {
     assertStringIncludes(html, "og:b99");
   });
 
+  it("can be inside the island of a layout that runs in the browser", async () => {
+    const island = `<div id="veryfront-page-island">`;
+    const html = await render(`<meta name="a" content="b"/>${island}${page()}</div>`);
+    assertEquals(count(html, /<html[\s>]/g), 1);
+    assertEquals(html.indexOf(`<meta name="a"`) < html.indexOf("</head>"), true);
+    assertStringIncludes(html, `>${island}<main>Page</main></div></div>`);
+  });
+
+  it("removes its own copy of a tag only if the layout runs in the browser", async () => {
+    const layout = { kind: "tsx", path: "/project/app/layout.tsx" } as never;
+    const head = `<title>&lt;/script&gt;</title>`;
+    const html = await render(page(head), { nestedLayouts: [layout], options: { nonce: "n" } });
+    const script = html.slice(html.indexOf("layoutTitle"), html.indexOf("</head>"));
+    assertEquals(script.match(/<\/script>/g)?.length, 1);
+    assertEquals(script.trimEnd().endsWith("</script>"), true);
+    assertEquals((await render(page(head))).includes("layoutTitle"), false);
+  });
+
   it("is left as it is when it is not one complete document", async () => {
     for (
       const html of [
         "<html><main>No body</main></html>",
         "<html><body>One</body></html><p>After</p>",
         "<html-viewer></html-viewer>",
+        `<p>Before</p><div id="veryfront-page-island">${page()}</div>`,
       ]
     ) {
       assertStringIncludes(await render(html), html);

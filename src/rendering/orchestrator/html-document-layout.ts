@@ -4,8 +4,14 @@ import {
   readDocumentStructure,
   readTagAttributes,
 } from "#veryfront/html/document-structure.ts";
+import { buildNonceAttribute } from "#veryfront/html/html-escape.ts";
+import { CLIENT_PAGE_ISLAND_ID } from "#veryfront/rendering/rsc/page-island.ts";
+import { jsonForInlineScript } from "#veryfront/security/client/html-sanitizer.ts";
 import { getHostEnv } from "#veryfront/platform/compat/process.ts";
-import type { ManagedHeadDescriptor } from "#veryfront/html/managed-head-protocol.ts";
+import {
+  HEAD_SHELL_PROVENANCE_ATTRIBUTE,
+  type ManagedHeadDescriptor,
+} from "#veryfront/html/managed-head-protocol.ts";
 import { decodeAttribute, describeAuthoredHead } from "./html-head.ts";
 
 /** Server setting: merge a document that a layout renders into the framework's document. */
@@ -38,17 +44,36 @@ const HEAD_METADATA = [
   "metadata",
 ];
 
+const ISLAND = `<div id="${CLIENT_PAGE_ISLAND_ID}">`;
+
+/**
+ * Take a document out of the island of a root layout that runs in the browser.
+ * React writes the tags that belong in the head before such an island.
+ */
+function readIslandDocument(content: string): { html: string; islandTag: string } {
+  const start = content.indexOf(`${ISLAND}<html`);
+  if (start < 0 || !content.endsWith("</div>")) return { html: content, islandTag: "" };
+
+  const document = content.slice(start + ISLAND.length, -"</div>".length);
+  const { htmlTag, headTag } = readDocumentStructure(document);
+  const headStart = headTag?.end ?? htmlTag?.end ?? 0;
+  return {
+    html: document.slice(0, headStart) + content.slice(0, start) + document.slice(headStart),
+    islandTag: ISLAND,
+  };
+}
+
 /**
  * Read the document that a layout rendered without a doctype. Returns nothing
  * when the setting is off, or when the content is not one complete document.
  */
 export function readLayoutDocument(content: string): LayoutDocument | undefined {
-  if (!/^\s*<html[\s>]/i.test(content) || getHostEnv(LAYOUT_DOCUMENTS_ENV) !== "1") {
-    return undefined;
-  }
+  if (getHostEnv(LAYOUT_DOCUMENTS_ENV) !== "1") return undefined;
+  const { html: document, islandTag } = readIslandDocument(content.trim());
+  if (!/^<html[\s>]/i.test(document)) return undefined;
 
   // A marker within the head would end it there.
-  const html = moveHeadMarkersIntoBody(content.trim());
+  const html = moveHeadMarkersIntoBody(document);
   const { htmlTag, headTag, headEnd, headElements, bodyTag, bodyEnd } = readDocumentStructure(html);
   if (!htmlTag || !bodyTag || bodyEnd === undefined || headEnd === undefined) return undefined;
   if (!/^<\/body\s*>\s*<\/html\s*>$/i.test(html.slice(bodyEnd))) return undefined;
@@ -72,7 +97,7 @@ export function readLayoutDocument(content: string): LayoutDocument | undefined 
     htmlTag: html.slice(htmlTag.start, htmlTag.end),
     bodyTag: html.slice(bodyTag.start, bodyTag.end),
     headContent,
-    bodyContent: html.slice(bodyTag.end, bodyEnd),
+    bodyContent: islandTag + html.slice(bodyTag.end, bodyEnd) + (islandTag && "</div>"),
     title: titleText && decodeAttribute(titleText),
     head: describeAuthoredHead(headElements),
   };
@@ -136,4 +161,26 @@ export function mergeLayoutDocument(
       start.slice(bodyTag.end),
     end,
   };
+}
+
+/**
+ * A layout that also runs in the browser adds its head tags again there. This
+ * removes the server's copy of each, and keeps the page's title before the
+ * layout's. It has to be the last element of the head.
+ */
+export function buildLayoutHeadScript(layout: LayoutDocument, nonce: string | undefined): string {
+  return `<script${buildNonceAttribute(nonce)}>
+(function(){
+  var head=document.head,own=[].slice.call(head.children),title=head.querySelector("title"),layoutTitle=${
+    jsonForInlineScript(layout.title ?? null)
+  };
+  function plain(e){var c=e.cloneNode(true);c.removeAttribute("${HEAD_SHELL_PROVENANCE_ATTRIBUTE}");c.removeAttribute("nonce");return c}
+  function added(node){
+    if(!/^(TITLE|META|LINK|STYLE)$/.test(node.tagName)||node.rel==="stylesheet"||own.indexOf(node)>=0)return;
+    own=own.filter(function(e){if(e.tagName!==node.tagName||!plain(e).isEqualNode(plain(node)))return true;e.remove();return false});
+    if(node.tagName==="TITLE"&&node.text===layoutTitle&&title&&title.parentNode===head)head.insertBefore(title,head.querySelector("title"));
+  }
+  new MutationObserver(function(records){records.forEach(function(r){r.addedNodes.forEach(added)})}).observe(head,{childList:true});
+})();
+</script>`;
 }
