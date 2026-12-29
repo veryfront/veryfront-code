@@ -170,6 +170,21 @@ or was already active. With `--json`, each entry in `data.schedules` includes
 if it showed an existing one. If the API omits this information, the CLI
 reports the status and omits `created`.
 
+## Inspect a stored schedule
+
+Use the stored schedule UUID to read any schedule in your project. For a
+schedule activated on the main branch, you can also use its source ID.
+The CLI treats a UUID as a stored schedule ID.
+
+```sh
+veryfront schedule get daily-support-triage
+veryfront schedule get daily-support-triage --json
+```
+
+The command shows the cron expression, timezone, runtime target, concurrency
+policy, and health. With `--json`, `data` contains the complete schedule
+returned by the API. If the schedule is missing, the command exits with an error.
+
 ## Pause or resume a stored schedule
 
 Use the same source ID you used to activate the schedule. Pausing stops
