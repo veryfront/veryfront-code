@@ -438,19 +438,24 @@ export async function handleIntegrationCommand(
           filters.length ? `No ${noun} match ${filters.join(" ")}.` : `No ${noun} found.`,
         );
         if (options.subcommand === "list" && options.category !== undefined) {
-          const categories = new Set<string>();
-          for await (const integration of client.listIntegrations()) {
-            const category = typeof integration.category === "string"
-              ? line(integration.category)
-              : "";
-            if (category) categories.add(category);
-          }
-          if (categories.size) {
-            console.log(
-              `Available categories: ${
-                [...categories].sort((a, b) => a.localeCompare(b)).join(", ")
-              }.`,
-            );
+          try {
+            const categories = new Set<string>();
+            for await (const integration of client.listIntegrations()) {
+              const category = typeof integration.category === "string"
+                ? line(integration.category)
+                : "";
+              if (category) categories.add(category);
+            }
+            if (categories.size) {
+              console.log(
+                `Available categories: ${
+                  [...categories].sort((a, b) => a.localeCompare(b)).join(", ")
+                }.`,
+              );
+            }
+          } catch {
+            // Advisory only: keep the successful empty listing result.
+            controller.signal.throwIfAborted();
           }
         }
       }

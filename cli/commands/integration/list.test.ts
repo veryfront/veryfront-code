@@ -123,6 +123,47 @@ describe("integration empty listing output", () => {
 });
 
 describe("integration category suggestions", () => {
+  for (const cancelled of [false, true]) {
+    it(`preserves the empty result on hint failure unless cancelled (${cancelled})`, async () => {
+      const output: string[] = [];
+      const prior = console.log;
+      console.log = (value) => output.push(String(value));
+      let interrupt: () => void = () => {};
+      try {
+        const run = () =>
+          handleIntegrationCommand(
+            parseCliArgs(["integration", "list", "--category", "unknown"]),
+            {
+              resolveConfig: () =>
+                Promise.resolve({
+                  apiUrl: "https://api.example.test",
+                  apiToken: "synthetic-token",
+                  projectSlug: "example",
+                }),
+              createClient: () =>
+                Promise.resolve({
+                  listIntegrations: async function* (options = {}) {
+                    if ("category" in options) return;
+                    yield { name: "example", category: "communication" };
+                    if (cancelled) interrupt();
+                    throw new Error("catalog unavailable");
+                  },
+                } as unknown as IntegrationClient),
+              registerSignals: (callback) => {
+                interrupt = () => callback("SIGINT");
+                return () => {};
+              },
+            },
+          );
+        if (cancelled) await assertRejects(run);
+        else await run();
+        assertEquals(output, ["No integrations match --category unknown."]);
+      } finally {
+        console.log = prior;
+      }
+    });
+  }
+
   for (const json of [false, true]) {
     for (const search of [undefined, "zzz"]) {
       it(`lists sorted distinct unfiltered categories on a miss (json=${json}, search=${search})`, async () => {
