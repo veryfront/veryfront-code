@@ -90,7 +90,7 @@ describe("ControlledChat — direct render characterization", () => {
         })}
       />,
     );
-    const column = html.indexOf("max-w-[850px] mx-auto px-9 py-6");
+    const column = html.indexOf("max-w-[850px] mx-auto px-9 pt-6");
     const notice = html.indexOf("session blew up");
     assert(
       column >= 0 && notice > html.indexOf("hi", column),

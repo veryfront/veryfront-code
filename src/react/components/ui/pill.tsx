@@ -14,7 +14,7 @@ import { cva, type VariantProps } from "./cva.ts";
 
 const pillVariants = cva(
   [
-    "inline-flex h-9 items-center gap-1.5 rounded-full px-3 text-sm font-normal text-[var(--foreground)]",
+    "inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-sm font-normal text-[var(--foreground)]",
     "cursor-pointer select-none outline-none transition-colors",
     "focus-visible:bg-[var(--accent)]",
     "[&_svg]:size-3.5 [&_svg]:shrink-0",

@@ -43,16 +43,16 @@ export interface ChatTheme {
 export const defaultChatTheme: ChatTheme = {
   container: "flex flex-col h-full overflow-hidden bg-[var(--background)] text-[var(--foreground)]",
   message: {
-    // Plain right-aligned user turn (no bubble) — the Root handles alignment +
-    // max-width. A consumer can opt into a bubble via `theme.message.user`.
-    user: "text-[15px] leading-relaxed text-[var(--foreground)]",
+    // Right-aligned user turn — the Root handles alignment + max-width; the
+    // text sits on Studio's tan background (`--accent`), set on the text itself.
+    user: "text-base leading-relaxed text-[var(--foreground)]",
     assistant: "max-w-none text-[var(--foreground)] [overflow-wrap:anywhere]",
     system: "text-[var(--faint)] text-sm mx-auto text-center py-2",
     tool:
       "rounded-[var(--radius-md)] border border-[var(--outline-border)] bg-transparent px-4 py-3 text-sm font-mono text-[var(--foreground)]",
   },
   input:
-    "w-full bg-transparent border-none text-[15px] leading-6 text-[var(--foreground)] placeholder:text-[var(--input-placeholder)] focus:outline-none focus:ring-0",
+    "w-full bg-transparent border-none text-base leading-6 text-[var(--foreground)] placeholder:text-[var(--input-placeholder)] focus:outline-none focus:ring-0",
   button:
     "flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--primary)] text-[var(--secondary)] transition-[background-color,color] hover:bg-[var(--secondary)] hover:text-[var(--foreground)]",
   loading: "size-2 bg-[var(--edge-medium)] rounded-full animate-pulse",

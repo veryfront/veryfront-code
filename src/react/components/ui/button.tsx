@@ -72,8 +72,8 @@ const buttonVariants = cva(
         "lg-to-default":
           "h-[48px] px-6 text-base [&_svg]:size-4.5 md:h-[38px] md:px-4.5 md:text-base md:[&_svg]:size-3.5",
         "icon-xs": "size-5 [&_svg]:size-3",
-        "icon-sm": "size-7 [&_svg]:size-3.5",
-        "icon-default": "size-8 [&_svg]:size-3.5",
+        "icon-sm": "size-7 [&_svg]:size-4",
+        "icon-default": "size-8 [&_svg]:size-4.5",
         "icon-lg": "size-9 [&_svg]:size-4.5",
         "icon-xl": "size-[38px] [&_svg]:size-3.5",
       },
@@ -81,6 +81,13 @@ const buttonVariants = cva(
     compoundVariants: [
       { variant: "tertiary", on: "chrome", class: "bg-[var(--accent)]" },
       { variant: "icon-tertiary", on: "chrome", class: "bg-[var(--accent)]" },
+      // Studio's `icon-secondary-card`: the sand disc on a white card (the composer's `+` and Stop).
+      {
+        variant: "icon-tertiary",
+        on: "card",
+        class:
+          "bg-[var(--tertiary)] hover:bg-[var(--accent)]! hover:text-[var(--foreground)]! data-[state=open]:bg-[var(--accent)]",
+      },
       { variant: "ghost", on: "chrome", class: "hover:bg-[var(--accent)]" },
       { variant: "ghost", on: "card", class: "hover:bg-[var(--tertiary)]" },
       {

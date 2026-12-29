@@ -1,4 +1,10 @@
+import { flushSync } from "react-dom";
+import { createRoot } from "react-dom/client";
 import { renderToString } from "react-dom/server";
+import { JSDOM } from "npm:jsdom@28.0.0";
+import { unmountReactRoot } from "#veryfront/react/react-root.test-helpers.ts";
+import { waitFor } from "#veryfront/testing/deno-compat.ts";
+import { installComponentDom } from "#veryfront/testing/dom-globals.ts";
 import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert";
 import { describe, it } from "#veryfront/testing/bdd";
 import type { Source } from "./sources.tsx";
@@ -61,6 +67,44 @@ describe("Sources", () => {
 // The composability contract: a consuming developer must be able to recompose
 // the row, and restyle a part. If these fail, `Sources` is not composable —
 // these tests ARE the definition.
+describe("Sources — hover preview", () => {
+  it("previews the passage as plain text, without the markdown it was stored in", async () => {
+    const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+      url: "https://example.com/",
+    });
+    const restore = installComponentDom(dom);
+
+    try {
+      const rootElement = document.getElementById("root");
+      assert(rootElement, "Expected root element to exist");
+      const root = createRoot(rootElement);
+      flushSync(() => {
+        root.render(
+          <Sources
+            sources={[{
+              title: "House Sitter Guide",
+              snippet: "## Wind Safety Tip – Avoid having the **front door** open",
+            }]}
+          />,
+        );
+      });
+
+      const pill = document.querySelector("button");
+      assert(pill, "Expected a source pill");
+      pill.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+      await waitFor(() => document.querySelector("p") !== null);
+      assertEquals(
+        document.querySelector("p")?.textContent,
+        "Wind Safety Tip – Avoid having the front door open",
+      );
+
+      await unmountReactRoot(root);
+    } finally {
+      restore();
+    }
+  });
+});
+
 describe("Sources — composability contract", () => {
   it("recomposes: a caller can render Sources.Pill children directly", () => {
     const html = renderToString(
