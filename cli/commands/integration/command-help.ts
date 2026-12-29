@@ -91,7 +91,7 @@ export const integrationHelp: CommandHelp = {
     "Tools marked [write] change data. [unknown] means classification is unavailable. Use --json for the complete structured response.",
     "Requires an existing platform login or trusted API credential; this command does not launch a second platform login.",
     "Calls run once. No automatic tool replay or execution after connect.",
-    "Connections print one line per ID, scope, status and connection_generation_id, followed by the display name when available. Use --json for the complete connection rows.",
+    "Connections print one line per ID, scope, status and connection_generation_id, followed by the display name when available. Lists with expired connections end with one connect command per expired scope. Use --json for the complete connection rows.",
     "Disconnect requires an explicit --connection ID from connections and removes that connection in the selected scope. Use --json for the result envelope.",
     "Successful call results use readable text by default. Use --json for the full result envelope.",
     "Status without --tool shows connectivity for the requested scope and one line per connection. Use --json for the full result.",
