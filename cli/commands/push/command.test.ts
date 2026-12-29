@@ -2073,6 +2073,24 @@ describe("push in a folder with no linked project", () => {
     projectDir: string,
     test: () => Promise<void>,
   ): Promise<void> {
+    const probes = new Map<string, { stdout: string; code?: number }>([
+      ["rev-parse HEAD", { stdout: `${"a".repeat(40)}\n` }],
+      ["rev-parse --show-toplevel", { stdout: `${projectDir}\n` }],
+      [
+        "status --porcelain=v1 --untracked-files=all -- . :(exclude).veryfront :(exclude).veryfront/**",
+        { stdout: "?? package.json\n" },
+      ],
+      ["ls-files --cached -z", { stdout: "app.ts\0" }],
+      ["check-ignore --quiet ./", { stdout: "", code: 1 }],
+      [
+        "-c core.quotePath=false check-ignore ./app.ts ./package.json ./veryfront.json",
+        { stdout: "", code: 1 },
+      ],
+      ["ls-files --others --ignored --exclude-standard --directory -z", { stdout: "" }],
+      ["ls-files --stage -z", { stdout: `100644 ${"b".repeat(40)} 0\tapp.ts\0` }],
+      ["ls-files --others --exclude-standard -z", { stdout: "package.json\0" }],
+    ]);
+    const unexpectedProbes: string[] = [];
     const OriginalCommand = Deno.Command;
     const originalGithubSha = Deno.env.get("GITHUB_SHA");
     Deno.env.delete("GITHUB_SHA");
@@ -2086,18 +2104,20 @@ describe("push in a folder with no linked project", () => {
 
       override spawn(): Deno.ChildProcess {
         if (this.command !== "git" || this.options.cwd !== projectDir) return super.spawn();
-        const outputs: Record<string, string> = {
-          "rev-parse HEAD": `${"a".repeat(40)}\n`,
-          "rev-parse --show-toplevel": `${projectDir}\n`,
-          "status --porcelain=v1 --untracked-files=all -- . :(exclude).veryfront :(exclude).veryfront/**":
-            "?? package.json\n",
-          "ls-files --cached -z": "app.ts\0",
-        };
-        const args = this.options.args?.join(" ") ?? "";
-        assertExists(outputs[args], `Unexpected Git probe: ${args}`);
+        const argv = this.options.args ?? [];
+        // Directory iteration order varies between filesystems.
+        const args = argv[2] === "check-ignore"
+          ? [...argv.slice(0, 3), ...argv.slice(3).sort()].join(" ")
+          : argv.join(" ");
+        const probe = probes.get(args);
+        if (!probe) {
+          unexpectedProbes.push(args);
+          throw new Error(`Unexpected Git probe: ${args}`);
+        }
+        const { stdout, code = 0 } = probe;
         return {
-          status: Promise.resolve({ success: true, code: 0, signal: null }),
-          stdout: new Response(outputs[args]).body!,
+          status: Promise.resolve({ success: code === 0, code, signal: null }),
+          stdout: new Response(stdout).body!,
           stderr: new Response("").body!,
           kill: () => {},
         } as unknown as Deno.ChildProcess;
@@ -2105,6 +2125,8 @@ describe("push in a folder with no linked project", () => {
     };
     try {
       await test();
+      // Git discovery can catch spawn errors and treat the directory as unversioned.
+      assertEquals(unexpectedProbes, []);
     } finally {
       Deno.Command = OriginalCommand;
       restoreEnv("GITHUB_SHA", originalGithubSha);
@@ -2117,7 +2139,7 @@ describe("push in a folder with no linked project", () => {
       null,
   ): Promise<void> {
     const savedEnv = ENV_KEYS.map((key) => Deno.env.get(key));
-    const projectDir = await Deno.makeTempDir();
+    const projectDir = await makeTempDir();
     try {
       await Deno.writeTextFile(`${projectDir}/app.ts`, "export const value = 1;\n");
       await withProjectGitProbes(projectDir, async () => {
