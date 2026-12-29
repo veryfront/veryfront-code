@@ -822,7 +822,9 @@ function createComputedImportTransformer(
           path,
           options.projectDir,
           tracked.adapter,
-          tracked.readSource,
+          // Discovery reads remain bounded and charged, but only esbuild loads
+          // become dependencies. Rejected candidates must not enter the manifest.
+          tracked.readMetadataSource,
           chargeProbe,
           options.config,
         )(parts);

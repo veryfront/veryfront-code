@@ -4,6 +4,8 @@ import { collectBrowserModules } from "../../modules/server/browser-modules.ts";
 import { stop } from "#veryfront/platform/compat/esbuild.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { afterAll, describe, it } from "#veryfront/testing/bdd.ts";
+import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
+import { bundleBrowserModuleWithMetadata } from "./browser-module-bundler.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 
 async function collect(
@@ -45,4 +47,41 @@ describe("computed import release admission", () => {
       assertEquals(modules.paths.has("unrelated/Other.ts"), false);
     }
   });
+  for (const rscEnabled of [false, true]) {
+    for (const nested of [false, true]) {
+      it(`keeps rejected discovery candidates out of release dependencies: RSC ${rscEnabled}, nested ${nested}`, async () => {
+        const projectDir = "/computed-release";
+        const loader = "export const load = name => import(`../widgets/${name}.js`);";
+        const files = {
+          "app/page.tsx": '"use client"; ' +
+            (nested ? 'export { load } from "../lib/loader.ts";' : loader),
+          "lib/loader.ts": loader,
+          "widgets/Map.tsx": 'export const marker = "MAP";',
+          "widgets/Server.ts": '"use server"; export const secret = "PRIVATE_DIRECTIVE";',
+          "widgets/Secrets.ts": 'import "server-only"; export const secret = "PRIVATE_MARKER";',
+          "widgets/Action.ts": 'export async function action() { "use server"; }',
+        };
+        const config = { experimental: { rsc: rscEnabled } };
+        const manifest = await collect(files, config, rscEnabled);
+        const adapter = createMockAdapter();
+        for (const [path, source] of Object.entries(files)) {
+          adapter.fs.files.set(`${projectDir}/${path}`, source);
+        }
+        const bundle = await bundleBrowserModuleWithMetadata(`${projectDir}/app/page.tsx`, {
+          adapter,
+          projectDir,
+          config,
+        });
+        const dependencies = bundle.dependencies.map(({ path }) =>
+          path.slice(projectDir.length + 1)
+        );
+        assertEquals(dependencies.includes("widgets/Map.tsx"), true);
+        assertEquals(dependencies.filter((path) => !manifest.paths.has(path)), []);
+        const module = await import("data:text/javascript;base64," + btoa(bundle.source));
+        assertEquals((await module.load("Map")).marker, "MAP");
+        assertEquals(bundle.source.includes("PRIVATE_DIRECTIVE"), false);
+        assertEquals(bundle.source.includes("PRIVATE_MARKER"), false);
+      });
+    }
+  }
 });
