@@ -31160,6 +31160,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Tickets",
       "description": "List tickets",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{accountDomain}.gorgias.com/api/tickets",
@@ -31218,6 +31219,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Ticket",
       "description": "Get ticket",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{accountDomain}.gorgias.com/api/tickets/{ticketId}",
@@ -31242,6 +31244,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Ticket Messages",
       "description": "List ticket messages",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{accountDomain}.gorgias.com/api/messages",
@@ -31293,6 +31296,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Ticket Message",
       "description": "Create ticket message",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://{accountDomain}.gorgias.com/api/tickets/{ticketId}/messages",
@@ -31340,6 +31344,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Ticket",
       "description": "Create ticket",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://{accountDomain}.gorgias.com/api/tickets",
@@ -31383,6 +31388,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Customers",
       "description": "List customers",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{accountDomain}.gorgias.com/api/customers",
@@ -31441,6 +31447,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Users",
       "description": "List users",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{accountDomain}.gorgias.com/api/users",
@@ -31491,6 +31498,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Update Ticket Status",
       "description": "Update ticket status",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PUT",
         "url": "https://{accountDomain}.gorgias.com/api/tickets/{ticketId}",
@@ -31518,6 +31526,354 @@ export const connectors: IntegrationConfig[] = [
           "assignee_user": {
             "type": "object",
             "description": 'Agent to assign the ticket to, e.g. { "id": <user id> }',
+          },
+        },
+      },
+    }, {
+      "id": "gorgias__update_ticket",
+      "name": "Update Ticket",
+      "description": "Update ticket triage fields",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://{accountDomain}.gorgias.com/api/tickets/{ticketId}",
+        "params": {
+          "accountDomain": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Gorgias account subdomain (the 'acme' in acme.gorgias.com); use the GORGIAS_ACCOUNT_DOMAIN value",
+            "required": true,
+          },
+          "ticketId": {
+            "type": "number",
+            "in": "path",
+            "description": "Update Ticket identifier",
+            "required": true,
+          },
+        },
+        "body": {
+          "subject": { "type": "string", "description": "Subject of the ticket" },
+          "priority": {
+            "type": "string",
+            "description": "Ticket priority: critical, high, normal or low",
+            "inputSchema": { "type": "string", "enum": ["critical", "high", "normal", "low"] },
+          },
+          "assignee_user": {
+            "type": "object",
+            "description": "User to assign to the ticket",
+            "inputSchema": {
+              "type": "object",
+              "properties": { "id": { "type": "integer", "minimum": 0 } },
+              "required": ["id"],
+              "additionalProperties": false,
+            },
+          },
+          "assignee_team": {
+            "type": "object",
+            "description": "Team to assign to the ticket",
+            "inputSchema": {
+              "type": "object",
+              "properties": { "id": { "type": "integer", "minimum": 0 } },
+              "required": ["id"],
+              "additionalProperties": false,
+            },
+          },
+        },
+      },
+    }, {
+      "id": "gorgias__list_ticket_tags",
+      "name": "List Ticket Tags",
+      "description": "List tags on a ticket",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{accountDomain}.gorgias.com/api/tickets/{ticketId}/tags",
+        "params": {
+          "accountDomain": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Gorgias account subdomain (the 'acme' in acme.gorgias.com); use the GORGIAS_ACCOUNT_DOMAIN value",
+            "required": true,
+          },
+          "ticketId": {
+            "type": "number",
+            "in": "path",
+            "description": "List Ticket Tags identifier",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "gorgias__add_ticket_tags",
+      "name": "Add Ticket Tags",
+      "description": "Add tags to a ticket",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{accountDomain}.gorgias.com/api/tickets/{ticketId}/tags",
+        "params": {
+          "accountDomain": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Gorgias account subdomain (the 'acme' in acme.gorgias.com); use the GORGIAS_ACCOUNT_DOMAIN value",
+            "required": true,
+          },
+          "ticketId": {
+            "type": "number",
+            "in": "path",
+            "description": "Add Ticket Tags identifier",
+            "required": true,
+          },
+        },
+        "body": {
+          "ids": {
+            "type": "array",
+            "description": "IDs of existing tags",
+            "inputSchema": { "type": "array", "items": { "type": "integer" } },
+          },
+          "names": {
+            "type": "array",
+            "description": "Tag names",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
+        },
+      },
+    }, {
+      "id": "gorgias__replace_ticket_tags",
+      "name": "Replace Ticket Tags",
+      "description": "Replace all ticket tags",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://{accountDomain}.gorgias.com/api/tickets/{ticketId}/tags",
+        "params": {
+          "accountDomain": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Gorgias account subdomain (the 'acme' in acme.gorgias.com); use the GORGIAS_ACCOUNT_DOMAIN value",
+            "required": true,
+          },
+          "ticketId": {
+            "type": "number",
+            "in": "path",
+            "description": "Replace Ticket Tags identifier",
+            "required": true,
+          },
+        },
+        "body": {
+          "ids": {
+            "type": "array",
+            "description":
+              "IDs of existing tags; replaces all ticket tags. Use List Ticket Tags first and preserve every tag you want to keep.",
+            "inputSchema": { "type": "array", "items": { "type": "integer" } },
+          },
+          "names": {
+            "type": "array",
+            "description":
+              "Tag names; replaces all ticket tags. Use List Ticket Tags first and preserve every tag you want to keep.",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
+        },
+      },
+    }, {
+      "id": "gorgias__remove_ticket_tags",
+      "name": "Remove Ticket Tags",
+      "description": "Remove selected ticket tag associations",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://{accountDomain}.gorgias.com/api/tickets/{ticketId}/tags",
+        "params": {
+          "accountDomain": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Gorgias account subdomain (the 'acme' in acme.gorgias.com); use the GORGIAS_ACCOUNT_DOMAIN value",
+            "required": true,
+          },
+          "ticketId": {
+            "type": "number",
+            "in": "path",
+            "description": "Remove Ticket Tags identifier",
+            "required": true,
+          },
+        },
+        "body": {
+          "ids": {
+            "type": "array",
+            "description": "IDs of existing tags",
+            "inputSchema": { "type": "array", "items": { "type": "integer" } },
+          },
+          "names": {
+            "type": "array",
+            "description": "Tag names",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
+        },
+      },
+    }, {
+      "id": "gorgias__get_customer",
+      "name": "Get Customer",
+      "description": "Get a customer",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{accountDomain}.gorgias.com/api/customers/{customerId}",
+        "params": {
+          "accountDomain": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Gorgias account subdomain (the 'acme' in acme.gorgias.com); use the GORGIAS_ACCOUNT_DOMAIN value",
+            "required": true,
+          },
+          "customerId": {
+            "type": "number",
+            "in": "path",
+            "description": "Get Customer identifier",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "gorgias__create_customer",
+      "name": "Create Customer",
+      "description": "Create a customer with contact channels",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{accountDomain}.gorgias.com/api/customers",
+        "params": {
+          "accountDomain": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Gorgias account subdomain (the 'acme' in acme.gorgias.com); use the GORGIAS_ACCOUNT_DOMAIN value",
+            "required": true,
+          },
+        },
+        "body": {
+          "name": { "type": "string", "description": "Full name of the customer" },
+          "email": { "type": "string", "description": "Primary email address" },
+          "external_id": { "type": "string", "description": "Customer ID in an external system" },
+          "channels": {
+            "type": "array",
+            "description": "Contact channels for the customer",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "address": { "type": "string" },
+                  "type": { "type": "string" },
+                  "preferred": { "type": "boolean" },
+                },
+                "required": ["address", "preferred", "type"],
+                "additionalProperties": false,
+              },
+            },
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "gorgias__update_customer",
+      "name": "Update Customer",
+      "description": "Update customer identity fields",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://{accountDomain}.gorgias.com/api/customers/{customerId}",
+        "params": {
+          "accountDomain": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Gorgias account subdomain (the 'acme' in acme.gorgias.com); use the GORGIAS_ACCOUNT_DOMAIN value",
+            "required": true,
+          },
+          "customerId": {
+            "type": "number",
+            "in": "path",
+            "description": "Update Customer identifier",
+            "required": true,
+          },
+        },
+        "body": {
+          "name": { "type": "string", "description": "Full name of the customer" },
+          "email": { "type": "string", "description": "Primary email address" },
+          "external_id": { "type": "string", "description": "Customer ID in an external system" },
+        },
+      },
+    }, {
+      "id": "gorgias__list_macros",
+      "name": "List Macros",
+      "description": "List macro definitions without applying them",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{accountDomain}.gorgias.com/api/macros",
+        "params": {
+          "accountDomain": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Gorgias account subdomain (the 'acme' in acme.gorgias.com); use the GORGIAS_ACCOUNT_DOMAIN value",
+            "required": true,
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination cursor from meta.next_cursor",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum macros to return (1-100)",
+          },
+          "search": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter macros by search text",
+          },
+          "archived": { "type": "boolean", "in": "query", "description": "Filter archived macros" },
+        },
+      },
+    }, {
+      "id": "gorgias__get_macro",
+      "name": "Get Macro",
+      "description": "Get macro definition without applying it",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{accountDomain}.gorgias.com/api/macros/{macroId}",
+        "params": {
+          "accountDomain": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Gorgias account subdomain (the 'acme' in acme.gorgias.com); use the GORGIAS_ACCOUNT_DOMAIN value",
+            "required": true,
+          },
+          "macroId": {
+            "type": "number",
+            "in": "path",
+            "description": "Get Macro identifier",
+            "required": true,
           },
         },
       },

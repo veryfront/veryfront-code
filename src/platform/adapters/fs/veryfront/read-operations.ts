@@ -51,6 +51,14 @@ interface ReadSignalOptions {
   readonly signal?: AbortSignal;
 }
 
+// Optional config absence must never be inferred from a failed read's message.
+function isMissingConfig(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const { status, code } = error as Error & { status?: number; code?: string };
+  if (typeof status === "number") return status === 404;
+  return code === "ENOENT" || code === "NotFound" || error.name === "NotFound";
+}
+
 export class ReadOperations {
   private readonly inFlightRequests = new InFlightRequestDeduper<string>({
     timeoutMs: IN_FLIGHT_REQUEST_TIMEOUT_MS,
@@ -167,7 +175,9 @@ export class ReadOperations {
           return split;
         };
         const failRead = (error: unknown): never => {
-          if (isNotFoundLikeError(error)) {
+          if (
+            normalizedPath === "tsconfig.json" ? isMissingConfig(error) : isNotFoundLikeError(error)
+          ) {
             throw createNotFoundLikeError(normalizedPath);
           }
           throw error;
@@ -232,7 +242,9 @@ export class ReadOperations {
     context: ResolvedContentContext | null,
     expectedMissing = false,
   ): Promise<Uint8Array> {
-    const options = expectedMissing ? { expectedMissing: true } : undefined;
+    const options = expectedMissing || apiPath === "tsconfig.json"
+      ? { expectedMissing: true }
+      : undefined;
     const clientContext = () => context ? toClientContext(context) : undefined;
     return isPublished
       ? this.client.getPublishedFileContentBytesWithinLimit(

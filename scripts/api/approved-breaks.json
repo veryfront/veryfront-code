@@ -607,5 +607,15 @@
       "./chat#TokenRowProps changed": "127774018eec",
       "src/react/components/chat/chat/composition/message#MessageComponent changed": "57a9dd333a64"
     }
+  },
+  {
+    "reason": "Enforce declared task output schemas instead of returning invalid successful results (#2112).",
+    "migration": "Handle OUTPUT_VALIDATION_FAILED in TaskRunResult.errorCode, including exhaustive switches, and correct invalid output or legacy config before upgrading.",
+    "breaks": [
+      "./task#TaskRunResult changed"
+    ],
+    "digests": {
+      "./task#TaskRunResult changed": "f074897b1689"
+    }
   }
 ]

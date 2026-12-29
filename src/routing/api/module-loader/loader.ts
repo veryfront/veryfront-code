@@ -1,3 +1,4 @@
+import { SERVER_MARKER } from "#veryfront/transforms/shared/package-specifier.ts";
 import { authoredImports } from "#veryfront/config/import-map-provenance.ts";
 import { parseMaskedImports, replaceSpecifiers } from "#veryfront/transforms/esm/lexer.ts";
 import {
@@ -956,6 +957,8 @@ function inspectDirectModuleSpecifier(
   specifier: string,
   options: DirectSpecifierOptions,
 ): DirectSpecifierResult {
+  // The runtime would load the real package. Only the bundler supplies the marker.
+  if (SERVER_MARKER.test(specifier)) return "bundle";
   const { importMap, filePath, projectRoot, pending } = options;
   const mappedTarget = importMap === null
     ? null
@@ -1730,6 +1733,21 @@ function resolveBundledImportMetaSpecifier(
     return null;
   }
 }
+
+// Resolve before package pinning and the dependency store, including in data workers.
+const serverMarkerPlugin: Plugin = {
+  name: "vf-server-only",
+  setup(build) {
+    build.onResolve({ filter: SERVER_MARKER }, () => ({
+      path: "server-only",
+      namespace: "vf-server-only",
+    }));
+    build.onLoad({ filter: /.*/, namespace: "vf-server-only" }, () => ({
+      contents: "export default undefined;",
+      loader: "js",
+    }));
+  },
+};
 
 function createRouteRuntimeShimPlugin(contents: string): Plugin {
   return {
@@ -2809,6 +2827,7 @@ function buildTranspiledModuleSourceUncached(options: {
           sourcefile: resolvedPath,
         },
         plugins: [
+          serverMarkerPlugin,
           ...(inertComponentImports
             ? [
               createInertComponentImportsPlugin(),

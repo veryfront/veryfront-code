@@ -5954,4 +5954,62 @@ describe("operator codes for run failures without a public code", () => {
     assertEquals(typeof event.code, "string");
     assertEquals(capture.codes(), []);
   });
+
+  function lifecycleFailure(
+    code: string,
+    extra: { providerCode?: string } = {},
+  ): StreamLifecycleFailure {
+    return new StreamLifecycleFailure({
+      code: code as never,
+      phase: "streaming",
+      source: "provider",
+      retryable: false,
+      publicMessage: "The model stream ended unexpectedly",
+      ...extra,
+    });
+  }
+
+  it("gives a lifecycle failure without a public code its lifecycle code", () => {
+    for (
+      const code of [
+        "TOOL_INPUT_TIMEOUT",
+        "TOOL_INPUT_INCOMPLETE",
+        "STREAM_ATTEMPT_TIMEOUT",
+        "PROTOCOL_VIOLATION",
+        "PROVIDER_STREAM_ERROR",
+        "PROVIDER_TERMINAL_ERROR",
+      ]
+    ) {
+      capture = captureOperatorFailureCodes();
+      const error = lifecycleFailure(code);
+
+      const event = resolveRuntimeExecutionErrorEvent(error);
+      const relayed = resolveRelayableExecutionFailure(error);
+
+      assertEquals(event, { type: "error", error: "The model stream ended unexpectedly" });
+      assertEquals(relayed, { message: "The model stream ended unexpectedly" });
+      assertEquals(callerRunErrors(event), [{ message: "The model stream ended unexpectedly" }]);
+      // The stream path resolves both the SSE event and the relay failure; it records once.
+      assertEquals(capture.codes(), [code]);
+      capture.restore();
+    }
+  });
+
+  it("records nothing for a lifecycle failure that already carries a public code", () => {
+    capture = captureOperatorFailureCodes();
+    resolveRuntimeExecutionErrorEvent(lifecycleFailure("FIRST_PROGRESS_TIMEOUT"));
+    resolveRuntimeExecutionErrorEvent(
+      lifecycleFailure("PROVIDER_TERMINAL_ERROR", { providerCode: "PROVIDER_RATE_LIMITED" }),
+    );
+
+    assertEquals(capture.codes(), []);
+  });
+
+  it("does not record a lifecycle code outside the platform set", () => {
+    capture = captureOperatorFailureCodes();
+    const event = resolveRuntimeStreamErrorEvent(lifecycleFailure("INJECTED_CODE"));
+
+    assertEquals(event, { type: "error", error: "The model stream ended unexpectedly" });
+    assertEquals(capture.codes(), ["RUNTIME_FAILURE_UNCLASSIFIED"]);
+  });
 });
