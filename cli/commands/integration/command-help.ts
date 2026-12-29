@@ -87,7 +87,7 @@ export const integrationHelp: CommandHelp = {
   notes: [
     "Connect prints the integration, scope, outcome and next command. OAuth --no-browser requires --json before a handoff is created.",
     "Get prints a summary with setup step titles, environment variable names and tool count. Connection-based integrations also show the connect command. Use --json for full catalog details.",
-    "List and tools print one line per result. List shows each available category in parentheses after the integration name.",
+    "List and tools print one line per result. List and get show each available category in parentheses after the integration name.",
     "For connected integrations, each tool row lists the required argument names for call --args. Use --json for the full input schema.",
     "When list or tools has no matching rows, the readable line names the active --search, --category or --kind filters. JSON output is unchanged.",
     "Tools marked [write] change data. [unknown] means classification is unavailable. Use --json for the complete structured response.",

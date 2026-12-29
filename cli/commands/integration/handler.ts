@@ -170,8 +170,10 @@ function outputSetupSteps(guide: IntegrationDetails["setup_guide"] | undefined):
 
 function outputIntegrationDetails(details: IntegrationDetails, client: IntegrationClient): void {
   const name = line(details.name);
+  const category = typeof details.category === "string" ? line(details.category) : "";
+  const summaryName = name + (category ? ` (${category})` : "");
   const description = typeof details.description === "string" ? line(details.description) : "";
-  console.log(description ? `${name} - ${description}` : name);
+  console.log(description ? `${summaryName} - ${description}` : summaryName);
   outputSetupSteps(details.setup_guide);
   if (Array.isArray(details.env_vars)) {
     const names = details.env_vars.flatMap((variable) =>

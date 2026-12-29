@@ -1060,6 +1060,55 @@ describe("integration discovery output", () => {
 });
 
 describe("integration get output", () => {
+  for (const json of [false, true]) {
+    for (
+      const { category, suffix } of [
+        { category: "development", suffix: " (development)" },
+        { category: " dev\n\x07tools ", suffix: " (dev tools)" },
+        { category: undefined, suffix: "" },
+        { category: null, suffix: "" },
+        { category: " \t\n ", suffix: "" },
+      ]
+    ) {
+      for (const description of ["Browse repositories", ""]) {
+        it(`renders detail category (json=${json}, category=${JSON.stringify(category)}, description=${description})`, async () => {
+          const details = { name: "github", category, description };
+          const output: string[] = [];
+          const prior = console.log;
+          console.log = (value) => output.push(String(value));
+          setJsonMode(json);
+          try {
+            await handleIntegrationCommand({ _: ["integration", "get", "github"] }, {
+              resolveConfig: () =>
+                Promise.resolve({
+                  apiUrl: "https://api.example.test",
+                  apiToken: "synthetic-token",
+                }),
+              createClient: () =>
+                Promise.resolve({
+                  getIntegration: () => Promise.resolve(details),
+                } as unknown as IntegrationClient),
+              registerSignals: () => () => {},
+            });
+            assertEquals(
+              output,
+              json
+                ? [
+                  JSON.stringify({ success: true, command: "integration", data: details }, null, 2),
+                ]
+                : [
+                  "github" + suffix + (description ? " - " + description : ""),
+                  "Tools: 0. Run veryfront integration tools github to list tools.",
+                ],
+            );
+          } finally {
+            console.log = prior;
+            setJsonMode(false);
+          }
+        });
+      }
+    }
+  }
   const cases = [
     {
       minimal: false,
