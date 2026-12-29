@@ -595,9 +595,13 @@ describe("modules that pages import", () => {
       "lib/size.ts": `export const size = "MARK_SIZE";`,
       "lib/labels.json": `{"a":"MARK_LABEL"}`,
       "lib/labels.mts": `import labels from "./labels.json"; export { labels };`,
+      "lib/keys.txt": "MARK_KEY",
+      "lib/plain": `export const key = "MARK_KEY";`,
       "lib/more.mts": `export { key } from "./keys";`,
       "lib/dir/index.mts": `export { key } from "../keys";`,
       "tools/find.ts": `import { key } from "../lib/keys"; export default key;`,
+      "tools/read.ts": `import { readFileSync } from "node:fs";
+        export default ["lib/keys.txt", "lib/plain"].map(readFileSync);`,
     };
     const imports: Record<string, string> = {
       Size: `import { size } from "../../lib/size"; export const a = size;`,
@@ -610,6 +614,10 @@ describe("modules that pages import", () => {
       Slashes: `import { key } from "//lib/keys"; export const a = key;`,
       Template: "export const a = (name) => import(`../../lib/${name}.ts`);",
       Joined: `export const a = (name) => import("../../lib/" + name + ".ts");`,
+      Plain: "export const a = (name) => import(`../../lib/pl${name}`);",
+      Text: "export const a = (name) => import(`../../lib/${name}.txt`);",
+      Typed:
+        "export const a = (name) => import(`../../lib/${name}.ts`, { with: { type: 'text' } });",
     };
     for (const [name, code] of Object.entries(imports)) {
       files[`app/(old)/${name}.tsx`] = `"use client"; ${code} export default () => null;`;

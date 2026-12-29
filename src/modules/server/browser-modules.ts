@@ -1391,7 +1391,9 @@ class BrowserModuleCollector {
   #listBundleable(server: ServerFiles): Set<string> {
     return new Set([...this.#paths].filter((path) =>
       this.#browser.has(path) ||
-      (!NEVER_BROWSER_FILE.test(path) && isOpenFolder(path) && !server.paths.has(path))
+      // It is only known of scripts and JSON files whether server code uses them.
+      ((SERVER_SCRIPT_FILE.test(path) || path.endsWith(".json")) &&
+        !NEVER_BROWSER_FILE.test(path) && isOpenFolder(path) && !server.paths.has(path))
     ));
   }
 
