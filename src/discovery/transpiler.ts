@@ -2742,7 +2742,9 @@ async function localProjectFolders(
   if (!await createFileSystem().exists(filePath)) return [];
   let folders = foldersOfContext.get(context);
   if (!folders) {
-    folders = projectFolders(context.baseDir || pathHelper.dirname(filePath));
+    folders = projectFolders(
+      context.baseDir ? context.baseDir : pathHelper.dirname(filePath),
+    );
     foldersOfContext.set(context, folders);
   }
   return await folders;

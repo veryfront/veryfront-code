@@ -70,7 +70,7 @@ async function namedFolder(folder: string): Promise<string | null> {
 function textOfDataUrl(url: string): string | null {
   const comma = url.indexOf(",");
   const data = url.slice(comma + 1);
-  if (/;base64$/.test(url.slice(0, comma))) {
+  if (url.slice(0, comma).endsWith(";base64")) {
     const encoded = data.replace(/[\r\n]/g, "");
     const isValid = encoded.length % 4 === 0 && /^[A-Za-z\d+/]*={0,2}$/.test(encoded);
     return isValid ? Buffer.from(encoded, "base64").toString("utf8") : null;
@@ -101,6 +101,11 @@ function mapReference(code: string): string {
   } catch {
     return NO_SOURCE_MAP;
   }
+}
+
+/** Without a loader, a file is a script. */
+function loaderOrScript(loader: string | undefined): string {
+  return loader === undefined || loader === "" ? "js" : loader;
 }
 
 function isCode(loader: string): boolean {
@@ -226,7 +231,9 @@ export class FileAccess {
     if (!isFile || !SETTINGS_FILE.test(basename(name))) this.#loaded.add(name);
     if (!this.#options.sourcemap) return result;
     const code = typeof contents === "string" ? contents : Buffer.from(contents).toString("utf8");
-    const loader = result.loader === "default" ? this.#loaderOf(args.path) : result.loader || "js";
+    const loader = result.loader === "default"
+      ? this.#loaderOf(args.path)
+      : loaderOrScript(result.loader);
     const checked = isCode(loader) ? withOwnMap(code, loader) : code;
     return checked === code ? result : { ...result, contents: checked, loader } as OnLoadResult;
   }
@@ -236,9 +243,9 @@ export class FileAccess {
     const { stdin, sourcemap } = this.#options;
     if (!stdin || !sourcemap) return stdin;
     const given = stdin.loader as string | undefined;
-    const loader = given === "default"
-      ? this.#loaderOf(stdin.sourcefile ?? "") || "js"
-      : given || "js";
+    const loader = loaderOrScript(
+      given === "default" ? this.#loaderOf(stdin.sourcefile ?? "") : given,
+    );
     if (!isCode(loader)) return stdin;
     const contents = withOwnMap(stdin.contents, loader);
     return contents === stdin.contents ? stdin : { ...stdin, contents, loader } as typeof stdin;

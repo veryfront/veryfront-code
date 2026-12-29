@@ -863,11 +863,29 @@ async function printMessages(
   for (const [kind, messages] of kinds) {
     if (logLevel === "silent" || messages.length === 0) continue;
     const color = process.stderr.isTTY === true;
-    const lines = await esbuild.formatMessages(messages.slice(0, logLimit || undefined), {
-      kind,
-      color,
-    }) as string[];
+    const lines = await esbuild.formatMessages(
+      messages.slice(0, logLimit === 0 ? undefined : logLimit),
+      {
+        kind,
+        color,
+      },
+    ) as string[];
     process.stderr.write(lines.join(""));
+  }
+}
+
+async function buildOnce(
+  esbuild: EsbuildModule,
+  options: Record<string, unknown>,
+  signal: AbortSignal | undefined,
+) {
+  try {
+    if (!signal) return await invokeEsbuild(() => esbuild.build(options));
+    const buildContext = await invokeEsbuild(() => esbuild.context(options));
+    return await rebuildContextWithSignal(buildContext, signal);
+  } catch (error) {
+    signal?.throwIfAborted();
+    throw error;
   }
 }
 
@@ -970,16 +988,8 @@ export class EsbuildBundler implements Bundler {
           signal?.throwIfAborted();
           await prepareStdin(mapped);
 
-          const result = await runBuild(esbuild, options, mapped, async () => {
-            try {
-              if (!signal) return await invokeEsbuild(() => esbuild.build(mapped.options));
-              const buildContext = await invokeEsbuild(() => esbuild.context(mapped.options));
-              return await rebuildContextWithSignal(buildContext, signal);
-            } catch (error) {
-              signal?.throwIfAborted();
-              throw error;
-            }
-          });
+          const build = () => buildOnce(esbuild, mapped.options, signal);
+          const result = await runBuild(esbuild, options, mapped, build);
           signal?.throwIfAborted();
           return result;
         } catch (error) {
