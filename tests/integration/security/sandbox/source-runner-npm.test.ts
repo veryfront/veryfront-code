@@ -1,5 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assert, assertEquals } from "#veryfront/testing/assert.ts";
+import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { withEnv, withTempDir } from "#veryfront/testing/deno-compat.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
@@ -7,13 +7,50 @@ import {
   readProjectDependencies,
   rewriteExternalImports,
 } from "#veryfront/routing/api/module-loader/external-import-rewriter.ts";
+import { cacheSourceRunnerPackages } from "#veryfront/security/sandbox/project-runner-process.ts";
 import { buildTarball } from "../../../../cli/test-utils/template-tarball.ts";
 
 describe("source runner npm dependencies", () => {
-  for (const mode of ["none", "auto"]) {
-    it(`prepares a declared import from an empty cache with nodeModulesDir=${mode}`, {
-      ignore: !isDeno,
-    }, () =>
+  it(
+    "reports a missing package without exposing registry diagnostics",
+    { ignore: !isDeno },
+    () =>
+      withTempDir(async (dir) => {
+        const registry = Deno.serve(
+          { hostname: "127.0.0.1", port: 0, onListen() {} },
+          () => new Response(null, { status: 404 }),
+        );
+        try {
+          await Deno.writeTextFile(
+            dir + "/.npmrc",
+            `registry=http://127.0.0.1:${registry.addr.port}/\n`,
+          );
+          await withEnv({ DENO_DIR: dir + "/cache", HOME: dir }, async () => {
+            const error = await assertRejects(() =>
+              cacheSourceRunnerPackages(["npm:vf-runner-missing@1"])
+            );
+            assert(error instanceof Error);
+            assertEquals(
+              error.message,
+              "could not cache source dependencies (package or version unavailable)",
+            );
+          });
+        } finally {
+          await registry.shutdown();
+        }
+      }),
+  );
+
+  for (
+    const { mode, layout } of [
+      { mode: "none", layout: "shared" },
+      { mode: "auto", layout: "shared" },
+      { mode: "auto", layout: "package-only" },
+      { mode: "none", layout: "frozen" },
+    ]
+  ) {
+    const title = `loads a cold declared import (${layout}, nodeModulesDir=${mode})`;
+    it(title, { ignore: !isDeno }, () =>
       withTempDir(async (dir) => {
         const name = "vf-runner-declared";
         const version = "1.0.0";
@@ -39,17 +76,33 @@ describe("source runner npm dependencies", () => {
         });
         const cwd = Deno.cwd();
         try {
-          Deno.chdir(dir);
-          await Deno.writeTextFile(".npmrc", `registry=http://127.0.0.1:${registry.addr.port}/\n`);
-          await Deno.writeTextFile("deno.json", JSON.stringify({ nodeModulesDir: mode }));
-          await Deno.mkdir("project");
+          const project = dir + "/project";
+          const framework = dir + "/framework";
+          await Deno.mkdir(project);
+          await Deno.mkdir(framework);
           await Deno.writeTextFile(
-            "project/package.json",
+            dir + "/.npmrc",
+            `registry=http://127.0.0.1:${registry.addr.port}/\n`,
+          );
+          await Deno.writeTextFile(
+            framework + "/deno.json",
+            JSON.stringify({ nodeModulesDir: mode }),
+          );
+          Deno.chdir(layout === "shared" ? framework : project);
+          const lock = JSON.stringify({ version: "5", specifiers: {} });
+          if (layout === "frozen") {
+            await Deno.writeTextFile(
+              "deno.json",
+              JSON.stringify({ lock: { frozen: true }, nodeModulesDir: "none" }),
+            );
+            await Deno.writeTextFile("deno.lock", lock);
+          }
+          await Deno.writeTextFile(
+            project + "/package.json",
             JSON.stringify({ dependencies: { [name]: version, unused: version } }),
           );
           const env = { DENO_DIR: dir + "/cache", HOME: dir };
           await withEnv({ ...env, WORKER_ISOLATION_PROCESS: "1" }, async () => {
-            const project = dir + "/project";
             const deps = await readProjectDependencies(project, Deno);
             const code = `import answer from "${name}"; postMessage(answer);`;
             await rewriteExternalImports(code, project, Deno, deps, { frameworkLinkage: "host" });
@@ -62,20 +115,29 @@ describe("source runner npm dependencies", () => {
               { frameworkLinkage: "worker" },
             );
             assertEquals(requests, ["/" + name, "/package.tgz"]);
+            if (layout === "frozen") assertEquals(await Deno.readTextFile("deno.lock"), lock);
             const before = [...requests];
             // The real worker imports prepared source dynamically from a data URL.
             const url = "data:text/javascript," + encodeURIComponent(source);
             await Deno.writeTextFile(
-              "worker.js",
+              framework + "/worker.js",
               `
                 const worker = new Worker(new URL("./entry.js", import.meta.url), { type: "module" });
                 worker.onmessage = ({ data }) => { console.log(data); worker.terminate(); };
                 worker.postMessage(${JSON.stringify(url)});
               `,
             );
-            await Deno.writeTextFile("entry.js", "onmessage = ({ data }) => import(data);");
+            await Deno.writeTextFile(
+              framework + "/entry.js",
+              "onmessage = ({ data }) => import(data);",
+            );
             const result = await new Deno.Command(Deno.execPath(), {
-              args: ["run", "--cached-only", "--allow-read=.", "worker.js"],
+              args: [
+                "run",
+                "--cached-only",
+                `--allow-read=${framework}`,
+                framework + "/worker.js",
+              ],
               signal: AbortSignal.timeout(10_000),
               clearEnv: true,
               env,
