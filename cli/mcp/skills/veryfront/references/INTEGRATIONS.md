@@ -74,10 +74,10 @@ cat args.json | veryfront integration call "<TOOL>" --project "<PROJECT_SLUG>" \
 1. Discover read tools and their input schemas with `integration tools --kind read --json`.
    The filter uses catalog classification and excludes unclassified tools. For a
    requested write, use `--kind write`; omit `--kind` to inspect all tools.
-   When `connected` is `false`, inspect `catalog_tools` and `next_step`. The
-   filter does not narrow `catalog_tools`, so check each tool's classification
-   before choosing a read tool. An empty `tools` list does not prove that no
-   tools exist.
+   When `connected` is `false`, inspect `catalog_tools` and `next_step`.
+   `--kind` filters `catalog_tools` and excludes catalog tools with no classification.
+   Omit `--kind` to show every catalog tool. An empty `tools` list does not prove
+   that no tools exist.
 2. Read `integration connections --status connected --json`. If several rows
    qualify, ask the person which account to use. If no row qualifies, run
    `integration connections --json` without `--status`, with the same name
