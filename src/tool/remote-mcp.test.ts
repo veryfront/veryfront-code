@@ -27,6 +27,7 @@ import {
 import { getToolResultError } from "./result.ts";
 import type { JsonSchema } from "./schema/json-schema.ts";
 import { VERSION } from "#veryfront/utils/version-constant.ts";
+import { __subscribeLogRecordEmitter } from "#veryfront/utils/logger/logger.ts";
 import { FakeTime } from "#std/testing/time";
 import { createToolsFromRemoteDefinitions } from "./remote-source-tools.ts";
 import { toolToProviderDefinition } from "./registry.ts";
@@ -1848,30 +1849,42 @@ describe("tool/remote-mcp", () => {
     }
   });
 
-  it("rejects compact remote schemas above the structural node budget", async () => {
-    const source = createRemoteMCPToolSource({
-      id: "docs",
-      endpoint: "https://93.184.216.34",
-    });
+  it("omits only the tool whose input schema is over a limit", async () => {
     const emptyValue: unknown[] = [];
-    const inputSchema = { enum: Array.from({ length: 4_096 }, () => emptyValue) };
+    const overLimit: Record<string, unknown>[] = [
+      { description: "a".repeat(22_057) },
+      { enum: Array.from({ length: 4_096 }, () => emptyValue) },
+    ];
 
-    await assertRejects(
-      () =>
-        withMockFetch(
-          async () =>
-            Response.json({
-              jsonrpc: "2.0",
-              id: "docs:tools:list",
-              result: {
-                tools: [{ name: "wide", description: "Tool", inputSchema }],
-              },
-            }),
-          async () => await source.listTools(),
-        ),
-      Error,
-      "malformed input schema",
-    );
+    for (const inputSchema of overLimit) {
+      const warnedToolNames: unknown[] = [];
+      using _ = {
+        [Symbol.dispose]: __subscribeLogRecordEmitter((entry) => {
+          if (entry.level === "warn") warnedToolNames.push(entry.tool_name);
+        }),
+      };
+      const source = createRemoteMCPToolSource({
+        id: "docs",
+        endpoint: "https://93.184.216.34",
+      });
+      const tools = await withMockFetch(
+        async () =>
+          Response.json({
+            jsonrpc: "2.0",
+            id: "docs:tools:list",
+            result: {
+              tools: [
+                { name: "create_agent", description: "Create", inputSchema },
+                { name: "read_doc", description: "Read", inputSchema: {} },
+              ],
+            },
+          }),
+        async () => await source.listTools(),
+      );
+
+      assertEquals(tools.map((tool) => tool.name), ["read_doc"]);
+      assertEquals(warnedToolNames, ["create_agent"]);
+    }
   });
 
   it("counts the schema root at depth zero and includes it in the node budget", async () => {
@@ -1904,8 +1917,8 @@ describe("tool/remote-mcp", () => {
     assertEquals(omitted?.parameters, wide);
     assertExists(omitted);
     assertEquals(Object.hasOwn(omitted, "outputSchema"), false);
-    await assertRejects(() => list(nested(65), wide), Error, "malformed input schema");
-    await assertRejects(() => list(over, wide), Error, "malformed input schema");
+    assertEquals(await list(nested(65), wide), []);
+    assertEquals(await list(over, wide), []);
   });
 
   it("keeps the remote schema byte ceiling exactly at its boundary", async () => {
@@ -1939,11 +1952,7 @@ describe("tool/remote-mcp", () => {
       16_384,
     );
 
-    await assertRejects(
-      () => listTools(schemaOfSerializedBytes(16_385)),
-      Error,
-      "malformed input schema",
-    );
+    assertEquals(await listTools(schemaOfSerializedBytes(16_385)), []);
   });
 
   it("rejects duplicate tool names and repeated pagination cursors", async () => {
