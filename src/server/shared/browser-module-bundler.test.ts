@@ -111,12 +111,35 @@ describe(
         assertStringIncludes(output, "../widgets/");
         assertStringIncludes(
           output,
-          nested ? "/_vf_modules/lib/loader.js" : "/_vf_modules/app/page.js",
+          nested ? "/_vf_modules/lib/" : "/_vf_modules/app/",
         );
         assertEquals(output.includes("__glob"), false);
         assertEquals(output.includes(projectDir), false);
       });
     }
+
+    it("keeps statically resolvable imports in the bundler", async () => {
+      const adapter = createMockAdapter();
+      const projectDir = "/static-project";
+      const entryPath = `${projectDir}/app/page.ts`;
+      adapter.fs.files.set(
+        entryPath,
+        `
+        export const packages = flag => import(flag ? "lodash" : "date-fns");
+        export const relative = flag => import(flag ? "../widgets/A.ts" : "../widgets/B.ts");
+        export const concat = () => import("../widgets/" + "A.ts");
+        export const cast = () => import("../widgets/A.ts" as string);
+      `,
+      );
+      adapter.fs.files.set(`${projectDir}/widgets/A.ts`, 'export const marker = "STATIC_A";');
+      adapter.fs.files.set(`${projectDir}/widgets/B.ts`, 'export const marker = "STATIC_B";');
+      const output = await bundleBrowserModule(entryPath, { adapter, projectDir });
+      assertStringIncludes(output, "https://esm.sh/lodash");
+      assertStringIncludes(output, "https://esm.sh/date-fns");
+      assertStringIncludes(output, "STATIC_A");
+      assertStringIncludes(output, "STATIC_B");
+      assertEquals(output.includes("/_vf_modules/"), false);
+    });
 
     it("bundles JSON imported by a client page dependency", async () => {
       const projectDir = "/project";

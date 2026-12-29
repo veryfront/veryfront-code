@@ -21,7 +21,7 @@ describe("browser computed imports", () => {
       "/project/lib/loader.ts",
       "/project",
     );
-    const capture = (specifier: string) => specifier;
+    const capture = (specifier: string) => new URL(specifier, "https://example.test/entry.js").href;
     const run = new Function(
       "capture",
       transformed.replaceAll(
@@ -61,6 +61,62 @@ describe("browser computed imports", () => {
       "/project",
       "on:fixture",
     );
-    assertStringIncludes(output, "/_vf_modules/_pins/on%3Afixture/app/page.js");
+    assertStringIncludes(output, "/_vf_modules/_pins/on%3Afixture/app/");
+  });
+  it("leaves expressions esbuild resolves statically untouched", async () => {
+    for (
+      const expression of [
+        'flag ? "lodash" : "date-fns"',
+        'flag ? "../widgets/A.tsx" : "../widgets/B.tsx"',
+        '"../widgets/" + "A.tsx"',
+        '"../widgets/A.tsx" as string',
+        '<string>"../widgets/A.tsx"',
+        '"../widgets/A.tsx" satisfies string',
+      ]
+    ) {
+      const source = `const load = () => import(${expression});`;
+      assertEquals(
+        await preserveBrowserComputedImports(source, "/project/app/page.ts", "/project"),
+        source,
+      );
+    }
+  });
+
+  it("wraps only the computed branch of conditional imports", async () => {
+    const source = 'const load = flag => import(flag ? "lodash" : `../widgets/${name}.js`);';
+    const output = await preserveBrowserComputedImports(source, "/project/app/page.ts", "/project");
+    assertStringIncludes(output, 'import(flag ? "lodash" :');
+    assertStringIncludes(output, "/_vf_modules/app/");
+  });
+
+  it("retains sequence grouping and ignores authored URL bindings", async () => {
+    const source =
+      'const URL = "authored"; const globalThis = null; let calls = 0; const load = path => import((calls++, path)); const direct = (URL, path) => import(path);';
+    const output = await preserveBrowserComputedImports(
+      source,
+      "/project/lib/loader.ts",
+      "/project",
+    );
+    const run = new Function(
+      "capture",
+      output.replaceAll("import.meta.url", '"https://example.test/entry.js"').replaceAll(
+        "import(",
+        "capture(",
+      ) + '; return [load("../widgets/Map.js"), calls, direct(null, "../widgets/Map.js")];',
+    );
+    assertEquals(run((path: string) => new URL(path, "https://example.test/entry.js").href), [
+      "https://example.test/_vf_modules/widgets/Map.js",
+      1,
+      "https://example.test/_vf_modules/widgets/Map.js",
+    ]);
+  });
+
+  it("assembles thousands of nested computed imports without losing wrappers", async () => {
+    const source = Array.from(
+      { length: 4000 },
+      (_, i) => `const load${i} = path => import(import(path));`,
+    ).join("\n");
+    const output = await preserveBrowserComputedImports(source, "/project/app/page.ts", "/project");
+    assertEquals(output.split("/_vf_modules/app/").length - 1, 8000);
   });
 });

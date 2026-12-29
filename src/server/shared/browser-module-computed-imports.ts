@@ -17,22 +17,48 @@ export async function preserveBrowserComputedImports(
   const parser = resolve<CodeParser>("CodeParser");
   const ast = await parser.parse({ code: source, filePath });
   const positions: Array<{ start: number; end: number }> = [];
+  const unwrap = (node: ASTNode): ASTNode => {
+    while (
+      [
+        "TSAsExpression",
+        "TSTypeAssertion",
+        "TSSatisfiesExpression",
+        "TSNonNullExpression",
+        "ParenthesizedExpression",
+      ].includes(node.type)
+    ) {
+      node = node.expression as ASTNode;
+    }
+    return node;
+  };
+  const isStatic = (node: ASTNode): boolean => {
+    node = unwrap(node);
+    return node.type === "StringLiteral" ||
+      (node.type === "TemplateLiteral" && (node.expressions as unknown[]).length === 0) ||
+      (node.type === "BinaryExpression" && node.operator === "+" &&
+        isStatic(node.left as ASTNode) && isStatic(node.right as ASTNode));
+  };
+  const collect = (argument: ASTNode): void => {
+    argument = unwrap(argument);
+    if (isStatic(argument)) return;
+    if (argument.type === "ConditionalExpression") {
+      collect(argument.consequent as ASTNode);
+      collect(argument.alternate as ASTNode);
+      return;
+    }
+    const { start, end } = argument;
+    if (start === undefined || end === undefined) {
+      throw new Error("Computed import positions unavailable");
+    }
+    positions.push({ start, end });
+  };
   const visit = ({ node }: NodePath): void => {
     const callee = node.callee as ASTNode | undefined;
     if (node.type === "CallExpression" && callee?.type !== "Import") return;
     const argument = node.type === "ImportExpression"
       ? node.source as ASTNode
       : (node.arguments as ASTNode[])[0];
-    if (
-      !argument || argument.type === "StringLiteral" ||
-      (argument.type === "TemplateLiteral" && (argument.expressions as unknown[]).length === 0)
-    ) return;
-    const start = argument.start;
-    const end = argument.end;
-    if (start === undefined || end === undefined) {
-      throw new Error("Computed import positions unavailable");
-    }
-    positions.push({ start, end });
+    if (argument) collect(argument);
   };
   parser.traverse(ast, { CallExpression: visit, ImportExpression: visit });
   if (positions.length === 0) return source;
@@ -44,16 +70,23 @@ export async function preserveBrowserComputedImports(
   );
   // The base belongs to the authored module, even when esbuild inlines it into
   // another entry. The module server remains responsible for target admission.
+  // Native import resolves this root-relative address, including dot segments.
+  // Avoid injecting a URL/globalThis reference into an authored lexical scope.
+  const directory = base.slice(0, base.lastIndexOf("/") + 1);
   const loader =
-    `(specifier => { specifier = \`\${specifier}\`; return specifier.startsWith("./") || specifier.startsWith("../") ? new URL(specifier, new URL(${
-      JSON.stringify(base)
-    }, import.meta.url)).href : specifier; })`;
+    `(specifier => { specifier = \`\${specifier}\`; return specifier.startsWith("./") || specifier.startsWith("../") ? ${
+      JSON.stringify(directory)
+    } + specifier : specifier; })`;
   const edits = positions.flatMap(({ start, end }) => [
-    { position: start, text: `${loader}(` },
-    { position: end, text: ")" },
+    { position: start, text: `${loader}((` },
+    { position: end, text: "))" },
   ]);
-  for (const { position, text } of edits.toSorted((a, b) => b.position - a.position)) {
-    source = source.slice(0, position) + text + source.slice(position);
+  const chunks: string[] = [];
+  let cursor = 0;
+  for (const { position, text } of edits.toSorted((a, b) => a.position - b.position)) {
+    chunks.push(source.slice(cursor, position), text);
+    cursor = position;
   }
-  return source;
+  chunks.push(source.slice(cursor));
+  return chunks.join("");
 }
