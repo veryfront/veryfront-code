@@ -78,9 +78,13 @@ export function MessageCitationMarkdown(props: React.ComponentProps<typeof ChatM
   const components = React.useMemo(() => ({ ...props.components, ...citationElements }), [
     props.components,
   ]);
+  const contextValue = React.useMemo(
+    () => ({ sources, components: props.components }),
+    [sources, props.components],
+  );
   if (!renderer || sources.length === 0) return <ChatMarkdown {...props} />;
   return (
-    <CitationContext.Provider value={{ sources, components: props.components }}>
+    <CitationContext.Provider value={contextValue}>
       <ChatMarkdown {...props} components={components} />
     </CitationContext.Provider>
   );
