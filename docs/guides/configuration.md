@@ -150,8 +150,11 @@ the server, not from `veryfront.config.ts`. With it on:
   over the layout, and the layout over Veryfront's defaults.
 - Rendered pages are cached apart from pages rendered with the setting off, so
   servers with different settings can share a cache.
-- Navigating to such a page loads it as a whole document, so the layout's
-  attributes, scripts and stylesheets apply as on a direct visit.
+- With the setting on, every navigation between pages loads a whole document,
+  as a direct visit does. Whether a layout renders its own `<html>` is known only
+  once a page is rendered, so the browser no longer swaps pages in place. This is
+  how the layout's attributes, scripts and stylesheets apply only where the
+  layout does.
 
 One known exception: when the layout also runs in the browser and puts a
 provider around `<html>` or sits in a route group, its head tags can appear

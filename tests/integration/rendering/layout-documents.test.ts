@@ -7,6 +7,11 @@ import { LAYOUT_DOCUMENTS_ENV } from "#veryfront/rendering/orchestrator/html-doc
 import type { HTMLGenerationContext } from "#veryfront/rendering/orchestrator/html.ts";
 import { createRenderContext } from "#veryfront/rendering/context/render-context.ts";
 import type { HandlerContext } from "#veryfront/server/handlers/types.ts";
+import { mkdir, writeTextFile } from "#veryfront/compat/fs.ts";
+import { dirname, join } from "#veryfront/compat/path";
+import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
+import { createRenderer } from "../../../src/rendering/index.ts";
+import { withTestContext } from "../../_helpers/context.ts";
 import {
   createHTMLContext,
   createHTMLGenerator,
@@ -434,5 +439,35 @@ describe("a layout that renders its own document", () => {
       assertStringIncludes(await render(html), html);
       assertEquals(await render(html), await render(html, {}, { on: false }));
     }
+  });
+});
+
+describe("page data with layout documents", () => {
+  async function pageDataNavigation(on: boolean): Promise<boolean | undefined> {
+    return await withTestContext("layout-documents-page-data", async ({ projectDir }) => {
+      const files: Record<string, string> = {
+        "app/layout.tsx":
+          "export default function RootLayout({ children }) { return <>{children}</>; }",
+        "app/about/page.tsx": "export default function About() { return <main>About</main>; }",
+      };
+      for (const [path, source] of Object.entries(files)) {
+        await mkdir(dirname(join(projectDir, path)), { recursive: true });
+        await writeTextFile(join(projectDir, path), source);
+      }
+      return await withEnv({ [LAYOUT_DOCUMENTS_ENV]: on ? "1" : "" }, async () => {
+        const url = new URL("http://localhost/about");
+        const renderer = await createRenderer({ projectDir, mode: "production" });
+        const data = await runWithExactSourceIntegrationPolicy(
+          { schemaVersion: 1, mode: "unrestricted" },
+          () => renderer.resolvePageData("about", { url, request: new Request(url) }),
+        );
+        return data.requiresFullDocumentNavigation;
+      });
+    });
+  }
+
+  it("asks for a document navigation, since only a render shows whether a layout is a document", async () => {
+    assertEquals(await pageDataNavigation(true), true);
+    assertEquals(await pageDataNavigation(false), undefined);
   });
 });
