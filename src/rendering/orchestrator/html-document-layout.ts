@@ -190,8 +190,9 @@ export function mergeLayoutDocument(
 /**
  * A layout that also runs in the browser adds its head tags again there. This
  * removes the server's copy of each while React starts the page, and keeps the
- * page's title before the layout's. A tag that React uses always stays. The
- * script has to be the last element of the head.
+ * page's title before the layout's. React would write the layout's title into
+ * the first title it finds, except into one with an itemprop attribute. A tag
+ * that React uses always stays. The script has to be the last element of the head.
  */
 export function buildLayoutHeadScript(layout: LayoutDocument, nonce: string | undefined): string {
   return `<script${buildNonceAttribute(nonce)}>
@@ -199,18 +200,21 @@ export function buildLayoutHeadScript(layout: LayoutDocument, nonce: string | un
   var head=document.head,own=[].slice.call(head.children),title=head.querySelector("title"),layoutTitle=${
     jsonForInlineScript(layout.title ?? null)
   };
-  function plain(e){var c=e.cloneNode(true);c.removeAttribute("${HEAD_SHELL_PROVENANCE_ATTRIBUTE}");c.removeAttribute("nonce");return c}
+  function plain(e){var c=e.cloneNode(true);c.removeAttribute("${HEAD_SHELL_PROVENANCE_ATTRIBUTE}");c.removeAttribute("nonce");c.removeAttribute("itemprop");return c}
   function usedByReact(e){return Object.keys(e).some(function(key){return key.indexOf("__react")===0})}
   function added(node){
     if(!/^(TITLE|META|LINK|STYLE)$/.test(node.tagName)||node.rel==="stylesheet"||own.indexOf(node)>=0)return;
     own=own.filter(function(e){if(usedByReact(e)||e.tagName!==node.tagName||!plain(e).isEqualNode(plain(node)))return true;e.remove();return false});
-    if(node.tagName==="TITLE"&&node.text===layoutTitle&&title&&title.parentNode===head&&!usedByReact(title))head.insertBefore(title,head.querySelector("title"));
+    if(node.tagName==="TITLE"&&node.text===layoutTitle&&title&&title.parentNode===head)head.insertBefore(title,head.querySelector("title"));
   }
   function isStart(node){return usedByReact(node)&&!/^(stylesheet|preload|modulepreload|preconnect|dns-prefetch)$/.test(node.rel)}
+  if(title&&layoutTitle!==null)title.setAttribute("itemprop","");
   new MutationObserver(function(records,observer){
     var started=false;
     records.forEach(function(r){r.addedNodes.forEach(function(node){started=isStart(node)||started;added(node)})});
-    if(started||own.some(usedByReact))observer.disconnect();
+    if(!started&&!own.some(usedByReact))return;
+    if(title)title.removeAttribute("itemprop");
+    observer.disconnect();
   }).observe(head,{childList:true});
 })();
 </script>`;

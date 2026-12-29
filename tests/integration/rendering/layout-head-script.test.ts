@@ -73,18 +73,26 @@ describe("the head of a layout that also runs in the browser", () => {
     assertEquals(counts(), [2, 0]);
   });
 
-  it("shows the inner layout's title when React reuses the server's tags", async () => {
-    await stop();
-    await start("<title>Layout</title><title>Outer</title>");
+  async function hydrate(tree: React.ReactNode): Promise<void> {
     root.unmount();
     const { hydrateRoot } = await import("react-dom/client");
     const container = dom.window.document.createElement("div");
-    root = hydrateRoot(container, [
-      React.createElement("title", { key: "outer" }, "Outer"),
-      TAGS[0],
-    ]);
+    root = hydrateRoot(container, tree);
     await new Promise((done) => dom.window.setTimeout(done, 50));
+  }
+
+  it("shows the inner layout's title when React starts from the server's tags", async () => {
+    await stop();
+    await start("<title>Layout</title><title>Outer</title>");
+    await hydrate([React.createElement("title", { key: "outer" }, "Outer"), TAGS[0]]);
     assertEquals(dom.window.document.title, "Layout");
+    assertEquals(counts(), [2, 0]);
+  });
+
+  it("keeps a title that only the server wrote", async () => {
+    await hydrate(TAGS);
+    assertEquals(dom.window.document.title, "Page");
+    assertEquals(dom.window.document.querySelectorAll("[itemprop]").length, 0);
   });
 
   it("waits for the layout when React first adds a stylesheet", async () => {
