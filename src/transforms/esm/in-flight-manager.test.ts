@@ -11,6 +11,7 @@ import { FakeTime } from "#std/testing/time";
 import { waitFor } from "#veryfront/testing/deno-compat.ts";
 import { __subscribeLogRecordEmitter, type LogEntry } from "#veryfront/utils/logger/logger.ts";
 import { VERSION } from "#veryfront/utils/version.ts";
+import { runWithCacheKeyContext } from "#veryfront/cache/cache-key-builder.ts";
 import type { CacheBackend } from "#veryfront/cache/types.ts";
 import {
   __setDistributedCacheAccessorForTests,
@@ -864,6 +865,51 @@ describe("transforms/esm/in-flight-manager", () => {
         __setDistributedCacheAccessorForTests(null);
         restoreFallback();
         time.restore();
+      }
+    });
+
+    it("refreshes the same bundle independently for each project in either order", async () => {
+      for (const projects of [["alpha", "beta"], ["beta", "alpha"]]) {
+        const map = new Map<string, number>();
+        const writes: string[] = [];
+        let currentProject = "";
+        const { backend } = recordingBackend();
+        backend.cacheAuthority = () => ({
+          projectRef: currentProject,
+          token: null,
+          tokenSource: "none",
+        });
+        const originalSet = backend.set;
+        backend.set = (key, value, ttl) => {
+          if (key === `${VERSION}:code:hash-shared`) writes.push(currentProject);
+          return originalSet(key, value, ttl);
+        };
+        __setDistributedCacheAccessorForTests(() => Promise.resolve(backend));
+        try {
+          for (const projectId of projects) {
+            currentProject = projectId;
+            await runWithCacheKeyContext(
+              { projectId, mode: "preview", versionId: "main" },
+              async () => {
+                refresh("hash-shared", map);
+                // A distinct control refresh settles the asynchronous refresh path.
+                refresh(`control-${projectId}`, map);
+                await waitFor(
+                  () => [...map.keys()].some((key) => key.includes(`control-${projectId}`)),
+                  {
+                    timeout: 3_000,
+                    interval: 10,
+                  },
+                );
+                await flushHttpBundleCacheWrites();
+              },
+            );
+          }
+          assertEquals(writes, projects);
+        } finally {
+          await flushHttpBundleCacheWrites();
+          __setDistributedCacheAccessorForTests(null);
+        }
       }
     });
 
