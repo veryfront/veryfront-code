@@ -467,6 +467,8 @@ connect session is created. Use `--json` to receive the one-time URL. JSON outpu
 retains the complete envelope.
 
 `veryfront integration connections` lists all visible connections by default.
+Readable rows show the ID, scope, status and connection generation ID, followed by the display name
+when available. Use `--json` for the complete connection rows.
 Use `--status expired,disconnected` to list only those states. The server applies
 the filter before pagination. Accepted values are `connected`, `expired` and
 `disconnected`, separated by commas. The TypeScript client accepts the same list

@@ -602,6 +602,7 @@ describe("integration connection inventory output", () => {
   const connections = [
     {
       id: "connection-a",
+      display_name: "Personal GitHub",
       integration: "github",
       connection_generation_id: "generation-a",
       scope: "user",
@@ -609,6 +610,7 @@ describe("integration connection inventory output", () => {
     },
     {
       id: "connection-b",
+      display_name: null,
       integration: "github",
       connection_generation_id: "generation-b",
       scope: "project",
@@ -616,6 +618,7 @@ describe("integration connection inventory output", () => {
     },
     {
       id: "connection-c",
+      display_name: "Team\nGitHub\taccount",
       integration: "github",
       connection_generation_id: "generation-c",
       scope: "user",
@@ -624,9 +627,9 @@ describe("integration connection inventory output", () => {
   ] as const satisfies readonly IntegrationClientConnection[];
   const [first, second, third] = connections;
   const lines = [
-    "connection-a  user  connected  generation-a",
+    "connection-a  user  connected  generation-a  Personal GitHub",
     "connection-b  project  expired  generation-b",
-    "connection-c  user  disconnected  generation-c",
+    "connection-c  user  disconnected  generation-c  Team GitHub account",
   ] as const;
   const empty = "No connections found. Run veryfront integration connect github --project explicit";
   for (const json of [false, true]) {
