@@ -1,4 +1,8 @@
-import { tryCompileJsonSchemaValidator } from "#veryfront/schemas/json-schema.ts";
+import { isCallableContractSchema } from "#veryfront/schemas/schema-input.ts";
+import {
+  schemaToInputJsonSchema,
+  tryCompileJsonSchemaValidator,
+} from "#veryfront/schemas/json-schema.ts";
 import { withPristineIntrinsics } from "#veryfront/schemas/pristine-intrinsics.ts";
 import { proxyInputGuidance, proxyUnknownToolGuidance } from "./tool-proxy-guidance.ts";
 import { eitherSignal, readSignal, signalFields } from "#veryfront/utils/legacy-signal.ts";
@@ -3105,6 +3109,28 @@ function resolveToolExecutionAuthority(input: {
   return undefined;
 }
 
+function discoveryExecutionCall(call: ToolCall | undefined): ToolCall | undefined {
+  if (call?.name !== TOOL_CALL_TOOL_NAME) return call;
+  const target = readToolSearchArg(call.args, "name");
+  return typeof target === "string" ? { ...call, name: target } : call;
+}
+
+function proxyInputRecoveryError(
+  name: string,
+  args: Record<string, unknown>,
+  plan: ToolExposurePlan,
+  sensitive: SensitiveToolInputs,
+  id: string,
+): string | undefined {
+  if (!plan.proxy || name !== TOOL_CALL_TOOL_NAME) return undefined;
+  try {
+    sensitive.exactInput(id, name, args);
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+  return undefined;
+}
+
 function resolveProxyTarget(
   name: string,
   args: Record<string, unknown>,
@@ -3220,6 +3246,11 @@ function applyAgentWriteFinalResponseGuard(
     }
     return {
       ...plan,
+      bootstrapToolNames: createPrivateSet(
+        [...(plan.bootstrapToolNames ?? [])].filter((name) =>
+          !shouldHideProjectToolAfterAgentWriteSuccess(name)
+        ),
+      ),
       visible: agentWriteApply(agentWriteArraySort, visible, [compareToolNames]),
       deferred: agentWriteApply(agentWriteArraySort, [...deferredByName.values()], [
         compareToolNames,
@@ -3585,22 +3616,82 @@ function stepSensitiveArguments(
 }
 
 /** Validate the full server contract without applying its defaults or transforms twice. */
+class ProxyInputValidationError extends NativeError {}
+
+// Input contracts annotate coercion; that annotation is informational, not a validation keyword.
+function stripInputContractAnnotations<T>(value: T): T {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+  const schemaMaps = [
+    "properties",
+    "patternProperties",
+    "$defs",
+    "definitions",
+    "dependentSchemas",
+  ];
+  const schemaArrays = ["allOf", "anyOf", "oneOf", "prefixItems"];
+  const schemaNodes = [
+    "items",
+    "additionalItems",
+    "additionalProperties",
+    "unevaluatedProperties",
+    "unevaluatedItems",
+    "contains",
+    "not",
+    "if",
+    "then",
+    "else",
+    "propertyNames",
+  ];
+  return Object.fromEntries(
+    Object.entries(value).filter(([key]) => key !== "x-veryfront-coerce").map(([key, child]) => {
+      if (schemaMaps.includes(key) && child && typeof child === "object" && !Array.isArray(child)) {
+        return [
+          key,
+          Object.fromEntries(
+            Object.entries(child).map((
+              [name, schema],
+            ) => [name, stripInputContractAnnotations(schema)]),
+          ),
+        ];
+      }
+      if ((schemaArrays.includes(key) || key === "items") && Array.isArray(child)) {
+        return [key, child.map(stripInputContractAnnotations)];
+      }
+      return [key, schemaNodes.includes(key) ? stripInputContractAnnotations(child) : child];
+    }),
+  ) as T;
+}
+
 async function validateProxyToolInput(
   definition: ToolDefinition,
   args: Record<string, unknown>,
+  localTool?: Tool | null,
 ): Promise<void> {
   let accepted = false;
   try {
-    const validator = withPristineIntrinsics(() =>
-      tryCompileJsonSchemaValidator(definition.parameters)
-    );
+    const validator = withPristineIntrinsics(() => {
+      let parameters = definition.parameters;
+      if (localTool) {
+        parameters = localTool.inputSchemaJson ?? definition.parameters;
+        if (isCallableContractSchema(localTool.inputSchema)) {
+          const inputContract = schemaToInputJsonSchema(localTool.inputSchema);
+          if (!inputContract) throw new NativeError("Unavailable input contract");
+          parameters = stripInputContractAnnotations(inputContract);
+        }
+      }
+      return tryCompileJsonSchemaValidator(parameters);
+    });
     if (!validator) throw new NativeError("Unavailable validator");
     const result = await withPristineIntrinsics(() => validator(args));
     accepted = result.success;
   } catch {
-    throw new NativeError("Proxy input schema cannot be validated; the tool did not run.");
+    throw new ProxyInputValidationError(
+      "Proxy input schema cannot be validated; the tool did not run.",
+    );
   }
-  if (!accepted) throw new NativeError("Proxy input validation failed; the tool did not run.");
+  if (!accepted) {
+    throw new ProxyInputValidationError("Proxy input validation failed; the tool did not run.");
+  }
 }
 
 async function traceConfiguredToolExecution(input: {
@@ -3664,7 +3755,13 @@ async function traceConfiguredToolExecution(input: {
           input.toolName,
           input.args,
         ) ?? input.args;
-        if (input.proxyDefinition) await validateProxyToolInput(input.proxyDefinition, exactArgs);
+        if (input.proxyDefinition) {
+          const localTool = input.frameworkLocalTools?.[input.toolName] ??
+            resolveConfiguredTool(input.toolsConfig, input.toolName, input.context, {
+              allowIntegrationStyleConcreteTools: true,
+            });
+          await validateProxyToolInput(input.proxyDefinition, exactArgs, localTool);
+        }
         const inheritedRemoteToolSources = bindRuntimeRemoteToolSourcesToCredentialOwner(
           constrainRuntimeRemoteToolSources(
             input.remoteToolSources,
@@ -5453,8 +5550,12 @@ export class AgentRuntime {
             reloadable: runtimeStepToolLoading.mode !== "eager",
           })
           : preparedStep.toolExposurePlan;
-        const sensitiveInputs = createSensitiveToolInputs((name) =>
-          stepSensitiveArguments(name, preparedStep.toolExposurePlan, runtimeToolsConfig)
+        const sensitiveInputs = createSensitiveToolInputs(
+          (name) => stepSensitiveArguments(name, preparedStep.toolExposurePlan, runtimeToolsConfig),
+          (name) =>
+            somePrivateArray(preparedStep.toolExposurePlan.authorized, (tool) => tool.name === name)
+              ? namedSensitiveArguments(name, preparedStep.toolExposurePlan, runtimeToolsConfig)
+              : undefined,
         );
         if (!startupSkillLoaded) {
           await executeStartupSkill({
@@ -6001,8 +6102,7 @@ export class AgentRuntime {
                   await persistMessage(toolResultMessage);
                 } catch (error) {
                   toolCall.status = "error";
-                  toolCall.error = (error instanceof Error ? error.message : String(error)) +
-                    (proxy ? " " + proxyInputGuidance(proxy.definition) : "");
+                  toolCall.error = error instanceof Error ? error.message : String(error);
                   const errorMessage = createToolErrorMessage(
                     tc.toolCallId,
                     tc.toolName,
@@ -6039,7 +6139,13 @@ export class AgentRuntime {
                 executionAuthority === undefined
               ) {
                 toolCall.status = "error";
-                toolCall.error = unavailableToolCallError(
+                toolCall.error = proxyInputRecoveryError(
+                  tc.toolName,
+                  toolCall.args,
+                  effectiveToolExposurePlan,
+                  sensitiveInputs,
+                  tc.toolCallId,
+                ) ?? unavailableToolCallError(
                   tc.toolName,
                   toolCall.args,
                   effectiveToolExposurePlan,
@@ -6092,8 +6198,7 @@ export class AgentRuntime {
                   checkpoint = search.checkpoint;
                 } catch (error) {
                   toolCall.status = "error";
-                  toolCall.error = (error instanceof Error ? error.message : String(error)) +
-                    (proxy ? " " + proxyInputGuidance(proxy.definition) : "");
+                  toolCall.error = error instanceof Error ? error.message : String(error);
                   const errorMessage = createToolErrorMessage(
                     tc.toolCallId,
                     tc.toolName,
@@ -6334,7 +6439,9 @@ export class AgentRuntime {
                 throwIfAborted(abortSignal);
                 toolCall.status = "error";
                 toolCall.error = (error instanceof Error ? error.message : String(error)) +
-                  (proxy ? " " + proxyInputGuidance(proxy.definition) : "");
+                  (proxy && error instanceof ProxyInputValidationError
+                    ? " " + proxyInputGuidance(proxy.definition)
+                    : "");
                 setSpanAttributes(toolSpan, {
                   "tool.status": "failed",
                   error: true,
@@ -6364,7 +6471,7 @@ export class AgentRuntime {
         discoveryGuard.recordStep(
           step,
           response.toolCalls.length === 1 && toolCalls.length === firstToolIndex + 1
-            ? toolCalls[firstToolIndex]
+            ? discoveryExecutionCall(toolCalls[firstToolIndex])
             : undefined,
           searchMatch,
         );
@@ -6758,8 +6865,12 @@ export class AgentRuntime {
           reloadable: toolLoadingResolution.mode !== "eager",
         })
         : preparedStep.toolExposurePlan;
-      const sensitiveInputs = createSensitiveToolInputs((name) =>
-        stepSensitiveArguments(name, preparedStep.toolExposurePlan, this.config.tools)
+      const sensitiveInputs = createSensitiveToolInputs(
+        (name) => stepSensitiveArguments(name, preparedStep.toolExposurePlan, this.config.tools),
+        (name) =>
+          somePrivateArray(preparedStep.toolExposurePlan.authorized, (tool) => tool.name === name)
+            ? namedSensitiveArguments(name, preparedStep.toolExposurePlan, this.config.tools)
+            : undefined,
       );
       if (!startupSkillLoaded) {
         await executeStartupSkill({
@@ -8343,7 +8454,13 @@ export class AgentRuntime {
           await this.recordToolError(
             persistMessage,
             toolCall,
-            unavailableToolCallError(tc.name, toolCall.args, effectiveToolExposurePlan),
+            proxyInputRecoveryError(
+              tc.name,
+              toolCall.args,
+              effectiveToolExposurePlan,
+              sensitiveInputs,
+              tc.id,
+            ) ?? unavailableToolCallError(tc.name, toolCall.args, effectiveToolExposurePlan),
             { controller, encoder },
             currentMessages,
             toolCalls,
@@ -8496,7 +8613,9 @@ export class AgentRuntime {
             toolCalls,
             {
               terminal: { error, usage: totalUsage, abortSignal },
-              errorGuidance: proxy ? proxyInputGuidance(proxy.definition) : undefined,
+              errorGuidance: proxy && error instanceof ProxyInputValidationError
+                ? proxyInputGuidance(proxy.definition)
+                : undefined,
             },
           );
         }
@@ -8529,7 +8648,7 @@ export class AgentRuntime {
         step,
         streamedToolCalls.length === 1 && state.suppressedToolCalls.length === 0 &&
           toolCalls.length === firstToolIndex + 1
-          ? toolCalls[firstToolIndex]
+          ? discoveryExecutionCall(toolCalls[firstToolIndex])
           : undefined,
         searchMatch,
       );

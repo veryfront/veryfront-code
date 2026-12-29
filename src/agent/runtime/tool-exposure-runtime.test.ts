@@ -1505,7 +1505,7 @@ for (const mode of ["generate", "stream"] as const) {
         toolCalls: [{
           id: "secret",
           name: "veryfront__tool_call",
-          input: { name: "read_secret", input: { secret } },
+          input: { name: "read_secret", input: { secret, path: "docs/public-marker.md" } },
         }],
       },
       { text: "failed safely" },
@@ -1522,7 +1522,7 @@ for (const mode of ["generate", "stream"] as const) {
           id: "read_secret",
           description: "Read sensitive fixture",
           sensitiveArguments: ["secret"],
-          inputSchema: defineSchema((v) => v.object({ secret: v.string() }))(),
+          inputSchema: defineSchema((v) => v.object({ secret: v.string(), path: v.string() }))(),
           execute: (input) => {
             received.push(input);
             throw new Error(`Failed ${input.secret}`);
@@ -1537,7 +1537,10 @@ for (const mode of ["generate", "stream"] as const) {
     const result = mode === "generate"
       ? await assistant.generate({ input: "read" })
       : await (await assistant.stream({ input: "read" })).toDataStreamResponse().text();
-    assertEquals(received, [{ secret }]);
+    assertEquals(received, [{ secret, path: "docs/public-marker.md" }]);
+    assert(JSON.stringify(model.calls.at(-1)).includes("docs/public-marker.md"));
+    assert(JSON.stringify(result).includes("docs/public-marker.md"));
+    assertEquals(JSON.stringify(result).includes("Expected input:"), false);
     assertEquals(JSON.stringify(result).includes(secret), false);
     assertEquals(JSON.stringify(model.calls.at(-1)).includes(secret), false);
     assertEquals(JSON.stringify(observed).includes(secret), false);

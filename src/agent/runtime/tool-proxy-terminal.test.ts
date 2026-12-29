@@ -1,3 +1,4 @@
+import { MASKED_ARGUMENT } from "#veryfront/tool/sensitive-arguments.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals } from "#veryfront/testing/assert.ts";
 import { it } from "#veryfront/testing/bdd.ts";
@@ -104,5 +105,169 @@ for (const mode of ["generate", "stream"] as const) {
     assertEquals(writes, 1);
     assertEquals(siblings, 0);
     assertEquals(model.calls.length, 2);
+  });
+}
+
+for (const mode of ["generate", "stream"] as const) {
+  it(`proxy ${mode} accepts coercion and applies transforms once`, async () => {
+    let transforms = 0;
+    const received: number[] = [];
+    const model = scriptedModel([
+      {
+        toolCalls: [{
+          id: "search",
+          name: "veryfront__tool_search",
+          input: { names: ["read_count"] },
+        }],
+      },
+      {
+        toolCalls: [{
+          id: "read",
+          name: "veryfront__tool_call",
+          input: { name: "read_count", input: { count: "12", "x-veryfront-coerce": "literal" } },
+        }],
+      },
+      { text: "done" },
+    ], { only: mode });
+    const runtime = new AgentRuntime("proxy-coercion", {
+      system: "Use tools.",
+      model: model.modelId,
+      skills: false,
+      toolLoading: "proxy",
+      maxSteps: 4,
+      tools: {
+        read_count: tool({
+          id: "read_count",
+          description: "Read count",
+          inputSchema: defineSchema((v) =>
+            v.object({
+              "x-veryfront-coerce": v.literal("literal"),
+              count: v.coerce.number().transform((value) => {
+                transforms++;
+                return value + 1;
+              }),
+            })
+          )(),
+          execute: (input) => {
+            received.push(input.count);
+            return {};
+          },
+        }),
+      },
+      resolveModelTransport: () => ({ model }),
+    } as AgentConfig);
+    const messages: Message[] = [{
+      id: "request",
+      role: "user",
+      parts: [{ type: "text", text: "Read count" }],
+    }];
+    if (mode === "generate") await runtime.generate(messages);
+    else await new Response(await runtime.stream(messages)).text();
+    assertEquals(received, [13]);
+    assertEquals(transforms, 1);
+  });
+}
+
+for (const mode of ["generate", "stream"] as const) {
+  it(`proxy ${mode} requires rediscovery after a bootstrap agent write`, async () => {
+    let writes = 0;
+    const invoke = (id: string) => ({
+      toolCalls: [{ id, name: "veryfront__tool_call", input: { name: "create_agent", input: {} } }],
+    });
+    const model = scriptedModel([
+      invoke("first"),
+      invoke("blocked"),
+      {
+        toolCalls: [{
+          id: "discover",
+          name: "veryfront__tool_search",
+          input: { names: ["create_agent"] },
+        }],
+      },
+      invoke("reloaded"),
+      { text: "done" },
+    ], { only: mode });
+    const runtime = new AgentRuntime("proxy-write", {
+      system: "Use tools.",
+      model: model.modelId,
+      skills: false,
+      toolLoading: "proxy",
+      bootstrapTools: ["create_agent"],
+      maxSteps: 6,
+      tools: {
+        create_agent: tool({
+          id: "create_agent",
+          description: "Create agent",
+          inputSchema: defineSchema((v) => v.object({}))(),
+          execute: () => {
+            writes++;
+            return { id: "created" };
+          },
+        }),
+      },
+      resolveModelTransport: () => ({ model }),
+    } as AgentConfig);
+    const messages: Message[] = [{
+      id: "request",
+      role: "user",
+      parts: [{ type: "text", text: "Create agents" }],
+    }];
+    if (mode === "generate") await runtime.generate(messages);
+    else await new Response(await runtime.stream(messages)).text();
+    assertEquals(writes, 2);
+  });
+}
+
+for (const mode of ["generate", "stream"] as const) {
+  it(`proxy ${mode} asks for a copied sensitive placeholder again without executing`, async () => {
+    let executions = 0;
+    const model = scriptedModel([
+      {
+        toolCalls: [{
+          id: "discover",
+          name: "veryfront__tool_search",
+          input: { names: ["read_private"] },
+        }],
+      },
+      {
+        toolCalls: [{
+          id: "masked",
+          name: "veryfront__tool_call",
+          input: { name: "read_private", input: { secret: MASKED_ARGUMENT } },
+        }],
+      },
+      { text: "Please provide the value again" },
+    ], { only: mode });
+    const runtime = new AgentRuntime("proxy-placeholder", {
+      system: "Use tools.",
+      model: model.modelId,
+      skills: false,
+      toolLoading: "proxy",
+      maxSteps: 4,
+      tools: {
+        read_private: tool({
+          id: "read_private",
+          description: "Read private input",
+          sensitiveArguments: ["secret"],
+          inputSchema: defineSchema((v) => v.object({ secret: v.string() }))(),
+          execute: () => {
+            executions++;
+            return {};
+          },
+        }),
+      },
+      resolveModelTransport: () => ({ model }),
+    } as AgentConfig);
+    const messages: Message[] = [{
+      id: "request",
+      role: "user",
+      parts: [{ type: "text", text: "Read private input" }],
+    }];
+    const output = mode === "generate"
+      ? JSON.stringify(await runtime.generate(messages))
+      : await new Response(await runtime.stream(messages)).text();
+    assertEquals(executions, 0);
+    assert(output.includes("Ask for the value again"));
+    assertEquals(output.includes("is not available in the current model step"), false);
   });
 }

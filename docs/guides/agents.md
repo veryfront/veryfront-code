@@ -220,6 +220,9 @@ with `{ name, input }` through `veryfront__tool_call`; discovery does not append
 its schema to later model requests. The target still requires current authorization,
 full input validation and its existing approval rules. Undiscovered tools cannot be
 called. Discovery receipts persist across conversation runs. Provider-native tools remain direct calls because the server cannot execute them.
+Proxy calls retain public arguments in conversation history and hide only the
+target's declared sensitive arguments. Local tool parsers apply defaults and
+transforms once, when the target executes.
 Framework form, skill-loader and agent-delegation controls also retain their direct call identity, including tools created by `agentAsTool` and lazy agent delegates.
 These direct schemas can still change after discovery. This mode requires at least two provider tool slots.
 Proxy discovery offers signatures instead of a full-schema inspection step. A tool
