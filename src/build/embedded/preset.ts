@@ -5,6 +5,7 @@ import { join } from "#veryfront/compat/path/index.ts";
 import { compileMDXToJS } from "../compiler/index.ts";
 import { runtime } from "#veryfront/platform/adapters/detect.ts";
 import type { EmbeddedBundleManifest } from "../renderer/types/bundler-types.ts";
+import { projectFolders } from "#veryfront/extensions/bundler/project-folders.ts";
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
 import { getConfig, type VeryfrontConfig } from "#veryfront/config";
 
@@ -333,6 +334,7 @@ async function bundleEmbeddedApp(params: {
       write: false,
       logLevel: "silent",
       external: ["react", "react-dom", "react/jsx-runtime", "react/jsx-dev-runtime"],
+      readableFolders: await projectFolders(projectDir),
     });
 
     const code = appBuild.outputFiles?.[0]?.text;

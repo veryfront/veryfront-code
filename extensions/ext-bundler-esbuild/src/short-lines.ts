@@ -93,8 +93,7 @@ export class ShortLines {
   }
 
   /** Rewrite the source that is part of the options. esbuild calls no plugin for it. */
-  async ofOptions(): Promise<BundleOptions["stdin"]> {
-    const { stdin } = this.#settings;
+  async ofOptions(stdin: BundleOptions["stdin"]): Promise<BundleOptions["stdin"]> {
     if (!stdin) return stdin;
     const { contents: code, loader = "js", sourcefile: path = "<stdin>" } = stdin;
     return { ...stdin, ...await this.#rewrite({ code, loader, path, origin: "options" }) };

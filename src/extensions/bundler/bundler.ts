@@ -86,6 +86,13 @@ export interface BundleOptions {
   mainFields?: string[];
   /** Packages/paths to exclude from the bundle. */
   external?: string[];
+  /**
+   * Folders, or single files, that the bundler itself may read files from. Files that a plugin
+   * loads do not need one. Without any, plugins and {@link BundleOptions.stdin} provide every
+   * file. Name the folder of the project, not one that several projects share: the root of the
+   * file system and the folder for temporary files are never read from.
+   */
+  readableFolders?: readonly string[];
   /** Bundle an in-memory source string instead of reading from disk. */
   stdin?: StdinOptions;
   /** Compile-time constant replacements, e.g. `{ "process.env.NODE_ENV": '"production"' }`. */

@@ -30,6 +30,7 @@ import { createRequire } from "node:module";
 
 import { ensureEsbuildBinary } from "./binary.ts";
 import { type AnswerLimits, guardAnswers } from "./answer-guard.ts";
+import { FileAccess } from "./file-access.ts";
 import { ShortLines } from "./short-lines.ts";
 import { toEsbuildPlugin } from "./plugin-adapter.ts";
 import { checkSource, needsSourceCheck, withoutWarnings } from "./source-check.ts";
@@ -96,6 +97,7 @@ interface OperationScope {
 }
 
 interface MappedBundleOptions {
+  fileAccess: FileAccess;
   options: Record<string, unknown>;
   activatePluginDisposals: () => void;
   disposePluginGeneration: () => Promise<void>;
@@ -781,6 +783,7 @@ function mapOptions(
     plugins,
     signal: _signal,
     typescriptDecoratorOptions,
+    readableFolders: _readableFolders,
     ...rest
   } = options;
   const mapped: Record<string, unknown> = { ...rest };
@@ -801,6 +804,7 @@ function mapOptions(
   }
   const pluginDisposals = createPluginDisposalBarrier(scope);
   const shortLines = new ShortLines({ ...options, ...mapped }, () => getEsbuildCommand(esbuild));
+  const fileAccess = new FileAccess(options);
   // esbuild answers every build from one long-lived process, whose messages
   // arrive in the context of the build that started it. Plugins run in the
   // context of their own build instead.
@@ -812,13 +816,16 @@ function mapOptions(
         plugin,
         runInOperationScope,
         pluginDisposals.wrap,
-        (result, args) => shortLines.ofPlugin(result, args),
+        async (result, args) =>
+          await shortLines.ofPlugin(await fileAccess.ofPlugin(result, args), args),
         (path) => shortLines.onResolved(path),
       )
     ),
+    fileAccess.plugin((result, args) => shortLines.ofPlugin(result, args)),
     shortLines.plugin(),
   ];
   return {
+    fileAccess,
     shortLines,
     options: mapped,
     activatePluginDisposals: pluginDisposals.activate,
@@ -827,8 +834,10 @@ function mapOptions(
 }
 
 /** esbuild calls no plugin for the source that is part of the options. */
-async function shortenStdin({ options, shortLines }: MappedBundleOptions): Promise<void> {
-  if (options.stdin) options.stdin = await shortLines.ofOptions();
+async function prepareStdin(
+  { options, fileAccess, shortLines }: MappedBundleOptions,
+): Promise<void> {
+  if (options.stdin) options.stdin = await shortLines.ofOptions(await fileAccess.ofOptions());
 }
 
 /** Log a failure with a very large file. The text is fixed, and names no file or source. */
@@ -898,7 +907,7 @@ export class EsbuildBundler implements Bundler {
         const signal = options.signal;
         try {
           signal?.throwIfAborted();
-          await shortenStdin(mapped);
+          await prepareStdin(mapped);
 
           let result: {
             outputFiles?: unknown[];
@@ -959,7 +968,7 @@ export class EsbuildBundler implements Bundler {
       const mapContextOptions = () => mapOptions(options, contextScope, esbuild, runInBuildContext);
       let mapped = mapContextOptions();
       const start = async (current: EsbuildModule, next: MappedBundleOptions) => {
-        await shortenStdin(next);
+        await prepareStdin(next);
         return await invokeEsbuild(() => current.context(next.options));
       };
       let ctx = await start(esbuild, mapped).catch(
