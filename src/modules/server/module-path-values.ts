@@ -38,6 +38,11 @@ const MAX_JOINED_LENGTH = 20_000_000;
 /** The rest of an address in code whose path ends inside the same string. */
 const WHOLE_REST = /^[^"'`$?#\s]*[^"'`$?#\s/](?:[?#]|["'`](?!\s*(?:\+|\.)))/;
 
+/** Whether a text is known and can be a part of an address. */
+function isWrittenName(text: string): boolean {
+  return !text.includes(UNKNOWN) && ADDRESS_PART.test(text);
+}
+
 /** Whether every address in a piece of code has a path that ends inside the same string. */
 function hasOnlyWholeAddresses(code: string): boolean {
   const rests = code.split("/_vf_modules/").slice(1);
@@ -715,11 +720,31 @@ export class CodeValues {
     return node.start! >= owner.start! && node.end! <= owner.end!;
   }
 
-  /** Whether a part can also be missing or have a value that the code does not write. */
+  /** Whether a part can also be missing or have a value that is no name in the code. */
   #canBeOther(name: ASTNode): boolean {
     const { texts, sources, canBeEmpty, picks = [] } = this.#read(name, []);
     return canBeEmpty === true || sources.length + picks.length > 0 ||
-      [...texts].some((text) => text.includes(UNKNOWN));
+      [...texts].some((text) => !isWrittenName(text));
+  }
+
+  /** Whether the names that a call can choose do not depend on each other. */
+  #belongTogether(
+    names: readonly (ASTNode | undefined)[],
+    texts: readonly (readonly string[])[],
+  ): boolean {
+    // Two choices can belong together, so that some pairs of them never load.
+    const choices = texts.filter((choice) => choice.length !== 1).length;
+    if (choices > 1) return false;
+    const single = names.filter((name, at): name is ASTNode =>
+      name !== undefined && texts[at]!.length === 1
+    );
+    // A name that some calls leave out does not belong to every folder.
+    if (choices === 1 && single.some((name) => this.#canBeOther(name))) return false;
+    // Two parts that can both be something else do not have to belong together.
+    const others = single.filter((name) =>
+      [...this.#read(name, []).texts].some((text) => text !== "" && !isWrittenName(text))
+    );
+    return others.length < 2;
   }
 
   /** Write an address for each of the fixed names that a call can choose. */
@@ -729,21 +754,11 @@ export class CodeValues {
     names: readonly (ASTNode | undefined)[],
   ): Generator<string> {
     const texts = names.map((name) =>
-      name
-        ? [...this.#read(name, []).texts].filter((text) =>
-          !text.includes(UNKNOWN) && ADDRESS_PART.test(text)
-        )
-        : []
+      name ? [...this.#read(name, []).texts].filter(isWrittenName) : []
     );
     if (names.length === 0) yield this.#inlineTexts(join, fixed);
-    // Two choices can belong together, so that some pairs of them never load.
-    if (texts.filter((choice) => choice.length !== 1).length > 1) return;
+    if (!this.#belongTogether(names, texts)) return;
     const count = Math.max(...texts.map((choice) => choice.length));
-    // A name that some calls leave out does not belong to every folder.
-    const canBeLeftOut = names.some((name, at) =>
-      texts[at]!.length === 1 && name && this.#canBeOther(name)
-    );
-    if (count > 1 && canBeLeftOut) return;
     for (let index = 0; index < count; index++) {
       const chosen = names.map((name, at): [ASTNode, string | undefined] => [
         name!,

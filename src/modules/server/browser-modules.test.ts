@@ -1098,13 +1098,28 @@ describe("browser modules", () => {
       assertEquals(paths.filter((path) => path.startsWith("widgets/")), [...expected], page);
     }
     // A name of one row does not belong to the folder of another row.
-    for (const missing of ["null", "query"]) {
+    for (const missing of ["null", "query", `""`, `"x y"`]) {
       const page = `import { useId } from "react"; export const id = useId;
         const Load = ({ dir, file }) => <script src={\`/_vf_modules/\${dir}/\${file}.js\`} />;
         export default ({ query }) => [{ d: "widgets", f: ${missing} }, { d: "other", f: "a" }]
           .map((row) => <Load dir={row.d} file={row.f || query} />);`;
+      for (const source of [page, page.replace("row.f || query", "row.f")]) {
+        const paths = await collectPaths({ ...files, "pages/index.tsx": source });
+        assertEquals(paths.filter((path) => path.startsWith("widgets/")), [], source);
+      }
+    }
+    for (
+      const [rows, expected] of [
+        [`[{ d: "widgets", f: query }, { d: query, f: "a" }]`, []],
+        [`[{ d: "widgets", f: "a" }, { d: query, f: query }]`, ["widgets/a.ts"]],
+        [`[{ d: "widgets", f: "a" }, { d: "", f: "" }]`, ["widgets/a.ts"]],
+      ] as const
+    ) {
+      const page = `import { useId } from "react"; export const id = useId;
+        const Load = ({ dir, file }) => <script src={\`/_vf_modules/\${dir}/\${file}.js\`} />;
+        export default ({ query }) => ${rows}.map((row) => <Load dir={row.d} file={row.f} />);`;
       const paths = await collectPaths({ ...files, "pages/index.tsx": page });
-      assertEquals(paths.filter((path) => path.startsWith("widgets/")), [], page);
+      assertEquals(paths.filter((path) => path.startsWith("widgets/")), [...expected], page);
     }
     // A folder that a function only returns is passed to it, and no constant.
     for (
