@@ -228,6 +228,14 @@ describe("a layout that renders its own document", () => {
     assertEquals(map! > 0 && map! < start! && start! < after!, true);
   });
 
+  it("runs a script from the page's metadata once, after the content", async () => {
+    const html = await render(page(), {
+      collectedMetadata: { scripts: [{ content: "ready()" }] },
+    });
+    assertEquals(count(html, />ready\(\)</g), 1);
+    assertEquals(html.indexOf("<main>") < html.indexOf(">ready()<"), true);
+  });
+
   it("runs a module after the layout's own import map", async () => {
     const html = await render(
       page(`<script id="start"></script><script type="importmap">{"imports":{}}</script>`),

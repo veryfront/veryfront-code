@@ -30,7 +30,10 @@ export interface LayoutDocument {
   readonly head: readonly ManagedHeadDescriptor[];
 }
 
-/** Metadata that goes into the head next to the layout's own tags. */
+/**
+ * Metadata that goes into the head next to the layout's own tags. Scripts are
+ * not part of it, because they run after the content.
+ */
 const HEAD_METADATA = [
   "title",
   "description",
@@ -39,7 +42,6 @@ const HEAD_METADATA = [
   "meta",
   "links",
   "icons",
-  "scripts",
   "styles",
   "og",
   "twitter",

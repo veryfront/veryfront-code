@@ -726,7 +726,7 @@ export class HTMLGenerator {
       const merged = mergeLayoutDocument({ start, end }, layoutDocument);
       const document = applyHeadToDocument(merged.start, {
         template: "",
-        metadata,
+        metadata: { ...metadata, scripts: [] },
         head: emissionHead,
         nonce: context.options?.nonce,
         adoptAuthoredTags: true,
