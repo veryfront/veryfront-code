@@ -1,3 +1,7 @@
+import {
+  requestContextStore,
+  runWithRequestContextAsync,
+} from "#veryfront/utils/logger/request-context.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import "#veryfront/schemas/_test-setup.ts";
 /** @module transforms/mdx/esm-module-loader/jsx-cache.test */
@@ -57,7 +61,15 @@ import {
   ModuleSourceLimitError,
 } from "#veryfront/transforms/mdx/esm-module-loader/module-fetcher/limits.ts";
 import { getLocalFs } from "#veryfront/transforms/mdx/esm-module-loader/cache/index.ts";
-import { __subscribeLogRecordEmitter } from "#veryfront/utils/logger/logger.ts";
+import {
+  __subscribeLogRecordEmitter,
+  createRequestLogger,
+  getBaseLogger,
+  getDefaultLevel,
+  type LogEntry,
+  LogLevel,
+  setLogLevel,
+} from "#veryfront/utils/logger/logger.ts";
 
 function limitErrorMessage(error: unknown): string {
   if (!(error instanceof ModuleSourceLimitError)) {
@@ -73,6 +85,58 @@ function extractCachedJsxPath(code: string): string {
 }
 
 describe("ensureCachedJsxModulePatched", () => {
+  it("arms prune maintenance when project code replaces the ambient context lookup", async () => {
+    const tempDir = await makeTempDir({ prefix: "vf-jsx-prune-context-mutation-" });
+    const original = AsyncLocalStorage.prototype.getStore;
+    const originalExit = requestContextStore.exit;
+    try {
+      requestContextStore.exit = () => {
+        throw new Error("project replaced exit");
+      };
+      AsyncLocalStorage.prototype.getStore = () => {
+        throw new Error("project replaced getStore");
+      };
+      __jsxCacheInternals.scheduleJsxCachePruneRetry(tempDir, 60_000, undefined, tempDir);
+      __jsxCacheInternals.scheduleJsxCachePruneRetry(tempDir, 30_000, undefined, tempDir);
+    } finally {
+      AsyncLocalStorage.prototype.getStore = original;
+      requestContextStore.exit = originalExit;
+      await __jsxCacheInternals.cancelScheduledJsxCachePrunes();
+      await remove(tempDir, { recursive: true });
+    }
+  });
+
+  it("keeps prune diagnostics outside the initiating request", async () => {
+    const tempDir = await makeTempDir({ prefix: "vf-jsx-prune-log-context-" });
+    const entries: LogEntry[] = [];
+    const level = getDefaultLevel();
+    const unsubscribe = __subscribeLogRecordEmitter((entry) => {
+      if (entry.message.includes("Failed to scan JSX cache artifacts for pruning")) {
+        entries.push(entry);
+      }
+    });
+    try {
+      setLogLevel(LogLevel.DEBUG);
+      await runWithRequestContextAsync({
+        requestId: "prune-request",
+        projectSlug: "prune-project",
+        logger: createRequestLogger(getBaseLogger("renderer"), {
+          requestId: "prune-request",
+          projectSlug: "prune-project",
+        }),
+      }, () => __jsxCacheInternals.revisitJsxCacheDirectory(join(tempDir, "missing"), tempDir));
+      assertEquals(entries.length, 1);
+      assertEquals(entries[0].project_slug, undefined);
+      assertEquals(entries[0].request_id, undefined);
+      assertEquals(entries[0].context?.projectSlug, undefined);
+    } finally {
+      setLogLevel(level);
+      unsubscribe();
+      await __jsxCacheInternals.cancelScheduledJsxCachePrunes();
+      await remove(tempDir, { recursive: true });
+    }
+  });
+
   it("releases a filesystem lease when project code replaces the ambient context lookup", async () => {
     const tempDir = await makeTempDir({ prefix: "vf-jsx-context-mutation-" });
     const artifactPath = join(tempDir, "artifact.mjs");

@@ -10,7 +10,6 @@
  * @module transforms/mdx/esm-module-loader/jsx-cache
  */
 
-import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 import {
   primordialArrayFilter,
   primordialArrayMap,
@@ -32,7 +31,7 @@ import {
 } from "#veryfront/platform/compat/primordials/promise.ts";
 import { isAlreadyExistsError, isNotFoundError } from "#veryfront/platform/compat/fs.ts";
 import { unrefTimer } from "#veryfront/platform/compat/process.ts";
-import { rendererLogger as logger } from "#veryfront/utils";
+import { getBaseLogger, rendererLogger as logger } from "#veryfront/utils";
 import { Semaphore } from "#veryfront/utils/semaphore.ts";
 import { parseImports } from "#veryfront/transforms/esm/lexer.ts";
 import {
@@ -48,6 +47,10 @@ import { rewriteDntImports } from "./module-fetcher/index.ts";
 import { MAX_MDX_MODULE_IMPORTS_PER_FILE } from "#veryfront/transforms/mdx/esm-module-loader/module-fetcher/limits.ts";
 import { getMdxEsmCacheDir } from "#veryfront/utils/cache-dir.ts";
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
+
+// Host maintenance can outlive the transform that starts it. Avoid both request
+// attribution and mutable ambient context methods on these cleanup paths.
+const maintenanceLogger = getBaseLogger("renderer", { injectTraceContext: false });
 
 /** Bound on the cached-module paths this process remembers as normalized. */
 const MAX_NORMALIZED_MODULE_MEMO_ENTRIES = 4096;
@@ -1038,9 +1041,12 @@ async function removeFilesystemLeaseTransitionIfOwned(
   try {
     await removeFilesystemLeaseIfOwned(leaseTransitionPath(lockPath), owner);
   } catch (error) {
-    logger.debug(`${LOG_PREFIX_MDX_LOADER} Failed to release JSX cache lease transition`, {
-      error: cacheFilesystemErrorCode(error),
-    });
+    maintenanceLogger.debug(
+      `${LOG_PREFIX_MDX_LOADER} Failed to release JSX cache lease transition`,
+      {
+        error: cacheFilesystemErrorCode(error),
+      },
+    );
     scheduleLeaseRecoveryPruneRetry(lockPath);
   }
 }
@@ -1159,7 +1165,7 @@ async function withFilesystemLease<T>(
       await localFs.remove(releasePath);
     } catch (error) {
       if (!isNotFoundError(error)) {
-        logger.debug(`${LOG_PREFIX_MDX_LOADER} Failed to release JSX cache lease`, {
+        maintenanceLogger.debug(`${LOG_PREFIX_MDX_LOADER} Failed to release JSX cache lease`, {
           error: cacheFilesystemErrorCode(error),
         });
         scheduleLeaseRecoveryPruneRetry(lockPath);
@@ -1436,7 +1442,7 @@ async function persistJsxCachePruneRequest(
       return request.generation;
     });
   } catch (error) {
-    logger.debug(`${LOG_PREFIX_MDX_LOADER} Failed to persist JSX cache prune request`, {
+    maintenanceLogger.debug(`${LOG_PREFIX_MDX_LOADER} Failed to persist JSX cache prune request`, {
       error: cacheFilesystemErrorCode(error),
     });
     return undefined;
@@ -1448,7 +1454,7 @@ async function removePersistedJsxCachePruneRequest(path: string): Promise<void> 
     await getLocalFs().remove(path);
   } catch (error) {
     if (!isNotFoundError(error)) {
-      logger.debug(`${LOG_PREFIX_MDX_LOADER} Failed to retire JSX cache prune request`, {
+      maintenanceLogger.debug(`${LOG_PREFIX_MDX_LOADER} Failed to retire JSX cache prune request`, {
         error: cacheFilesystemErrorCode(error),
       });
     }
@@ -1521,9 +1527,12 @@ async function retirePersistedJsxCachePruneRequest(
     });
   } catch (error) {
     if (!isNotFoundError(error)) {
-      logger.debug(`${LOG_PREFIX_MDX_LOADER} Failed to retire completed JSX prune request`, {
-        error: cacheFilesystemErrorCode(error),
-      });
+      maintenanceLogger.debug(
+        `${LOG_PREFIX_MDX_LOADER} Failed to retire completed JSX prune request`,
+        {
+          error: cacheFilesystemErrorCode(error),
+        },
+      );
     }
   }
 }
@@ -1638,9 +1647,12 @@ async function promotePersistedJsxCachePruneRequest(
     }
   } catch (error) {
     if (!isNotFoundError(error)) {
-      logger.debug(`${LOG_PREFIX_MDX_LOADER} Failed to read persisted JSX prune requests`, {
-        error: cacheFilesystemErrorCode(error),
-      });
+      maintenanceLogger.debug(
+        `${LOG_PREFIX_MDX_LOADER} Failed to read persisted JSX prune requests`,
+        {
+          error: cacheFilesystemErrorCode(error),
+        },
+      );
       requestTombstoneRetryAtMs = hostNow() + JSX_CACHE_VARIANT_MIN_AGE_MS;
     }
   }
@@ -1730,12 +1742,10 @@ function pumpPersistedJsxCachePrunePromotions(): void {
     persistedJsxCachePrunePromotion = undefined;
     if (generation === jsxCachePruneGeneration) {
       setAdd(pendingJsxCachePrunePromotionDirectories, requestDirectory);
-      persistedJsxCachePrunePromotionRetry = runOutsideRequests(() =>
-        hostSetTimeout(() => {
-          persistedJsxCachePrunePromotionRetry = undefined;
-          pumpPersistedJsxCachePrunePromotions();
-        }, JSX_CACHE_PRUNE_RETRY_SLACK_MS)
-      );
+      persistedJsxCachePrunePromotionRetry = hostSetTimeout(() => {
+        persistedJsxCachePrunePromotionRetry = undefined;
+        pumpPersistedJsxCachePrunePromotions();
+      }, JSX_CACHE_PRUNE_RETRY_SLACK_MS);
       unrefTimer(persistedJsxCachePrunePromotionRetry);
       return;
     }
@@ -1764,7 +1774,7 @@ function requestPersistedJsxCachePrunePromotion(
     (activeJsxCachePrunePromotionDirectory === undefined ? 0 : 1);
   if (retainedRoots >= MAX_PENDING_JSX_CACHE_PRUNE_DIRECTORIES) return false;
   setAdd(pendingJsxCachePrunePromotionDirectories, requestDirectory);
-  runOutsideRequests(pumpPersistedJsxCachePrunePromotions);
+  pumpPersistedJsxCachePrunePromotions();
   return true;
 }
 
@@ -1799,12 +1809,10 @@ function pumpJsxCachePersistence(): void {
   void primordialPromiseFinally(pump, () => {
     jsxCachePersistencePump = undefined;
     if (mapSize(pendingJsxCachePersistence) === 0) return;
-    jsxCachePersistenceRetry = runOutsideRequests(() =>
-      hostSetTimeout(() => {
-        jsxCachePersistenceRetry = undefined;
-        pumpJsxCachePersistence();
-      }, JSX_CACHE_PRUNE_RETRY_SLACK_MS)
-    );
+    jsxCachePersistenceRetry = hostSetTimeout(() => {
+      jsxCachePersistenceRetry = undefined;
+      pumpJsxCachePersistence();
+    }, JSX_CACHE_PRUNE_RETRY_SLACK_MS);
     unrefTimer(jsxCachePersistenceRetry);
   });
 }
@@ -1843,7 +1851,7 @@ function queueJsxCachePrune(
       fireAtMs: mathMin(fireAtMs, pending?.fireAtMs ?? fireAtMs),
       requestDirectory,
     });
-    runOutsideRequests(pumpJsxCachePersistence);
+    pumpJsxCachePersistence();
     return;
   }
   mapSet(queuedJsxCachePrunes, pruneKey, {
@@ -1877,7 +1885,7 @@ async function revisitJsxCacheDirectory(
         : runInJsxCachePruneGeneration(pruneGeneration, collect));
     });
   } catch (error) {
-    logger.debug(`${LOG_PREFIX_MDX_LOADER} Scheduled JSX cache prune failed`, {
+    maintenanceLogger.debug(`${LOG_PREFIX_MDX_LOADER} Scheduled JSX cache prune failed`, {
       error: cacheFilesystemErrorCode(error),
     });
     // A pass that throws, rather than preserving an artifact and naming a
@@ -1946,59 +1954,57 @@ function scheduleJsxCachePruneRetry(
     hostClearTimeout(latest[1].timer!);
     mapDelete(scheduledJsxCachePrunes, latest[0]);
   }
-  const timer = runOutsideRequests(() =>
-    hostSetTimeout(() => {
-      const fired = mapGet(scheduledJsxCachePrunes, pruneKey);
-      if (fired?.timer !== timer) return;
-      // Keep the map entry as this pass's reserved timer slot. A follow-up that
-      // the pass schedules can then replace it even when every other slot is
-      // occupied, without overflowing to persistence and racing completion.
-      fired.timer = undefined;
-      const generation = jsxCachePruneGeneration;
-      // Two passes for one directory can overlap: this one holds the map entry
-      // with no timer, so a follow-up is free to arm the next one before this
-      // pass settles. Identity has to be per pass, or whichever settles first
-      // retires the other's bookkeeping and hides it from teardown.
-      const passId = nextJsxCachePrunePassId++;
-      const pass = (async () => {
-        try {
-          await revisitJsxCacheDirectory(esmCacheDir, requestDirectory, generation);
-          const followUp = mapGet(scheduledJsxCachePrunes, pruneKey);
-          if (
-            followUp?.timer === undefined &&
-            !mapHas(queuedJsxCachePrunes, pruneKey) &&
-            fired.persistedGeneration !== undefined
-          ) {
-            await retirePersistedJsxCachePruneRequest(
-              esmCacheDir,
-              fired.persistedGeneration,
-              requestDirectory,
-            );
-          }
-        } finally {
-          mapDelete(inFlightJsxCachePrunes, passId);
-          releaseInFlightJsxCachePruneKey(pruneKey);
-          // Only retire the reserved slot when it is still this pass's. A newer
-          // pass for the same directory owns its own entry, and dropping that
-          // would strand the timer it just armed.
-          if (
-            mapGet(scheduledJsxCachePrunes, pruneKey) === fired &&
-            fired.timer === undefined
-          ) {
-            mapDelete(scheduledJsxCachePrunes, pruneKey);
-          }
-          // Requesting a promotion arms the next timer, so it belongs to the
-          // generation this pass started in. After a cancellation it would hand
-          // the following test a timer it never scheduled.
-          if (generation === jsxCachePruneGeneration) {
-            requestPersistedJsxCachePrunePromotion(requestDirectory);
-          }
+  const timer = hostSetTimeout(() => {
+    const fired = mapGet(scheduledJsxCachePrunes, pruneKey);
+    if (fired?.timer !== timer) return;
+    // Keep the map entry as this pass's reserved timer slot. A follow-up that
+    // the pass schedules can then replace it even when every other slot is
+    // occupied, without overflowing to persistence and racing completion.
+    fired.timer = undefined;
+    const generation = jsxCachePruneGeneration;
+    // Two passes for one directory can overlap: this one holds the map entry
+    // with no timer, so a follow-up is free to arm the next one before this
+    // pass settles. Identity has to be per pass, or whichever settles first
+    // retires the other's bookkeeping and hides it from teardown.
+    const passId = nextJsxCachePrunePassId++;
+    const pass = (async () => {
+      try {
+        await revisitJsxCacheDirectory(esmCacheDir, requestDirectory, generation);
+        const followUp = mapGet(scheduledJsxCachePrunes, pruneKey);
+        if (
+          followUp?.timer === undefined &&
+          !mapHas(queuedJsxCachePrunes, pruneKey) &&
+          fired.persistedGeneration !== undefined
+        ) {
+          await retirePersistedJsxCachePruneRequest(
+            esmCacheDir,
+            fired.persistedGeneration,
+            requestDirectory,
+          );
         }
-      })();
-      mapSet(inFlightJsxCachePrunes, passId, pass);
-      retainInFlightJsxCachePruneKey(pruneKey);
-    }, delayMs)
-  );
+      } finally {
+        mapDelete(inFlightJsxCachePrunes, passId);
+        releaseInFlightJsxCachePruneKey(pruneKey);
+        // Only retire the reserved slot when it is still this pass's. A newer
+        // pass for the same directory owns its own entry, and dropping that
+        // would strand the timer it just armed.
+        if (
+          mapGet(scheduledJsxCachePrunes, pruneKey) === fired &&
+          fired.timer === undefined
+        ) {
+          mapDelete(scheduledJsxCachePrunes, pruneKey);
+        }
+        // Requesting a promotion arms the next timer, so it belongs to the
+        // generation this pass started in. After a cancellation it would hand
+        // the following test a timer it never scheduled.
+        if (generation === jsxCachePruneGeneration) {
+          requestPersistedJsxCachePrunePromotion(requestDirectory);
+        }
+      }
+    })();
+    mapSet(inFlightJsxCachePrunes, passId, pass);
+    retainInFlightJsxCachePruneKey(pruneKey);
+  }, delayMs);
   unrefTimer(timer);
   mapSet(scheduledJsxCachePrunes, pruneKey, {
     esmCacheDir,
@@ -2235,7 +2241,7 @@ async function removeJsxArtifactUnlessServed(
       await getLocalFs().remove(artifactPath);
     } catch (error) {
       if (!isNotFoundError(error)) {
-        logger.debug(`${LOG_PREFIX_MDX_LOADER} Failed to remove JSX cache artifact`, {
+        maintenanceLogger.debug(`${LOG_PREFIX_MDX_LOADER} Failed to remove JSX cache artifact`, {
           error: cacheFilesystemErrorCode(error),
         });
         return {
@@ -2375,9 +2381,12 @@ async function collectExcessJsxArtifacts(
       collectArtifactEntry(entry);
     }
   } catch (error) {
-    logger.debug(`${LOG_PREFIX_MDX_LOADER} Failed to scan JSX cache artifacts for pruning`, {
-      error: cacheFilesystemErrorCode(error),
-    });
+    maintenanceLogger.debug(
+      `${LOG_PREFIX_MDX_LOADER} Failed to scan JSX cache artifacts for pruning`,
+      {
+        error: cacheFilesystemErrorCode(error),
+      },
+    );
     if (!isNotFoundError(error) && mayArmJsxCachePruneRetry(pruneGeneration)) {
       scheduleJsxCachePruneRetry(
         esmCacheDir,

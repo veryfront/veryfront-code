@@ -28,6 +28,10 @@ lifetimes, ownership observations, direct metric export dispatch and deadlines,
 artifact retention and filesystem lease heartbeats, trace exporter retirement,
 authority renewal, generation retirement, read-batch flushes and stale-entry cleanup
 keep native timer context inheritance.
+JSX prune, promotion and persistence pumps also retain native scheduling. Their
+shared diagnostics use a base logger without request or trace attribution, so
+maintenance neither borrows a project nor depends on mutable context methods.
+
 Their listed exceptions avoid calling mutable AsyncLocalStorage methods after
 project execution starts, so project mutations cannot stop renewal or cancellation.
 Prefer an explicit context boundary for new timers.

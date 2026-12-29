@@ -1398,5 +1398,20 @@
     "file": "src/server/isolated-http/generation-executor.ts",
     "source": "setTimeout(retire, idleTimeoutMs)",
     "reason": "Generation-owned input deadlines and idle retirement end with the generation; cleanup must not depend on mutable ambient context methods."
+  },
+  {
+    "file": "src/transforms/mdx/esm-module-loader/jsx-cache.ts",
+    "source": "hostSetTimeout(() => {\n        persistedJsxCachePrunePromotionRetry = undefined;\n        pumpPersistedJsxCachePrunePromotions();\n      }, JSX_CACHE_PRUNE_RETRY_SLACK_MS)",
+    "reason": "Shared JSX prune/promotion/persistence maintenance uses captured native scheduling so project mutation of AsyncLocalStorage methods cannot interrupt cleanup. Maintenance diagnostics use a base logger without request or trace attribution."
+  },
+  {
+    "file": "src/transforms/mdx/esm-module-loader/jsx-cache.ts",
+    "source": "hostSetTimeout(() => {\n      jsxCachePersistenceRetry = undefined;\n      pumpJsxCachePersistence();\n    }, JSX_CACHE_PRUNE_RETRY_SLACK_MS)",
+    "reason": "Shared JSX prune/promotion/persistence maintenance uses captured native scheduling so project mutation of AsyncLocalStorage methods cannot interrupt cleanup. Maintenance diagnostics use a base logger without request or trace attribution."
+  },
+  {
+    "file": "src/transforms/mdx/esm-module-loader/jsx-cache.ts",
+    "source": "hostSetTimeout(() => {\n    const fired = mapGet(scheduledJsxCachePrunes, pruneKey);\n    if (fired?.timer !== timer) return;\n    // Keep the map entry as this pass's reserved timer slot. A follow-up that\n    // the pass schedules can then replace it even when every other slot is\n    // occupied, without overflowing to persistence and racing completion.\n    fired.timer = undefined;\n    const generation = jsxCachePruneGeneration;\n    // Two passes for one directory can overlap: this one holds the map entry\n    // with no timer, so a follow-up is free to arm the next one before this\n    // pass settles. Identity has to be per pass, or whichever settles first\n    // retires the other's bookkeeping and hides it from teardown.\n    const passId = nextJsxCachePrunePassId++;\n    const pass = (async () => {\n      try {\n        await revisitJsxCacheDirectory(esmCacheDir, requestDirectory, generation);\n        const followUp = mapGet(scheduledJsxCachePrunes, pruneKey);\n        if (\n          followUp?.timer === undefined &&\n          !mapHas(queuedJsxCachePrunes, pruneKey) &&\n          fired.persistedGeneration !== undefined\n        ) {\n          await retirePersistedJsxCachePruneRequest(\n            esmCacheDir,\n            fired.persistedGeneration,\n            requestDirectory,\n          );\n        }\n      } finally {\n        mapDelete(inFlightJsxCachePrunes, passId);\n        releaseInFlightJsxCachePruneKey(pruneKey);\n        // Only retire the reserved slot when it is still this pass's. A newer\n        // pass for the same directory owns its own entry, and dropping that\n        // would strand the timer it just armed.\n        if (\n          mapGet(scheduledJsxCachePrunes, pruneKey) === fired &&\n          fired.timer === undefined\n        ) {\n          mapDelete(scheduledJsxCachePrunes, pruneKey);\n        }\n        // Requesting a promotion arms the next timer, so it belongs to the\n        // generation this pass started in. After a cancellation it would hand\n        // the following test a timer it never scheduled.\n        if (generation === jsxCachePruneGeneration) {\n          requestPersistedJsxCachePrunePromotion(requestDirectory);\n        }\n      }\n    })();\n    mapSet(inFlightJsxCachePrunes, passId, pass);\n    retainInFlightJsxCachePruneKey(pruneKey);\n  }, delayMs)",
+    "reason": "Shared JSX prune/promotion/persistence maintenance uses captured native scheduling so project mutation of AsyncLocalStorage methods cannot interrupt cleanup. Maintenance diagnostics use a base logger without request or trace attribution."
   }
 ]
