@@ -5,6 +5,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { createVeryfrontApiTransport } from "#veryfront/platform/adapters/veryfront-api-transport.ts";
 
 describe("API header timeout recovery", () => {
+  // HTTP/1 control: caller-owned decoders retain their existing connection handling.
   it("retries a stalled header read on a new TCP connection", async () => {
     const sockets = new Set<Socket>();
     const requests: Socket[] = [];
@@ -45,7 +46,7 @@ describe("API header timeout recovery", () => {
     } finally {
       for (const socket of sockets) socket.destroy();
       await new Promise<void>((resolve, reject) => {
-        server.close((error) => error ? reject(error) : resolve());
+        server.close((error) => error instanceof Error ? reject(error) : resolve());
       });
     }
   });

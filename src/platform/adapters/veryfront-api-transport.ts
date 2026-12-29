@@ -362,7 +362,7 @@ function createValidatedVeryfrontApiTransport<T>(
             // Fetch can also reject with AbortError before that timer fires.
             if (signal?.aborted) {
               if (
-                awaitingHeaders && operation === "getProject" &&
+                awaitingHeaders && operation !== undefined &&
                 !config.onResponse && !responseInit.onResponse
               ) freshProjectConnection = true;
               log.warn(
