@@ -1019,3 +1019,81 @@ it("accepts only exact safe numeric snapshot cursors without string or bigint co
     restore();
   }
 });
+
+it("native boundaries wait for multi-chunk text acknowledgements", async () => {
+  const { AgentRuntime } = await import("#veryfront/agent/runtime/index.ts");
+  const { createRecoveryStreamBarrier } = await import(
+    "#veryfront/runtime/recovery-stream-barrier.ts"
+  );
+  const { parseSseJsonEvents } = await import("#veryfront/internal-agents/ag-ui-sse.ts");
+  const signal = new AbortController().signal;
+  const barrier = createRecoveryStreamBarrier(signal);
+  const text = createNativeTextAccumulator("");
+  const model = scriptedModel([{
+    parts: [
+      { type: "text-start", id: "response" },
+      { type: "text-delta", id: "response", text: "Multi" },
+      { type: "text-delta", id: "response", text: " chunk" },
+      { type: "text-end", id: "response" },
+      { type: "finish", finishReason: "stop", totalUsage: { inputTokens: 1, outputTokens: 2 } },
+    ],
+  }], { only: "stream" });
+  let sealed: string | undefined;
+  let releaseText!: () => void;
+  const textGate = new Promise<void>((resolve) => {
+    releaseText = resolve;
+  });
+  const runtime = new AgentRuntime("delayed-text-ack", {
+    model: "veryfront-cloud/openai/gpt-5.4",
+    system: "Synthetic",
+    skills: false,
+  }, {
+    resolveModelRuntime: () => model,
+    drainRecoveryStream: async (controller) => {
+      if (model.callCount > 0) releaseText();
+      await barrier.drain(controller);
+    },
+    persistRecoveryBoundary: (boundary) => {
+      if (boundary.runtimeContinuation?.completed) releaseText();
+      const acknowledged = text.checkpoint();
+      if (boundary.runtimeContinuation?.completed) sealed = acknowledged;
+      return Promise.resolve();
+    },
+  });
+  const reader = (await runtime.stream([
+    { id: "user", role: "user", parts: [{ type: "text", text: "Finish" }] },
+  ])).getReader();
+  let sequence = 0;
+  const errors: unknown[] = [];
+  while (true) {
+    const next = await reader.read();
+    if (next.done) break;
+    if (barrier.consume(next.value)) continue;
+    for (const event of parseSseJsonEvents(new TextDecoder().decode(next.value)).events) {
+      if (event.type === "error") errors.push(event);
+      if (!["text-start", "text-delta", "text-end"].includes(String(event.type))) continue;
+      // Model production continues while this authenticated append is pending.
+      await textGate;
+      const types: Record<string, string> = {
+        "text-start": "TEXT_MESSAGE_START",
+        "text-end": "TEXT_MESSAGE_END",
+        "text-delta": "TEXT_MESSAGE_CONTENT",
+      };
+      const type = types[String(event.type)]!;
+      text.observe({
+        eventType: type,
+        externalSequence: ++sequence,
+        payload: {
+          type,
+          messageId: "assistant",
+          contentId: event.id,
+          role: "assistant",
+          delta: event.delta,
+        },
+      });
+    }
+  }
+  reader.releaseLock();
+  assertEquals(errors, []);
+  assertEquals(sealed, "Multi chunk");
+});

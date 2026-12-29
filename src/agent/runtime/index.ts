@@ -3751,6 +3751,8 @@ export type AgentRuntimeRecoveryBoundary = {
 export type AgentRuntimeInternalOptions = {
   /** Original host callback only; never read from authored agent config or context. */
   persistRecoveryBoundary?: (boundary: AgentRuntimeRecoveryBoundary) => Promise<void>;
+  /** Host stream consumer acknowledges all preceding events before a checkpoint. */
+  drainRecoveryStream?: (controller: ReadableStreamDefaultController<Uint8Array>) => Promise<void>;
   recoveryContinuation?: unknown;
   /** Native host already persisted the response of a completed continuation. */
   recoveryTextAlreadyAcknowledged?: boolean;
@@ -3912,8 +3914,9 @@ export class AgentRuntime {
   readonly #streamLifecycleMode: AgentRuntimeInternalOptions["streamLifecycleMode"];
   #onStreamCompletion: AgentRuntimeInternalOptions["onStreamCompletion"];
   #persistRecoveryBoundary: AgentRuntimeInternalOptions["persistRecoveryBoundary"];
+  readonly #drainRecoveryStream: AgentRuntimeInternalOptions["drainRecoveryStream"];
   #recoveryContinuation: AgentPauseCheckpoint | undefined;
-  #recoveryTextAlreadyAcknowledged: boolean;
+  readonly #recoveryTextAlreadyAcknowledged: boolean;
   #resumeToolCall: AgentRuntimeInternalOptions["resumeToolCall"];
   #runStepsUsed: number;
   #runStepsFinished: number;
@@ -3950,6 +3953,7 @@ export class AgentRuntime {
     this.#manualPause = internalOptions.manualPause;
     this.#onStreamCompletion = internalOptions.onStreamCompletion;
     this.#persistRecoveryBoundary = internalOptions.persistRecoveryBoundary;
+    this.#drainRecoveryStream = internalOptions.drainRecoveryStream;
     this.#recoveryContinuation = internalOptions.recoveryContinuation === undefined
       ? undefined
       : parseAgentPauseCheckpoint(internalOptions.recoveryContinuation);
@@ -6296,6 +6300,12 @@ export class AgentRuntime {
     temperatureModelString?: string,
     outputSchema?: ResolvedAgentOutputSchema,
   ): Promise<AgentResponse> {
+    const persistRecoveryBoundary = this.#persistRecoveryBoundary
+      ? async (boundary: AgentRuntimeRecoveryBoundary) => {
+        await this.#drainRecoveryStream?.(controller);
+        await this.#persistRecoveryBoundary!(boundary);
+      }
+      : undefined;
     const { maxAgentSteps } = getPlatformCapabilities();
     const runMaxSteps = this.computeMaxSteps(maxAgentSteps);
     const effectiveModel = resolveRuntimeModel(modelString || this.config.model);
@@ -6455,9 +6465,9 @@ export class AgentRuntime {
     const captureRecoveryContinuation = (nextStep: number): AgentPauseCheckpoint =>
       parseAgentPauseCheckpoint(buildRecoveryContinuation(nextStep));
     const pauseAtBoundary = async (nextStep: number) => {
-      if (this.#persistRecoveryBoundary) {
+      if (persistRecoveryBoundary) {
         const runtimeContinuation = captureRecoveryContinuation(nextStep);
-        await this.#persistRecoveryBoundary({
+        await persistRecoveryBoundary({
           ...createRecoveryBoundary(
             currentMessages,
             runtimeContinuation.toolExposureCheckpoint ?? { version: 2, loadedToolNames: [] },
@@ -6619,7 +6629,7 @@ export class AgentRuntime {
           skillState,
           toolCalls,
           onToolCall: callbacks?.onToolCall,
-          ...(this.#persistRecoveryBoundary
+          ...(persistRecoveryBoundary
             ? {
               recoveryStart: async (call: ToolCall) => {
                 const occurrenceId = introduceToolCallOccurrence(call);
@@ -6638,7 +6648,7 @@ export class AgentRuntime {
                   toolName: call.name,
                   input: call.args,
                 });
-                await this.#persistRecoveryBoundary!(
+                await persistRecoveryBoundary!(
                   createRecoveryBoundary(
                     currentMessages,
                     createToolExposureCheckpoint(
@@ -6658,7 +6668,7 @@ export class AgentRuntime {
                 );
                 if (call.status === "completed") startupSkillLoaded = true;
                 const runtimeContinuation = captureRecoveryContinuation(step);
-                await this.#persistRecoveryBoundary!({
+                await persistRecoveryBoundary!({
                   ...createRecoveryBoundary(
                     currentMessages,
                     createToolExposureCheckpoint(
@@ -6814,8 +6824,8 @@ export class AgentRuntime {
           await observeAdmittedAgentToolCalls(assistantToolCallMessage);
         }
 
-        if (this.#persistRecoveryBoundary) {
-          await this.#persistRecoveryBoundary(createRecoveryBoundary(
+        if (persistRecoveryBoundary) {
+          await persistRecoveryBoundary(createRecoveryBoundary(
             currentMessages,
             createToolExposureCheckpoint(effectiveToolExposurePlan.authorized, toolExposureState),
           ));
@@ -6968,7 +6978,7 @@ export class AgentRuntime {
             toolCalls,
           );
         }
-        if (this.#persistRecoveryBoundary) await pauseAtBoundary(step);
+        if (persistRecoveryBoundary) await pauseAtBoundary(step);
       }
 
       if (runStepBudgetUsed) {
@@ -7040,8 +7050,8 @@ export class AgentRuntime {
       });
       const modelMessages = fittedRequest.modelMessages;
       effectiveToolExposurePlan = fittedRequest.plan;
-      if (this.#persistRecoveryBoundary) {
-        await this.#persistRecoveryBoundary(createRecoveryBoundary(
+      if (persistRecoveryBoundary) {
+        await persistRecoveryBoundary(createRecoveryBoundary(
           currentMessages,
           createToolExposureCheckpoint(effectiveToolExposurePlan.authorized, toolExposureState),
         ));
@@ -7625,7 +7635,7 @@ export class AgentRuntime {
           : streamedInvokeAgentBatch,
         deferCompletion: streamedBatchCompletionDeferred,
       });
-      if (this.#persistRecoveryBoundary) {
+      if (persistRecoveryBoundary) {
         // Recovery snapshots require an authenticated admission for every local
         // call in this turn, including calls interrupted before input finalized.
         // Announce them before waiting for persistence so both retry and terminal
@@ -7644,7 +7654,7 @@ export class AgentRuntime {
             );
           }
         }
-        await this.#persistRecoveryBoundary(
+        await persistRecoveryBoundary(
           createRecoveryBoundary(
             currentMessages,
             createToolExposureCheckpoint(effectiveToolExposurePlan.authorized, toolExposureState),
@@ -7824,9 +7834,9 @@ export class AgentRuntime {
             : {}),
         });
         completedWithinStepBudget = !exhaustedStepBudgetDuringInterruptedLocalToolRecovery;
-        if (completedWithinStepBudget && this.#persistRecoveryBoundary) {
+        if (completedWithinStepBudget && persistRecoveryBoundary) {
           const runtimeContinuation = captureRecoveryContinuation(step + 1);
-          await this.#persistRecoveryBoundary({
+          await persistRecoveryBoundary({
             ...createRecoveryBoundary(
               currentMessages,
               createToolExposureCheckpoint(effectiveToolExposurePlan.authorized, toolExposureState),
@@ -8353,9 +8363,9 @@ export class AgentRuntime {
         finalFinishReason = "stop";
       }
 
-      if (this.#persistRecoveryBoundary) {
+      if (persistRecoveryBoundary) {
         const runtimeContinuation = captureRecoveryContinuation(step + 1);
-        await this.#persistRecoveryBoundary({
+        await persistRecoveryBoundary({
           ...createRecoveryBoundary(
             currentMessages,
             createToolExposureCheckpoint(effectiveToolExposurePlan.authorized, toolExposureState),

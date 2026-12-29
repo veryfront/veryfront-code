@@ -1,3 +1,4 @@
+import { createRecoveryStreamBarrier } from "#veryfront/runtime/recovery-stream-barrier.ts";
 import { decodeNativeText } from "./native-recovery-text.ts";
 import { captureHostedKnowledgeRevocation } from "#veryfront/knowledge/verified-hosted-knowledge-context.ts";
 import { getServerResolvedProjectToolNames } from "#veryfront/agent/runtime/server-resolved-project-tools.ts";
@@ -1585,6 +1586,9 @@ export async function createRuntimeAgentStreamResponse(
   bindDetachedExecutionCancellation(input, () => {
     deps.sessionManager.cancelRun(input.runId, abortSignal);
   });
+  const recoveryStreamBarrier = managedRecovery?.writer
+    ? createRecoveryStreamBarrier(abortSignal)
+    : undefined;
   let recoveryLifetime: Awaited<ReturnType<typeof startManagedRecoveryLifetime>> | undefined;
   // A tool declared with `approval` asks a checker through this run's input requests. Only a
   // run the host bound to the project can hold them; any other run keeps failing closed.
@@ -2034,6 +2038,7 @@ export async function createRuntimeAgentStreamResponse(
           ...(managedRecovery?.writer
             ? {
               persistRecoveryBoundary: managedRecovery.writer.persistBoundary,
+              drainRecoveryStream: recoveryStreamBarrier!.drain,
               recoveryTextAlreadyAcknowledged: managedRecovery.snapshot?.version === 2,
               ...(managedRecovery.snapshot?.runtimeContinuation
                 ? { recoveryContinuation: managedRecovery.snapshot.runtimeContinuation }
@@ -2497,6 +2502,7 @@ export async function createRuntimeAgentStreamResponse(
                 break;
               }
 
+              if (recoveryStreamBarrier?.consume(value)) continue;
               remainder += decoder.decode(value, { stream: true });
               const parsed = parseSseJsonEvents(remainder);
               remainder = parsed.remainder;
