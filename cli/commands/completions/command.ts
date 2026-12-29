@@ -42,17 +42,23 @@ export function extractFishFlags(
   });
 }
 
-/**
- * Read a command's flag choices (`--flag <a|b>`) from the same declarations used by command help,
- * keyed by long flag name. Space-separated values, ready for every shell.
- */
-function declaredFlagValues(cmd: { name: string; options?: CommandOption[] }): Map<string, string> {
-  const values = new Map<string, string>();
+type FlagValue = "file" | { choices: string };
+
+/** Read long flag arguments from the same declarations used by command help. */
+function declaredFlagValues(
+  cmd: { name: string; options?: CommandOption[] },
+): Map<string, FlagValue> {
+  const values = new Map<string, FlagValue>();
   // Only integration: other commands use the same syntax for placeholders (`--account <slug|id>`).
   if (cmd.name !== "integration") return values;
   for (const option of cmd.options ?? []) {
-    const match = /^--([\w-]+) <([\w-]+(?:\|[\w-]+)+)>$/.exec(option.flag);
-    if (match) values.set(match[1]!, match[2]!.split("|").join(" "));
+    const match = /^--([\w-]+) <(path|[\w-]+(?:\|[\w-]+)+)>$/.exec(option.flag);
+    if (!match) continue;
+    const argument = match[2]!;
+    values.set(
+      match[1]!,
+      argument === "path" ? "file" : { choices: argument.replaceAll("|", " ") },
+    );
   }
   return values;
 }
@@ -91,9 +97,19 @@ export function generateBashCompletions(): string {
       script += `      if [[ $COMP_CWORD -eq 2 ]]; then\n`;
       script += `        subcommands="${cmd.subcommands.join(" ")}"\n`;
       script += `      fi\n`;
-      for (const [flag, values] of declaredFlagValues(cmd)) {
+      for (const [flag, value] of declaredFlagValues(cmd)) {
         script += `      if [[ "\${COMP_WORDS[COMP_CWORD-1]}" == --${flag} ]]; then\n`;
-        script += `        COMPREPLY=( $(compgen -W "${values}" -- "\${cur}") )\n`;
+        if (value === "file") {
+          // Keep filenames with spaces intact, including on Bash 3 without mapfile or compopt.
+          script += `        local file\n`;
+          script += `        COMPREPLY=()\n`;
+          script += `        while IFS= read -r file; do\n`;
+          script += `          COMPREPLY+=("$file")\n`;
+          script += `        done < <(compgen -f -- "\${cur}")\n`;
+          script += `        compopt -o filenames 2>/dev/null || true\n`;
+        } else {
+          script += `        COMPREPLY=( $(compgen -W "${value.choices}" -- "\${cur}") )\n`;
+        }
         script += `        return\n`;
         script += `      fi\n`;
       }
@@ -139,8 +155,10 @@ export function generateZshCompletions(): string {
     if (flags.length > 0) {
       const zshFlags = flags.map((f) => {
         const name = f.slice(2);
-        const values = flagValues.get(name);
-        const valueAction = values ? `:${name}:(${values})` : "";
+        const value = flagValues.get(name);
+        let valueAction = "";
+        if (value === "file") valueAction = `:${name}:_files`;
+        else if (value) valueAction = `:${name}:(${value.choices})`;
         const description = shellEscape(
           (cmd.options ?? []).find((o) => o.flag.includes(f))?.description ?? "",
         );
@@ -195,8 +213,9 @@ export function generateFishCompletions(): string {
         if (flag.short) {
           line += ` -s '${flag.short}'`;
         }
-        const values = flagValues.get(flag.long);
-        if (values) line += ` -r -f -a '${values}'`;
+        const value = flagValues.get(flag.long);
+        if (value === "file") line += ` -r -F`;
+        else if (value) line += ` -r -f -a '${value.choices}'`;
         line += ` -d '${desc}'\n`;
         script += line;
       } else if (flag.short) {
