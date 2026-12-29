@@ -114,7 +114,7 @@ describe("handleEnvCommand", () => {
       assertEquals(error.exitCode, 2);
       assertEquals(
         error.detail,
-        `Unknown env subcommand: ${subcommand}. ${suggestion}Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env rename <name> <new-name>`,
+        `Unknown env subcommand: ${subcommand}. ${suggestion}Usage: veryfront env create <name> | veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env vars get|set|rename|delete ... | veryfront env delete <name> | veryfront env rename <name> <new-name>`,
       );
     });
   }
@@ -127,7 +127,7 @@ describe("handleEnvCommand", () => {
     assertStringIncludes(String(error), "Environment subcommand is required");
     assertStringIncludes(
       String(error),
-      "Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env rename <name> <new-name>",
+      "Usage: veryfront env create <name> | veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env vars get|set|rename|delete ... | veryfront env delete <name> | veryfront env rename <name> <new-name>",
     );
     assertEquals((error as { exitCode?: number }).exitCode, 2);
   });
@@ -256,16 +256,23 @@ describe("veryfront env list", () => {
     });
   }
 
-  it("rejects unknown, missing and empty sort before config or HTTP", async () => {
-    for (const flags of [["--sort", "created"], ["--sort"], ["--sort", ""], ["--sort="]]) {
-      const { calls, listDependencies } = mockList(environments);
-      const error = await assertRejects(() =>
-        handleEnvCommand(parseCliArgs(["env", "list", ...flags]), listDependencies)
-      );
-      assertEquals((error as { exitCode?: number }).exitCode, 2);
-      assertEquals(calls, []);
-    }
+  it("documents --order for list only", () => {
+    const order = envHelp.options?.find((option) => option.flag === "--order <asc|desc>");
+    assertEquals(order?.subcommands, ["list"]);
   });
+
+  for (const flag of ["--sort", "--order"]) {
+    it(`rejects unknown, missing and empty ${flag} before config or HTTP`, async () => {
+      for (const flags of [[flag, "created"], [flag], [flag, ""], [`${flag}=`]]) {
+        const { calls, listDependencies } = mockList(environments);
+        const error = await assertRejects(() =>
+          handleEnvCommand(parseCliArgs(["env", "list", ...flags]), listDependencies)
+        );
+        assertEquals((error as { exitCode?: number }).exitCode, 2);
+        assertEquals(calls, []);
+      }
+    });
+  }
 
   for (const json of [false, true]) {
     for (const name of [undefined, "preview"]) {
@@ -879,6 +886,101 @@ describe("veryfront env vars", () => {
     }
   });
 
+  for (const sortFlags of [[], ["--sort", "updated"]]) {
+    for (const json of [false, true]) {
+      it(`searches keys across every page (${sortFlags}, json=${json})`, async () => {
+        const records = [variables[1]!, variables[0]!, { ...variables[0]!, key: "callback_url" }];
+        const { calls, deps } = mockVars(records);
+        setJsonMode(json);
+        try {
+          const output = await captureConsole(() =>
+            handleEnvCommand(
+              parseCliArgs(["env", "vars", "--env", "preview", "--search", "uRl", ...sortFlags]),
+              deps,
+            )
+          );
+          if (json) {
+            assertEquals(JSON.parse(output.stdout[0]!).data, { variables: records.slice(1) });
+          } else {
+            assertEquals(output.stdout, [
+              "API_URL  2026-12-02T00:00:00Z",
+              "callback_url  2026-12-02T00:00:00Z",
+            ]);
+          }
+          assertEquals(output.stderr, []);
+          assertEquals(calls.slice(1), [
+            {
+              path: "/projects/my-project/environments/env-9/variables",
+              params: {
+                limit: "100",
+                ...(sortFlags.length ? { sort_by: "updated_at", sort_order: "desc" } : {}),
+              },
+            },
+            {
+              path: "/projects/my-project/environments/env-9/variables",
+              params: {
+                limit: "100",
+                cursor: "c1",
+                ...(sortFlags.length ? { sort_by: "updated_at", sort_order: "desc" } : {}),
+              },
+            },
+          ]);
+        } finally {
+          setJsonMode(false);
+        }
+      });
+    }
+  }
+
+  it("documents search separately for vars and list", () => {
+    const options = envHelp.options!.filter((option) => option.flag === "--search <text>");
+    assertEquals(options.map((option) => option.subcommands), [["list"], ["vars"]]);
+    assertStringIncludes(options[1]!.description, "--keys");
+    assertEquals(
+      envHelp.examples!.includes("veryfront env vars --env preview --search url --sort updated"),
+      true,
+    );
+  });
+
+  it("refuses missing and empty search before HTTP", async () => {
+    for (const flags of [["--search"], ["--search", ""]]) {
+      const { calls, deps } = mockVars(variables);
+      await assertRejects(() =>
+        handleEnvCommand(parseCliArgs(["env", "vars", "--env", "preview", ...flags]), deps)
+      );
+      assertEquals(calls, []);
+    }
+  });
+
+  it("names the search when no variable keys match", async () => {
+    const { deps } = mockVars(variables);
+    const output = await captureConsole(() =>
+      handleEnvCommand(
+        parseCliArgs(["env", "vars", "--env", "preview", "--search", "STRIPE"]),
+        deps,
+      )
+    );
+    assertEquals(output, { stdout: ['No variables matching "STRIPE".'], stderr: [] });
+  });
+
+  it("rejects search with keys before resolving config", async () => {
+    let resolved = false;
+    const error = await assertRejects(() =>
+      handleEnvCommand(
+        parseCliArgs(["env", "vars", "--env", "preview", "--search", "url", "--keys", "API_URL"]),
+        {
+          resolveConfig: () => {
+            resolved = true;
+            throw new Error("Unexpected config resolution");
+          },
+        },
+      )
+    );
+    assertStringIncludes(String(error), "Choose either --search or --keys");
+    assertEquals((error as { exitCode?: number }).exitCode, 2);
+    assertEquals(resolved, false);
+  });
+
   it("prints No variables. for an empty environment", async () => {
     setJsonMode(false);
     const { deps } = mockVars([]);
@@ -1192,6 +1294,261 @@ describe("veryfront env vars set", () => {
         [...args, "--keys", "OTHER"],
         [...args, "--value"],
         ["env", "vars", "set", "..", "--env", "preview", "--value", "debug"],
+      ]
+    ) {
+      await assertRejects(() => run(argv), VeryfrontError);
+    }
+    assertEquals(calls, []);
+  });
+});
+
+describe("veryfront env vars rename", () => {
+  const args = ["env", "vars", "rename", "LOG_LEVEL", "APP_LOG_LEVEL", "--env", "preview"];
+
+  function fixture(
+    names = ["preview-old", "preview"],
+    problem?: { status: number; detail: string },
+  ) {
+    const calls: unknown[] = [];
+    const transport = ((input, init) => {
+      const url = new URL(String(input));
+      const { method, body } = observeFetchRequestInit(init);
+      calls.push([method, url.pathname + url.search, body]);
+      if (method === "GET") {
+        return Promise.resolve(Response.json({
+          data: names.map((name, i) => ({ id: `env-${i}`, name })),
+        }));
+      }
+      return Promise.resolve(
+        problem
+          ? Response.json({ detail: problem.detail }, { status: problem.status })
+          : Response.json({ key: "APP_LOG_LEVEL", value: "debug-secret" }),
+      );
+    }) satisfies typeof fetch;
+    const deps = {
+      resolveConfig: dependencies.resolveConfig,
+      transport,
+    };
+    const run = (argv: string[]) => handleEnvCommand(parseCliArgs(argv), deps);
+    return { calls, run };
+  }
+
+  it("patches only new_key and prints both keys without the value", async () => {
+    setJsonMode(false);
+    const { calls, run } = fixture();
+    const output = await captureConsole(() => run([...args, "--project", "app"]));
+    assertEquals(calls, [
+      ["GET", "/api/projects/app/environments?limit=100&name=preview", undefined],
+      [
+        "PATCH",
+        "/api/projects/app/environments/env-1/variables/LOG_LEVEL",
+        '{"new_key":"APP_LOG_LEVEL"}',
+      ],
+    ]);
+    assertEquals(output, {
+      stdout: ['Renamed LOG_LEVEL to APP_LOG_LEVEL in "preview".'],
+      stderr: [],
+    });
+  });
+
+  it("renames an existing nonstandard key with an encoded path segment", async () => {
+    setJsonMode(false);
+    const { calls, run } = fixture();
+    await captureConsole(() =>
+      run(["env", "vars", "rename", "APP-REGION/x", "APP_REGION", "--env", "preview"])
+    );
+    assertEquals(calls[1], [
+      "PATCH",
+      "/api/projects/my-project/environments/env-1/variables/APP-REGION%2Fx",
+      '{"new_key":"APP_REGION"}',
+    ]);
+  });
+
+  it("returns both keys and the environment id in the JSON envelope", async () => {
+    const { run } = fixture();
+    setJsonMode(true);
+    try {
+      const output = await captureConsole(() => run([...args, "--json"]));
+      assertEquals(output.stderr, []);
+      const stdout = output.stdout.join("");
+      assertEquals(stdout.includes("debug-secret"), false);
+      assertEquals(JSON.parse(stdout), {
+        success: true,
+        command: "env",
+        data: { key: "LOG_LEVEL", new_key: "APP_LOG_LEVEL", environment_id: "env-1" },
+      });
+    } finally {
+      setJsonMode(false);
+    }
+  });
+
+  for (
+    const [names, message] of [
+      [["preview-old"], 'Environment "preview" not found in project my-project.'],
+      [
+        ["preview", "preview"],
+        'Found 2 environments named "preview". Choose a unique environment name.',
+      ],
+    ] as const
+  ) {
+    it(message, async () => {
+      const { calls, run } = fixture([...names]);
+      await assertRejects(() => run(args), Error, message);
+      assertEquals(calls.length, 1);
+    });
+  }
+
+  it("shows the problem detail for an existing target key and does not retry", async () => {
+    const { calls, run } = fixture(undefined, {
+      status: 409,
+      detail: "Environment variable APP_LOG_LEVEL already exists",
+    });
+    await assertRejects(
+      () => run(args),
+      Error,
+      "Environment variable APP_LOG_LEVEL already exists",
+    );
+    assertEquals(calls.length, 2);
+  });
+
+  it("rejects malformed renames before making any request", async () => {
+    const { calls, run } = fixture();
+    for (
+      const argv of [
+        ["env", "vars", "rename", "LOG_LEVEL", "--env", "preview"],
+        [...args, "extra"],
+        [...args, "--keys", "OTHER"],
+        ["env", "vars", "rename", "LOG_LEVEL", "APP_LOG_LEVEL"],
+        ["env", "vars", "rename", "LOG_LEVEL", "1BAD", "--env", "preview"],
+        ["env", "vars", "rename", "..", "APP_LOG_LEVEL", "--env", "preview"],
+        ["env", "vars", "unknown", "LOG_LEVEL", "--env", "preview"],
+      ]
+    ) {
+      await assertRejects(() => run(argv), VeryfrontError);
+    }
+    assertEquals(calls, []);
+  });
+
+  it("documents rename in help and examples", () => {
+    assertEquals(envHelp.nestedSubcommands?.vars, ["get", "set", "rename", "delete"]);
+    assertStringIncludes(envHelp.usage, "env vars rename <KEY> <NEW_KEY> --env <name>");
+    assertEquals(
+      envHelp.examples?.includes("veryfront env vars rename LOG_LEVEL APP_LOG_LEVEL --env preview"),
+      true,
+    );
+  });
+});
+
+describe("veryfront env vars get", () => {
+  const args = ["env", "vars", "get", "LOG_LEVEL", "--env", "preview"];
+  const row = {
+    key: "LOG_LEVEL",
+    has_value: true,
+    value: "********",
+    created_at: "2026-01-02T03:04:05.000Z",
+    updated_at: "2026-02-03T04:05:06.000Z",
+  };
+
+  function fixture(body: unknown, status = 200) {
+    const calls: string[] = [];
+    const transport = ((input, init) => {
+      const url = new URL(String(input));
+      calls.push(`${init?.method} ${url.pathname}${url.search}`);
+      return Promise.resolve(
+        calls.length === 1
+          ? Response.json({
+            data: [{ id: "old", name: "preview-old" }, { id: "env-1", name: "preview" }],
+          })
+          : Response.json(body, { status }),
+      );
+    }) satisfies typeof fetch;
+    const run = (argv = args) =>
+      handleEnvCommand(parseCliArgs(argv), {
+        resolveConfig: dependencies.resolveConfig,
+        transport,
+      });
+    return { calls, run };
+  }
+
+  it("documents get in help with a JSON example", () => {
+    assertStringIncludes(envHelp.usage, "env vars get <KEY> --env <name>");
+    assertEquals(
+      envHelp.examples?.includes("veryfront env vars get LOG_LEVEL --env preview --json"),
+      true,
+    );
+  });
+
+  it("reads just the requested key in the exact environment and prints stored metadata", async () => {
+    const { calls, run } = fixture({ ...row, key: "LOG-LEVEL/x" });
+    const output = await captureConsole(() =>
+      run(["env", "vars", "get", "LOG-LEVEL/x", "--env", "preview", "--project", "app"])
+    );
+    assertEquals(calls, [
+      "GET /api/projects/app/environments?limit=100&name=preview",
+      "GET /api/projects/app/environments/env-1/variables/LOG-LEVEL%2Fx",
+    ]);
+    assertEquals(output, {
+      stdout: [
+        "LOG-LEVEL/x  has_value=true  value=********  created_at=2026-01-02T03:04:05.000Z  updated_at=2026-02-03T04:05:06.000Z",
+      ],
+      stderr: [],
+    });
+  });
+
+  it("returns only the masked fields in the env JSON envelope", async () => {
+    const { run } = fixture({ ...row, id: "variable-id", secret: true, extra: "unexpected" });
+    setJsonMode(true);
+    try {
+      const output = await captureConsole(() => run([...args, "--json"]));
+      assertEquals(output.stderr, []);
+      assertEquals(JSON.parse(output.stdout.join("")), {
+        success: true,
+        command: "env",
+        data: row,
+      });
+    } finally {
+      setJsonMode(false);
+    }
+  });
+
+  it("distinguishes an empty stored variable from a missing key without inventing timestamps", async () => {
+    const { run } = fixture({ key: row.key, has_value: false, value: row.value });
+    assertEquals(await captureConsole(run), {
+      stdout: ["LOG_LEVEL  has_value=false  value=********"],
+      stderr: [],
+    });
+  });
+
+  it("propagates the missing variable error without printing a row", async () => {
+    const { run } = fixture({ detail: "Environment variable not found" }, 404);
+    const output = await captureConsole(async () => {
+      await assertRejects(run, Error, "Environment variable not found");
+    });
+    assertEquals(output, { stdout: [], stderr: [] });
+  });
+
+  it("rejects unmasked or mismatched rows without echoing their contents", async () => {
+    for (const field of ["value", "key", "created_at"]) {
+      const { run } = fixture({ ...row, [field]: "unexpected" });
+      const output = await captureConsole(async () => {
+        const error = await assertRejects(run, Error);
+        assertInstanceOf(error, Error);
+        assertEquals(error.message, "Invalid masked environment variable response.");
+      });
+      assertEquals(output, { stdout: [], stderr: [] });
+    }
+  });
+
+  it("rejects missing or extra arguments and list or write flags before requests", async () => {
+    const { calls, run } = fixture(row);
+    for (
+      const argv of [
+        ["env", "vars", "get", "--env", "preview"],
+        ["env", "vars", "get", "LOG_LEVEL"],
+        ["env", "vars", "get", "..", "--env", "preview"],
+        [...args, "extra"],
+        [...args, "--keys", "OTHER"],
+        [...args, "--value", "unused"],
       ]
     ) {
       await assertRejects(() => run(argv), VeryfrontError);

@@ -3,6 +3,7 @@ import { createStrictContext } from "../../../create-strict-context.ts";
 import { Floating } from "../../../ui/floating.tsx";
 import type { Source } from "./sources.tsx";
 import { cn } from "../../theme.ts";
+import { snippetText } from "./snippet-text.ts";
 
 /** Props accepted by inline citation. */
 export interface InlineCitationProps {
@@ -296,6 +297,8 @@ function scrollToFirstQuote(node: HTMLQuoteElement | null): (() => void) | undef
 
 function InlineCitationCardBody(): React.ReactElement | null {
   const { sources, quotes, active } = useInlineCitation();
+  // The passage shows as plain text, so its quotes are matched as plain text too.
+  const plainQuotes = quotes.map(snippetText);
   const source = sources[active];
   if (!source) return null;
   const isDocument = source.page != null;
@@ -304,7 +307,7 @@ function InlineCitationCardBody(): React.ReactElement | null {
     <div
       className={cn(
         // A long passage scrolls inside the card: the card never runs off a short screen or fills a phone.
-        "flex max-h-[min(24rem,60vh,var(--floating-available-height,100vh))] flex-col rounded-lg bg-[var(--popover)] p-3.5 text-left shadow-sm",
+        "flex max-h-[min(24rem,60vh,var(--floating-available-height,100vh))] flex-col rounded-sm bg-[var(--popover)] p-3.5 text-left shadow-[0_8px_24px_rgba(0,0,0,0.12),0_2px_6px_rgba(0,0,0,0.08)]",
         "group-data-[placement=sheet]/citation:max-h-[70vh]",
         "group-data-[placement=sheet]/citation:rounded-b-none group-data-[placement=sheet]/citation:rounded-t-2xl",
         "group-data-[placement=sheet]/citation:border-t group-data-[placement=sheet]/citation:border-[var(--outline-border)]",
@@ -343,12 +346,12 @@ function InlineCitationCardBody(): React.ReactElement | null {
           key={active}
           ref={scrollToFirstQuote}
           className={cn(
-            "relative mt-2.5 min-h-0 overflow-y-auto overscroll-contain [scrollbar-width:thin] [scrollbar-color:var(--border)_transparent] border-l-2 border-[var(--outline-border)] pl-3 text-sm leading-6 text-[var(--foreground)]",
+            "relative mt-2.5 min-h-0 whitespace-pre-line overflow-y-auto overscroll-contain [scrollbar-width:thin] [scrollbar-color:var(--border)_transparent] border-l-2 border-[var(--outline-border)] pl-3 text-sm leading-6 text-[var(--foreground)]",
             // A document passage is the proof of the quote: show all of it.
             !isDocument && "line-clamp-4",
           )}
         >
-          {highlightQuotes(source.snippet, quotes).map((segment, i) =>
+          {highlightQuotes(snippetText(source.snippet), plainQuotes).map((segment, i) =>
             segment.quoted
               ? (
                 <mark

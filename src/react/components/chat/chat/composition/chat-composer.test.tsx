@@ -339,10 +339,8 @@ describe("react/components/chat/chat/composition/chat-composer", () => {
       flushSync(() => headlessAttach.click());
       assertEquals(filePickerCalls, 1, "the headless getter opens the upload picker");
 
-      // `&` in a CSS attribute selector trips jsdom's selector engine, so match
-      // the accessible name via getAttribute instead.
       const attachButton = Array.from(document.querySelectorAll("button")).find(
-        (button) => button.getAttribute("aria-label") === "Add photos & files",
+        (button) => button.getAttribute("aria-label") === "More",
       );
       assert(attachButton, "Expected attachment button to exist");
 
@@ -351,7 +349,7 @@ describe("react/components/chat/chat/composition/chat-composer", () => {
       });
 
       const uploadAction = Array.from(document.querySelectorAll("button")).find(
-        (button) => button.textContent?.trim() === "Add photos & files",
+        (button) => button.textContent?.trim() === "Attach files",
       );
       const menu = document.querySelector('[role="menu"]');
       assert(uploadAction, "Expected upload action to render");
@@ -379,7 +377,7 @@ describe("react/components/chat/chat/composition/chat-composer", () => {
     }
   });
 
-  it("opens the file dialog directly when attaching files is the only action", async () => {
+  it("opens Studio's More menu with Attach files when attaching is the only action", async () => {
     const dom = new JSDOM(
       '<!doctype html><html><body><div id="root"></div></body></html>',
       { url: "https://example.com/" },
@@ -400,18 +398,24 @@ describe("react/components/chat/chat/composition/chat-composer", () => {
       let filePickerCalls = 0;
       fileInput.click = () => filePickerCalls += 1;
 
-      const attachButton = Array.from(document.querySelectorAll("button")).find(
-        (button) => button.getAttribute("aria-label") === "Add photos & files",
+      const moreButton = Array.from(document.querySelectorAll("button")).find(
+        (button) => button.getAttribute("aria-label") === "More",
       );
-      assert(attachButton, "Expected attachment button to exist");
+      assert(moreButton, "Expected the More button to exist");
 
       flushSync(() => {
-        attachButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+        moreButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));
       });
 
-      // No single-item dropdown: the `+` is the picker.
-      assertEquals(document.querySelector('[role="menu"]'), null);
-      assertEquals(filePickerCalls, 1, "the `+` opens the upload picker directly");
+      assert(document.querySelector('[role="menu"]'), "the `+` opens a menu, not the picker");
+      assertEquals(filePickerCalls, 0);
+
+      const attachFiles = Array.from(document.querySelectorAll("button")).find(
+        (button) => button.textContent?.trim() === "Attach files",
+      );
+      assert(attachFiles, "Expected the Attach files item");
+      flushSync(() => attachFiles.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+      assertEquals(filePickerCalls, 1, "Attach files opens the upload picker");
 
       await unmountReactRoot(root);
     } finally {
@@ -773,7 +777,8 @@ describe("react/components/chat/chat/composition/chat-composer", () => {
       </ChatInput.Root>,
     );
     const button = html.match(/<button[^>]*aria-label="Stop"[^>]*>/)?.[0] ?? "";
-    assertStringIncludes(button, "bg-[var(--accent)]");
+    // Studio's `icon-secondary-card`: the page sand (#F0EFE9) on the white composer card.
+    assertStringIncludes(button, "bg-[var(--tertiary)]");
     assertStringIncludes(html, "fill-current");
   });
 
@@ -872,7 +877,7 @@ describe("react/components/chat/chat/composition/chat-composer", () => {
       assertEquals(actionRef.current, link);
       assertEquals(childRef.current, link);
       assert(link.className.includes("bg-[var(--primary)]"), "Button variant classes survive");
-      assert(link.className.includes("size-9"), "Button size classes survive");
+      assert(link.className.includes("size-8"), "Button size classes survive");
       assert(link.className.includes("action-class"), "leaf className survives");
       assert(link.className.includes("child-class"), "child className survives");
       for (const leakedAttribute of ["variant", "on", "size", "type", "disabled"]) {
@@ -949,7 +954,7 @@ describe("react/components/chat/chat/composition/chat-composer", () => {
 
     for (const [name, html] of cases) {
       assert(html.includes("relative inline-flex"), `${name} keeps base Button classes`);
-      assert(html.includes("size-9"), `${name} keeps the icon-lg Button size`);
+      assert(html.includes("size-8"), `${name} keeps the 32px icon-default Button size`);
       for (const leakedAttribute of ["variant=", " on=", " size=", " type="]) {
         assert(
           !html.includes(leakedAttribute),

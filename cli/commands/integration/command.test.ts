@@ -362,6 +362,26 @@ describe("integration status connect hints", () => {
     });
   }
 
+  for (const scope of ["user", "project"] as const) {
+    it(`names the ${scope} scope when the selected connection is outside the requested scope`, async () => {
+      const { client, calls } = fixture({ connections: [{ ...connection, scope }] });
+      await assertRejects(
+        () =>
+          runIntegrationOperation({
+            ...options,
+            ...(scope === "user" ? { scope: "project" as const } : {}),
+            connectionId: connection.id,
+          }, client),
+        Error,
+        `Connection selected is in ${scope} scope; add --scope ${scope}.`,
+      );
+      assertEquals(calls, [["status", "github", scope === "user" ? "project" : "user"], [
+        "connections",
+        "github",
+      ]]);
+    });
+  }
+
   it("keeps invalid selected connections as errors before reading the catalog", async () => {
     const { client, calls } = fixture();
     await assertRejects(

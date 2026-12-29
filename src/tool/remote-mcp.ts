@@ -282,12 +282,14 @@ function snapshotToolSchema(schema: unknown): Record<string, unknown> | undefine
   return snapshot.success && isRecord(snapshot.value) ? snapshot.value : undefined;
 }
 
-function normalizeParameters(schema: unknown, toolName: string): JsonSchema {
+// A tool cannot be called without its input schema, so one that cannot be kept costs that tool, not the catalog.
+function normalizeParameters(schema: unknown, toolName: string): JsonSchema | undefined {
   const snapshot = snapshotToolSchema(schema);
   if (!snapshot) {
-    throw protocolError(
-      `Remote MCP tools/list returned a malformed input schema for tool "${toolName}"`,
-    );
+    agentLogger.warn("Omitting a remote MCP tool whose input schema is malformed or too large", {
+      toolName,
+    });
+    return undefined;
   }
 
   if (Object.keys(snapshot).length === 0) {
@@ -308,7 +310,7 @@ function normalizeOutputSchema(schema: unknown, toolName: string): JsonSchema | 
   return snapshot;
 }
 
-/** Returns `undefined` for a tool left out of the catalog because its annotations are malformed. */
+/** Returns `undefined` for a tool left out of the catalog because of its input schema or annotations. */
 function normalizeToolDefinition(entry: unknown, index: number): ToolDefinition | undefined {
   if (!isRecord(entry)) {
     throw protocolError(
@@ -327,6 +329,8 @@ function normalizeToolDefinition(entry: unknown, index: number): ToolDefinition 
     );
   }
 
+  const parameters = normalizeParameters(entry.inputSchema, entry.name);
+  if (!parameters) return undefined;
   const outputSchema = entry.outputSchema === undefined
     ? undefined
     : normalizeOutputSchema(entry.outputSchema, entry.name);
@@ -335,7 +339,7 @@ function normalizeToolDefinition(entry: unknown, index: number): ToolDefinition 
     ...(registeredMcpServer === undefined ? {} : { registeredMcpServer }),
     name: entry.name,
     description: entry.description,
-    parameters: normalizeParameters(entry.inputSchema, entry.name),
+    parameters,
     ...(outputSchema === undefined ? {} : { outputSchema }),
   };
 
@@ -1548,17 +1552,24 @@ export function shareRemoteMCPProtocolState<T extends RemoteMCPToolSourceConfig>
   return { ...config, [SHARED_MCP_PROTOCOL_STATE]: token };
 }
 
-/** Ask the platform to bound each schema before one oversized input can hide every run tool. */
-export function createSharedPlatformMCPConfig(
+/** Ask the platform to bound each schema, so a tool with an oversized one stays listed. */
+export function withPlatformToolSchemaLimit(
   config: RemoteMCPToolSourceConfig,
 ): RemoteMCPToolSourceConfig {
-  return shareRemoteMCPProtocolState({
+  return {
     ...config,
     listMeta: {
       ...config.listMeta,
       "veryfront/max-tool-schema-bytes": MAX_REMOTE_MCP_TOOL_SCHEMA_BYTES,
     },
-  });
+  };
+}
+
+/** Bound platform schemas and share protocol state across credential variants of one source. */
+export function createSharedPlatformMCPConfig(
+  config: RemoteMCPToolSourceConfig,
+): RemoteMCPToolSourceConfig {
+  return shareRemoteMCPProtocolState(withPlatformToolSchemaLimit(config));
 }
 
 /** Return an opaque identity shared by credential variants, without exposing protocol or header state. */

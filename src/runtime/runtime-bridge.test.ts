@@ -29,6 +29,7 @@ import {
   requestStream,
 } from "#veryfront/provider/runtime-loader.ts";
 import { runWithMandatoryRunEventSink } from "./run-event-sink-context.ts";
+import { captureOperatorFailureCodes } from "#veryfront/observability/operator-failure-code.test-helpers.ts";
 import { buildProviderError } from "#veryfront/provider/runtime-loader/provider-http.ts";
 import { generateText, streamText } from "./runtime-bridge.ts";
 import {
@@ -839,34 +840,41 @@ describe("runtime-bridge", () => {
 
   it("records a sanitized nonterminal generate failure after mandatory context persistence", async () => {
     const events: AgentRunEvent[] = [];
-    const privateDetail = "private upstream generate detail";
-    const model = createGenerateModel("test", "test/sanitized-generate-failure", async () => {
-      throw new Error(privateDetail);
-    });
+    const operator = captureOperatorFailureCodes();
+    try {
+      const privateDetail = "private upstream generate detail";
+      const model = createGenerateModel("test", "test/sanitized-generate-failure", async () => {
+        throw new Error(privateDetail);
+      });
 
-    await assertRejects(
-      async () =>
-        await runWithMandatoryRunEventSink(
-          (event) => {
-            events.push(event);
-          },
-          () => generateText({ model, messages: [{ role: "user", content: "Hello" }] }),
-        ),
-      Error,
-      privateDetail,
-    );
+      await assertRejects(
+        async () =>
+          await runWithMandatoryRunEventSink(
+            (event) => {
+              events.push(event);
+            },
+            () => generateText({ model, messages: [{ role: "user", content: "Hello" }] }),
+          ),
+        Error,
+        privateDetail,
+      );
 
-    assertEquals(events.map((event) => event.type), [
-      "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED",
-      "RUNTIME_EVENT_RECORDED",
-    ]);
-    assertEquals(events[1], {
-      type: "RUNTIME_EVENT_RECORDED",
-      runtime: "veryfront",
-      kind: "agent_error",
-      value: { message: "Provider stream failed" },
-    });
-    assertEquals(JSON.stringify(events).includes(privateDetail), false);
+      assertEquals(events.map((event) => event.type), [
+        "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED",
+        "RUNTIME_EVENT_RECORDED",
+      ]);
+      assertEquals(events[1], {
+        type: "RUNTIME_EVENT_RECORDED",
+        runtime: "veryfront",
+        kind: "agent_error",
+        value: { message: "Provider stream failed" },
+      });
+      assertEquals(JSON.stringify(events).includes(privateDetail), false);
+      assertEquals(operator.codes(), ["MODEL_CALL_FAILURE_UNCLASSIFIED"]);
+      assertEquals(JSON.stringify(operator).includes(privateDetail), false);
+    } finally {
+      operator.restore();
+    }
   });
 
   it("records the status and safe cause of a rejected model request for a workflow agent step", async () => {
@@ -941,37 +949,48 @@ describe("runtime-bridge", () => {
 
   it("records a sanitized nonterminal stream dispatch failure after mandatory context persistence", async () => {
     const events: AgentRunEvent[] = [];
-    const privateDetail = "private upstream stream dispatch detail";
-    const model = createStreamModel("test", "test/sanitized-stream-dispatch-failure", async () => {
-      throw new Error(privateDetail);
-    });
+    const operator = captureOperatorFailureCodes();
+    try {
+      const privateDetail = "private upstream stream dispatch detail";
+      const model = createStreamModel(
+        "test",
+        "test/sanitized-stream-dispatch-failure",
+        async () => {
+          throw new Error(privateDetail);
+        },
+      );
 
-    await assertRejects(
-      async () =>
-        await runWithMandatoryRunEventSink(
-          (event) => {
-            events.push(event);
-          },
-          () =>
-            collectAsync(
-              streamText({ model, messages: [{ role: "user", content: "Hello" }] }).fullStream,
-            ),
-        ),
-      Error,
-      privateDetail,
-    );
+      await assertRejects(
+        async () =>
+          await runWithMandatoryRunEventSink(
+            (event) => {
+              events.push(event);
+            },
+            () =>
+              collectAsync(
+                streamText({ model, messages: [{ role: "user", content: "Hello" }] }).fullStream,
+              ),
+          ),
+        Error,
+        privateDetail,
+      );
 
-    assertEquals(events.map((event) => event.type), [
-      "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED",
-      "RUNTIME_EVENT_RECORDED",
-    ]);
-    assertEquals(events[1], {
-      type: "RUNTIME_EVENT_RECORDED",
-      runtime: "veryfront",
-      kind: "agent_error",
-      value: { message: "Provider stream failed" },
-    });
-    assertEquals(JSON.stringify(events).includes(privateDetail), false);
+      assertEquals(events.map((event) => event.type), [
+        "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED",
+        "RUNTIME_EVENT_RECORDED",
+      ]);
+      assertEquals(events[1], {
+        type: "RUNTIME_EVENT_RECORDED",
+        runtime: "veryfront",
+        kind: "agent_error",
+        value: { message: "Provider stream failed" },
+      });
+      assertEquals(JSON.stringify(events).includes(privateDetail), false);
+      assertEquals(operator.codes(), ["MODEL_CALL_FAILURE_UNCLASSIFIED"]);
+      assertEquals(JSON.stringify(operator).includes(privateDetail), false);
+    } finally {
+      operator.restore();
+    }
   });
 
   it("preserves stream cancellation without recording a provider failure", async () => {
@@ -3265,6 +3284,7 @@ describe("runtime-bridge", () => {
     const events: AgentRunEvent[] = [];
     const privateMarker = "private-stalled-provider-cleanup-error";
     let cleanupStarted = false;
+    const operator = captureOperatorFailureCodes();
     const model = createStreamModel("test", "test/stalled-provider-cleanup-error", async () => ({
       stream: new ReadableStream<unknown>({
         start(controller) {
@@ -3303,6 +3323,7 @@ describe("runtime-bridge", () => {
       ]);
     } finally {
       clearTimeout(timer);
+      operator.restore();
     }
 
     assertEquals(cleanupStarted, true);
@@ -3316,6 +3337,9 @@ describe("runtime-bridge", () => {
       kind: "agent_error",
       value: { message: "Provider stream failed" },
     });
+    // A provider-originated failure gets its own operator code; the observation stays generic.
+    assertEquals(operator.codes(), ["MODEL_CALL_PROVIDER_FAILURE_UNCLASSIFIED"]);
+    assertEquals(JSON.stringify(operator).includes(privateMarker), false);
     assertEquals(JSON.stringify(events).includes(privateMarker), false);
   });
 

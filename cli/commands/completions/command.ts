@@ -57,7 +57,8 @@ function declaredFlagValues(
   if (!VALUE_COMPLETION_COMMANDS.has(cmd.name)) return values;
   for (const option of cmd.options ?? []) {
     if (option.subcommands && !option.subcommands.includes(subcommand ?? "")) continue;
-    const match = /^--([\w-]+) <(path|file|[\w-]+(?:\|[\w-]+)+)>$/.exec(option.flag);
+    const longFlag = option.flag.split(",").at(-1)!.trim();
+    const match = /^--([\w-]+) <(path|file|[\w-]+(?:\|[\w-]+)+)>$/.exec(longFlag);
     if (!match) continue;
     const flag = match[1]!;
     const argument = match[2]!;
@@ -210,11 +211,12 @@ export function generateZshCompletions(): string {
         script += `          if (( CURRENT == 2 )); then\n`;
         script += `            subcommands="${cmd.subcommands.join(" ")}"\n`;
         script += `          fi\n`;
-        for (const [subcommand, actions] of Object.entries(cmd.nestedSubcommands ?? {})) {
-          script +=
-            `          if [[ $CURRENT -eq 3 && "\${words[2]}" == ${subcommand} && $PREFIX != -* ]]; then\n`;
-          script += `            compadd -- ${actions.join(" ")}\n`;
-          script += `            return\n`;
+        const nested = Object.entries(cmd.nestedSubcommands ?? {});
+        // Offer actions as the second positional so _arguments still completes flags.
+        if (nested.length) script += `          local actions=""\n`;
+        for (const [subcommand, actions] of nested) {
+          script += `          if [[ $CURRENT -eq 3 && "\${words[2]}" == ${subcommand} ]]; then\n`;
+          script += `            actions="${actions.join(" ")}"\n`;
           script += `          fi\n`;
         }
         for (const flag of scopedFlags) {
@@ -229,7 +231,9 @@ export function generateZshCompletions(): string {
             }
           }
         }
-        script += `          _arguments "1:subcommand:($subcommands)" '*:arg:()' ${zshFlags} ;;\n`;
+        const actionSpec = nested.length ? ` "2:action:($actions)"` : "";
+        script +=
+          `          _arguments "1:subcommand:($subcommands)"${actionSpec} '*:arg:()' ${zshFlags} ;;\n`;
       } else {
         script += `        ${cmd.name}) _arguments ${zshFlags} ;;\n`;
       }

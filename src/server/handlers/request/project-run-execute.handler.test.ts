@@ -14015,7 +14015,16 @@ describe("project run inference credential header", () => {
   it("withholds nested exception diagnostics and reconstructs public provider errors", async () => {
     const privateDetail =
       "finalize failed: postgres://synthetic:private@db.internal/test /internal/runtime.ts";
-    for (const code of [undefined, privateDetail, "OVERLOADED_ERROR"]) {
+    for (
+      const code of [
+        undefined,
+        privateDetail,
+        "OVERLOADED_ERROR",
+        // Logged for operators, never part of the caller-visible error.
+        "RUN_CONTEXT_UNAVAILABLE",
+        "sk-ant-abc123DEF",
+      ]
+    ) {
       const runId = "run_nested_private_failure";
       const canonicalRunId = "11111111-1111-4111-8111-111111111111";
       const projectId = "22222222-2222-4222-8222-222222222222";

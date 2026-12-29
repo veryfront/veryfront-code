@@ -35,8 +35,9 @@ export const sourceList: Source[] = [
     title: "Agent guide",
     url: "/docs/guides/agents",
     score: 0.92,
+    // Retrieved passages arrive as the markdown they were stored in.
     snippet:
-      "Agents accept messages, tools, and context, then emit AG-UI events.",
+      "## Agents\nAgents accept **messages**, tools, and context, then emit AG-UI events.",
   },
   {
     title: "Workflow guide",

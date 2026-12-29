@@ -233,6 +233,51 @@ describe("server/runtime-handler/request-tracker", () => {
       }
     });
 
+    it("logs drain timeouts with only request IDs and timings outside requests", async () => {
+      const entries = captureLogs();
+      for (const project of ["alpha", "beta"]) {
+        inRequestOf(
+          project,
+          () => requestTracker.start(`request-${project}`, project, `/private-${project}`, "POST"),
+        );
+      }
+      const drained = await inRequestOf("alpha", () => requestTracker.waitForDrain(0));
+      assertEquals(drained, false);
+      const lines = entries.filter((entry) =>
+        entry.message.startsWith("[RequestTracker] Drain timeout")
+      );
+      assertEquals(lines.length, 1);
+      const line = lines[0]!;
+      assertEquals(line.project_id, undefined);
+      assertEquals(line.project_slug, undefined);
+      assertEquals(line.request_id, undefined);
+      assertEquals(Object.keys(line.context!).sort(), [
+        "inFlightCount",
+        "remainingRequests",
+        "timeoutMs",
+      ]);
+      assertEquals(line.context?.inFlightCount, 2);
+      assertEquals(line.context?.timeoutMs, 0);
+      const remaining = line.context?.remainingRequests as Record<string, unknown>[];
+      assertEquals(remaining.map((request) => request.requestId), [
+        "request-alpha",
+        "request-beta",
+      ]);
+      for (const request of remaining) {
+        assertEquals(Object.keys(request).sort(), ["elapsedMs", "requestId"]);
+        assertEquals(typeof request.elapsedMs, "number");
+      }
+      // IDs in the aggregate still find project-local diagnostics with route details.
+      for (const project of ["alpha", "beta"]) {
+        const started = entries.find((entry) =>
+          entry.message === "Request started" && entry.request_id === `request-${project}`
+        );
+        assertEquals(started?.project_id, project);
+        assertEquals(started?.context?.path, `/private-${project}`);
+        assertEquals(started?.context?.method, "POST");
+      }
+    });
+
     it("belongs to no request when a request loads the module", async () => {
       const loaded = await inRequestOf(
         "alpha",

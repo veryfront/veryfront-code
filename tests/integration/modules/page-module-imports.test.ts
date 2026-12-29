@@ -3,6 +3,7 @@ import "../../../src/transforms/plugins/__tests__/code-parser-setup.ts";
 
 import type { VeryfrontConfig } from "#veryfront/config";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
+import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { denoAdapter } from "#veryfront/platform/adapters/runtime/deno/index.ts";
 import { stop as stopEsbuild } from "#veryfront/platform/compat/esbuild.ts";
 import {
@@ -47,7 +48,10 @@ import {
   createAdapter as createHostedAdapter,
   getAdapterTestTransport,
 } from "#veryfront/platform/adapters/fs/veryfront/adapter.test-helpers.ts";
-import { runWithRequestContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
+import {
+  getCurrentRequestContext,
+  runWithRequestContext,
+} from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 import { wrapFSAdapter } from "#veryfront/platform/adapters/fs/wrapper.ts";
 
 const PAGE_FILES = [
@@ -743,6 +747,51 @@ describe("modules that pages import", () => {
     });
     assertEquals(withoutSources!.modules, {});
     assertEquals(withoutSources!.css, manifest.css);
+  });
+
+  it("renders a published script page with relative imports from its release", async () => {
+    const published = await buildRelease({
+      config: {} as VeryfrontConfig,
+      files: {
+        "pages/script.ts":
+          `import { x } from "../lib/plain.ts"; export default () => "<p>" + x + "</p>";`,
+        "lib/plain.ts": `export { x } from "./nested/value.ts";`,
+        "lib/nested/value.ts": `export const x: string = "from the release";`,
+      },
+    });
+    try {
+      const { projectId, releaseId, project } = published;
+      const projectDir = `/projects/${projectId}`;
+      const adapter = createMockAdapter();
+      for (const [path, content] of Object.entries(project.files)) {
+        adapter.fs.files.set(`${projectDir}/${path}`, content);
+      }
+      adapter.fs.directories.add(`${projectDir}/dist/_veryfront`);
+      const readFile = adapter.fs.readFile;
+      adapter.fs.readFile = (path) => {
+        assertEquals(getCurrentRequestContext()?.releaseId, releaseId);
+        return readFile(path);
+      };
+      const { html } = await runWithRequestContext(
+        { projectSlug: "script", projectId, releaseId, productionMode: true, token: "test-token" },
+        () =>
+          handleScriptPage(
+            { entity: { path: "pages/script.ts", frontmatter: {} } } as never,
+            "script",
+            {
+              mode: "production",
+              config: project.config,
+              projectDir,
+              projectId,
+              releaseId,
+              adapter,
+            },
+          ),
+      );
+      assertStringIncludes(html, "<p>from the release</p>");
+    } finally {
+      await published.dispose();
+    }
   });
 
   it("names the release's files in a script page", async () => {
