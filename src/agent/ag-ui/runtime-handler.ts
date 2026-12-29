@@ -22,7 +22,7 @@ import {
   createStreamTransformState,
   finalizeRunEvents,
   formatAgUiEvent,
-  mapRuntimeEventToAgUi,
+  mapRuntimeEventToClient,
 } from "#veryfront/internal-agents/ag-ui-sse.ts";
 import { streamDataStreamEvents } from "../streaming/data-stream.ts";
 
@@ -207,7 +207,7 @@ async function createAgUiRuntimeStreamResponse(
         for await (
           const event of streamDataStreamEvents(upstreamBody) as AsyncIterable<AgUiRuntimePart>
         ) {
-          for (const mapped of mapRuntimeEventToAgUi(state, event)) {
+          for (const mapped of mapRuntimeEventToClient(state, event)) {
             prepareToolResultIfNeeded(mapped.event, mapped.payload);
             if (!enqueueEvent(controller, mapped.event, mapped.payload)) {
               return;

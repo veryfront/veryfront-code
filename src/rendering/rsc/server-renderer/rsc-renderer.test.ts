@@ -661,3 +661,37 @@ describe("rendering/rsc/server-renderer/rsc-renderer", () => {
     });
   });
 });
+
+it("preserves scoped imported client identities with duplicate names", async () => {
+  const { registerClientComponent } = await import(
+    "../server-jsx/jsx-runtime.ts?registration-copy"
+  );
+  const First = function Button() {
+    throw new Error("client code must not execute");
+  };
+  const Second = function Button() {
+    throw new Error("client code must not execute");
+  };
+  registerClientComponent(First, "/_vf_modules/app/a/Button.js#default", "project-a");
+  registerClientComponent(Second, "/_vf_modules/app/b/Button.js#default", "project-a");
+  const renderer = new RSCRenderer({
+    clientManifest: new Map(),
+    projectDir: PROJECT_DIR,
+    clientBoundaryScope: "project-a",
+  });
+  const payload = await renderer.renderToPayload(() =>
+    React.createElement("main", null, React.createElement(First), React.createElement(Second))
+  );
+  assertEquals(Object.keys(payload.clientRefs), [
+    "/_vf_modules/app/a/Button.js#default",
+    "/_vf_modules/app/b/Button.js#default",
+  ]);
+  assertStringIncludes(payload.html, 'data-client-ref="/_vf_modules/app/a/Button.js#default"');
+  assertStringIncludes(payload.html, 'data-client-ref="/_vf_modules/app/b/Button.js#default"');
+  const other = new RSCRenderer({
+    clientManifest: new Map(),
+    projectDir: PROJECT_DIR,
+    clientBoundaryScope: "project-b",
+  });
+  await assertRejects(() => other.renderToPayload(First), Error, "client code must not execute");
+});

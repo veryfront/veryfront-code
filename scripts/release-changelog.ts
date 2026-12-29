@@ -61,7 +61,7 @@ const approvalsPath = "scripts/api/approved-breaks.json";
 interface Approval {
   reason: string;
   migration: string;
-  /** Nobody has to change anything, so the changelog need not mention it. */
+  /** Application code does not change, so the check does not require a note. */
   compatible?: boolean;
   breaks: string[];
 }

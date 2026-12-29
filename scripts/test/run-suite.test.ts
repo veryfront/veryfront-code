@@ -115,6 +115,22 @@ describe("native filesystem watcher measurement isolation", () => {
   });
 });
 
+describe("framework source preparation", () => {
+  it("keeps rebuilds apart from worker read audits and each other", () => {
+    const marker = "tests/integration/security/project-code-marker.test.ts";
+    const capture =
+      "tests/integration/transforms/framework-capture-binary.test.ts";
+    const proxy = "tests/integration/vfs-proxy-mode-e2e.test.ts";
+    const runner = "tests/integration/security/runner-api-route.test.ts";
+    for (const limit of [50, 100, null]) {
+      assertEquals(
+        partitionDenoSuiteFiles([marker, capture, proxy, runner], limit),
+        [[marker], [capture], [proxy], [runner]],
+      );
+    }
+  });
+});
+
 describe("worker memory accounting", () => {
   it("isolates the worker from process-wide RSS growth in integration and coverage", () => {
     const errorPages =

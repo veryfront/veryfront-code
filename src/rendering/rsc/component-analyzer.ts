@@ -12,8 +12,6 @@ import { shortHash } from "#veryfront/utils/hash-utils.ts";
 import { hasClientFileName, hasUseClientDirective, hasUseServerDirective } from "./page-island.ts";
 import { isWithinDirectory } from "#veryfront/security/path-validation.ts";
 
-class DuplicateClientComponentIdError extends Error {}
-
 export async function analyzeComponent(
   filePath: string,
   fs: FileSystemAdapter,
@@ -84,28 +82,25 @@ export async function buildClientManifest(
 
         const relativePath = relative(projectDir, filePath);
         const normalizedRelativePath = relativePath.replaceAll("\\", "/");
-        const existing = manifest.get(analysis.id);
-        if (existing && existing.rel !== normalizedRelativePath) {
-          throw new DuplicateClientComponentIdError(
-            `Duplicate client component ID "${analysis.id}" for "${existing.rel}" and "${normalizedRelativePath}"`,
-          );
-        }
-
-        manifest.set(analysis.id, {
-          id: analysis.id,
+        // A filename or export name is not unique across routes and folders.
+        const id = normalizedRelativePath;
+        let exportName = analysis.exports.includes("default") ? "default" : analysis.id;
+        if (!analysis.exports.includes(exportName)) exportName = analysis.exports[0] ?? "default";
+        manifest.set(id, {
+          id,
           path: `/_veryfront/fs/${toBase64Url(filePath)}`,
           sourcePath: filePath,
           rel: normalizedRelativePath,
           contentHash: analysis.contentHash,
           exports: analysis.exports,
+          exportName,
         });
 
-        serverLogger.debug(`Found client component: ${analysis.id} at ${relativePath}`);
+        serverLogger.debug(`Found client component: ${id} at ${relativePath}`);
       },
       fsAdapter,
     );
   } catch (error) {
-    if (error instanceof DuplicateClientComponentIdError) throw error;
     serverLogger.warn(`Failed to build client manifest:`, error);
   }
 
