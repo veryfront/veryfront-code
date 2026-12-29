@@ -1,5 +1,5 @@
 import { FakeTime } from "#std/testing/time";
-import { BrokerIngressError } from "./broker-ingress.ts";
+import { BrokerIngressError } from "#veryfront/agent/service/broker-ingress.ts";
 import { sealIngressCredentials } from "#veryfront/security/http/ingress-credentials.ts";
 import {
   consumeControlPlaneExecuteIngress,
@@ -13,7 +13,7 @@ import {
   createCtx,
 } from "#veryfront/server/handlers/request/internal-agent-run.test-helpers.ts";
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
-import { prepareProjectRunBrokerIngress } from "./project-run-broker-ingress.ts";
+import { prepareProjectRunBrokerIngress } from "#veryfront/agent/service/project-run-broker-ingress.ts";
 
 // Dispatch and admission capture Date.now at module load. Follow the active
 // Date instead of capturing a FakeTime instance, whose behavior varies by runtime.
@@ -21,7 +21,7 @@ async function loadDispatch() {
   const NativeDate = Date, nativeNow = Date.now;
   try {
     NativeDate.now = () => Date === NativeDate ? nativeNow() : Date.now();
-    return await import("./admitted-project-run-dispatch.ts");
+    return await import("#veryfront/agent/service/admitted-project-run-dispatch.ts");
   } finally {
     NativeDate.now = nativeNow;
   }
