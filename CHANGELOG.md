@@ -6,6 +6,22 @@ versions are listed at
 
 ## Unreleased
 
+### Changed: Chat matches Veryfront Studio
+
+`<Chat>` now looks like the chat in Veryfront Studio: smaller headers and
+actions, a tan bubble around your own messages, the time on hover, a white
+source preview, and the + button opening a menu with "Attach files". An agent
+without a picture shows its dot face instead of an initial.
+
+Affected exports
+
+- `./chat#MessageProps changed`, `./chat#Message changed` and
+  `src/react/components/chat/chat/composition/message#MessageComponent changed`
+  accept an optional `status` node, shown under the reply's header while it
+  streams. Existing calls need no changes.
+- `./chat#MessageTokensProps changed` and `./chat#TokenRowProps changed` moved
+  to their own module unchanged. Existing imports need no changes.
+
 ### Added: Search integration connections
 
 Run `veryfront integration connections github --search "Platform team"` to find
