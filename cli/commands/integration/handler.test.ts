@@ -868,10 +868,14 @@ describe("integration discovery output", () => {
             ? "slack (communication) - Team chat"
             : "slack - Team chat [unknown]",
           subcommand === "list" ? "another (dev tools)" : "another [unknown]",
-          `github__write - Change data${subcommand === "tools" ? " [write]" : ""}`,
+          subcommand === "tools"
+            ? "github__write - Change data (requires labelId) [write]"
+            : "github__write - Change data",
           `github__write_empty${subcommand === "tools" ? " [write]" : ""}`,
           "github__read - Read data",
-          `multiline - A short description here${subcommand === "tools" ? " [unknown]" : ""}`,
+          subcommand === "tools"
+            ? "multiline - A short description here (requires repo, issue number) [unknown]"
+            : "multiline - A short description here",
           `control [2Jname - A [2J description here${subcommand === "tools" ? " [unknown]" : ""}`,
         ];
         it(`renders ${subcommand} rows (json=${json}, empty=${empty})`, async () => {
@@ -889,6 +893,7 @@ describe("integration discovery output", () => {
             ...first,
             name: "github__write",
             description: "Change data",
+            inputSchema: { properties: { labelId: {}, color: {} }, required: ["labelId"] },
           }, {
             ...first,
             name: "github__write_empty",
@@ -897,10 +902,12 @@ describe("integration discovery output", () => {
             ...first,
             name: "github__read",
             description: "Read data",
+            inputSchema: { required: [] },
           }, {
             ...first,
             name: "multiline",
             description: " A short\n description\t here ",
+            inputSchema: { required: ["repo", "issue\nnumber"] },
             category: " \t\n ",
           }, {
             ...first,

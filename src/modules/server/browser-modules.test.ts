@@ -2191,15 +2191,108 @@ describe("browser modules", () => {
     for (const name of [...names, "Unused"]) files[`components/${name}.tsx`] = component;
     const components = names.map((name) => `components/${name}.tsx`);
 
-    assertEquals(await collectPaths(files, {}, true), [...components, "lib/h.ts"]);
+    for (const rscEnabled of [true, false]) {
+      assertEquals(await collectPaths(files, {}, rscEnabled), [...components, "lib/h.ts"]);
+    }
+  });
+
+  it("tells pages of both routers and other files in the app directory apart", async () => {
+    const code = `import { h } from "@/lib/h"; export default () => h;`;
+    const files = {
+      "app/page.tsx": `import "@/lib/page"; export default () => null;`,
+      "app/open.tsx": `"use client"; ${code}`,
+      "app/named.client.tsx": code,
+      "app/mail/Welcome.tsx": `import "@/lib/server"; export default () => null;`,
+      "lib/h.ts": `export const h = 1;`,
+      "lib/page.ts": `export {};`,
+      "lib/server.ts": `export {};`,
+    };
+    const client = ["app/named.client.tsx", "app/open.tsx"];
+    assertEquals(await collectPaths(files, {}, true), [...client, "lib/h.ts"]);
     assertEquals(await collectPaths(files, {}, false), [
-      "app/about.tsx",
-      "app/docs/index.jsx",
-      "app/index.tsx",
-      ...components,
+      ...client,
+      "app/page.tsx",
       "lib/h.ts",
-      "lib/server.ts",
+      "lib/page.ts",
     ]);
+
+    const directories = { app: "src", pages: "src/pages" };
+    for (const rscEnabled of [true, false]) {
+      assertEquals(
+        await collectPaths(
+          { "src/pages/about.tsx": code, "src/about.tsx": code, "lib/h.ts": files["lib/h.ts"] },
+          { directories },
+          rscEnabled,
+        ),
+        rscEnabled ? [] : ["lib/h.ts", "src/pages/about.tsx"],
+      );
+    }
+    const page = {
+      "src/app/about.tsx": code,
+      "src/app/helper.ts": `import "@/lib/server"; export default 1;`,
+      "lib/h.ts": files["lib/h.ts"],
+      "lib/server.ts": files["lib/server.ts"],
+    };
+    for (const directories of [{ app: "src", pages: "src" }, { app: "src/app", pages: "src" }]) {
+      for (const router of ["pages", "app", undefined] as const) {
+        const list = (rscEnabled: boolean) =>
+          collectPaths(page, { directories, router }, rscEnabled);
+        assertEquals(await list(true), []);
+        assertEquals(
+          await list(false),
+          router === "pages" ? ["lib/h.ts", "src/app/about.tsx"] : [],
+        );
+      }
+    }
+  });
+
+  it("leaves out files that import server-only", async () => {
+    const files = {
+      "pages/index.tsx": `import { a } from "../lib/a"; import { b } from "../lib/b";
+        export default () => <script src="/_vf_modules/lib/c.js">{a}{b}</script>;`,
+      "lib/a.ts": `import "server-only"; import { d } from "./d"; export const a = d;`,
+      "lib/b.ts": `export const b = "server-only";`,
+      "lib/c.ts": `import "npm:server-only@0.0.1"; export {};`,
+      "lib/d.ts": `export const d = 1;`,
+    };
+    assertEquals(await collectPaths(files), ["lib/b.ts", "pages/index.tsx"]);
+  });
+
+  it("completes no address with a folder that a call changes", async () => {
+    const collect = async (change: string) => {
+      const page = `const name = globalThis.name, other = globalThis.other;
+        const P = { dir: "lib" }; const L = ["lib"]; ${change}
+        export default () => <><script src={"/_vf_modules/" + P.dir + "/" + name + ".js"} />
+          <script src={"/_vf_modules/" + L[0] + "/" + name + ".js"} /></>;`;
+      const files = { "pages/index.tsx": page, "lib/a.ts": `export {};` };
+      return (await collectPaths(files)).includes("lib/a.ts");
+    };
+    const list = `L.push(other);`;
+    for (
+      const change of [
+        `Object.defineProperty(P, "dir", { value: other });`,
+        `Object.defineProperties(P, { dir: { value: other } });`,
+        `Object.setPrototypeOf(P, other);`,
+        `Reflect.set(P, "dir", other);`,
+        `Reflect.defineProperty(P, "dir", { value: other });`,
+        `P.__defineGetter__("dir", () => other);`,
+        `const patch = Object.assign; patch(P, { dir: other });`,
+        `const { assign: patch } = Object; patch(P, { dir: other });`,
+        `Object.assign.call(null, P, { dir: other });`,
+        `Object.assign.apply(null, [P, { dir: other }]);`,
+      ]
+    ) assertEquals(await collect(list + change), false, change);
+    const object = `P.dir = other;`;
+    for (
+      const change of [
+        `Array.prototype.unshift.call(L, other);`,
+        `Array.prototype.unshift.apply(L, [other]);`,
+        `L[other](other);`,
+      ]
+    ) assertEquals(await collect(object + change), false, change);
+    for (const change of ["", object, list, `other.call(P, L); new Map().set("dir", P);`]) {
+      assertEquals(await collect(change), true, change);
+    }
   });
 
   it("lists no server files for module addresses that code completes", async () => {

@@ -118,6 +118,11 @@ export interface SerializedDataResult {
 export interface PreparedWorkerModule {
   source: string;
   sha256: string;
+  /**
+   * Set by the build when the module may run only in a process of its project.
+   * The pool removes it once it has such a process; a worker refuses it.
+   */
+  runsIn?: "project-process";
 }
 
 export type WorkerRequest =

@@ -152,9 +152,13 @@ veryfront integration list --search gmail --project "$VERYFRONT_PROJECT" --json
 veryfront integration tools gmail --project "$VERYFRONT_PROJECT" --json
 ```
 
-Without `--json`, `integration tools` prints one line per tool and appends
-`[write]` to tools classified as changing data. Read tools remain unmarked. Tools
-without catalog classification, including registered MCP server tools, show
+Without `--json`, `integration tools` prints one line per tool. For connected
+integrations, each line lists any required argument names. If you see
+`(requires labelId)`, include `labelId` in the JSON object you pass to
+`integration call` with `--args`. Use `--json` for the full input schema.
+
+The CLI appends `[write]` to tools classified as changing data. Read tools remain
+unmarked. Tools without catalog classification, including registered MCP server tools, show
 `[unknown]`. Use `--kind read` or `--kind write` to list only tools with that catalog
 classification:
 
