@@ -82,7 +82,14 @@ writeFileSync(
     }
     const { validateRunsResponse, RUNS_OPERATIONS } = runsContract;
     if (RUNS_OPERATIONS.getRun.path !== "/runs/{run_id}") throw new Error("Missing operation routes");
+    const created = fixtures.createRun.response.body;
+    const receipt = { run_id: created.id, status: created.status };
     const cases = [
+      ["CreateRunResult", created, { trigger: null }],
+      ["CreateRunResult", receipt, { run_id: null }],
+      ["CreatedRun", created, { status: "unknown" }],
+      ["RunCreationReceipt", receipt, { input: null }],
+      ["OkResponse", fixtures.deleteRun.response.body, { ok: false }],
       ["Run", fixtures.getRun.response.body, { status: 42 }],
       ["ListRunsResponse", fixtures.listRuns.response.body, { data: {} }],
       ["RunWait", { reason: "timer", resume_at: "2099-01-01T00:00:00Z" }, { reason: "invalid" }],
