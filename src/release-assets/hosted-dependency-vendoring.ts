@@ -241,9 +241,10 @@ export async function runHostedReleaseAssetBuild(
       const dependencyCount = attempt.publishedDependencyCount;
       const willRetry = !result.success && dependencyMode === "immutable" &&
         canRetryInSourceMode(attempt);
+      const failureOutcome = willRetry ? "fallback" : "failure";
       record({
         dependencyMode,
-        outcome: result.success ? "success" : willRetry ? "fallback" : "failure",
+        outcome: result.success ? "success" : failureOutcome,
         durationMs: now() - startedAt,
         ...(result.success && dependencyCount !== undefined ? { dependencyCount } : {}),
         ...(result.success || willRetry ? {} : { failureCode: RELEASE_ASSET_BUILD_FAILED_CODE }),
