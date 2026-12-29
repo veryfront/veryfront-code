@@ -127,6 +127,16 @@ it("offers model sources and skips Cloud setup on Later", async () => {
   }
 });
 
+it("describes Cloud funding as an account selection", async () => {
+  await chooseCloudProject("unused", (_question, options) => {
+    assertEquals(
+      options[0]?.description,
+      "Use credits or your account's selected OpenAI or Anthropic key",
+    );
+    return Promise.resolve("later");
+  });
+});
+
 it("asks new or existing project only after choosing Veryfront Cloud", async () => {
   const { chooseCloudProject } = await import("../../../../cli/shared/cloud-project.ts");
   const prompts: Array<{ question: string; labels: string[] }> = [];

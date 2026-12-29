@@ -7,13 +7,59 @@ import {
   CacheBackends,
   createCacheBackend,
   createDistributedCacheAccessor,
+  isApiCacheAvailable,
   isDiskCacheConfigured,
   isDistributedBackend,
+  isLocalDevDiskCacheEnabled,
+  localDevCodeCacheBackend,
 } from "./factory.ts";
 import { DiskCacheBackend } from "./disk.ts";
 import { MemoryCacheBackend } from "./memory.ts";
 
 describe("cache backend factory", () => {
+  it("uses host backend configuration inside an empty project environment", async () => {
+    const keys = [
+      "PROXY_MODE",
+      "NODE_ENV",
+      "VERYFRONT_API_BASE_URL",
+      "VF_CACHE_BACKEND",
+      "VF_DISK_CACHE_DIR",
+      "REDIS_URL",
+    ];
+    const values = ["1", "production", "http://localhost:20000", "disk", "host-cache", ""];
+    for (let i = 0; i < keys.length; i++) setEnv(keys[i]!, values[i]!);
+    try {
+      await runWithProjectEnv({}, async () => {
+        assertEquals(isApiCacheAvailable(), true);
+        assertEquals(isDiskCacheConfigured(), true);
+        assertEquals(localDevCodeCacheBackend(), "disk");
+        assertEquals((await createCacheBackend()).type, "api");
+      });
+      await runWithProjectEnv({
+        VF_CACHE_BACKEND: "api",
+        VF_DISK_CACHE_DIR: "project-cache",
+        PROXY_MODE: "0",
+        NODE_ENV: "test",
+      }, async () => {
+        assertEquals(isApiCacheAvailable(), true);
+        assertEquals(localDevCodeCacheBackend(), "disk");
+        assertEquals((await createCacheBackend({ preferredBackend: "disk" })).type, "disk");
+      });
+      deleteEnv("VF_CACHE_BACKEND");
+      deleteEnv("VF_DISK_CACHE_DIR");
+      runWithProjectEnv(
+        { VF_CACHE_BACKEND: "disk", VF_DISK_CACHE_DIR: "project-cache" },
+        () => {
+          assertEquals(isDiskCacheConfigured(), false);
+          assertEquals(isLocalDevDiskCacheEnabled(), false);
+          assertEquals(localDevCodeCacheBackend(), undefined);
+        },
+      );
+    } finally {
+      for (const key of keys) deleteEnv(key);
+    }
+  });
+
   it("reports whether disk caching is configured", () => {
     // Default state: no VF_CACHE_BACKEND or VF_DISK_CACHE_DIR
     const result = isDiskCacheConfigured();

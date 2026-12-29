@@ -202,6 +202,9 @@ NPM_PUBLISH_CONFLICT_DELAY_SECONDS="${NPM_PUBLISH_CONFLICT_DELAY_SECONDS:-15}"
 # release.
 NPM_GIT_HEAD_WAIT_ATTEMPTS="${NPM_GIT_HEAD_WAIT_ATTEMPTS:-180}"
 NPM_GIT_HEAD_WAIT_DELAY_SECONDS="${NPM_GIT_HEAD_WAIT_DELAY_SECONDS:-10}"
+# Bound for the stable root check that every pinned extension is installable.
+NPM_INSTALL_INDEX_WAIT_ATTEMPTS="${NPM_INSTALL_INDEX_WAIT_ATTEMPTS:-360}"
+NPM_INSTALL_INDEX_WAIT_DELAY_SECONDS="${NPM_INSTALL_INDEX_WAIT_DELAY_SECONDS:-10}"
 # One budget for the whole release, on top of the per-package limit: a registry
 # incident that delays metadata for many of the ~30 packages must not multiply
 # the wait past the job limit (GitHub's 6-hour default) and strand a partial
@@ -1502,17 +1505,33 @@ verify_stable_root_extensions() {
   }
   while IFS=$'\t' read -r package_name pinned_version; do
     [[ -n "$package_name" ]] || continue
-    if ! packument="$(fetch_npm_abbreviated_packument "$package_name")"; then
-      echo "::error::Cannot verify ${package_name}@${pinned_version} in the npm install index; root latest is unchanged." >&2
-      return 1
-    fi
-    if ! jq -e --arg name "$package_name" --arg version "$pinned_version" '
-      .versions[$version] | .name == $name and .version == $version
-    ' <<< "$packument" >/dev/null; then
-      echo "::error::${package_name}@${pinned_version} is unavailable in the npm install index; root latest is unchanged." >&2
-      return 1
-    fi
+    wait_for_npm_install_index_version "$package_name" "$pinned_version" || return 1
   done <<< "$pins"
+}
+
+# npm can accept a package and list it in the install index much later. Read the
+# index again for up to NPM_INSTALL_INDEX_WAIT_ATTEMPTS reads, then fail closed.
+wait_for_npm_install_index_version() {
+  local package_name="$1" pinned_version="$2" attempt packument fetch_status
+  for attempt in $(seq 1 "${NPM_INSTALL_INDEX_WAIT_ATTEMPTS}"); do
+    fetch_status=0
+    packument="$(fetch_npm_abbreviated_packument "$package_name")" || fetch_status=$?
+    if [[ "${fetch_status}" == 0 ]] && jq -e --arg name "$package_name" --arg version "$pinned_version" '
+      .versions[$version] | .name == $name and .version == $version
+    ' <<< "$packument" >/dev/null 2>&1; then
+      return 0
+    fi
+    if [[ "${attempt}" -lt "${NPM_INSTALL_INDEX_WAIT_ATTEMPTS}" ]]; then
+      echo "Waiting for ${package_name}@${pinned_version} in the npm install index (attempt ${attempt}/${NPM_INSTALL_INDEX_WAIT_ATTEMPTS})." >&2
+      sleep "${NPM_INSTALL_INDEX_WAIT_DELAY_SECONDS}"
+    fi
+  done
+  if [[ "${fetch_status}" != 0 ]]; then
+    echo "::error::Cannot verify ${package_name}@${pinned_version} in the npm install index; root latest is unchanged." >&2
+  else
+    echo "::error::${package_name}@${pinned_version} is unavailable in the npm install index; root latest is unchanged." >&2
+  fi
+  return 1
 }
 
 run_release_publish() {

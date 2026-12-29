@@ -22,8 +22,11 @@ describe("shared/inference-setup", () => {
     assertEquals(text.includes("publishes nothing"), false);
   });
 
-  it("names the account-level provider keys for OpenAI and Anthropic", () => {
-    assertStringIncludes(text, "Provider keys");
+  it("explains explicit account funding selection and unavailable-key behavior", () => {
+    assertStringIncludes(text, "Account settings > AI provider keys");
+    assertStringIncludes(text, "account's selected OpenAI or Anthropic key");
+    assertStringIncludes(text, "does not fall back to credits");
+    assertStringIncludes(text, "to use it for that provider's models");
     assertStringIncludes(text, "OpenAI or Anthropic");
   });
 
