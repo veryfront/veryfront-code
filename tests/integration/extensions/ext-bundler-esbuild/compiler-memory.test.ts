@@ -33,11 +33,21 @@ describe("compiler allocation boundary", () => {
       "node:child_process",
     ) as typeof import("node:child_process");
     const previous = childProcess.spawn;
-    let compilerPid: number | undefined;
+    const dir = await Deno.makeTempDir();
+    const file = `${dir}/limits`;
     childProcess.spawn = ((...args: Parameters<typeof previous>) => {
-      const child = Reflect.apply(previous, childProcess, args);
-      if (Array.isArray(args[1]) && args[1].includes("--ping")) compilerPid = child.pid;
-      return child;
+      if (Array.isArray(args[1]) && args[1].includes("--ping")) {
+        const argv = [...args[1]];
+        const script = argv[1];
+        assertMatch(script!, /exec "\$@"/);
+        // Observe the bounded shell before exec without reading protected /proc files.
+        argv[1] = script!.replace(
+          'exec "$@"',
+          `ulimit -Sd > ${JSON.stringify(file)}\nulimit -Hd >> ${JSON.stringify(file)}\nexec "$@"`,
+        );
+        return Reflect.apply(previous, childProcess, [args[0], argv, args[2]]);
+      }
+      return Reflect.apply(previous, childProcess, args);
     }) as typeof previous;
     const { EsbuildBundler } = await import(
       "../../../../extensions/ext-bundler-esbuild/src/esbuild-bundler.ts"
@@ -49,14 +59,14 @@ describe("compiler allocation boundary", () => {
         loader: "ts",
       });
       assertMatch(result.code, /value = 1/);
-      assertEquals(typeof compilerPid, "number");
-      const limits = await readFile(`/proc/${compilerPid}/limits`, "utf8");
-      assertMatch(limits, /Max data size\s+536870912\s+536870912\s+bytes/);
+      const limits = await readFile(file, "utf8");
+      assertEquals(limits.trim(), "524288\n524288");
     } finally {
       try {
         await bundler.stop();
       } finally {
         childProcess.spawn = previous;
+        await Deno.remove(dir, { recursive: true });
       }
     }
   });
