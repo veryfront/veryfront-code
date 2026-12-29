@@ -70,6 +70,14 @@ function skipTo(html: string, from: number, character: RegExp): number {
   return index;
 }
 
+/** An attribute of a start tag. Its value is as written, without decoding it. */
+export interface TagAttribute {
+  readonly name: string;
+  readonly value: string;
+  readonly start: number;
+  readonly end: number;
+}
+
 /** Read the attribute value at `from`, or nothing if its quote never closes. */
 function readAttributeValue(
   html: string,
@@ -86,9 +94,13 @@ function readAttributeValue(
 
 /**
  * End of the tag whose name ends at `from`, or -1. Only attribute values can be
- * quoted. The attributes are added to `attributes`, without decoding them.
+ * quoted.
  */
-function readTagEnd(html: string, from: number, attributes?: Map<string, string>): number {
+function readTagEnd(
+  html: string,
+  from: number,
+  onAttribute?: (attribute: TagAttribute) => void,
+): number {
   let index = from;
   while (index < html.length) {
     const start = skipTo(html, index, NOT_SPACE_OR_SLASH);
@@ -97,15 +109,26 @@ function readTagEnd(html: string, from: number, attributes?: Map<string, string>
     const name = toAsciiLowerCase(html.slice(start, nameEnd));
     index = skipTo(html, nameEnd, NOT_SPACE);
     let value = "";
+    let end = nameEnd;
     if (html[index] === "=") {
       const attribute = readAttributeValue(html, skipTo(html, index + 1, NOT_SPACE));
       if (!attribute) return -1;
       value = attribute.value;
-      index = attribute.end;
+      end = attribute.end;
+      index = end;
     }
-    if (attributes && !attributes.has(name)) attributes.set(name, value);
+    onAttribute?.({ name, value, start, end });
   }
   return -1;
+}
+
+/** Find the attribute that a browser uses for `name` in the text between a tag's name and its `>`. */
+export function findTagAttribute(attributes: string, name: string): TagAttribute | undefined {
+  let found: TagAttribute | undefined;
+  readTagEnd(`${attributes}>`, 0, (attribute) => {
+    if (attribute.name === name) found ??= attribute;
+  });
+  return found;
 }
 
 /** End of a comment that starts at `start`, or -1 if it never ends. */
@@ -178,7 +201,9 @@ function readMarkup(html: string, start: number, isForeign: boolean): Tag | numb
   const name = toAsciiLowerCase(match[2]!);
   const isEnd = match[1] === "/";
   const attributes = new Map<string, string>();
-  const tagEnd = readTagEnd(html, start + match[0].length, attributes);
+  const tagEnd = readTagEnd(html, start + match[0].length, ({ name, value }) => {
+    if (!attributes.has(name)) attributes.set(name, value);
+  });
   if (tagEnd < 0) return undefined;
   const isSelfClosing = html[tagEnd - 2] === "/";
   // Within SVG and MathML a tag such as `<title/>` is a complete element.

@@ -95,6 +95,7 @@ function outputConnections(
   connections: IntegrationClientConnection[],
   command?: string,
   { status, search }: { status?: string; search?: string } = {},
+  commandForScope?: (scope: IntegrationClientConnection["scope"]) => string,
 ): void {
   if (connections.length === 0 && search !== undefined) {
     console.log("No connections match the search and selected filters.");
@@ -115,6 +116,14 @@ function outputConnections(
     console.log(
       `${connection.id}  ${connection.scope}  ${connection.status}  ${connection.connection_generation_id}${name}`,
     );
+  }
+  if (commandForScope) {
+    const expiredScopes = new Set(
+      connections.filter((connection) => connection.status === "expired").map((row) => row.scope),
+    );
+    for (const scope of expiredScopes) {
+      console.log(`Run ${commandForScope(scope)} to reconnect expired connections.`);
+    }
   }
 }
 
@@ -353,6 +362,7 @@ export async function handleIntegrationCommand(
           rows,
           connectCommand(client, requireIntegrationTarget(options), options.scope),
           options,
+          (scope) => connectCommand(client, requireIntegrationTarget(options), scope),
         );
       }
       return;
@@ -415,7 +425,15 @@ export async function handleIntegrationCommand(
         ? catalogListingRows(requireIntegrationTarget(options), listing.catalog_tools ?? [])
         : [];
       if (rows.length === 0 && catalogRows.length === 0) {
-        console.log(options.subcommand === "list" ? "No integrations found." : "No tools found.");
+        const noun = options.subcommand === "list" ? "integrations" : "tools";
+        const filters = [
+          ["search", options.search],
+          ["category", options.category],
+          ["kind", options.kind],
+        ].flatMap(([flag, value]) => value === undefined ? [] : [`--${flag} ${line(value)}`]);
+        console.log(
+          filters.length ? `No ${noun} match ${filters.join(" ")}.` : `No ${noun} found.`,
+        );
       }
       const markers = options.subcommand === "tools" && rows.length > 0
         ? filteredMarkers ?? await toolListingMarkers(client, requireIntegrationTarget(options))

@@ -22,6 +22,7 @@ import type {
   TransformResult,
 } from "veryfront/extensions/bundler";
 import { logger } from "veryfront/internal/utils/logger";
+import { parseExtensionManifest } from "veryfront/extensions";
 import { rebuildContextWithSignal } from "./context-build-lifecycle.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { ChildProcess } from "node:child_process";
@@ -779,12 +780,27 @@ function mapOptions(
   const {
     plugins,
     signal: _signal,
-    typescriptDecoratorOptions: _typescriptDecoratorOptions,
+    typescriptDecoratorOptions,
     ...rest
   } = options;
   const mapped: Record<string, unknown> = { ...rest };
+  if (typescriptDecoratorOptions !== undefined) {
+    // Snapshot-backed projects cannot rely on esbuild reading a host tsconfig.
+    // Preserve other raw settings while making the resolved project flag authoritative.
+    type RawConfig = { compilerOptions?: Record<string, unknown> };
+    const raw = typeof rest.tsconfigRaw === "string"
+      ? parseExtensionManifest<RawConfig>(rest.tsconfigRaw, "jsonc", "tsconfigRaw")
+      : rest.tsconfigRaw as RawConfig | undefined;
+    mapped.tsconfigRaw = {
+      ...raw,
+      compilerOptions: {
+        ...raw?.compilerOptions,
+        experimentalDecorators: typescriptDecoratorOptions.experimentalDecorators,
+      },
+    };
+  }
   const pluginDisposals = createPluginDisposalBarrier(scope);
-  const shortLines = new ShortLines(options, () => getEsbuildCommand(esbuild));
+  const shortLines = new ShortLines({ ...options, ...mapped }, () => getEsbuildCommand(esbuild));
   // esbuild answers every build from one long-lived process, whose messages
   // arrive in the context of the build that started it. Plugins run in the
   // context of their own build instead.

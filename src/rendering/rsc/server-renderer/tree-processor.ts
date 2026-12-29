@@ -41,7 +41,7 @@ export async function renderTree<Props extends RSCComponentProps = RSCComponentP
   const rscComponent = Component as RSCComponent;
 
   if (isClientComponent(rscComponent, clientManifest)) {
-    const componentId = getComponentId(rscComponent);
+    const componentId = getComponentId(rscComponent, clientManifest);
     registerClientRef(componentId, rscComponent, clientManifest, clientRefs);
 
     return {
@@ -229,7 +229,7 @@ async function renderBoundaryChild(
   if (typeof type === "function") {
     const Component = type as RSCComponent;
     if (isClientComponent(Component, clientManifest)) {
-      const componentId = getComponentId(Component);
+      const componentId = getComponentId(Component, clientManifest);
       registerClientRef(componentId, Component, clientManifest, clientRefs);
       return {
         type: "client",

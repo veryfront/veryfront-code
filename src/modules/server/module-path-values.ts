@@ -507,7 +507,7 @@ export class CodeValues {
   readonly #leftSwitches = new Set<ASTNode>();
   readonly #exports = new Map<string, ASTNode>();
   readonly #reexports: { specifier: string; name: string; from: string }[] = [];
-  readonly #known = new Map<ASTNode, Map<string, Texts>>();
+  readonly #known = new Map<ASTNode | Binding, Map<string, Texts>>();
   readonly #active = new Set<string>();
   readonly #ids = new Map<ASTNode, number>();
   readonly #joins: ASTNode[] = [];
@@ -1674,13 +1674,8 @@ export class CodeValues {
   }
 
   #readOnce(node: ASTNode, name: string, read: () => Texts): Texts {
-    const mode = this.#skipsCalls ? "constant " : "";
-    const key = `${mode}${this.#context?.id ?? 0} ${this.#fixedPick?.id ?? 0} ${name}`;
-    let known = this.#known.get(node);
-    if (!known) {
-      known = new Map();
-      this.#known.set(node, known);
-    }
+    const key = this.#getReadKey(name);
+    const known = this.#listKnown(node);
     const found = known.get(key);
     if (found) return found;
     const id = `${this.#ids.get(node)} ${key}`;
@@ -1700,6 +1695,21 @@ export class CodeValues {
     this.#active.delete(id);
     if (cycles === this.#cycles || this.#active.size === 0) known.set(key, value);
     return value;
+  }
+
+  /** What a value depends on besides its code. */
+  #getReadKey(name: string): string {
+    const mode = this.#skipsCalls ? "constant " : "";
+    return `${mode}${this.#context?.id ?? 0} ${this.#fixedPick?.id ?? 0} ${name}`;
+  }
+
+  #listKnown(source: ASTNode | Binding): Map<string, Texts> {
+    let known = this.#known.get(source);
+    if (!known) {
+      known = new Map();
+      this.#known.set(source, known);
+    }
+    return known;
   }
 
   #readNode(node: ASTNode, path: Path): Texts {
@@ -1980,7 +1990,19 @@ export class CodeValues {
     );
   }
 
+  /** All uses of a name have the same values, and there can be many of both. */
   #readBinding(binding: Binding, path: Path): Texts {
+    const known = this.#listKnown(binding);
+    const key = this.#getReadKey([path.length, ...path].join("\0"));
+    const found = known.get(key);
+    if (found) return found;
+    const cycles = this.#cycles;
+    const value = this.#readBindingValues(binding, path);
+    if (cycles === this.#cycles) known.set(key, value);
+    return value;
+  }
+
+  #readBindingValues(binding: Binding, path: Path): Texts {
     const values = binding.sources.map((source) => {
       if (source.omitted && !this.#isInRest(source.omitted, path[0])) return NOT_KNOWN;
       const wanted = [...source.path, ...path];

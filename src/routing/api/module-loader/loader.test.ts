@@ -1,5 +1,7 @@
 // @veryfront-test runtime-guarded-deno
+import { denoAdapter } from "#veryfront/platform/adapters/deno.ts";
 import "#veryfront/schemas/_test-setup.ts";
+import { recordDefaultImports } from "#veryfront/config/import-map-provenance.ts";
 import { validateHTTPImports } from "./http-validator.ts";
 import { prepareProjectWork } from "#veryfront/server/handlers/request/api/project-work-runner.ts";
 import type { HandlerContext } from "#veryfront/server/handlers/types.ts";
@@ -53,7 +55,11 @@ import {
   ProjectBuildLimiter,
   ProjectBuildLimitError,
 } from "./source-analysis-pool.ts";
-import { analyzeSourceCapabilities, locateImportMetaSites } from "./source-capability-analyzer.ts";
+import {
+  __setSourceCapabilityParserLoaderForTests,
+  analyzeSourceCapabilities,
+  locateImportMetaSites,
+} from "./source-capability-analyzer.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
 import { env, getEnv, setEnv } from "#veryfront/compat/process.ts";
@@ -703,6 +709,7 @@ const adapter: RuntimeAdapter = {
   },
   fs: {
     readFile: fs.readTextFile.bind(fs),
+    readFileBytesWithinLimit: denoAdapter.fs.readFileBytesWithinLimit!.bind(denoAdapter.fs),
     writeFile: fs.writeTextFile.bind(fs),
     exists: fs.exists.bind(fs),
     async *readDir(path: string) {
@@ -1591,6 +1598,37 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       });
 
       assertEquals(reads(modulePath) > readsAfterFirst, true);
+    });
+
+    it("separates inherited and authored mappings with identical values in the source cache", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      await fs.writeTextFile(join(projectDir, "one.ts"), `export const value = "one";`);
+      await fs.writeTextFile(join(projectDir, "two.ts"), `export const value = "two";`);
+      await fs.writeTextFile(
+        join(projectDir, "deno.json"),
+        JSON.stringify({ imports: { mapped: "./two.ts" } }),
+      );
+      const modulePath = join(projectDir, "provenance-handler.ts");
+      await fs.writeTextFile(
+        modulePath,
+        `import { value } from "mapped"; export const GET = () => new Response(value);`,
+      );
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:provenance" };
+      const { adapter: counted } = snapshotAdapter(snapshot);
+      const inherited = { mapped: "./one.ts" };
+      recordDefaultImports(inherited, inherited);
+      const prepare = (imports: Record<string, string>) =>
+        prepareHandlerModule({
+          projectDir,
+          modulePath,
+          adapter: counted,
+          config: { resolve: { importMap: { imports } } } as VeryfrontConfig,
+        });
+      const first = await prepare(inherited);
+      const second = await prepare({ ...inherited });
+      assertMatch(first.source, /"two"/);
+      assertMatch(second.source, /"one"/);
     });
 
     it("keeps one supplied import map's build from another with the same snapshot", async () => {
@@ -6024,13 +6062,19 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
             [],
           )
         );
-        const parserFailure = await assertRejects(() =>
-          validateHTTPImports(
-            `export const f = 1;`,
-            [],
-            { analyze: () => Promise.resolve(null) },
-          )
+        let parserFailure: unknown;
+        __setSourceCapabilityParserLoaderForTests(() =>
+          Promise.reject(new Error("parser unavailable"))
         );
+        try {
+          parserFailure = await assertRejects(
+            () => validateHTTPImports(`export const f = 1;`, []),
+            Error,
+            "capability parser is not installed",
+          );
+        } finally {
+          __setSourceCapabilityParserLoaderForTests();
+        }
         const diagnostic = { text: (refusal as Error).message, detail: refusal };
         const pure = buildFailure([diagnostic], "/project", "/project");
         captureApplicationError(pure, { boundary: "api.modulePath" });
@@ -6274,6 +6318,39 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
           );
           captureApplicationError(fault, { boundary: "api.modulePath" });
           assert(captures.includes(fault), "genuine preparation faults must remain captured");
+        } finally {
+          setApplicationErrorReporter(undefined);
+          await fs.remove(projectDir, { recursive: true });
+        }
+      });
+    }
+
+    for (const prepare of [prepareHandlerModule, prepareDataModule, prepareRenderModule]) {
+      it(`${prepare.name} keeps invalid executable source out of application error capture`, async () => {
+        const projectDir = await makeTempDir();
+        const modulePath = join(projectDir, "page.tsx");
+        await fs.writeTextFile(
+          modulePath,
+          "export default function Page() { const value: = 1; return <div>{value}</div>; }",
+        );
+        const captures: unknown[] = [];
+        setApplicationErrorReporter({
+          capture(error) {
+            captures.push(error);
+            return "event-id";
+          },
+          flush() {
+            return Promise.resolve(true);
+          },
+        });
+        try {
+          const error = await assertRejects(
+            () => prepare({ projectDir, modulePath, adapter, config: undefined }),
+            Error,
+            "could not parse this module",
+          );
+          captureApplicationError(error, { boundary: "api.modulePath" });
+          assertEquals(captures, [], "invalid project syntax must not become a server event");
         } finally {
           setApplicationErrorReporter(undefined);
           await fs.remove(projectDir, { recursive: true });

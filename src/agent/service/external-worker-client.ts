@@ -317,6 +317,21 @@ const responseText = Response.prototype.text;
 const responseOk = Object.getOwnPropertyDescriptor(Response.prototype, "ok")!.get!;
 const responseStatus = Object.getOwnPropertyDescriptor(Response.prototype, "status")!.get!;
 const stringIncludes = String.prototype.includes;
+const parseJson = JSON.parse;
+const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+
+function readProblemCode(body: string): string | undefined {
+  try {
+    const problem: unknown = parseJson(body);
+    if (problem === null || typeof problem !== "object") return undefined;
+    const code: unknown = getOwnPropertyDescriptor(problem, "code")?.value;
+    return typeof code === "string" ? code : undefined;
+  } catch {
+    // Older API responses can contain plain text instead of problem details.
+    return undefined;
+  }
+}
+
 function errorMessageIncludes(error: unknown, expected: string): boolean {
   if (error === null || typeof error !== "object") return false;
   const message = (error as { message?: unknown }).message;
@@ -640,23 +655,15 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
     });
 
     if (!apply(responseOk, response, [])) {
+      const httpStatus = apply(responseStatus, response, []) as number;
       const body = await (apply(responseText, response, []) as Promise<string>).catch(() => "");
-      if (options.sessionUpdate && apply(responseStatus, response, []) === 400) {
-        let problem: unknown;
-        try {
-          problem = JSON.parse(body);
-        } catch {
-          // Older API responses can contain plain text instead of problem details.
-        }
-        if (
-          problem !== null && typeof problem === "object" &&
-          "code" in problem && problem.code === "RUN_LEASE_LOST"
-        ) {
-          throw new ExternalAgentWorkerRunLeaseLostError();
-        }
+      const code = readProblemCode(body);
+      if (options.sessionUpdate && httpStatus === 400 && code === "RUN_LEASE_LOST") {
+        throw new ExternalAgentWorkerRunLeaseLostError();
       }
       throw NETWORK_ERROR.create({
-        detail: body || `Veryfront API returned HTTP ${apply(responseStatus, response, [])}`,
+        detail: body || `Veryfront API returned HTTP ${httpStatus}`,
+        context: code === undefined ? { httpStatus } : { httpStatus, code },
       });
     }
 

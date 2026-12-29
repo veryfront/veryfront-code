@@ -61,6 +61,8 @@ import type { AgentRunEventSink } from "#veryfront/runtime/model-call-context.ts
 import { getActiveRunEventSinks } from "#veryfront/runtime/run-event-sink-context.ts";
 import type { ProviderReplayCheckpoint } from "#veryfront/agent/runtime/provider-replay.ts";
 import { scriptedModel } from "#veryfront/agent/runtime/model-runtime.test-helpers.ts";
+import { coerceWireEvent } from "#veryfront/agent/ag-ui/sse-parser.ts";
+import { bindProjectEventWriter } from "./project-event-writer.ts";
 import { AgentRunSessionManager } from "./session-manager.ts";
 import {
   buildMergedTools,
@@ -5441,6 +5443,60 @@ describe("internal-agents/run-stream", () => {
     assertEquals(runSpan?.attributes["agent.run.final_status"], "completed");
     assertEquals(runSpan?.attributes["agent.run.tool_error_count"], 1);
     assertEquals(runSpan?.status, undefined);
+  });
+
+  it("stores knowledge tool evidence for evals while serving a summary to chat", async () => {
+    const agent = {
+      id: "book-agent",
+      config: { id: "book-agent", model: "anthropic/claude-opus-4-6", system: "test" },
+    } as Agent;
+    const input = {
+      agentId: agent.id,
+      threadId: crypto.randomUUID(),
+      runId: "run_book",
+      messages: [],
+      tools: [],
+      context: [],
+    } as Parameters<typeof createRuntimeAgentStreamResponse>[0];
+    const stored: Record<string, unknown>[] = [];
+    bindProjectEventWriter(input, {
+      bindSignal() {},
+      bindObservationSink() {},
+      close() {},
+      flush: () => Promise.resolve(),
+      executeTool: () => Promise.reject(new Error("Unexpected tool execution")),
+      persistRunEvent: () => Promise.resolve(undefined),
+      appendMappedEvent({ event, payload }) {
+        stored.push(coerceWireEvent(event, payload));
+        return Promise.resolve();
+      },
+    });
+    const call = { toolCallId: "s", toolName: "veryfront__search_knowledge" };
+    const output = { data: [{ path: "knowledge/book.md" }] };
+    const events = [
+      { type: "tool-input-start", ...call },
+      { type: "tool-input-available", ...call, input: { query: "ladder" } },
+      { type: "tool-output-available", toolCallId: "s", output },
+    ];
+    const response = await createRuntimeAgentStreamResponse(input, agent, {
+      sessionManager: new AgentRunSessionManager(),
+      createRuntime: () => ({
+        stream: () =>
+          Promise.resolve(
+            new Response(
+              events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""),
+            ).body!,
+          ),
+      }),
+    });
+    const body = await response.text();
+    assertEquals(body.includes("knowledge/"), false);
+    assertStringIncludes(body, '"count":1');
+    assertEquals(
+      stored.find((e) => e.type === "TOOL_CALL_RESULT")?.content,
+      JSON.stringify(output),
+    );
+    assertEquals(stored.find((e) => e.type === "TOOL_CALL_ARGS")?.delta, '{"query":"ladder"}');
   });
 
   it("counts failed child agent runs apart from other tool errors on a recovered run", async () => {

@@ -221,6 +221,18 @@ function selectProjectImportAliasKey(
   return { key, suffix };
 }
 
+const importTables = new WeakMap<ReadonlyMap<string, string>, Record<string, string>>();
+
+/** Get the aliases as an import map. It is built once, because a project can have many. */
+function toImportTable(aliases: ReadonlyMap<string, string>): Record<string, string> {
+  let table = importTables.get(aliases);
+  if (!table) {
+    table = Object.fromEntries(aliases);
+    importTables.set(aliases, table);
+  }
+  return table;
+}
+
 export function resolveProjectImportAlias(
   specifier: string,
   aliases: ReadonlyMap<string, string>,
@@ -238,7 +250,7 @@ export function resolveProjectImportAlias(
     const esmShMapping = resolveEsmShThroughImportMap(
       specifier,
       undefined,
-      Object.fromEntries(aliases),
+      toImportTable(aliases),
     );
     if (esmShMapping !== null) {
       if (

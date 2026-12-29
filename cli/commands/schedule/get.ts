@@ -13,6 +13,8 @@ const getScheduleDetail = defineSchema((v) =>
   v.object({
     id: v.string().uuid(),
     name: v.string(),
+    status: v.string().min(1),
+    next_run_at: v.string().min(1).nullable(),
     cron: v.string().min(1),
     timezone: v.string().min(1),
     runtime_target: v.object({
@@ -69,6 +71,8 @@ export async function showStoredSchedule(
       `Runtime target: ${runtime}`,
       `Concurrency: ${schedule.concurrency.policy}`,
       `Health: ${schedule.health_status.state}`,
+      `Status: ${schedule.status}`,
+      `Next run: ${schedule.next_run_at ?? "none"}`,
     ]
   ) {
     cliLogger.info(sanitizeLogText(line));

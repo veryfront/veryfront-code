@@ -1,3 +1,4 @@
+import { relative } from "#veryfront/compat/path/index.ts";
 import { isBun, isNode } from "#veryfront/platform/compat/runtime.ts";
 import {
   captureLocalReactPeers,
@@ -143,6 +144,7 @@ export class RenderHandler {
         this.renderPayload(
           component,
           props,
+          relative(this.projectDir, componentPath).replaceAll("\\", "/"),
           reactVersion,
           reactRuntime,
         ),
@@ -296,6 +298,7 @@ export class RenderHandler {
   private async renderPayload(
     component: React.ComponentType<RenderProps>,
     props: RenderProps,
+    componentId: string,
     reactVersion?: string,
     reactRuntime?: ReactServerRuntime,
   ): Promise<RSCPayload> {
@@ -310,6 +313,7 @@ export class RenderHandler {
     }
 
     const payload = await renderer.renderToPayload(component, props, {
+      componentId,
       reactVersion,
       reactRuntime,
     });
