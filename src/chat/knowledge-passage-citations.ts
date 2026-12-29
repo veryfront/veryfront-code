@@ -13,10 +13,12 @@ import type { ChatStreamEvent } from "./protocol.ts";
 import { lookup as lookupMediaType } from "#veryfront/platform/compat/media-types.ts";
 import { fnv1aHash } from "#veryfront/utils/hash-utils.ts";
 
-const SEARCH_KNOWLEDGE_TOOL_NAMES: ReadonlySet<string> = new Set([
-  "search_knowledge",
-  "veryfront__search_knowledge",
-]);
+/** The two knowledge search names understood by the citation matcher. */
+export function isKnowledgeSearchTool(
+  name: unknown,
+): name is "search_knowledge" | "veryfront__search_knowledge" {
+  return name === "search_knowledge" || name === "veryfront__search_knowledge";
+}
 
 /** Consecutive words an answer sentence must share with a passage to quote it. */
 const MIN_QUOTED_WORDS = 6;
@@ -98,7 +100,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function resolveSearchOutput(output: unknown): Record<string, unknown> | null {
+/** Read the result page from a direct, serialized or MCP-wrapped search. */
+export function resolveSearchOutput(output: unknown): Record<string, unknown> | null {
   if (typeof output === "string") {
     try {
       return resolveSearchOutput(JSON.parse(output));
@@ -205,7 +208,7 @@ export function readSearchKnowledgePassages(input: {
   toolName: string | undefined;
   output: unknown;
 }): SearchPassage[] {
-  if (!input.toolName || !SEARCH_KNOWLEDGE_TOOL_NAMES.has(input.toolName)) return [];
+  if (!isKnowledgeSearchTool(input.toolName)) return [];
   const output = resolveSearchOutput(input.output);
   if (!output || !Array.isArray(output.data)) return [];
   return output.data.flatMap(readItemPassages);

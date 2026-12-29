@@ -8,7 +8,7 @@ import {
   type AgUiRunFinishedMetadata,
   type AgUiRuntimeStreamEvent,
 } from "./encoder.ts";
-import { createAgUiChunkEncoder } from "./chunk-encoder.ts";
+import { createChunkEncoder } from "./chunk-encoder.ts";
 import {
   createAgUiTrackedResponse,
   type CreateAgUiTrackedResponseInput,
@@ -268,11 +268,19 @@ export function normalizeChatUiMessageChunkToAgUiRuntimeEvent(
 export function createAgUiChatUiChunkEncoder(
   options: CreateAgUiChatUiChunkEncoderOptions = {},
 ): AgUiChatUiChunkEncoder {
+  return createChatChunkEncoder(options, "client");
+}
+
+/** @internal */
+export function createChatChunkEncoder(
+  options: CreateAgUiChatUiChunkEncoderOptions,
+  audience: "client" | "eval",
+): AgUiChatUiChunkEncoder {
   const provider = options.modelId
     ? (options.resolveProvider ?? tryGetVeryfrontCloudProviderFromModelId)(options.modelId)
     : undefined;
 
-  return createAgUiChunkEncoder({
+  return createChunkEncoder({
     initialMetadata: {
       ...(provider ? { provider } : {}),
       ...(options.modelId ? { model: options.modelId } : {}),
@@ -280,7 +288,7 @@ export function createAgUiChatUiChunkEncoder(
     getMetadataFromChunk: (chunk) => getAgUiChatUiMessageChunkMetadata(chunk, options),
     getRuntimeEvents: (chunk) => [normalizeChatUiMessageChunkToAgUiRuntimeEvent(chunk)],
     ...(options.timing === undefined ? {} : { timing: options.timing }),
-  });
+  }, audience);
 }
 
 /** Response payload for create AG-UI chat UI tracked response. */
