@@ -681,7 +681,7 @@ export default function MDXContent() { return "notes"; }`,
                 "/about": {
                   entry: "about.js",
                   chunks: ["about.js"],
-                  preload: ["shared.js"],
+                  preload: ["shared.js", "shared-$$-$&.js"],
                   css: ["about.css"],
                 },
               },
@@ -703,11 +703,31 @@ export default function MDXContent() { return "notes"; }`,
           '<link rel="modulepreload" href="/_veryfront/chunks/shared.js">',
           "chunks listed for preload are preloaded",
         );
+        assertStringIncludes(html, 'href="/_veryfront/chunks/shared-$$-$&.js"');
         assertStringIncludes(
           html,
           '<link rel="preload" as="style" href="/_veryfront/chunks/about.css">',
           "route stylesheets are preloaded",
         );
+      });
+
+      it("preserves literal dollar sequences in the client route slug", async () => {
+        const adapter = createMemoryAdapter();
+        await buildPagesRoutes(
+          [{ slug: "price-$$", path: "/price-$$", file: "pages/price-$$.mdx" }],
+          {
+            adapter,
+            projectDir: "/tmp/project",
+            outputDir: "/tmp/output",
+            renderer: createMockRenderer(),
+            config: createMockConfig(),
+            enablePrefetch: false,
+            chunkManifest: null,
+          },
+        );
+
+        const html = adapter.fs.files.get("/tmp/output/price-$$/index.html") ?? "";
+        assertStringIncludes(html, 'boot({ slug: "price-$$" })');
       });
 
       it("writes transition data with root content instead of the full HTML document", async () => {

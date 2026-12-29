@@ -300,7 +300,7 @@ export async function buildPagesRoutes(
           route.path,
           "/_veryfront/chunks",
         );
-        enhancedHtml = enhancedHtml.replace("</head>", `${preloadLinks}\n</head>`);
+        enhancedHtml = enhancedHtml.replace("</head>", () => `${preloadLinks}\n</head>`);
       }
 
       if (!hasImportMapScript(enhancedHtml)) {
