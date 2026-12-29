@@ -13,17 +13,25 @@ import {
   parseEnvironmentTokenArgs,
   parseEnvironmentVariablesArgs,
 } from "./command.ts";
+import {
+  deleteEnvironment,
+  type EnvironmentDeleteDependencies,
+  parseEnvironmentDeleteArgs,
+} from "./delete.ts";
 import { ENV_SUBCOMMANDS } from "./subcommands.ts";
 
 export async function handleEnvCommand(
   args: ParsedArgs,
-  dependencies: EnvironmentTokenDependencies & EnvironmentListDependencies = {},
+  dependencies:
+    & EnvironmentTokenDependencies
+    & EnvironmentListDependencies
+    & EnvironmentDeleteDependencies = {},
 ): Promise<void> {
   const subcommand = args._[1];
   if (typeof subcommand !== "string" || subcommand.length === 0) {
     throw INVALID_ARGUMENT.create({
       detail:
-        "Environment subcommand is required. Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name>",
+        "Environment subcommand is required. Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env delete <name>",
     });
   }
   if (!ENV_SUBCOMMANDS.some((command) => command === subcommand)) {
@@ -31,8 +39,19 @@ export async function handleEnvCommand(
     throw INVALID_ARGUMENT.create({
       detail: `Unknown env subcommand: ${subcommand}. ` +
         (suggestion ? `Did you mean ${suggestion}? ` : "") +
-        "Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name>",
+        "Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env delete <name>",
     });
+  }
+
+  if (subcommand === "delete") {
+    if (args._.length !== 3) {
+      throw INVALID_ARGUMENT.create({
+        detail: "Usage: veryfront env delete <name> [--project <ref>] [--yes] [--json]",
+      });
+    }
+    const options = parseArgsOrThrow(parseEnvironmentDeleteArgs, "env delete", args);
+    await deleteEnvironment(options, dependencies);
+    return;
   }
 
   if (subcommand === "list") {

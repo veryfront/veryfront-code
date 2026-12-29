@@ -1,1 +1,1 @@
-export const ENV_SUBCOMMANDS = ["list", "token", "vars"] as const;
+export const ENV_SUBCOMMANDS = ["list", "delete", "token", "vars"] as const;

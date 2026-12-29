@@ -44,6 +44,14 @@ describe("command-help", () => {
       assertStringIncludes(output, "veryfront env vars --env preview --sort updated");
     });
 
+    it("renders environment deletion examples and confirmation requirements", () => {
+      const output = captureConsoleLog(() => showCommandHelp("env"));
+      assertStringIncludes(output, "veryfront env delete preview-2 --yes");
+      assertStringIncludes(output, "veryfront env delete preview-2 --project my-app --yes --json");
+      assertStringIncludes(output, "deployments, domains and variables");
+      assertStringIncludes(output, "non-interactive and JSON use require --yes");
+    });
+
     it("renders grouped uploads help", () => {
       const output = captureConsoleLog(() => showCommandHelp("uploads"));
       assertStringIncludes(output, "veryfront uploads <command>");

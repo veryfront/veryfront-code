@@ -125,7 +125,7 @@ export interface EnvironmentListDependencies {
   createListClient?: (config: ResolvedConfig) => Pick<ApiClient, "get">;
 }
 
-async function resolveEnvironmentTarget(
+export async function resolveEnvironmentTarget(
   options: Pick<EnvironmentListOptions, "projectReference" | "projectDir">,
   dependencies: Pick<EnvironmentTokenDependencies, "resolveConfig">,
 ) {
@@ -179,23 +179,7 @@ export async function listEnvironmentVariables(
   const { targetConfig, projectReference } = await resolveEnvironmentTarget(options, dependencies);
   const client = (dependencies.createListClient ?? createApiClient)(targetConfig);
 
-  // Older APIs can ignore the name filter, so the exact name is checked here.
-  const matches: WireEnvironment[] = [];
-  for await (
-    const environment of readEnvironments(client, projectReference, options.environment)
-  ) {
-    if (environment.name === options.environment) matches.push(environment);
-  }
-  const quotedName = JSON.stringify(options.environment);
-  const [environment] = matches;
-  if (!environment) {
-    throw new Error(`Environment ${quotedName} not found in project ${projectReference}.`);
-  }
-  if (matches.length > 1) {
-    throw new Error(
-      `Found ${matches.length} environments named ${quotedName}. Choose a unique environment name.`,
-    );
-  }
+  const environment = await resolveNamedEnvironment(client, projectReference, options.environment);
 
   if (options.keys !== undefined) {
     const response = await client.get<{ data: WireEnvironmentVariable[]; missing: string[] }>(
@@ -237,4 +221,30 @@ export async function mintEnvironmentAccessToken(
     projectId: project.id,
     environmentName: options.environment,
   });
+}
+
+export async function resolveNamedEnvironment(
+  client: Pick<ApiClient, "get">,
+  projectReference: string,
+  name: string,
+): Promise<WireEnvironment> {
+  // Older APIs can ignore the name filter, so the exact name is checked here.
+  const matches: WireEnvironment[] = [];
+  for await (
+    const environment of readEnvironments(client, projectReference, name)
+  ) {
+    if (environment.name === name) matches.push(environment);
+  }
+  const quotedName = JSON.stringify(name);
+  const [environment] = matches;
+  if (!environment) {
+    throw new Error(`Environment ${quotedName} not found in project ${projectReference}.`);
+  }
+  if (matches.length > 1) {
+    throw new Error(
+      `Found ${matches.length} environments named ${quotedName}. Choose a unique environment name.`,
+    );
+  }
+
+  return environment;
 }
