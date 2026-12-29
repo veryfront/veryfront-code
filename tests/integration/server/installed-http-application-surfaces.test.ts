@@ -53,6 +53,7 @@ describe("installed HTTP application surfaces", () => {
   beforeAll(async () => {
     projectDir = await makeTempDir({ prefix: "installed-http-surfaces-" });
     await mkdir(`${projectDir}/pages/api`, { recursive: true });
+    await mkdir(`${projectDir}/pages/.secret`, { recursive: true });
     // Installed release roots include the build output directory.
     await mkdir(`${projectDir}/dist/_veryfront`, { recursive: true });
     await writeTextFile(
@@ -62,6 +63,10 @@ describe("installed HTTP application surfaces", () => {
     await writeTextFile(
       `${projectDir}/pages/index.tsx`,
       "export default function Home() { return <h1>Installed application home</h1>; }",
+    );
+    await writeTextFile(
+      `${projectDir}/pages/.secret/page.tsx`,
+      "export default function HiddenPage() { return <h1>Hidden installed page content</h1>; }",
     );
     await writeTextFile(
       `${projectDir}/pages/api/echo.ts`,
@@ -144,6 +149,23 @@ describe("installed HTTP application surfaces", () => {
     assertStringIncludes(response.headers.get("content-type") ?? "", "text/html");
     assertEquals(response.headers.get("x-installed-middleware"), "applied");
     assertStringIncludes(await response.text(), "Installed application home");
+  });
+
+  it("hides /.secret/page like an unknown page without serving its content", async () => {
+    const path = "/.secret/page";
+    const hidden = await runtime.handle(
+      new Request(`${origin}${path}`, { headers: { accept: "text/html" } }),
+    );
+    const hiddenBody = await hidden.text();
+    const unknown = await runtime.handle(
+      new Request(`${origin}/unknown-page`, { headers: { accept: "text/html" } }),
+    );
+    await unknown.text();
+    assertEquals(hidden.status, unknown.status, `${path} must answer like an unknown page`);
+    assert(
+      !hiddenBody.includes("Hidden installed page content"),
+      `${path} must not serve the hidden page's rendered content`,
+    );
   });
 
   it("answers page HEAD with GET's status and content type and no body", async () => {
