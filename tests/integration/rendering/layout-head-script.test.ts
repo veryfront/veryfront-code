@@ -16,31 +16,36 @@ describe("the head of a layout that also runs in the browser", () => {
   let root: Root;
   let restoreGlobals: () => void;
 
-  beforeEach(async () => {
+  beforeEach(() => start(`<title>Page</title><meta name="a" content="b">`));
+
+  async function start(head: string): Promise<void> {
     const script = buildLayoutHeadScript({
       htmlTag: "<html>",
       bodyTag: "<body>",
       headContent: "",
+      browserHeadContent: "",
       bodyContent: "",
       title: "Layout",
       isIsland: false,
       head: [],
     }, undefined);
     dom = new JSDOM(
-      `<head><title>Page</title><meta name="a" content="b">${script}</head><div id="root"></div>`,
+      `<head>${head}${script}</head><div id="root"></div>`,
       { runScripts: "dangerously" },
     );
     restoreGlobals = installComponentDom(dom);
     const { createRoot } = await import("react-dom/client");
     root = createRoot(dom.window.document.getElementById("root")!);
-  });
+  }
 
-  afterEach(async () => {
+  afterEach(stop);
+
+  async function stop(): Promise<void> {
     await render(null);
     root.unmount();
     restoreGlobals();
     dom.window.close();
-  });
+  }
 
   async function render(tree: React.ReactNode): Promise<void> {
     const { flushSync } = await import("react-dom");
@@ -58,6 +63,14 @@ describe("the head of a layout that also runs in the browser", () => {
     await render([TAGS, React.createElement(React.Fragment, { key: "later" }, TAGS)]);
     await render(TAGS);
     assertEquals(counts(), [2, 1]);
+  });
+
+  it("shows the inner layout's title when two layouts have one", async () => {
+    await stop();
+    await start("<title>Layout</title><title>Outer</title>");
+    await render([React.createElement("title", { key: "outer" }, "Outer"), TAGS[0]]);
+    assertEquals(dom.window.document.title, "Layout");
+    assertEquals(counts(), [2, 0]);
   });
 
   it("waits for the layout when React first adds a stylesheet", async () => {

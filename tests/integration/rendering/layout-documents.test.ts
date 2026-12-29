@@ -277,6 +277,20 @@ describe("a layout that renders its own document", () => {
       assertEquals(script.trimEnd().endsWith("</script>"), true);
     });
 
+    it("keeps every copy of a repeated tag, with the inner title first", async () => {
+      const viewport = (content: string) => `<meta name="viewport" content="${content}"/>`;
+      const html = await render(
+        page(`<title>Outer</title>${viewport("a")}<title>Inner</title>${viewport("b")}`),
+        overrides,
+      );
+      const titles = [...html.matchAll(/<title[^>]*>([^<]*)/g)].map((match) => match[1]);
+      assertEquals(titles, ["Inner", "Outer"]);
+      assertEquals([...html.matchAll(/name="viewport" content="(.)"/g)].map((m) => m[1]), [
+        "a",
+        "b",
+      ]);
+    });
+
     it("gets the script only if the browser renders its head", async () => {
       const releaseAssetManifest = {
         routes: {},

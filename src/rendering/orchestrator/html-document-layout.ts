@@ -22,6 +22,8 @@ export interface LayoutDocument {
   readonly htmlTag: string;
   readonly bodyTag: string;
   readonly headContent: string;
+  /** The same with every copy of a repeated tag, which React takes over one by one. */
+  readonly browserHeadContent: string;
   readonly bodyContent: string;
   readonly title: string | undefined;
   /** The root layout is part of the page that starts in the browser. */
@@ -87,8 +89,15 @@ export function readLayoutDocument(content: string): LayoutDocument | undefined 
   const isCharset = ({ tagName, attributes }: typeof headElements[number]) =>
     tagName === "meta" && attributes.charset !== undefined;
   const headStart = headTag?.end ?? htmlTag.end;
-  let headContent = "";
-  let index = headStart;
+  const headContentWithout = (removed: typeof headElements) => {
+    let content = "";
+    let index = headStart;
+    for (const { start, end } of removed) {
+      content += html.slice(index, start);
+      index = end;
+    }
+    return content + html.slice(index, headEnd);
+  };
   // An inner layout replaces the tags of an outer one that a page has only once.
   const isReplaced = (element: typeof headElements[number], position: number) =>
     element.tagName !== "script" &&
@@ -98,22 +107,21 @@ export function readLayoutDocument(content: string): LayoutDocument | undefined 
   const kept = headElements.filter((element, position) =>
     !isCharset(element) && !isReplaced(element, position)
   );
-  // The framework declares the encoding itself, as the first element.
-  for (const { start, end } of headElements.filter((element) => !kept.includes(element))) {
-    headContent += html.slice(index, start);
-    index = end;
-  }
-  headContent += html.slice(index, headEnd);
 
   const title = kept.find(({ tagName }) => tagName === "title");
-  const titleText = title && html.slice(title.start, title.end)
+  const titleTag = title ? html.slice(title.start, title.end) : "";
+  const titleText = titleTag
     .replace(/^<title(?:[^>"']|"[^"]*"|'[^']*')*>/i, "").replace(/<\/title[^>]*>$/i, "");
   return {
     htmlTag: html.slice(htmlTag.start, htmlTag.end),
     bodyTag: html.slice(bodyTag.start, bodyTag.end),
-    headContent,
+    // The framework declares the encoding itself, as the first element.
+    headContent: headContentWithout(headElements.filter((element) => !kept.includes(element))),
+    // A browser shows the first title.
+    browserHeadContent: titleTag +
+      headContentWithout(headElements.filter((element) => isCharset(element) || element === title)),
     bodyContent: islandTag + html.slice(bodyTag.end, bodyEnd) + (islandTag && "</div>"),
-    title: titleText && decodeAttribute(titleText),
+    title: title && decodeAttribute(titleText),
     isIsland: islandTag !== "",
     head: describeAuthoredHead(kept),
   };

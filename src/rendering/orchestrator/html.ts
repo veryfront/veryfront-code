@@ -723,7 +723,16 @@ export class HTMLGenerator {
     );
 
     if (layoutDocument) {
-      const merged = mergeLayoutDocument({ start, end }, layoutDocument);
+      const startsInBrowser = await this.startsDocumentInBrowser(
+        layoutDocument,
+        context,
+        htmlOptions,
+      );
+      const { headContent, browserHeadContent } = layoutDocument;
+      const merged = mergeLayoutDocument({ start, end }, {
+        ...layoutDocument,
+        headContent: startsInBrowser ? browserHeadContent : headContent,
+      });
       const document = applyHeadToDocument(merged.start, {
         template: "",
         metadata: { ...metadata, scripts: [] },
@@ -732,11 +741,6 @@ export class HTMLGenerator {
         adoptAuthoredTags: true,
         followsFrameworkHead: true,
       });
-      const startsInBrowser = await this.startsDocumentInBrowser(
-        layoutDocument,
-        context,
-        htmlOptions,
-      );
       return {
         start: applyExplicitThemeToDocument(
           startsInBrowser
