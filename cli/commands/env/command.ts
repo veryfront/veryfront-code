@@ -41,9 +41,14 @@ const getEnvironmentListArgsSchema = defineSchema((v) =>
   v.object({
     name: v.string().min(1).optional(),
     search: v.string().min(1).optional(),
+    private: v.boolean().optional(),
+    public: v.boolean().optional(),
     projectReference: v.string().min(1).optional(),
     projectDir: v.string().optional(),
-  })
+  }).refine(
+    (value) => !(value.private && value.public),
+    "Use either --private or --public, not both",
+  )
 );
 
 export type EnvironmentListOptions = InferSchema<ReturnType<typeof getEnvironmentListArgsSchema>>;
@@ -51,6 +56,8 @@ export type EnvironmentListOptions = InferSchema<ReturnType<typeof getEnvironmen
 export const parseEnvironmentListArgs = createArgParser(lazySchema(getEnvironmentListArgsSchema), {
   name: { keys: ["name"], type: "string" },
   search: { keys: ["search"], type: "string" },
+  private: { keys: ["private"], type: "boolean" },
+  public: { keys: ["public"], type: "boolean" },
   projectReference: CommonArgs.projectSlug,
   projectDir: CommonArgs.projectDir,
 }, { rejectUnknown: true });
@@ -135,6 +142,7 @@ export async function listEnvironments(
 ): Promise<WireEnvironment[]> {
   const { targetConfig, projectReference } = await resolveEnvironmentTarget(options, dependencies);
   const client = (dependencies.createListClient ?? createApiClient)(targetConfig);
+  const isProtected = options.private ? true : options.public ? false : undefined;
   const environments: WireEnvironment[] = [];
   for await (
     const environment of readEnvironments(
@@ -143,10 +151,12 @@ export async function listEnvironments(
       options.name,
       undefined,
       options.search,
+      isProtected,
     )
   ) {
     // Older APIs can ignore the name filter.
     if (options.name !== undefined && environment.name !== options.name) continue;
+    if (isProtected !== undefined && environment.protected !== isProtected) continue;
     environments.push(environment);
   }
   return environments;

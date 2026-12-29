@@ -25,6 +25,14 @@ export const envHelp: CommandHelp = {
       description: "Filter the list by exact environment name",
     },
     {
+      flag: "--private",
+      description: "List only private (protected) environments",
+    },
+    {
+      flag: "--public",
+      description: "List only public (unprotected) environments",
+    },
+    {
       flag: "-p, --project <ref>",
       description: "Project slug or ID (default: the configured project)",
     },
@@ -41,6 +49,7 @@ export const envHelp: CommandHelp = {
     "veryfront env list",
     "veryfront env list --name preview",
     "veryfront env list --search prev",
+    "veryfront env list --public",
     "veryfront env list --project my-app --json",
     "veryfront env vars --env preview",
     "veryfront env vars --env preview --json",
@@ -54,6 +63,7 @@ export const envHelp: CommandHelp = {
     "Requires VERYFRONT_API_KEY or an authenticated Veryfront login",
     "Search requires a server that supports the environment search parameter; matching domains can be omitted from the response",
     "Search is a nonempty literal substring of the name or an attached domain; --search and --name intersect",
+    "--private and --public are mutually exclusive and intersect with --name and --search",
     "List shows the name, environment ID, hostname if assigned, and active release ID",
     'Vars shows each variable key, "no value" when it has none, and its last update time. Values are never printed',
     'With --keys, vars reads only the named keys and prints each absent key as "missing". JSON includes variables and missing arrays. More than 100 keys are refused before any request',

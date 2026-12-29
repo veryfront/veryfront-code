@@ -223,6 +223,51 @@ describe("veryfront env list", () => {
     }
   });
 
+  for (
+    const [flag, value, kept] of [
+      ["--private", "true", "env-2"],
+      ["--public", "false", "env-1"],
+    ] as const
+  ) {
+    it(`sends protected=${value} on both pages for ${flag} with --search`, async () => {
+      setJsonMode(false);
+      const { calls, listDependencies } = mockList(environments);
+      const output = await captureConsole(() =>
+        handleEnvCommand(
+          parseCliArgs(["env", "list", flag, "--search", "o"]),
+          listDependencies,
+        )
+      );
+      const params = { limit: "100", search: "o", protected: value };
+      assertEquals(calls.slice(2), [
+        { path: "/projects/linked-id/environments", params },
+        { path: "/projects/linked-id/environments", params: { ...params, cursor: "env-1" } },
+      ]);
+      // An API that ignores the filter still yields only the requested kind.
+      assertEquals(output.stdout.length, 1);
+      assertStringIncludes(output.stdout[0] ?? "", kept);
+    });
+  }
+
+  it("omits protected when neither --private nor --public is given", async () => {
+    const { calls, listDependencies } = mockList(environments);
+    await captureConsole(() => handleEnvCommand(parseCliArgs(["env", "list"]), listDependencies));
+    assertEquals(calls.at(-1), {
+      path: "/projects/linked-id/environments",
+      params: { limit: "100", cursor: "env-1" },
+    });
+  });
+
+  it("refuses --private with --public as a usage error before config or HTTP", async () => {
+    const { calls, listDependencies } = mockList(environments);
+    const error = await assertRejects(() =>
+      handleEnvCommand(parseCliArgs(["env", "list", "--private", "--public"]), listDependencies)
+    );
+    assertEquals((error as { exitCode?: number }).exitCode, 2);
+    assertStringIncludes(String(error), "Use either --private or --public, not both");
+    assertEquals(calls, []);
+  });
+
   it("prints each environment ID after its name across both pages", async () => {
     setJsonMode(false);
     const { calls, listDependencies } = mockList(environments);
