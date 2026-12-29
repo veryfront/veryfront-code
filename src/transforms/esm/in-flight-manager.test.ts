@@ -913,6 +913,41 @@ describe("transforms/esm/in-flight-manager", () => {
       }
     });
 
+    it("does not load warm bundle contents inside the project throttle window", async () => {
+      const map = new Map<string, number>();
+      const { backend } = recordingBackend();
+      __setDistributedCacheAccessorForTests(() => Promise.resolve(backend));
+      let reads = 0;
+      try {
+        await runWithCacheKeyContext(
+          { projectId: "alpha", mode: "preview", versionId: "main" },
+          async () => {
+            map.set(JSON.stringify(["alpha", "hash-warm"]), Date.now());
+            refreshDistributedCacheAsync(
+              "hash-warm",
+              () => {
+                reads++;
+                return Promise.resolve({ code: "export {};", hints: [] });
+              },
+              "/tmp/cache",
+              "https://esm.sh/a",
+              identityMetadata,
+              () => map,
+            );
+            refresh("hash-control", map);
+            await waitFor(() => [...map.keys()].some((key) => key.includes("hash-control")), {
+              timeout: 3000,
+              interval: 10,
+            });
+            assertEquals(reads, 0);
+          },
+        );
+      } finally {
+        await flushHttpBundleCacheWrites();
+        __setDistributedCacheAccessorForTests(null);
+      }
+    });
+
     it("does not repeat a refresh that happened inside the throttle window", async () => {
       const { backend, entries } = recordingBackend();
       __setDistributedCacheAccessorForTests(() => Promise.resolve(backend));

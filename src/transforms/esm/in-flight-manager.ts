@@ -469,7 +469,7 @@ export async function waitForInFlightFetch(
  */
 export function refreshDistributedCacheAsync(
   hash: string,
-  code: string,
+  code: string | (() => Promise<{ code: string; hints: string[] } | null>),
   _cacheDir: string,
   normalizedUrl: string,
   identityMetadata: HttpCacheIdentityMetadata,
@@ -487,13 +487,15 @@ export function refreshDistributedCacheAsync(
 
     if (needsRefresh) {
       try {
+        const bundle = typeof code === "string" ? { code, hints } : await code();
+        if (!bundle) return;
         await httpBundleCache.setCode(
           hashStr,
-          asLocalModuleCode(code),
+          asLocalModuleCode(bundle.code),
           normalizedUrl,
           HTTP_MODULE_DISTRIBUTED_TTL_SEC,
           identityMetadata,
-          hints,
+          bundle.hints,
         );
         getLastDistributedRefresh().set(refreshKey, now);
         logger.debug("Refreshed distributed cache TTL", { hash });
