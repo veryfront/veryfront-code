@@ -71,6 +71,9 @@ import { copyFixedUint8ArrayWithinLimit } from "../file-system-capabilities.ts";
 
 const logger = baseLogger.component("api");
 
+// Project metadata is on the request initialization path. Keep a stalled
+// upstream from consuming the general 30-second budget on every retry.
+const PROJECT_READ_TIMEOUT_MS = 5_000;
 const DEFAULT_PAGE_LIMIT = 100;
 // The API takes larger pages for listings without content. A fresh credential
 // lists a branch as metadata, so this keeps that listing to one request for
@@ -613,7 +616,10 @@ export class VeryfrontAPIOperations {
   }
 
   async getProject(projectRef: string, signal?: AbortSignal): Promise<Project> {
-    const raw = await this.request(`/projects/${encodeURIComponent(projectRef)}`, { signal });
+    const raw = await this.request(`/projects/${encodeURIComponent(projectRef)}`, {
+      signal,
+      timeoutMs: PROJECT_READ_TIMEOUT_MS,
+    });
     return getProjectSchema().parse(raw);
   }
 
@@ -1102,7 +1108,10 @@ export class VeryfrontAPIOperations {
         logger.debug("lookupProjectByDomain", { domain });
 
         try {
-          const raw = await this.request(url, { signal: options.signal });
+          const raw = await this.request(url, {
+            signal: options.signal,
+            timeoutMs: PROJECT_READ_TIMEOUT_MS,
+          });
           const project = getProjectWithEnvironmentsSchema().parse(raw);
 
           const matchingEnv = project.environments?.find((env) =>

@@ -656,6 +656,74 @@ describe("veryfront env vars", () => {
     ]);
   });
 
+  it("requests newest-first sorting on every variable page and preserves API order", async () => {
+    setJsonMode(false);
+    const { calls, deps } = mockVars([...variables].reverse());
+    const output = await captureConsole(() =>
+      handleEnvCommand(
+        parseCliArgs(["env", "vars", "--env", "preview", "--sort", "updated"]),
+        deps,
+      )
+    );
+    assertEquals(output, {
+      stdout: ["EMPTY  no value  2026-12-03T00:00:00Z", "API_URL  2026-12-02T00:00:00Z"],
+      stderr: [],
+    });
+    assertEquals(calls, [
+      { path: "/projects/my-project/environments", params: { limit: "100", name: "preview" } },
+      {
+        path: "/projects/my-project/environments/env-9/variables",
+        params: { limit: "100", sort_by: "updated_at", sort_order: "desc" },
+      },
+      {
+        path: "/projects/my-project/environments/env-9/variables",
+        params: { limit: "100", cursor: "c1", sort_by: "updated_at", sort_order: "desc" },
+      },
+    ]);
+  });
+
+  it("keeps the default request for explicit key sorting", async () => {
+    setJsonMode(false);
+    const { calls, deps } = mockVars(variables);
+    await captureConsole(() =>
+      handleEnvCommand(parseCliArgs(["env", "vars", "--env", "preview", "--sort", "key"]), deps)
+    );
+    assertEquals(calls.slice(1), [
+      { path: "/projects/my-project/environments/env-9/variables", params: { limit: "100" } },
+      {
+        path: "/projects/my-project/environments/env-9/variables",
+        params: { limit: "100", cursor: "c1" },
+      },
+    ]);
+  });
+
+  it("rejects invalid sorting and sorting with keys before resolving config or sending requests", async () => {
+    for (
+      const flags of [
+        ["--sort", "updated", "--keys", "A"],
+        ["--sort", "key", "--keys", "A"],
+        ["--sort", "other"],
+        ["--sort"],
+      ]
+    ) {
+      const { calls, deps } = mockVars(variables);
+      let resolved = false;
+      deps.resolveConfig = () => {
+        resolved = true;
+        throw new Error("Unexpected config resolution");
+      };
+      const error = await assertRejects(() =>
+        handleEnvCommand(parseCliArgs(["env", "vars", "--env", "preview", ...flags]), deps)
+      );
+      assertEquals((error as { exitCode?: number }).exitCode, 2);
+      if (flags.includes("--keys")) {
+        assertStringIncludes(String(error), "Choose either --sort or --keys");
+      }
+      assertEquals(resolved, false);
+      assertEquals(calls, []);
+    }
+  });
+
   it("returns the masked rows in the JSON envelope", async () => {
     const { deps } = mockVars(variables);
     setJsonMode(true);

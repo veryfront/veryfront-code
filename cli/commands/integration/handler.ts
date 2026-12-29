@@ -12,6 +12,7 @@ import {
   createIntegrationErrorContext,
   IntegrationApiError,
   type IntegrationCatalogEntry,
+  type IntegrationClient,
   type IntegrationClientConnection,
   type IntegrationClientTool,
   type IntegrationDetails,
@@ -117,7 +118,7 @@ function outputSetupSteps(guide: IntegrationDetails["setup_guide"] | undefined):
   }
 }
 
-function outputIntegrationDetails(details: IntegrationDetails, slug: string | undefined): void {
+function outputIntegrationDetails(details: IntegrationDetails, client: IntegrationClient): void {
   const name = line(details.name);
   const description = typeof details.description === "string" ? line(details.description) : "";
   console.log(description ? `${name} - ${description}` : name);
@@ -132,8 +133,11 @@ function outputIntegrationDetails(details: IntegrationDetails, slug: string | un
     if (names.length) console.log(`Environment variables: ${names.join(", ")}`);
   }
   const count = Array.isArray(details.tools) ? details.tools.length : 0;
-  const project = projectFlag(slug);
+  const project = projectFlag(client.project?.slug);
   console.log(`Tools: ${count}. Run veryfront integration tools ${name}${project} to list tools.`);
+  if (details.credential_requirement?.mode === "oauth_connection") {
+    console.log(`Connect: ${connectCommand(client, name)}`);
+  }
 }
 
 interface StatusOutput {
@@ -401,7 +405,7 @@ export async function handleIntegrationCommand(
       }
       if (listing.next_step) console.log(listing.next_step);
     } else if (options.subcommand === "get") {
-      outputIntegrationDetails(result as IntegrationDetails, client.project?.slug);
+      outputIntegrationDetails(result as IntegrationDetails, client);
     } else if (options.subcommand === "call") console.log(formatIntegrationCallOutput(result));
     else console.log(JSON.stringify(result, null, 2));
   } catch (error) {

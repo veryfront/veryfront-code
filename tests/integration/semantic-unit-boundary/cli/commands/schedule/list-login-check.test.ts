@@ -454,8 +454,8 @@ describe("schedule and webhook listings skip the linked-login check", () => {
       );
       assertEquals(data.errors, []);
       assertEquals(requests, [
-        "GET /projects/linked-project/schedules",
-        `GET /projects/linked-project/schedules?cursor=${daily.id}`,
+        "GET /projects/linked-project/schedules?runtime_target_kind=main_branch&limit=200",
+        `GET /projects/linked-project/schedules?runtime_target_kind=main_branch&limit=200&cursor=${daily.id}`,
       ]);
 
       setJsonMode(false);

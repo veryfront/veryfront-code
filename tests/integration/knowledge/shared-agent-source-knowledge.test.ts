@@ -56,6 +56,7 @@ async function search(
       authorization: new Headers(init?.headers).get("Authorization"),
     });
     if (url.pathname === SOURCE_RELEASE_FILES) {
+      assertEquals(url.searchParams.get("pattern"), "knowledge/**.md");
       return Promise.resolve(listing([
         knowledgeFile("knowledge/returns-policy.md", "Returns policy", "Returns within 45 days."),
         knowledgeFile("knowledge/internal-pricing.md", "Internal pricing", "Returns margin notes."),

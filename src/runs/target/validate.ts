@@ -4,26 +4,13 @@
  * result is typed as the contract's component.
  */
 import type { components } from "../contract/runs-api.generated.ts";
-import { RUNS_RESPONSE_SCHEMAS } from "../contract/runs-response-schemas.generated.ts";
+import {
+  type GeneratedRunsResponseSchemaName,
+  RUNS_RESPONSE_SCHEMAS,
+} from "../contract/runs-response-schemas.generated.ts";
 
 /** Contract components that `validateRunsResponse` checks. */
-export type RunsResponseSchemaName =
-  | "Run"
-  | "ListRunsResponse"
-  | "RunStreamFrame"
-  | "RunEvent"
-  | "ListRunEventsResponse"
-  | "TargetRunEventsResponse"
-  | "TargetRunEvent"
-  | "ExactRunEvent"
-  | "ExactRunEventsResponse"
-  | "RunEventSnapshot"
-  | "RunEventSummary"
-  | "ListRunEventTypesResponse"
-  | "RunWait"
-  | "InputRequest"
-  | "ListInputRequestsResponse"
-  | "InputResponse";
+export type RunsResponseSchemaName = GeneratedRunsResponseSchemaName;
 
 /** The contract type of a validated response. */
 export type RunsResponseOf<N extends RunsResponseSchemaName> = components["schemas"][N];
