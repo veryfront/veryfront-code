@@ -23,6 +23,13 @@ import type { JsonValue } from "#veryfront/schemas/index.ts";
 const root = new URL("../../../", import.meta.url);
 const resolver = fileURLToPath(new URL("tests/node/resolver-sync.mjs", root));
 
+export function executorInstallationError(error: unknown, stderr: string): Error {
+  // Node's TAP reporter omits Error.cause and stderr can contain only loader warnings.
+  const reason = error instanceof Error ? error.message : String(error);
+  const details = stderr ? `\n${stderr}` : "";
+  return new Error(`Executor installation failed: ${reason}${details}`, { cause: error });
+}
+
 /** Register beside the fixed-port bootstrap tests so Deno file parallelism cannot race port 8081. */
 export function registerExecutorRuntimeEntrypointTests(): void {
   it("rejects missing first-party runtime contracts before reading an allocation key", async () => {
@@ -368,7 +375,7 @@ export function registerExecutorRuntimeEntrypointTests(): void {
           return;
         }
         const installed = await channel.request("runtime.install", input).catch((error) => {
-          throw new Error(`Executor installation failed: ${stderr}`, { cause: error });
+          throw executorInstallationError(error, stderr);
         });
         assertEquals(installed, { installed: true });
         if (httpClient) {
@@ -736,6 +743,8 @@ export function registerExecutorRuntimeEntrypointTests(): void {
             assertEquals(
               await channel.request("runtime.install", structuredClone(input), {
                 timeoutMs: 10000,
+              }).catch((error) => {
+                throw executorInstallationError(error, stderr);
               }),
               { installed: true },
             );

@@ -158,6 +158,116 @@ describe("schedule and webhook listings skip the linked-login check", () => {
   }
 
   for (const [command, list] of SCHEDULE_LISTINGS) {
+    it(`${command} reports only failures newer than the last success and preserves JSON fields`, async () => {
+      const failureAt = "2026-12-28T08:00:00Z";
+      const cases = [
+        {
+          id: "failed",
+          fields: {
+            last_failure_at: failureAt,
+            last_failure_code: "timeout",
+            last_successful_at: "2026-12-27T08:00:00Z",
+          },
+          suffix: `, last failure: ${failureAt} (timeout)`,
+        },
+        {
+          id: "never-succeeded",
+          fields: {
+            last_failure_at: failureAt,
+            last_failure_code: "timeout",
+            last_successful_at: null,
+          },
+          suffix: `, last failure: ${failureAt} (timeout)`,
+        },
+        {
+          id: "recovered",
+          fields: {
+            last_failure_at: failureAt,
+            last_failure_code: "timeout",
+            last_successful_at: "2026-12-29T08:00:00Z",
+          },
+          suffix: "",
+        },
+        {
+          id: "equal",
+          fields: {
+            last_failure_at: failureAt,
+            last_failure_code: "timeout",
+            last_successful_at: failureAt,
+          },
+          suffix: "",
+        },
+        {
+          id: "no-failure",
+          fields: { last_failure_at: null, last_failure_code: null, last_successful_at: null },
+          suffix: "",
+        },
+        { id: "omitted", fields: {}, suffix: "" },
+        {
+          id: "invalid",
+          fields: { last_failure_at: 123, last_failure_code: {}, last_successful_at: [] },
+          suffix: "",
+        },
+        {
+          id: "invalid-time",
+          fields: { last_failure_at: "not-a-date", last_failure_code: "timeout" },
+          suffix: "",
+        },
+        {
+          id: "no-code",
+          fields: { last_failure_at: failureAt },
+          suffix: `, last failure: ${failureAt}`,
+        },
+        {
+          id: "sanitize",
+          fields: { last_failure_at: failureAt, last_failure_code: "upstream\nfailed" },
+          suffix: `, last failure: ${failureAt} (upstream failed)`,
+        },
+        {
+          id: "offset",
+          fields: {
+            last_failure_at: "2026-12-28T09:00:00+02:00",
+            last_failure_code: "timeout",
+            last_successful_at: failureAt,
+          },
+          suffix: "",
+        },
+      ].sort((a, b) => a.id.localeCompare(b.id));
+      const dir = await linkedProject(cases.map(({ id }) => id));
+      const rows = cases.map(({ id, fields }) => ({ ...stored(id, "active"), ...fields }));
+      installMockFetch(
+        (() =>
+          Promise.resolve(
+            Response.json({ data: rows, page_info: { next: null } }),
+          )) as typeof fetch,
+      );
+      const lines: string[] = [];
+      cliLogger.info = (line) => lines.push(String(line));
+      await list(dir);
+      assertEquals(
+        lines,
+        cases.map(({ id, suffix }) => `${id} -> task:digest (0 8 * * *) [stored: active${suffix}]`),
+      );
+
+      const output: string[] = [];
+      setJsonMode(true);
+      console.log = (line) => output.push(line);
+      await list(dir);
+      const { data } = JSON.parse(output[0]!);
+      assertEquals(
+        data.items.map((item: { storedSchedule: unknown }) => item.storedSchedule),
+        rows.map((row) => {
+          const fields = Object.fromEntries(
+            Object.entries(row).filter(([key, value]) =>
+              ["last_failure_at", "last_failure_code", "last_successful_at"].includes(key) &&
+              (value === null || typeof value === "string")
+            ),
+          );
+          return { id: row.id, status: row.status, ...fields };
+        }),
+      );
+    });
+
     it(`${command} shows the timezone beside the cron only when set`, async () => {
       const dir = await linkedProject(["default-zone", "weekday"]);
       await Deno.writeTextFile(
