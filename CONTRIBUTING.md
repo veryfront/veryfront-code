@@ -538,10 +538,11 @@ Add `--compatible` only when no project has to change its application code:
 
 - **Compatible:** a new optional property, or a new field in a REST API response,
   even when its type is required. Only typed response fixtures in tests may need
-  the field. Say so in `--migration`.
+  the field. Say so in `--migration` and in the upgrade note: the release check
+  doesn't ask for a note on compatible approvals.
 - **Not compatible:** a removed or renamed response field, a changed type or
-  meaning, a field that can now be `null` or missing, or a new required request
-  field.
+  meaning, a field that can now be `null` or missing, a new enum value or union
+  member in an existing field, or a new required request field.
 
 One approval covers every change to the export. If the same change also contains
 an incompatible part, approve it without `--compatible`.

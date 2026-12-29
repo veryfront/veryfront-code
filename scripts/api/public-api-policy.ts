@@ -53,7 +53,7 @@ export interface PublicApiPolicy {
 export interface ApprovedBreaks {
   /** Why the break is needed. */
   reason: string;
-  /** What a project has to change. Use "None" for a compatible change. */
+  /** What a project has to change. Use "None" when nothing changes, typed test fixtures included. */
   migration: string;
   /**
    * `true` when application code does not have to change, for example when a
