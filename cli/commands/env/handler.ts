@@ -4,11 +4,14 @@ import { INVALID_ARGUMENT } from "veryfront/errors";
 import { createSuccessEnvelope, isJsonMode, outputJson } from "../../shared/json-output.ts";
 import { suggestCommand } from "../../shared/suggest.ts";
 import {
+  createEnvironment,
+  type EnvironmentCreateDependencies,
   type EnvironmentListDependencies,
   type EnvironmentTokenDependencies,
   listEnvironments,
   listEnvironmentVariables,
   mintEnvironmentAccessToken,
+  parseEnvironmentCreateArgs,
   parseEnvironmentListArgs,
   parseEnvironmentTokenArgs,
   parseEnvironmentVariablesArgs,
@@ -17,13 +20,16 @@ import { ENV_SUBCOMMANDS } from "./subcommands.ts";
 
 export async function handleEnvCommand(
   args: ParsedArgs,
-  dependencies: EnvironmentTokenDependencies & EnvironmentListDependencies = {},
+  dependencies:
+    & EnvironmentTokenDependencies
+    & EnvironmentListDependencies
+    & EnvironmentCreateDependencies = {},
 ): Promise<void> {
   const subcommand = args._[1];
   if (typeof subcommand !== "string" || subcommand.length === 0) {
     throw INVALID_ARGUMENT.create({
       detail:
-        "Environment subcommand is required. Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name>",
+        "Environment subcommand is required. Usage: veryfront env create <name> | veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name>",
     });
   }
   if (!ENV_SUBCOMMANDS.some((command) => command === subcommand)) {
@@ -31,8 +37,24 @@ export async function handleEnvCommand(
     throw INVALID_ARGUMENT.create({
       detail: `Unknown env subcommand: ${subcommand}. ` +
         (suggestion ? `Did you mean ${suggestion}? ` : "") +
-        "Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name>",
+        "Usage: veryfront env create <name> | veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name>",
     });
+  }
+
+  if (subcommand === "create") {
+    if (args._.length !== 3) {
+      throw INVALID_ARGUMENT.create({
+        detail: "Usage: veryfront env create <name> [--project <ref>]",
+      });
+    }
+    const options = parseArgsOrThrow(parseEnvironmentCreateArgs, "env create", args);
+    const environment = await createEnvironment(options, dependencies);
+    if (isJsonMode()) {
+      await outputJson(createSuccessEnvelope("env", { environment }));
+      return;
+    }
+    console.log(`${environment.name}  ${environment.id}`);
+    return;
   }
 
   if (subcommand === "list") {

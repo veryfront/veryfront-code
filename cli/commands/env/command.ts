@@ -1,3 +1,5 @@
+import { type ApiConfig, createApiConfig } from "#veryfront/api/client.ts";
+import { createRuntimeApi } from "#veryfront/api/runtime.generated.ts";
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import type { InferSchema } from "veryfront/extensions/schema";
 import { CommonArgs, createArgParser } from "#cli/shared/args";
@@ -236,5 +238,52 @@ export async function mintEnvironmentAccessToken(
   return controlPlane.createEnvironmentAccessToken({
     projectId: project.id,
     environmentName: options.environment,
+  });
+}
+
+const getEnvironmentCreateArgsSchema = defineSchema((v) =>
+  v.object({
+    name: v.string().min(1).refine((name) => name.trim().length > 0, "Provide an environment name"),
+    projectReference: v.string().min(1).optional(),
+    projectDir: v.string().optional(),
+  })
+);
+
+export const parseEnvironmentCreateArgs = createArgParser(
+  lazySchema(getEnvironmentCreateArgsSchema),
+  {
+    name: { keys: [], type: "string", positional: 1 },
+    projectReference: CommonArgs.projectSlug,
+    projectDir: CommonArgs.projectDir,
+  },
+  { rejectUnknown: true },
+);
+
+export interface EnvironmentCreateDependencies {
+  resolveConfig?: EnvironmentTokenDependencies["resolveConfig"];
+  createApiConfig?: (config: ResolvedConfig) => ApiConfig;
+}
+
+export async function createEnvironment(
+  options: InferSchema<ReturnType<typeof getEnvironmentCreateArgsSchema>>,
+  dependencies: EnvironmentCreateDependencies = {},
+) {
+  const { targetConfig, projectReference } = await resolveEnvironmentTarget(options, dependencies);
+  const config = dependencies.createApiConfig?.(targetConfig) ??
+    createApiConfig({ apiUrl: targetConfig.apiUrl, authToken: targetConfig.apiToken });
+  // Generate once per invocation so any replay of this request keeps the same key.
+  const idempotencyKey = `env-create:${crypto.randomUUID()}`;
+  const api = createRuntimeApi({
+    transport: {
+      request(path, init) {
+        const headers = new Headers(init?.headers);
+        headers.set("Idempotency-Key", idempotencyKey);
+        return config.transport.request(path, { ...init, headers });
+      },
+    },
+  });
+  return api.createEnvironment({
+    path: { project_reference: projectReference },
+    body: { name: options.name },
   });
 }
