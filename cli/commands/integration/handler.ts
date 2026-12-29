@@ -263,8 +263,10 @@ function unexpectedPositionals(subcommand: string, extras: ParsedArgs["_"]): str
   );
   const count = subcommand === "list" ? "no" : "one";
   const target = subcommand === "call" ? "canonical tool name" : "integration name";
-  return `Unexpected positional arguments: ${names.join(", ")}. ` +
-    `veryfront integration ${subcommand} takes ${count} ${target}. See veryfront integration --help.`;
+  // Guidance comes first: the CLI boundary redacts and truncates the detail, which only
+  // cuts the end, so user-supplied values go last.
+  return `veryfront integration ${subcommand} takes ${count} ${target}. ` +
+    `See veryfront integration --help. Unexpected positional arguments: ${names.join(", ")}.`;
 }
 
 export async function handleIntegrationCommand(
