@@ -114,7 +114,7 @@ describe("handleEnvCommand", () => {
       assertEquals(error.exitCode, 2);
       assertEquals(
         error.detail,
-        `Unknown env subcommand: ${subcommand}. ${suggestion}Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env vars get|set|rename ... | veryfront env delete <name> | veryfront env rename <name> <new-name>`,
+        `Unknown env subcommand: ${subcommand}. ${suggestion}Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env vars get|set|rename|delete ... | veryfront env delete <name> | veryfront env rename <name> <new-name>`,
       );
     });
   }
@@ -127,7 +127,7 @@ describe("handleEnvCommand", () => {
     assertStringIncludes(String(error), "Environment subcommand is required");
     assertStringIncludes(
       String(error),
-      "Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env vars get|set|rename ... | veryfront env delete <name> | veryfront env rename <name> <new-name>",
+      "Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env vars get|set|rename|delete ... | veryfront env delete <name> | veryfront env rename <name> <new-name>",
     );
     assertEquals((error as { exitCode?: number }).exitCode, 2);
   });
@@ -1335,7 +1335,7 @@ describe("veryfront env vars rename", () => {
   });
 
   it("documents rename in help and examples", () => {
-    assertEquals(envHelp.nestedSubcommands?.vars, ["get", "set", "rename"]);
+    assertEquals(envHelp.nestedSubcommands?.vars, ["get", "set", "rename", "delete"]);
     assertStringIncludes(envHelp.usage, "env vars rename <KEY> <NEW_KEY> --env <name>");
     assertEquals(
       envHelp.examples?.includes("veryfront env vars rename LOG_LEVEL APP_LOG_LEVEL --env preview"),

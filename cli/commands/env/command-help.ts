@@ -6,9 +6,9 @@ export const envHelp: CommandHelp = {
   category: "deploy",
   description: "List, rename or delete environments, manage variables, or mint a short-lived token",
   usage:
-    "veryfront env <list|token|vars> [options] | veryfront env delete <name> [options] | veryfront env rename <name> <new-name> [options] | veryfront env vars get <KEY> --env <name> [options] | veryfront env vars rename <KEY> <NEW_KEY> --env <name> [options]",
+    "veryfront env <list|token|vars> [options] | veryfront env delete <name> [options] | veryfront env rename <name> <new-name> [options] | veryfront env vars get <KEY> --env <name> [options] | veryfront env vars delete <KEY> --env <name> [options] | veryfront env vars rename <KEY> <NEW_KEY> --env <name> [options]",
   subcommands: ENV_SUBCOMMANDS,
-  nestedSubcommands: { vars: ["get", "set", "rename"] },
+  nestedSubcommands: { vars: ["get", "set", "rename", "delete"] },
   options: [
     {
       flag: "-e, --env, --environment <name>",
@@ -65,8 +65,8 @@ export const envHelp: CommandHelp = {
     },
     {
       flag: "-y, --yes",
-      subcommands: ["delete"],
-      description: "Confirm environment deletion without a prompt (delete only)",
+      subcommands: ["delete", "vars"],
+      description: "Confirm deletion without a prompt (delete and vars delete only)",
     },
     {
       flag: "-j, --json",
@@ -74,6 +74,8 @@ export const envHelp: CommandHelp = {
     },
   ],
   examples: [
+    "veryfront env vars delete LOG_LEVEL --env preview --yes",
+    "veryfront env vars delete LOG_LEVEL --env preview --project my-app --yes --json",
     "veryfront env rename qa qa-2",
     "veryfront env delete preview-2 --yes",
     "veryfront env delete preview-2 --project my-app --yes --json",
@@ -100,6 +102,8 @@ export const envHelp: CommandHelp = {
     "veryfront env token --env production --json",
   ],
   notes: [
+    "Vars delete removes one key and asks for confirmation. Use --yes in a non-interactive terminal or with --json",
+    "Deleting a key that is not set in the environment exits with an error",
     "Rename requires an exact, unique environment name",
     "Renaming preview, staging or production stops the matching hosted URLs from resolving",
     "Update --env <name> references in scripts after a rename",

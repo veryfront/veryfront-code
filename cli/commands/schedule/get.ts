@@ -77,6 +77,9 @@ export async function outputStoredSchedule(
     `${schedule.name} (${schedule.id})`,
     `Cron: ${schedule.cron}`,
     `Timezone: ${schedule.timezone}`,
+    ...("timezone_warning" in schedule && typeof schedule.timezone_warning === "string"
+      ? [`Timezone warning: ${schedule.timezone_warning}`]
+      : []),
     `Runtime target: ${runtime}`,
     `Concurrency: ${schedule.concurrency.policy}`,
     `Health: ${schedule.health_status.state}`,

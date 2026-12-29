@@ -59,6 +59,7 @@ const commands: Record<string, CommandLoader> = {
   "g": async () => (await import("./commands/generate/handler.ts")).handleGenerateCommand,
   "pull": async () => (await import("./commands/pull/index.ts")).handlePullCommand,
   "push": async () => (await import("./commands/push/index.ts")).handlePushCommand,
+  "api-keys": async () => (await import("./commands/api-keys/handler.ts")).handleApiKeysCommand,
   "project": async () => (await import("./commands/project/index.ts")).handleProjectCommand,
   "projects": async () => (await import("./commands/project/index.ts")).handleProjectCommand,
   "uploads": async () => (await import("./commands/uploads/index.ts")).handleUploadsCommand,

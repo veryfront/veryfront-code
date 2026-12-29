@@ -5,7 +5,7 @@ import { isInteractive } from "../../shared/interactive.ts";
 import { cliLogger, confirmPrompt } from "#cli/utils";
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import type { InferSchema } from "veryfront/extensions/schema";
-import { INVALID_ARGUMENT } from "veryfront/errors";
+import { API_CLIENT_ERROR, INVALID_ARGUMENT, RESOURCE_NOT_FOUND } from "veryfront/errors";
 import { createSuccessEnvelope, isJsonMode, outputJson } from "../../shared/json-output.ts";
 import { resolveEnvironmentTarget, resolveNamedEnvironment } from "./command.ts";
 
@@ -75,4 +75,92 @@ export async function deleteEnvironment(
     return;
   }
   console.log(`Deleted environment ${JSON.stringify(environment.name)} (${environment.id}).`);
+}
+
+const getEnvironmentVariableDeleteArgsSchema = defineSchema((v) =>
+  v.object({
+    environment: v.string().min(1),
+    key: v.string().min(1).refine(
+      (key) => key !== "." && key !== "..",
+      "Variable key must not be a URL dot segment",
+    ),
+    projectReference: v.string().min(1).optional(),
+    projectDir: v.string().optional(),
+    yes: v.boolean().default(false),
+  })
+);
+
+export const parseEnvironmentVariableDeleteArgs = createArgParser(
+  lazySchema(getEnvironmentVariableDeleteArgsSchema),
+  {
+    environment: CommonArgs.env,
+    key: { keys: [], type: "string", positional: 2 },
+    projectReference: CommonArgs.projectSlug,
+    projectDir: CommonArgs.projectDir,
+    yes: { keys: ["yes", "y"], type: "boolean" },
+  },
+  { rejectUnknown: true },
+);
+
+export async function deleteEnvironmentVariable(
+  options: InferSchema<ReturnType<typeof getEnvironmentVariableDeleteArgsSchema>>,
+  dependencies: EnvironmentDeleteDependencies = {},
+): Promise<void> {
+  if (!options.yes) {
+    if (isJsonMode() || !isInteractive() || !(dependencies.isTerminal ?? isStdinTerminal)()) {
+      throw INVALID_ARGUMENT.create({ detail: "Pass --yes to confirm variable deletion." });
+    }
+    const confirmed = await (dependencies.confirm ?? confirmPrompt)(
+      `Delete variable ${JSON.stringify(options.key)} from environment ${
+        JSON.stringify(options.environment)
+      }?`,
+      false,
+    );
+    if (!confirmed) {
+      cliLogger.info("Delete cancelled.");
+      return;
+    }
+  }
+  const { targetConfig, projectReference } = await resolveEnvironmentTarget(options, dependencies);
+  const client = (dependencies.createDeleteClient ?? createApiClient)(targetConfig);
+  const encodedProjectReference = encodeURIComponent(projectReference);
+  const environment = await resolveNamedEnvironment(
+    client,
+    encodedProjectReference,
+    options.environment,
+  );
+  let result: { ok: boolean };
+  try {
+    result = await client.delete<{ ok: boolean }>(
+      `/projects/${encodedProjectReference}/environments/${
+        encodeURIComponent(environment.id)
+      }/variables/${encodeURIComponent(options.key)}`,
+    );
+  } catch (error) {
+    if (error instanceof Error && (error as Error & { status?: number }).status === 404) {
+      throw RESOURCE_NOT_FOUND.create({
+        detail: `Variable ${JSON.stringify(options.key)} is not set in environment ${
+          JSON.stringify(options.environment)
+        }.`,
+      });
+    }
+    throw error;
+  }
+  if (result?.ok !== true) {
+    throw API_CLIENT_ERROR.create({ detail: "The API did not confirm variable deletion." });
+  }
+  if (isJsonMode()) {
+    await outputJson(createSuccessEnvelope("env", {
+      action: "delete",
+      key: options.key,
+      environment: options.environment,
+      ok: true,
+    }));
+    return;
+  }
+  console.log(
+    `Deleted variable ${JSON.stringify(options.key)} from environment ${
+      JSON.stringify(options.environment)
+    }.`,
+  );
 }

@@ -44,6 +44,14 @@ describe("command-help", () => {
       assertStringIncludes(output, "veryfront env vars --env preview --sort updated");
     });
 
+    it("renders variable deletion syntax, confirmation and examples", () => {
+      const output = captureConsoleLog(() => showCommandHelp("env"));
+      assertStringIncludes(output, "veryfront env vars delete <KEY> --env <name>");
+      assertStringIncludes(output, "veryfront env vars delete LOG_LEVEL --env preview --yes");
+      assertStringIncludes(output, "--yes --json");
+      assertStringIncludes(output, "non-interactive terminal");
+    });
+
     it("renders environment deletion examples and confirmation requirements", () => {
       const output = captureConsoleLog(() => showCommandHelp("env"));
       assertStringIncludes(output, "veryfront env delete preview-2 --yes");

@@ -15,8 +15,8 @@ import type {
   RunEventAppend,
 } from "#veryfront/agent/hosted/run-credential-egress-client.ts";
 import { startRequestTiming } from "#veryfront/platform/compat/http/request-timing.ts";
-import { getBaseLogger, serverLogger } from "#veryfront/utils";
-import { addActiveSpanEvent } from "#veryfront/observability/tracing/otlp-setup.ts";
+import { getBaseLogger } from "#veryfront/utils";
+import { recordOperatorFailureCode } from "#veryfront/observability/operator-failure-code.ts";
 import { createVeryfrontApiOriginBoundOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
 import { ORCHESTRATION_ERROR } from "#veryfront/errors";
 import {
@@ -164,23 +164,6 @@ export async function cancelAcknowledgementBody({ body }: RunEgressReply): Promi
 
 const REJECTION_BODY_MAX_BYTES = 4096;
 const REJECTION_CODE_PATTERN = /^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/;
-// Platform error codes are upper snake case with at least two words. Requiring the underscore keeps
-// out single-token secrets that happen to be upper case, such as a cloud access key id.
-const OPERATOR_ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/;
-const OPERATOR_ERROR_CODE_MAX_LENGTH = 64;
-
-/**
- * Whether an error code may go to operator logs and traces.
- *
- * It checks the shape of the value, not whether it is secret. Lower case, hyphens, dots, colons
- * and slashes are refused, which keeps out host:port values, connection strings and the common
- * API key and token formats, but an upper snake case secret would still pass. It only gates the
- * server-side record. Callers never see the code.
- */
-function isOperatorErrorCode(value: unknown): value is string {
-  return typeof value === "string" && value.length <= OPERATOR_ERROR_CODE_MAX_LENGTH &&
-    testPrivateRegExp(OPERATOR_ERROR_CODE_PATTERN, value);
-}
 
 /**
  * Read the machine code of a rejected append, then release the body.
@@ -232,9 +215,8 @@ export async function readRejectionCode(reply: RunEgressReply): Promise<string |
  * span. A value that fails the check is dropped, never logged.
  */
 export function recordGenericObservationFailureCode(code: unknown): void {
-  if (!isOperatorErrorCode(code)) return;
-  serverLogger.warn("[project-run-execute] Observed run failure reported as a generic failure", {
-    errorCode: code,
+  recordOperatorFailureCode(code, {
+    logMessage: "[project-run-execute] Observed run failure reported as a generic failure",
+    spanEvent: "project_run.observation_failure",
   });
-  addActiveSpanEvent("project_run.observation_failure", { "error.code": code });
 }
