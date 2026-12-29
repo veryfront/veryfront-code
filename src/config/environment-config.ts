@@ -1,5 +1,6 @@
+import { deriveApiBaseUrl } from "./api-base-url.ts";
 import { privateTextTrim } from "#veryfront/security/private-text.ts";
-import { replacePrivateRegExp, testPrivateRegExp } from "#veryfront/security/private-regexp.ts";
+import { testPrivateRegExp } from "#veryfront/security/private-regexp.ts";
 import {
   getEnv,
   getHostEnv,
@@ -171,6 +172,8 @@ function readEnvSnapshot(
   const portOverride = parseBoundedIntegerValue(readEnv("PORT"), MIN_PORT, MAX_PORT);
 
   const apiUrl = readEnv("VERYFRONT_API_URL") || undefined;
+  let apiBaseUrl = readEnv("VERYFRONT_API_BASE_URL");
+  if (!apiBaseUrl) apiBaseUrl = deriveApiBaseUrl(apiUrl);
 
   return {
     nodeEnv,
@@ -183,9 +186,7 @@ function readEnvSnapshot(
     denoTesting: readEnv("DENO_TESTING") === "1",
     perfEnabled: readEnv("VERYFRONT_PERF") === "1",
 
-    apiBaseUrl: readEnv("VERYFRONT_API_BASE_URL") ||
-      (apiUrl === undefined ? undefined : replacePrivateRegExp(/\/graphql/, apiUrl, "/api")) ||
-      DEFAULTS.apiBaseUrl,
+    apiBaseUrl: apiBaseUrl ?? DEFAULTS.apiBaseUrl,
     publicApiBaseUrl: readEnv("VERYFRONT_PUBLIC_API_BASE_URL") ||
       DEFAULTS.apiBaseUrl,
     apiUrl,

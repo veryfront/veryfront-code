@@ -32,6 +32,10 @@ export function createSourceReleaseKnowledgeLister(
     client.setRequestToken(authToken);
     client.setProjectSlug(projectSlug);
     client.setContext({ type: "release", version: releaseId });
-    return await client.listAllFiles({ path: "knowledge/", sortBy: "path", sortOrder: "asc" });
+    return await client.listAllFiles({
+      pattern: "knowledge/**.md",
+      sortBy: "path",
+      sortOrder: "asc",
+    });
   };
 }

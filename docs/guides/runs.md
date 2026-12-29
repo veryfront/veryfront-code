@@ -65,6 +65,22 @@ The validator uses the pinned generated contract for runs, list pages, waits,
 event history, and input requests. It returns validation issues with JSON Pointer
 paths when a response fails the contract.
 
+For `POST /runs`, including retries, use `CreateRunResult`. You get a
+`CreatedRun` when you can read the run. Otherwise, you get a
+`RunCreationReceipt` with only the run UUID and status. Use `id` on a full run
+and `run_id` on a receipt to look up the run by UUID.
+
+```ts
+import { type RunsResponseOf, validateRunsResponse } from "veryfront/runs/contract";
+
+function admittedRunId(body: unknown): string {
+  const result = validateRunsResponse("CreateRunResult", body);
+  if (!result.ok) throw new Error("Invalid run admission response");
+  const run: RunsResponseOf<"CreateRunResult"> = result.value;
+  return "id" in run ? run.id : run.run_id;
+}
+```
+
 ## Create a task run
 
 ```ts

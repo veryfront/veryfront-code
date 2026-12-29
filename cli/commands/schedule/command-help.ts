@@ -15,7 +15,7 @@ export const scheduleHelp: CommandHelp = {
     },
     {
       flag: "--cursor <value>",
-      description: "Read the next page of agent runs using the previous page cursor (runs only)",
+      description: "Read the next page of runs using the previous page cursor (runs only)",
     },
     {
       flag: "--remote",
@@ -46,7 +46,7 @@ export const scheduleHelp: CommandHelp = {
   notes: [
     "Listings show the schedule timezone after the cron expression when the definition sets one.",
     "Use get <id> with a stored schedule UUID or a main-branch source ID. JSON data contains the original schedule returned by the API.",
-    "Use runs <source-id> to read one page of recent agent runs (start time, status, run ID). Workflow and task runs may not appear. JSON data contains the original REST page and its next cursor. Pass that cursor with --cursor <value> to read the next page.",
+    "Use runs <source-id> to read one page of recent agent, task, and workflow runs (start time, status, run ID). JSON data contains the original REST page and its next cursor. Pass that cursor with --cursor <value> to read the next page.",
     "After runs, pause, resume, or delete, pass the source ID of a stored main-branch schedule as a positional argument.",
     "Deletion runs in the background. Pass --yes with --json or when no prompt is available.",
     "Listings show the stored schedule status and health on the main branch when available.",

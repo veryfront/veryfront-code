@@ -13,6 +13,46 @@ import {
 } from "./command.ts";
 
 describe("Completions Command", () => {
+  describe("integration file arguments", () => {
+    it("completes files before falling back to flags in bash", () => {
+      const branch = /integration\)(.*?) ;;/s.exec(generateBashCompletions())?.[1] ?? "";
+      const afterFlag =
+        branch.split('if [[ "${COMP_WORDS[COMP_CWORD-1]}" == --args-file ]]; then')[1] ?? "";
+      const action = afterFlag.split("fi\n")[0]!;
+      assertStringIncludes(action, 'compgen -f -- "${cur}"');
+      assertStringIncludes(action, 'COMPREPLY+=("$file")');
+      assertStringIncludes(action, "return");
+      assertStringIncludes(afterFlag, 'compgen -W "$subcommands');
+    });
+
+    it("declares a file action for --args-file in zsh", () => {
+      const branch = /integration\)(.*?) ;;/s.exec(generateZshCompletions())?.[1] ?? "";
+      assertMatch(branch, /--args-file\[[^\]\n]*\]:args-file:_files/);
+    });
+
+    it("requires a file argument for --args-file in fish", () => {
+      assertStringIncludes(
+        generateFishCompletions(),
+        "-n '__fish_seen_subcommand_from integration' -l 'args-file' -r -F",
+      );
+    });
+
+    it("derives file completion from the path placeholder", () => {
+      const option = integrationHelp.options!.find((option) =>
+        option.flag === "--args-file <path>"
+      )!;
+      const original = option.flag;
+      try {
+        option.flag = "--input-file <path>";
+        assertStringIncludes(generateBashCompletions(), "== --input-file ]]");
+        assertMatch(generateZshCompletions(), /--input-file\[[^\]\n]*\]:input-file:_files/);
+        assertStringIncludes(generateFishCompletions(), "-l 'input-file' -r -F");
+      } finally {
+        option.flag = original;
+      }
+    });
+  });
+
   describe("integration scope values", () => {
     it("offers only the declared values after --scope in bash", () => {
       const script = generateBashCompletions();
