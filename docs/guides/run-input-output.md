@@ -154,7 +154,8 @@ to compile fails the run before the model is called. A missing compiler or a com
 `OUTPUT_VALIDATION_FAILED` with `error.details.reason: "schema_uncompilable"`.
 No provider call is made and no unvalidated output is returned.
 
-Older warning-phase task runtimes record a mismatch without failing the run. A recorded mismatch has this shape. A run
+Older warning-phase task runtimes record a mismatch in `metadata.schema_violation`
+without failing the run. A recorded mismatch has this shape. A run
 keeps the first mismatch detected, with at most 20 errors:
 
 ```json title="schema-violation.json"

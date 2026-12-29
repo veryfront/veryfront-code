@@ -224,13 +224,13 @@ repeat.
 `defineSchema`. The runtime validates against them once, when the task runs.
 Invalid input fails before `run()` starts. Invalid output fails before successful completion. Schemas that cannot be compiled fail closed.
 
-| Case                                                                                           | Result                                                                                                                                                           |
-| ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Case                                                                                           | Result                                                                                                                                                            |
+| ---------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Submitted `input` violates `inputSchema`                                                       | Fails. `run()` is never called. The run ends `failed` with `error.code: "INPUT_VALIDATION_FAILED"`, the validation errors in `error.details`, and `output: null`. |
-| Config-only run (no `input`) whose `config` violates `inputSchema`                             | Fails before `run()` with `INPUT_VALIDATION_FAILED` and `output: null`.                                                                      |
-| `run()` returns a value that violates `outputSchema`                                           | Fails with `OUTPUT_VALIDATION_FAILED` and `output: null`.                                         |
-| A raw JSON Schema that no registered validator can compile, or an output validator that throws | Fails with the input or output validation code and `error.details.reason: "schema_uncompilable"`.                              |
-| The execution result lacks the admitted output schema identity                                 | Warns. The platform, not the runtime, records it. The run completes. `metadata.schema_violation.phase` is `"identity"`.                                          |
+| Config-only run (no `input`) whose `config` violates `inputSchema`                             | Fails before `run()` with `INPUT_VALIDATION_FAILED` and `output: null`.                                                                                           |
+| `run()` returns a value that violates `outputSchema`                                           | Fails with `OUTPUT_VALIDATION_FAILED` and `output: null`.                                                                                                         |
+| A raw JSON Schema that no registered validator can compile, or an output validator that throws | Fails with the input or output validation code and `error.details.reason: "schema_uncompilable"`.                                                                 |
+| The execution result lacks the admitted output schema identity                                 | Fails with `OUTPUT_SCHEMA_IDENTITY_MISMATCH`, `output: null`, and diagnostics in `error.detail`.                                                                  |
 
 When submitted `input` is valid, `run.input` keeps the submitted value and
 `ctx.input` receives the parsed value, with schema defaults and transforms
@@ -242,9 +242,10 @@ Validation errors appear in canonical REST `error.details` (SDK compatibility
 Validation applies to the value `run()` returns, before any output filtering
 on reads. Access control and read filtering are unchanged.
 
-The platform still records identity mismatches in `metadata.schema_violation`
-with phase `identity` and reason `identity_missing` or `identity_mismatch`.
-This warning does not revalidate the returned value.
+The platform refuses a successful terminal write when its output schema identity
+is missing or differs from the admitted or captured identity. Such a run fails
+with `OUTPUT_SCHEMA_IDENTITY_MISMATCH` and no stored output. This check compares
+identities; the runtime validates the returned value.
 
 The SDK compatibility `Run` shape exposes `input_schema_sha256` and
 `output_schema_sha256`; canonical REST declares the corresponding optional
