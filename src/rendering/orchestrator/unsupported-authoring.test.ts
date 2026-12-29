@@ -85,6 +85,12 @@ describe("page and layout code that has no effect", () => {
     assertStringIncludes(messages[0]!, "Provider in app/layout.tsx");
   });
 
+  it("warns about a provider around props.children", async () => {
+    const source = `export default (props) => <AppProvider><b>{props.children}</b></AppProvider>;`;
+    await check({ source, staysOnServer: true });
+    assertStringIncludes(messages[0]!, "AppProvider in app/layout.tsx");
+  });
+
   it("stays quiet when the code has an effect or only mentions it", async () => {
     const provider = `export default ({ children }) => <AppProvider>{children}</AppProvider>;`;
     const files = [
@@ -96,7 +102,7 @@ describe("page and layout code that has no effect", () => {
       {
         path: "/project/app/g.tsx",
         source:
-          `export default ({ children }) => <><AppProvider value="children"><Menu /> children {"children"}</AppProvider>{children}</>;`,
+          `export default ({ children }) => <><AppProvider value="children"><Menu /> children {"children"} {menu.children}</AppProvider>{children}</>;`,
         staysOnServer: true,
       },
       { path: "/project/app/f.mdx", source: `export const metadata = {};` },

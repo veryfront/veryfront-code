@@ -47,14 +47,20 @@ function elementName(node: ASTNode | undefined): string {
   return typeof node?.name === "string" ? node.name : "";
 }
 
-/** Whether the code uses `children`, and not only mentions it in text. */
+/** Whether the code uses the layout's `children` or `props.children`. */
 function usesChildren(value: unknown): boolean {
   if (Array.isArray(value)) return value.some(usesChildren);
   if (typeof value !== "object" || value === null) return false;
   const node = value as Partial<ASTNode>;
   if (typeof node.type !== "string") return false;
-  return (node.type === "Identifier" && node.name === "children") ||
-    Object.values(node).some(usesChildren);
+  if (node.type === "Identifier") return node.name === "children";
+  if (node.type === "MemberExpression" && node.computed !== true) {
+    const object = node.object as ASTNode;
+    return elementName(object) === "props"
+      ? elementName(node.property as ASTNode) === "children"
+      : usesChildren(object);
+  }
+  return Object.values(node).some(usesChildren);
 }
 
 /** A provider around `children`: consumers elsewhere in the layout may work. */
