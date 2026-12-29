@@ -303,6 +303,7 @@ function createPluginDisposalBarrier(scope: OperationScope): {
 } {
   const callbacks: Array<{
     callback: () => unknown;
+    scheduled: boolean;
     started: boolean;
     settled: boolean;
     settledPromise: Promise<void>;
@@ -375,6 +376,7 @@ function createPluginDisposalBarrier(scope: OperationScope): {
       });
       const state = {
         callback,
+        scheduled: false,
         started: false,
         settled: false,
         settledPromise,
@@ -383,7 +385,9 @@ function createPluginDisposalBarrier(scope: OperationScope): {
       callbacks.push(state);
 
       return () => {
-        start(state);
+        // The caller learns the result of the build first.
+        if (activated) start(state);
+        else state.scheduled = true;
       };
     },
     activate() {
@@ -401,7 +405,8 @@ function createPluginDisposalBarrier(scope: OperationScope): {
       // that started async cleanup retain the operation until they settle.
       setTimeout(() => {
         for (const callback of callbacks) {
-          if (!callback.started) settle(callback);
+          if (callback.scheduled) start(callback);
+          else if (!callback.started) settle(callback);
         }
         releaseIfSettled();
       }, 0);
