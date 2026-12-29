@@ -30,6 +30,8 @@ export interface LayoutDocument {
   readonly isIsland: boolean;
   /** Tags that the browser keeps when it navigates between pages. */
   readonly head: readonly ManagedHeadDescriptor[];
+  /** An outer layout's tags that an inner layout's tag with the same key replaced. */
+  readonly replacedHead: readonly ManagedHeadDescriptor[];
 }
 
 /**
@@ -107,6 +109,11 @@ export function readLayoutDocument(content: string): LayoutDocument | undefined 
   const kept = headElements.filter((element, position) =>
     !isCharset(element) && !isReplaced(element, position)
   );
+  // Unlike titles, these have no copy that React takes over in the browser.
+  const replacedSingletons = headElements.filter((element, position) =>
+    (element.tagName === "meta" || element.tagName === "link") && !isCharset(element) &&
+    isReplaced(element, position)
+  );
 
   const title = kept.find(({ tagName }) => tagName === "title");
   const titleTag = title ? html.slice(title.start, title.end) : "";
@@ -119,11 +126,16 @@ export function readLayoutDocument(content: string): LayoutDocument | undefined 
     headContent: headContentWithout(headElements.filter((element) => !kept.includes(element))),
     // A browser shows the first title.
     browserHeadContent: titleTag +
-      headContentWithout(headElements.filter((element) => isCharset(element) || element === title)),
+      headContentWithout(
+        headElements.filter((element) =>
+          isCharset(element) || element === title || replacedSingletons.includes(element)
+        ),
+      ),
     bodyContent: islandTag + html.slice(bodyTag.end, bodyEnd) + (islandTag && "</div>"),
     title: title && decodeAttribute(titleText),
     isIsland: islandTag !== "",
     head: describeAuthoredHead(kept),
+    replacedHead: describeAuthoredHead(replacedSingletons),
   };
 }
 
@@ -194,6 +206,11 @@ export interface OverriddenLayoutTag {
   readonly layout: readonly ManagedHeadAttribute[];
   /** The attributes that won on the server. */
   readonly winner: readonly ManagedHeadAttribute[];
+  /**
+   * An inner layout's tag won, which React adds itself, so React's copy of
+   * this one is left without attributes instead.
+   */
+  readonly replacedByLayout?: true;
 }
 
 /** Attributes that only the server adds, which the browser script ignores too. */
@@ -225,6 +242,18 @@ export function findOverriddenLayoutTags(
       winner: comparableAttributes(winner),
     });
   }
+  for (const own of layout.replacedHead) {
+    // An identical inner tag is one copy that React's cleanup already handles.
+    if (layout.head.some(({ signature }) => signature === own.signature)) continue;
+    const winner = final.find(({ singletonKey }) => singletonKey === own.singletonKey);
+    if (winner === undefined) continue;
+    overridden.push({
+      tagName: own.tagName,
+      layout: comparableAttributes(own),
+      winner: comparableAttributes(winner),
+      replacedByLayout: true,
+    });
+  }
   return overridden;
 }
 
@@ -235,7 +264,9 @@ export function findOverriddenLayoutTags(
  * the first title it finds, except into one with an itemprop attribute. A tag
  * that React uses always stays. When React adds a layout tag whose value the
  * page replaced, React's tag takes the page's value and the server's copy
- * goes, so the page's value still wins and appears once. The script has to be
+ * goes, so the page's value still wins and appears once. When an inner
+ * layout's tag replaced it, React adds that one too, so React's copy of the
+ * outer tag loses its attributes and has no effect. The script has to be
  * the last element of the head.
  */
 export function buildLayoutHeadScript(
@@ -254,6 +285,7 @@ export function buildLayoutHeadScript(
   function takeWinner(node){
     overridden.forEach(function(o){
       if(node.tagName.toLowerCase()!==o.tagName||!plain(node).isEqualNode(make(o.tagName,o.layout)))return;
+      if(o.replacedByLayout){[].slice.call(node.attributes).forEach(function(a){node.removeAttribute(a.name)});return}
       var winner=make(o.tagName,o.winner),server=own.filter(function(e){return !usedByReact(e)&&e.tagName===node.tagName&&plain(e).isEqualNode(winner)})[0];
       if(!server)return;
       [].slice.call(node.attributes).forEach(function(a){node.removeAttribute(a.name)});

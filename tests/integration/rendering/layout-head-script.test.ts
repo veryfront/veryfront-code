@@ -36,6 +36,7 @@ describe("the head of a layout that also runs in the browser", () => {
         title: "Layout",
         isIsland: false,
         head: [],
+        replacedHead: [],
       },
       undefined,
       overridden,
@@ -144,6 +145,26 @@ describe("the head of a layout that also runs in the browser", () => {
     const descriptions = [...document.head.querySelectorAll('meta[name="description"]')];
     assertEquals(canonicals.map((link) => link.getAttribute("href")), ["/page"]);
     assertEquals(descriptions.map((meta) => meta.getAttribute("content")), ["page"]);
+  });
+
+  it("keeps the inner layout's tag when React adds the outer layout's one too", async () => {
+    await stop();
+    await start(`<title>Page</title><link rel="canonical" href="/inner">`, [
+      {
+        tagName: "link",
+        layout: [["rel", "canonical"], ["href", "/outer"]],
+        winner: [["rel", "canonical"], ["href", "/inner"]],
+        replacedByLayout: true,
+      },
+    ]);
+    await render([
+      TAGS[0],
+      React.createElement("link", { key: "outer", rel: "canonical", href: "/outer" }),
+      React.createElement("link", { key: "inner", rel: "canonical", href: "/inner" }),
+    ]);
+
+    const canonicals = [...dom.window.document.head.querySelectorAll('link[rel="canonical"]')];
+    assertEquals(canonicals.map((link) => link.getAttribute("href")), ["/inner"]);
   });
 
   it("keeps a tag that React already uses", async () => {

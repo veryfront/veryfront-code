@@ -339,6 +339,32 @@ describe("a layout that renders its own document", () => {
       pageInfo: { entity: { path: "/project/pages/index.tsx", frontmatter: {} } },
     } as never;
 
+    it("leaves out an outer layout's tag that the inner layout replaced", async () => {
+      const canonical = (href: string) => `<link rel="canonical" href="${href}"/>`;
+      const html = await render(
+        page(`<title>Layout</title>${canonical("/outer")}${canonical("/inner")}`),
+        overrides,
+      );
+      const head = html.slice(0, html.indexOf("</head>"));
+      assertEquals(
+        [...head.matchAll(/<link\b[^>]*rel="canonical"[^>]*href="([^"]*)"/g)].map((m) => m[1]),
+        [
+          "/inner",
+        ],
+      );
+      const script = head.slice(head.indexOf("layoutTitle"));
+      const overridden = JSON.parse(/overridden=(\[.*?\]);/.exec(script)?.[1] ?? "[]") as Array<
+        { layout: string[][]; replacedByLayout?: boolean }
+      >;
+      assertEquals(
+        overridden.map(({ layout, replacedByLayout }) => ({
+          href: Object.fromEntries(layout).href,
+          replacedByLayout,
+        })),
+        [{ href: "/outer", replacedByLayout: true }],
+      );
+    });
+
     it("tells its script which of the layout's tags the page replaced", async () => {
       const html = await render(
         page(
@@ -384,7 +410,7 @@ describe("a layout that renders its own document", () => {
       assertEquals(script.trimEnd().endsWith("</script>"), true);
     });
 
-    it("keeps every copy of a repeated tag, with the inner title first", async () => {
+    it("keeps every title, the inner first, and the inner layout's other tags", async () => {
       const viewport = (content: string) => `<meta name="viewport" content="${content}"/>`;
       const html = await render(
         page(`<title>Outer</title>${viewport("a")}<title>Inner</title>${viewport("b")}`),
@@ -392,10 +418,8 @@ describe("a layout that renders its own document", () => {
       );
       const titles = [...html.matchAll(/<title[^>]*>([^<]*)/g)].map((match) => match[1]);
       assertEquals(titles, ["Inner", "Outer"]);
-      assertEquals([...html.matchAll(/name="viewport" content="(.)"/g)].map((m) => m[1]), [
-        "a",
-        "b",
-      ]);
+      // React adds the outer viewport again, and the script leaves its copy without effect.
+      assertEquals([...html.matchAll(/name="viewport" content="(.)"/g)].map((m) => m[1]), ["b"]);
     });
 
     it("gets the script only if the browser renders its head", async () => {
