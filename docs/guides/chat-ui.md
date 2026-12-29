@@ -476,7 +476,7 @@ function sanitizeUrl(url: string): string {
   return /^[a-z][a-z0-9+.-]*:/i.test(probe) ? "" : url;
 }
 
-export function MarkdownRenderer({ source }: MarkdownRendererProps): React.JSX.Element {
+export function MarkdownRenderer({ source, components }: MarkdownRendererProps): React.JSX.Element {
   return (
     <ReactMarkdown
       remarkPlugins={[remarkGfm]}
@@ -524,6 +524,9 @@ export default function ChatPage() {
   );
 }
 ```
+
+Forward `components` to the parser so chat can turn citation markers into page chips.
+The chip opens the cited passage on hover or tap; markers inside links and code stay literal.
 
 The provider covers assistant answers and reasoning. Chat applies prose styles
 to the renderer's output so it matches the rest of the interface.
