@@ -2935,6 +2935,28 @@ describe("Login Module", { sanitizeOps: false, sanitizeResources: false }, () =>
       assertEquals(JSON.parse(json.output).data.name, body.name);
     });
 
+    it("preserves a key name that looks like a diagnostic assignment", async () => {
+      const { output } = await runKeyWhoami({ ...projectKey, name: "deploy token: staging" });
+      assertStringIncludes(output, "Name: deploy token: staging");
+    });
+
+    it("does not reveal a key after terminal controls are removed", async () => {
+      const body = { ...projectKey, name: key.replace("_", "_\x1b[2J") };
+      await runKeyWhoami(body);
+      const json = await runKeyWhoami(body, true);
+      assertEquals(JSON.parse(json.output).data.name, undefined);
+    });
+
+    it("keeps a successful validation when the self body has malformed scopes", async () => {
+      const { identity, output } = await runKeyWhoami({ ...projectKey, scopes: "read" }, true);
+      assertEquals(identity, { authenticated: true, type: "apiKey" });
+      assertEquals(JSON.parse(output).data, {
+        authenticated: true,
+        credential_type: "api_key",
+        source: "env",
+      });
+    });
+
     it("keeps both legacy outputs when self returns 404", async () => {
       const { output } = await runKeyWhoami(undefined);
       assertEquals(

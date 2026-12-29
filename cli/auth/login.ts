@@ -1,6 +1,6 @@
 import { trustOperatorConfiguredVeryfrontApiOrigins } from "#cli/outbound-fetch";
 import { cliLogger, exitProcess } from "#cli/utils";
-import { sanitizeTerminalDiagnosticText } from "veryfront/errors";
+import { sanitizeLogText } from "veryfront/internal/utils/logger";
 import { type EnvironmentConfig, getEnvironmentConfig } from "veryfront/config";
 import { deleteToken, deleteTokenRejectedBy, getTokenLocation, saveToken } from "./token-store.ts";
 import { getCallbackUrl, startCallbackServer } from "./callback-server.ts";
@@ -380,8 +380,10 @@ function apiKeyMetadata(value: unknown, token: string): ApiKeyMetadata | undefin
   if (!value || typeof value !== "object") return undefined;
   const { id, name, key_prefix, scope, project_id, account_id = null, scopes, status, expires_at } =
     value as Partial<ApiKeyMetadata>;
+  // Stripping a terminal sequence can join two fragments into the credential.
   const publicString = (field: unknown): field is string =>
-    typeof field === "string" && !applyIntrinsic(stringIncludes, field, [token]);
+    typeof field === "string" && !applyIntrinsic(stringIncludes, field, [token]) &&
+    !applyIntrinsic(stringIncludes, sanitizeLogText(field), [token]);
   if (
     !publicString(id) || !publicString(name) || !publicString(key_prefix) ||
     !publicString(scope) || !publicString(status) ||
@@ -1098,11 +1100,11 @@ function printApiKeyMetadata(metadata: ApiKeyMetadata): void {
   let type = "personal";
   if (metadata.project_id) type = `project (${metadata.project_id})`;
   else if (metadata.account_id) type = `account (${metadata.account_id})`;
-  console.log("  Name: " + sanitizeTerminalDiagnosticText(metadata.name));
-  console.log("  Prefix: " + sanitizeTerminalDiagnosticText(metadata.key_prefix));
-  console.log("  Type: " + sanitizeTerminalDiagnosticText(type));
-  console.log("  Scopes: " + sanitizeTerminalDiagnosticText(metadata.scopes.join(", ") || "none"));
-  console.log("  Expires: " + sanitizeTerminalDiagnosticText(metadata.expires_at ?? "never"));
+  console.log("  Name: " + sanitizeLogText(metadata.name));
+  console.log("  Prefix: " + sanitizeLogText(metadata.key_prefix));
+  console.log("  Type: " + sanitizeLogText(type));
+  console.log("  Scopes: " + (metadata.scopes.map(sanitizeLogText).join(", ") || "none"));
+  console.log("  Expires: " + sanitizeLogText(metadata.expires_at ?? "never"));
 }
 
 async function reportCredential(

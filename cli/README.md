@@ -58,7 +58,7 @@ Run `veryfront <command> --help` for options:
 | `doctor`        | Project diagnostics                  |
 | `login`         | Authenticate                         |
 | `logout`        | Clear authentication                 |
-| `whoami`        | Show current authenticated user      |
+| `whoami`        | Show the current user or API key     |
 | `pull` / `push` | Sync with remote                     |
 | `uploads`       | List, pull, put, and delete uploads  |
 | `files`         | List, get, put, and delete files     |
