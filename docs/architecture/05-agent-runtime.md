@@ -320,13 +320,22 @@ stops the service at startup. When the variable is unset, the token renders as
 Use `parseManagedRecoverySnapshotV1` from
 `veryfront/internal/runtime/managed-recovery-snapshot` after configuring the schema
 validator. Its input is untrusted snapshot data; its output is a validated
-version-one native recovery snapshot. Invalid version, source or run bindings,
+version-one release recovery snapshot. Invalid version, source or run bindings,
 acknowledgement cursors, replay state, tool receipts, or inconsistent continuation
 state fail validation. Do not treat successful parsing as an ownership grant. The control plane must
 separately verify current generation ownership and derive acknowledgement cursors
 from its committed rows.
 
-Pin an SDK release that exports this entrypoint in every consuming service.
+For sealed execution-source recovery, use `parseNativeRecoverySnapshotV2` and
+`NativeRecoverySnapshotV2` from `veryfront/internal/runtime/native-recovery-snapshot`.
+Version two retains the sealed execution snapshot identity and the originating
+physical installation binding. It uses the same continuation validation as
+version one. It does not convert an execution snapshot into a release identity.
+The runtime separately joins the original signed admission, protected boot
+projections and a current paired API ownership observation before using the
+snapshot. Parsing snapshot data alone cannot establish that custody.
+
+Pin an SDK release that exports the required entrypoint in every consuming service.
 Qualify the API consumer and runtime host together before enabling recovery on
 staging. Staging acceptance must prove automatic lease replacement, rejection of
 obsolete owners, cancellation that stops effects, and pause/resume without

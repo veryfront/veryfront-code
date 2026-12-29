@@ -263,6 +263,64 @@ it("authenticated suffix preserves real continuation and rejects gaps, foreign p
     fact,
     payloadHash: recoverySuffixPayloadHash(fact),
   };
+  // Model context can be committed before the first sealed transcript. Bootstrap
+  // must authenticate the complete prefix rather than require the transcript itself at 1.
+  const bootstrapSnapshot = parseRecoverySnapshot({
+    ...safeSnapshot,
+    acknowledgedExternalSequence: 2,
+  });
+  const bootstrapFact = {
+    ...fact,
+    snapshotExternalSequence: 2,
+    snapshot: bootstrapSnapshot,
+  };
+  const bootstrapPrefix = {
+    ...stateful,
+    eventId: 99,
+    externalSequence: 1,
+    eventType: "STEP_STARTED",
+    payload: { stepName: "step-0" },
+    payloadHash: recoverySuffixPayloadHash({ stepName: "step-0" }),
+  };
+  const bootstrapPage = {
+    ...response,
+    target: { acknowledgedEventId: 102, acknowledgedExternalSequence: 2 },
+    events: [bootstrapPrefix, { ...stateful, externalSequence: 2 }],
+    continuations: [{
+      ...continuation,
+      fact: bootstrapFact,
+      payloadHash: recoverySuffixPayloadHash(bootstrapFact),
+    }],
+  };
+  const bootstrapRead = (raw: unknown) =>
+    readAuthenticatedRecoverySuffix({
+      claims,
+      readPage: async () => raw,
+      assertCurrentOwnership: async () => ({ ...receipt, ...bootstrapPage.target }),
+    });
+  const bootstrapped = await bootstrapRead(bootstrapPage);
+  assertEquals(bootstrapped.snapshot.acknowledgedExternalSequence, 2);
+  assertEquals(
+    materializeAuthenticatedRecoverySuffix({
+      snapshot: bootstrapped.snapshot,
+      suffix: bootstrapped,
+    })
+      .runtimeContinuation,
+    bootstrapSnapshot.runtimeContinuation,
+  );
+  await assertRejects(() => bootstrapRead({ ...bootstrapPage, events: [bootstrapPage.events[1]] }));
+  await assertRejects(() =>
+    bootstrapRead({
+      ...bootstrapPage,
+      events: [{ ...bootstrapPrefix, payloadHash: "0".repeat(64) }, bootstrapPage.events[1]],
+    })
+  );
+  await assertRejects(() =>
+    bootstrapRead({
+      ...bootstrapPage,
+      events: [{ ...bootstrapPrefix, appendGeneration: base.generation }, bootstrapPage.events[1]],
+    })
+  );
   const sealed = await read({ ...response, events: [stateful], continuations: [continuation] });
   const recovered = materializeAuthenticatedRecoverySuffix({ snapshot, suffix: sealed });
   assertEquals(recovered.runtimeContinuation?.nextStep, 4);

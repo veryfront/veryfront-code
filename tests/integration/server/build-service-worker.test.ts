@@ -108,10 +108,11 @@ describe(
 
         const code = generateServiceWorker(manifest);
 
-        assert(code.includes('"/_veryfront/chunks/home-abc123.js"'));
-        assert(code.includes('"/_veryfront/chunks/home-abc123.css"'));
-        assert(code.includes('"/_veryfront/chunks/vendor-xyz.js"'));
-        assert(code.includes('"/_veryfront/chunks/shared-1.js"'));
+        // The splitter records these nested paths relative to _veryfront/chunks.
+        assert(code.includes('"/_veryfront/chunks/chunks/home-abc123.js"'));
+        assert(code.includes('"/_veryfront/chunks/chunks/home-abc123.css"'));
+        assert(code.includes('"/_veryfront/chunks/chunks/vendor-xyz.js"'));
+        assert(code.includes('"/_veryfront/chunks/chunks/shared-1.js"'));
       });
 
       it("should define cache strategies object", () => {

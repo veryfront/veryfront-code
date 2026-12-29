@@ -299,6 +299,104 @@ it("canonical writer uses original credential, independent DB cursor and exact r
   }
 });
 
+it("tool-start append recovers one lost acknowledgement with the exact original request", async () => {
+  const previous = Deno.env.get(envKey);
+  try {
+    for (const loss of ["transport", "body", "empty"]) {
+      const value = admission();
+      const claims = await signed(value);
+      bindManagedRecoveryCredentials(claims, {
+        authToken: "original-invocation",
+        terminalToken: "original-terminal",
+        writerToken: "original-writer",
+      });
+      const bodies: string[] = [];
+      const transport = createManagedRecoveryHttpTransport(
+        "https://trusted.test",
+        async (url, init) => {
+          if (String(url).endsWith("/runtime/recovery-ownership")) {
+            return Response.json(receipt(value));
+          }
+          assertEquals(init?.redirect, "error");
+          assertEquals(new Headers(init?.headers).get("authorization"), "Bearer original-writer");
+          bodies.push(String(init?.body));
+          if (bodies.length === 1) {
+            if (loss === "transport") throw new TypeError("Synthetic lost acknowledgement");
+            if (loss === "empty") return new Response(null);
+            return new Response("{");
+          }
+          return Response.json({
+            run_id: identity.canonicalRunId,
+            latest_event_id: 1,
+            latest_external_event_sequence: 1,
+            appended_count: 0,
+            acknowledged_event_ids: [1],
+          });
+        },
+      );
+      const append = await transport.createEventAppender(claims);
+      const accepted = await append({
+        type: "TOOL_CALL_START",
+        toolCallId: "tool-call-proof",
+        toolCallName: "proof_tool",
+      }, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+      assertEquals(accepted.eventId, 1);
+      assertEquals(bodies.length, 2);
+      assertEquals(bodies[1], bodies[0]);
+    }
+  } finally {
+    if (previous === undefined) Deno.env.delete(envKey);
+    else Deno.env.set(envKey, previous);
+  }
+});
+
+it("append replay is bounded and excludes denials and unbound events", async () => {
+  const previous = Deno.env.get(envKey);
+  try {
+    for (const mode of ["denial", "unbound", "persistent", "foreign", "schema", "oversized"]) {
+      const value = admission();
+      const claims = await signed(value);
+      bindManagedRecoveryCredentials(claims, {
+        authToken: "original-invocation",
+        terminalToken: "original-terminal",
+        writerToken: "original-writer",
+      });
+      let requests = 0;
+      const transport = createManagedRecoveryHttpTransport("https://trusted.test", async (url) => {
+        if (String(url).endsWith("/runtime/recovery-ownership")) {
+          return Response.json(receipt(value));
+        }
+        requests++;
+        if (mode === "denial") return new Response("Denied", { status: 403 });
+        if (mode === "oversized") return new Response("x".repeat(65_537));
+        if (mode === "schema") return Response.json({});
+        if (mode === "foreign") {
+          return Response.json({
+            run_id: identity.projectId,
+            latest_event_id: 1,
+            latest_external_event_sequence: 1,
+            appended_count: 0,
+            acknowledged_event_ids: [1],
+          });
+        }
+        throw new TypeError("Synthetic lost acknowledgement");
+      });
+      const append = await transport.createEventAppender(claims);
+      await assertRejects(() =>
+        mode === "unbound" ? append({ type: "MESSAGES_SNAPSHOT", messages: [] }) : append({
+          type: "TOOL_CALL_START",
+          toolCallId: "tool-call-proof",
+          toolCallName: "proof_tool",
+        }, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+      );
+      assertEquals(requests, mode === "persistent" ? 2 : 1);
+    }
+  } finally {
+    if (previous === undefined) Deno.env.delete(envKey);
+    else Deno.env.set(envKey, previous);
+  }
+});
+
 it("suffix transport uses only original paired credentials, fixed cursors and bounded redirect-free reads", async () => {
   const previous = Deno.env.get(envKey);
   try {
