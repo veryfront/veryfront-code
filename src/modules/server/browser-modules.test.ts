@@ -229,40 +229,54 @@ describe("browser modules", () => {
     }
   });
 
-  it("resolves many package imports with many aliases quickly", async () => {
-    const imports = Object.fromEntries(
-      Array.from({ length: 5_000 }, (_, index) => [`alias-${index}`, "https://esm.sh/a"]),
-    );
-    const page = Array.from(
-      { length: 20_000 },
-      (_, index) => `import "https://esm.sh/package-${index}@1.0.0";`,
-    ).join("");
-    const start = performance.now();
-    const paths = await collectPaths(
-      { "pages/index.tsx": `${page} export default () => null;` },
-      { resolve: { importMap: { imports } } } as VeryfrontConfig,
-    );
-    const seconds = (performance.now() - start) / 1000;
-    assertEquals(paths, ["pages/index.tsx"]);
-    assertEquals(seconds < 5 ? "fast" : seconds, "fast");
+  it("reads the import aliases once for many package imports", async () => {
+    const original = Object.fromEntries;
+    let reads = 0;
+    Object.fromEntries = ((entries: Iterable<readonly [PropertyKey, unknown]>) => {
+      if (entries instanceof Map && entries.has("alias")) reads++;
+      return original(entries);
+    }) as typeof Object.fromEntries;
+    try {
+      const page = Array.from({ length: 100 }, (_, index) => `import "https://esm.sh/p${index}";`);
+      const paths = await collectPaths(
+        { "pages/index.tsx": `${page.join("")} export default () => null;` },
+        { resolve: { importMap: { imports: { alias: "https://esm.sh/a" } } } } as VeryfrontConfig,
+      );
+      assertEquals(paths, ["pages/index.tsx"]);
+      assert(reads > 0 && reads < 10, `${reads} reads`);
+    } finally {
+      Object.fromEntries = original;
+    }
   });
 
-  it("resolves many addresses in one string quickly", async () => {
-    const files = { "lib/chart.ts": "export {};", "widgets/map.tsx.src": "export {};" };
-    for (
-      const list of [
-        (index: number) => `/_vf_modules/a${index} `,
-        (index: number) => `/_vf_modules/a${index}/../lib/chart.js `,
-      ]
-    ) {
-      const text = Array.from({ length: 70_000 }, (_, index) => list(index)).join("") +
+  it("looks up addresses that name no file only a few times", async () => {
+    class CountedPaths extends Set<string> {
+      lookups = 0;
+      override has(path: string): boolean {
+        this.lookups++;
+        return super.has(path);
+      }
+    }
+    for (const folder of ["", "../"]) {
+      const text = Array.from({ length: 1_000 }, (_, index) =>
+        `/_vf_modules/a${index}/${folder}lib/chart${index}.js `).join("") +
         "/_vf_modules/lib/chart.js /_vf_modules/widgets/map.js";
       const page = `export default () => <p>{${JSON.stringify(text)}}</p>;`;
-      const start = performance.now();
-      const paths = await collectPaths({ ...files, "pages/index.tsx": page });
-      const seconds = (performance.now() - start) / 1000;
-      assertEquals(paths, ["lib/chart.ts", "pages/index.tsx", "widgets/map.tsx.src"]);
-      assertEquals(seconds < 1.2 ? "fast" : seconds, "fast");
+      const paths = new CountedPaths(["lib/chart.ts", "widgets/map.tsx.src", "pages/index.tsx"]);
+      const modules = await collectBrowserModules({
+        sources: {
+          paths,
+          read: (path) =>
+            Promise.resolve(path === "pages/index.tsx" ? page : "export {};"),
+        },
+        config: {} as VeryfrontConfig,
+        rscEnabled: false,
+      });
+      assertEquals(
+        [...modules.paths].sort(),
+        ["lib/chart.ts", "pages/index.tsx", "widgets/map.tsx.src"],
+      );
+      assert(paths.lookups < 10_000, `${paths.lookups} lookups`);
     }
   });
 
@@ -270,7 +284,7 @@ describe("browser modules", () => {
     const files: Record<string, string> = {};
     for (let index = 0; index < 1_000; index++) files[`data/f${index}.ts`] = "export {};";
     const imports = Array.from(
-      { length: 20_000 },
+      { length: 40_000 },
       (_, index) => `import("../data/x${index}/../" + n)`,
     );
     files["pages/index.tsx"] = `export default (n) => [${imports.join()}];`;
@@ -1905,6 +1919,8 @@ describe("browser modules", () => {
           rsc,
         );
         assertEquals([paths.has("lib/a.ts"), complete], [true, true], `${name}, ${rsc}`);
+      }
+    }
   });
 
   it("finds server helpers by the name that code imports", async () => {

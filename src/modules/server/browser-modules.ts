@@ -922,6 +922,10 @@ function findFiles(path: string, project: ProjectFiles, audience: Audience): str
   return files;
 }
 
+function listServerHelpers(basePath: string): string[] {
+  return SERVER_ONLY_EXTENSIONS.flatMap((ext) => [basePath + ext, `${basePath}/index${ext}`]);
+}
+
 function searchFiles(path: string, { paths, stems }: ProjectFiles, audience: Audience): string[] {
   const found = new Set<string>();
   if (paths.has(path)) found.add(path);
@@ -941,13 +945,8 @@ function searchFiles(path: string, { paths, stems }: ProjectFiles, audience: Aud
     .find((group) => group.length > 0) ?? [];
   // Server loaders prefer other extensions than the module server, so each can be the one.
   for (const match of audience === "server" ? matches : matches.slice(0, 1)) found.add(match);
-  if (audience === "server") {
-    for (const extension of SERVER_ONLY_EXTENSIONS) {
-      for (const file of [basePath + extension, `${basePath}/index${extension}`]) {
-        if (paths.has(file)) found.add(file);
-      }
-    }
-  }
+  const helpers = audience === "server" ? listServerHelpers(basePath) : [];
+  for (const helper of helpers) if (paths.has(helper)) found.add(helper);
   return [...found];
 }
 
