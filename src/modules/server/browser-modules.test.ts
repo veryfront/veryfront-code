@@ -2227,6 +2227,11 @@ describe("browser modules", () => {
         ["lib/h.ts", "src/pages/about.tsx"],
       );
     }
+    const shared = { app: "src", pages: "src" };
+    const page = { "src/about.tsx": code, "lib/h.ts": files["lib/h.ts"] };
+    for (const [router, expected] of [["pages", Object.keys(page).sort()], ["app", []]] as const) {
+      assertEquals(await collectPaths(page, { directories: shared, router }), [...expected]);
+    }
   });
 
   it("leaves out files that import server-only", async () => {
@@ -2235,7 +2240,7 @@ describe("browser modules", () => {
         export default () => <script src="/_vf_modules/lib/c.js">{a}{b}</script>;`,
       "lib/a.ts": `import "server-only"; import { d } from "./d"; export const a = d;`,
       "lib/b.ts": `export const b = "server-only";`,
-      "lib/c.ts": `import "server-only"; export {};`,
+      "lib/c.ts": `import "npm:server-only@0.0.1"; export {};`,
       "lib/d.ts": `export const d = 1;`,
     };
     assertEquals(await collectPaths(files), ["lib/b.ts", "pages/index.tsx"]);

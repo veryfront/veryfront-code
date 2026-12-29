@@ -146,7 +146,8 @@ export default async function Item() { const rows = await load("${
       server("broken_api")
     }"; throw new Error("Route " + note.length); };`,
     "app/_parts/page.tsx": `export default () => <i>${server("page_part")}</i>;`,
-    // The server renders pages with other names. The browser gets their client components.
+    // These files stay closed. Pages with other names render on the server, and the
+    // browser gets only their client components. The rest are no pages for it.
     "app/about.tsx": `import { subject } from "../lib/mail.ts";
 import Button from "../components/Button.tsx";
 export default function About() { const note = "${

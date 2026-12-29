@@ -21,7 +21,6 @@ import {
   resolveProjectImportAlias,
 } from "#veryfront/release-assets/project-imports.ts";
 import {
-  type ConfiguredRouteDirectories,
   configuredRoutePath,
   isPrivateRouteFolder,
   pathBelowRoot,
@@ -54,6 +53,7 @@ import {
 import { ensureDefaultParserContracts } from "#veryfront/extensions/parser/defaults.ts";
 import { serverLogger } from "#veryfront/utils";
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
+import { isRSCEnabled } from "#veryfront/utils/feature-flags.ts";
 import { isAppPageStem } from "#veryfront/utils/route-path-utils.ts";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
 import { registerLRUCache } from "#veryfront/cache";
@@ -141,7 +141,18 @@ const APP_ROUTER_FILE =
   /(?:^|\/)(?:page|layout|template|loading|error|global-error|not-found|default)\.(?:mdx|md|tsx|jsx|ts|js)$/;
 const MDX_PROJECT_DIR = "/project";
 /** Importing this package marks a file that only server code may use. */
-const SERVER_MARKER = "server-only";
+const SERVER_MARKER = /^(?:npm:)?server-only(?:@[^/]*)?$/;
+
+/** Whether the Pages Router owns a file, also when it is in the app directory. */
+function isInPagesDirectory(path: string, config?: VeryfrontConfig): boolean {
+  const { app = "app", pages = "pages" } = config?.directories ?? {};
+  if (pathBelowRoot(path, pages) === null) return false;
+  if (config?.router === "pages") return true;
+  const pagesInApp = pathBelowRoot(pages, app);
+  if (pagesInApp !== "") return pagesInApp !== null;
+  // One directory for both routers.
+  return config?.router !== "app" && !isRSCEnabled(config);
+}
 
 /**
  * How the App Router uses a file: `reserved` for `page.tsx`, `layout.tsx` and the like,
@@ -150,14 +161,12 @@ const SERVER_MARKER = "server-only";
  */
 export function getAppRouterRole(
   path: string,
-  directories?: ConfiguredRouteDirectories,
+  config?: VeryfrontConfig,
 ): "reserved" | "named" | null {
-  const appPath = configuredRoutePath(path, directories, "app");
+  const appPath = configuredRoutePath(path, config?.directories, "app");
   if (appPath === null || appPath.split("/").slice(0, -1).some(isPrivateRouteFolder)) return null;
   if (APP_ROUTER_FILE.test(appPath)) return "reserved";
-  // The Pages Router owns a pages directory inside the app directory.
-  const { app = "app", pages = "pages" } = directories ?? {};
-  if (pathBelowRoot(pages, app) && pathBelowRoot(path, pages) !== null) return null;
+  if (isInPagesDirectory(path, config)) return null;
   const extension = /\.(?:mdx?|[jt]sx?)$/.exec(appPath)?.[0];
   if (extension === undefined || NEVER_BROWSER_FILE.test(appPath.replace(/\.md$/, ".mdx"))) {
     return null;
@@ -1310,7 +1319,7 @@ class BrowserModuleCollector {
   #pageAudience(path: string): Audience | null {
     const { config, rscEnabled } = this.#input;
     const directories = config?.directories;
-    const role = getAppRouterRole(path, directories);
+    const role = getAppRouterRole(path, config);
     if (role === "reserved") return rscEnabled ? "server" : "browser";
     // The server renders these pages. Any script in the folder can have such a name, so
     // only the client components behind them count.
@@ -1527,7 +1536,7 @@ class BrowserModuleCollector {
 
     const imports = await this.#readImports(source, path, audience);
     if (!imports) return;
-    if (audience === "browser" && imports.specifiers.includes(SERVER_MARKER)) {
+    if (audience === "browser" && imports.specifiers.some((name) => SERVER_MARKER.test(name))) {
       this.#keepOnServer(path);
       return;
     }

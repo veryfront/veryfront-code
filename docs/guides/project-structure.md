@@ -230,9 +230,6 @@ export default function Page({ name }: { name: string }) {
 }
 ```
 
-A file that contains `import "server-only"` is never sent to the browser from a published
-site. The browser code of a page cannot import it.
-
 An address that takes its folder from the data function, such as
 `"/_vf_modules/" + path + ".js"`, is not completed. Without a fixed folder, keep the
 list of paths in the browser code of the page and return the key. Every file that such

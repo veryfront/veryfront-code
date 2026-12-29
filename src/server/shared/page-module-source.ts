@@ -1,5 +1,6 @@
 /** What a browser may receive as the code of a page. @module server/shared/page-module-source */
 
+import { isAbsolute } from "#veryfront/compat/path/index.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import { ensureDefaultParserContracts } from "#veryfront/extensions/parser/defaults.ts";
 import { hasClientFileName, hasUseClientDirective } from "#veryfront/rendering/rsc/page-island.ts";
@@ -9,15 +10,15 @@ import { PageResolver } from "#veryfront/rendering/page-resolution/index.ts";
 import { getAppRouterRole } from "#veryfront/modules/server/browser-modules.ts";
 import {
   configuredRoutePath,
-  isPrivateRouteFolder,
   normalizeLogicalPath,
   pathBelowRoot,
+  routeForPage,
 } from "#veryfront/release-assets/route-path.ts";
 import type { EntityInfo, RenderResult } from "#veryfront/types";
 import { isRSCEnabled } from "#veryfront/utils";
 
 const SCRIPT_PAGE = /\.[jt]sx?$/;
-const TEST_FILE = /\.(?:test|spec)\.[^/]+$/;
+const TEST_FILE = /\.(?:test|spec)\.[^/]+$/i;
 
 interface PageProject {
   projectDir: string;
@@ -46,6 +47,11 @@ export async function isServerRenderedPage(
   return page !== undefined && SCRIPT_PAGE.test(page.path) && !hasClientBoundary(page);
 }
 
+/** Adapters name a file from the project directory or with its full path. */
+function toProjectPath(path: string, projectDir: string): string | null {
+  return isAbsolute(path) ? pathBelowRoot(path, projectDir) : normalizeLogicalPath(path);
+}
+
 /**
  * Whether the browser may receive the code of a page from a server that isn't
  * local development. Test files and private folders hold no pages for it. An App
@@ -59,14 +65,12 @@ export async function hasBrowserPageCode(
   const { projectDir, projectId, config = {}, adapter } = project;
   const resolver = new PageResolver({ projectDir, projectId, config, adapter });
   const { entity } = await resolver.resolvePage(slug, { signal });
-  const path = pathBelowRoot(entity.path, projectDir) ?? normalizeLogicalPath(entity.path);
-  if (TEST_FILE.test(path)) return false;
-  const role = getAppRouterRole(path, config.directories);
+  const path = toProjectPath(entity.path, projectDir);
+  if (path === null || TEST_FILE.test(path)) return false;
+  const role = getAppRouterRole(path, config);
   if (role !== null) return role === "reserved" || hasClientBoundary(entity);
-  // Any other file that opens is a page of the Pages Router, or no page at all.
   const pagePath = configuredRoutePath(path, config.directories, "pages");
-  if (pagePath !== null) return !pagePath.split("/").slice(0, -1).some(isPrivateRouteFolder);
-  return configuredRoutePath(path, config.directories, "app") === null;
+  return pagePath !== null && routeForPage(pagePath.replace(/\.md$/, ".mdx")) !== null;
 }
 
 /**

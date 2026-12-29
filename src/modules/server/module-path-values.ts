@@ -272,6 +272,10 @@ interface Binding {
   hasChangedItems?: boolean;
   /** Whether the value can only be an object that is created for this name. */
   isOwnObject?: boolean;
+  /** Whether the value can be a method such as `Object.assign`. */
+  isPatchingMethod?: boolean;
+  /** Whether the value can be a list that is written for this name. */
+  isList?: boolean;
   /** Keys whose values are changed. */
   heldKeys?: Set<string>;
   /** Whether the value is a script element. */
@@ -1245,25 +1249,31 @@ export class CodeValues {
   /** Whether an expression is a method such as `Object.defineProperty`, also under another name. */
   #isPatchingMethod(node: ASTNode | undefined): boolean {
     if (isMember(node)) {
-      const owner = child(node, "object");
-      return isType(owner, "Identifier") && !this.#find(owner) &&
-        (owner.name === "Object" || owner.name === "Reflect") &&
+      return this.#isPatchingOwner(child(node, "object")) &&
         PATCHING_METHODS.has(readKey(node, "property"));
     }
-    if (!isType(node, "Identifier")) return false;
-    return this.#find(node)?.sources.some(({ value, path }) =>
+    const binding = isType(node, "Identifier") ? this.#find(node) : undefined;
+    if (!binding) return false;
+    binding.isPatchingMethod ??= binding.sources.some(({ value, path }) =>
       path.length === 0
         ? isMember(value) && this.#isPatchingMethod(value)
-        : path.length === 1 && isType(value, "Identifier") && !this.#find(value) &&
-          (value.name === "Object" || value.name === "Reflect") && PATCHING_METHODS.has(path[0]!)
-    ) ?? false;
+        : path.length === 1 && this.#isPatchingOwner(value) && PATCHING_METHODS.has(path[0]!)
+    );
+    return binding.isPatchingMethod;
+  }
+
+  #isPatchingOwner(node: ASTNode | undefined): boolean {
+    return isType(node, "Identifier") && (node.name === "Object" || node.name === "Reflect") &&
+      !this.#find(node);
   }
 
   #isList(node: ASTNode | undefined): boolean {
-    return isType(node, "Identifier") &&
-      (this.#find(node)?.sources.some(({ value, path }) =>
-        path.length === 0 && isType(value, "ArrayExpression")
-      ) ?? false);
+    const binding = isType(node, "Identifier") ? this.#find(node) : undefined;
+    if (!binding) return false;
+    binding.isList ??= binding.sources.some(({ value, path }) =>
+      path.length === 0 && isType(value, "ArrayExpression")
+    );
+    return binding.isList;
   }
 
   /** Find the properties that an assignment changes, also in `[a.b] = list`. */
