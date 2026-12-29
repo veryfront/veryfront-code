@@ -2829,6 +2829,14 @@ describe("browser modules", () => {
         { "widgets/size.ts": `// import fs from "node:fs";\nexport const size = 1;` },
         { "tools/find.ts": `export default (db, name) => new db.Worker({ name });` },
         {
+          "pages/work.tsx":
+            `const files = ["../widgets/size.ts"]; export default () => <i onClick={() => new Worker("/w.js")}>{files}</i>;`,
+        },
+        {
+          "tools/find.ts":
+            `import { Worker } from "node:worker_threads"; const add = (a, b) => a + b; export default (n) => new Worker("./lib/w.ts", { workerData: add(n, 1) });`,
+        },
+        {
           "tools/find.ts":
             `import { Worker, isMainThread } from "node:worker_threads"; export default (v) => v instanceof Worker || isMainThread;`,
         },
@@ -2960,6 +2968,11 @@ describe("browser modules", () => {
           `const v = new globalThis.Worker("./lib/secret.ts", { type: "module" });`,
           {},
         ],
+        [
+          "a worker of a dynamic import",
+          `const { Worker } = await import("node:worker_threads"); const v = new Worker("./lib/secret.ts");`,
+          {},
+        ],
         ["a renamed worker", `const W = Worker; const v = new W("./lib/secret.ts");`, {}],
         [
           "a child process",
@@ -3014,6 +3027,9 @@ describe("browser modules", () => {
         `import { Worker } from "node:worker_threads"; const W = Worker; const v = (name) => new W(name);`,
         `import wt from "node:worker_threads"; const { Worker: W } = wt; const v = (name) => new W(name);`,
         `import { Worker } from "node:worker_threads"; const v = class extends Worker {};`,
+        `import { Worker } from "node:worker_threads"; const v = { Worker };`,
+        `const { Worker } = await import("node:worker_threads"); const v = (name) => new Worker(name);`,
+        `const { Worker } = await import("node:worker_threads"); const W = Worker; const v = (name) => new W(name);`,
         `const v = (name) => new Worker(name);`,
       ]
     ) {

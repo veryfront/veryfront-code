@@ -23,11 +23,10 @@ export interface ServerCode {
 type LoadedCode = Omit<ServerCode, "hasAction">;
 
 const LOADS_CODE = /\b(?:require|createRequire|Worker)\b/;
-const WORKER_NAME = /\bWorker as ([\w$]+)/g;
+const WORKER_NAME = /\bWorker(?: as |:\s*)([\w$]+)/g;
 const WORKER_MODULE = /\bworker_threads\b/;
 /** Code that can load a file by a path in any of its texts. */
-const NAMES_PATHS =
-  /\bimport\s*\.\s*meta\b|\b(?:__dirname|__filename|child_process|Deno|Worker|worker_threads)\b/;
+const NAMES_PATHS = /\bimport\s*\.\s*meta\b|\b(?:__dirname|__filename|child_process|Deno)\b/;
 const SCRIPT_PATH = /["'`}]([^\s"'`$\\{}]{1,500})(?=["'`])/g;
 const SCRIPT_NAME = /\.(?:[cm]?[jt]s|[jt]sx|json)$/;
 const ACTION = /\{(?:["'][^"'\\]{0,100}["'];){0,5}["']use server["']/;
@@ -52,18 +51,17 @@ function readText(node: unknown): string | null {
   return (quasis[0] as { value?: { cooked?: string } }).value?.cooked ?? null;
 }
 
+function readName(node: unknown): string | null {
+  const { type, name } = (node ?? {}) as ASTNode;
+  return type === "Identifier" && typeof name === "string" ? name : null;
+}
+
 function isNamed(node: unknown, name: string): boolean {
-  const { type, name: found } = (node ?? {}) as ASTNode;
-  return type === "Identifier" && found === name;
+  return readName(node) === name;
 }
 
 function isMember({ type }: ASTNode): boolean {
   return /^(?:Optional)?MemberExpression$/.test(type);
-}
-
-/** Whether code names something directly, or as a property of any object. */
-function isNamedOrProperty(node: ASTNode, name: string): boolean {
-  return isNamed(node, name) || (isMember(node) && isNamed(node.property, name));
 }
 
 /** Whether a name is only a property, as in `config.require` or `{ require: true }`. */
@@ -79,12 +77,17 @@ class LoadedCodeReader {
   readonly specifiers: string[] = [];
   readonly paths: string[] = [];
   unknown = 0;
-  readonly #workers: readonly string[];
+  /** Whether code uses the class of a worker in other ways than to start one. */
+  passesWorker = false;
+  readonly #workers: ReadonlySet<string>;
   readonly #usesWorkerModule: boolean;
 
   constructor(code: string) {
-    // The compiler can rename the class of an import.
-    this.#workers = ["Worker", ...Array.from(code.matchAll(WORKER_NAME), (match) => match[1]!)];
+    // The compiler can rename the class, as in `import { Worker as t }` or `{ Worker: t }`.
+    this.#workers = new Set([
+      "Worker",
+      ...Array.from(code.matchAll(WORKER_NAME), (match) => match[1]!),
+    ]);
     this.#usesWorkerModule = WORKER_MODULE.test(code);
   }
 
@@ -108,11 +111,21 @@ class LoadedCodeReader {
       else this.specifiers.push(text);
       return parts;
     }
+    if (node.type === "ObjectPattern") return this.#readPattern(node.properties as ASTNode[]);
     if (node.type !== "NewExpression") return null;
     const callee = node.callee as ASTNode;
-    if (!this.#workers.some((name) => isNamedOrProperty(callee, name))) return null;
+    if (!this.#isWorker(isMember(callee) ? callee.property : callee)) return null;
     this.#readWorker(parts[0]);
     return isMember(callee) ? [callee.object as ASTNode, ...parts] : parts;
+  }
+
+  /** A class from `const { Worker } = await import("node:worker_threads")` has a known name. */
+  #readPattern(properties: ASTNode[]): ASTNode[] {
+    const others = properties.filter(({ key, value }) =>
+      !isNamed(key, "Worker") || readName(value) === null
+    );
+    if (others.length < properties.length) this.passesWorker = true;
+    return others;
   }
 
   #readWorker(first: ASTNode | undefined): void {
@@ -130,21 +143,28 @@ class LoadedCodeReader {
     // Any object can hold it, as after `import * as anyName from "node:module"`.
     if (isNamed(node, "createRequire")) return true;
     if (isNamed(node, "require")) return !isPropertyName(node, parent);
-    return this.#usesWorkerModule && this.#workers.some((name) => isNamed(node, name)) &&
-      !/^(?:Import|Export)|^BinaryExpression$/.test(parent?.type ?? "");
+    if (!this.#isWorker(node) || /^(?:Import|Export|Binary)/.test(parent?.type ?? "")) return false;
+    this.passesWorker = true;
+    return this.#usesWorkerModule;
+  }
+
+  #isWorker(node: unknown): boolean {
+    const name = readName(node);
+    return name !== null && this.#workers.has(name);
   }
 }
 
 /** Read compiled server code. */
 export async function readServerCode(code: string): Promise<ServerCode> {
   let loaded: LoadedCode = { specifiers: [], unknown: 0, paths: [] };
+  let namesPaths = NAMES_PATHS.test(code);
   if (LOADS_CODE.test(code)) {
     const program = await parseCode(code);
-    loaded = program
-      ? new LoadedCodeReader(code).read(program)
-      : { specifiers: [], unknown: 1, paths: [] };
+    const reader = new LoadedCodeReader(code);
+    loaded = program ? reader.read(program) : { specifiers: [], unknown: 1, paths: [] };
+    namesPaths ||= reader.passesWorker;
   }
-  const paths = NAMES_PATHS.test(code)
+  const paths = namesPaths
     ? Array.from(code.matchAll(SCRIPT_PATH), (match) => match[1]!)
       .filter((path) => SCRIPT_NAME.test(path))
     : [];
