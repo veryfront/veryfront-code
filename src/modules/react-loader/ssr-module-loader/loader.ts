@@ -685,7 +685,9 @@ export class SSRModuleLoader {
     try {
       return (await withSpan(
         SpanNames.SSR_DYNAMIC_IMPORT,
-        () => import(`file://${cacheEntry.tempPath}?v=${cacheEntry.contentHash}`),
+        // The artifact path already includes its content hash. Importing it with
+        // a query creates a second instance alongside dependency imports.
+        () => import(`file://${cacheEntry.tempPath}`),
         { "ssr.file": fileName },
       )) as Record<string, unknown>;
     } catch (importError) {

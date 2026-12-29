@@ -2800,7 +2800,7 @@ describe("module-loader/isUnresolvedTenantImport", () => {
   it("classifies an explicit project alias source extension after its SSR rewrite", () => {
     const aliasMissing = Object.assign(
       new TypeError(
-        'Module not found "file:///tmp/out/veryfront-modules/proj-a/_vf_modules/components/Missing.js".\n' +
+        'Module not found "file:///tmp/out/veryfront-modules/proj-a/_vf_modules/components/Missing.tsx.js".\n' +
           `    at file://${REBUILT}:1:23`,
       ),
       { code: "ERR_MODULE_NOT_FOUND" },
