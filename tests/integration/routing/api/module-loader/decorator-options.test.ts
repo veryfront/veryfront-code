@@ -1,3 +1,4 @@
+import { loadModule } from "#veryfront/rendering/orchestrator/module-loader/index.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -180,6 +181,88 @@ describe("isolated page data decorator options", () => {
         renderToStaticMarkup(createElement(await load(), props)),
         "decorated-0-render-0",
       );
+    });
+  });
+
+  for (const parameter of [false, true]) {
+    it(`refreshes undecorated importers after config changes (parameter=${parameter})`, async () => {
+      const source = `import { value } from "./subject.ts";
+        export default function Page() { return <main>{value}</main>; }`;
+      await withPage(source, "{}", async ({ projectDir, modulePath, adapter }, files) => {
+        files.set(
+          join(projectDir, "app/decor/subject.ts"),
+          parameter
+            ? `
+          let index = -1;
+          function parameter(_target: unknown, _key: unknown, n: number) { index = n; }
+          class Subject { constructor(@parameter public value: string) {} }
+          export const value = new Subject("dependency").value + index;
+        `
+            : `
+          export let value = "";
+          function decorator(...args: unknown[]) { value = args.length === 1 ? "legacy" : "standard"; }
+          @decorator class Subject {}
+          export { Subject };
+        `,
+        );
+        await Deno.mkdir(join(projectDir, "app/decor"), { recursive: true });
+        await Deno.writeTextFile(
+          join(projectDir, "app/decor/subject.ts"),
+          files.get(join(projectDir, "app/decor/subject.ts"))!,
+        );
+        const load = () =>
+          loadComponentFromSource(source, modulePath, projectDir, adapter, {
+            dev: false,
+            mode: "preview",
+            contentSourceId: "preview",
+            dependencyPinningCacheKey: "off",
+          });
+        if (parameter) {
+          for (let failure = 0; failure < CIRCUIT_BREAKER_THRESHOLD; failure++) {
+            await assertRejects(load, Error, "experimental decorators");
+          }
+          await assertRejects(load, Error, "temporarily blocked");
+        } else {
+          assertStringIncludes(renderToStaticMarkup(createElement(await load())), "standard");
+        }
+        files.set(
+          join(projectDir, "tsconfig.json"),
+          '{"compilerOptions":{"experimentalDecorators":true}}',
+        );
+        assertStringIncludes(
+          renderToStaticMarkup(createElement(await load())),
+          parameter ? "dependency0" : "legacy",
+        );
+      });
+    });
+  }
+
+  it("refreshes the orchestrator loaded-module cache after decorator configuration changes", async () => {
+    const source = `export { value } from "./subject.ts";`;
+    await withPage(source, "{}", async ({ projectDir, modulePath, adapter }, files) => {
+      const subject = `export let value = "";
+        function decorator(...args: unknown[]) { value = args.length === 1 ? "legacy" : "standard"; }
+        @decorator class Subject {}
+        export { Subject };`;
+      files.set(join(projectDir, "app/decor/subject.ts"), subject);
+      await Deno.mkdir(join(projectDir, "app/decor"), { recursive: true });
+      await Deno.writeTextFile(modulePath, source);
+      await Deno.writeTextFile(join(projectDir, "app/decor/subject.ts"), subject);
+      const config = {
+        projectDir,
+        adapter,
+        mode: "development" as const,
+        moduleCache: new Map<string, string>(),
+        esmCache: new Map<string, string>(),
+      };
+      assertEquals((await loadModule(modulePath, config)).value, "standard");
+      files.set(
+        join(projectDir, "tsconfig.json"),
+        '{"compilerOptions":{"experimentalDecorators":true}}',
+      );
+      assertEquals((await loadModule(modulePath, config)).value, "legacy");
+      files.set(join(projectDir, "tsconfig.json"), "{}");
+      assertEquals((await loadModule(modulePath, config)).value, "standard");
     });
   });
 

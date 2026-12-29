@@ -15,7 +15,7 @@ import {
  */
 
 import type * as React from "react";
-import { usesExperimentalDecorators } from "#veryfront/transforms/shared/decorator-options.ts";
+import { projectUsesExperimentalDecorators } from "#veryfront/transforms/shared/decorator-options.ts";
 import { transformToESM } from "#veryfront/transforms/esm/index.ts";
 import type { TransformOptions } from "#veryfront/transforms/esm/types.ts";
 import {
@@ -820,14 +820,10 @@ export class SSRModuleLoader {
   // Failure tracking and cache invalidation need the same variant as the
   // transform. A corrected tsconfig must recover even after repeated failures.
   private async moduleRuntimeScope(
-    filePath: string,
-    source: string,
     graph: DependencyHashCache,
   ): Promise<string> {
     const reactScope = await getGraphReactRuntimeScope(graph);
-    const enabled = await usesExperimentalDecorators(
-      source,
-      filePath,
+    const enabled = await projectUsesExperimentalDecorators(
       this.options.projectDir,
       this.options.adapter,
       graph,
@@ -852,7 +848,7 @@ export class SSRModuleLoader {
             scope: getSSRReactRuntimeCacheScope(this.options.reactPeers),
           });
         }
-        const runtimeScope = await this.moduleRuntimeScope(filePath, source, dependencyHashCache);
+        const runtimeScope = await this.moduleRuntimeScope(dependencyHashCache);
         const circuitKey = this.cache.getCacheKey(filePath, runtimeScope);
         this.circuitBreaker.check(circuitKey, filePath);
 
@@ -1012,7 +1008,7 @@ export class SSRModuleLoader {
     }
 
     const reactRuntimeIdentity = getGraphReactRuntimeIdentity(dependencyHashCache);
-    const runtimeScope = await this.moduleRuntimeScope(filePath, code, dependencyHashCache);
+    const runtimeScope = await this.moduleRuntimeScope(dependencyHashCache);
     const contentHash = await this.cache.hashContentAsync(code);
     const contentCacheKey = this.cache.getCacheKey(`${filePath}:${contentHash}`, runtimeScope);
     const filePathCacheKey = this.cache.getCacheKey(filePath, runtimeScope);

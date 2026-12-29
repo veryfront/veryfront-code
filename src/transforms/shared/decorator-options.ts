@@ -36,6 +36,17 @@ export function usesExperimentalDecorators(
   if (!adapter || !source.includes("@") || filePath.startsWith("cross-project/")) return false;
   const loader = getLoaderFromPath(filePath);
   if (loader !== "ts" && loader !== "tsx") return false;
+  return projectUsesExperimentalDecorators(projectDir, adapter, graph);
+}
+
+// Importers and outer caches must share the project's variant even when their
+// own source has no decorators: dependency outputs can still change semantics.
+export function projectUsesExperimentalDecorators(
+  projectDir: string,
+  adapter?: RuntimeAdapter,
+  graph?: DependencyHashCache,
+): boolean | Promise<boolean> {
+  if (!adapter) return false;
   const current = graph && settings.get(graph);
   if (current && current.adapter === adapter && current.projectDir === projectDir) {
     return current.enabled;
