@@ -2224,13 +2224,25 @@ describe("browser modules", () => {
           { directories },
           rscEnabled,
         ),
-        ["lib/h.ts", "src/pages/about.tsx"],
+        rscEnabled ? [] : ["lib/h.ts", "src/pages/about.tsx"],
       );
     }
-    const shared = { app: "src", pages: "src" };
-    const page = { "src/about.tsx": code, "lib/h.ts": files["lib/h.ts"] };
-    for (const [router, expected] of [["pages", Object.keys(page).sort()], ["app", []]] as const) {
-      assertEquals(await collectPaths(page, { directories: shared, router }), [...expected]);
+    const page = {
+      "src/app/about.tsx": code,
+      "src/app/helper.ts": `import "@/lib/server"; export default 1;`,
+      "lib/h.ts": files["lib/h.ts"],
+      "lib/server.ts": files["lib/server.ts"],
+    };
+    for (const directories of [{ app: "src", pages: "src" }, { app: "src/app", pages: "src" }]) {
+      for (const router of ["pages", "app", undefined] as const) {
+        const list = (rscEnabled: boolean) =>
+          collectPaths(page, { directories, router }, rscEnabled);
+        assertEquals(await list(true), []);
+        assertEquals(
+          await list(false),
+          router === "pages" ? ["lib/h.ts", "src/app/about.tsx"] : [],
+        );
+      }
     }
   });
 

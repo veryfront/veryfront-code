@@ -93,6 +93,29 @@ describe("server/handlers/request/module/page-module-handler", () => {
     setRendererInitializer(undefined);
   });
 
+  it("follows the names of page files in a relative project directory", async () => {
+    setRendererInitializer(createInitializer(() =>
+      Promise.resolve({
+        html: "",
+        pageModule: { type: "component", code: "export default () => null;", slug: "docs" },
+      } as unknown as Awaited<ReturnType<Renderer["renderPage"]>>)
+    ));
+    const cases = [["site", "pages"], ["pages", "app"], ["/app", "app"]];
+    for (const [projectDir, router] of cases) {
+      const ctx = makeCtx(projectDir!);
+      ctx.config = { router: router as "app" | "pages" };
+      const files = (ctx.adapter as ReturnType<typeof createMockAdapter>).fs.files;
+      files.set(`${projectDir}/app/mail.tsx`, "export default () => null;");
+      const page = router === "app" ? "mail" : "docs";
+      const response = await callPageModule(
+        new Request(`http://localhost/_veryfront/pages/${page}.js`),
+        ctx,
+      );
+      await response.body?.cancel();
+      assertEquals([projectDir, response.status], [projectDir, router === "app" ? 404 : 200]);
+    }
+  });
+
   it("renders a remembered requested snapshot after the project advances", async () => {
     const projectDir = await Deno.makeTempDir({ prefix: "vf-page-module-pins-" });
     const packageJsonPath = `${projectDir}/package.json`;

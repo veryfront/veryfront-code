@@ -53,7 +53,6 @@ import {
 import { ensureDefaultParserContracts } from "#veryfront/extensions/parser/defaults.ts";
 import { serverLogger } from "#veryfront/utils";
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
-import { isRSCEnabled } from "#veryfront/utils/feature-flags.ts";
 import { isAppPageStem } from "#veryfront/utils/route-path-utils.ts";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
 import { registerLRUCache } from "#veryfront/cache";
@@ -143,35 +142,38 @@ const MDX_PROJECT_DIR = "/project";
 /** Importing this package marks a file that only server code may use. */
 const SERVER_MARKER = /^(?:npm:)?server-only(?:@[^/]*)?$/;
 
-/** Whether the Pages Router owns a file, also when it is in the app directory. */
+type AppRouterRole = "reserved" | "named" | "shared";
+
+/** Whether the Pages Router opens a file of the app directory. */
 function isInPagesDirectory(path: string, config?: VeryfrontConfig): boolean {
   const { app = "app", pages = "pages" } = config?.directories ?? {};
   if (pathBelowRoot(path, pages) === null) return false;
-  if (config?.router === "pages") return true;
-  const pagesInApp = pathBelowRoot(pages, app);
-  if (pagesInApp !== "") return pagesInApp !== null;
-  // One directory for both routers.
-  return config?.router !== "app" && !isRSCEnabled(config);
+  // A pages directory inside the app directory needs no setting. In one directory for
+  // both routers, the files don't tell which router opens them.
+  return config?.router === "pages" || Boolean(pathBelowRoot(pages, app));
 }
 
 /**
  * How the App Router uses a file: `reserved` for `page.tsx`, `layout.tsx` and the like,
- * `named` for a page such as `app/about.tsx` or `app/about/index.tsx`. Null for files
+ * `named` for a page such as `app/about.tsx` or `app/about/index.tsx`, and `shared` for
+ * such a file when it is also in the directory of the Pages Router. Null for files
  * outside the app directory and for files that it doesn't open there.
  */
-export function getAppRouterRole(
-  path: string,
-  config?: VeryfrontConfig,
-): "reserved" | "named" | null {
+export function getAppRouterRole(path: string, config?: VeryfrontConfig): AppRouterRole | null {
   const appPath = configuredRoutePath(path, config?.directories, "app");
   if (appPath === null || appPath.split("/").slice(0, -1).some(isPrivateRouteFolder)) return null;
   if (APP_ROUTER_FILE.test(appPath)) return "reserved";
-  if (isInPagesDirectory(path, config)) return null;
   const extension = /\.(?:mdx?|[jt]sx?)$/.exec(appPath)?.[0];
   if (extension === undefined || NEVER_BROWSER_FILE.test(appPath.replace(/\.md$/, ".mdx"))) {
     return null;
   }
-  return isAppPageStem(appPath.slice("app/".length, -extension.length)) ? "named" : null;
+  if (!isAppPageStem(appPath.slice("app/".length, -extension.length))) return null;
+  return isInPagesDirectory(path, config) ? "shared" : "named";
+}
+
+/** Whether a script has no markup. In the app directory, such files are often helpers. */
+export function isPlainScript(path: string): boolean {
+  return /\.[jt]s$/.test(path);
 }
 
 const READ_CONCURRENCY = 16;
@@ -1324,6 +1326,7 @@ class BrowserModuleCollector {
     // The server renders these pages. Any script in the folder can have such a name, so
     // only the client components behind them count.
     if (role === "named") return "server";
+    if (role === "shared" && (rscEnabled || isPlainScript(path))) return "server";
     const page = routeForConfiguredPage(path.replace(/\.md$/, ".mdx"), directories);
     return page === null ? null : "browser";
   }

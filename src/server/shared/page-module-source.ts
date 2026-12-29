@@ -7,7 +7,7 @@ import { hasClientFileName, hasUseClientDirective } from "#veryfront/rendering/r
 import { stripServerOnlyExportsWhereSupported } from "#veryfront/transforms/pipeline/stages/browser-server-exports-strip.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { PageResolver } from "#veryfront/rendering/page-resolution/index.ts";
-import { getAppRouterRole } from "#veryfront/modules/server/browser-modules.ts";
+import { getAppRouterRole, isPlainScript } from "#veryfront/modules/server/browser-modules.ts";
 import {
   configuredRoutePath,
   normalizeLogicalPath,
@@ -47,9 +47,14 @@ export async function isServerRenderedPage(
   return page !== undefined && SCRIPT_PAGE.test(page.path) && !hasClientBoundary(page);
 }
 
-/** Adapters name a file from the project directory or with its full path. */
+/**
+ * Adapters name a file with the project directory in front, or from inside it when
+ * they don't use the directory.
+ */
 function toProjectPath(path: string, projectDir: string): string | null {
-  return isAbsolute(path) ? pathBelowRoot(path, projectDir) : normalizeLogicalPath(path);
+  return isAbsolute(path) || !isAbsolute(projectDir)
+    ? pathBelowRoot(path, projectDir)
+    : normalizeLogicalPath(path);
 }
 
 /**
@@ -68,7 +73,10 @@ export async function hasBrowserPageCode(
   const path = toProjectPath(entity.path, projectDir);
   if (path === null || TEST_FILE.test(path)) return false;
   const role = getAppRouterRole(path, config);
-  if (role !== null) return role === "reserved" || hasClientBoundary(entity);
+  if (role === "reserved") return true;
+  if (role === "named" || (role === "shared" && isPlainScript(path))) {
+    return hasClientBoundary(entity);
+  }
   const pagePath = configuredRoutePath(path, config.directories, "pages");
   return pagePath !== null && routeForPage(pagePath.replace(/\.md$/, ".mdx")) !== null;
 }

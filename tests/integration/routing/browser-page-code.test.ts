@@ -243,7 +243,12 @@ export default function About() { return <p>Page text {text.length}</p>; }`,
         environment: "preview",
         rsc: false,
         directories,
-        files: { [file]: PAGE },
+        files: {
+          [file]: PAGE,
+          [file.replace("about.tsx", "helper.ts")]: `import { text } from "@/lib/text.ts";
+export default () => text;`,
+          "lib/text.ts": `export const text = "server constant";`,
+        },
       } as const;
       const slug = file.replace(`${directories.pages}/`, "").replace(".tsx", ".js");
       await withStoredSite(site, async (request) => {
@@ -252,7 +257,14 @@ export default function About() { return <p>Page text {text.length}</p>; }`,
             `/_veryfront/pages/${slug}`,
             `/_vf_modules/${file.replace("tsx", "js")}`,
           ]
-        ) assertEquals([address, ...await read(request, address)], [address, "200", "Page text"]);
+        ) {
+          assertEquals([address, ...await read(request, address)], [address, "200", "Page text"]);
+          const helper = address.replace("about", "helper");
+          assertEquals([helper, ...await read(request, helper)], [helper, "404"]);
+        }
+        // Every file is a page when the project folder is the pages directory.
+        const lib = directories.pages === "." ? ["200", "server constant"] : ["404"];
+        assertEquals(await read(request, "/_vf_modules/lib/text.js"), lib);
       });
     });
   }
