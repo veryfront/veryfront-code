@@ -22,7 +22,22 @@ export interface ServerCode {
 
 type LoadedCode = Omit<ServerCode, "hasAction">;
 
-const LOADS_CODE = /\b(?:require|createRequire|Worker)\b/;
+const LOADS_CODE =
+  /\b(?:require|createRequire|Worker|child_process|cluster|Bun|bun|execa|piscina)\b/;
+const RUNNER_METHODS =
+  /^(?:fork|setupPrimary|setupMaster|spawn|spawnSync|execFile|execFileSync|execa|execaSync|execaNode|piscina)$/;
+type Runner = { module: string; name: string | null };
+
+function processModule(node: ASTNode | undefined): string | null {
+  const value = node?.type === "AwaitExpression" ? node.argument as ASTNode : node;
+  const call = value?.type === "CallExpression" &&
+    (isNamed(value.callee, "require") || (value.callee as ASTNode)?.type === "Import");
+  const source = readText(value?.source) ??
+    (call ? readText((value?.arguments as ASTNode[] | undefined)?.[0]) : null);
+  const module = source?.replace(/^npm:/, "").replace(/@[^/]*$/, "").replace(/^node:/, "");
+  return module && /^(?:child_process|cluster|bun|execa|piscina)$/.test(module) ? module : null;
+}
+
 const WORKER_NAME = /\bWorker(?: as |:\s*)([\w$]+)/g;
 const WORKER_MODULE = /\bworker_threads\b/;
 /** Code that can load a file by a path in any of its texts. */
@@ -82,6 +97,7 @@ class LoadedCodeReader {
   namesPaths = false;
   readonly #workers: ReadonlySet<string>;
   readonly #usesWorkerModule: boolean;
+  readonly #runners = new Map<string, Runner>();
 
   constructor(code: string) {
     // The compiler can rename the class, as in `import { Worker as t }` or `{ Worker: t }`.
@@ -93,6 +109,7 @@ class LoadedCodeReader {
   }
 
   read(program: ASTNode): LoadedCode {
+    this.#readBindings(program);
     const nodes: [node: ASTNode, parent: ASTNode | null][] = [[program, null]];
     for (let next = nodes.pop(); next; next = nodes.pop()) {
       const [node, parent] = next;
@@ -103,8 +120,89 @@ class LoadedCodeReader {
     return { specifiers: this.specifiers, unknown: this.unknown, paths: this.paths };
   }
 
+  #readBindings(program: ASTNode): void {
+    const nodes = [program];
+    const bindings: ASTNode[] = [];
+    for (let node = nodes.pop(); node; node = nodes.pop()) {
+      if (node.type === "ImportDeclaration" || node.type === "VariableDeclarator") {
+        bindings.push(node);
+      }
+      nodes.push(...listNodes(node));
+    }
+    // Declarations may appear before the module or alias they reference.
+    for (let pass = 0; pass <= bindings.length; pass++) {
+      const size = this.#runners.size;
+      for (const node of bindings) this.#bindNode(node);
+      if (size === this.#runners.size) break;
+    }
+  }
+
+  #bindNode(node: ASTNode): void {
+    const module = processModule(node);
+    if (module) {
+      for (const binding of node.specifiers as ASTNode[] ?? []) {
+        const local = readName(binding.local);
+        const name = readName(binding.imported);
+        if (local) this.#runners.set(local, { module, name: name === "default" ? null : name });
+      }
+    }
+    const runner = this.#resolveRunner(node.init as ASTNode);
+    if (runner) this.#bindPattern(node.id as ASTNode, runner);
+  }
+
+  #bindPattern(pattern: ASTNode | undefined, runner: Runner): void {
+    const name = readName(pattern);
+    if (name) this.#runners.set(name, runner);
+    for (const property of pattern?.properties as ASTNode[] ?? []) {
+      const local = readName(property.value);
+      const key = property.computed
+        ? readText(property.key)
+        : readName(property.key) ?? readText(property.key);
+      if (local && key) this.#runners.set(local, { module: runner.module, name: key });
+    }
+  }
+
+  #resolveRunner(node: ASTNode | undefined): Runner | null {
+    if (!node) return null;
+    if (isNamed(node, "Bun")) return { module: "bun", name: null };
+    const binding = this.#runners.get(readName(node) ?? "");
+    if (binding) return binding;
+    const module = processModule(node);
+    if (module) return { module, name: null };
+    if (!isMember(node)) return null;
+    const owner = this.#resolveRunner(node.object as ASTNode);
+    const name = node.computed
+      ? readText(node.property)
+      : readName(node.property) ?? readText(node.property);
+    if (name && /^(?:bind|call|apply)$/.test(name)) return null;
+    return owner && owner.name === null && name
+      ? { module: owner.module, name: name === "default" ? null : name }
+      : null;
+  }
+
+  #runnerKind(runner: Runner): string | null {
+    const kind = runner.name ?? runner.module;
+    if (runner.module === "cluster" && kind === "fork") return null;
+    if (runner.module === "piscina" && kind === "Piscina") return "piscina";
+    return RUNNER_METHODS.test(kind) ? kind : null;
+  }
+
+  #hasUnknownPattern(pattern: ASTNode): boolean {
+    if (pattern.type === "Identifier") return false;
+    if (pattern.type !== "ObjectPattern") return true;
+    return (pattern.properties as ASTNode[]).some((property) => {
+      if (property.type === "RestElement") return true;
+      if (property.computed && readText(property.key) === null) return true;
+      return readName(property.value) === null;
+    });
+  }
+
   /** Read a call or a worker that loads a file. Returns the nodes to read next. */
   #readLoad(node: ASTNode): ASTNode[] | null {
+    if (node.type === "VariableDeclarator" && this.#resolveRunner(node.init as ASTNode)) {
+      if (this.#hasUnknownPattern(node.id as ASTNode)) this.unknown++;
+      return [node.init as ASTNode];
+    }
     const parts = Array.isArray(node.arguments) ? node.arguments as ASTNode[] : [];
     if (node.type === "CallExpression" && isNamed(node.callee, "require")) {
       const text = readText(parts[0]);
@@ -112,12 +210,69 @@ class LoadedCodeReader {
       else this.specifiers.push(text);
       return parts;
     }
+    if (/^(?:Call|New)Expression$/.test(node.type)) {
+      const callee = node.callee as ASTNode;
+      const runner = this.#resolveRunner(callee);
+      if (runner) {
+        if (runner.module === "cluster" && runner.name === "fork") return parts;
+        const kind = this.#runnerKind(runner);
+        if (kind) {
+          this.#readProcess(kind, parts);
+          return parts;
+        }
+      }
+    }
     if (node.type === "ObjectPattern") return this.#readPattern(node.properties as ASTNode[]);
     if (node.type !== "NewExpression") return null;
     const callee = node.callee as ASTNode;
     if (!this.#isWorker(isMember(callee) ? callee.property : callee)) return null;
     this.#readWorker(parts[0]);
     return isMember(callee) ? [callee.object as ASTNode, ...parts] : parts;
+  }
+
+  #readProcess(kind: string, parts: ASTNode[]): void {
+    if (
+      /^(?:setupPrimary|setupMaster|piscina)$/.test(kind) || parts[0]?.type === "ObjectExpression"
+    ) {
+      this.#readProcessOptions(kind, parts);
+      return;
+    }
+    if (kind === "fork" || kind === "execaNode") this.#readTargets(parts[0], true);
+    else if (parts[0]?.type === "ArrayExpression") this.#readTargets(parts[0], false);
+    else {
+      this.#readTargets(parts[0], false);
+      if (parts[1] && parts[1].type !== "ObjectExpression") this.#readTargets(parts[1], false);
+    }
+  }
+
+  #readProcessOptions(kind: string, parts: ASTNode[]): void {
+    let target: unknown = parts[0];
+    const properties = (parts[0]?.properties as ASTNode[] | undefined) ?? [];
+    if (properties.some((p) => p.computed === true || p.type === "SpreadElement")) {
+      this.unknown++;
+      return;
+    }
+    if (/^(?:setupPrimary|setupMaster|piscina)$/.test(kind)) {
+      const key = kind === "piscina" ? "filename" : "exec";
+      const property = properties.findLast((p) => (readName(p.key) ?? readText(p.key)) === key);
+      target = property?.value;
+      if (!property && kind !== "piscina" && parts[0]?.type === "ObjectExpression") return;
+    } else if (parts[0]?.type === "ObjectExpression" && /^(?:spawn|spawnSync)$/.test(kind)) {
+      const properties = parts[0].properties as ASTNode[];
+      target = properties.findLast((p) => (readName(p.key) ?? readText(p.key)) === "cmd")?.value;
+    }
+    this.#readTargets(target, /^(?:fork|setupPrimary|setupMaster|piscina|execaNode)$/.test(kind));
+  }
+
+  #readTargets(target: unknown, direct: boolean): void {
+    const values = (target as ASTNode | undefined)?.type === "ArrayExpression"
+      ? (target as ASTNode).elements as unknown[]
+      : [target];
+    for (const value of values) {
+      const text = readText(value);
+      if (text === null) this.unknown++;
+      else if (direct || SCRIPT_NAME.test(text)) this.paths.push(text);
+    }
   }
 
   /** A class from `const { Worker } = await import("node:worker_threads")` has a known name. */
@@ -140,12 +295,32 @@ class LoadedCodeReader {
   /** Whether code passes on something that can load a file by any name. */
   #isLoader(node: ASTNode, parent: ASTNode | null): boolean {
     if (parent?.type === "UnaryExpression" && parent.operator === "typeof") return false;
+    // A resolved alias is read at its uses rather than counted as an escape here.
+    if (
+      parent?.type === "VariableDeclarator" && parent.init === node && this.#resolveRunner(node)
+    ) return false;
+    if (parent && isMember(parent) && parent.object === node && this.#resolveRunner(parent)) {
+      return false;
+    }
     // Any object can hold it, as after `import * as anyName from "node:module"`.
+    if (!/^(?:Import|Export)/.test(parent?.type ?? "") && this.#isProcessReference(node)) {
+      return true;
+    }
     if (isNamed(node, "createRequire")) return true;
     if (isNamed(node, "require")) return !isPropertyName(node, parent);
     if (!this.#isWorker(node) || /^(?:Import|Export|Binary)/.test(parent?.type ?? "")) return false;
     this.namesPaths = true;
     return this.#usesWorkerModule;
+  }
+
+  #isProcessReference(node: ASTNode): boolean {
+    if (node.type !== "Identifier" && !isMember(node)) return false;
+    if (
+      isMember(node) && node.computed && readText(node.property) === null &&
+      this.#resolveRunner(node.object as ASTNode)
+    ) return true;
+    const runner = this.#resolveRunner(node);
+    return runner !== null && this.#runnerKind(runner) !== null;
   }
 
   #isWorker(node: unknown): boolean {
