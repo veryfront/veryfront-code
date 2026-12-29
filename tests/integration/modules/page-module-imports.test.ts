@@ -14,7 +14,7 @@ import {
   registerManifestFetcherForRelease,
 } from "#veryfront/release-assets/manifest-cache.ts";
 import type { ReleaseAssetManifest } from "#veryfront/release-assets/manifest-schema.ts";
-import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { afterAll, beforeAll, describe, it } from "#veryfront/testing/bdd.ts";
 import {
   appProject,
@@ -28,6 +28,10 @@ import {
   type BrowserModules,
   collectBrowserModules,
 } from "#veryfront/modules/server/browser-modules.ts";
+import {
+  bundleBrowserModuleWithMetadata,
+  validateBrowserModuleBundle,
+} from "#veryfront/server/shared/browser-module-bundler.ts";
 import { serveModule } from "#veryfront/modules/server/module-server.ts";
 import { parseImports } from "#veryfront/transforms/esm/lexer.ts";
 import { compileContent } from "#veryfront/transforms/mdx/compiler/index.ts";
@@ -454,6 +458,108 @@ describe("modules that pages import", () => {
       } finally {
         await Deno.remove(dir, { recursive: true });
       }
+    }
+  });
+
+  it("loads the files of a computed import through the project reader", async () => {
+    const projectDir = await Deno.realPath(await makeTempDir({ prefix: "vf-page-imports-" }));
+    const files: Record<string, string> = {
+      "data/intro.json": `{"a":"PROJECT_TEXT"}`,
+      "images/logo.svg": `<svg id="PROJECT_TEXT" />`,
+      "texts/intro.txt": "PROJECT_TEXT",
+      "texts/plain": `export default "PROJECT_TEXT";`,
+    };
+    const asText = "{ with: { type: 'text' } }";
+    try {
+      for (const [path, content] of Object.entries(files)) {
+        await Deno.mkdir(`${projectDir}/${path}`.replace(/\/[^/]+$/, ""), { recursive: true });
+        await Deno.writeTextFile(`${projectDir}/${path}`, content);
+      }
+      const entryPath = `${projectDir}/Entry.tsx`;
+      for (
+        const [code, path] of [
+          ["import(`./texts/${name}.txt`)", "texts/intro.txt"],
+          ["require(`./texts/${name}.txt`)", "texts/intro.txt"],
+          ["import(`./texts/pl${name}`)", "texts/plain"],
+          ["import(`./data/${name}.json`)", "data/intro.json"],
+          ["import(`./images/${name}.svg`, " + asText + ")", "images/logo.svg"],
+          ["import(`./images/${name}.svg`)", null],
+        ] as const
+      ) {
+        await Deno.writeTextFile(
+          entryPath,
+          `"use client"; export const load = (name) => ${code};`,
+        );
+        const bundling = bundleBrowserModuleWithMetadata(entryPath, {
+          adapter: denoAdapter,
+          projectDir,
+        });
+        if (path === null) {
+          await assertRejects(() => bundling, Error, "unsupported file type");
+          continue;
+        }
+        const { source, dependencies } = await bundling;
+        assertStringIncludes(source, "PROJECT_TEXT");
+        assertEquals(
+          [code, dependencies.some((file) => file.path === `${projectDir}/${path}`)],
+          [code, true],
+        );
+      }
+    } finally {
+      await Deno.remove(projectDir, { recursive: true });
+    }
+  });
+
+  it("keeps the bytes of a file that isn't text", async () => {
+    const projectDir = await Deno.realPath(await makeTempDir({ prefix: "vf-page-imports-" }));
+    const options = { adapter: denoAdapter, projectDir };
+    try {
+      await Deno.mkdir(`${projectDir}/fonts`);
+      const font = `${projectDir}/fonts/plain.bin`;
+      const content = new Uint8Array(100_000);
+      content.set([0, 128, 255]);
+      await Deno.writeFile(font, content);
+      await Deno.writeFile(`${projectDir}/fonts/other.bin`, content);
+      const entryPath = `${projectDir}/Entry.tsx`;
+      await Deno.writeTextFile(
+        entryPath,
+        `"use client"; export const load = (name) =>
+          import(\`./fonts/\${name}.bin\`, { with: { type: "bytes" } });`,
+      );
+      const bundle = await bundleBrowserModuleWithMetadata(entryPath, options);
+      assertStringIncludes(bundle.source, `"AID/`);
+      assertEquals(
+        bundle.dependencies.map(({ path, byteLength, bytes }) => ({ path, byteLength, bytes }))
+          .filter(({ path }) => path === font),
+        [{ path: font, byteLength: 100_000, bytes: true }],
+      );
+      assertEquals(await validateBrowserModuleBundle(bundle, options), true);
+      // Each of the two files fits into the smaller limit, but not both.
+      const withLimit = (maxAggregateInputBytes: number) =>
+        bundleBrowserModuleWithMetadata(entryPath, {
+          ...options,
+          limits: { maxAggregateInputBytes },
+        });
+      await withLimit(250_000);
+      await assertRejects(
+        () => withLimit(150_000),
+        Error,
+        "aggregate byte limit",
+      );
+      await assertRejects(
+        () =>
+          bundleBrowserModuleWithMetadata(entryPath, {
+            ...options,
+            limits: { maxDependencies: 2 },
+          }),
+        Error,
+        "dependency limit",
+      );
+      content[2] = 254;
+      await Deno.writeFile(font, content);
+      assertEquals(await validateBrowserModuleBundle(bundle, options), false);
+    } finally {
+      await Deno.remove(projectDir, { recursive: true });
     }
   });
 

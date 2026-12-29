@@ -1,10 +1,10 @@
+import { startFixture } from "./fixture.ts";
 import { assert, assertEquals, assertMatch, assertStringIncludes } from "#veryfront/testing/assert";
 import { afterAll, describe, it } from "#veryfront/testing/bdd";
 import "../../../_helpers/log-guard.ts";
 
 import { isNotFoundError, mkdir, remove, writeTextFile } from "#veryfront/compat/fs.ts";
 import { join } from "#veryfront/compat/path";
-import { startProductionServer } from "../../../../src/server/production-server.ts";
 import { type TestContext, withTestContext } from "../../../_helpers/context.ts";
 import { fetchViaLoopbackWithHost } from "../../../_helpers/server.ts";
 import { cleanupBundler } from "../../../../src/rendering/cleanup.ts";
@@ -65,16 +65,7 @@ describe(
           `export default function Page(){ throw new Error('fail'); }`,
         );
 
-        const port = await context.allocatePort();
-        const server = await startProductionServer({
-          projectDir: context.projectDir,
-          port,
-          bindAddress: "127.0.0.1",
-          defaultProjectSlug: context.projectId,
-          defaultProjectId: context.projectId,
-        });
-        context.trackResource(server);
-        await server.ready;
+        const { server, port } = await startFixture(context);
 
         try {
           const res = await fetch(`http://127.0.0.1:${port}/boom`);
@@ -112,16 +103,7 @@ describe(
           `export default async function Page(){ await new Promise(r=>setTimeout(r, 20)); throw new Error('boom'); }`,
         );
 
-        const port = await context.allocatePort();
-        const server = await startProductionServer({
-          projectDir: context.projectDir,
-          port,
-          bindAddress: "127.0.0.1",
-          defaultProjectSlug: context.projectId,
-          defaultProjectId: context.projectId,
-        });
-        context.trackResource(server);
-        await server.ready;
+        const { server, port } = await startFixture(context);
 
         try {
           const res = await fetch(`http://127.0.0.1:${port}/a/b`);
@@ -166,16 +148,7 @@ describe(
             );
           }
         }
-        const port = await context.allocatePort();
-        const server = await startProductionServer({
-          projectDir: context.projectDir,
-          port,
-          bindAddress: "127.0.0.1",
-          defaultProjectSlug: context.projectId,
-          defaultProjectId: context.projectId,
-        });
-        context.trackResource(server);
-        await server.ready;
+        const { server, port } = await startFixture(context);
         try {
           for (
             const route of ["redirect-false", "redirect-true", "notFound-false", "notFound-true"]
@@ -208,19 +181,11 @@ describe(
           `export default function Page(){ throw new Error('boom'); }`,
         );
 
-        const port = await context.allocatePort();
-        const server = await startProductionServer({
-          projectDir: context.projectDir,
-          port,
-          bindAddress: "127.0.0.1",
-          defaultProjectSlug: context.projectId,
-          defaultProjectId: context.projectId,
+        const { server, port } = await startFixture(context, {
           // Mark this project as local so the SSR error overlay path is active
           // (post-VULN-SRV-1/2, the overlay gates strictly on `isLocalProject`).
           localProjects: { [context.projectId]: context.projectDir },
         });
-        context.trackResource(server);
-        await server.ready;
 
         try {
           const res = await fetch(`http://127.0.0.1:${port}/a/b`);
@@ -281,17 +246,9 @@ describe(
             { name: "production", expectNodePositions: false },
           ] as const
         ) {
-          const port = await context.allocatePort();
-          const server = await startProductionServer({
-            projectDir: context.projectDir,
-            port,
-            bindAddress: "127.0.0.1",
-            defaultProjectSlug: context.projectId,
-            defaultProjectId: context.projectId,
+          const { server, port } = await startFixture(context, {
             defaultEnvironment: scenario.name,
           });
-          context.trackResource(server);
-          await server.ready;
 
           try {
             const host = `${context.projectId}.${scenario.name}.localhost`;
@@ -352,16 +309,7 @@ describe(
            export default function Page(){ return <div>Permanent redirect</div>; }`,
         );
 
-        const port = await context.allocatePort();
-        const server = await startProductionServer({
-          projectDir: context.projectDir,
-          port,
-          bindAddress: "127.0.0.1",
-          defaultProjectSlug: context.projectId,
-          defaultProjectId: context.projectId,
-        });
-        context.trackResource(server);
-        await server.ready;
+        const { server, port } = await startFixture(context);
 
         try {
           const res = await fetch(`http://127.0.0.1:${port}/redirect`, {
@@ -419,16 +367,7 @@ describe(
            export default function Page(){ return <div>Should not render</div>; }`,
           );
 
-          const port = await context.allocatePort();
-          const server = await startProductionServer({
-            projectDir: context.projectDir,
-            port,
-            bindAddress: "127.0.0.1",
-            defaultProjectSlug: context.projectId,
-            defaultProjectId: context.projectId,
-          });
-          context.trackResource(server);
-          await server.ready;
+          const { server, port } = await startFixture(context);
 
           try {
             const missing = await fetch(`http://127.0.0.1:${port}/missing`);
@@ -456,16 +395,7 @@ describe(
           `---\ntitle: Custom Title\ndescription: Custom Description\n---\n\n# Hello\n`,
         );
 
-        const port = await context.allocatePort();
-        const server = await startProductionServer({
-          projectDir: context.projectDir,
-          port,
-          bindAddress: "127.0.0.1",
-          defaultProjectSlug: context.projectId,
-          defaultProjectId: context.projectId,
-        });
-        context.trackResource(server);
-        await server.ready;
+        const { server, port } = await startFixture(context);
 
         try {
           const res = await fetch(`http://127.0.0.1:${port}/`);
@@ -494,16 +424,7 @@ describe(
          export default function Page(){ return '<h1>Hi</h1>'; }`,
         );
 
-        const port = await context.allocatePort();
-        const server = await startProductionServer({
-          projectDir: context.projectDir,
-          port,
-          bindAddress: "127.0.0.1",
-          defaultProjectSlug: context.projectId,
-          defaultProjectId: context.projectId,
-        });
-        context.trackResource(server);
-        await server.ready;
+        const { server, port } = await startFixture(context);
 
         try {
           const res = await fetch(`http://127.0.0.1:${port}/meta`);
@@ -527,16 +448,7 @@ describe(
         await mkdir(appDir, { recursive: true });
         await writeTextFile(join(appDir, "page.mdx"), `# Home SSR\n\nContent here.`);
 
-        const port = await context.allocatePort();
-        const server = await startProductionServer({
-          projectDir: context.projectDir,
-          port,
-          bindAddress: "127.0.0.1",
-          defaultProjectSlug: context.projectId,
-          defaultProjectId: context.projectId,
-        });
-        context.trackResource(server);
-        await server.ready;
+        const { server, port } = await startFixture(context);
 
         try {
           const res1 = await fetch(`http://127.0.0.1:${port}/`);

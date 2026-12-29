@@ -94,9 +94,13 @@ async function toolListingMarkers(
 function outputConnections(
   connections: IntegrationClientConnection[],
   command?: string,
-  status?: string,
+  { status, search }: { status?: string; search?: string } = {},
   commandForScope?: (scope: IntegrationClientConnection["scope"]) => string,
 ): void {
+  if (connections.length === 0 && search !== undefined) {
+    console.log("No connections match the search and selected filters.");
+    return;
+  }
   if (connections.length === 0 && status !== undefined) {
     console.log(`No connections match --status ${status}.`);
     return;
@@ -290,7 +294,7 @@ export async function handleIntegrationCommand(
   }
   allowed(options.argumentsJson !== undefined, ["call"], "--args");
   allowed(options.argumentsFile !== undefined, ["call"], "--args-file");
-  allowed(options.search !== undefined, ["list", "tools"], "--search");
+  allowed(options.search !== undefined, ["list", "connections", "tools"], "--search");
   allowed(options.status !== undefined, ["connections"], "--status");
   allowed(options.category !== undefined, ["list"], "--category");
   allowed(options.kind !== undefined, ["tools"], "--kind");
@@ -364,7 +368,7 @@ export async function handleIntegrationCommand(
         outputConnections(
           rows,
           connectCommand(client, requireIntegrationTarget(options), options.scope),
-          options.status,
+          options,
           (scope) => connectCommand(client, requireIntegrationTarget(options), scope),
         );
       }
@@ -437,6 +441,27 @@ export async function handleIntegrationCommand(
         console.log(
           filters.length ? `No ${noun} match ${filters.join(" ")}.` : `No ${noun} found.`,
         );
+        if (options.subcommand === "list" && options.category !== undefined) {
+          try {
+            const categories = new Set<string>();
+            for await (const integration of client.listIntegrations()) {
+              const category = typeof integration.category === "string"
+                ? line(integration.category)
+                : "";
+              if (category) categories.add(category);
+            }
+            if (categories.size) {
+              console.log(
+                `Available categories: ${
+                  [...categories].sort((a, b) => a.localeCompare(b)).join(", ")
+                }.`,
+              );
+            }
+          } catch {
+            // Advisory only: keep the successful empty listing result.
+            controller.signal.throwIfAborted();
+          }
+        }
       }
       const markers = options.subcommand === "tools" && rows.length > 0
         ? filteredMarkers ?? await toolListingMarkers(client, requireIntegrationTarget(options))

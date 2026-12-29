@@ -33,12 +33,13 @@ function sanitizeUrl(url: string): string {
   return /^[a-z][a-z0-9+.-]*:/i.test(probe) ? "" : url;
 }
 
-export function MarkdownRenderer({ source }: MarkdownRendererProps): React.JSX.Element {
+export function MarkdownRenderer({ source, components }: MarkdownRendererProps): React.JSX.Element {
   return (
     <ReactMarkdown
       remarkPlugins={[remarkGfm]}
       urlTransform={sanitizeUrl}
       components={{
+        ...components,
         a: ({ href, children }) => (
           <a href={href || undefined} target="_blank" rel={LINK_REL}>
             {children}

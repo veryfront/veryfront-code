@@ -38,14 +38,31 @@ export async function preserveBrowserComputedImports(
       (node.type === "BinaryExpression" && node.operator === "+" &&
         isStatic(node.left as ASTNode) && isStatic(node.right as ASTNode));
   };
-  const collect = (argument: ASTNode): void => {
+  // Keep esbuild's asset glob loaders, import attributes and dependency tracking.
+  // Only script globs need runtime module-server resolution: .js addresses can
+  // represent virtual .tsx files that cannot be discovered on the host disk.
+  const literalTail = (node: ASTNode): string | undefined => {
+    node = unwrap(node);
+    if (node.type === "TemplateLiteral") {
+      const quasis = node.quasis as Array<{ value: { cooked?: string; raw: string } }>;
+      return quasis.at(-1)?.value.cooked ?? quasis.at(-1)?.value.raw;
+    }
+    if (node.type === "StringLiteral") return node.value as string;
+    if (node.type === "BinaryExpression" && node.operator === "+") {
+      return literalTail(node.right as ASTNode);
+    }
+    return undefined;
+  };
+  const collect = (argument: ASTNode, hasOptions: boolean): void => {
     argument = unwrap(argument);
     if (isStatic(argument)) return;
     if (argument.type === "ConditionalExpression") {
-      collect(argument.consequent as ASTNode);
-      collect(argument.alternate as ASTNode);
+      collect(argument.consequent as ASTNode, hasOptions);
+      collect(argument.alternate as ASTNode, hasOptions);
       return;
     }
+    const tail = literalTail(argument);
+    if (tail !== undefined && (hasOptions || !/\.(?:[cm]?[jt]sx?)(?:[?#].*)?$/i.test(tail))) return;
     const { start, end } = argument;
     if (start === undefined || end === undefined) {
       throw new Error("Computed import positions unavailable");
@@ -58,7 +75,10 @@ export async function preserveBrowserComputedImports(
     const argument = node.type === "ImportExpression"
       ? node.source as ASTNode
       : (node.arguments as ASTNode[])[0];
-    if (argument) collect(argument);
+    const hasOptions = node.type === "ImportExpression"
+      ? node.options != null
+      : (node.arguments as ASTNode[]).length > 1;
+    if (argument) collect(argument, hasOptions);
   };
   parser.traverse(ast, { CallExpression: visit, ImportExpression: visit });
   if (positions.length === 0) return source;

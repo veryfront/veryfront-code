@@ -8,3 +8,12 @@ export const SCHEDULE_SUBCOMMANDS = [
   "resume",
   "delete",
 ] as const;
+
+export const SCHEDULE_RUN_STATUSES = [
+  "pending",
+  "running",
+  "waiting",
+  "completed",
+  "failed",
+  "cancelled",
+] as const;

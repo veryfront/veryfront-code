@@ -82,6 +82,26 @@ describe("browser computed imports", () => {
     }
   });
 
+  it("retains computed asset imports for project-reader bundling", async () => {
+    for (
+      const expression of [
+        "`./texts/${name}.txt`",
+        "`./texts/pl${name}`",
+        "`./data/${name}.json`",
+        '`./images/${name}.svg`, { with: { type: "text" } }',
+        '`./fonts/${name}.bin`, { with: { type: "bytes" } }',
+        '`./scripts/${name}.js`, { with: { type: "text" } }',
+        '"./texts/" + name + ".txt"',
+      ]
+    ) {
+      const source = `const load = name => import(${expression});`;
+      assertEquals(
+        await preserveBrowserComputedImports(source, "/project/app/page.ts", "/project"),
+        source,
+      );
+    }
+  });
+
   it("wraps only the computed branch of conditional imports", async () => {
     const source = 'const load = flag => import(flag ? "lodash" : `../widgets/${name}.js`);';
     const output = await preserveBrowserComputedImports(source, "/project/app/page.ts", "/project");

@@ -57,6 +57,8 @@ export async function handleEnvCommand(
           environment.hostname,
           release,
           environment.domains?.join(", "),
+          environment.protected ? "private" : "",
+          environment.updated_at ? `updated ${environment.updated_at}` : undefined,
         ].filter(Boolean).join(
           "  ",
         ),

@@ -17,7 +17,7 @@ import {
   inspectBrowserModuleBoundary,
   stripServerFunctions,
 } from "./browser-module-boundary.ts";
-import { computeHash } from "#veryfront/utils/hash-utils.ts";
+import { computeHash, computeHashBytes } from "#veryfront/utils/hash-utils.ts";
 import type {
   DependencyPinningSource,
   DependencyPinningSourceInput,
@@ -176,6 +176,14 @@ export function getSafeBrowserModuleIdentity(absPath: string, projectDir: string
 
 type ResolutionProbeState = "file" | "directory" | "other" | "missing";
 
+export interface BrowserModuleBundleDependency {
+  path: string;
+  contentHash: string;
+  byteLength: number;
+  /** The file was read as bytes, so its hash is the one of its bytes. */
+  bytes?: true;
+}
+
 export interface BrowserModuleBundle {
   source: string;
   contentHash: string;
@@ -183,7 +191,7 @@ export interface BrowserModuleBundle {
   dependencyPinningCacheKey?: string;
   dependencyPinningDependencies?: Readonly<Record<string, string>>;
   dependencyPinningConfiguredVersions?: CapturedDependencyConfiguration;
-  dependencies: ReadonlyArray<{ path: string; contentHash: string; byteLength: number }>;
+  dependencies: ReadonlyArray<BrowserModuleBundleDependency>;
   resolutionProbes: ReadonlyArray<{ path: string; state: ResolutionProbeState }>;
 }
 
@@ -209,16 +217,18 @@ export interface BrowserModuleBundleValidationOptions extends
 interface TrackingAdapterResult {
   adapter: RuntimeAdapter;
   contents: Map<string, string>;
+  fileBytes: Map<string, Uint8Array>;
   probes: Map<string, ResolutionProbeState>;
   readSource(path: string): Promise<string>;
+  readBytes(path: string): Promise<Uint8Array>;
   readMetadataSource(path: string): Promise<string>;
   admitSource(path: string, content: string): void;
   chargeText(content: string): number;
   getFailure(): BrowserModuleBundleError | undefined;
 }
 
-interface AdmittedText {
-  content: string;
+interface AdmittedFile {
+  bytes: Uint8Array;
   byteLength: number;
 }
 
@@ -254,7 +264,7 @@ function decodeBrowserModuleSource(bytes: Uint8Array): string {
 function createBrowserModuleSourceReader(
   adapter: RuntimeAdapter,
   projectDir: string,
-): (path: string, maximumBytes: number) => Promise<AdmittedText> {
+): (path: string, maximumBytes: number) => Promise<AdmittedFile> {
   const snapshot = captureSnapshotReadCapability(
     adapter.fs,
     "Browser module filesystem",
@@ -263,10 +273,10 @@ function createBrowserModuleSourceReader(
     true,
   );
   if (snapshot) {
-    return async (path: string, maximumBytes: number): Promise<AdmittedText> => {
+    return async (path: string, maximumBytes: number): Promise<AdmittedFile> => {
       const bytes = await snapshot.read(path, projectDir, maximumBytes);
       return {
-        content: decodeBrowserModuleSource(bytes),
+        bytes,
         byteLength: getFixedUint8ArrayByteLength(bytes, "Browser module source"),
       };
     };
@@ -284,7 +294,7 @@ function createBrowserModuleSourceReader(
         "Link-free browser module filesystem requires an exact bounded reader",
       );
     }
-    return async (path: string, maximumBytes: number): Promise<AdmittedText> => {
+    return async (path: string, maximumBytes: number): Promise<AdmittedFile> => {
       const bytes = bounded.readFileBytesWithinLimit
         ? await bounded.readFileBytesWithinLimit(path, maximumBytes)
         : bounded.wholeFileReader && bounded.wholeFileReader.maximumBytes <= maximumBytes
@@ -297,7 +307,7 @@ function createBrowserModuleSourceReader(
           throw new TypeError("Browser module source requires an exact bounded reader");
         })();
       return {
-        content: decodeBrowserModuleSource(bytes),
+        bytes,
         byteLength: getFixedUint8ArrayByteLength(bytes, "Browser module source"),
       };
     };
@@ -348,11 +358,13 @@ function createTrackingAdapter(
   signal: AbortSignal,
 ): TrackingAdapterResult {
   const contents = new Map<string, string>();
+  const fileBytes = new Map<string, Uint8Array>();
   const probes = new Map<string, ResolutionProbeState>();
   const dependencyPaths = new Set<string>();
   const probePaths = new Set<string>();
   const sourceReads = new Map<string, Promise<string>>();
   const metadataReads = new Map<string, Promise<string>>();
+  const byteReads = new Map<string, Promise<Uint8Array>>();
   const statReads = new Map<string, Promise<Awaited<ReturnType<typeof adapter.fs.stat>>>>();
   const readBoundedSource = createBrowserModuleSourceReader(adapter, projectDir);
   let sourceReadTail = Promise.resolve();
@@ -385,21 +397,22 @@ function createTrackingAdapter(
     contents.set(path, content);
     sourceReads.set(path, Promise.resolve(content));
   };
-  const readAccountedSource = (
+  const readAccounted = <T>(
+    reads: Map<string, Promise<T>>,
     path: string,
-    kind: "module" | "metadata",
-  ): Promise<string> => {
-    const reads = kind === "module" ? sourceReads : metadataReads;
+    decode: (bytes: Uint8Array) => T,
+    contentsByPath?: Map<string, T>,
+  ): Promise<T> => {
     const existing = reads.get(path);
     if (existing) return existing;
-    if (kind === "module") reserveDependency(path);
+    if (contentsByPath) reserveDependency(path);
     const reading = sourceReadTail.then(async () => {
       throwIfAborted(signal);
       const remaining = limits.maxAggregateInputBytes - aggregateInputBytes;
       if (remaining <= 0) {
         fail("Browser module bundle input exceeds the aggregate byte limit");
       }
-      let admitted: AdmittedText;
+      let admitted: AdmittedFile;
       try {
         admitted = await readBoundedSource(path, remaining);
       } catch (error) {
@@ -408,10 +421,11 @@ function createTrackingAdapter(
         }
         throw error;
       }
+      const content = decode(admitted.bytes);
       throwIfAborted(signal);
       aggregateInputBytes += admitted.byteLength;
-      if (kind === "module") contents.set(path, admitted.content);
-      return admitted.content;
+      contentsByPath?.set(path, content);
+      return content;
     });
     sourceReadTail = reading.then(
       () => undefined,
@@ -420,9 +434,12 @@ function createTrackingAdapter(
     reads.set(path, reading);
     return reading;
   };
-  const readSource = (path: string): Promise<string> => readAccountedSource(path, "module");
+  const readSource = (path: string): Promise<string> =>
+    readAccounted(sourceReads, path, decodeBrowserModuleSource, contents);
   const readMetadataSource = (path: string): Promise<string> =>
-    readAccountedSource(path, "metadata");
+    readAccounted(metadataReads, path, decodeBrowserModuleSource);
+  const readBytes = (path: string): Promise<Uint8Array> =>
+    readAccounted(byteReads, path, (bytes) => bytes, fileBytes);
   const trackedFs = new Proxy(adapter.fs, {
     get(target, property, receiver) {
       if (property === "readFile") {
@@ -475,8 +492,10 @@ function createTrackingAdapter(
   return {
     adapter: trackedAdapter,
     contents,
+    fileBytes,
     probes,
     readSource,
+    readBytes,
     readMetadataSource,
     admitSource,
     chargeText,
@@ -927,6 +946,7 @@ export function bundleBrowserModuleWithMetadata(
                     options.projectDir,
                     dependencyPinningCacheKey,
                   ),
+                readBrowserFile: tracked.readBytes,
                 serverExternalPackages: options.config?.build?.serverExternalPackages,
               }),
               createBareExternalPlugin({
@@ -971,17 +991,21 @@ export function bundleBrowserModuleWithMetadata(
         }
         const source = output.text;
         const dependencies = Object.freeze(
-          await Promise.all(
-            [...tracked.contents.entries()]
-              .sort(([left], [right]) => left.localeCompare(right))
-              .map(async ([path, content]) =>
-                Object.freeze({
-                  path,
-                  contentHash: await computeHash(content),
-                  byteLength: utf8ByteLength(content),
-                })
-              ),
-          ),
+          (await Promise.all<BrowserModuleBundleDependency>([
+            ...[...tracked.contents].map(async ([path, content]) => ({
+              path,
+              contentHash: await computeHash(content),
+              byteLength: utf8ByteLength(content),
+            })),
+            ...[...tracked.fileBytes].map(async ([path, bytes]) => ({
+              path,
+              contentHash: await computeHashBytes(bytes as Uint8Array<ArrayBuffer>),
+              byteLength: bytes.byteLength,
+              bytes: true as const,
+            })),
+          ]))
+            .sort((left, right) => left.path.localeCompare(right.path))
+            .map((dependency) => Object.freeze(dependency)),
         );
         const resolutionProbes = Object.freeze(
           [...tracked.probes.entries()]
@@ -1050,9 +1074,12 @@ export async function validateBrowserModuleBundle(
     if (!isWithinDirectory(options.projectDir, dependency.path)) return false;
 
     try {
-      if (await computeHash(await tracked.readSource(dependency.path)) !== dependency.contentHash) {
-        return false;
-      }
+      const contentHash = dependency.bytes
+        ? await computeHashBytes(
+          await tracked.readBytes(dependency.path) as Uint8Array<ArrayBuffer>,
+        )
+        : await computeHash(await tracked.readSource(dependency.path));
+      if (contentHash !== dependency.contentHash) return false;
     } catch {
       throwIfAborted(signal);
       return false;

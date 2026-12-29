@@ -23,6 +23,36 @@ async function waitFor(predicate: () => boolean): Promise<void> {
 }
 
 describe("rendering/component-handling", () => {
+  it("invalidates hydration for undecorated importers when decorator settings change", async () => {
+    const adapter = createMockAdapter();
+    let computes = 0;
+    const deps = { transformToESM: () => Promise.resolve(`generation-${++computes}`) };
+    const bundle = () =>
+      bundleComponentForClient(
+        'export { default } from "./decorated.tsx";',
+        "/hydration-decor/app/page.tsx",
+        "/hydration-decor",
+        adapter,
+        undefined,
+        "hydration-decor",
+        undefined,
+        deps,
+      );
+    await adapter.fs.writeFile(
+      "/hydration-decor/tsconfig.json",
+      JSON.stringify({ compilerOptions: { experimentalDecorators: false } }),
+    );
+    const disabled = await bundle();
+    assertEquals(await bundle(), disabled);
+    await adapter.fs.writeFile(
+      "/hydration-decor/tsconfig.json",
+      JSON.stringify({ compilerOptions: { experimentalDecorators: true } }),
+    );
+    const enabled = await bundle();
+    assertEquals(enabled === disabled, false);
+    assertEquals(computes, 2);
+  });
+
   it("shares one client bundle transform for concurrent cold misses", async () => {
     let transformCalls = 0;
     const transform = Promise.withResolvers<string>();

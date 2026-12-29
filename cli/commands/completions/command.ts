@@ -45,7 +45,7 @@ export function extractFishFlags(
 type FlagValue = "file" | { choices: string };
 
 /** Commands whose `--flag <a|b>` declarations list real values rather than placeholders. */
-const VALUE_COMPLETION_COMMANDS = new Set(["integration", "env"]);
+const VALUE_COMPLETION_COMMANDS = new Set(["integration", "env", "schedule"]);
 
 /** Read long flag arguments from the same declarations used by command help. */
 function declaredFlagValues(
