@@ -30,7 +30,14 @@ export const envHelp: CommandHelp = {
     },
     {
       flag: "--search <text>",
+      subcommands: ["list"],
       description: "Filter the list by a name or domain substring (case-insensitive)",
+    },
+    {
+      flag: "--search <text>",
+      subcommands: ["vars"],
+      description:
+        "Filter variable keys by a case-insensitive substring (vars only, incompatible with --keys)",
     },
     {
       flag: "--sort <name|updated>",
@@ -89,6 +96,7 @@ export const envHelp: CommandHelp = {
     "veryfront env vars --env preview",
     "veryfront env vars --env preview --json",
     "veryfront env vars --env preview --sort updated",
+    "veryfront env vars --env preview --search url --sort updated",
     "veryfront env vars --env preview --keys LOG_LEVEL,API_URL",
     "veryfront env vars --env preview --keys LOG_LEVEL,API_URL --json",
     "veryfront env vars get LOG_LEVEL --env preview",
@@ -111,9 +119,9 @@ export const envHelp: CommandHelp = {
     "Delete takes an exact environment name: veryfront env delete <name> [--project <ref>] [--yes] [--json]",
     "Delete removes the environment and its deployments, domains and variables. Confirm the prompt or pass --yes; non-interactive and JSON use require --yes",
     "The API refuses deletion of the last environment or an environment whose assignment changed or dedicated server retirement is pending",
-    "Search requires a server that supports the environment search parameter; matching domains can be omitted from the response",
+    "List search requires a server that supports the environment search parameter; matching domains can be omitted from the response",
     "Sorting requires a server that supports environment sort parameters",
-    "Search is a nonempty literal substring of the name or an attached domain; --search and --name intersect",
+    "List search is a nonempty literal substring of the name or an attached domain; --search and --name intersect",
     "--private and --public are mutually exclusive and intersect with --name and --search",
     'List shows the name, environment ID, hostname if assigned, active release ID, any attached domains, "private" for protected environments, and last update time in UTC when available',
     'Vars shows each variable key, "no value" when it has none, and its last update time. Values are never printed',

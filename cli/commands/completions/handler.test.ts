@@ -556,7 +556,8 @@ describe("Completions Command", () => {
         "-n '__fish_seen_subcommand_from env; and test (count (commandline -opc)) -eq 2' -f -a 'list delete token vars rename'",
       );
       assertStringIncludes(script, "-n '__fish_seen_subcommand_from env' -l 'env'");
-      assertStringIncludes(script, "-n '__fish_seen_subcommand_from env' -l 'search'");
+      assertStringIncludes(script, "(commandline -opc)[3] list' -l 'search'");
+      assertStringIncludes(script, "(commandline -opc)[3] vars' -l 'search'");
       assertStringIncludes(script, "-n '__fish_seen_subcommand_from env' -l 'private'");
       assertStringIncludes(script, "-n '__fish_seen_subcommand_from env' -l 'public'");
       assertStringIncludes(script, "(commandline -opc)[3] list' -l 'sort'");
