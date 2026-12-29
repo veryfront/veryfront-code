@@ -5,7 +5,6 @@ import type { VeryfrontConfig } from "#veryfront/config";
 import { resolve } from "#veryfront/extensions/contracts.ts";
 import type { ASTNode, CodeParser } from "#veryfront/extensions/parser/index.ts";
 import { classifyBrowserModuleAbsoluteSourcePath } from "#veryfront/modules/server/browser-module-admission.ts";
-import { hasUseClientDirective } from "#veryfront/rendering/rsc/page-island.ts";
 import { isRSCEnabled } from "#veryfront/utils/feature-flags.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { relative } from "#veryfront/compat/path/index.ts";
@@ -21,8 +20,9 @@ import { inspectBrowserModuleBoundary } from "./browser-module-boundary.ts";
 import type { ResolveBrowserImportPattern } from "./browser-module-computed-imports.ts";
 
 function matchesPattern(parts: string[], specifier: string): boolean {
-  if (!specifier.startsWith(parts[0])) return false;
-  let cursor = parts[0].length;
+  const prefix = parts[0];
+  if (prefix === undefined || !specifier.startsWith(prefix)) return false;
+  let cursor = prefix.length;
   for (const part of parts.slice(1, -1)) {
     const found = specifier.indexOf(part, cursor);
     if (found < 0) return false;
@@ -101,7 +101,8 @@ async function admittedTarget(
   if (utf8ByteLength(source, MAX_SERVABLE_MODULE_SOURCE_BYTES) > MAX_SERVABLE_MODULE_SOURCE_BYTES) {
     return false;
   }
-  if (policy.requiresClientBoundary && !hasUseClientDirective(source, path)) return false;
+  // These are dependencies of an admitted browser entry. Like static imports,
+  // they inherit its client boundary; server-only restrictions still apply.
   if (await inspectBrowserModuleBoundary(source, path)) return false;
   return !await hasServerMarker(source, path);
 }
@@ -117,6 +118,7 @@ export function createBrowserImportPatternResolver(
 ): ResolveBrowserImportPattern {
   return async (parts) => {
     const prefix = parts[0];
+    if (prefix === undefined || parts.length < 2) return [];
     const root = normalizePath(
       joinPath(getDirectory(filePath), prefix.slice(0, prefix.lastIndexOf("/") + 1)),
     );

@@ -111,10 +111,10 @@ export async function preserveBrowserComputedImports(
     if (
       resolvePattern && !hasOptions && parts.every((part) =>
         part.length === 1 ||
-        (/^\.\.?\//.test(part[0]) && /\.(?:[cm]?[jt]sx?)$/.test(part.at(-1)!))
+        (/^\.\.?\//.test(part[0] ?? "") && /\.(?:[cm]?[jt]sx?)$/.test(part.at(-1)!))
       ) && parts.some((part) =>
         part.length > 1 &&
-        /^\.\.?\//.test(part[0]) && /\.(?:[cm]?[jt]sx?)$/.test(part.at(-1)!)
+        /^\.\.?\//.test(part[0] ?? "") && /\.(?:[cm]?[jt]sx?)$/.test(part.at(-1)!)
       ) && node.start !== undefined
     ) {
       patterns.push({ start: node.start, parts });
@@ -146,7 +146,7 @@ export async function preserveBrowserComputedImports(
   for (const { start, parts } of patterns) {
     const resolvePart = (part: string[]) => {
       if (part.length === 1) return [{ specifier: part[0], path: part[0] }];
-      if (/^\.\.?\//.test(part[0]) && /\.(?:[cm]?[jt]sx?)$/.test(part.at(-1)!)) {
+      if (/^\.\.?\//.test(part[0] ?? "") && /\.(?:[cm]?[jt]sx?)$/.test(part.at(-1)!)) {
         return resolvePattern!(part);
       }
       return [];

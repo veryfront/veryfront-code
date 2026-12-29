@@ -155,6 +155,36 @@ describe(
       }
     }
 
+    for (const nested of [false, true]) {
+      it(`inherits the client boundary for colocated computed children: nested ${nested}`, async () => {
+        const adapter = createMockAdapter();
+        const projectDir = "/computed-colocated";
+        const loader = "export const load = name => import(`./widgets/${name}.js`);";
+        const entryPath = `${projectDir}/app/page.ts`;
+        adapter.fs.files.set(
+          entryPath,
+          '"use client"; import {store} from "./store.ts"; export {store}; ' +
+            (nested ? 'export {load} from "./loader.ts";' : loader),
+        );
+        adapter.fs.files.set(`${projectDir}/app/loader.ts`, loader);
+        adapter.fs.files.set(`${projectDir}/app/store.ts`, "export const store = { value: 42 };");
+        adapter.fs.files.set(
+          `${projectDir}/app/widgets/Map.tsx`,
+          'import {store} from "../store.ts"; export {store};',
+        );
+        const bundle = await bundleBrowserModuleWithMetadata(entryPath, {
+          adapter,
+          projectDir,
+          requireClientBoundary: true,
+          config: { experimental: { rsc: true } },
+        });
+        const module = await import("data:text/javascript;base64," + btoa(bundle.source));
+        const child = await module.load("Map");
+        assertEquals(child.store, module.store);
+        assertEquals(child.store.value, 42);
+      });
+    }
+
     it("keeps statically resolvable imports in the bundler", async () => {
       const adapter = createMockAdapter();
       const projectDir = "/static-project";

@@ -32,6 +32,31 @@ describe("browser import patterns", () => {
     assertEquals(await resolve(["../../outside/", ".js"]), []);
   });
 
+  it("inherits client entry boundaries while rejecting server-only colocated targets", async () => {
+    const adapter = createMockAdapter();
+    for (
+      const [path, source] of [
+        ["Map.tsx", 'export const marker = "map";'],
+        ["Private.server.ts", '"use server"; export const secret = 1;'],
+        ["Server.ts", '"use server"; export const secret = 1;'],
+        ["Action.ts", 'export async function action() { "use server"; }'],
+        ["Secrets.ts", 'import "server-only"; export default 1;'],
+        ["Map.test.ts", "export const fixture = 1;"],
+      ]
+    ) adapter.fs.files.set("/project/app/widgets/" + path, source);
+    const resolve = createBrowserImportPatternResolver(
+      "/project/app/page.ts",
+      "/project",
+      adapter,
+      (path) => adapter.fs.readFile(path),
+      () => {},
+      { experimental: { rsc: true } },
+    );
+    assertEquals(await resolve(["./widgets/", ".js"]), [
+      { specifier: "./widgets/Map.js", path: "./widgets/Map.tsx" },
+    ]);
+  });
+
   it("stops discovery at the caller's probe budget", async () => {
     const adapter = createMockAdapter();
     adapter.fs.files.set("/project/widgets/Map.tsx", "export default 1;");
