@@ -87,7 +87,7 @@ import {
   type RuntimeToolLoadingMode,
   snapshotConfiguredToolBootstrapNames,
 } from "../runtime/runtime-tool-config.ts";
-import { TOOL_SEARCH_TOOL_NAME } from "../runtime/tool-exposure.ts";
+import { TOOL_CALL_TOOL_NAME, TOOL_SEARCH_TOOL_NAME } from "../runtime/tool-exposure.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 import { CONFIG_INVALID } from "#veryfront/errors";
 import type { AgentConfig } from "../types.ts";
@@ -1404,8 +1404,10 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
     deniedProviderToolNames.has("tool_search");
   const requestedToolLoadingMode: RuntimeToolLoadingMode = input.toolLoading ??
     (normalizedAllowedToolNames === null && !toolSearchDenied ? "deferred" : "eager");
-  const toolLoadingMode: RuntimeToolLoadingMode = requestedToolLoadingMode === "deferred" &&
-      toolSearchDenied
+  const toolLoadingMode: RuntimeToolLoadingMode = requestedToolLoadingMode !== "eager" &&
+      (toolSearchDenied || requestedToolLoadingMode === "proxy" &&
+          (deniedProviderToolNames.has(TOOL_CALL_TOOL_NAME) ||
+            deniedProviderToolNames.has("tool_call")))
     ? "eager"
     : requestedToolLoadingMode;
   const authorizedToolNames = [
@@ -1426,7 +1428,7 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
     localToolNames,
     (toolName) => !isRuntimeProviderSchemaHiddenTool(localRuntimeTools[toolName]),
   );
-  const providerVisibleAuthorizedToolNames = toolLoadingMode === "deferred"
+  const providerVisibleAuthorizedToolNames = toolLoadingMode !== "eager"
     ? authorizedToolNames
     : sortValues(
       [
@@ -1457,14 +1459,14 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
   // tool search. The name comes only from the knowledge source listing, which
   // already applied the allow and deny selectors, and the optional bootstrap
   // path below still requires it to be in the authorized catalog.
-  const sharedBootstrapNames = toolLoadingMode === "deferred" &&
+  const sharedBootstrapNames = toolLoadingMode !== "eager" &&
       includesValue(knowledgeRemoteToolNames, FRAMEWORK_KNOWLEDGE_TOOL_NAME) &&
       !includesValue(configuredOptionalBootstrapNames, FRAMEWORK_KNOWLEDGE_TOOL_NAME)
     ? [...configuredOptionalBootstrapNames, FRAMEWORK_KNOWLEDGE_TOOL_NAME]
     : configuredOptionalBootstrapNames;
   // Scope preferences follow authored and knowledge tools. An explicit selector
   // owns its startup list even when the author defers that list.
-  const optionalBootstrapNames = toolLoadingMode === "deferred" && explicitAllowedToolNames === null
+  const optionalBootstrapNames = toolLoadingMode !== "eager" && explicitAllowedToolNames === null
     ? [
       ...sharedBootstrapNames,
       ...mapValues(
@@ -1473,7 +1475,7 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
       ),
     ]
     : sharedBootstrapNames;
-  const availableToolNames = toolLoadingMode === "deferred"
+  const availableToolNames = toolLoadingMode !== "eager"
     ? authorizedToolNames
     : selectProviderCompatibleToolNames(providerVisibleAuthorizedToolNames, {
       ...(input.toolSchemaTarget ?? { model: input.taskContext.model }),
@@ -1510,6 +1512,7 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
     }
     sortValues(bootstrapToolNames, compareStrings);
   }
+  const discoverySlotCount = toolLoadingMode === "proxy" ? 3 : 2;
   if (optionalBootstrapNames.length > 0) {
     const candidates = [...bootstrapToolNames];
     for (let index = 0; index < optionalBootstrapNames.length; index++) {
@@ -1526,7 +1529,7 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
       requiredToolNames: bootstrapToolNames,
       // Preserve slots for discovery and at least one discovered schema.
       reservedToolSlots: (input.reservedToolSlots ?? 0) +
-        (toolLoadingMode === "deferred" && !toolSearchDenied ? 2 : 0),
+        (toolLoadingMode !== "eager" && !toolSearchDenied ? discoverySlotCount : 0),
     });
     for (let index = 0; index < selected.length; index++) {
       const name = selected[index]!;
@@ -1537,7 +1540,7 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
     sortValues(bootstrapToolNames, compareStrings);
   }
   const compatibleToolNames = createPrivateSet(availableToolNames);
-  const compatibleLocalRuntimeTools = toolLoadingMode === "deferred"
+  const compatibleLocalRuntimeTools = toolLoadingMode !== "eager"
     ? hideUnselectedHostedRuntimeSkillLoaderSchema(localRuntimeTools, bootstrapToolNames)
     : recordFromEntries(
       filterValues(
@@ -1548,10 +1551,10 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
       ),
     );
   const compatibleLocalToolNames = ownKeys(compatibleLocalRuntimeTools);
-  const compatibleRemoteToolNames = toolLoadingMode === "deferred"
+  const compatibleRemoteToolNames = toolLoadingMode !== "eager"
     ? remoteToolNames
     : filterValues(remoteToolNames, (toolName) => compatibleToolNames.has(toolName));
-  const compatibleProviderToolNames = toolLoadingMode === "deferred"
+  const compatibleProviderToolNames = toolLoadingMode !== "eager"
     ? providerToolNames
     : filterValues(providerToolNames, (toolName) => compatibleToolNames.has(toolName));
   const hasDeferredTools = hasHostedRuntimeDeferredTool({
@@ -1559,11 +1562,17 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
     runtimeTools: localRuntimeTools,
     bootstrapToolNames,
   });
-  const modelVisibleToolNames = toolLoadingMode === "deferred"
+  const discoveryToolNames = toolLoadingMode === "proxy"
+    ? [TOOL_CALL_TOOL_NAME, TOOL_SEARCH_TOOL_NAME]
+    : [];
+  if (toolLoadingMode !== "proxy" && hasDeferredTools && !toolSearchDenied) {
+    discoveryToolNames[discoveryToolNames.length] = TOOL_SEARCH_TOOL_NAME;
+  }
+  const modelVisibleToolNames = toolLoadingMode !== "eager"
     ? sortValues(
       [
         ...bootstrapToolNames,
-        ...(hasDeferredTools && !toolSearchDenied ? [TOOL_SEARCH_TOOL_NAME] : []),
+        ...discoveryToolNames,
       ],
       compareStrings,
     )
@@ -1575,6 +1584,8 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
   const instructionsWithToolInventory = withRuntimeToolInventory(
     modelInstructions,
     modelVisibleToolNames,
+    [],
+    { proxy: toolLoadingMode === "proxy" },
   );
   let preparedInstructions = typeof modelInstructions === "string"
     ? flattenSystemInstructions(instructionsWithToolInventory)

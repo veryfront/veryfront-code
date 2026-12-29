@@ -15,6 +15,7 @@ import { type SourceIntegrationPolicyManifest } from "#veryfront/integrations/so
 import {
   isSupportedToolExposureCheckpointVersion,
   isValidToolExposureCheckpointName,
+  TOOL_CALL_TOOL_NAME,
   TOOL_SEARCH_TOOL_NAME,
   type ToolExposureCheckpoint,
 } from "./tool-exposure.ts";
@@ -39,7 +40,7 @@ function snapshotStringArray(value: unknown): string[] | undefined {
 }
 
 /** Internal schema-loading mode derived from the authored tools selector. */
-export type RuntimeToolLoadingMode = "eager" | "deferred";
+export type RuntimeToolLoadingMode = "eager" | "deferred" | "proxy";
 
 export const SOURCE_INTEGRATION_POLICY_CONTEXT_KEY = "__vfSourceIntegrationPolicy";
 
@@ -181,13 +182,24 @@ function isToolSearchDenied(config: AgentConfig): boolean {
     (config.tools[TOOL_SEARCH_TOOL_NAME] === false || config.tools.tool_search === false);
 }
 
+function isToolCallDenied(config: AgentConfig): boolean {
+  const deniedTools = (config as { deniedTools?: unknown }).deniedTools;
+  return ArrayIsArray(deniedTools) &&
+      (deniedTools.includes(TOOL_CALL_TOOL_NAME) || deniedTools.includes("tool_call")) ||
+    isRecord(config.tools) &&
+      (config.tools[TOOL_CALL_TOOL_NAME] === false || config.tools.tool_call === false);
+}
+
 function resolveToolLoadingWithDenials(
   config: AgentConfig,
   mode: RuntimeToolLoadingMode,
   provenance: RuntimeToolLoadingResolution["provenance"],
 ): RuntimeToolLoadingResolution {
   return {
-    mode: mode === "deferred" && isToolSearchDenied(config) ? "eager" : mode,
+    mode: mode !== "eager" &&
+        (isToolSearchDenied(config) || mode === "proxy" && isToolCallDenied(config))
+      ? "eager"
+      : mode,
     provenance,
   };
 }
@@ -205,11 +217,16 @@ export function resolveRuntimeToolLoading(
     };
   }
   const hostRuntimeMode = (config as RuntimeToolFilterConfig).__vfToolLoadingMode;
-  if (hostRuntimeMode === "eager" || hostRuntimeMode === "deferred") {
+  if (
+    hostRuntimeMode === "eager" || hostRuntimeMode === "deferred" || hostRuntimeMode === "proxy"
+  ) {
     return resolveToolLoadingWithDenials(config, hostRuntimeMode, "host-runtime-binding");
   }
   const authoredToolLoading = config.toolLoading;
-  if (authoredToolLoading === "eager" || authoredToolLoading === "deferred") {
+  if (
+    authoredToolLoading === "eager" || authoredToolLoading === "deferred" ||
+    authoredToolLoading === "proxy"
+  ) {
     return resolveToolLoadingWithDenials(config, authoredToolLoading, "authored-tool-loading");
   }
   return resolveToolLoadingWithDenials(

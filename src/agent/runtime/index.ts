@@ -1,3 +1,6 @@
+import { tryCompileJsonSchemaValidator } from "#veryfront/schemas/json-schema.ts";
+import { withPristineIntrinsics } from "#veryfront/schemas/pristine-intrinsics.ts";
+import { proxyInputGuidance, proxyUnknownToolGuidance } from "./tool-proxy-guidance.ts";
 import { eitherSignal, readSignal, signalFields } from "#veryfront/utils/legacy-signal.ts";
 import type { RuntimeAgentConfig } from "#veryfront/agent/runtime-agent-config.ts";
 import {
@@ -497,6 +500,7 @@ import {
   createToolExposureCheckpoint,
   createToolExposureState,
   createToolSearchDefinition,
+  isProxyDirectToolDefinition,
   listToolExposure,
   loadToolExposureNames,
   parseToolSearchNames,
@@ -505,6 +509,7 @@ import {
   reserveStepToolNames,
   searchToolExposure,
   searchToolExposureMetadata,
+  TOOL_CALL_TOOL_NAME,
   TOOL_SEARCH_TOOL_NAME,
   type ToolExposureCheckpoint,
   type ToolExposureContract,
@@ -2070,6 +2075,8 @@ function executeFrameworkToolSearch(input: {
       ),
     });
   const checkpoint = () => createToolExposureCheckpoint(input.plan.authorized, input.state);
+  const proxyCallGuidance =
+    "Call provider-native tools, agent invocation tools and framework form_input/load_skill controls directly when exposed. Call discovered server tools with veryfront__tool_call using their exact name and input; validation runs on the server.";
   if (modes[0] === "search") {
     const phrase = readToolSearchArg(input.args, "search");
     const query = typeof phrase === "string" ? privateTextTrim(phrase) : "";
@@ -2090,6 +2097,11 @@ function executeFrameworkToolSearch(input: {
         "No executable tool matched. Use inventory to browse authorized tool names. A project resource title is not a tool name.",
       )
       : "Signatures summarize inputs. Call available tools directly. To load a deferred tool for the next step, pass its exact name as query.";
+    if (input.plan.proxy && !result.miss) {
+      nextStep =
+        "Preview only: this does not discover or load tools. Use names or query to discover a target first. " +
+        proxyCallGuidance;
+    }
     if (result.remaining !== undefined && result.remaining > 0) {
       nextStep +=
         " More matches remain. Try a narrower search or browse inventory: 'all' with nextCursor. For groups, use query to load successive batches.";
@@ -2102,6 +2114,9 @@ function executeFrameworkToolSearch(input: {
       },
       checkpoint: checkpoint(),
     };
+  }
+  if (input.plan.proxy && modes[0] === "schema") {
+    throw new Error("Proxy tools use signatures, not schema loading");
   }
   if (modes[0] === "schema") {
     const name = readToolSearchArg(input.args, "schema");
@@ -2181,13 +2196,17 @@ function executeFrameworkToolSearch(input: {
       domain,
       resource,
     });
+    const inventoryNextStep = input.plan.proxy
+      ? "Inventory does not discover or load tools. Use names or query with a returned exact name first. " +
+        proxyCallGuidance + " Pass nextPageInput unchanged to browse the next page."
+      : "These are executable tool names, not project definitions. Call available tools directly; use schema with one exact deferred name to load its input schema for the next step. Pass nextPageInput unchanged to browse the next page. A null nextPageInput means the inventory is complete.";
     reserveAvailable(result.matches);
     return {
       result: {
         ...result,
         nextStep: result.invalidFilter
           ? "No authorized tool has that filter value. Use one of allowedValues, or pass restartInput unchanged to browse without domain and resource filters."
-          : "These are executable tool names, not project definitions. Call available tools directly; use schema with one exact deferred name to load its input schema for the next step. Pass nextPageInput unchanged to browse the next page. A null nextPageInput means the inventory is complete.",
+          : inventoryNextStep,
       },
       checkpoint: checkpoint(),
     };
@@ -2206,7 +2225,7 @@ function executeFrameworkToolSearch(input: {
       result: {
         ...result,
         matches: withToolSignatures(result.matches, available, deferred),
-        nextStep: toolSearchNamesNextStep(result),
+        nextStep: input.plan.proxy ? proxyCallGuidance : toolSearchNamesNextStep(result),
       },
       checkpoint: checkpoint(),
     };
@@ -2225,7 +2244,9 @@ function executeFrameworkToolSearch(input: {
     step: input.plan,
   });
   let nextStep: string;
-  if (result.loadedCount > 0) {
+  if (input.plan.proxy && result.matches.length > 0) {
+    nextStep = proxyCallGuidance;
+  } else if (result.loadedCount > 0) {
     nextStep = toolSearchLoadedNextStep(result.matches);
   } else if (somePrivateArray(result.matches, (match) => match.status === "available")) {
     nextStep =
@@ -2245,6 +2266,12 @@ function executeFrameworkToolSearch(input: {
     );
   } else {
     nextStep = "Continue with the available tools or answer without a tool.";
+  }
+  if (input.plan.proxy && result.matches.length === 0) {
+    nextStep = toolSearchMissNextStep(
+      result,
+      "No executable tool matched. Browse inventory or search an exact authorized name before calling a tool.",
+    );
   }
   if (result.remaining !== undefined && result.remaining > 0) {
     nextStep += result.notLoaded?.length
@@ -2665,7 +2692,7 @@ function canExposeToolResultReader(input: {
   context: ToolResultContext | undefined;
 }): boolean {
   return input.context !== undefined &&
-    input.context.size > 0 &&
+    (input.context.size > 0 || input.plan.proxy === true) &&
     !toolResultReaderHasNameConflict(input.plan);
 }
 
@@ -2768,7 +2795,9 @@ function assembleRuntimeStepRequest(input: RuntimeStepRequestInput) {
     )
     : input.plan.deferred;
   const systemPrompt = withIntegrationToolDiscoveryStatus(
-    synchronizeRuntimeToolInventory(input.baseSystemPrompt, runtimeTools, deferred),
+    synchronizeRuntimeToolInventory(input.baseSystemPrompt, runtimeTools, deferred, {
+      proxy: input.plan.proxy,
+    }),
     input.integrationToolDiscovery,
   );
   // A standalone agent has no hosted inventory. Add its map to this request only
@@ -2776,7 +2805,9 @@ function assembleRuntimeStepRequest(input: RuntimeStepRequestInput) {
   const providerPrompt = input.broadCatalog && runtimeTools &&
       ObjectHasOwn(runtimeTools, TOOL_SEARCH_TOOL_NAME) &&
       !hasRuntimeToolInventory(input.baseSystemPrompt)
-    ? withDeferredToolGroups(systemPrompt, deferred, ObjectKeys(runtimeTools))
+    ? withDeferredToolGroups(systemPrompt, deferred, ObjectKeys(runtimeTools), {
+      proxy: input.plan.proxy,
+    })
     : systemPrompt;
   return {
     tools,
@@ -3016,6 +3047,18 @@ function toolNotVisibleError(toolName: string): string {
   return `Tool "${toolName}" is not available in the current model step`;
 }
 
+function unavailableToolCallError(
+  name: string,
+  args: Record<string, unknown>,
+  plan: ToolExposurePlan,
+): string {
+  const message = toolNotVisibleError(name);
+  if (!plan.proxy || name !== TOOL_CALL_TOOL_NAME) return message;
+  const target = readToolSearchArg(args, "name");
+  const targetName = typeof target === "string" ? target : "";
+  return message + " " + proxyUnknownToolGuidance(targetName, plan.authorized);
+}
+
 function isHiddenTrustedToolDefinition(
   toolName: string,
   toolDefinition: ToolDefinition | undefined,
@@ -3060,6 +3103,50 @@ function resolveToolExecutionAuthority(input: {
     }
   }
   return undefined;
+}
+
+function resolveProxyTarget(
+  name: string,
+  args: Record<string, unknown>,
+  plan: ToolExposurePlan,
+  sensitive: SensitiveToolInputs,
+  id: string,
+) {
+  if (!plan.proxy || name !== TOOL_CALL_TOOL_NAME) return undefined;
+  try {
+    return proxyToolTarget(name, sensitive.exactInput(id, name, args), plan);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Resolve only discovered server tools, retaining the provider envelope separately. */
+function proxyToolTarget(name: string, args: Record<string, unknown>, plan: ToolExposurePlan) {
+  if (!plan.proxy || name !== TOOL_CALL_TOOL_NAME || isProxyWithoutHooks(args)) return undefined;
+  const target = readToolSearchArg(args, "name");
+  const input = readToolSearchArg(args, "input");
+  if (
+    typeof target !== "string" || !input || typeof input !== "object" || ArrayIsArray(input) ||
+    isProxyWithoutHooks(input)
+  ) return undefined;
+  if (
+    target === TOOL_CALL_TOOL_NAME || target === TOOL_SEARCH_TOOL_NAME ||
+    target === GET_TOOL_RESULT_TOOL_NAME
+  ) return undefined;
+  let definition: ToolDefinition | undefined;
+  forEachPrivateArray(plan.authorized, (tool) => {
+    if (tool.name === target) definition = tool;
+  });
+  if (
+    !definition || isRuntimeProviderSchemaHiddenTool(definition) ||
+    isProxyDirectToolDefinition(definition)
+  ) return undefined;
+  if (
+    !(plan.bootstrapToolNames &&
+      IntrinsicReflectApply(IntrinsicSetHas, plan.bootstrapToolNames, [target])) &&
+    !IntrinsicReflectApply(IntrinsicSetHas, plan.loadedToolNames, [target])
+  ) return undefined;
+  return { name: target, input: input as Record<string, unknown>, definition };
 }
 
 function buildStreamFinishUsage(
@@ -3151,6 +3238,7 @@ function synchronizeRuntimeToolInventory(
   systemPrompt: AgentSystem,
   runtimeTools: Record<string, unknown> | undefined,
   deferredTools: readonly DeferredToolSummary[] = [],
+  options: { proxy?: boolean } = {},
 ): AgentSystem {
   if (!hasRuntimeToolInventory(systemPrompt)) {
     return systemPrompt;
@@ -3159,6 +3247,7 @@ function synchronizeRuntimeToolInventory(
     systemPrompt,
     Object.keys(runtimeTools ?? {}).sort(compareStrings),
     deferredTools,
+    options,
   );
   return typeof systemPrompt === "string" ? flattenSystemInstructions(instructions) : instructions;
 }
@@ -3482,6 +3571,7 @@ function stepSensitiveArguments(
   plan: ToolExposurePlan,
   toolsConfig: boolean | Record<string, ToolConfigEntry> | undefined,
 ): readonly string[] {
+  if (plan.proxy && toolName === TOOL_CALL_TOOL_NAME) return ["input"];
   let platformName: string | undefined;
   for (let index = 0; index < plan.authorized.length; index++) {
     const name = plan.authorized[index]!.name;
@@ -3494,10 +3584,31 @@ function stepSensitiveArguments(
     : concatPrivateArrays(names, namedSensitiveArguments(platformName, plan, toolsConfig));
 }
 
+/** Validate the full server contract without applying its defaults or transforms twice. */
+async function validateProxyToolInput(
+  definition: ToolDefinition,
+  args: Record<string, unknown>,
+): Promise<void> {
+  let accepted = false;
+  try {
+    const validator = withPristineIntrinsics(() =>
+      tryCompileJsonSchemaValidator(definition.parameters)
+    );
+    if (!validator) throw new NativeError("Unavailable validator");
+    const result = await withPristineIntrinsics(() => validator(args));
+    accepted = result.success;
+  } catch {
+    throw new NativeError("Proxy input schema cannot be validated; the tool did not run.");
+  }
+  if (!accepted) throw new NativeError("Proxy input validation failed; the tool did not run.");
+}
+
 async function traceConfiguredToolExecution(input: {
   mode: "generate" | "stream";
   agentId: string;
   toolName: string;
+  envelopeName?: string;
+  proxyDefinition?: ToolDefinition;
   toolCallId: string;
   args: Record<string, unknown>;
   admittedTurn: AdmittedToolTurn;
@@ -3522,7 +3633,7 @@ async function traceConfiguredToolExecution(input: {
 }): Promise<unknown> {
   admitTerminalDispatch(input.context, {
     callId: input.toolCallId,
-    callName: input.toolName,
+    callName: input.envelopeName ?? input.toolName,
     agentId: input.agentId,
     turn: input.admittedTurn,
     owner: input.owner,
@@ -3553,6 +3664,7 @@ async function traceConfiguredToolExecution(input: {
           input.toolName,
           input.args,
         ) ?? input.args;
+        if (input.proxyDefinition) await validateProxyToolInput(input.proxyDefinition, exactArgs);
         const inheritedRemoteToolSources = bindRuntimeRemoteToolSourcesToCredentialOwner(
           constrainRuntimeRemoteToolSources(
             input.remoteToolSources,
@@ -5338,7 +5450,7 @@ export class AgentRuntime {
         const providerObservedSkillBodies = getProviderObservedSkillBodies(currentMessages);
         let effectiveToolExposurePlan = agentWriteFinalResponseToolGuardEnabled
           ? applyAgentWriteFinalResponseGuard(preparedStep.toolExposurePlan, {
-            reloadable: runtimeStepToolLoading.mode === "deferred",
+            reloadable: runtimeStepToolLoading.mode !== "eager",
           })
           : preparedStep.toolExposurePlan;
         const sensitiveInputs = createSensitiveToolInputs((name) =>
@@ -5441,7 +5553,7 @@ export class AgentRuntime {
           assembleRequest,
           toolResultContext,
           supportsToolCalling,
-          deferredToolLoading: runtimeStepToolLoading.mode === "deferred",
+          deferredToolLoading: runtimeStepToolLoading.mode !== "eager",
           languageModel,
           model: effectiveModel,
           reasoning,
@@ -5843,10 +5955,24 @@ export class AgentRuntime {
                 }),
               );
 
-              const executionAuthority = resolveToolExecutionAuthority({
-                toolName: tc.toolName,
-                plan: effectiveToolExposurePlan,
-              });
+              const proxy = resolveProxyTarget(
+                tc.toolName,
+                toolCall.args,
+                effectiveToolExposurePlan,
+                sensitiveInputs,
+                tc.toolCallId,
+              );
+              const executionName = proxy?.name ?? tc.toolName;
+              const executionArgs = proxy
+                ? sensitiveInputs.maskCall(tc.toolCallId, proxy.name, proxy.input)
+                : toolCall.args;
+              const executionAuthority =
+                effectiveToolExposurePlan.proxy && tc.toolName === TOOL_CALL_TOOL_NAME
+                  ? proxy && { kind: "visible" as const, toolDefinition: proxy.definition }
+                  : resolveToolExecutionAuthority({
+                    toolName: executionName,
+                    plan: effectiveToolExposurePlan,
+                  });
               if (
                 generatedToolResult === undefined &&
                 shouldHandleToolResultRead({
@@ -5875,7 +6001,8 @@ export class AgentRuntime {
                   await persistMessage(toolResultMessage);
                 } catch (error) {
                   toolCall.status = "error";
-                  toolCall.error = error instanceof Error ? error.message : String(error);
+                  toolCall.error = (error instanceof Error ? error.message : String(error)) +
+                    (proxy ? " " + proxyInputGuidance(proxy.definition) : "");
                   const errorMessage = createToolErrorMessage(
                     tc.toolCallId,
                     tc.toolName,
@@ -5912,7 +6039,11 @@ export class AgentRuntime {
                 executionAuthority === undefined
               ) {
                 toolCall.status = "error";
-                toolCall.error = toolNotVisibleError(tc.toolName);
+                toolCall.error = unavailableToolCallError(
+                  tc.toolName,
+                  toolCall.args,
+                  effectiveToolExposurePlan,
+                );
                 setSpanAttributes(toolSpan, {
                   "tool.status": "blocked",
                   error: true,
@@ -5961,7 +6092,8 @@ export class AgentRuntime {
                   checkpoint = search.checkpoint;
                 } catch (error) {
                   toolCall.status = "error";
-                  toolCall.error = error instanceof Error ? error.message : String(error);
+                  toolCall.error = (error instanceof Error ? error.message : String(error)) +
+                    (proxy ? " " + proxyInputGuidance(proxy.definition) : "");
                   const errorMessage = createToolErrorMessage(
                     tc.toolCallId,
                     tc.toolName,
@@ -6040,12 +6172,12 @@ export class AgentRuntime {
               }
 
               const policyCheck = enforceSkillPolicy(
-                tc.toolName,
+                executionName,
                 {
                   activeSkillId: skillState.activeSkillId,
                   hasSubmittedFormInput: skillState.hasSubmittedFormInput,
                   skillToolAvailability: skillState.activeSkillToolAvailability,
-                  toolInput: tc.input,
+                  toolInput: executionArgs,
                   toolDefinition: executionAuthority?.toolDefinition,
                 },
               );
@@ -6080,13 +6212,13 @@ export class AgentRuntime {
                 const startTime = Date.now();
 
                 const cacheCtx = tryGetCacheKeyContext();
-                toolCall.args = applySkillDelegationOverridesToToolInput(
-                  tc.toolName,
-                  toolCall.args,
+                const dispatchArgs = applySkillDelegationOverridesToToolInput(
+                  executionName,
+                  executionArgs,
                   hasToolReplacements ? undefined : skillState.activeSkillDelegationOverrides,
                   hasToolReplacements
                     ? undefined
-                    : resolveConfiguredTool(runtimeToolsConfig, tc.toolName, {
+                    : resolveConfiguredTool(runtimeToolsConfig, executionName, {
                       agentId: this.id,
                     }) ??
                       undefined,
@@ -6103,9 +6235,11 @@ export class AgentRuntime {
                     traceConfiguredToolExecution({
                       mode: "generate",
                       agentId: this.id,
-                      toolName: tc.toolName,
+                      toolName: executionName,
+                      envelopeName: tc.toolName,
+                      proxyDefinition: proxy?.definition,
                       toolCallId: tc.toolCallId,
-                      args: toolCall.args,
+                      args: dispatchArgs,
                       sensitiveInputs,
                       admittedTurn,
                       owner: currentMessages,
@@ -6123,11 +6257,12 @@ export class AgentRuntime {
                       frameworkLocalTools,
                     }),
                 );
+                if (!proxy) toolCall.args = dispatchArgs;
                 await this.notifyToolResult({
                   mode: "generate",
-                  toolName: tc.toolName,
+                  toolName: executionName,
                   toolCallId: tc.toolCallId,
-                  input: toolCall.args,
+                  input: dispatchArgs,
                   result,
                   context: executionContext,
                 });
@@ -6154,18 +6289,18 @@ export class AgentRuntime {
                 );
 
                 if (resultError === undefined) {
-                  if (shouldHideProjectToolAfterAgentWriteSuccess(tc.toolName)) {
+                  if (shouldHideProjectToolAfterAgentWriteSuccess(executionName)) {
                     agentWriteFinalResponseToolGuardEnabled = true;
                   }
                   // Track skill policy only from successful framework-owned load_skill results.
                   if (
-                    isLoadSkillToolName(tc.toolName) &&
+                    isLoadSkillToolName(executionName) &&
                     hasTrustedPlatformPolicyToolDefinition(executionAuthority?.toolDefinition)
                   ) {
                     skillState.applySuccessfulResult(result);
                   }
                   const submittedFormInput = isSubmittedFormInputExecutionResult(
-                    tc.toolName,
+                    executionName,
                     result,
                     executionAuthority?.toolDefinition,
                   );
@@ -6198,7 +6333,8 @@ export class AgentRuntime {
                 );
                 throwIfAborted(abortSignal);
                 toolCall.status = "error";
-                toolCall.error = error instanceof Error ? error.message : String(error);
+                toolCall.error = (error instanceof Error ? error.message : String(error)) +
+                  (proxy ? " " + proxyInputGuidance(proxy.definition) : "");
                 setSpanAttributes(toolSpan, {
                   "tool.status": "failed",
                   error: true,
@@ -6619,7 +6755,7 @@ export class AgentRuntime {
       const toolContext = preparedStep.toolContext;
       let effectiveToolExposurePlan = agentWriteFinalResponseToolGuardEnabled
         ? applyAgentWriteFinalResponseGuard(preparedStep.toolExposurePlan, {
-          reloadable: toolLoadingResolution.mode === "deferred",
+          reloadable: toolLoadingResolution.mode !== "eager",
         })
         : preparedStep.toolExposurePlan;
       const sensitiveInputs = createSensitiveToolInputs((name) =>
@@ -6855,32 +6991,47 @@ export class AgentRuntime {
         try {
           // The trusted parked call was already exposed in the prior segment.
           // Recheck current authorization without requiring its lost step visibility.
-          const resumeExecutionAuthority = resolveToolExecutionAuthority({
-            toolName: resumeToolCall.name,
-            plan: {
-              ...effectiveToolExposurePlan,
-              visible: effectiveToolExposurePlan.authorized,
-            },
-          });
+          const proxy = resolveProxyTarget(
+            resumeToolCall.name,
+            toolCall.args,
+            effectiveToolExposurePlan,
+            sensitiveInputs,
+            resumeToolCall.id,
+          );
+          const executionName = proxy?.name ?? resumeToolCall.name;
+          const executionArgs = proxy
+            ? sensitiveInputs.maskCall(resumeToolCall.id, proxy.name, proxy.input)
+            : toolCall.args;
+          const resumeExecutionAuthority =
+            effectiveToolExposurePlan.proxy && resumeToolCall.name === TOOL_CALL_TOOL_NAME
+              ? proxy && { kind: "visible" as const, toolDefinition: proxy.definition }
+              : resolveToolExecutionAuthority({
+                toolName: resumeToolCall.name,
+                plan: {
+                  ...effectiveToolExposurePlan,
+                  visible: effectiveToolExposurePlan.authorized,
+                },
+              });
           if (resumeExecutionAuthority === undefined) {
             throw new Error(toolNotVisibleError(resumeToolCall.name));
           }
-          const policyCheck = enforceSkillPolicy(resumeToolCall.name, {
+          const policyCheck = enforceSkillPolicy(executionName, {
             activeSkillId: skillState.activeSkillId,
             hasSubmittedFormInput: skillState.hasSubmittedFormInput,
             skillToolAvailability: skillState.activeSkillToolAvailability,
-            toolInput: toolCall.args,
+            toolInput: executionArgs,
             toolDefinition: resumeExecutionAuthority.toolDefinition,
           });
           if (!policyCheck.allowed) throw new Error(policyCheck.error);
 
-          toolCall.args = applySkillDelegationOverridesToToolInput(
-            resumeToolCall.name,
-            toolCall.args,
+          const dispatchArgs = applySkillDelegationOverridesToToolInput(
+            executionName,
+            executionArgs,
             skillState.activeSkillDelegationOverrides,
-            resolveConfiguredTool(this.config.tools, resumeToolCall.name, { agentId: this.id }) ??
+            resolveConfiguredTool(this.config.tools, executionName, { agentId: this.id }) ??
               undefined,
           );
+          if (!proxy) toolCall.args = dispatchArgs;
           // Resuming a trusted parked tool is a real dispatch even before the
           // next provider request. Validate before its effect, then retain that
           // accepted history if later provider preparation fails.
@@ -6902,9 +7053,11 @@ export class AgentRuntime {
               traceConfiguredToolExecution({
                 mode: "stream",
                 agentId: this.id,
-                toolName: resumeToolCall.name,
+                toolName: executionName,
+                envelopeName: resumeToolCall.name,
+                proxyDefinition: proxy?.definition,
                 toolCallId: resumeToolCall.id,
-                args: toolCall.args,
+                args: dispatchArgs,
                 sensitiveInputs,
                 admittedTurn,
                 owner: currentMessages,
@@ -6924,9 +7077,9 @@ export class AgentRuntime {
           throwIfAborted(abortSignal);
           await this.notifyToolResult({
             mode: "stream",
-            toolName: resumeToolCall.name,
+            toolName: executionName,
             toolCallId: resumeToolCall.id,
-            input: toolCall.args,
+            input: dispatchArgs,
             result,
             context: executionContext,
           });
@@ -7040,7 +7193,7 @@ export class AgentRuntime {
         assembleRequest,
         toolResultContext,
         supportsToolCalling,
-        deferredToolLoading: toolLoadingResolution.mode === "deferred",
+        deferredToolLoading: toolLoadingResolution.mode !== "eager",
         languageModel,
         model: effectiveModel,
         reasoning,
@@ -7916,10 +8069,24 @@ export class AgentRuntime {
         };
         const matchingResult = finalToolResults.get(tc.id);
         const persistedResult = currentStepToolResults.get(tc.id);
-        const executionAuthority = resolveToolExecutionAuthority({
-          toolName: tc.name,
-          plan: effectiveToolExposurePlan,
-        });
+        const proxy = resolveProxyTarget(
+          tc.name,
+          toolCall.args,
+          effectiveToolExposurePlan,
+          sensitiveInputs,
+          tc.id,
+        );
+        const executionName = proxy?.name ?? tc.name;
+        const executionArgs = proxy
+          ? sensitiveInputs.maskCall(tc.id, proxy.name, proxy.input)
+          : toolCall.args;
+        const executionAuthority =
+          effectiveToolExposurePlan.proxy && tc.name === TOOL_CALL_TOOL_NAME
+            ? proxy && { kind: "visible" as const, toolDefinition: proxy.definition }
+            : resolveToolExecutionAuthority({
+              toolName: executionName,
+              plan: effectiveToolExposurePlan,
+            });
 
         if (
           streamedBatchCompletionDeferred && tc.providerExecuted !== true && !matchingResult &&
@@ -8176,7 +8343,7 @@ export class AgentRuntime {
           await this.recordToolError(
             persistMessage,
             toolCall,
-            toolNotVisibleError(tc.name),
+            unavailableToolCallError(tc.name, toolCall.args, effectiveToolExposurePlan),
             { controller, encoder },
             currentMessages,
             toolCalls,
@@ -8184,12 +8351,12 @@ export class AgentRuntime {
           continue;
         }
         const policyCheck = enforceSkillPolicy(
-          tc.name,
+          executionName,
           {
             activeSkillId: skillState.activeSkillId,
             hasSubmittedFormInput: skillState.hasSubmittedFormInput,
             skillToolAvailability: skillState.activeSkillToolAvailability,
-            toolInput: toolCall.args,
+            toolInput: executionArgs,
             toolDefinition: executionAuthority.toolDefinition,
           },
         );
@@ -8208,13 +8375,15 @@ export class AgentRuntime {
         try {
           toolCall.status = "executing";
           const startTime = Date.now();
-          toolCall.args = applySkillDelegationOverridesToToolInput(
-            tc.name,
-            toolCall.args,
+          const dispatchArgs = applySkillDelegationOverridesToToolInput(
+            executionName,
+            executionArgs,
             skillState.activeSkillDelegationOverrides,
-            resolveConfiguredTool(this.config.tools, tc.name, { agentId: this.id }) ?? undefined,
+            resolveConfiguredTool(this.config.tools, executionName, { agentId: this.id }) ??
+              undefined,
           );
 
+          if (!proxy) toolCall.args = dispatchArgs;
           callbacks?.onToolCall?.(toolCall);
 
           const executionContext = applicationExecutionContext(
@@ -8227,9 +8396,11 @@ export class AgentRuntime {
               traceConfiguredToolExecution({
                 mode: "stream",
                 agentId: this.id,
-                toolName: tc.name,
+                toolName: executionName,
+                envelopeName: tc.name,
+                proxyDefinition: proxy?.definition,
                 toolCallId: tc.id,
-                args: toolCall.args,
+                args: dispatchArgs,
                 sensitiveInputs,
                 admittedTurn,
                 owner: currentMessages,
@@ -8249,9 +8420,9 @@ export class AgentRuntime {
           throwIfAborted(abortSignal);
           await this.notifyToolResult({
             mode: "stream",
-            toolName: tc.name,
+            toolName: executionName,
             toolCallId: tc.id,
-            input: toolCall.args,
+            input: dispatchArgs,
             result,
             context: executionContext,
           });
@@ -8266,13 +8437,13 @@ export class AgentRuntime {
           if (resultError === undefined) {
             // Track skill policy from successful load_skill results
             if (
-              isLoadSkillToolName(tc.name) &&
+              isLoadSkillToolName(executionName) &&
               hasTrustedPlatformPolicyToolDefinition(executionAuthority.toolDefinition)
             ) {
               skillState.applySuccessfulResult(result);
             }
             const submittedFormInput = isSubmittedFormInputExecutionResult(
-              tc.name,
+              executionName,
               result,
               executionAuthority.toolDefinition,
             );
@@ -8280,7 +8451,7 @@ export class AgentRuntime {
             if (submittedFormInput) {
               currentRuntimeContext = markSubmittedFormInputRuntimeContext(currentRuntimeContext);
             }
-            if (shouldHideProjectToolAfterAgentWriteSuccess(tc.name)) {
+            if (shouldHideProjectToolAfterAgentWriteSuccess(executionName)) {
               agentWriteFinalResponseToolGuardEnabled = true;
             }
           }
@@ -8323,7 +8494,10 @@ export class AgentRuntime {
             { controller, encoder },
             currentMessages,
             toolCalls,
-            { terminal: { error, usage: totalUsage, abortSignal } },
+            {
+              terminal: { error, usage: totalUsage, abortSignal },
+              errorGuidance: proxy ? proxyInputGuidance(proxy.definition) : undefined,
+            },
           );
         }
       }
@@ -8530,6 +8704,7 @@ export class AgentRuntime {
     options: {
       emitSse?: boolean;
       includeInResponse?: boolean;
+      errorGuidance?: string;
       terminal?: {
         error: unknown;
         usage: NonNullable<AgentResponse["usage"]>;
@@ -8553,6 +8728,7 @@ export class AgentRuntime {
       errorStr = error instanceof Error ? error.message : String(error);
     }
     errorStr ??= "Tool execution failed";
+    if (options.errorGuidance) errorStr += " " + options.errorGuidance;
     toolCall.status = "error";
     toolCall.error = errorStr;
     if (options.includeInResponse !== false) {

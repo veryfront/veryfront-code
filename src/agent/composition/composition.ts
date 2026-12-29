@@ -1,3 +1,4 @@
+import { markDirectToolIdentity } from "#veryfront/tool/direct-identity.ts";
 import { readSignal, signalFields } from "#veryfront/utils/legacy-signal.ts";
 import { readAgentAvatarUrl } from "#veryfront/agent/runtime-agent-config.ts";
 import { readStructuredAgentOutput } from "../output-schema.ts";
@@ -203,7 +204,7 @@ export function agentAsTool(
   description: string,
   options: { publishChildStream?: boolean; toolName?: string; toolInput?: unknown } = {},
 ): Tool {
-  return {
+  return markDirectToolIdentity<Tool>({
     id: `agent_${agent.id}`,
     type: "function",
     description,
@@ -248,7 +249,7 @@ export function agentAsTool(
         { "agent.id": agent.id },
       );
     },
-  };
+  });
 }
 
 /** Public API contract for workflow step. */

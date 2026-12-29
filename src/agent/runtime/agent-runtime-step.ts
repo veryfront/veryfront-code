@@ -528,9 +528,10 @@ export async function prepareAgentRuntimeStep(
     input.reservedToolSlots,
   );
   const toolLoadingMode = resolveRuntimeToolLoading(input.config).mode;
+  const discoverySlotCount = toolLoadingMode === "proxy" ? 3 : 2;
   // Knowledge search joins the optional startup names, so it is shown only when
   // this step still authorizes it and the provider schema limit leaves room.
-  const startupOptionalBootstrapNames = toolLoadingMode === "deferred" &&
+  const startupOptionalBootstrapNames = toolLoadingMode !== "eager" &&
       trustedKnowledgeToolName !== undefined &&
       !somePrivateArray(optionalBootstrapNames, (name) => name === trustedKnowledgeToolName)
     ? concatPrivateArrays(optionalBootstrapNames, [trustedKnowledgeToolName])
@@ -556,7 +557,8 @@ export async function prepareAgentRuntimeStep(
       model: input.toolSchemaModel ?? input.effectiveModel ?? input.config.model,
       wireSurface: input.wireSurface,
       requiredToolNames: [...bootstrapToolNames],
-      reservedToolSlots: (input.reservedToolSlots ?? 0) + (toolLoadingMode === "deferred" ? 2 : 0),
+      reservedToolSlots: (input.reservedToolSlots ?? 0) +
+        (toolLoadingMode !== "eager" ? discoverySlotCount : 0),
     });
     for (const name of selected) {
       IntrinsicReflectApply(IntrinsicSetAdd, bootstrapToolNames, [name]);
@@ -572,7 +574,7 @@ export async function prepareAgentRuntimeStep(
   // An eager catalog is capped later by provider compatibility selection, which
   // retains the authored startup tools; only a deferred startup set can overflow.
   if (
-    toolLoadingMode === "deferred" &&
+    toolLoadingMode !== "eager" &&
     configuredBootstrapNames.length > 0 && maxVisibleTools !== undefined &&
     toolExposurePlan.visible.length > maxVisibleTools
   ) {
@@ -587,6 +589,7 @@ export async function prepareAgentRuntimeStep(
       toolExposurePlan.visible.map((tool) => tool.name),
       // Preserve platform provenance for the same group map used on provider requests.
       toolExposurePlan.deferred,
+      { proxy: toolExposurePlan.proxy },
     )
     : baseSystemPrompt;
   const systemPrompt = typeof baseSystemPrompt === "string" &&

@@ -1,3 +1,4 @@
+import { inheritDirectToolIdentity } from "#veryfront/tool/direct-identity.ts";
 import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import { readOwnProperty } from "#veryfront/security/own-data-property.ts";
 import { remoteMcpHttpStatus } from "#veryfront/tool/remote-mcp.ts";
@@ -1514,7 +1515,7 @@ function addToolDefinition(
   // Each model step rebuilds the catalog here; refresh skill loader authority
   // explicitly rather than relying on a schema getter surviving every wrapper.
   refreshFrameworkSkillLoaderAuthority(tool);
-  const def = toolToProviderDefinition({ ...tool, id: name });
+  const def = toolToProviderDefinition(inheritDirectToolIdentity(tool, { ...tool, id: name }));
   if (hasTrustedHostToolProvenance(tool)) {
     markTrustedPlatformPolicyToolDefinition(def);
   }

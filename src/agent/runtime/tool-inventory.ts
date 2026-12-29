@@ -44,6 +44,34 @@ const RUNTIME_EMPTY_TOOL_INVENTORY_GUIDANCE =
 const RUNTIME_TOOL_SEARCH_INVENTORY_FOOTER = `The tools listed above are callable now.
 An authorized tool that is not listed above, such as a deferred tool below or a tool named by the base prompt or a skill, can be loaded by name with veryfront__tool_search before you call it.
 Do not call a tool before it is loaded. Do not invent tools: a tool that veryfront__tool_search cannot load is not available in this run.`;
+const RUNTIME_PROXY_TOOL_SEARCH_INVENTORY_FOOTER =
+  `The tools listed above are callable directly now.
+Discover an authorized deferred tool with veryfront__tool_search query or names, then call veryfront__tool_call with its exact name and input matching the returned signature. Do not call server-side deferred functions directly.
+Tools returned as direct calls, including native tools, forms, skill loaders and agent delegates, retain their own call identity. An undiscovered tool is not available through the proxy.`;
+const RUNTIME_PROXY_DEFERRED_TOOL_FOOTER =
+  "Discover a deferred function before calling it through veryfront__tool_call. Use direct calls only when discovery says they are direct.";
+
+function proxyDiscoveryGuidance(text: string): string {
+  let result = replacePrivateRegExp(
+    /Authorized but not loaded\. You cannot call these until they are loaded:/g,
+    text,
+    "Authorized tools for discovery:",
+  );
+  result = replacePrivateRegExp(
+    /then call the loaded tool\./g,
+    result,
+    "then use veryfront__tool_call with its exact name and matching input, unless discovery marks it direct.",
+  );
+  result = replacePrivateRegExp(/load before calling/g, result, "discover before proxy calls");
+  result = replacePrivateRegExp(/load with query/g, result, "discover with query");
+  result = replacePrivateRegExp(/To load a whole group/g, result, "To discover a whole group");
+  return replacePrivateRegExp(
+    /Load a deferred tool before calling it\./g,
+    result,
+    RUNTIME_PROXY_DEFERRED_TOOL_FOOTER,
+  );
+}
+
 /**
  * Footer written by older runtimes when veryfront__tool_search was callable.
  * Stored or flattened instructions can still end with it, so it must keep
@@ -65,13 +93,14 @@ export interface DeferredToolSummary {
   readonly discovery?: ToolDiscoveryMetadata;
 }
 
-function getRuntimeToolInventoryFooter(toolNames: readonly string[]): string {
+function getRuntimeToolInventoryFooter(toolNames: readonly string[], proxy = false): string {
   if (toolNames.length === 0) {
     return `${RUNTIME_TOOL_INVENTORY_FOOTER}\n${RUNTIME_EMPTY_TOOL_INVENTORY_GUIDANCE}`;
   }
-  return somePrivateArray(toolNames, (name) => name === "veryfront__tool_search")
-    ? RUNTIME_TOOL_SEARCH_INVENTORY_FOOTER
-    : RUNTIME_TOOL_INVENTORY_FOOTER;
+  if (!somePrivateArray(toolNames, (name) => name === "veryfront__tool_search")) {
+    return RUNTIME_TOOL_INVENTORY_FOOTER;
+  }
+  return proxy ? RUNTIME_PROXY_TOOL_SEARCH_INVENTORY_FOOTER : RUNTIME_TOOL_SEARCH_INVENTORY_FOOTER;
 }
 
 const RUNTIME_EMPTY_TOOL_INVENTORY_FOOTER =
@@ -282,12 +311,16 @@ export function withDeferredToolGroups(
   instructions: string | ChatSystemMessage[],
   deferredTools: readonly DeferredToolSummary[],
   visibleToolNames: readonly string[] = [],
+  options: { proxy?: boolean } = {},
 ): string | ChatSystemMessage[] {
   const { map } = createToolGroupMap(deferredTools, visibleToolNames);
   if (!map) return instructions;
-  const guidance = "Use veryfront__tool_search with a listed query before calling a deferred tool.";
-  if (typeof instructions === "string") return `${instructions}\n\n${guidance}${map}`;
-  return concatPrivateArrays(instructions, [{ role: "system", content: guidance + map }]);
+  const guidance = options.proxy
+    ? RUNTIME_PROXY_TOOL_SEARCH_INVENTORY_FOOTER
+    : "Use veryfront__tool_search with a listed query before calling a deferred tool.";
+  const renderedMap = options.proxy ? proxyDiscoveryGuidance(map) : map;
+  if (typeof instructions === "string") return `${instructions}\n\n${guidance}${renderedMap}`;
+  return concatPrivateArrays(instructions, [{ role: "system", content: guidance + renderedMap }]);
 }
 
 /**
@@ -333,6 +366,7 @@ function createDeferredToolSection(
 function createRuntimeToolInventoryMessage(
   toolNames: readonly string[],
   deferredTools: readonly DeferredToolSummary[],
+  proxy = false,
 ): ChatSystemMessage {
   const toolList = toolNames.length > 0
     ? joinPrivateArray(mapPrivateArray(toolNames, (toolName) => `- ${toolName}`), "\n")
@@ -347,7 +381,9 @@ function createRuntimeToolInventoryMessage(
 
 ${toolList}
 
-${getRuntimeToolInventoryFooter(toolNames)}${deferredSection}`,
+${getRuntimeToolInventoryFooter(toolNames, proxy)}${
+      proxy ? proxyDiscoveryGuidance(deferredSection) : deferredSection
+    }`,
   };
 }
 
@@ -365,7 +401,9 @@ function removeFlattenedRuntimeToolInventory(instructions: string): string {
     privateTextEndsWith(inventory, RUNTIME_EMPTY_TOOL_INVENTORY_FOOTER) ||
     privateTextEndsWith(inventory, RUNTIME_TOOL_SEARCH_INVENTORY_FOOTER) ||
     privateTextEndsWith(inventory, LEGACY_RUNTIME_TOOL_SEARCH_INVENTORY_FOOTER) ||
-    privateTextEndsWith(inventory, RUNTIME_DEFERRED_TOOL_FOOTER);
+    privateTextEndsWith(inventory, RUNTIME_DEFERRED_TOOL_FOOTER) ||
+    privateTextEndsWith(inventory, RUNTIME_PROXY_TOOL_SEARCH_INVENTORY_FOOTER) ||
+    privateTextEndsWith(inventory, RUNTIME_PROXY_DEFERRED_TOOL_FOOTER);
   if (
     !privateTextStartsWith(inventory, `${RUNTIME_TOOL_INVENTORY_HEADER}\n\n- `) ||
     !terminatesInventory
@@ -410,8 +448,13 @@ export function withRuntimeToolInventory(
   instructions: string | readonly ChatSystemMessage[],
   toolNames: readonly string[],
   deferredTools: readonly DeferredToolSummary[] = [],
+  options: { proxy?: boolean } = {},
 ): ChatSystemMessage[] {
-  const inventoryMessage = createRuntimeToolInventoryMessage(toolNames, deferredTools);
+  const inventoryMessage = createRuntimeToolInventoryMessage(
+    toolNames,
+    deferredTools,
+    options.proxy,
+  );
   if (typeof instructions === "string") {
     const baseInstructions = removeFlattenedRuntimeToolInventory(instructions);
     return baseInstructions.length > 0

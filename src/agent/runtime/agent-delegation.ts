@@ -1,3 +1,4 @@
+import { markDirectToolIdentity } from "#veryfront/tool/direct-identity.ts";
 import { createPrivateAsyncLocalStorage } from "#veryfront/security/private-async-context.ts";
 import { markTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
 import { privateJsonStringify } from "#veryfront/security/private-json.ts";
@@ -161,7 +162,7 @@ function createLazyDelegateTool(
   resolveAgent: DelegateAgentResolver,
   executeDelegate?: DelegateAgentExecutor,
 ): Tool {
-  const tool = markRuntimeLocalTool({
+  const tool = markDirectToolIdentity(markRuntimeLocalTool({
     id: `${AGENT_DELEGATE_TOOL_PREFIX}${delegateId}`,
     type: "function",
     description: `Delegate a self-contained subtask to the "${delegateId}" specialist agent, ` +
@@ -208,7 +209,7 @@ function createLazyDelegateTool(
         () => agentAsTool(target, `Delegate to ${delegateId}`).execute(input, context),
       );
     },
-  });
+  }));
   markFrameworkTool(frameworkDelegateTools, tool);
   return tool;
 }

@@ -152,7 +152,8 @@ export const getRuntimeAgentMarkdownDefinitionSchema = defineSchema((v) =>
       v.record(v.string().min(1), v.boolean()),
     ]).optional(),
     tools: v.union([v.boolean(), v.array(v.string().min(1))]).optional(),
-    toolLoading: v.union([v.literal("eager"), v.literal("deferred")]).optional(),
+    toolLoading: v.union([v.literal("eager"), v.literal("deferred"), v.literal("proxy")])
+      .optional(),
     bootstrapTools: v.array(v.string().min(1).max(512)).max(16).optional(),
     optionalBootstrapTools: v.array(v.string().min(1).max(512)).max(16).optional(),
     bootstrapSkill: v.string().min(1).max(256).optional(),

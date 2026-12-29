@@ -3547,35 +3547,48 @@ it("hosted eager selection prioritizes authorized optional schemas after mandato
 });
 
 it("hosted optional bootstrap exposes only authorized schemas without requiring absent write tools", async () => {
-  for (const denied of [false, true]) {
-    const assembly = await prepareHostedChatRuntimeToolAssembly({
-      sourceIntegrationPolicy: unrestrictedSourceIntegrationPolicy,
-      taskContext: { authToken: "token", model: "mistral/mistral-small-2503" },
-      instructions: "Base",
-      localTools: {
-        read_project: localTool("Read project"),
-        other_tool: localTool("Deferred tool"),
-        form_input: localTool("Collect input"),
-        create_file: localTool("Write file"),
-      },
-      apiUrl: "https://api.example.com",
-      apiMcpUrl: "https://api.example.com/mcp",
-      mcpServers: [],
-      toolLoading: "deferred",
-      bootstrapTools: ["read_project"],
-      ...{ optionalBootstrapTools: ["form_input", "create_file", "missing_tool", "form_input"] },
-      ...(denied ? { deniedToolNames: ["create_file"] } : {}),
-      preloadLatestConversationUserText: false,
-    });
-    assertEquals(
-      assembly.modelVisibleToolNames,
-      denied
-        ? ["form_input", "read_project", "veryfront__tool_search"]
-        : ["create_file", "form_input", "read_project", "veryfront__tool_search"],
-    );
-    assertEquals(assembly.availableToolNames.includes("create_file"), !denied);
-    assertEquals("create_file" in assembly.runtimeTools, !denied);
-    assertEquals(assembly.availableToolNames.includes("missing_tool"), false);
+  for (const toolLoading of ["deferred", "proxy"] as const) {
+    for (const denied of [false, true]) {
+      const assembly = await prepareHostedChatRuntimeToolAssembly({
+        sourceIntegrationPolicy: unrestrictedSourceIntegrationPolicy,
+        taskContext: { authToken: "token", model: "mistral/mistral-small-2503" },
+        instructions: "Base",
+        localTools: {
+          read_project: localTool("Read project"),
+          other_tool: localTool("Deferred tool"),
+          form_input: localTool("Collect input"),
+          create_file: localTool("Write file"),
+        },
+        apiUrl: "https://api.example.com",
+        apiMcpUrl: "https://api.example.com/mcp",
+        mcpServers: [],
+        toolLoading,
+        bootstrapTools: ["read_project"],
+        optionalBootstrapTools: ["form_input", "create_file", "missing_tool", "form_input"],
+        ...(denied ? { deniedToolNames: ["create_file"] } : {}),
+        preloadLatestConversationUserText: false,
+      });
+      assertEquals(
+        assembly.modelVisibleToolNames,
+        denied
+          ? [
+            "form_input",
+            "read_project",
+            ...(toolLoading === "proxy" ? ["veryfront__tool_call"] : []),
+            "veryfront__tool_search",
+          ]
+          : [
+            "create_file",
+            "form_input",
+            "read_project",
+            ...(toolLoading === "proxy" ? ["veryfront__tool_call"] : []),
+            "veryfront__tool_search",
+          ],
+      );
+      assertEquals(assembly.availableToolNames.includes("create_file"), !denied);
+      assertEquals("create_file" in assembly.runtimeTools, !denied);
+      assertEquals(assembly.availableToolNames.includes("missing_tool"), false);
+    }
   }
 });
 

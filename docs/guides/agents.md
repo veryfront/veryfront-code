@@ -213,6 +213,20 @@ map. Authorization stays limited to the selected tools; lookup cannot enable a
 denied tool. Set `toolLoading: "eager"` to load schemas upfront. Omission preserves
 the existing defaults above.
 
+Set `toolLoading: "proxy"` to keep discovered function schemas on the server.
+The model receives startup tools, `veryfront__tool_search`, and
+`veryfront__tool_call`. Search returns compact signatures. Call a discovered tool
+with `{ name, input }` through `veryfront__tool_call`; discovery does not append
+its schema to later model requests. The target still requires current authorization,
+full input validation and its existing approval rules. Undiscovered tools cannot be
+called. Discovery receipts persist across conversation runs. Provider-native tools remain direct calls because the server cannot execute them.
+Framework form, skill-loader and agent-delegation controls also retain their direct call identity, including tools created by `agentAsTool` and lazy agent delegates.
+These direct schemas can still change after discovery. This mode requires at least two provider tool slots.
+Proxy discovery offers signatures instead of a full-schema inspection step. A tool
+with a dynamic or oversized contract can still execute valid input, but its compact
+signature may be unavailable. Full target validation still applies. Choose
+`deferred` or `eager` when the model needs complete schema guidance for such tools.
+
 With `tools: true`, standalone agents receive the group map for deferred tools
 when `veryfront__tool_search` is available. The map updates after each search.
 
