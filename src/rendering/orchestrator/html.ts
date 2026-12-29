@@ -68,6 +68,7 @@ import {
   readLayoutDocument,
   withoutHeadMetadata,
 } from "./html-document-layout.ts";
+import { buildReleaseAssetModules } from "#veryfront/release-assets/client-module-map.ts";
 import { mergeImportedCSS as mergeImportedProjectCss } from "./html-imported-css.ts";
 import type { CSSImportReference } from "#veryfront/modules/react-loader/css-import-collector.ts";
 import type { HTMLGenerationContext, HTMLGeneratorConfig } from "./html-types.ts";
@@ -635,17 +636,31 @@ export class HTMLGenerator {
     return `${start}${layoutDocument?.bodyContent ?? reactContent}${end}`;
   }
 
-  /** Whether the hydration runtime starts the page together with its layouts. */
-  private async startsLayoutsInBrowser(
+  /**
+   * Whether the hydration runtime renders the head of the layout's document.
+   * Without release modules it takes only the body out of a client page's layout.
+   */
+  private async startsDocumentInBrowser(
+    layoutDocument: LayoutDocument,
     context: HTMLGenerationContext,
     htmlOptions: HTMLGenerationOptions,
   ): Promise<boolean> {
     if (!htmlOptions.nestedLayouts?.length) return false;
-    if (htmlOptions.isolatedClientPage) return true;
+    const { projectDir, adapter, config } = this.config;
     const pagePath = context.pageInfo.entity.path;
-    const appDir = this.config.config.directories?.app ?? "app";
-    return !isAppRouterPath(pagePath, this.config.projectDir, appDir) ||
-      await this.detectUseClientDirective(pagePath);
+    if (!isAppRouterPath(pagePath, projectDir, config.directories?.app ?? "app")) return true;
+
+    const startsLayout = htmlOptions.isolatedClientPage
+      ? layoutDocument.isIsland
+      : await this.detectUseClientDirective(pagePath);
+    if (!startsLayout) return false;
+    const manifest = await resolveReleaseAssetManifestForHTML(context.options, {
+      adapter,
+      projectDir,
+      projectId: context.options?.projectId,
+      config,
+    });
+    return buildReleaseAssetModules(manifest) !== undefined;
   }
 
   private async generateShellParts(
@@ -715,11 +730,16 @@ export class HTMLGenerator {
         head: emissionHead,
         nonce: context.options?.nonce,
         adoptAuthoredTags: true,
+        followsFrameworkHead: true,
       });
-      const runsInBrowser = await this.startsLayoutsInBrowser(context, htmlOptions);
+      const startsInBrowser = await this.startsDocumentInBrowser(
+        layoutDocument,
+        context,
+        htmlOptions,
+      );
       return {
         start: applyExplicitThemeToDocument(
-          runsInBrowser
+          startsInBrowser
             ? insertAtHeadEnd(
               document,
               buildLayoutHeadScript(layoutDocument, context.options?.nonce),

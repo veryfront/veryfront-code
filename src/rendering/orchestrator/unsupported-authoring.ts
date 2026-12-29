@@ -16,7 +16,8 @@ import { hasUseClientDirective } from "#veryfront/rendering/rsc/page-island.ts";
 import { rendererLogger as logger } from "#veryfront/utils";
 import { relative } from "#veryfront/compat/path/index.ts";
 
-const MAX_CHECKED_FILES = 5000;
+/** Bounds the memory: files after this many go unchecked. */
+const MAX_CHECKED_FILES = 20_000;
 /** Parsing a larger file would hold up other requests. */
 const MAX_SOURCE_LENGTH = 100_000;
 const checked = new Set<string>();
@@ -98,8 +99,7 @@ export async function warnAboutUnsupportedAuthoring(
   for (const file of input.files) {
     if (!/\.[jt]sx?$/.test(file.path)) continue;
     const key = JSON.stringify([input.projectId, file.path, file.staysOnServer === true]);
-    if (checked.has(key)) continue;
-    if (checked.size >= MAX_CHECKED_FILES) checked.clear();
+    if (checked.has(key) || checked.size >= MAX_CHECKED_FILES) continue;
     checked.add(key);
     try {
       await checkFile(file, input, warn);

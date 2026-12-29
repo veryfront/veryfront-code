@@ -1,63 +1,77 @@
+import * as React from "react";
+import type { Root } from "react-dom/client";
 import { JSDOM } from "npm:jsdom@28.0.0";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { installComponentDom } from "#veryfront/testing/dom-globals.ts";
 import { buildLayoutHeadScript } from "#veryfront/rendering/orchestrator/html-document-layout.ts";
 
-/** React marks the elements it uses with a property like this one. */
-const REACT_MARK = { __reactFiber$a: {} };
+const TAGS = [
+  React.createElement("title", { key: "title" }, "Layout"),
+  React.createElement("meta", { key: "meta", name: "a", content: "b" }),
+];
 
 describe("the head of a layout that also runs in the browser", () => {
   let dom: JSDOM;
+  let root: Root;
   let restoreGlobals: () => void;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     const script = buildLayoutHeadScript({
       htmlTag: "<html>",
       bodyTag: "<body>",
       headContent: "",
       bodyContent: "",
       title: "Layout",
+      isIsland: false,
       head: [],
     }, undefined);
-    dom = new JSDOM(`<head><title>Page</title><meta name="a" content="b">${script}</head>`, {
-      runScripts: "dangerously",
-    });
+    dom = new JSDOM(
+      `<head><title>Page</title><meta name="a" content="b">${script}</head><div id="root"></div>`,
+      { runScripts: "dangerously" },
+    );
     restoreGlobals = installComponentDom(dom);
+    const { createRoot } = await import("react-dom/client");
+    root = createRoot(dom.window.document.getElementById("root")!);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await render(null);
+    root.unmount();
     restoreGlobals();
     dom.window.close();
   });
 
-  const settle = () => new Promise((done) => dom.window.setTimeout(done, 0));
-  const add = (tagName: string, properties: Record<string, string>) => {
-    const { document } = dom.window;
-    const node = document.head.appendChild(document.createElement(tagName));
-    Object.assign(node, properties, REACT_MARK);
-  };
+  async function render(tree: React.ReactNode): Promise<void> {
+    const { flushSync } = await import("react-dom");
+    flushSync(() => root.render(tree));
+    await new Promise((done) => dom.window.setTimeout(done, 0));
+  }
   const counts = () =>
     ["title", "meta"].map((name) => dom.window.document.head.querySelectorAll(name).length);
 
   it("loses the server's copies once, and shows the page's title first", async () => {
-    await settle();
-    add("title", { text: "Layout" });
-    add("meta", { name: "a", content: "b" });
-    await settle();
+    await render(TAGS);
     assertEquals(dom.window.document.title, "Page");
     assertEquals(counts(), [2, 1]);
 
-    add("meta", { name: "a", content: "b" });
-    await settle();
-    assertEquals(counts(), [2, 2]);
+    await render([TAGS, React.createElement(React.Fragment, { key: "later" }, TAGS)]);
+    await render(TAGS);
+    assertEquals(counts(), [2, 1]);
+  });
+
+  it("waits for the layout when React first adds a stylesheet", async () => {
+    const { document } = dom.window;
+    const link = document.head.appendChild(document.createElement("link"));
+    Object.assign(link, { rel: "preload", __reactMarker$a: true });
+    await render(TAGS);
+    assertEquals(counts(), [2, 1]);
   });
 
   it("keeps a tag that React already uses", async () => {
-    await settle();
-    Object.assign(dom.window.document.querySelector("meta")!, REACT_MARK);
-    add("meta", { name: "a", content: "b" });
-    await settle();
-    assertEquals(counts(), [1, 2]);
+    const { document } = dom.window;
+    Object.assign(document.querySelector("meta")!, { __reactFiber$a: {} });
+    await render(TAGS);
+    assertEquals(counts(), [2, 2]);
   });
 });

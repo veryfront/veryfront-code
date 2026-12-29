@@ -537,6 +537,8 @@ export function applyHeadToDocument(
      * tags. Only for documents that React does not hydrate as a whole.
      */
     readonly adoptAuthoredTags: boolean;
+    /** The framework's own head comes first, and the author's tags follow it. */
+    readonly followsFrameworkHead?: boolean;
   },
 ): string {
   const { headEnd, headElements } = readDocumentStructure(html);
@@ -548,6 +550,10 @@ export function applyHeadToDocument(
   const authored = headElements.map((element) => ({ element, keys: headElementKeys(element) }));
   const authoredKeys = new Set(authored.flatMap(({ keys }) => keys));
   const headKeys = new Set(buildCollectedHeadDescriptors(head).flatMap(descriptorKeys));
+  const setsViewport = options.followsFrameworkHead === true &&
+    (metadata.meta ?? []).some((entry) =>
+      headMetaSingletonKeyFromRecord(entry as Record<string, string>) === "meta:viewport"
+    );
   // The author's tag stays when it already shows the value, or when there is only a default.
   const keepsAuthored = (key: string) => {
     if (!authoredKeys.has(key)) return false;
@@ -555,8 +561,7 @@ export function applyHeadToDocument(
       return title === DEFAULT_DOCUMENT_TITLE || hasPlaceholder(options.template, "title");
     }
     if (key === "meta:description") return hasPlaceholder(options.template, "description");
-    return key === "meta:viewport" && typeof metadata.viewport !== "string" &&
-      !metadata.meta?.some(({ name }) => name === "viewport");
+    return key === "meta:viewport" && typeof metadata.viewport !== "string" && !setsViewport;
   };
 
   const metadataTags = generateSelectedHeadTags(metadata, title, (descriptor) => {
@@ -565,7 +570,7 @@ export function applyHeadToDocument(
   });
   const { scripts, other } = buildHeadElementTags(head, nonce);
   const isReplaced = (key: string | undefined, index: number) =>
-    key !== undefined &&
+    options.followsFrameworkHead === true && key !== undefined &&
     metadataTags.slice(index + 1).some(({ descriptor }) => descriptor.singletonKey === key);
   let tags = [
     // The author's entry follows the framework's default with the same key.
@@ -590,18 +595,14 @@ export function applyHeadToDocument(
   }
   const replacedKeys = new Set(tags.flatMap(({ keys }) => keys));
 
-  const importMapEnd =
-    headElements.filter(({ tagName, attributes }) =>
-      tagName === "script" && attributes.type?.toLowerCase() === "importmap"
-    ).at(-1)?.end ?? html.length;
-
   let result = "";
   let index = 0;
   for (const { element, keys } of authored) {
     const { tagName, start, end } = element;
     if (keys.some((key) => replacedKeys.has(key))) {
       const takesPosition = (tag: typeof tags[number]) =>
-        (!tag.isModule || importMapEnd <= start) && tag.keys.some((key) => keys.includes(key));
+        (!tag.isModule || options.followsFrameworkHead) &&
+        tag.keys.some((key) => keys.includes(key));
       result += html.slice(index, start) +
         tags.filter(takesPosition).map((tag) => tag.html).join("\n");
       tags = tags.filter((tag) => !takesPosition(tag));

@@ -157,6 +157,16 @@ describe("a layout that renders its own document", () => {
     assertStringIncludes(html, `>${island}<main>Page</main></div></div>`);
   });
 
+  it("stays the page's document without the setting if it has a doctype", async () => {
+    const html = await render(
+      `<!DOCTYPE html>${page(`<meta name="viewport" content="a"/>`)}`,
+      { collectedMetadata: { meta: [{ name: "viewport", content: "b" }] } },
+      { on: false },
+    );
+    assertStringIncludes(html, `<meta name="viewport" content="a"/>`);
+    assertEquals(html.includes('id="root"'), false);
+  });
+
   it("is merged with or without a doctype", async () => {
     assertEquals(await render(`<!DOCTYPE html>${page()}`), await render(page()));
   });
@@ -173,16 +183,25 @@ describe("a layout that renders its own document", () => {
 
   it("gives way to the page's own title and viewport", async () => {
     const html = await render(page(`<title>Layout</title><meta name="viewport" content="a"/>`), {
-      collectedMetadata: { title: "Page", meta: [{ name: "viewport", content: "b" }] },
+      collectedMetadata: { title: "Page", meta: [{ name: "VIEWPORT", content: "b" }] },
       layoutBundle: { frontmatter: { metadata: { title: "Nested" } } } as never,
     });
     assertEquals([...html.matchAll(/<title[^>]*>([^<]*)/g)].map((match) => match[1]), ["Page"]);
     assertEquals(
-      [...html.matchAll(/<meta[^>]*name="viewport"[^>]*>/g)].map(([tag]) =>
+      [...html.matchAll(/<meta[^>]*name="viewport"[^>]*>/gi)].map(([tag]) =>
         /content="([^"]*)"/.exec(tag)?.[1]
       ),
       ["b"],
     );
+  });
+
+  it("reads a title whose tag has an attribute with a bracket", async () => {
+    const html = await render(page(`<title data-label=">">Layout</title>`));
+    const payload = /"managedHeadPayload":\s*"([^"]+)"/.exec(html)?.[1];
+    const title = deserializeManagedHeadPayload(payload!)?.find(({ tagName }) =>
+      tagName === "title"
+    );
+    assertEquals(title?.content, "Layout");
   });
 
   it("keeps a style value as written when the address picks a theme", async () => {
@@ -211,23 +230,46 @@ describe("a layout that renders its own document", () => {
 
   describe("whose layout also runs in the browser", () => {
     const layout = { kind: "tsx", path: "/project/app/layout.tsx" } as never;
-    const overrides = { nestedLayouts: [layout], options: { nonce: "n" } };
-    const readFile = () => Promise.resolve(`"use client";`);
+    const overrides = {
+      nestedLayouts: [layout],
+      options: { nonce: "n" },
+      pageInfo: { entity: { path: "/project/pages/index.tsx", frontmatter: {} } },
+    } as never;
 
     it("gets a script that text in the title can't end", async () => {
       const head = `<title>&lt;/script&gt;</title>`;
-      const html = await render(page(head), overrides, { readFile });
+      const html = await render(page(head), overrides);
       const script = html.slice(html.indexOf("layoutTitle"), html.indexOf("</head>"));
       assertEquals(script.match(/<\/script>/g)?.length, 1);
       assertEquals(script.trimEnd().endsWith("</script>"), true);
     });
 
-    it("gets no script when only the server renders it", async () => {
-      assertEquals((await render(page())).includes("layoutTitle"), false);
-      const serverPage = await render(page(), overrides, {
-        readFile: () => Promise.resolve("export {};"),
-      });
-      assertEquals(serverPage.includes("layoutTitle"), false);
+    it("gets the script only if the browser renders its head", async () => {
+      const releaseAssetManifest = {
+        routes: {},
+        css: [],
+        dependencies: {},
+        modules: {
+          "app/page.tsx": {
+            contentHash: "a".repeat(64),
+            size: 1,
+            contentType: "text/javascript",
+          },
+        },
+      } as never;
+      const island = `<div id="veryfront-page-island">${page()}</div>`;
+      const clientPageIsland = { clientLayoutPaths: ["/project/app/layout.tsx"] };
+      const hasScript = async (html: string, options: Record<string, unknown>, source: string) => {
+        const context = { nestedLayouts: [layout], options: { releaseAssetManifest, ...options } };
+        const readFile = () => Promise.resolve(source);
+        return (await render(html, context as never, { readFile })).includes("layoutTitle");
+      };
+
+      assertEquals(await hasScript(page(), {}, `"use client";`), true);
+      assertEquals(await hasScript(page(), {}, "export {};"), false);
+      assertEquals(await hasScript(page(), { releaseAssetManifest: null }, `"use client";`), false);
+      assertEquals(await hasScript(island, { clientPageIsland }, `"use client";`), true);
+      assertEquals(await hasScript(page(), { clientPageIsland }, `"use client";`), false);
     });
   });
 

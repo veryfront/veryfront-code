@@ -24,6 +24,8 @@ export interface LayoutDocument {
   readonly headContent: string;
   readonly bodyContent: string;
   readonly title: string | undefined;
+  /** The root layout is part of the page that starts in the browser. */
+  readonly isIsland: boolean;
   /** Tags that the browser keeps when it navigates between pages. */
   readonly head: readonly ManagedHeadDescriptor[];
 }
@@ -94,13 +96,14 @@ export function readLayoutDocument(content: string): LayoutDocument | undefined 
 
   const title = headElements.find(({ tagName }) => tagName === "title");
   const titleText = title && html.slice(title.start, title.end)
-    .replace(/^<title[^>]*>/i, "").replace(/<\/title[^>]*>$/i, "");
+    .replace(/^<title(?:[^>"']|"[^"]*"|'[^']*')*>/i, "").replace(/<\/title[^>]*>$/i, "");
   return {
     htmlTag: html.slice(htmlTag.start, htmlTag.end),
     bodyTag: html.slice(bodyTag.start, bodyTag.end),
     headContent,
     bodyContent: islandTag + html.slice(bodyTag.end, bodyEnd) + (islandTag && "</div>"),
     title: titleText && decodeAttribute(titleText),
+    isIsland: islandTag !== "",
     head: describeAuthoredHead(headElements),
   };
 }
@@ -184,10 +187,11 @@ export function buildLayoutHeadScript(layout: LayoutDocument, nonce: string | un
     own=own.filter(function(e){if(usedByReact(e)||e.tagName!==node.tagName||!plain(e).isEqualNode(plain(node)))return true;e.remove();return false});
     if(node.tagName==="TITLE"&&node.text===layoutTitle&&title&&title.parentNode===head)head.insertBefore(title,head.querySelector("title"));
   }
+  function isStart(node){return usedByReact(node)&&!/^(stylesheet|preload|modulepreload|preconnect|dns-prefetch)$/.test(node.rel)}
   new MutationObserver(function(records,observer){
     var started=false;
-    records.forEach(function(r){r.addedNodes.forEach(function(node){started=usedByReact(node)||started;added(node)})});
-    if(started)observer.disconnect();
+    records.forEach(function(r){r.addedNodes.forEach(function(node){started=isStart(node)||started;added(node)})});
+    if(started||own.some(usedByReact))observer.disconnect();
   }).observe(head,{childList:true});
 })();
 </script>`;
