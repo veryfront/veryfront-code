@@ -2066,36 +2066,87 @@ describe("push in a folder with no linked project", () => {
   const UNLINKED_MESSAGE =
     "No Veryfront project is linked to this folder. Run veryfront up to create one, or pass --project <slug> to push to an existing project.";
 
+  // These tests cover project selection, not Git or subprocess deadlines. Keep
+  // their source witness stable without starting a host Git process. Real Git
+  // and timeout behavior remain covered by the provenance and process tests.
+  async function withProjectGitProbes(
+    projectDir: string,
+    test: () => Promise<void>,
+  ): Promise<void> {
+    const OriginalCommand = Deno.Command;
+    const originalGithubSha = Deno.env.get("GITHUB_SHA");
+    Deno.env.delete("GITHUB_SHA");
+    Deno.Command = class extends OriginalCommand {
+      constructor(
+        private readonly command: string | URL,
+        private readonly options: Deno.CommandOptions = {},
+      ) {
+        super(command, options);
+      }
+
+      override spawn(): Deno.ChildProcess {
+        if (this.command !== "git" || this.options.cwd !== projectDir) return super.spawn();
+        const outputs: Record<string, string> = {
+          "rev-parse HEAD": `${"a".repeat(40)}\n`,
+          "rev-parse --show-toplevel": `${projectDir}\n`,
+          "status --porcelain=v1 --untracked-files=all -- . :(exclude).veryfront :(exclude).veryfront/**":
+            "?? package.json\n",
+          "ls-files --cached -z": "app.ts\0",
+        };
+        const args = this.options.args?.join(" ") ?? "";
+        assertExists(outputs[args], `Unexpected Git probe: ${args}`);
+        return {
+          status: Promise.resolve({ success: true, code: 0, signal: null }),
+          stdout: new Response(outputs[args]).body!,
+          stderr: new Response("").body!,
+          kill: () => {},
+        } as unknown as Deno.ChildProcess;
+      }
+    };
+    try {
+      await test();
+    } finally {
+      Deno.Command = OriginalCommand;
+      restoreEnv("GITHUB_SHA", originalGithubSha);
+    }
+  }
+
   async function withUnlinkedProject(
     test: (projectDir: string, requests: string[]) => Promise<void>,
     respond: (request: Request, url: URL) => Promise<Response | null> | Response | null = () =>
       null,
   ): Promise<void> {
     const savedEnv = ENV_KEYS.map((key) => Deno.env.get(key));
-    await withGitProject(async ({ projectDir }) => {
-      const requests: string[] = [];
-      try {
-        Deno.env.set("VERYFRONT_API_TOKEN", "<TOKEN>");
-        Deno.env.set("VERYFRONT_API_URL", "https://control.example.test");
-        for (const key of ENV_KEYS.slice(2)) Deno.env.delete(key);
-        await Deno.writeTextFile(
-          `${projectDir}/package.json`,
-          `${JSON.stringify({ name: "my-project" }, null, 2)}\n`,
-        );
-        _resetEnvironmentConfig();
-        await withMockFetch(async (input: string | URL | Request, init?: RequestInit) => {
-          const request = input instanceof Request ? input : new Request(input, init);
-          const url = new URL(request.url);
-          requests.push(`${request.method} ${url.pathname}`);
-          const response = await respond(request, url);
-          if (response) return response;
-          throw new Error(`Unexpected request: ${request.method} ${url.pathname}`);
-        }, () => test(projectDir, requests));
-      } finally {
-        ENV_KEYS.forEach((key, index) => restoreEnv(key, savedEnv[index]));
-        _resetEnvironmentConfig();
-      }
-    });
+    const projectDir = await Deno.makeTempDir();
+    try {
+      await Deno.writeTextFile(`${projectDir}/app.ts`, "export const value = 1;\n");
+      await withProjectGitProbes(projectDir, async () => {
+        const requests: string[] = [];
+        try {
+          Deno.env.set("VERYFRONT_API_TOKEN", "<TOKEN>");
+          Deno.env.set("VERYFRONT_API_URL", "https://control.example.test");
+          for (const key of ENV_KEYS.slice(2)) Deno.env.delete(key);
+          await Deno.writeTextFile(
+            `${projectDir}/package.json`,
+            `${JSON.stringify({ name: "my-project" }, null, 2)}\n`,
+          );
+          _resetEnvironmentConfig();
+          await withMockFetch(async (input: string | URL | Request, init?: RequestInit) => {
+            const request = input instanceof Request ? input : new Request(input, init);
+            const url = new URL(request.url);
+            requests.push(`${request.method} ${url.pathname}`);
+            const response = await respond(request, url);
+            if (response) return response;
+            throw new Error(`Unexpected request: ${request.method} ${url.pathname}`);
+          }, () => test(projectDir, requests));
+        } finally {
+          ENV_KEYS.forEach((key, index) => restoreEnv(key, savedEnv[index]));
+          _resetEnvironmentConfig();
+        }
+      });
+    } finally {
+      await Deno.remove(projectDir, { recursive: true });
+    }
   }
 
   /** Run `test` with stdout as a terminal, answering every prompt with `answer`. */
