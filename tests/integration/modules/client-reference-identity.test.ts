@@ -8,6 +8,12 @@ import { prepareRenderModule } from "#veryfront/routing/api/module-loader/loader
 import { createAdapter as createHostedAdapter } from "#veryfront/platform/adapters/fs/veryfront/adapter.test-helpers.ts";
 import { wrapFSAdapter } from "#veryfront/platform/adapters/fs/wrapper.ts";
 import { runWithRequestContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
+import {
+  buildReleaseModuleResponseCacheKey,
+  rememberReleaseModuleResponse,
+} from "#veryfront/modules/server/module-response-cache.ts";
+import { VERSION } from "#veryfront/utils/version.ts";
+import { REACT_DEFAULT_VERSION } from "#veryfront/utils/constants/cdn.ts";
 import { buildRelease, registerBuildExtensions } from "./page-module-imports.test-helpers.ts";
 import { serveModule } from "#veryfront/modules/server/module-server.ts";
 
@@ -62,7 +68,7 @@ for (const [clientExt, siblingExt] of [["ts", "tsx"], ["js", "jsx"]]) {
           projectDir,
           "scope",
         );
-        const reference = registered.match(/\/_vf_modules\/[^"#]+/)![0];
+        const reference = /\/_vf_modules\/[^"#]+/.exec(registered)![0];
         const response = await serveModule(new Request(`http://localhost:3000${reference}`), {
           projectId: "test",
           projectDir,
@@ -153,7 +159,7 @@ for (const [clientExt, siblingExt] of [["ts", "tsx"], ["js", "jsx"]]) {
           release.dir,
           "scope",
         );
-        const address = registered.match(/\/_vf_modules\/[^"#]+/)![0];
+        const address = /\/_vf_modules\/[^"#]+/.exec(registered)![0];
         for (const mode of ["production", "preview"] as const) {
           const hosted = createHostedAdapter({
             projectDir: release.dir,
@@ -272,7 +278,7 @@ it("retains an extensionless hosted mjs import without a file listing", async ()
         readFileBytesWithinLimit: denoAdapter.fs.readFileBytesWithinLimit!.bind(denoAdapter.fs),
         readFile: (path: string) =>
           denoAdapter.fs.readFile(path.endsWith("/counter") ? path + ".mjs" : path),
-        async *readDir(): AsyncIterable<Deno.DirEntry> {
+        readDir(): AsyncIterable<Deno.DirEntry> {
           throw Object.assign(new Error("No listing"), { name: "NotSupportedError" });
         },
       },
@@ -286,6 +292,57 @@ it("retains an extensionless hosted mjs import without a file listing", async ()
     });
     assertStringIncludes(prepared.module.source, "#Counter");
     assertStringIncludes(prepared.module.source, "/_vf_modules/components/counter.mjs.js#Counter");
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+it("does not reuse responses cached under the older source lookup policy", async () => {
+  const dir = await Deno.makeTempDir();
+  const releaseId = `rel-policy-${crypto.randomUUID()}`;
+  try {
+    await Deno.mkdir(`${dir}/components`);
+    await Deno.writeTextFile(
+      `${dir}/components/counter.ts`,
+      'export const marker = "client-marker";',
+    );
+    const request = new Request(
+      `http://localhost/_vf_modules/components/counter.js?vf_release=${releaseId}&vf_runtime=${VERSION}`,
+    );
+    const options = {
+      projectId: "cache-policy",
+      projectDir: dir,
+      adapter: denoAdapter,
+      isLocalProject: true,
+      isProxyMode: false,
+      releaseId,
+      mode: "production",
+      reactVersion: REACT_DEFAULT_VERSION,
+    };
+    await rememberReleaseModuleResponse(
+      buildReleaseModuleResponseCacheKey({
+        projectIdentity: options.projectId,
+        projectDir: dir,
+        projectSlug: null,
+        branch: null,
+        releaseId,
+        runtimeVersion: VERSION,
+        reactVersion: REACT_DEFAULT_VERSION,
+        moduleServerOrigin: "http://localhost",
+        releaseDependencyManifestVersion: null,
+        modulePath: "components/counter.js",
+      }),
+      {
+        status: 200,
+        headers: [["Content-Type", "application/javascript"]],
+        body: 'export const stale = "sibling-marker";',
+      },
+    );
+    const response = await serveModule(request, options);
+    assertEquals(response.status, 200);
+    const body = await response.text();
+    assertEquals(body.includes("sibling-marker"), false);
+    assertStringIncludes(body, "client-marker");
   } finally {
     await Deno.remove(dir, { recursive: true });
   }

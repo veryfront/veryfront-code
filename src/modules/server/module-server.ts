@@ -921,7 +921,8 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
             projectSlug,
             branch,
             releaseId: options.releaseId!,
-            runtimeVersion: VERSION,
+            // Do not reuse responses selected by the older filename policy.
+            runtimeVersion: `${VERSION}:source-filenames-v1`,
             reactVersion: state.reactVersion,
             dependencyPinningCacheKey: state.dependencyPinningCacheKey,
             moduleServerOrigin: url.origin,
