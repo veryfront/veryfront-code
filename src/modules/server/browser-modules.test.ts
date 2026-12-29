@@ -10,13 +10,18 @@ import { assert, assertEquals } from "#veryfront/testing/assert.ts";
 import { afterAll, describe, it } from "#veryfront/testing/bdd.ts";
 import { MAX_SERVABLE_MODULE_SOURCE_BYTES } from "./module-limits.ts";
 import { FakeTime } from "#std/testing/time";
-import { type BrowserModules, collectBrowserModules } from "./browser-modules.ts";
-import { acceptsModule, getBrowserModules } from "./project-browser-modules.ts";
+import {
+  type BrowserModuleInput,
+  type BrowserModules,
+  collectBrowserModules,
+} from "./browser-modules.ts";
+import { getBrowserModules } from "./project-browser-modules.ts";
 
 function collect(
   files: Record<string, string>,
   config: VeryfrontConfig = {} as VeryfrontConfig,
   rscEnabled = false,
+  looseFilesFor?: BrowserModuleInput["looseFilesFor"],
 ): Promise<BrowserModules> {
   return collectBrowserModules({
     sources: {
@@ -28,7 +33,18 @@ function collect(
     },
     config,
     rscEnabled,
+    looseFilesFor,
   });
+}
+
+/** Whether a preview or a standalone server adds loose files. */
+async function hasLooseFiles(
+  files: Record<string, string>,
+  looseFilesFor: BrowserModuleInput["looseFilesFor"],
+): Promise<boolean> {
+  const project = { ...files, "loose/file.ts": `export {};` };
+  const { loose } = await collect(project, {}, false, looseFilesFor);
+  return loose.has("loose/file.ts");
 }
 
 async function collectPaths(...args: Parameters<typeof collect>): Promise<string[]> {
@@ -88,21 +104,21 @@ describe("browser modules", () => {
     const all = [...scripts, "widgets/data.json"];
     const server = ["widgets/server/Admin.ts", "widgets/server/db.ts"];
     for (
-      const [element, listed, isComputed] of [
-        ['<script src={"/_vf_modules/widgets/" + name + ".js"} />', scripts, true],
-        ['<script src={"/_vf_modules/widgets/" + name + ".js?v=" + name} />', scripts, true],
-        ['<script src={"/_vf_modules/widgets/" + get(name)[0] + ".js"} />', scripts, true],
-        ["<script src={`/_vf_modules/widgets/${name}.js`} />", scripts, true],
-        ["<script src={`/_vf_modules/widgets/${{ a: name }.a}.js`} />", scripts, true],
-        ["<script src={`/_vf_modules/widgets/${name}.json`} />", ["widgets/data.json"], true],
-        ['<script src={"/_vf_modules/widgets/" + name} />', all, true],
-        ['<script src={"/_vf_modules/widgets/Ch" + name} />', ["widgets/Chart.ts"], true],
-        ["<script src={`/_vf_modules/widgets/M${name}p.js`} />", ["widgets/Map.ts"], true],
-        ["<script src={`/_vf_modules/widgets/server/${name}.js`} />", server, true],
+      const [element, listed, isOpen] of [
+        ['<script src={"/_vf_modules/widgets/" + name + ".js"} />', scripts, false],
+        ['<script src={"/_vf_modules/widgets/" + name + ".js?v=" + name} />', scripts, false],
+        ['<script src={"/_vf_modules/widgets/" + get(name)[0] + ".js"} />', scripts, false],
+        ["<script src={`/_vf_modules/widgets/${name}.js`} />", scripts, false],
+        ["<script src={`/_vf_modules/widgets/${{ a: name }.a}.js`} />", scripts, false],
+        ["<script src={`/_vf_modules/widgets/${name}.json`} />", ["widgets/data.json"], false],
+        ['<script src={"/_vf_modules/widgets/" + name} />', all, false],
+        ['<script src={"/_vf_modules/widgets/Ch" + name} />', ["widgets/Chart.ts"], false],
+        ["<script src={`/_vf_modules/widgets/M${name}p.js`} />", ["widgets/Map.ts"], false],
+        ["<script src={`/_vf_modules/widgets/server/${name}.js`} />", server, false],
         [
           '<script src={"/_vf_modules/widgets/" + name + "/" + name + ".js"} />',
           ["widgets/Tabs/index.ts", ...server],
-          true,
+          false,
         ],
         ['<script src={"/_vf_modules/" + name + ".js"} />', [], true],
         ['<script src={"/_vf_modules//" + name + ".js"} />', [], true],
@@ -111,19 +127,25 @@ describe("browser modules", () => {
         ['<script src={["/_vf_modules/widgets/", name].join("")} />', [], true],
         ['<script src={"/_vf_modules/widgets/Map.js" + name} />', ["widgets/Map.ts"], false],
         ["<script src={`/_vf_modules/widgets/Map.js${name}`} />", ["widgets/Map.ts"], false],
-        ['<script>{`import("@/widgets/${name}.js")`}</script>', scripts, true],
-        [`<script>{'import("@/widgets/" + location.hash)'}</script>`, all, true],
+        ['<script>{`import("@/widgets/${name}.js")`}</script>', scripts, false],
+        [`<script>{'import("@/widgets/" + location.hash)'}</script>`, all, false],
         ['<script>{`import("@/${name}.js")`}</script>', [], true],
         ['<script>{`import("@/widgets/Map.js?v=${name}")`}</script>', ["widgets/Map.ts"], false],
       ] as const
     ) {
-      const { paths, hasComputedImport } = await collect({
-        ...files,
-        "pages/index.tsx": `export default ({ name, get }) => <main>${element}</main>;`,
-      });
+      const page = `export default ({ name, get }) => <main>${element}</main>;`;
+      const project = { ...files, "pages/index.tsx": page };
       assertEquals(
-        [element, [...paths].sort(), hasComputedImport],
-        [element, ["pages/index.tsx", ...listed].sort(), isComputed],
+        [element, await collectPaths(project)],
+        [element, ["pages/index.tsx", ...listed].sort()],
+      );
+      assertEquals(
+        [
+          element,
+          await hasLooseFiles(project, "imports"),
+          await hasLooseFiles(project, "addresses"),
+        ],
+        [element, false, isOpen],
       );
     }
   });
@@ -483,12 +505,9 @@ describe("browser modules", () => {
         [`"/_vf_modules/" + (await Deno.readTextFile("lib/other.ts"))`, []],
       ] as const
     ) {
-      const { paths, hasComputedImport } = await collect({
-        ...files,
-        "pages/index.tsx": loader(value),
-      });
-      assertEquals([...paths].sort(), [...listed, "pages/index.tsx"].sort(), value);
-      assertEquals(hasComputedImport, false, value);
+      const project = { ...files, "pages/index.tsx": loader(value) };
+      assertEquals(await collectPaths(project), [...listed, "pages/index.tsx"].sort(), value);
+      assertEquals(await hasLooseFiles(project, "addresses"), false, value);
     }
   });
 
@@ -2059,7 +2078,7 @@ describe("browser modules", () => {
     const root = `const root = "/_vf_modules"; `;
     const base = `const base = "/_vf_modules/"; `;
     for (
-      const [code, listed, hasComputedImport] of [
+      const [code, listed, isOpen] of [
         [`${root}export default ({ a }) => a(root) + root + "/lib/a.js";`, ["lib/a.ts"], true],
         [root + "export default ({ a }) => a(root) + `${root}/lib/a.js?v=1`;", ["lib/a.ts"], true],
         [
@@ -2075,13 +2094,10 @@ describe("browser modules", () => {
         [`export default () => "Files under /_vf_modules are modules";`, [], false],
       ] as const
     ) {
-      const modules = await collect({ ...files, "pages/index.ts": code });
-      const paths = [...modules.paths].filter((path) => path !== "pages/index.ts").sort();
-      assertEquals([code, paths, modules.hasComputedImport], [
-        code,
-        [...listed],
-        hasComputedImport,
-      ]);
+      const project = { ...files, "pages/index.ts": code };
+      const paths = (await collectPaths(project)).filter((path) => path !== "pages/index.ts");
+      const isOpenFound = await hasLooseFiles(project, "addresses");
+      assertEquals([code, paths, isOpenFound], [code, [...listed], isOpen]);
     }
   });
 
@@ -2094,13 +2110,13 @@ describe("browser modules", () => {
     };
     const worker = ["lib/h.ts", "lib/worker.ts"];
     for (
-      const [call, listed, hasComputedImport] of [
+      const [call, listed, isOpen] of [
         [`import.meta.resolve("@/lib/worker.js")`, worker, false],
         [`import.meta.resolve("../lib/worker.js")`, worker, false],
         [`import.meta.resolve?.("@/lib/worker.js", x)`, worker, false],
         ["import.meta.resolve(`@/lib/worker.js`)", worker, false],
-        [`import.meta.resolve("@/workers/" + x)`, ["workers/a.ts"], true],
-        ["import.meta.resolve(`@/workers/${x}.js`)", ["workers/a.ts"], true],
+        [`import.meta.resolve("@/workers/" + x)`, ["workers/a.ts"], false],
+        ["import.meta.resolve(`@/workers/${x}.js`)", ["workers/a.ts"], false],
         [`import.meta.resolve(x)`, [], true],
         [`import.meta.resolve("react")`, [], false],
         [`import.meta.resolve("https://example.com/lib/worker.js")`, [], false],
@@ -2110,12 +2126,11 @@ describe("browser modules", () => {
       ] as const
     ) {
       const page = `export default (x) => ${call};`;
-      const modules = await collect({ ...files, "pages/index.tsx": page });
-      assertEquals([call, [...modules.paths].sort(), modules.hasComputedImport], [
-        call,
-        [...listed, "pages/index.tsx"].sort(),
-        hasComputedImport,
-      ]);
+      const project = { ...files, "pages/index.tsx": page };
+      assertEquals(
+        [call, await collectPaths(project), await hasLooseFiles(project, "imports")],
+        [call, [...listed, "pages/index.tsx"].sort(), isOpen],
+      );
     }
   });
 
@@ -2406,11 +2421,14 @@ describe("browser modules", () => {
         `<pre>{'new Worker(new URL("../lib/db.ts", import.meta.url))'}</pre>`,
       ]
     ) {
-      const { paths, hasComputedImport } = await collect({
-        ...files,
-        "pages/index.tsx": `export default () => <main>${text}${script}</main>;`,
-      });
-      assertEquals([text, ...paths, hasComputedImport], [text, "pages/index.tsx", false]);
+      const page = `export default () => <main>${text}${script}</main>;`;
+      const { paths } = await collect(
+        { ...files, "pages/index.tsx": page },
+        {},
+        false,
+        "addresses",
+      );
+      assertEquals([text, ...paths], [text, "pages/index.tsx"]);
     }
     const page =
       `${url} export default ({ p }) => <i onClick={() => import(\`../widgets/\${p}.js\`)}>{a}</i>;`;
@@ -2524,59 +2542,337 @@ describe("browser modules", () => {
       const [expression, expected] of [
         ["import(path)", true],
         ["import(`../${path}/Chart.js`)", true],
-        ["import(`../widgets/${path}.js`)", true],
-        ['import("../wid" + "gets/" + path)', true],
+        ["import(`../widgets/${path}.js`)", false],
+        ['import("../wid" + "gets/" + path)', false],
+        ["import(`../${path}.js`)", true],
+        ['console.log("a", import.meta.url)', false],
+        ["console.log(import.meta.url)", false],
         ["new Worker(new URL(path, import.meta.url))", true],
         ['import("../widgets/Chart")', false],
         ["import(`https://a.b/${path}`)", false],
         ["import(`some-package/${path}`)", false],
       ] as const
     ) {
-      const { hasComputedImport } = await collect({
+      const project = {
         "pages/index.tsx": `export default ({ path }) => <i onClick={() => ${expression}} />;`,
         "widgets/Chart.tsx": `export default () => null;`,
-      });
-      assertEquals([expression, hasComputedImport], [expression, expected]);
+      };
+      for (const looseFilesFor of ["imports", "addresses", undefined] as const) {
+        assertEquals(
+          [expression, looseFilesFor, await hasLooseFiles(project, looseFilesFor)],
+          [expression, looseFilesFor, expected && looseFilesFor !== undefined],
+        );
+      }
     }
   });
 
   it("ignores computed imports in code that only the server runs", async () => {
-    const { hasComputedImport } = await collect({
+    const project = {
       "pages/index.tsx":
         `export const getServerData = ({ path }) => import(path); export default () => null;`,
       "pages/api/load.ts": `export const GET = ({ path }) => import(path);`,
       "tools/find.ts": `export default (path) => import(path);`,
-    });
-    assertEquals(hasComputedImport, false);
+    };
+    assertEquals(await hasLooseFiles(project, "addresses"), false);
   });
 
-  it("accepts files that are not listed only for computed imports outside releases", () => {
-    const list = (hasComputedImport: boolean) => ({
-      paths: new Set(["pages/index.tsx", "pages/note.md"]),
-      hasComputedImport,
-      complete: true,
-      provisional: false,
+  describe("loose files", () => {
+    const collectForPreview = (files: Record<string, string>, config?: VeryfrontConfig) =>
+      collect(files, config, false, "imports");
+    const listForPreview = async (...args: Parameters<typeof collectForPreview>) =>
+      [...(await collectForPreview(...args)).paths].sort();
+    const project = {
+      "pages/index.tsx": [
+        `import { load } from "../lib/load";`,
+        `export async function getServerData() { return { props: { path: await load() } }; }`,
+        `export default ({ path }) => <i onClick={() => import(path)} />;`,
+      ].join("\n"),
+      "pages/api/items.ts": `import { db } from "../../lib/db"; export const GET = () => db;`,
+      "tools/find.ts": `import { find } from "../lib/find"; export default find;`,
+      "middleware.ts": `import { check } from "./lib/check"; export default check;`,
+      "lib/load.ts": `import { db } from "./db"; export const load = () => db;`,
+      "lib/db.ts": `import data from "./data.json"; export const db = data;`,
+      "lib/data.json": `{}`,
+      "lib/find.ts": `export const find = 1;`,
+      "lib/check.ts": `export const check = 1;`,
+      "lib/save.ts": `"use server"; import { key } from "./key"; export const save = () => key;`,
+      "lib/key.ts": `export const key = 1;`,
+      "lib/stats.ts": `export const stats = 1;`,
+      "widgets/Chart.tsx": [
+        `import { stats } from "../lib/stats"; import labels from "./labels.json"; import "../lib/db";`,
+        `import { size } from "./size";`,
+        `export async function getServerData() { return stats; }`,
+        `export default () => labels.a + size;`,
+      ].join("\n"),
+      "widgets/size.ts": `export const size = 1;`,
+      "widgets/labels.json": `{"a":1}`,
+      "widgets/other.json": `{}`,
+      "widgets/Chart.test.tsx": `export {};`,
+      "widgets/notes.md": `# Notes`,
+      "vite.config.ts": `export default {};`,
+      ".hidden/a.ts": `export {};`,
+    };
+    const listed = [
+      "pages/index.tsx",
+      "widgets/Chart.tsx",
+      "widgets/labels.json",
+      "widgets/size.ts",
+    ];
+
+    it("lists the scripts that no server code imports", async () => {
+      const modules = await collectForPreview(project);
+      assertEquals([...modules.paths].sort(), listed);
+      assertEquals([...modules.loose].sort(), listed.slice(1));
     });
-    const accepted = (path: string) =>
-      [[false, false], [true, false], [true, true]].map(([hasComputedImport, isRelease]) =>
-        acceptsModule(list(hasComputedImport!), path, isRelease!)
-      );
-    for (const path of ["pages/index.tsx", "pages/note.md"]) {
-      assertEquals(accepted(path), [true, true, true]);
-    }
-    for (const path of ["lib/a.ts", "widgets/Note.mdx", "widgets/labels.json"]) {
-      assertEquals(accepted(path), [false, true, false]);
-    }
+
     for (
-      const path of [
-        "docs/a.md",
-        "lib/a.test.ts",
-        "tests/a.ts",
-        "lib/__mocks__/a.ts",
-        "vite.config.ts",
-        "types/a.d.ts",
+      const [name, expression] of [
+        ["a variable folder", "import(`../${path}/Chart.js`)"],
+        ["a variable worker", "new Worker(new URL(path, import.meta.url))"],
+      ] as const
+    ) {
+      it(`covers ${name}`, async () => {
+        const page = project["pages/index.tsx"].replace("import(path)", expression);
+        assertEquals(await listForPreview({ ...project, "pages/index.tsx": page }), listed);
+      });
+    }
+
+    it("lists only named files when every import names a folder or another site", async () => {
+      for (
+        const expression of ["import(`../widgets/s${path}.js`)", "import(`https://a.b/${path}`)"]
+      ) {
+        const page = project["pages/index.tsx"].replace("import(path)", expression);
+        const { paths, loose } = await collectForPreview({ ...project, "pages/index.tsx": page });
+        assertEquals([loose.size, paths.has("widgets/Chart.tsx")], [0, false]);
+      }
+    });
+
+    it("loads files from a folder that a constant names", async () => {
+      const files = {
+        "pages/index.tsx": [
+          `export default ({ n }) => {`,
+          `  const base = "../components/w/";`,
+          `  return <i onClick={() => import(base + n + ".js")} />;`,
+          `};`,
+        ].join("\n"),
+        "components/w/x.tsx": `export default () => null;`,
+        "components/w/db.ts": `export const db = 1;`,
+        "tools/find.ts": `import { db } from "../components/w/db"; export default db;`,
+      };
+      assertEquals(await listForPreview(files), ["components/w/x.tsx", "pages/index.tsx"]);
+    });
+
+    it("lists no loose files that only a server can run", async () => {
+      const paths = await listForPreview({
+        ...project,
+        "scripts/seed.ts":
+          `import fs from "node:fs"; import { rows } from "../lib/rows"; fs(rows);`,
+        "lib/rows.ts": `export const rows = [];`,
+        "lib/marked.ts": `import "server-only"; export const value = 1;`,
+        "server/a.ts": `import "../lib/used"; export {};`,
+        "lib/used.ts": `export {};`,
+        "widgets/icon.tsx": `export default () => null;`,
+        "app/icon.tsx": `import "../lib/draw"; export default () => null;`,
+        "lib/draw.ts": `export {};`,
+      });
+      assertEquals(paths, [...listed, "widgets/icon.tsx"].sort());
+    });
+
+    it("opens loose files for an address without a folder on standalone servers", async () => {
+      const element = '<script type="module" src={`/_vf_modules/${dir}/${name}.js`} />';
+      for (const folder of ["pages", "app"]) {
+        const files = {
+          "components/Widget.tsx": `export default ({ dir, name }) => ${element};`,
+          [folder === "app" ? "app/page.tsx" : "pages/index.tsx"]:
+            `import Widget from "../components/Widget"; export default ({ id }) => <Widget dir="lib/widgets" name={id} />;`,
+        };
+        assertEquals([
+          await hasLooseFiles(files, undefined),
+          await hasLooseFiles(files, "imports"),
+          await hasLooseFiles(files, "addresses"),
+        ], [false, false, true]);
+      }
+    });
+
+    it("follows every import of a loose file", async () => {
+      const paths = await listForPreview({
+        ...project,
+        "widgets/size.ts": `import Note from "./Note.mdx"; export const size = Note;`,
+        "widgets/Note.mdx": `# Note`,
+      });
+      assertEquals(paths, [...listed, "widgets/Note.mdx"].sort());
+    });
+
+    it("lists no loose files when server code has a computed import", async () => {
+      const tool = `export default (name) => import(name);`;
+      assertEquals(await listForPreview({ ...project, "tools/find.ts": tool }), [
+        "pages/index.tsx",
+      ]);
+    });
+
+    for (
+      const [name, load, files] of [
+        ["deno.json", `import v from "#s";`, {
+          "deno.json": `{"imports":{"#s":"./lib/secret.ts"}}`,
+        }],
+        ["a scope", `import v from "s";`, {
+          "deno.json": `{"imports":{},"scopes":{"./tools/":{"s":"./lib/secret.ts"}}}`,
+        }],
+        ["deno.jsonc", `import v from "s/secret.ts";`, {
+          "deno.jsonc": `{\n// Names\n"imports":{"s/":"./lib/",},}`,
+        }],
+        ["tsconfig.json", `import v from "~lib/secret";`, {
+          "tsconfig.json": `{"compilerOptions":{"paths":{"~lib/*":["lib/*"]}}}`,
+        }],
+        ["package.json", `import v from "#s";`, {
+          "package.json": `{"imports":{"#s":{"default":"./lib/secret.ts"}}}`,
+        }],
+        ["an import map", `import v from "s";`, {
+          "deno.json": `{"importMap":"./maps/a.json"}`,
+          "maps/a.json": `{"imports":{"s":"../lib/secret.ts"}}`,
+        }],
+        ["an alias that also matches another file", `import v from "~/secret";`, {
+          "tsconfig.json": `{"compilerOptions":{"baseUrl":"./lib","paths":{"~/*":["./*"]}}}`,
+          "components/secret.tsx": `export default () => null;`,
+        }],
+        ["an alias to one file", `import v from "s";`, {
+          "tsconfig.json": `{"compilerOptions":{"baseUrl":"./lib","paths":{"s":["secret.ts"]}}}`,
+          "components/secret.tsx": `export default () => null;`,
+        }],
+        ["an overriding scope", `import v from "#s";`, {
+          "deno.json":
+            `{"imports":{"#s":"@/lib/find.ts"},"scopes":{"./tools/":{"#s":"./lib/secret.ts"}}}`,
+        }],
+        ["a name that ends in a slash", `import v from "../lib/secret/";`, {
+          "lib/secret/index.ts": `export default 2;`,
+        }],
+        ["a name that ends in a dot", `import v from "@/lib/secret/.";`, {
+          "lib/secret/index.ts": `export default 2;`,
+        }],
+        ["an alias and a slash", `import v from "~/secret/";`, {
+          "tsconfig.json": `{"compilerOptions":{"baseUrl":"./lib","paths":{"~/*":["./*"]}}}`,
+          "components/secret/index.tsx": `export default () => null;`,
+        }],
+        ["import equals", `import v = require("../lib/secret");`, {}],
+        ["require", `const v = require("../lib/secret");`, {}],
+        ["import.meta.resolve", `const v = import.meta.resolve("../lib/secret.ts");`, {}],
+        ["a CommonJS module", `import v from "../lib/load.cjs";`, {
+          "lib/load.cjs": `module.exports = require("./secret");`,
+        }],
+      ] as const
+    ) {
+      it(`leaves out files that server code imports through ${name}`, async () => {
+        const paths = await listForPreview({
+          ...project,
+          ...files,
+          "tools/find.ts": `${load} export default v;`,
+          "lib/secret.ts": `export default 1;`,
+        });
+        assertEquals(paths.includes("lib/secret.ts"), false);
+        // Conditional package imports are not followed, so nothing loose is listed.
+        assertEquals(paths.includes("widgets/Chart.tsx"), name !== "package.json");
+      });
+    }
+
+    for (
+      const load of [
+        `import v from "#unknown";`,
+        `import v from "server/db";`,
+        `import v from "@core/db";`,
+        `import v from "mapped";`,
+        `const here = import.meta.url; const v = new URL("../lib/secret.ts", here);`,
+        "const v = `${import.meta.dirname}/../lib/secret.ts`;",
+        `import v from "../lib/%73ecret.ts";`,
+        `import v from "lib2/secret";`,
+        "const v = (n) => import(`file://${Deno.cwd()}/lib/${n}.ts`);",
+        `import { createRequire } from "node:module"; const v = createRequire(import.meta.url)("../lib/secret");`,
+        `const v = (r) => new Worker(new URL(pick(r), import.meta.url));`,
+        `import { lazy as v } from "../lib/lazy";`,
       ]
-    ) assertEquals([path, ...accepted(path)], [path, false, false, false]);
+    ) {
+      it(`lists no loose files when a tool has ${load}`, async () => {
+        const modules = await collectForPreview({
+          ...project,
+          "pages/lazy.tsx":
+            `import { lazy } from "../lib/lazy"; export default ({ p }) => <i onClick={() => lazy(p)} />;`,
+          "lib/lazy.ts": `export const lazy = (path) => import(path);`,
+          "lib2/other.ts": `export default 1;`,
+          "src/server/db.ts": `export default 1;`,
+          "tsconfig.json":
+            `{"compilerOptions":{"paths":{"@core\\/*":[/* a */ "packages/core/*"]}}}`,
+          "veryfront.config.ts": `export default { resolve: { importMap: mapFor("mapped") } };`,
+          "lib/secret.ts": `export default 1;`,
+          "tools/find.ts": `${load} export default v;`,
+        });
+        assertEquals([...modules.loose], []);
+      });
+    }
+
+    it("leaves out files that the configured import map names", async () => {
+      const paths = await listForPreview(
+        {
+          ...project,
+          "tools/find.ts": `import v from "s"; export default v;`,
+          "lib/secret.ts": "",
+        },
+        { resolve: { importMap: { imports: { s: "./lib/secret.ts" } } } } as VeryfrontConfig,
+      );
+      assertEquals(
+        [paths.includes("lib/secret.ts"), paths.includes("widgets/Chart.tsx")],
+        [false, true],
+      );
+    });
+
+    it("trusts only declared packages when a config extends another", async () => {
+      const files = {
+        ...project,
+        "tsconfig.json": `{"extends":"./config/base.json"}`,
+        "package.json": `{"name":"myapp","dependencies":{"zod":"^4.0.0","db":"file:./lib"}}`,
+      };
+      for (const [name, isListed] of [["zod", true], ["other", false], ["db", false]] as const) {
+        const { loose } = await collectForPreview({
+          ...files,
+          "tools/find.ts": `import v from "${name}"; export default v;`,
+        });
+        assertEquals([name, loose.size > 0], [name, isListed]);
+      }
+    });
+
+    it("accepts packages in server code", async () => {
+      const { loose } = await collectForPreview({
+        ...project,
+        "deno.json": `{"imports":{"#pg":"npm:pg@8"}}`,
+        "tools/find.ts":
+          `import { z } from "zod"; import { tool } from "veryfront/tool"; import fs from "node:fs"; import pg from "#pg"; import a from "@scope/a/b"; import h from "https://a.b/c.js"; export default [z, tool, fs, pg, a, h];`,
+      });
+      assertEquals(loose.has("widgets/Chart.tsx"), true);
+    });
+
+    it("keeps loose files while a server file does not compile", async () => {
+      const broken = {
+        ...project,
+        "tools/find.ts": `export default (`,
+        "lib/new.ts": `export const added = 1;`,
+      };
+      const input = {
+        sources: {
+          paths: new Set(Object.keys(broken)),
+          read: (path: string) => Promise.resolve(broken[path as keyof typeof broken]),
+        },
+        rscEnabled: false,
+        looseFilesFor: "imports" as const,
+      };
+      assertEquals([...(await collectBrowserModules(input)).paths], ["pages/index.tsx"]);
+      const previous = await collectForPreview(project);
+      const modules = await collectBrowserModules({ ...input, previous });
+      assertEquals([modules.complete, [...modules.paths].sort()], [true, listed]);
+
+      broken["tools/find.ts"] = `import Chart from "../widgets/Chart"; export default (`;
+      assertEquals(
+        (await collectBrowserModules({ ...input, previous })).paths.has("widgets/Chart.tsx"),
+        false,
+      );
+    });
   });
 
   it("keeps the list when one file does not compile", async () => {

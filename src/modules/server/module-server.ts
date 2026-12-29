@@ -120,7 +120,7 @@ import {
   admitBrowserModulePath,
   classifyBrowserModuleAbsoluteSourcePath,
 } from "./browser-module-admission.ts";
-import { acceptsModule, getBrowserModules, isRouteModule } from "./project-browser-modules.ts";
+import { getBrowserModules, isRouteModule } from "./project-browser-modules.ts";
 import { isRSCEnabled } from "#veryfront/utils/feature-flags.ts";
 import { isCanonicalDependencyPinningCacheKey } from "#veryfront/cache/keys/dependency-pinning.ts";
 
@@ -1088,15 +1088,11 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
                 releaseId: requiresProductionManifestAdmission ? options.releaseId : null,
                 branch,
                 config,
+                isStandalone: options.isProxyMode === false,
               }, exactSourceKey),
           );
-          const isAccepted = browserModules && acceptsModule(
-            browserModules,
-            exactSourceKey,
-            requiresProductionManifestAdmission,
-          );
           if (
-            !isAccepted &&
+            !browserModules?.paths.has(exactSourceKey) &&
             !(productionAdmissionManifest &&
               isRouteModule(productionAdmissionManifest, exactSourceKey))
           ) {

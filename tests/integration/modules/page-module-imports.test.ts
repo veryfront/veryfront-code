@@ -412,49 +412,73 @@ describe("modules that pages import", () => {
     }
   });
 
-  it("limits previews to listed files unless a page has a computed import", async () => {
-    for (const [expression, status] of [["import(path)", 200], ["null", 404]] as const) {
+  it("limits previews and standalone servers to files that pages can load", async () => {
+    const address = '<script type="module" src={`/_vf_modules/${path}/${name}.js`} />';
+    for (
+      const [page, inPreview, onStandalone] of [
+        ["<i onClick={() => import(path)} />", 200, 200],
+        [address, 404, 200],
+        ["null", 404, 404],
+      ] as const
+    ) {
       const files: Record<string, string> = {
-        "pages/index.tsx": `export default ({ path }) => <i onClick={() => ${expression}} />;`,
+        "pages/index.tsx": `export default ({ path, name }) => ${page};`,
         "widgets/Chart.tsx": `export default () => null;`,
         "widgets/Chart.test.tsx": `export default () => null;`,
         "widgets/notes.md": `# Notes`,
         "vite.config.ts": `export default {};`,
-        "tools/find.ts": `export default 1;`,
+        "lib/find.ts": `export const find = 1;`,
+        "tools/find.ts": `import { find } from "../lib/find"; export default find;`,
       };
       const dir = await Deno.realPath(await makeTempDir({ prefix: "vf-page-imports-" }));
+      const write = async (path: string, content: string) => {
+        await Deno.mkdir(`${dir}/${path}`.replace(/\/[^/]+$/, ""), { recursive: true });
+        await Deno.writeTextFile(`${dir}/${path}`, content);
+      };
       try {
-        for (const [path, content] of Object.entries(files)) {
-          await Deno.mkdir(`${dir}/${path}`.replace(/\/[^/]+$/, ""), { recursive: true });
-          await Deno.writeTextFile(`${dir}/${path}`, content);
-        }
-        const statuses: Record<string, number> = {};
-        for (const path of Object.keys(files)) {
-          const address = path.replace(/\.tsx?$/, ".js");
-          const response = await serveModule(
-            new Request(`http://localhost/_vf_modules/${address}`),
-            {
-              projectId: `computed-${status}`,
-              projectDir: dir,
-              adapter: denoAdapter,
-              dev: false,
-              mode: "preview",
-              isLocalProject: false,
-              isProxyMode: true,
-              config: {} as VeryfrontConfig,
-            },
+        for (const [path, content] of Object.entries(files)) await write(path, content);
+        using time = new FakeTime(undefined, { advanceRate: 1 });
+        for (const isProxyMode of [true, false]) {
+          const projectId = crypto.randomUUID();
+          const readStatus = async (path: string) => {
+            const response = await serveModule(
+              new Request(`http://localhost/_vf_modules/${path.replace(/\.tsx?$/, ".js")}`),
+              {
+                projectId,
+                projectDir: dir,
+                adapter: denoAdapter,
+                dev: false,
+                mode: isProxyMode ? "preview" : "production",
+                isLocalProject: false,
+                isProxyMode,
+                config: {} as VeryfrontConfig,
+              },
+            );
+            await response.body?.cancel();
+            return response.status;
+          };
+          const chart = isProxyMode ? inPreview : onStandalone;
+          const statuses: Record<string, number> = {};
+          for (const path of Object.keys(files)) statuses[path] = await readStatus(path);
+          assertEquals([page, isProxyMode, statuses], [page, isProxyMode, {
+            "pages/index.tsx": 200,
+            "widgets/Chart.tsx": chart,
+            "widgets/Chart.test.tsx": 404,
+            "widgets/notes.md": 404,
+            "vite.config.ts": 404,
+            "lib/find.ts": 404,
+            "tools/find.ts": 404,
+          }]);
+
+          // A server file that does not compile changes nothing for the browser.
+          await write("tools/find.ts", `${files["tools/find.ts"]} export default (`);
+          time.tick(31_000);
+          assertEquals(
+            [await readStatus("widgets/Chart.tsx"), await readStatus("lib/find.ts")],
+            [chart, 404],
           );
-          await response.body?.cancel();
-          statuses[path] = response.status;
+          await write("tools/find.ts", files["tools/find.ts"]!);
         }
-        assertEquals(statuses, {
-          "pages/index.tsx": 200,
-          "widgets/Chart.tsx": status,
-          "widgets/Chart.test.tsx": 404,
-          "widgets/notes.md": 404,
-          "vite.config.ts": 404,
-          "tools/find.ts": 404,
-        });
       } finally {
         await Deno.remove(dir, { recursive: true });
       }

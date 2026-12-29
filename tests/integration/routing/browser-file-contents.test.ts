@@ -229,31 +229,6 @@ const SILENT_WHEN_PUBLISHED: HandlerName[] = [
   "MarkdownPreviewHandler",
 ];
 
-const SERVER_FOLDERS = [
-  "agents",
-  "data",
-  "evals",
-  "prompts",
-  "resources",
-  "schedules",
-  "skills",
-  "tasks",
-  "tools",
-  "webhooks",
-  "workflows",
-];
-
-/** Whether the text of a file is checked in every variant. */
-function isAlwaysChecked(file: string): boolean {
-  const [folder, name] = file.split("/");
-  if (name === undefined || folder!.startsWith(".") || SERVER_FOLDERS.includes(folder!)) {
-    return true;
-  }
-  if (folder === "app") return /^(?!app\/_).*\/(?:page|layout|route)\.\w+$/.test(file);
-  if (folder === "pages") return !name.startsWith("_parts");
-  return file.startsWith("lib/data.test");
-}
-
 /** A component with a run-time import. */
 const PICKER = {
   "components/Button.tsx": `"use client";
@@ -269,10 +244,14 @@ function expectedText(router: Router, rsc: boolean, environment: Environment, co
   const code = router === "app" && !rsc
     ? ["layout", "home_data", "item_data", "lib", "server_folder", "broken_page"]
     : [];
+  // Files that no other file imports. A run-time import can load them.
+  const loose = ["lib_unused", "component_unused"];
+  if (router === "pages") loose.push("page_part", "layout_unused");
+  else if (!rsc) loose.push("page_part", "private_part");
   const modules = [
     ...pages,
     "browser snippet",
-    ...(computed ? ["browser picked"] : []),
+    ...(computed ? ["browser picked", ...loose.map((name) => `server ${name}`)] : []),
     ...code.map((name) => `server ${name}`),
   ];
   const agent = ["browser agent_description"];
@@ -374,12 +353,6 @@ describe("the files a browser receives", () => {
           ? await buildRelease({ config: { router, experimental: { rsc } }, files })
           : undefined;
         const expected = expectedText(router, rsc, environment, computed);
-        // Text that the run-time import variant does not check.
-        const open = new Set(
-          Object.entries(files).filter(([file]) => computed && !isAlwaysChecked(file))
-            .flatMap(([, text]) => markers(text))
-            .filter((marker) => marker.startsWith("server ")),
-        );
         const seen: Record<string, Set<string>> = {};
         const wrong = new Set<string>();
         const unasked: string[] = [];
@@ -388,7 +361,7 @@ describe("the files a browser receives", () => {
             if (expected[by]?.includes(marker)) {
               seen[by] ??= new Set();
               seen[by].add(marker);
-            } else if (by !== "ModuleHandler" || !open.has(marker)) {
+            } else {
               wrong.add(`${marker} from ${by} at ${address}`);
             }
           }
