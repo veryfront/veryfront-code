@@ -1238,5 +1238,15 @@
     "file": "src/utils/import-lockfile.ts",
     "source": "nativeSetTimeout(() => resolve(timeoutValue), timeoutMs)",
     "reason": "Bounded caller-owned deadline or awaited delay; completion ends this operation rather than starting shared maintenance."
+  },
+  {
+    "file": "src/agent/conversation/run-mirror.ts",
+    "source": "setTimeout(input.onFire, input.delayMs)",
+    "reason": "Request-owned bounded mirror flush or retry. Native timer inheritance preserves its caller context without consulting mutable AsyncLocalStorage methods while capability-backed credential transport is active."
+  },
+  {
+    "file": "src/agent/conversation/run-mirror.ts",
+    "source": "setTimeout(() => {\n      signal.removeEventListener(\"abort\", onAbort);\n      resolve();\n    }, delayMs)",
+    "reason": "Awaited request-owned mirror retry delay, cancelled by its caller. Native timer inheritance preserves context without consulting mutable AsyncLocalStorage methods in capability-backed credential transport."
   }
 ]
