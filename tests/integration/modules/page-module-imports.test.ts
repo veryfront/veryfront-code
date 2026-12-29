@@ -106,7 +106,7 @@ describe("modules that pages import", () => {
     release = await buildRelease({
       ...PAGES_PROJECT,
       files: Object.fromEntries(
-        // Release builds do not support these two pages' JSON and computed imports.
+        // This page also has a computed import, which release builds do not support.
         Object.entries(PAGES_PROJECT.files).filter(([path]) => path !== "pages/labels.tsx"),
       ),
     });
@@ -159,6 +159,44 @@ describe("modules that pages import", () => {
         const { status, body } = await requestModule(release, path, mode);
         assertEquals(status, 200, path);
         assertEquals(/MARK_\w+_(?:LOADER|CONSTANT)/.test(body), false, path);
+      }
+    });
+  }
+
+  for (const entry of ["pages/index.tsx", "app/page.tsx"]) {
+    it(`publishes direct and transitive JSON imports for ${entry}`, async () => {
+      const built = await buildRelease({
+        config: { experimental: { rsc: true } } as VeryfrontConfig,
+        files: {
+          [entry]: [
+            entry.startsWith("app/") ? '"use client";' : "",
+            'import labels from "../lib/labels.json" with { type: "json" };',
+            'import { clicked } from "../lib/texts.ts";',
+            "export default function Page() {",
+            "  return <button onClick={e => e.currentTarget.textContent = clicked}>{labels.ok}</button>;",
+            "}",
+          ].join("\n"),
+          "lib/labels.json": '{"ok":"Ready"}',
+          "lib/texts.ts": 'import table from "./table.json" with { type: "json" }; ' +
+            "export const clicked = table.clicked;",
+          "lib/table.json": '{"clicked":"Clicked"}',
+          "app/private/page.tsx":
+            'import data from "../../lib/private.json" with { type: "json" }; ' +
+            "export default () => <div>{data.label}</div>;",
+          "lib/private.json": '{"label":"server only"}',
+          "pages/ok.tsx": "export default () => null;",
+        },
+      });
+      try {
+        const paths = [entry, "lib/labels.json", "lib/texts.ts", "lib/table.json"];
+        for (const path of paths) {
+          assertEquals((await requestModule(built, path, "production")).status, 200, path);
+        }
+        assertEquals(built.manifest.routes["/"]?.modules.toSorted(), paths.toSorted());
+        assertEquals((await requestModule(built, "lib/private.json", "production")).status, 404);
+        assertEquals(built.uploads.some((text) => text.includes("server only")), false);
+      } finally {
+        await built.dispose();
       }
     });
   }
