@@ -21266,6 +21266,7 @@ export const FRAMEWORK_CANDIDATES: readonly string[] = [
   "shadcn-style).",
   "shadow)",
   "shadow),",
+  "shadow-[0_8px_24px_rgba(0,0,0,0.12),0_2px_6px_rgba(0,0,0,0.08)]",
   "shadow-[var(--shadow-xs)]",
   "shadow-lg",
   "shadow-md",
