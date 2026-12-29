@@ -383,6 +383,11 @@ describe("where project code runs", () => {
     for (const kind of kindsOf("pages-router")) {
       assertEquals(phasesOf(run, kind), expectedPhases(kind), `${kind}\n${run.log}`);
     }
+    for (const kind of ["pages-page", "page-data"]) {
+      const answer = run.answers.get(kind);
+      assertEquals(answer?.status, 200, `${kind}\n${run.log}`);
+      assertStringIncludes(answer!.body, `${kind} output`, kind);
+    }
     for (const mark of run.marks) assertNotEquals(mark.pid, run.serverPid, mark.kind);
   });
 });

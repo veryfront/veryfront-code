@@ -7,6 +7,7 @@
  */
 import "../../_helpers/contract-init.ts";
 import { MdxContentProcessor } from "@veryfront/ext-content-mdx";
+import { TailwindCSSProcessor } from "@veryfront/ext-css-tailwind";
 import { register } from "#veryfront/extensions/contracts.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { runWithRequestContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
@@ -80,6 +81,7 @@ for (
 ) Deno.env.set(name, value);
 
 register("ContentProcessor", new MdxContentProcessor());
+register("CSSProcessor", new TailwindCSSProcessor());
 
 const projectDir = "/virtual/app";
 const adapter = createMockAdapter();
@@ -87,6 +89,9 @@ adapter.env.set("VERYFRONT_API_BASE_URL", `${origin}/api`);
 for (const [path, source] of Object.entries(files)) {
   adapter.fs.files.set(`${projectDir}/${path}`, source);
 }
+// The hosted filesystem lists missing release build output as empty.
+// The mock throws for a missing directory during hydration lookup.
+adapter.fs.directories.add(`${projectDir}/dist/_veryfront`);
 // A shared runtime also reads project files by their path inside the project.
 for (const method of ["readFile", "exists", "stat", "readDir"] as const) {
   const original = adapter.fs[method].bind(adapter.fs) as (path: string) => never;
