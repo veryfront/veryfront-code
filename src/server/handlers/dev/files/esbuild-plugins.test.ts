@@ -1008,6 +1008,28 @@ describe(
       }
     }
 
+    it("loads static text assets without a computed pattern", async () => {
+      const adapter = createMockAdapter();
+      adapter.fs.files.set("/project/app/message.txt", "PROJECT_TEXT");
+      let load: ((args: OnLoadArgs) => unknown) | undefined;
+      createRelativeFsPlugin("/project", adapter, {
+        enforceBrowserBoundaries: true,
+      }).setup(createMockBuild((options, handler) => {
+        if (options.namespace === "veryfront-project-fs") load = handler;
+      }));
+      assertExists(load);
+      const result = await load({
+        path: "/app/message.txt",
+        namespace: "veryfront-project-fs",
+        pluginData: { absolutePath: "/project/app/message.txt" },
+        suffix: "",
+        with: {},
+      }) as { contents?: string; loader?: string; errors?: unknown[] };
+      assertEquals(result.errors, undefined);
+      assertEquals(result.loader, "text");
+      assertEquals(result.contents, "PROJECT_TEXT");
+    });
+
     it("rejects a relative dependency with a top-level use-server directive", async () => {
       const marker = "SERVER_DEPENDENCY_MARKER";
       const { errors, output } = await bundleClientDependency(

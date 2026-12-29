@@ -163,4 +163,30 @@ describe("browser computed imports", () => {
     const output = await preserveBrowserComputedImports(source, "/project/app/page.ts", "/project");
     assertEquals(output.split("/_vf_modules/app/").length - 1, 8000);
   });
+  it("keeps suffix-free imports on the module server without enumerating unrelated assets", async () => {
+    for (const expression of ['"./widgets/" + name', "`./widgets/${name}`"]) {
+      let resolutions = 0;
+      const output = await preserveBrowserComputedImports(
+        `const load = name => import(${expression});`,
+        "/project/app/page.ts",
+        "/project",
+        undefined,
+        () => {
+          resolutions++;
+          return Promise.resolve([
+            { specifier: "./widgets/logo.svg", path: "./widgets/logo.svg" },
+            { specifier: "./widgets/LICENSE", path: "./widgets/LICENSE" },
+          ]);
+        },
+      );
+      assertEquals(resolutions, 0);
+      const load = new Function(
+        "capture",
+        output.replaceAll("import(", "capture(") + "; return load;",
+      )(
+        (specifier: string) => specifier,
+      );
+      assertEquals(load("a.js"), "/_vf_modules/app/./widgets/a.js");
+    }
+  });
 });

@@ -7,13 +7,7 @@ import { basename, relative } from "#veryfront/compat/path/index.ts";
 import type { OnLoadArgs, OnResolveArgs, Plugin, PluginBuild } from "veryfront/extensions/bundler";
 import { buildImportMapJson } from "#veryfront/html";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
-import {
-  getDirectory,
-  getEsbuildLoader,
-  isWithinDirectory,
-  joinPath,
-  normalizePath,
-} from "#veryfront/utils/path-utils.ts";
+import { getEsbuildLoader, isWithinDirectory } from "#veryfront/utils/path-utils.ts";
 import {
   createBareExternalPlugin,
   createHttpExternalPlugin,
@@ -813,7 +807,6 @@ function createComputedImportTransformer(
   signal: AbortSignal,
 ) {
   let patterns = false;
-  const assets = new Set<string>();
   const assetPatterns: AssetPattern[] = [];
   let probes = 0;
   const chargeProbe = () => {
@@ -845,14 +838,11 @@ function createComputedImportTransformer(
         if (exact) {
           const matches = targets.map((target) => target.path);
           assetPatterns.push({ filePath: path, parts, matches });
-          for (const match of matches) {
-            assets.add(normalizePath(joinPath(getDirectory(path), match)));
-          }
         } else patterns = true;
         return targets;
       },
     );
-  return { transform, assets, assetPatterns, hasPatterns: () => patterns };
+  return { transform, assetPatterns, hasPatterns: () => patterns };
 }
 
 export function bundleBrowserModuleWithMetadata(
@@ -1011,7 +1001,6 @@ export function bundleBrowserModuleWithMetadata(
                 readBrowserModule: tracked.readSource,
                 transformBrowserModule: computedImports.transform,
                 readBrowserFile: tracked.readBytes,
-                computedAssets: computedImports.assets,
                 serverExternalPackages: options.config?.build?.serverExternalPackages,
               }),
               createBareExternalPlugin({

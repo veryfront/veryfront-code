@@ -79,8 +79,6 @@ export interface RelativeFsPluginOptions {
   readBrowserModule?: (path: string) => Promise<string>;
   /** Transform admitted browser source before bundling. */
   transformBrowserModule?: (source: string, path: string) => Promise<string>;
-  /** Files discovered through exact project patterns. */
-  computedAssets?: ReadonlySet<string>;
   /** The same authority for files that needn't be text. */
   readBrowserFile?: (path: string) => Promise<Uint8Array>;
 }
@@ -389,13 +387,7 @@ export function createRelativeFsPlugin(
               errors: [{ text: "Browser dependency path metadata is unavailable", location: null }],
             };
           }
-          if (options.computedAssets?.has(absolutePath)) {
-            return loadPattern({ ...args, path: absolutePath });
-          }
-          if (LOADABLE_PATH_PATTERN.test(absolutePath)) return loadModule(absolutePath, true);
-          return {
-            errors: [{ text: "Browser dependency has an unsupported file type", location: null }],
-          };
+          return loadPattern({ ...args, path: absolutePath });
         }),
       );
     },

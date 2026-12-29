@@ -13,8 +13,9 @@ import {
   bundleBrowserModuleWithMetadata,
   validateBrowserModuleBundle,
 } from "#veryfront/server/shared/browser-module-bundler.ts";
-import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { afterAll, describe, it } from "#veryfront/testing/bdd.ts";
+import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import { base64urlEncode } from "#veryfront/utils/base64url.ts";
 
 describe("browser import pattern roots", () => {
@@ -46,6 +47,47 @@ describe("browser import pattern roots", () => {
     assertEquals(await validateBrowserModuleBundle(bundle, options), false);
   });
 
+  it("builds suffix-free imports beside unrelated assets", async () => {
+    for (const expression of ['"./widgets/" + name', "`./widgets/${name}`"]) {
+      const adapter = createMockAdapter();
+      adapter.fs.files.set(
+        "/sample/app/entry.ts",
+        `export const load = name => import(${expression});`,
+      );
+      adapter.fs.files.set("/sample/app/widgets/a.ts", "export default 42;");
+      adapter.fs.files.set("/sample/app/widgets/logo.svg", "<svg/>");
+      adapter.fs.files.set("/sample/app/widgets/LICENSE", "Fixture license text");
+      const bundle = await bundleBrowserModuleWithMetadata("/sample/app/entry.ts", {
+        adapter,
+        projectDir: "/sample",
+      });
+      assertStringIncludes(bundle.source, "/_vf_modules/app/");
+      assertEquals(bundle.source.includes("Fixture license text"), false);
+    }
+  });
+
+  it("retains unsupported-file errors for suffix-free CommonJS patterns", async () => {
+    for (const expression of ['"./widgets/" + name', "`./widgets/${name}`"]) {
+      for (
+        const [filename, content] of [["logo.svg", "<svg/>"], ["LICENSE", "Fixture license text"]]
+      ) {
+        const adapter = createMockAdapter();
+        adapter.fs.files.set(
+          "/sample/app/entry.ts",
+          `export const load = name => require(${expression});`,
+        );
+        adapter.fs.files.set("/sample/app/widgets/a.ts", "export default 42;");
+        adapter.fs.files.set("/sample/app/widgets/" + filename, content);
+        await assertRejects(() =>
+          bundleBrowserModuleWithMetadata("/sample/app/entry.ts", {
+            adapter,
+            projectDir: "/sample",
+          })
+        );
+      }
+    }
+  });
+
   it("does not list a linked folder in a fixed prefix", async () => {
     const adapter = createMockAdapter();
     const projectDir = "/sample";
@@ -65,7 +107,7 @@ describe("browser import pattern roots", () => {
   for (const local of [true, false]) {
     for (const route of ["modules", "dev", "rsc"]) {
       it(`uses project files for ${route} (${local ? "disk" : "stored"})`, async () => {
-        const dir = await Deno.realPath(await Deno.makeTempDir());
+        const dir = await Deno.realPath(await makeTempDir());
         const projectDir = dir + "/project";
         const stored = createMockAdapter();
         const adapter = local ? denoAdapter : stored;
