@@ -421,6 +421,18 @@ describe("imports that are only known when they run", () => {
     }
   });
 
+  it("leave out no missing import with an unusual name", async () => {
+    const load = "export const it = (name) => import(`./${name}.js`);";
+    for (const character of ["\x01", "\x07", "\v", "\x7f", "\u2028", "\u{e0001}", "\\x01", "\\a"]) {
+      const call = `require(${JSON.stringify(`./a${character}b.js`)})`;
+      const { errors } = await build(`export const own = () => ${call}; ${load}`);
+      assertEquals(errors.length, 1, JSON.stringify(character));
+      assertStringIncludes(errors[0]!, "Could not resolve");
+      const handled = await build(`try { ${call}; } catch {} ${load}`);
+      assertEquals(handled.errors, [], JSON.stringify(character));
+    }
+  });
+
   it("report the errors of other plugins", async () => {
     const failure = await bundler.bundle({
       bundle: true,
@@ -623,7 +635,7 @@ describe("imports that are only known when they run", () => {
     assertEquals(await check(true), ["cancelled", 1]);
   });
 
-  it("can be cancelled while the bundler looks for them", async () => {
+  it("stop the first check when the build is cancelled", async () => {
     const stop = new AbortController();
     const { signal } = stop;
     const listen = signal.addEventListener.bind(signal) as (...args: unknown[]) => void;

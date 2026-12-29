@@ -106,9 +106,16 @@ function missingFolder(depth: number): string {
   return `${NO_FOLDER}${"/none".repeat(depth + 1)}`;
 }
 
+/** Escapes that messages use, but JSON does not have. */
+const ESCAPE = /\\(?:x([\da-f]{2})|U([\da-f]{8})|([av])|.)/gs;
+
 /** The path that a message says is missing. The message has it with escapes. */
 function missingPath(text: string): string | undefined {
-  const path = MISSING.exec(text)?.[1];
+  const path = MISSING.exec(text)?.[1]?.replace(ESCAPE, (all, byte, point, letter) => {
+    if (letter) return letter === "a" ? "\\u0007" : "\\u000b";
+    if (byte) return `\\u00${byte}`;
+    return point ? String.fromCodePoint(parseInt(point, 16)) : all;
+  });
   if (path === undefined) return undefined;
   try {
     return JSON.parse(`"${path}"`);
@@ -260,7 +267,7 @@ export class ImportPatterns {
     const { patterns, required } = await this.#find(code, kind, path);
     if (patterns.length === 0) return null;
     const depth = Math.max(...patterns.map(foldersUp));
-    const key = JSON.stringify([depth, folder, path, [...required].toSorted()]);
+    const key = JSON.stringify([depth, folder, path, [...required]]);
     const start = this.#starts.get(key) ?? this.#nameStart(depth);
     this.#starts.set(key, start);
     const name = await start;
