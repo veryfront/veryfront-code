@@ -1,11 +1,14 @@
+import { join } from "node:path";
+import {
+  getVerifiedRecoveryExecutionAdmission as getVerifiedControlPlaneRecoveryAdmission,
+  matchesRecoveryExecutionSnapshotSource as sameExecutionSource,
+  type RecoveryExecutionAdmission,
+} from "./recovery-execution-admission.ts";
 import { mapPrivateArray, somePrivateArray } from "#veryfront/security/private-array.ts";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { defineSchema } from "#veryfront/schemas/index.ts";
-import {
-  getVerifiedControlPlaneRecoveryAdmission,
-  type VerifiedControlPlaneRequestClaims,
-} from "./control-plane-auth.ts";
+import { type VerifiedControlPlaneRequestClaims } from "./control-plane-auth.ts";
 import { DurableRunHome } from "./durable-run-home.ts";
 import {
   getRecoveryGenerationSchema,
@@ -15,10 +18,19 @@ import {
 } from "./recovery-admission-schema.ts";
 
 import {
-  parseRecoverySnapshot,
-  type RecoverySnapshot,
+  type ExecutionRecoverySnapshot as RecoverySnapshot,
+  parseExecutionRecoverySnapshot as parseRecoverySnapshot,
+  validateNativeRecoverySnapshotForRestore,
   validateRecoverySnapshotForRestore,
 } from "./recovery-snapshot.ts";
+
+/** An admitted generation cannot acquire a durable home already owned by that generation. */
+export class RecoveryOwnerAcquisitionConflictError extends Error {
+  constructor() {
+    super("Managed recovery generation cannot replace this owner");
+    this.name = "RecoveryOwnerAcquisitionConflictError";
+  }
+}
 
 const DateNow = Date.now;
 const monotonicNow = performance.now.bind(performance);
@@ -46,7 +58,7 @@ export class RecoverySessionOwner {
   private executionRequired = false;
   private executionHome: DurableRunHome | undefined;
   private constructor(
-    private readonly admission: RecoveryAdmission,
+    private readonly admission: RecoveryExecutionAdmission,
     private readonly validateCurrentOwnership: () => Promise<unknown>,
   ) {}
 
@@ -60,6 +72,13 @@ export class RecoverySessionOwner {
   }): Promise<RecoverySessionOwner> {
     const admission = getVerifiedControlPlaneRecoveryAdmission(input.claims);
     if (!admission) throw new Error("Managed recovery admission is unavailable");
+    if (
+      admission.version === 2 &&
+      input.directory !== join("/data", admission.identity.canonicalRunId)
+    ) {
+      throw new Error("Native recovery requires its fixed protected durable home");
+    }
+
     const owner = new RecoverySessionOwner(admission, input.validateCurrentOwnership);
     await owner.assertCurrentOwnership();
     const home = await DurableRunHome.open({
@@ -81,7 +100,7 @@ export class RecoverySessionOwner {
         admission.generation.transportRecoveryAttempt <
           stored.generation.transportRecoveryAttempt ||
         sameGeneration(admission.generation, stored.generation)
-      ) throw new Error("Managed recovery generation cannot replace this owner");
+      ) throw new RecoveryOwnerAcquisitionConflictError();
     }
     // A unique instance makes duplicate concurrent admissions conflict at immutable publication.
     await home.append({
@@ -150,7 +169,7 @@ export class RecoverySessionOwner {
     }
     if (
       !isDeepStrictEqual(snapshot.binding.identity, this.admission.identity) ||
-      !isDeepStrictEqual(snapshot.binding.sourceBinding, this.admission.sourceBinding)
+      !sameExecutionSource(snapshot, this.admission)
     ) {
       throw new Error("Recovery predecessor journal binding is foreign");
     }
@@ -163,6 +182,11 @@ export class RecoverySessionOwner {
     if (snapshot.acknowledgedExternalSequence < this.admission.acknowledgedExternalSequence) {
       throw new Error("Recovery snapshot cursor is not acknowledged by current ownership");
     }
+    if (this.admission.version === 2) {
+      if (snapshot.version !== 2) throw new Error("Native recovery requires its native snapshot");
+      return validateNativeRecoverySnapshotForRestore(snapshot, snapshot.binding);
+    }
+    if (snapshot.version !== 1) throw new Error("Managed recovery requires its release snapshot");
     return validateRecoverySnapshotForRestore(snapshot, {
       identity: this.admission.identity,
       sourceBinding: this.admission.sourceBinding,
@@ -171,12 +195,12 @@ export class RecoverySessionOwner {
   }
 
   /** Validate immediately before restore or an effect; never cache a JWT as lease authority. */
-  async assertCurrentOwnership(): Promise<RecoveryOwnershipReceipt> {
+  async assertCurrentOwnership(): Promise<Omit<RecoveryOwnershipReceipt, "version">> {
     // Network time consumes the lease budget; response arrival cannot restart it.
     const requestStarted = monotonicNow();
-    const receipt = getRecoveryOwnershipReceiptSchema().parse(
-      await this.validateCurrentOwnership(),
-    );
+    const receipt = this.admission.version === 2
+      ? await this.admission.assertCurrentOwnership()
+      : getRecoveryOwnershipReceiptSchema().parse(await this.validateCurrentOwnership());
     const identity = this.admission.identity;
     if (
       receipt.identity.projectId !== identity.projectId ||

@@ -49,6 +49,7 @@ const hostWeakSetHas = WeakSet.prototype.has;
 const HostAbortController = AbortController;
 const hostAbort = AbortController.prototype.abort;
 const hostEventListen = EventTarget.prototype.addEventListener;
+const hostEventUnlisten = EventTarget.prototype.removeEventListener;
 const HostArrayBuffer = ArrayBuffer;
 const HostUint8Array = Uint8Array;
 const hostTextDecode = TextDecoder.prototype.decode;
@@ -458,6 +459,8 @@ export interface DeadlineGuard {
   ): Promise<T>;
   /** Cancel again, for a run registered after the guard fired. */
   repeatCancellation(): void;
+  /** Transfer cancellation to the signed deadline when detached execution accepts the run. */
+  detachRequest(): void;
   /** Disarm the guard. */
   stop(): void;
 }
@@ -574,6 +577,9 @@ function armDeadlineGuard(
     },
     repeatCancellation() {
       if (refusal !== undefined) cancel();
+    },
+    detachRequest() {
+      if (request) hostApply(hostEventUnlisten, request, ["abort", requestEnded]);
     },
     stop() {
       if (stopped) return;

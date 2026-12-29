@@ -2,7 +2,6 @@ import type {
   BuildManifest,
   ManifestChunkInfo,
 } from "#veryfront/build/production-build/manifest.ts";
-import { normalizeChunkPath } from "./utils/chunk-utils.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 
 function sanitizeCacheKey(value: string): string {
@@ -15,6 +14,20 @@ function buildCacheVersion(manifest: BuildManifest): string {
   return `veryfront-${manifestVersion}-${buildStamp}`;
 }
 
+/**
+ * The code splitter writes every chunk under `_veryfront/chunks` and records
+ * each path relative to that directory, shared chunks included
+ * (`chunks/chunk-<hash>.js` lives at `/_veryfront/chunks/chunks/...`).
+ */
+const CHUNK_URL_BASE = "/_veryfront/chunks";
+
+function chunkUrl(path: string | null | undefined): string | null {
+  if (!path || /^https?:\/\//.test(path)) return null;
+  const relativePath = path.replace(/^\.\//, "");
+  if (relativePath.startsWith("/")) return relativePath;
+  return `${CHUNK_URL_BASE}/${relativePath}`;
+}
+
 function buildManifestAssets(manifest: BuildManifest): string[] {
   const assets = new Set<string>([
     "/",
@@ -24,25 +37,25 @@ function buildManifestAssets(manifest: BuildManifest): string[] {
     "/sw.js",
   ]);
 
-  const addAsset = (requestPath: string | null | undefined): void => {
-    if (!requestPath) return;
-    assets.add(requestPath.startsWith("/") ? requestPath : `/${requestPath}`);
+  const addAsset = (path: string | null | undefined): void => {
+    const url = chunkUrl(path);
+    if (url) assets.add(url);
   };
 
   const chunks = manifest.chunks;
   if (chunks) {
     const chunkList = Object.values(chunks.chunks ?? {}) as ManifestChunkInfo[];
     for (const chunk of chunkList) {
-      addAsset(normalizeChunkPath(chunk.file, "/_veryfront"));
-      if (chunk.css) addAsset(normalizeChunkPath(chunk.css, "/_veryfront"));
+      addAsset(chunk.file);
+      addAsset(chunk.css);
 
       for (const dependency of chunk.imports ?? []) {
-        addAsset(normalizeChunkPath(dependency, "/_veryfront/chunks"));
+        addAsset(dependency);
       }
     }
 
     for (const shared of chunks.shared ?? []) {
-      addAsset(normalizeChunkPath(shared, "/_veryfront/chunks"));
+      addAsset(shared);
     }
   }
 
@@ -50,7 +63,7 @@ function buildManifestAssets(manifest: BuildManifest): string[] {
     if (!Array.isArray(route.chunks)) continue;
 
     for (const chunk of route.chunks) {
-      addAsset(normalizeChunkPath(chunk, "/_veryfront/chunks"));
+      addAsset(chunk);
     }
   }
 

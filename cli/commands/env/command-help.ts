@@ -4,8 +4,9 @@ import { ENV_SUBCOMMANDS } from "./subcommands.ts";
 export const envHelp: CommandHelp = {
   name: "env",
   category: "deploy",
-  description: "List environments, check or set variables, or mint a short-lived token",
-  usage: "veryfront env <list|token|vars> [options]",
+  description: "List or rename environments, check or set variables, or mint a short-lived token",
+  usage:
+    "veryfront env <list|token|vars> [options] | veryfront env rename <name> <new-name> [options]",
   subcommands: ENV_SUBCOMMANDS,
   nestedSubcommands: { vars: ["set"] },
   options: [
@@ -62,6 +63,7 @@ export const envHelp: CommandHelp = {
     },
   ],
   examples: [
+    "veryfront env rename qa qa-2",
     "veryfront env list",
     "veryfront env list --name preview",
     "veryfront env list --search prev",
@@ -80,6 +82,9 @@ export const envHelp: CommandHelp = {
     "veryfront env token --env production --json",
   ],
   notes: [
+    "Rename requires an exact, unique environment name",
+    "Renaming preview, staging or production stops the matching hosted URLs from resolving",
+    "Update --env <name> references in scripts after a rename",
     "Requires VERYFRONT_API_KEY or an authenticated Veryfront login",
     "Search requires a server that supports the environment search parameter; matching domains can be omitted from the response",
     "Sort requires a server that supports environment sort parameters; name sorts ascending and updated sorts newest first",

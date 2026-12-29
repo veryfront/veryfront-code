@@ -1,0 +1,103 @@
+import "#veryfront/schemas/_test-setup.ts";
+import { assertEquals, assertRejects, assertStrictEquals } from "#veryfront/testing/assert.ts";
+import { it } from "#veryfront/testing/bdd.ts";
+import {
+  _resetShimForTests,
+  setGlobalTracerProvider,
+  type Span,
+  trace,
+} from "#veryfront/observability/tracing/api-shim.ts";
+import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
+import { prepareAgentRuntimeStep } from "#veryfront/agent/runtime/agent-runtime-step.ts";
+
+it("traces step state and tool loading inside preparation on success and failure", async () => {
+  const records: { name: string; parent?: Span; span: Span; ended: number }[] = [];
+  try {
+    setGlobalTracerProvider({
+      getTracer: () => ({
+        startSpan: (name, _options, context) => {
+          const record = {
+            name,
+            parent: context ? trace.getSpan(context) : undefined,
+            span: undefined as unknown as Span,
+            ended: 0,
+          };
+          const span: Span = {
+            setAttribute: () => span,
+            setAttributes: () => span,
+            setStatus: () => span,
+            recordException: () => undefined,
+            addEvent: () => span,
+            end: () => {
+              record.ended++;
+            },
+            spanContext: () => ({ traceId: "1".repeat(32), spanId: "2".repeat(16), traceFlags: 1 }),
+            updateName: () => undefined,
+          };
+          record.span = span;
+          records.push(record);
+          return span;
+        },
+        startActiveSpan: (() => {
+          throw new Error("Unexpected active-span entry");
+        }) as never,
+      }),
+    });
+    for (const failure of [undefined, "state", "tools"] as const) {
+      records.length = 0;
+      const error = new Error("step preparation failed");
+      const input: Parameters<typeof prepareAgentRuntimeStep>[0] = {
+        agentId: "test",
+        activeSkillToolAvailability: undefined,
+        allowedRemoteToolNames: undefined,
+        config: { model: "auto", system: "Base", tools: false, skills: false },
+        forwardedRemoteToolDefinitions: undefined,
+        getAvailableTools: () => failure === "tools" ? Promise.reject(error) : Promise.resolve([]),
+        supportsToolCalling: true,
+        messages: [],
+        mode: "stream",
+        remoteToolSources: undefined,
+        resolveRuntimeState: () =>
+          failure === "state" ? Promise.reject(error) : Promise.resolve({ systemPrompt: "Base" }),
+        runtimeContext: undefined,
+        step: 0,
+        systemPrompt: "Base",
+        toolContextBase: undefined,
+      };
+      if (failure) {
+        assertStrictEquals(
+          await assertRejects(() => withSpan("test.step", () => prepareAgentRuntimeStep(input))),
+          error,
+        );
+      } else {
+        assertEquals((await withSpan("test.step", () => prepareAgentRuntimeStep(input))).tools, []);
+      }
+      assertEquals(
+        records.map((record) => record.name),
+        failure === "state"
+          ? ["test.step", "chat.resolveStepState"]
+          : ["test.step", "chat.resolveStepState", "chat.loadStepTools"],
+      );
+      assertEquals(records.every((record) => record.ended === 1), true);
+      for (const child of records.slice(1)) assertStrictEquals(child.parent, records[0]!.span);
+      if (!failure) {
+        records.length = 0;
+        await withSpan("test.step", () =>
+          prepareAgentRuntimeStep({
+            ...input,
+            supportsToolCalling: false,
+            getAvailableTools: () => {
+              throw new Error("Tool loading disabled");
+            },
+          }));
+        assertEquals(records.map((record) => record.name), [
+          "test.step",
+          "chat.resolveStepState",
+        ]);
+        assertEquals(records.every((record) => record.ended === 1), true);
+      }
+    }
+  } finally {
+    _resetShimForTests();
+  }
+});

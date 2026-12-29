@@ -828,6 +828,9 @@
     "./internal/runtime/managed-recovery-snapshot": {
       "status": "internal"
     },
+    "./internal/runtime/native-recovery-snapshot": {
+      "status": "internal"
+    },
     "./internal/agent/executor-runtime": {
       "status": "internal"
     },

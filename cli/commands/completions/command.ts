@@ -44,7 +44,7 @@ export function extractFishFlags(
 
 type FlagValue = "file" | { choices: string };
 
-/** Commands whose `--flag <a|b>` declarations list real values rather than placeholders. */
+/** Commands whose flag declarations describe file paths or literal choices. */
 const VALUE_COMPLETION_COMMANDS = new Set(["integration", "env", "schedule"]);
 
 /** Read long flag arguments from the same declarations used by command help. */
@@ -57,11 +57,11 @@ function declaredFlagValues(
   if (!VALUE_COMPLETION_COMMANDS.has(cmd.name)) return values;
   for (const option of cmd.options ?? []) {
     if (option.subcommands && !option.subcommands.includes(subcommand ?? "")) continue;
-    const match = /^--([\w-]+) <(path|[\w-]+(?:\|[\w-]+)+)>$/.exec(option.flag);
+    const match = /^--([\w-]+) <(path|file|[\w-]+(?:\|[\w-]+)+)>$/.exec(option.flag);
     if (!match) continue;
     const flag = match[1]!;
     const argument = match[2]!;
-    if (argument === "path") {
+    if (argument === "path" || argument === "file") {
       values.set(flag, "file");
       continue;
     }

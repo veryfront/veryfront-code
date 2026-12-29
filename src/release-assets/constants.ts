@@ -71,6 +71,9 @@ export const RELEASE_MODULE_RUNTIME_VERSION_PARAM = "vf_runtime" as const;
 /** Bounded upload concurrency when posting assets during a build. */
 export const RELEASE_ASSET_UPLOAD_CONCURRENCY = 8;
 
+/** Most content hashes one stored-asset lookup may carry. The API refuses more. */
+export const RELEASE_ASSET_LOOKUP_BATCH_SIZE = 1_000;
+
 /** Env flag that enables manifest dependency import-map rewrites (default OFF). */
 export const RELEASE_ASSET_DEPENDENCY_IMPORT_MAP_ENV_FLAG =
   "VERYFRONT_RELEASE_ASSET_DEPENDENCY_IMPORT_MAP";

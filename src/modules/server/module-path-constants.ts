@@ -160,7 +160,7 @@ function isNode(value: unknown): value is ASTNode {
   return typeof (value as ASTNode | null)?.type === "string";
 }
 
-function* listNodes(node: ASTNode): Generator<ASTNode> {
+export function* listNodes(node: ASTNode): Generator<ASTNode> {
   for (const key in node) {
     if (key === "loc" || key === "extra" || key.endsWith("Comments")) continue;
     const value = node[key];

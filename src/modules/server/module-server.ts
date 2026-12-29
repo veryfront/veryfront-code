@@ -120,7 +120,7 @@ import {
   admitBrowserModulePath,
   classifyBrowserModuleAbsoluteSourcePath,
 } from "./browser-module-admission.ts";
-import { acceptsModule, getBrowserModules, isRouteModule } from "./project-browser-modules.ts";
+import { getBrowserModules, isRouteModule } from "./project-browser-modules.ts";
 import { isRSCEnabled } from "#veryfront/utils/feature-flags.ts";
 import { isCanonicalDependencyPinningCacheKey } from "#veryfront/cache/keys/dependency-pinning.ts";
 
@@ -266,6 +266,8 @@ function validateBundledClientDependencies(
     projectDir: string;
     config?: VeryfrontConfig;
     admissionManifest?: ReleaseAssetManifest | null;
+    /** The only files that the bundle may contain. */
+    bundleable?: ReadonlySet<string> | null;
   },
 ): { valid: true } | { valid: false; path: string | null; reason: string } {
   for (const dependency of bundle.dependencies) {
@@ -290,6 +292,9 @@ function validateBundledClientDependencies(
       !Object.hasOwn(options.admissionManifest.modules, path)
     ) {
       return { valid: false, path, reason: "absent-from-release-manifest" };
+    }
+    if (options.bundleable && !options.bundleable.has(path)) {
+      return { valid: false, path, reason: "server-file" };
     }
   }
 
@@ -1075,6 +1080,7 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
           productionAdmissionManifest = admissionManifest;
         }
 
+        let bundleable: ReadonlySet<string> | null = null;
         // `veryfront dev` serves the developer's own folder, so it answers for every file.
         if (!isSSR && !isFrameworkFile && options.isLocalProject !== true && exactSourceKey) {
           const browserModules = await profilePhase(
@@ -1088,15 +1094,11 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
                 releaseId: requiresProductionManifestAdmission ? options.releaseId : null,
                 branch,
                 config,
+                isStandalone: options.isProxyMode === false,
               }, exactSourceKey),
           );
-          const isAccepted = browserModules && acceptsModule(
-            browserModules,
-            exactSourceKey,
-            requiresProductionManifestAdmission,
-          );
           if (
-            !isAccepted &&
+            !browserModules?.paths.has(exactSourceKey) &&
             !(productionAdmissionManifest &&
               isRouteModule(productionAdmissionManifest, exactSourceKey))
           ) {
@@ -1110,6 +1112,7 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
             });
             return moduleRejected(method);
           }
+          if (browserModules?.loose.has(exactSourceKey)) bundleable = browserModules.bundleable;
         }
 
         if (options.isLocalProject !== true && dependencyState) {
@@ -1191,6 +1194,7 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
                 projectDir,
                 config: options.config,
                 admissionManifest: productionAdmissionManifest,
+                bundleable,
               },
             );
             if (!dependencyAdmission.valid) {

@@ -1,8 +1,7 @@
+import { getVerifiedRecoveryExecutionAdmission as getVerifiedControlPlaneRecoveryAdmission } from "./recovery-execution-admission.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
-import {
-  getVerifiedControlPlaneRecoveryAdmission,
-  type VerifiedControlPlaneRequestClaims,
-} from "./control-plane-auth.ts";
+import { type VerifiedControlPlaneRequestClaims } from "./control-plane-auth.ts";
+import type { NativeRecoveryExecutionView } from "./native-recovery-execution-view.ts";
 import type { AgentRunSessionManager } from "./session-manager.ts";
 import type { InternalAgentStreamRequest, RuntimeRunAgentInput } from "./schema.ts";
 import { recoverySuffixPayloadHash } from "./recovery-suffix.ts";
@@ -29,6 +28,10 @@ export function assertManagedRecoveryExecutionBinding(
   if (input.agentConfig !== undefined) {
     throw new Error("Managed recovery does not support request-scoped agent configuration");
   }
+  if (admission.version === 2) {
+    assertNativeRecoveryExecutionBinding(input, admission, claims.project_id);
+    return;
+  }
   const sourceEnvironmentId = input.sourceProject
     ? input.sourceProject.sourceTargetEnvironmentId ??
       input.sourceProject.runtimeTargetEnvironmentId
@@ -42,6 +45,24 @@ export function assertManagedRecoveryExecutionBinding(
     sourceEnvironmentId !== admission.sourceBinding.environmentId ||
     (input.sourceProject?.projectId ?? claims.project_id) !== admission.sourceBinding.projectId
   ) throw new Error("Managed recovery execution does not match signed identity or source");
+}
+
+/** Compare projected selectors only; this does not create recovery authority. */
+export function assertNativeRecoveryExecutionBinding(
+  input: InternalAgentStreamRequest,
+  admission: Pick<NativeRecoveryExecutionView, "identity" | "physicalBinding">,
+  signedProjectId: string,
+): void {
+  if (
+    admission.identity.publicRunId !== input.runId ||
+    admission.identity.agentId !== input.agentId ||
+    admission.identity.threadId !== input.threadId || input.sourceProject !== undefined ||
+    admission.identity.projectId !== signedProjectId ||
+    (input.runtimeTargetEnvironmentId != null &&
+      input.runtimeTargetEnvironmentId !== admission.physicalBinding.environmentId)
+  ) {
+    throw new Error("Native recovery execution does not match signed identity or installation");
+  }
 }
 
 export function bindManagedRecoveryInput(
