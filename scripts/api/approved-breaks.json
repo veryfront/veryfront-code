@@ -555,5 +555,16 @@
       "src/api/contract/api.generated#components changed": "16a64c36c3b6",
       "src/api/contract/api.generated#operations changed": "c89a007aa122"
     }
+  },
+  {
+    "reason": "IntegrationClient accepts optional catalog category, connection status and connection search filters. Existing calls keep their parameters and return types.",
+    "migration": "None. Omitting these filters leaves the queries unchanged.",
+    "compatible": true,
+    "breaks": [
+      "./integrations#IntegrationClient changed"
+    ],
+    "digests": {
+      "./integrations#IntegrationClient changed": "e6a651219959"
+    }
   }
 ]

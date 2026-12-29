@@ -17,6 +17,7 @@ import {
 
 const EMPTY_ANALYSIS: SourceCapabilityAnalysis = {
   hasDynamicCodeGeneration: false,
+  onlyReadsVariableKeys: false,
   workers: [],
   moduleSpecifiers: [],
   hasUnconstrainedDynamicImport: false,

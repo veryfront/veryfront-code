@@ -101,7 +101,6 @@ import {
   configuredRoutePath,
   normalizeLogicalPath as normalizeRouteLogicalPath,
   routeForConfiguredPage,
-  routeForPage,
 } from "./route-path.ts";
 export { routeForPage } from "./route-path.ts";
 import {
@@ -133,7 +132,10 @@ import { materializeReleaseDependencyGraph } from "./dependency-artifact-graph.t
 import { createProjectDiscoveryConfig } from "#veryfront/discovery/project-discovery-config.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 import { classifyBrowserModuleSourcePath } from "#veryfront/modules/server/browser-module-admission.ts";
-import { collectBrowserModules } from "#veryfront/modules/server/browser-modules.ts";
+import {
+  collectBrowserModules,
+  getAppRouterRole,
+} from "#veryfront/modules/server/browser-modules.ts";
 import {
   describeBrowserModuleBoundaryViolation,
   inspectBrowserModuleBoundary,
@@ -632,7 +634,7 @@ function collectConfiguredAppRouterLayoutsForPage(
   knownPaths: Set<string>,
 ): string[] {
   const appPath = configuredRoutePath(logicalPath, directories, "app");
-  if (!appPath || routeForPage(appPath) === null) return [];
+  if (!appPath) return [];
 
   const segments = logicalPath.split("/");
   segments.pop();
@@ -3669,7 +3671,9 @@ async function runBuildInner(
     throw new Error("Release browser modules could not be listed");
   }
   const browserSeeds = [...sourceByPath.keys()].filter((logicalPath) =>
-    isBrowserModule(logicalPath, routeDirectories, releaseRscEnabled)
+    isBrowserModule(logicalPath, routeDirectories, releaseRscEnabled) ||
+    (getAppRouterRole(logicalPath, releaseConfig) === "named" &&
+      isTrustedAppRouterBrowserModule(sourceByPath.get(logicalPath)!, logicalPath))
   );
   const seedRank = (logicalPath: string): number => {
     const source = sourceByPath.get(logicalPath) ?? "";
@@ -3986,7 +3990,30 @@ async function runBuildInner(
   // many publishes the rest. Before this, a single unresolvable import failed
   // the whole manifest, and the renderer then 503'd every module on every
   // route because manifest admission had nothing to admit against.
-  const hasServeableRoute = Object.keys(routes).length > 0;
+  let hasServeableRoute = Object.keys(routes).length > 0;
+  if (!hasServeableRoute) {
+    // Named client pages are routed by the runtime rather than manifest.routes.
+    // Count only a fully finalized closure, just as for conventional pages.
+    for (const logicalPath of browserSeeds) {
+      if (getAppRouterRole(logicalPath, releaseConfig) !== "named") continue;
+      if (modules[logicalPath] === undefined) continue;
+      const closure = await collectRouteClosure(
+        [
+          logicalPath,
+          ...collectConfiguredAppRouterLayoutsForPage(logicalPath, routeDirectories, knownPaths),
+        ],
+        transformedModules,
+        finalizedModulePaths,
+        knownPaths,
+        projectImportAliases,
+        serverModuleImports,
+      );
+      if (closure.gaps.length === 0) {
+        hasServeableRoute = true;
+        break;
+      }
+    }
+  }
   if (!hasServeableRoute) {
     for (const gap of moduleGaps) pushGap(gaps, gap);
     for (const routeGaps of droppedRoutes.values()) {

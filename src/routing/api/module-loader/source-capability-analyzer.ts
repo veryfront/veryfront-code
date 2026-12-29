@@ -103,6 +103,11 @@ export interface SourceLocation {
 export interface SourceCapabilityAnalysis {
   readonly hasDynamicCodeGeneration: boolean;
   /**
+   * The only reasons for `hasDynamicCodeGeneration` are reads such as
+   * `texts[key]`: a variable key on a value that is not a runtime global.
+   */
+  readonly onlyReadsVariableKeys: boolean;
+  /**
    * Where the first read with a key this analysis cannot resolve sits, when
    * that read is one reason for `hasDynamicCodeGeneration`. It is the case
    * ordinary code hits most, so the caller can name it in its error.
@@ -4694,6 +4699,7 @@ function isReflectGetGlobalArgument(
 
 interface MutableSourceCapabilityAnalysis {
   hasDynamicCodeGeneration: boolean;
+  readsVariableKey: boolean;
   unresolvedComputedRead?: ASTNode;
   workers: WorkerUrlClassification[];
   moduleSpecifiers: string[];
@@ -4822,6 +4828,19 @@ function memberMayReadConstructor(
       node.computed === true && property === null && !computedKeyCannotSpellConstructor);
 }
 
+/** Whether `node` names a runtime global, such as `Deno` or `globalThis.Deno`. */
+function isRuntimeGlobal(
+  node: ASTNode,
+  scope: Scope,
+  nodeScopes: WeakMap<ASTNode, Scope>,
+): boolean {
+  const value = unwrapExpression(node);
+  if (value.type === "Identifier" && typeof value.name === "string") {
+    return resolveBinding(scope, value.name) === null;
+  }
+  return isMemberExpressionWithObject(value) && isGlobalObject(value.object, scope, nodeScopes);
+}
+
 function applyMemberCapability(
   node: ASTNode,
   scope: Scope,
@@ -4846,8 +4865,12 @@ function applyMemberCapability(
   const objectConstructorIsInert = objectIsProvablyPlain ||
     object !== undefined && hasIntrinsicNonCallablePrototype(object, scope, nodeScopes);
   if (mayReadConstructor && !objectConstructorIsInert) {
-    analysis.hasDynamicCodeGeneration = true;
     if (property === null) analysis.unresolvedComputedRead ??= node;
+    if (property === null && object !== undefined && !isRuntimeGlobal(object, scope, nodeScopes)) {
+      analysis.readsVariableKey = true;
+    } else {
+      analysis.hasDynamicCodeGeneration = true;
+    }
   }
   if (
     property === "extensions" && object !== undefined &&
@@ -6088,6 +6111,7 @@ export async function analyzeSourceCapabilities(
 
   const analysis: MutableSourceCapabilityAnalysis = {
     hasDynamicCodeGeneration: false,
+    readsVariableKey: false,
     workers: [],
     moduleSpecifiers: [],
     hasUnconstrainedDynamicImport: false,
@@ -6131,7 +6155,8 @@ export async function analyzeSourceCapabilities(
   visit(program);
   const read = analysis.unresolvedComputedRead;
   return {
-    hasDynamicCodeGeneration: analysis.hasDynamicCodeGeneration,
+    hasDynamicCodeGeneration: analysis.hasDynamicCodeGeneration || analysis.readsVariableKey,
+    onlyReadsVariableKeys: analysis.readsVariableKey && !analysis.hasDynamicCodeGeneration,
     ...(read ? { unresolvedComputedRead: sourceLocation(read) } : {}),
     workers: analysis.workers,
     moduleSpecifiers: analysis.moduleSpecifiers,

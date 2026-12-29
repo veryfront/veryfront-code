@@ -1,3 +1,4 @@
+import { projectUsesExperimentalDecorators } from "#veryfront/transforms/shared/decorator-options.ts";
 import type { LocalReactPeerSnapshot } from "#veryfront/platform/compat/react-paths.ts";
 import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/dependency-snapshot.ts";
 /****
@@ -76,6 +77,7 @@ async function buildComponentHydrationCacheHash(
   moduleServerUrl?: string,
   reactVersion?: string,
   serverExternalPackages?: readonly string[],
+  experimentalDecorators = false,
 ): Promise<string> {
   const sourceHash = await computeHash(source);
   const effectiveReactVersion = reactVersion ?? DEFAULT_REACT_VERSION;
@@ -95,6 +97,7 @@ async function buildComponentHydrationCacheHash(
   const cacheIdentity = JSON.stringify([
     ...packageScopedIdentity,
     dev ? "compile-dev" : "compile-production",
+    ...(experimentalDecorators ? ["experimental-decorators"] : []),
   ]);
   return (await computeHash(cacheIdentity)).slice(0, 16);
 }
@@ -351,6 +354,7 @@ export async function bundleComponentForClient(
       moduleServerUrl,
       reactVersion,
       serverExternalPackages,
+      await projectUsesExperimentalDecorators(projectDir, adapter),
     );
     const cacheKey = buildComponentCacheKey(
       projectId ?? projectDir,

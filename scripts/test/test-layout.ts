@@ -86,6 +86,7 @@ const PLAYWRIGHT_TEST_PATTERN = /\.playwright\.ts$/;
 const TEST_LIKE_PATTERN = /\.(?:test|spec|playwright)\.[^/]+$/;
 const MIGRATION_FILE_PATH = "scripts/test/test-layout-migration.ts";
 const IGNORED_ROOTS = new Set([
+  ".cache",
   ".git",
   ".deno_cache",
   "coverage",
@@ -558,6 +559,7 @@ async function collectTestLikeFiles(root = "."): Promise<string[]> {
     const entry of walk(root, {
       includeDirs: false,
       skip: [
+        /(^|\/)\.cache(\/|$)/,
         /(^|\/)\.git(\/|$)/,
         /(^|\/)\.deno_cache(\/|$)/,
         /(^|\/)coverage(\/|$)/,

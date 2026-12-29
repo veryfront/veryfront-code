@@ -579,7 +579,14 @@ export class RenderPipeline {
       releaseId: options?.releaseId,
       projectDir: this.config.projectDir,
       fs: this.config.adapter.fs,
-      files: [{ path: pageInfo.entity.path, source: pageInfo.entity.content }, ...layouts],
+      isLocalProject: this.config.isLocalProject,
+      serverComponents: isRSCEnabled(this.config.config),
+      appDir: this.config.directories?.app ?? this.config.config?.directories?.app ?? "app",
+      files: [{
+        path: pageInfo.entity.path,
+        source: pageInfo.entity.content,
+        isPage: true,
+      }, ...layouts],
     });
   }
 

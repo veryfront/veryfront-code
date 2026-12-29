@@ -1,5 +1,5 @@
 import type { CommandHelp } from "../../help/types.ts";
-import { SCHEDULE_SUBCOMMANDS } from "./subcommands.ts";
+import { SCHEDULE_RUN_STATUSES, SCHEDULE_SUBCOMMANDS } from "./subcommands.ts";
 
 export const scheduleHelp: CommandHelp = {
   name: "schedule",
@@ -16,6 +16,12 @@ export const scheduleHelp: CommandHelp = {
     {
       flag: "--cursor <value>",
       description: "Read the next page of runs using the previous page cursor (runs only)",
+    },
+    {
+      flag: `--status <${SCHEDULE_RUN_STATUSES.join("|")}>`,
+      subcommands: ["runs"],
+      description:
+        "Filter runs by status. Repeat the flag or separate values with commas (runs only).",
     },
     {
       flag: "--remote",
@@ -67,6 +73,7 @@ export const scheduleHelp: CommandHelp = {
     "veryfront schedule get daily-triage",
     "veryfront schedule get <SCHEDULE_ID> --json",
     "veryfront schedule runs daily-triage",
+    "veryfront schedule runs daily-triage --status failed",
     "veryfront schedule runs daily-triage --json",
     "veryfront schedule runs daily-triage --cursor <CURSOR> --json",
     "veryfront schedule run daily-triage",

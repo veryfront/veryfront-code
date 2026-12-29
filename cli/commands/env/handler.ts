@@ -2,6 +2,7 @@ import type { ParsedArgs } from "#cli/shared/types";
 import { parseArgsOrThrow } from "#cli/shared/args";
 import { INVALID_ARGUMENT } from "veryfront/errors";
 import { createSuccessEnvelope, isJsonMode, outputJson } from "../../shared/json-output.ts";
+import { suggestCommand } from "../../shared/suggest.ts";
 import {
   type EnvironmentListDependencies,
   type EnvironmentTokenDependencies,
@@ -26,10 +27,11 @@ export async function handleEnvCommand(
     });
   }
   if (!ENV_SUBCOMMANDS.some((command) => command === subcommand)) {
+    const suggestion = suggestCommand(subcommand, [...ENV_SUBCOMMANDS])[0];
     throw INVALID_ARGUMENT.create({
-      detail: `Unknown env subcommand: ${
-        String(subcommand)
-      }. Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name>`,
+      detail: `Unknown env subcommand: ${subcommand}. ` +
+        (suggestion ? `Did you mean ${suggestion}? ` : "") +
+        "Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name>",
     });
   }
 
@@ -49,7 +51,14 @@ export async function handleEnvCommand(
         ? `release ${environment.active_deployment.release_id}`
         : "no active deployment";
       console.log(
-        [environment.name, environment.id, environment.hostname, release].filter(Boolean).join(
+        [
+          environment.name,
+          environment.id,
+          environment.hostname,
+          release,
+          environment.domains?.join(", "),
+          environment.protected ? "private" : "",
+        ].filter(Boolean).join(
           "  ",
         ),
       );

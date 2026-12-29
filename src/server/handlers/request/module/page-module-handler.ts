@@ -2,7 +2,11 @@ import type { HandlerContext, HandlerResult } from "../../types.ts";
 import { isPageAddress, shouldHideRoute } from "../route-visibility-policy.ts";
 import { computeEtag, hasMatchingEtag } from "../../utils/etag.ts";
 import { ResponseBuilder } from "#veryfront/security/index.ts";
-import { getBrowserPageCode, isServerRenderedPage } from "../../../shared/page-module-source.ts";
+import {
+  getBrowserPageCode,
+  hasBrowserPageCode,
+  isServerRenderedPage,
+} from "../../../shared/page-module-source.ts";
 import { getRendererForProject } from "../../../shared/renderer-factory.ts";
 import { shouldUseNoCacheHeadersFromHandler } from "../../../context/enriched-context.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
@@ -72,7 +76,10 @@ export function handlePageModule(
         }
         const dependencySnapshot = resolution.snapshot;
 
-        if (await isServerRenderedPage(slug, ctx, req.signal)) {
+        if (
+          await isServerRenderedPage(slug, ctx, req.signal) ||
+          (ctx.isLocalProject !== true && !await hasBrowserPageCode(slug, ctx, req.signal))
+        ) {
           return respond(
             ResponseBuilder.error(404, "Module not found", req, {
               securityConfig: ctx.securityConfig,

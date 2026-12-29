@@ -1,3 +1,5 @@
+import type { DependencyHashCache } from "#veryfront/cache/dependency-graph.ts";
+import { usesExperimentalDecorators } from "../shared/decorator-options.ts";
 import { compileContent } from "#veryfront/transforms/mdx/compiler/index.ts";
 import { getEsbuild } from "#veryfront/platform/compat/esbuild.ts";
 import {
@@ -267,6 +269,7 @@ export async function parseLocalImports(
   filePath: string,
   projectDir: string,
   adapter?: RuntimeAdapter,
+  graph?: DependencyHashCache,
 ): Promise<ParseLocalImportsResult> {
   // Markdown compiles to a fixed template whose only import is the bare JSX
   // runtime, which this parser discards, so the answer for a `.md` file is
@@ -299,7 +302,17 @@ export async function parseLocalImports(
   parseSource = await upgradeImportAssertions(parseSource);
 
   const esbuild = await getEsbuild();
+  const experimentalDecorators = await usesExperimentalDecorators(
+    code,
+    filePath,
+    projectDir,
+    adapter,
+    graph,
+  );
   const result = await esbuild.transform(parseSource, {
+    tsconfigRaw: experimentalDecorators
+      ? { compilerOptions: { experimentalDecorators } }
+      : undefined,
     loader: getLoaderFromPath(filePath),
     format: "esm",
     target: "esnext",

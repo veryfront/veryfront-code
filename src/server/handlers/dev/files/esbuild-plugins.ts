@@ -87,6 +87,17 @@ function getLoaderForPath(path: string): EsbuildLoader {
   return "js";
 }
 
+/** The loader for a file that is neither a script nor JSON. Null when there is none. */
+function getLoaderForOtherFile(args: OnLoadArgs): "text" | "binary" | "js" | null {
+  const type = args.with?.type;
+  if (type === "text") return "text";
+  if (type === "bytes") return "binary";
+  if (type !== undefined) return null;
+  const name = args.path.slice(args.path.lastIndexOf("/") + 1);
+  if (name.endsWith(".txt")) return "text";
+  return name.includes(".") ? null : "js";
+}
+
 export type BrowserModulePathStatus = "trusted" | "symlink" | "unavailable";
 
 export async function inspectBrowserModulePath(
@@ -332,6 +343,27 @@ export function createRelativeFsPlugin(
           return loadModule(args.path, false);
         }),
       );
+
+      if (options.enforceBrowserBoundaries) {
+        // The bundler finds the files of a computed import itself. Without this loader it
+        // would also read the ones of other types itself.
+        build.onLoad(
+          { filter: /.*/, namespace: "file" },
+          wrapWithCurrentContext(async (args: OnLoadArgs) => {
+            const loader = getLoaderForOtherFile(args);
+            if (!loader) {
+              return {
+                errors: [{
+                  text: "Browser dependency has an unsupported file type",
+                  location: null,
+                }],
+              };
+            }
+            const loaded = await loadModule(args.path, false);
+            return "contents" in loaded ? { ...loaded, loader } : loaded;
+          }),
+        );
+      }
 
       build.onLoad(
         { filter: LOADABLE_PATH_PATTERN, namespace: PROJECT_FS_NAMESPACE },

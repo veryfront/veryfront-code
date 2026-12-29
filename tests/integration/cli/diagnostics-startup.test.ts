@@ -19,11 +19,21 @@ async function createIsolatedCliCopy(
   source: string,
 ): Promise<{ readonly url: URL; readonly cleanup: () => Promise<void> }> {
   const cliRoot = fileURLToPath(new URL("cli/", root));
-  const fixtureRoot = fileURLToPath(new URL("cli/__tests__/fixtures/startup-copies/", root));
+  // Source audits run concurrently and must never discover these transient copies.
+  const fixtureRoot = fileURLToPath(new URL(".cache/cli-startup-copies/", root));
   await Deno.mkdir(fixtureRoot, { recursive: true });
   const caseRoot = await makeTempDirWithOptions({ dir: fixtureRoot, prefix: "case-" });
   const tempDir = `${caseRoot}/cli`;
   await Deno.mkdir(tempDir);
+  // Preserve workspace aliases when the copied CLI is outside its original scope.
+  const imports: Record<string, string> = {};
+  for (const configUrl of [new URL("deno.json", root), new URL("cli/deno.json", root)]) {
+    const config = JSON.parse(await Deno.readTextFile(configUrl));
+    for (const [alias, target] of Object.entries(config.imports as Record<string, string>)) {
+      imports[alias] = target.startsWith(".") ? new URL(target, configUrl).href : target;
+    }
+  }
+  await Deno.writeTextFile(`${caseRoot}/import-map.json`, JSON.stringify({ imports }));
   await Deno.symlink(fileURLToPath(new URL("deno.json", root)), `${caseRoot}/deno.json`);
   await Deno.symlink(fileURLToPath(new URL("src/", root)), `${caseRoot}/src`);
 
@@ -51,12 +61,13 @@ interface ModuleGraph {
   }[];
 }
 
-async function staticModules(entry: URL): Promise<Set<string>> {
+async function staticModules(entry: URL, importMap?: URL): Promise<Set<string>> {
   const result = await new Deno.Command(Deno.execPath(), {
     args: [
       "info",
       `--config=${fileURLToPath(new URL("deno.json", root))}`,
       "--json",
+      ...(importMap ? [`--import-map=${fileURLToPath(importMap)}`] : []),
       "--frozen",
       entry.href,
     ],
@@ -91,6 +102,28 @@ function assertLightweight(modules: Set<string>): void {
 }
 
 describe("public diagnostics startup graph", () => {
+  it("keeps temporary CLI copies out of the repository working-directory audit", async () => {
+    const copy = await createIsolatedCliCopy(
+      "generated.test.ts",
+      `Deno.test("generated fixture", () => ${["Deno", "chdir"].join(".")}("."));`,
+    );
+    try {
+      const result = await new Deno.Command(Deno.execPath(), {
+        args: ["task", "test:file", "tests/integration/ci/process-isolated-cwd.test.ts"],
+        cwd: fileURLToPath(root),
+        stdout: "piped",
+        stderr: "piped",
+      }).output();
+      assertEquals(
+        result.code,
+        0,
+        new TextDecoder().decode(result.stdout) + new TextDecoder().decode(result.stderr),
+      );
+    } finally {
+      await copy.cleanup();
+    }
+  });
+
   it("keeps the complete static router graph free of integration catalogue and tool modules", async () => {
     const modules = await staticModules(router);
     assert(modules.has(diagnostics.href));
@@ -126,7 +159,7 @@ describe("public diagnostics startup graph", () => {
           'from "veryfront/integrations"',
         ),
       );
-      const modules = await staticModules(copy.url);
+      const modules = await staticModules(copy.url, new URL("../import-map.json", copy.url));
       assert(modules.has(new URL("src/integrations/_data.ts", root).href));
       assertThrows(() => assertLightweight(modules));
     } finally {

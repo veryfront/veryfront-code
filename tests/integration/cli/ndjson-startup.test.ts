@@ -9,11 +9,21 @@ async function createIsolatedCliCopy(
   source: string,
 ): Promise<{ readonly path: string; readonly cleanup: () => Promise<void> }> {
   const cliRoot = fileURLToPath(new URL("cli/", root));
-  const fixtureRoot = fileURLToPath(new URL("cli/__tests__/fixtures/startup-copies/", root));
+  // Source audits run concurrently and must never discover these transient copies.
+  const fixtureRoot = fileURLToPath(new URL(".cache/cli-startup-copies/", root));
   await Deno.mkdir(fixtureRoot, { recursive: true });
   const caseRoot = await makeTempDirWithOptions({ dir: fixtureRoot, prefix: "case-" });
   const tempDir = `${caseRoot}/cli`;
   await Deno.mkdir(tempDir);
+  // Preserve workspace aliases when the copied CLI is outside its original scope.
+  const imports: Record<string, string> = {};
+  for (const configUrl of [new URL("deno.json", root), new URL("cli/deno.json", root)]) {
+    const config = JSON.parse(await Deno.readTextFile(configUrl));
+    for (const [alias, target] of Object.entries(config.imports as Record<string, string>)) {
+      imports[alias] = target.startsWith(".") ? new URL(target, configUrl).href : target;
+    }
+  }
+  await Deno.writeTextFile(`${caseRoot}/import-map.json`, JSON.stringify({ imports }));
   await Deno.symlink(fileURLToPath(new URL("deno.json", root)), `${caseRoot}/deno.json`);
   await Deno.symlink(fileURLToPath(new URL("src/", root)), `${caseRoot}/src`);
 
@@ -54,6 +64,7 @@ ${startup}`,
       args: [
         "run",
         `--config=${fileURLToPath(new URL("deno.json", root))}`,
+        `--import-map=${copy.path}/../../import-map.json`,
         "--frozen",
         "--allow-all",
         copy.path,
@@ -80,6 +91,7 @@ ${startup}`,
       args: [
         "run",
         `--config=${fileURLToPath(new URL("deno.json", root))}`,
+        `--import-map=${copy.path}/../../import-map.json`,
         "--frozen",
         "--allow-all",
         copy.path,

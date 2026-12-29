@@ -33,6 +33,84 @@ import { __jsxCacheInternals } from "#veryfront/transforms/mdx/esm-module-loader
 
 describe("MDX module preparation", () => {
   afterAll(stopBundler);
+  it("refreshes cached MDX dependencies when project decorator semantics change", async () => {
+    const fs = createFileSystem();
+    const dir = await fs.makeTempDir();
+    try {
+      await fs.writeTextFile(join(dir, "tsconfig.json"), "{}");
+      await fs.writeTextFile(
+        join(dir, "subject.ts"),
+        `let mode = "";
+function decorate(_value: unknown, context?: unknown) {
+  mode = context === undefined ? "legacy" : "standard";
+}
+@decorate
+class Subject {}
+export const result = mode;`,
+      );
+      const adapter = await runtime.get();
+      const load = async () => {
+        const context = createModuleFetcherContext(dir, adapter, dir, "decorator-cache-test", {
+          dependencyPinningCacheKey: "off",
+        });
+        const path = await fetchAndCacheModule("_vf_modules/subject.js", context);
+        return (await import(toFileUrl(path!).href)).result;
+      };
+      assertEquals(await load(), "standard");
+      await fs.writeTextFile(
+        join(dir, "tsconfig.json"),
+        JSON.stringify({ compilerOptions: { experimentalDecorators: true } }),
+      );
+      assertEquals(await load(), "legacy");
+      await fs.writeTextFile(join(dir, "tsconfig.json"), "{}");
+      assertEquals(await load(), "standard");
+    } finally {
+      await fs.remove(dir, { recursive: true });
+    }
+  });
+
+  it("honors project parameter decorators in captured TypeScript dependencies", async () => {
+    const fs = createFileSystem();
+    const dir = await fs.makeTempDir();
+    let artifacts: RenderArtifacts | undefined;
+    try {
+      await fs.writeTextFile(
+        join(dir, "tsconfig.json"),
+        JSON.stringify({ compilerOptions: { experimentalDecorators: true } }),
+      );
+      await fs.writeTextFile(
+        join(dir, "subject.ts"),
+        `let decorated = -1;
+function parameter(_target: unknown, _key: unknown, index: number) { decorated = index; }
+class Subject { constructor(@parameter value: string) {} }
+new Subject("value");
+export const result = decorated;`,
+      );
+      const limits = { maxEntries: 8, maxBytes: 16_384 };
+      const context = {
+        adapter: await runtime.get(),
+        projectDir: dir,
+        esmCacheDir: dir,
+        projectId: "decorator-graph-test",
+        dependencyPinningCacheKey: "off",
+      };
+      const source = 'export { result } from "/_vf_modules/subject.js";';
+      const graph = await prepareModuleGraphESM(source, context, limits);
+      artifacts = new RenderArtifacts(graph, limits);
+      const prepared = await artifacts.prepare();
+      assertEquals((await import(prepared.entrypointUrls[0]!)).result, 0);
+      await fs.writeTextFile(join(dir, "tsconfig.json"), "{}");
+      await assertRejects(
+        () => prepareModuleGraphESM(source, context, limits),
+        Error,
+        "Parameter decorators only work when experimental decorators are enabled",
+      );
+    } finally {
+      await artifacts?.release();
+      await fs.remove(dir, { recursive: true });
+    }
+  });
+
   it("preserves directory component defaults without duplicating aliased module state", async () => {
     const fs = createFileSystem();
     const dir = await fs.makeTempDir();
