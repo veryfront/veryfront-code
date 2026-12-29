@@ -422,8 +422,10 @@ function extractToEntryField(
   coerce: (value: unknown) => LogEntry[keyof LogEntry],
 ): void {
   if (!(key in context)) return;
-  entry[key] = coerce(context[key]) as never;
+  const value = context[key];
   delete context[key];
+  if (value == null) return;
+  entry[key] = coerce(value) as never;
 }
 
 function extractAliasToEntryField(
@@ -434,8 +436,10 @@ function extractAliasToEntryField(
   coerce: (value: unknown) => LogEntry[keyof LogEntry],
 ): void {
   if (entry[targetKey] !== undefined || !(sourceKey in context)) return;
-  entry[targetKey] = coerce(context[sourceKey]) as never;
+  const value = context[sourceKey];
   delete context[sourceKey];
+  if (value == null) return;
+  entry[targetKey] = coerce(value) as never;
 }
 
 function sanitizeStringFieldValue(value: unknown): string {
