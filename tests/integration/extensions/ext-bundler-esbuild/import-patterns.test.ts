@@ -424,7 +424,8 @@ describe("imports that are only known when they run", () => {
   it("leave out no missing import with an unusual name", async () => {
     const load = "export const it = (name) => import(`./${name}.js`);";
     for (const character of ["\x01", "\x07", "\v", "\x7f", "\u2028", "\u{e0001}", "\\x01", "\\a"]) {
-      const call = `require(${JSON.stringify(`./a${character}b.js`)})`;
+      const path = JSON.stringify(`./a${character}b.js`);
+      const call = `require(${path})`;
       const { errors } = await build(`export const own = () => ${call}; ${load}`);
       assertEquals(errors.length, 1, JSON.stringify(character));
       assertStringIncludes(errors[0]!, "Could not resolve");
