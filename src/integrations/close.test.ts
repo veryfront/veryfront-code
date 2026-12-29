@@ -60,6 +60,36 @@ const cases = [
 
 describe("Close high-priority operations", () => {
   const close = connectors.find((c) => c.name === "close")!;
+  it("gives every array an item schema, including nested lead contacts", () => {
+    const check = (schema: Record<string, unknown>) => {
+      if (schema.type === "array") assertExists(schema.items);
+      for (const value of Object.values(schema)) {
+        if (value && typeof value === "object" && !Array.isArray(value)) {
+          check(value as Record<string, unknown>);
+        }
+      }
+    };
+    for (const spec of close.tools) {
+      check(
+        toolDefinition({ ...spec, id: spec.id! }, spec.endpoint!, []).parameters as Record<
+          string,
+          unknown
+        >,
+      );
+    }
+  });
+  it("exposes contact list replacement instructions to the model", () => {
+    const spec = close.tools.find((t) => t.id === "close__update_contact")!;
+    const schema = toolDefinition({ ...spec, id: spec.id! }, spec.endpoint!, []).parameters as {
+      properties: Record<string, { description: string }>;
+    };
+    for (const key of ["emails", "phones", "urls"]) {
+      const description = schema.properties[key]!.description;
+      assertEquals(description.includes("replaces"), true);
+      assertEquals(description.includes("Get Contact"), true);
+      assertEquals(description.includes("full list"), true);
+    }
+  });
   for (const [id, method, path, args, body] of cases) {
     it(`executes ${id} with the provider contract`, async () => {
       const spec = close.tools.find((t) => t.id === `close__${id}`);

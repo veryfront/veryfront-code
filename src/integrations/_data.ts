@@ -15658,6 +15658,40 @@ export const connectors: IntegrationConfig[] = [
             "type": "array",
             "description":
               'Contacts, e.g. [{ "name": "Jane Doe", "emails": [{ "email": "jane@acme.com", "type": "office" }] }]',
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": { "type": "string" },
+                  "title": { "type": "string" },
+                  "emails": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": { "email": { "type": "string" }, "type": { "type": "string" } },
+                      "required": ["email"],
+                    },
+                  },
+                  "phones": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": { "phone": { "type": "string" }, "type": { "type": "string" } },
+                      "required": ["phone"],
+                    },
+                  },
+                  "urls": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": { "url": { "type": "string" }, "type": { "type": "string" } },
+                      "required": ["url"],
+                    },
+                  },
+                },
+              },
+            },
           },
         },
       },
@@ -15831,14 +15865,38 @@ export const connectors: IntegrationConfig[] = [
           "emails": {
             "type": "array",
             "description": "Email entries, each with email and optional type",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": { "email": { "type": "string" }, "type": { "type": "string" } },
+                "required": ["email"],
+              },
+            },
           },
           "phones": {
             "type": "array",
             "description": "Phone entries, each with phone and optional type",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": { "phone": { "type": "string" }, "type": { "type": "string" } },
+                "required": ["phone"],
+              },
+            },
           },
           "urls": {
             "type": "array",
             "description": "URL entries, each with url and optional type",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": { "url": { "type": "string" }, "type": { "type": "string" } },
+                "required": ["url"],
+              },
+            },
           },
         },
       },
@@ -15864,15 +15922,42 @@ export const connectors: IntegrationConfig[] = [
           "title": { "type": "string", "description": "Job title" },
           "emails": {
             "type": "array",
-            "description": "Email entries, each with email and optional type",
+            "description":
+              "Email entries, each with email and optional type; the supplied list replaces the current list. Call Get Contact first and send the full list to preserve existing entries.",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": { "email": { "type": "string" }, "type": { "type": "string" } },
+                "required": ["email"],
+              },
+            },
           },
           "phones": {
             "type": "array",
-            "description": "Phone entries, each with phone and optional type",
+            "description":
+              "Phone entries, each with phone and optional type; the supplied list replaces the current list. Call Get Contact first and send the full list to preserve existing entries.",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": { "phone": { "type": "string" }, "type": { "type": "string" } },
+                "required": ["phone"],
+              },
+            },
           },
           "urls": {
             "type": "array",
-            "description": "URL entries, each with url and optional type",
+            "description":
+              "URL entries, each with url and optional type; the supplied list replaces the current list. Call Get Contact first and send the full list to preserve existing entries.",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": { "url": { "type": "string" }, "type": { "type": "string" } },
+                "required": ["url"],
+              },
+            },
           },
         },
       },
@@ -16162,7 +16247,11 @@ export const connectors: IntegrationConfig[] = [
             "type": "object",
             "description": 'Fields per object type, for example {"lead": ["id", "display_name"]}',
           },
-          "sort": { "type": "array", "description": "Sort directives" },
+          "sort": {
+            "type": "array",
+            "description": "Sort directives",
+            "inputSchema": { "type": "array", "items": { "type": "object" } },
+          },
           "include_counts": { "type": "boolean", "description": "Include the match count" },
         },
       },
