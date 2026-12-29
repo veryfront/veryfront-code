@@ -17,6 +17,11 @@ export const envHelp: CommandHelp = {
       description: "Check up to 100 variable keys and report missing keys (vars only)",
     },
     {
+      flag: "--sort <key|updated>",
+      description:
+        "Sort variables by key (default) or newest update first (vars only, incompatible with --keys)",
+    },
+    {
       flag: "--name <name>",
       description: "Filter the list by exact environment name",
     },
@@ -39,6 +44,7 @@ export const envHelp: CommandHelp = {
     "veryfront env list --project my-app --json",
     "veryfront env vars --env preview",
     "veryfront env vars --env preview --json",
+    "veryfront env vars --env preview --sort updated",
     "veryfront env vars --env preview --keys LOG_LEVEL,API_URL",
     "veryfront env vars --env preview --keys LOG_LEVEL,API_URL --json",
     "veryfront env token --env production",
