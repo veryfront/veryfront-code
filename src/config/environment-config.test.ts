@@ -57,6 +57,69 @@ describe("EnvironmentConfig", () => {
   });
 
   describe("getEnvironmentConfig", () => {
+    it("trims whitespace before deriving the REST base", async () => {
+      await withEnv({
+        VERYFRONT_API_URL: " \thttps://graphql.example/graphql/// \n",
+        VERYFRONT_API_BASE_URL: "",
+      }, async () => {
+        expect(getEnvironmentConfig().apiBaseUrl).toBe("https://graphql.example/api");
+      });
+    });
+
+    it("derives REST base from https://graphql.example/graphql", async () => {
+      await withEnv({
+        VERYFRONT_API_URL: "https://graphql.example/graphql",
+        VERYFRONT_API_BASE_URL: "",
+      }, async () => {
+        expect(getEnvironmentConfig().apiBaseUrl).toBe("https://graphql.example/api");
+      });
+    });
+
+    it("derives REST base from https://graphql.example/graphql///", async () => {
+      await withEnv({
+        VERYFRONT_API_URL: "https://graphql.example/graphql///",
+        VERYFRONT_API_BASE_URL: "",
+      }, async () => {
+        expect(getEnvironmentConfig().apiBaseUrl).toBe("https://graphql.example/api");
+      });
+    });
+
+    it("derives REST base from https://api.example/graphql-proxy/v1", async () => {
+      await withEnv({
+        VERYFRONT_API_URL: "https://api.example/graphql-proxy/v1",
+        VERYFRONT_API_BASE_URL: "",
+      }, async () => {
+        expect(getEnvironmentConfig().apiBaseUrl).toBe("https://api.example/graphql-proxy/v1");
+      });
+    });
+
+    it("derives REST base from https://api.example/graphql/v1/", async () => {
+      await withEnv({
+        VERYFRONT_API_URL: "https://api.example/graphql/v1/",
+        VERYFRONT_API_BASE_URL: "",
+      }, async () => {
+        expect(getEnvironmentConfig().apiBaseUrl).toBe("https://api.example/graphql/v1");
+      });
+    });
+
+    it("derives REST base from https://graphql.example", async () => {
+      await withEnv(
+        { VERYFRONT_API_URL: "https://graphql.example", VERYFRONT_API_BASE_URL: "" },
+        async () => {
+          expect(getEnvironmentConfig().apiBaseUrl).toBe("https://graphql.example");
+        },
+      );
+    });
+
+    it("derives REST base from https://api.example/api///", async () => {
+      await withEnv(
+        { VERYFRONT_API_URL: "https://api.example/api///", VERYFRONT_API_BASE_URL: "" },
+        async () => {
+          expect(getEnvironmentConfig().apiBaseUrl).toBe("https://api.example/api");
+        },
+      );
+    });
+
     it("auto-initializes if not initialized", () => {
       expect(isEnvironmentConfigInitialized()).toBe(false);
 

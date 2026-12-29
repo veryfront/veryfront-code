@@ -5,6 +5,7 @@
  * @module cli/shared/config
  */
 
+import { deriveApiBaseUrl } from "../../src/config/api-base-url.ts";
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import type { InferSchema } from "veryfront/extensions/schema";
 import { basename, join } from "veryfront/internal/platform/path";
@@ -611,7 +612,7 @@ function simulateApiUrl(
   const base = simulatedValue(sources, removals, "VERYFRONT_API_BASE_URL");
   // The same derivation getEnvironmentConfig applies: empty means unset.
   const apiUrl = url?.value || undefined;
-  const apiBaseUrl = base?.value || apiUrl?.replace("/graphql", "/api") || DEFAULT_API_URL;
+  const apiBaseUrl = base?.value ? base.value : deriveApiBaseUrl(apiUrl) ?? DEFAULT_API_URL;
   const simulatedEnv: EnvironmentConfig = { ...env, apiUrl, apiBaseUrl };
   const simulatedConfig = configFile === null || !removals.config
     ? configFile
