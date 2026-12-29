@@ -10,6 +10,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { parseCliArgs } from "#cli/shared/args";
 import type { ResolvedConfig } from "#cli/shared/config";
 import type { ParsedArgs } from "#cli/shared/types";
+import type { WireEnvironment } from "../../shared/deployment/control-plane.ts";
 import { setJsonMode } from "../../shared/json-output.ts";
 import type { EnvironmentTokenDependencies } from "./command.ts";
 import { handleEnvCommand } from "./handler.ts";
@@ -119,7 +120,7 @@ describe("handleEnvCommand", () => {
 });
 
 describe("veryfront env list", () => {
-  const environments = [
+  const environments: WireEnvironment[] = [
     {
       id: "env-1",
       name: "production",
@@ -127,7 +128,7 @@ describe("veryfront env list", () => {
       hostname: "app.example.test",
       active_deployment: { id: "deployment-1", release_id: "release-1", status: "deployed" },
       deployment: { id: "deployment-2", release: { id: "release-2", name: "pending" } },
-      domains: ["app.example.test", "custom.example.test"],
+      domains: ["shop.example.test", "custom.example.test"],
     },
     { id: "env-2", name: "staging", protected: true, hostname: null, active_deployment: null },
   ];
@@ -188,7 +189,7 @@ describe("veryfront env list", () => {
             });
           } else {
             assertEquals(output.stdout, [
-              "preview  env-1  app.example.test  release release-1  app.example.test, custom.example.test",
+              "preview  env-1  app.example.test  release release-1  shop.example.test, custom.example.test",
               "preview  env-2  no active deployment",
             ]);
           }
@@ -210,7 +211,7 @@ describe("veryfront env list", () => {
     );
     assertEquals(output, {
       stdout: [
-        "production  env-1  app.example.test  release release-1  app.example.test, custom.example.test",
+        "production  env-1  app.example.test  release release-1  shop.example.test, custom.example.test",
       ],
       stderr: [],
     });
@@ -314,7 +315,7 @@ describe("veryfront env list", () => {
     );
     assertEquals(output, {
       stdout: [
-        "production  env-1  app.example.test  release release-1  app.example.test, custom.example.test",
+        "production  env-1  app.example.test  release release-1  shop.example.test, custom.example.test",
         "staging  env-2  no active deployment",
       ],
       stderr: [],
@@ -367,7 +368,7 @@ describe("veryfront env list", () => {
     assertEquals(calls.at(-1), request);
     assertEquals(human, {
       stdout: [
-        "preview  env-1  app.example.test  release release-1  app.example.test, custom.example.test",
+        "preview  env-1  app.example.test  release release-1  shop.example.test, custom.example.test",
       ],
       stderr: [],
     });
@@ -403,7 +404,7 @@ describe("veryfront env list", () => {
     );
     assertEquals(human, {
       stdout: [
-        "preview  env-1  app.example.test  release release-1  app.example.test, custom.example.test",
+        "preview  env-1  app.example.test  release release-1  shop.example.test, custom.example.test",
         "preview  env-2  no active deployment",
       ],
       stderr: [],
