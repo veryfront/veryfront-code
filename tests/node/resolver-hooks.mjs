@@ -541,7 +541,12 @@ export function loadSync(url, context, nextLoad) {
       : compileTypeScript(raw, url);
     return { shortCircuit: true, format: "module", source };
   }
-  const loader = filePath.endsWith(".tsx") ? "tsx" : filePath.endsWith(".jsx") ? "jsx" : null;
+  let loader = null;
+  if (filePath.endsWith(".tsx")) {
+    loader = "tsx";
+  } else if (filePath.endsWith(".jsx")) {
+    loader = "jsx";
+  }
   if (loader) {
     const source = transformSyncWithEsbuild(readFileSync(filePath, "utf-8"), filePath, loader);
     return { shortCircuit: true, format: "module", source };
