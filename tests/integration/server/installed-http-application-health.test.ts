@@ -153,6 +153,7 @@ describe("installed HTTP application health checks", () => {
         },
       },
     });
+    setServerInitialized(true);
     try {
       const notReady = await handler(new Request(origin + "/readyz"));
       assertEquals(notReady.status, 503);
@@ -162,6 +163,7 @@ describe("installed HTTP application health checks", () => {
       await assertMonitoringPreflight(await handler(preflight("/readyz")));
       assertEquals(readinessCalls, 1, "Preflight must not consult managed readiness");
     } finally {
+      setServerInitialized(false);
       await handler.close();
     }
   });
