@@ -9,6 +9,7 @@ import { READ_OPERATION_EXTENSION_PRIORITY } from "#veryfront/platform/adapters/
 import { stripKnownExtension } from "#veryfront/platform/adapters/fs/veryfront/stat-operations-helpers.ts";
 import { wrapWithCurrentContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 import { utf8ByteLength } from "#veryfront/utils/utf8-byte-length.ts";
+import { MAX_WORKER_MODULE_SOURCE_BYTES } from "#veryfront/security/sandbox/worker-types.ts";
 import { FILE_EXTENSIONS, getLoaderForFile } from "./loader-helpers.ts";
 
 interface ProjectBoundaryRoots {
@@ -313,6 +314,31 @@ export async function createProjectSourceSnapshot(
     if (readable === null) return stem === path ? await folderIndex(path) : await typedFile(path);
 
     const names = await listFiles(pathHelper.dirname(path));
+    if (names === null && typeof adapter.fs.readFileBytesWithinLimit === "function") {
+      // A hosted compatibility read can answer an extensionless name from
+      // an .mjs file even without a listing. Recover its name with the exact
+      // reader before the worker decides whether to register its exports.
+      const reader = captureBoundedTextReader(adapter.fs, "Project source identity");
+      const original = await readText(path);
+      for (
+        const candidate of [
+          path,
+          ...[...READ_OPERATION_EXTENSION_PRIORITY, ".mjs"].map((extension) => stem + extension),
+        ]
+      ) {
+        const authorized = await resolveAuthorizedReadPath(candidate, roots);
+        try {
+          const exact = await reader.readUtf8(
+            authorized,
+            MAX_WORKER_MODULE_SOURCE_BYTES,
+            "Project source",
+          );
+          if (exact.content === original) return candidate;
+        } catch (error) {
+          if (!isUnusablePathError(error)) throw error;
+        }
+      }
+    }
     // A file system can also ignore the case of a name.
     const written = pathHelper.basename(path).toLowerCase();
     if ([...names ?? []].some((name) => name.toLowerCase() === written)) return path;

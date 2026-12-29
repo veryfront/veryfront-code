@@ -30,7 +30,7 @@ export interface ModuleSourceCandidates {
   requestedExtension: string | null;
   /** The path exactly as requested, when it carries a known extension. */
   exactPath: string | null;
-  /** Fallback paths. The first existing file of the first matching group wins. */
+  /** Fallback paths for older addresses. A matching group must name only one file. */
   groups: string[][];
 }
 
@@ -38,7 +38,10 @@ export function getSourceExtensions(): string[] {
   return [...SOURCE_EXTENSIONS];
 }
 
-/** List the project-relative files that `basePath` may resolve to. */
+/** List the project-relative files that `basePath` may resolve to.
+ * A source ending left after removing the transport suffix names one file.
+ * It must never fall back to another source or a shortened directory.
+ */
 export function listModuleSourceCandidates(
   basePath: string,
   requestedModulePath: string = basePath,
@@ -61,7 +64,7 @@ export function listModuleSourceCandidates(
     basePathExtension: known?.[0] ?? null,
     requestedExtension,
     exactPath: known ? basePath : null,
-    groups: [
+    groups: known ? [] : [
       withExtensions(stem),
       ...STRIPPED_PREFIXES
         .filter((prefix) => stem.startsWith(prefix))

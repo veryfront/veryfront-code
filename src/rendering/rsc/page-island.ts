@@ -234,7 +234,7 @@ export async function clientErrorBoundaryProps(
     // When the directive cannot be established, retain the server fallback.
     return;
   }
-  const modulePath = projectRelativePath(path, projectDir).replace(SCRIPT_EXTENSION_PATTERN, ".js");
+  const modulePath = projectRelativePath(path, projectDir) + ".js";
   return {
     "data-client-ref": `/_vf_modules/${modulePath}#default`,
     "data-rsc-error": "true",
