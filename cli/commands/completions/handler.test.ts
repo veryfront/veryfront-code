@@ -366,17 +366,17 @@ describe("Completions Command", () => {
     });
   });
 
-  it("offers set, rename and delete after env vars and includes --value in each shell", () => {
+  it("offers get, set, rename and delete after env vars and includes --value in each shell", () => {
     const bash = /env\)(.*?) ;;/s.exec(generateBashCompletions())?.[1] ?? "";
     assertStringIncludes(
       bash,
-      'if [[ $COMP_CWORD -eq 3 && "${COMP_WORDS[2]}" == vars ]]; then\n        subcommands="set rename delete"',
+      'if [[ $COMP_CWORD -eq 3 && "${COMP_WORDS[2]}" == vars ]]; then\n        subcommands="get set rename delete"',
     );
     assertStringIncludes(bash, "--value");
     const zsh = /env\)(.*?) ;;/s.exec(generateZshCompletions())?.[1] ?? "";
     assertStringIncludes(
       zsh,
-      'if [[ $CURRENT -eq 3 && "${words[2]}" == vars ]]; then\n            actions="set rename delete"',
+      'if [[ $CURRENT -eq 3 && "${words[2]}" == vars ]]; then\n            actions="get set rename delete"',
     );
     // Actions are a second positional, so flags still complete after env vars.
     assertStringIncludes(zsh, '_arguments "1:subcommand:($subcommands)" "2:action:($actions)"');
@@ -385,7 +385,7 @@ describe("Completions Command", () => {
     const fish = generateFishCompletions();
     assertStringIncludes(
       fish,
-      "-n 'test (count (commandline -opc)) -eq 3; and test (commandline -opc)[2] = env; and test (commandline -opc)[3] = vars' -f -a 'set rename delete'",
+      "test (count (commandline -opc)) -eq 3; and test (commandline -opc)[2] = env; and test (commandline -opc)[3] = vars' -f -a 'get set rename delete'",
     );
     assertStringIncludes(fish, "__fish_seen_subcommand_from env' -l 'value'");
   });

@@ -6,9 +6,9 @@ export const envHelp: CommandHelp = {
   category: "deploy",
   description: "List, rename or delete environments, manage variables, or mint a short-lived token",
   usage:
-    "veryfront env <list|token|vars> [options] | veryfront env delete <name> [options] | veryfront env rename <name> <new-name> [options] | veryfront env vars rename <KEY> <NEW_KEY> --env <name> [options] | veryfront env vars delete <KEY> --env <name> [options]",
+    "veryfront env <list|token|vars> [options] | veryfront env delete <name> [options] | veryfront env rename <name> <new-name> [options] | veryfront env vars get <KEY> --env <name> [options] | veryfront env vars delete <KEY> --env <name> [options] | veryfront env vars rename <KEY> <NEW_KEY> --env <name> [options]",
   subcommands: ENV_SUBCOMMANDS,
-  nestedSubcommands: { vars: ["set", "rename", "delete"] },
+  nestedSubcommands: { vars: ["get", "set", "rename", "delete"] },
   options: [
     {
       flag: "-e, --env, --environment <name>",
@@ -91,6 +91,8 @@ export const envHelp: CommandHelp = {
     "veryfront env vars --env preview --sort updated",
     "veryfront env vars --env preview --keys LOG_LEVEL,API_URL",
     "veryfront env vars --env preview --keys LOG_LEVEL,API_URL --json",
+    "veryfront env vars get LOG_LEVEL --env preview",
+    "veryfront env vars get LOG_LEVEL --env preview --json",
     "veryfront env vars set LOG_LEVEL --env preview --value debug",
     "printf '%s' debug | veryfront env vars set LOG_LEVEL --env preview --json",
     "veryfront env vars rename LOG_LEVEL APP_LOG_LEVEL --env preview",
@@ -116,6 +118,7 @@ export const envHelp: CommandHelp = {
     'List shows the name, environment ID, hostname if assigned, active release ID, any attached domains, "private" for protected environments, and last update time in UTC when available',
     'Vars shows each variable key, "no value" when it has none, and its last update time. Values are never printed',
     'With --keys, vars reads only the named keys and prints each absent key as "missing". JSON includes variables and missing arrays. More than 100 keys are refused before any request',
+    "Use vars get <KEY> to see whether a value is stored, the masked value and the recorded creation and update times. A missing key exits with an error",
     "Use vars set <KEY> to create or replace a variable. Pipe sensitive values through standard input to keep them out of shell history. The CLI removes one final line ending from standard input",
     "Use vars rename <KEY> <NEW_KEY> to rename one variable. Its value is kept and is never read, sent or printed",
     "Use --value= for an empty value, or --value=-text for a value starting with a hyphen",
