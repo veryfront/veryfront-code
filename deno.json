@@ -178,6 +178,7 @@
     "./internal/agent": "./src/agent/index.ts",
     "./internal/agent/pause-checkpoint": "./src/agent/pause-checkpoint.ts",
     "./internal/runtime/managed-recovery-snapshot": "./src/runtime/managed-recovery-snapshot.ts",
+    "./internal/runtime/native-recovery-snapshot": "./src/runtime/native-recovery-snapshot.ts",
     "./internal/agent/executor-runtime": "./src/agent/hosted/executor-runtime-entrypoint.ts",
     "./internal/agent/managed-broker": "./src/agent/service/managed-broker.ts",
     "./internal/agent/trusted-broker": "./src/agent/service/trusted-managed-broker.ts",

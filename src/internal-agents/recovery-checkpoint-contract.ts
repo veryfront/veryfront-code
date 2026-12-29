@@ -2,6 +2,7 @@ import { createPrivateSet } from "#veryfront/security/private-set.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import type { InferSchema } from "#veryfront/extensions/schema/index.ts";
 import {
+  getNativeRecoverySnapshotSchema,
   getRecoveryContinuationSchema,
   getRecoveryModelTurnSchema,
   getRecoverySnapshotSchema,
@@ -38,3 +39,27 @@ export type RecoveryCheckpointAcknowledgement = {
   snapshot_external_sequence: number;
   checkpoint_event_id: number;
 };
+
+export const getNativeRecoveryCheckpointSidecarSchema = defineSchema((v) =>
+  getRecoveryCheckpointSidecarSchema().omit({ snapshot: true }).extend({
+    snapshot: getNativeRecoverySnapshotSchema().omit({
+      acknowledgedEventId: true,
+      acknowledgedExternalSequence: true,
+      modelTurns: true,
+    }).extend({
+      runtimeContinuation: getRecoveryContinuationSchema(),
+      modelTurns: v.array(
+        getRecoveryModelTurnSchema().omit({ acknowledgedExternalSequence: true }).extend({
+          acknowledgedExternalSequence: v.number().int().min(1).max(Number.MAX_SAFE_INTEGER)
+            .optional(),
+        }),
+      ),
+    }).strict(),
+  }).strict()
+);
+export const getExecutionRecoveryCheckpointSidecarSchema = defineSchema((v) =>
+  v.union([getRecoveryCheckpointSidecarSchema(), getNativeRecoveryCheckpointSidecarSchema()])
+);
+export type ExecutionRecoveryCheckpointSidecar = InferSchema<
+  ReturnType<typeof getExecutionRecoveryCheckpointSidecarSchema>
+>;
