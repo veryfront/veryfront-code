@@ -779,11 +779,13 @@ export default "import server-only";`,
         await Deno.writeTextFile(`${root}/full/${folder}/intro.txt`, "LOCAL_TEXT");
       }
       for (
-        const code of [
-          "import(`./texts/${name}.txt`)",
-          "require(`../full/other/${name}.txt`)",
-          "import(`./${name}.txt`)",
-        ]
+        const [code, included] of [
+          ["import(`./texts/${name}.txt`)", true],
+          ["require(`./texts/${name}.txt`)", true],
+          ["import(`./texts/in${name}`)", true],
+          ["require(`../full/other/${name}.txt`)", false],
+          ["import(`./${name}.txt`)", true],
+        ] as const
       ) {
         const answers: string[] = [];
         for (const projectDir of [`${root}/full`, `${root}/none`]) {
@@ -804,6 +806,7 @@ export default "import server-only";`,
             projectDir,
           }).then(({ source }) => source, (error) => String(error));
           assert(!answer.includes("LOCAL_TEXT"), answer);
+          assertEquals(answer.includes("PROJECT_TEXT"), included, `${code}: ${answer}`);
           answers.push(answer.replaceAll(projectDir, "").replaceAll(/\S*(?=Entry\.tsx)/g, ""));
         }
         assertEquals(answers[0], answers[1], code);
