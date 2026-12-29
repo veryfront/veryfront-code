@@ -1,4 +1,3 @@
-import { captureRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import type { ExecutorChannel } from "#veryfront/agent/executor/channel.ts";
 import {
   getExecutorHttpInstallSchema,
@@ -102,7 +101,7 @@ export function scheduleOnHostedHttpInputClock(
     const handle = clock.schedule(callback, delayMs);
     return () => clock.cancel(handle);
   }
-  const handle = captureRequestContext()(() => setTimeout(callback, delayMs));
+  const handle = setTimeout(callback, delayMs);
   return () => clearTimeout(handle);
 }
 
@@ -318,7 +317,7 @@ export function createHostedHttpGenerationExecutor(
     active--;
     if (active === 0 && !retired) {
       clearTimeout(idleTimer);
-      idleTimer = captureRequestContext()(() => setTimeout(retire, idleTimeoutMs));
+      idleTimer = setTimeout(retire, idleTimeoutMs);
     }
   }
 
@@ -358,7 +357,7 @@ export function createHostedHttpGenerationExecutor(
   }
 
   // A generation that is never used retires like an idle one.
-  idleTimer = captureRequestContext()(() => setTimeout(retire, idleTimeoutMs));
+  idleTimer = setTimeout(retire, idleTimeoutMs);
 
   return {
     ended: ended.promise,

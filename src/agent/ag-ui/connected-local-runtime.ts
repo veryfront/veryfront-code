@@ -1,4 +1,3 @@
-import { captureRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import { retainVerifiedSkillScriptExecutionCredentialUntil } from "#veryfront/skill/execution-credential.ts";
 import { runWithWorkerHelper } from "../runtime/worker-helper-credential.ts";
 import { createLocalToolStream } from "./local-tool-stream.ts";
@@ -612,9 +611,9 @@ export function createConnectedLocalRuntime(options: ConnectedLocalRuntimeOption
           renewal = renewLease();
           return renewal;
         };
-        const renew = captureRequestContext()(setInterval.bind(undefined, () => {
+        const renew = setInterval(() => {
           void renewAuthority();
-        }, 20_000));
+        }, 20_000);
         const abort = () => {
           controller.abort(input.signal.reason);
           void finish("cancelled").catch(() => {});

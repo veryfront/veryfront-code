@@ -11,7 +11,7 @@ and backend maintenance and polling loops. Their log lines belong to no request.
 
 Use `captureRequestContext()(() => setTimeout(...))` for a request or project
 operation. This includes slow-request diagnostics, project connections, stream
-heartbeats, render leases, trace exporter retirement, and run retries. Capture at
+heartbeats and run retries when scheduling occurs before project execution. Capture at
 the point that owns the operation, before handing it to shared scheduling code.
 
 The check parses server source, including bound timer aliases. Browser entrypoints,
@@ -25,8 +25,9 @@ maintenance. Dedicated child process liveness timers have no host request contex
 Exceptions match call text and multiplicity, so a changed callback or another copy
 requires a new choice. Capability-backed mirrors, stop observation, recovery and detached execution
 lifetimes, ownership observations, direct metric export dispatch and deadlines,
-and artifact retention and filesystem lease heartbeats keep native timer context
-inheritance.
+artifact retention and filesystem lease heartbeats, trace exporter retirement,
+authority renewal, generation retirement, read-batch flushes and stale-entry cleanup
+keep native timer context inheritance.
 Their listed exceptions avoid calling mutable AsyncLocalStorage methods after
 project execution starts, so project mutations cannot stop renewal or cancellation.
 Prefer an explicit context boundary for new timers.

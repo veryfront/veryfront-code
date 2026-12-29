@@ -1,4 +1,3 @@
-import { captureRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import {
   createFileSystem,
   type FileSystem,
@@ -530,9 +529,7 @@ async function acquireNativeLock(
       heartbeatError = error;
     });
   };
-  const heartbeatId = captureRequestContext()(() =>
-    setInterval(heartbeat, LOCK_HEARTBEAT_INTERVAL_MS)
-  );
+  const heartbeatId = setInterval(heartbeat, LOCK_HEARTBEAT_INTERVAL_MS);
 
   return {
     lease: { assertOwned, temporaryPath },

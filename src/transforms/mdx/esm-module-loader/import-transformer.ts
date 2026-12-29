@@ -1,4 +1,3 @@
-import { captureRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import { publishLocalModule } from "./cache/local-fs.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { getHttpBundleCacheDir } from "#veryfront/utils/cache-dir.ts";
@@ -687,11 +686,9 @@ export async function transformJsxImports(
     });
     return selectedArtifactRefreshInFlight;
   };
-  const selectedArtifactHeartbeat = captureRequestContext()(() =>
-    hostSetInterval(
-      () => void primordialPromiseCatch(refreshSelectedArtifacts(), () => undefined),
-      JSX_CACHE_VARIANT_MIN_AGE_MS / 4,
-    )
+  const selectedArtifactHeartbeat = hostSetInterval(
+    () => void primordialPromiseCatch(refreshSelectedArtifacts(), () => undefined),
+    JSX_CACHE_VARIANT_MIN_AGE_MS / 4,
   );
   unrefTimer(selectedArtifactHeartbeat);
   /**

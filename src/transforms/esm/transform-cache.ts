@@ -1,4 +1,3 @@
-import { captureRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import { getRequestCacheContext } from "#veryfront/cache/request-cache-batcher.ts";
 import { resolveCacheRequestAuthority } from "#veryfront/cache/request-authority.ts";
 import { buildImmutableL1Scope } from "#veryfront/cache/immutable-l1.ts";
@@ -432,9 +431,7 @@ export function readRawTransformCache(
   reads.pending.set(key, read);
   reads.waiting.set(key, read);
   if (reads.waiting.size >= READ_BATCH_MAX_KEYS) void flushTransformReads(gateway, reads);
-  else {reads.timer ??= captureRequestContext()(() =>
-      setTimeout(() => void flushTransformReads(gateway, reads), 1)
-    );}
+  else reads.timer ??= setTimeout(() => void flushTransformReads(gateway, reads), 1);
   return read.promise;
 }
 

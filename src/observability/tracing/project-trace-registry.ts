@@ -1,4 +1,3 @@
-import { captureRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import {
   allPrivatePromises,
   chainPrivatePromise,
@@ -84,9 +83,9 @@ export class ProjectTraceRegistry<T extends ProjectTraceSession> {
     }
     const stopped = chainPrivatePromise(entry.ready, async (session) => {
       if (!session) return;
-      const force = captureRequestContext()(setTimeout.bind(undefined, () => {
+      const force = setTimeout(() => {
         void chainPrivatePromise(session.shutdown(true), () => {}, () => {});
-      }, this.drainMs));
+      }, this.drainMs);
       unrefTimer(force);
       try {
         await session.shutdown(entry.discard);
@@ -110,9 +109,9 @@ export class ProjectTraceRegistry<T extends ProjectTraceSession> {
       void this.stop(entry, false);
       return;
     }
-    entry.timer = captureRequestContext()(setTimeout.bind(undefined, () => {
+    entry.timer = setTimeout(() => {
       void this.stop(entry, true);
-    }, this.drainMs));
+    }, this.drainMs);
     unrefTimer(entry.timer);
   }
 
@@ -123,9 +122,9 @@ export class ProjectTraceRegistry<T extends ProjectTraceSession> {
       if (!entry.session?.hasActiveSpans?.()) void this.stop(entry, false);
       return;
     }
-    entry.timer = captureRequestContext()(setTimeout.bind(undefined, () => {
+    entry.timer = setTimeout(() => {
       void this.stop(entry, entry.session?.hasActiveSpans?.() === true);
-    }, this.idleMs));
+    }, this.idleMs);
     unrefTimer(entry.timer);
   }
 
@@ -135,10 +134,10 @@ export class ProjectTraceRegistry<T extends ProjectTraceSession> {
     expired: () => void,
   ): Promise<R | undefined> {
     const completion = createPrivateDeferred<R | undefined>();
-    const timer = captureRequestContext()(setTimeout.bind(undefined, () => {
+    const timer = setTimeout(() => {
       expired();
       completion.resolve(undefined);
-    }, milliseconds));
+    }, milliseconds);
     void chainPrivatePromise(promise, completion.resolve, completion.reject);
     try {
       return await completion.promise;

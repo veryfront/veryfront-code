@@ -1333,5 +1333,70 @@
     "file": "src/transforms/mdx/esm-module-loader/jsx-cache.ts",
     "source": "hostSetInterval(() => {\n      const now = new IntrinsicDate();\n      const refresh = localFs.utime?.(lockPath, now, now);\n      if (refresh) void primordialPromiseCatch(refresh, () => undefined);\n    }, JSX_ARTIFACT_LEASE_HEARTBEAT_MS)",
     "reason": "Host artifact retention and filesystem lease heartbeats retain native context. They only refresh metadata and must not consult mutable logger ALS methods after reserving references or acquiring a lock; shared logging maintenance has separate outside-request boundaries."
+  },
+  {
+    "file": "src/observability/tracing/project-trace-registry.ts",
+    "source": "setTimeout(() => {\n        void chainPrivatePromise(session.shutdown(true), () => {}, () => {});\n      }, this.drainMs)",
+    "reason": "Project-owned exporter initialization, retirement and shutdown deadlines retain native context inheritance; cleanup must survive replacement of mutable ambient context methods."
+  },
+  {
+    "file": "src/observability/tracing/project-trace-registry.ts",
+    "source": "setTimeout(() => {\n      void this.stop(entry, true);\n    }, this.drainMs)",
+    "reason": "Project-owned exporter initialization, retirement and shutdown deadlines retain native context inheritance; cleanup must survive replacement of mutable ambient context methods."
+  },
+  {
+    "file": "src/observability/tracing/project-trace-registry.ts",
+    "source": "setTimeout(() => {\n      void this.stop(entry, entry.session?.hasActiveSpans?.() === true);\n    }, this.idleMs)",
+    "reason": "Project-owned exporter initialization, retirement and shutdown deadlines retain native context inheritance; cleanup must survive replacement of mutable ambient context methods."
+  },
+  {
+    "file": "src/observability/tracing/project-trace-registry.ts",
+    "source": "setTimeout(() => {\n      expired();\n      completion.resolve(undefined);\n    }, milliseconds)",
+    "reason": "Project-owned exporter initialization, retirement and shutdown deadlines retain native context inheritance; cleanup must survive replacement of mutable ambient context methods."
+  },
+  {
+    "file": "src/embedding/local-json-store-lock.ts",
+    "source": "setInterval(heartbeat, LOCK_HEARTBEAT_INTERVAL_MS)",
+    "reason": "Operation-owned filesystem lock heartbeat ends at release; scheduling after acquisition must not consult mutable ambient context methods and strand the lock."
+  },
+  {
+    "file": "src/transforms/mdx/esm-module-loader/import-transformer.ts",
+    "source": "hostSetInterval(\n    () => void primordialPromiseCatch(refreshSelectedArtifacts(), () => undefined),\n    JSX_CACHE_VARIANT_MIN_AGE_MS / 4,\n  )",
+    "reason": "Transform-owned selected-artifact heartbeat ends in cleanup; retain native context inheritance without mutable ambient context lookups during artifact ownership."
+  },
+  {
+    "file": "src/agent/ag-ui/connected-local-runtime.ts",
+    "source": "setInterval(() => {\n          void renewAuthority();\n        }, 20_000)",
+    "reason": "Run-owned authority renewal ends with execution; native context inheritance keeps renewal independent of mutable ambient context methods."
+  },
+  {
+    "file": "src/server/isolated-http/generation-executor.ts",
+    "source": "setTimeout(callback, delayMs)",
+    "reason": "Generation-owned input deadlines and idle retirement end with the generation; cleanup must not depend on mutable ambient context methods."
+  },
+  {
+    "file": "src/server/isolated-http/generation-executor.ts",
+    "source": "setTimeout(retire, idleTimeoutMs)",
+    "reason": "Generation-owned input deadlines and idle retirement end with the generation; cleanup must not depend on mutable ambient context methods."
+  },
+  {
+    "file": "src/transforms/esm/transform-cache.ts",
+    "source": "setTimeout(() => void flushTransformReads(gateway, reads), 1)",
+    "reason": "Operation-owned bounded read-batch flush retains native context inheritance; scheduling must not strand pending reads when ambient context methods change."
+  },
+  {
+    "file": "src/utils/singleflight.ts",
+    "source": "setTimeout(() => {\n        if (this.inflight.get(key) !== createdEntry) return;\n        this.inflight.delete(key);\n        try {\n          options.onStaleEvicted?.();\n        } catch {\n          // Observers are diagnostic only; an observer failure must not escape\n          // the timer task or interfere with singleflight state cleanup.\n        }\n      }, options.staleAfterMs)",
+    "reason": "Operation-owned stale-entry deadline retains native context inheritance; cleanup must not throw after registering an in-flight operation when ambient methods change."
+  },
+  {
+    "file": "src/workflow/runtime/workflow-run-control.ts",
+    "source": "setInterval(() => {\n      if (heartbeatPromise) return;\n\n      heartbeatPromise = (async () => {\n        if (\n          executionController.signal.aborted ||\n          !input.isCurrentExecution(runId, executionController)\n        ) return;\n\n        if (useLocking && typeof backend.extendLock === \"function\") {\n          let extended: boolean;\n          try {\n            extended = await backend.extendLock(runId, lockDuration, lockToken ?? undefined);\n          } catch (error) {\n            if (!lockLostError) {\n              lockLostError = ORCHESTRATION_ERROR.create({\n                detail: `Could not renew lock for run \"${runId}\"; aborting to avoid ` +\n                  `concurrent execution by another worker.`,\n                cause: error instanceof Error ? error : undefined,\n              });\n              logger.error(\"Could not renew workflow lock; aborting run\", { runId }, error);\n              if (heartbeatIntervalId) clearInterval(heartbeatIntervalId);\n              executionController.abort(lockLostError);\n            }\n            return;\n          }\n\n          if (!extended && !lockLostError) {\n            lockLostError = ORCHESTRATION_ERROR.create({\n              detail: `Lost lock for run \"${runId}\" during heartbeat; aborting to avoid ` +\n                `concurrent execution by another worker.`,\n            });\n            logger.error(\"Lost workflow lock; aborting run\", { runId });\n            if (heartbeatIntervalId) clearInterval(heartbeatIntervalId);\n            executionController.abort(lockLostError);\n            return;\n          }\n        }\n\n        if (\n          executionController.signal.aborted ||\n          !input.isCurrentExecution(runId, executionController)\n        ) return;\n\n        try {\n          if (expectedWorkerId === undefined) {\n            await backend.updateRun(runId, { heartbeatAt: new Date() });\n          } else {\n            const updated = await updateRunIfStatus(\n              backend,\n              runId,\n              [\"running\", \"waiting\"],\n              { heartbeatAt: new Date() },\n              expectedWorkerId,\n            );\n            if (!updated) {\n              ownershipLostError = ORCHESTRATION_ERROR.create({\n                detail: `Lost execution ownership for run \"${runId}\" during heartbeat`,\n              });\n              if (heartbeatIntervalId) clearInterval(heartbeatIntervalId);\n              executionController.abort(ownershipLostError);\n            }\n          }\n        } catch (error) {\n          if (expectedWorkerId !== undefined && !ownershipLostError) {\n            ownershipLostError = ORCHESTRATION_ERROR.create({\n              detail: `Could not verify execution ownership for run \"${runId}\" during heartbeat`,\n              cause: error instanceof Error ? error : undefined,\n            });\n            logger.error(\"Could not verify workflow ownership; aborting run\", { runId }, error);\n            if (heartbeatIntervalId) clearInterval(heartbeatIntervalId);\n            executionController.abort(ownershipLostError);\n          } else {\n            logger.warn(\"Heartbeat update failed\", { runId }, error);\n          }\n        } finally {\n          heartbeatPromise = undefined;\n        }\n      })();\n    }, heartbeatInterval)",
+    "reason": "Run-owned lease heartbeat ends with execution; renewal must not depend on mutable ambient context methods."
+  },
+  {
+    "file": "src/server/isolated-http/generation-executor.ts",
+    "source": "setTimeout(retire, idleTimeoutMs)",
+    "reason": "Generation-owned input deadlines and idle retirement end with the generation; cleanup must not depend on mutable ambient context methods."
   }
 ]
