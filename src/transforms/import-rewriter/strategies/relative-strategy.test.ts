@@ -47,7 +47,9 @@ describe("RelativeStrategy", () => {
         );
         assertEquals(
           result.specifier,
-          `http://localhost:3000/_vf_modules/pages/helper.${extension}.js`,
+          `http://localhost:3000/_vf_modules/pages/helper.${extension}${
+            extension === "mjs" ? "" : ".js"
+          }`,
         );
       }
     }

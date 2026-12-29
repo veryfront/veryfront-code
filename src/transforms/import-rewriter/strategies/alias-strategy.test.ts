@@ -46,7 +46,10 @@ describe("AliasStrategy", () => {
             makeCtx({ target, moduleServerUrl }),
           );
           const prefix = target === "ssr" || moduleServerUrl ? "/_vf_modules/" : "../";
-          assertEquals(result.specifier, `${prefix}helper.${extension}.js`);
+          assertEquals(
+            result.specifier,
+            `${prefix}helper.${extension}${extension === "mjs" ? "" : ".js"}`,
+          );
         }
       }
     }

@@ -212,6 +212,35 @@ describe("MDX module preparation", () => {
     }
   });
 
+  it("resolves children of source-qualified index modules in both loaders", async () => {
+    const fs = createFileSystem();
+    const dir = await fs.makeTempDir();
+    let artifacts: RenderArtifacts | undefined;
+    try {
+      await fs.mkdir(join(dir, "lib"));
+      await fs.writeTextFile(join(dir, "lib/index.ts"), 'export { value } from "./constants.ts";');
+      await fs.writeTextFile(join(dir, "lib/constants.ts"), "export const value = 42;");
+      const options = {
+        adapter: await runtime.get(),
+        projectDir: dir,
+        esmCacheDir: join(dir, "cache"),
+        projectId: "index-test",
+        dependencyPinningCacheKey: "off",
+      };
+      const source = 'export { value } from "/_vf_modules/lib/index.ts.js";';
+      const legacy = await prepareModuleESM(source, options);
+      assertEquals((await import(toFileUrl(legacy.filePath).href)).value, 42);
+      const limits = { maxEntries: 8, maxBytes: 16_384 };
+      const graph = await prepareModuleGraphESM(source, options, limits);
+      artifacts = new RenderArtifacts(graph, limits);
+      const prepared = await artifacts.prepare();
+      assertEquals((await import(prepared.entrypointUrls[0]!)).value, 42);
+    } finally {
+      await artifacts?.release();
+      await fs.remove(dir, { recursive: true });
+    }
+  });
+
   it("rejects a project symlink that leaves its source root", async () => {
     const fs = createFileSystem();
     const dir = await fs.makeTempDir();

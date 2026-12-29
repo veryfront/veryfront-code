@@ -433,9 +433,12 @@ export interface ResolveNestedModuleImportsInput {
  * still carrying its source extension. A file named `index` is the directory's
  * module however it is spelled.
  */
-function namesIndexModule(path: string): boolean {
+function namesIndexModule(path: string, isTransportAddress = false): boolean {
   const fileName = path.split("/").pop() ?? "";
-  return stripFileExtension(fileName) === "index";
+  const sourceName = isTransportAddress
+    ? fileName.replace(/(\.(?:[cm]?[jt]sx?|mdx?))\.js$/, "$1")
+    : fileName;
+  return stripFileExtension(sourceName) === "index";
 }
 
 function stripFileExtension(path: string): string {
@@ -462,7 +465,7 @@ export function resolveNestedImportBase(
   actualFilePath?: string,
 ): string {
   if (!actualFilePath || !namesIndexModule(actualFilePath)) return normalizedPath;
-  if (namesIndexModule(normalizedPath)) return normalizedPath;
+  if (namesIndexModule(normalizedPath, true)) return normalizedPath;
 
   return `${stripFileExtension(normalizedPath)}/index.js`;
 }

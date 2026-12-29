@@ -68,9 +68,7 @@ export function listModuleSourceCandidates(
   const fallback = requestedExtension !== null && requestedExtension !== "json"
     ? SOURCE_EXTENSIONS.filter((ext) => ext !== ".json")
     : SOURCE_EXTENSIONS;
-  const extensions = requestedExtension === "mjs"
-    ? [".mjs", ...fallback.filter((ext) => ext !== ".mjs")]
-    : fallback;
+  const extensions = requestedExtension === "mjs" ? [".mjs"] : fallback;
   const withExtensions = (path: string) => extensions.map((ext) => path + ext);
 
   return {
@@ -78,6 +76,10 @@ export function listModuleSourceCandidates(
     basePathExtension: known?.[0] ?? null,
     requestedExtension,
     exactPath: known ? basePath : null,
-    groups: known ? [] : listModuleSourceStems(stem).map(withExtensions),
+    // A native .mjs address also supports MJS directory barrels. Generated
+    // source-qualified references end in .js and remain exact-only.
+    groups: known && !(requestedExtension === "mjs" && requestedModulePath === basePath)
+      ? []
+      : listModuleSourceStems(stem).map(withExtensions),
   };
 }
