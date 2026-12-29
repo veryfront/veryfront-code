@@ -233,7 +233,7 @@ describe("Completions Command", () => {
     it("offers schedule actions only at the second argument", () => {
       const branch = /schedule\)(.*?) ;;/s.exec(generateBashCompletions())?.[1] ?? "";
       assertStringIncludes(branch, "if [[ $COMP_CWORD -eq 2 ]]");
-      assertStringIncludes(branch, 'subcommands="list run runs activate pause resume delete"');
+      assertStringIncludes(branch, 'subcommands="list get run runs activate pause resume delete"');
       assertStringIncludes(branch, 'compgen -W "$subcommands --input');
       assertStringIncludes(branch, "--cursor");
     });
@@ -295,7 +295,7 @@ describe("Completions Command", () => {
     it("offers schedule actions only at the second argument", () => {
       const branch = /schedule\)(.*?) ;;/s.exec(generateZshCompletions())?.[1] ?? "";
       assertStringIncludes(branch, "if (( CURRENT == 2 ))");
-      assertStringIncludes(branch, 'subcommands="list run runs activate pause resume delete"');
+      assertStringIncludes(branch, 'subcommands="list get run runs activate pause resume delete"');
       assertStringIncludes(branch, `_arguments "1:subcommand:($subcommands)" '*:arg:()'`);
       assertStringIncludes(branch, "--input[");
       assertStringIncludes(branch, "--cursor[");
@@ -358,7 +358,7 @@ describe("Completions Command", () => {
       const script = generateFishCompletions();
       assertStringIncludes(
         script,
-        "-n '__fish_seen_subcommand_from schedule; and test (count (commandline -opc)) -eq 2' -f -a 'list run runs activate pause resume delete'",
+        "-n '__fish_seen_subcommand_from schedule; and test (count (commandline -opc)) -eq 2' -f -a 'list get run runs activate pause resume delete'",
       );
       assertStringIncludes(script, "-n '__fish_seen_subcommand_from schedule' -l 'input'");
       assertStringIncludes(script, "-n '__fish_seen_subcommand_from schedule' -l 'cursor'");

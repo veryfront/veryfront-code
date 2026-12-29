@@ -448,7 +448,8 @@ describe("schedule command", () => {
   async function statusCommand(
     action: string,
     responses: unknown[],
-    { json = false, yes = false, cursor = undefined as string | undefined } = {},
+    { id = "weekday-digest", json = false, yes = false, cursor = undefined as string | undefined } =
+      {},
   ) {
     const dir = await makeTempDirWithOptions({ prefix: "vf-schedule-status-" });
     const requests: string[] = [];
@@ -479,7 +480,7 @@ describe("schedule command", () => {
         }) as typeof fetch,
       );
       await handleScheduleCommand({
-        _: ["schedule", action, "weekday-digest"],
+        _: ["schedule", action, id],
         "project-dir": dir,
         json,
         yes,
@@ -491,6 +492,106 @@ describe("schedule command", () => {
       await Deno.remove(dir, { recursive: true });
     }
   }
+
+  const detail = {
+    ...stored,
+    name: "Weekday digest",
+    cron: "0 9 * * 1-5",
+    timezone: "Europe/Berlin",
+    runtime_target: { kind: "main_branch", environment_id: null, branch_id: null },
+    concurrency: { policy: "Forbid" },
+    health_status: { state: "healthy", last_run_at: null },
+  };
+
+  it("reads a stored UUID directly and shows the runtime destination", async () => {
+    const result = await statusCommand("get", [{
+      ...detail,
+      definition_source: "manual",
+      source_trigger_id: null,
+      runtime_target_kind: "environment",
+      runtime_target: { kind: "environment", environment_id: projectId, branch_id: null },
+    }], { id: scheduleId });
+    assertEquals(result.requests, [`GET ${schedulesUrl}/${scheduleId}`]);
+    assertEquals(result.output, [
+      `Weekday digest (${scheduleId})`,
+      "Cron: 0 9 * * 1-5",
+      "Timezone: Europe/Berlin",
+      `Runtime target: environment ${projectId}`,
+      "Concurrency: Forbid",
+      "Health: healthy",
+    ]);
+  });
+
+  it("shows a preview branch and sanitizes terminal output for a stored UUID", async () => {
+    const id = "abcd1234-3333-4333-8333-333333333333";
+    const result = await statusCommand("get", [{
+      ...detail,
+      id,
+      name: "\x1b[31mDigest\x1b[0m",
+      runtime_target_kind: "preview_branch",
+      runtime_target: { kind: "preview_branch", branch_id: projectId, environment_id: null },
+    }], { id: id.toUpperCase() });
+    assertEquals(result.requests, [`GET ${schedulesUrl}/${id}`]);
+    assertEquals(result.output[0], `Digest (${id})`);
+    assertEquals(result.output[3], `Runtime target: preview_branch ${projectId}`);
+  });
+
+  it("resolves a source ID and returns the original schedule in the JSON envelope", async () => {
+    const schedule = { ...detail, status: "deleting", extra: { retained: true } };
+    const result = await statusCommand("get", [
+      { data: [schedule], page_info: { next: null } },
+      schedule,
+    ], { json: true });
+    assertEquals(result.requests, [lookup, `GET ${schedulesUrl}/${scheduleId}`]);
+    assertEquals(result.output.map((line) => JSON.parse(line)), [{
+      success: true,
+      command: "schedule",
+      data: schedule,
+    }]);
+  });
+
+  it("reports missing schedules for empty lookups and detail 404s", async () => {
+    const page = { data: [stored], page_info: { next: null } };
+    for (
+      const [id, responses] of [
+        ["weekday-digest", [{ data: [], page_info: { next: null } }]],
+        ["weekday-digest", [page, jsonResponse({}, 404)]],
+        [scheduleId, [jsonResponse({}, 404)]],
+      ] as const
+    ) {
+      const error = await assertRejects(
+        () => statusCommand("get", [...responses], { id }),
+        VeryfrontError,
+        `Schedule "${id}" not found`,
+      );
+      assertInstanceOf(error, VeryfrontError);
+      assertEquals(error.slug, "resource-not-found");
+    }
+  });
+
+  it("keeps a detail refusal distinct from a missing schedule", async () => {
+    await assertRejects(
+      () =>
+        statusCommand("get", [jsonResponse({ detail: "Access denied" }, 403)], { id: scheduleId }),
+      Error,
+      "Access denied",
+    );
+  });
+
+  it("rejects malformed or mismatched schedule details", async () => {
+    for (
+      const response of [null, new Response("{"), { ...detail, id: projectId }, {
+        ...detail,
+        health_status: null,
+      }]
+    ) {
+      await assertRejects(
+        () => statusCommand("get", [response], { id: scheduleId }),
+        VeryfrontError,
+        `Could not read schedule "${scheduleId}".`,
+      );
+    }
+  });
 
   it("prints one line per recent scheduled run without following the next page", async () => {
     const result = await statusCommand("runs", [
@@ -551,7 +652,7 @@ describe("schedule command", () => {
   });
 
   it("refuses a cursor outside the runs action", async () => {
-    for (const action of ["list", "run", "activate", "pause", "resume", "delete"]) {
+    for (const action of ["list", "get", "run", "activate", "pause", "resume", "delete"]) {
       await assertRejects(
         () => statusCommand(action, [], { cursor: "next-page" }),
         Error,
@@ -799,7 +900,7 @@ describe("schedule command", () => {
   });
 
   it("requires a single schedule id for stored schedule commands", async () => {
-    for (const action of ["pause", "resume", "runs", "delete"]) {
+    for (const action of ["get", "pause", "resume", "runs", "delete"]) {
       for (
         const args of [
           { _: ["schedule", action] },
@@ -823,7 +924,7 @@ describe("schedule command", () => {
   it("lists stored schedule commands in schedule help", () => {
     assertEquals(
       scheduleHelp.usage,
-      "veryfront schedule <list|run|runs|activate|pause|resume|delete> [options]",
+      "veryfront schedule <list|get|run|runs|activate|pause|resume|delete> [options]",
     );
   });
 
