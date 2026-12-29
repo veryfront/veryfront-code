@@ -1,8 +1,8 @@
 /**
  * Warns a developer about page and layout code that has no effect.
  *
- * Each file is checked once per release and process, and only the log changes: a check
- * never delays, changes or fails a render.
+ * Each file is checked once per release and process. Preview interactivity checks
+ * run again when source changes. Checks never change or fail a render.
  *
  * @module rendering/orchestrator/unsupported-authoring
  */
@@ -14,6 +14,7 @@ import type { FileSystemAdapter } from "#veryfront/platform/adapters/base.ts";
 import { extractExportNames } from "#veryfront/rendering/rsc/export-extractor.ts";
 import { hasUseClientDirective, isAppRouterPath } from "#veryfront/rendering/rsc/page-island.ts";
 import { rendererLogger as logger } from "#veryfront/utils";
+import { fnv1aHash } from "#veryfront/utils/hash-utils.ts";
 import { relative } from "#veryfront/compat/path/index.ts";
 
 /** Bounds the memory: beyond this many checks, the oldest is forgotten. */
@@ -158,7 +159,14 @@ async function checkFile(
   const mayExportMetadata = checks.metadata && /\b(?:metadata|generateMetadata)\b/.test(source);
   const mayProvide = checks.provider && source.includes("Provider") &&
     !hasUseClientDirective(source, file.path);
-  const mayInteract = checks.interactivity && !hasUseClientDirective(source, file.path);
+  const mayInteract = checks.interactivity && !hasUseClientDirective(source, file.path) &&
+    isFirst(
+      "interactivity",
+      input.projectId,
+      input.releaseId ?? "",
+      file.path,
+      input.releaseId ? "" : fnv1aHash(source),
+    );
   if (!mayExportMetadata && !mayProvide && !mayInteract) return;
 
   await ensureDefaultParserContracts();
@@ -175,7 +183,7 @@ async function checkFile(
   }
   if (mayInteract && await hasInteractivity(source, file.path)) {
     warn(
-      `Interactivity in ${name} does not run in the browser. Add "use client" at the start of this file, or move the interactive part to a component that starts with "use client".`,
+      `Interactivity in ${name} does not run in the browser. Add "use client" at the start of this page. To use smaller client components instead, enable experimental.rsc.`,
       { file: name },
     );
   }
@@ -208,8 +216,7 @@ export async function warnAboutUnsupportedAuthoring(
     if (!/\.[jt]sx?$/.test(file.path)) continue;
     const checks = {
       interactivity: file.isPage === true && !input.isLocalProject && !input.serverComponents &&
-        isAppRouterPath(file.path, input.projectDir, input.appDir ?? "app") &&
-        isFirst("interactivity", ...scope, file.path),
+        isAppRouterPath(file.path, input.projectDir, input.appDir ?? "app"),
       metadata: isFirst("metadata", ...scope, file.path),
       provider: file.staysOnServer === true && isFirst("provider", ...scope, file.path),
     };

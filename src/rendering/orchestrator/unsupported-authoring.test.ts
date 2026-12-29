@@ -95,7 +95,19 @@ export default function Plain() {
     await check({ path: "/project/app/plain.tsx", source, isPage: true });
     assertEquals(messages.length, 1);
     assertStringIncludes(messages[0]!, "app/plain.tsx");
-    assertStringIncludes(messages[0]!, '"use client"');
+    assertStringIncludes(messages[0]!, 'Add "use client" at the start of this page.');
+    assertEquals(messages[0]!.includes("move the interactive part"), false);
+  });
+
+  it("checks Preview edits at the same path and warns once for each source version", async () => {
+    const path = "/project/app/plain.tsx";
+    await check({ path, source: `export default () => <p>Static</p>;`, isPage: true });
+    const source = `export default () => <button onClick={handler}>Go</button>;`;
+    await check({ path, source, isPage: true });
+    await check({ path, source, isPage: true });
+    assertEquals(messages.length, 1);
+    await check({ path, source: `${source} // edited`, isPage: true });
+    assertEquals(messages.length, 2);
   });
 
   it("detects React hook aliases and namespace calls, and HTML handlers", async () => {
