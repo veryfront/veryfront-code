@@ -17,6 +17,9 @@ import { normalizeExtension } from "#veryfront/transforms/import-rewriter/url-bu
 import { inspectBrowserModuleBoundary } from "./browser-module-boundary.ts";
 import type { ResolveBrowserImportPattern } from "./browser-module-computed-imports.ts";
 
+/** A bounded discovery read succeeded, but its bytes are not script text. */
+export class BrowserModuleEncodingError extends TypeError {}
+
 function matchesPattern(parts: string[], specifier: string): boolean {
   const prefix = parts[0];
   if (prefix === undefined || !specifier.startsWith(prefix)) return false;
@@ -51,20 +54,45 @@ async function* directoryEntries(
   }
 }
 
-async function* listScripts(
+async function isProjectDirectory(
   root: string,
   projectDir: string,
   adapter: RuntimeAdapter,
   chargeProbe: () => void,
+): Promise<boolean> {
+  // Check each component of the fixed prefix before listing it. A symlink
+  // there would bypass the checks on entries discovered during recursion.
+  let parent = normalizePath(projectDir);
+  for (const segment of root.slice(parent.length).split("/").filter(Boolean)) {
+    let found = false;
+    for await (const entry of directoryEntries(parent, adapter, chargeProbe)) {
+      if (entry.name !== segment) continue;
+      if (!entry.isDirectory || ignoredEntry(entry)) return false;
+      found = true;
+      break;
+    }
+    if (!found) return false;
+    parent = normalizePath(joinPath(parent, segment));
+  }
+  return true;
+}
+
+async function* listFiles(
+  root: string,
+  projectDir: string,
+  adapter: RuntimeAdapter,
+  chargeProbe: () => void,
+  recursive: boolean,
 ): AsyncGenerator<string> {
+  if (!await isProjectDirectory(root, projectDir, adapter, chargeProbe)) return;
   const directories = [root];
   while (directories.length) {
     const directory = directories.pop()!;
     for await (const entry of directoryEntries(directory, adapter, chargeProbe)) {
       const path = normalizePath(joinPath(directory, entry.name));
       if (ignoredEntry(entry) || !isWithinDirectory(projectDir, path)) continue;
-      if (entry.isDirectory) directories.push(path);
-      if (entry.isFile && /\.(?:[cm]?[jt]sx?)$/.test(path)) yield path;
+      if (recursive && entry.isDirectory) directories.push(path);
+      if (entry.isFile) yield path;
     }
   }
 }
@@ -74,22 +102,41 @@ async function admittedTarget(
   projectDir: string,
   readSource: (path: string) => Promise<string>,
   config?: VeryfrontConfig,
+  deferServerOnly = false,
 ): Promise<boolean> {
   const policy = classifyBrowserModuleAbsoluteSourcePath(path, projectDir, {
     config,
     rscEnabled: isRSCEnabled(config),
   });
   if (policy.protectionReason || NEVER_BROWSER_FILE.test(relative(projectDir, path))) return false;
+  if (!/\.(?:[cm]?[jt]sx?)$/i.test(path)) return true;
   const source = await readSource(path);
   if (utf8ByteLength(source, MAX_SERVABLE_MODULE_SOURCE_BYTES) > MAX_SERVABLE_MODULE_SOURCE_BYTES) {
     return false;
   }
   // These are dependencies of an admitted browser entry. Like static imports,
   // they inherit its client boundary; server-only restrictions still apply.
-  return !await inspectBrowserModuleBoundary(source, path);
+  const violation = await inspectBrowserModuleBoundary(source, path);
+  return !violation || (deferServerOnly && violation.kind !== "parse-error");
 }
 
-/** Resolve script patterns through the same bounded reader as static browser imports. */
+async function isScriptTarget(
+  path: string,
+  readSource: (path: string) => Promise<string>,
+): Promise<boolean> {
+  if (/\.(?:[cm]?[jt]sx?)$/.test(path)) return true;
+  if (/\.[^/]+$/.test(path)) return false;
+  let source: string;
+  try {
+    source = await readSource(path);
+  } catch (error) {
+    if (error instanceof BrowserModuleEncodingError) return false;
+    throw error;
+  }
+  return (await inspectBrowserModuleBoundary(source, path))?.kind !== "parse-error";
+}
+
+/** Resolve browser patterns through the same bounded reader as static browser imports. */
 export function createBrowserImportPatternResolver(
   filePath: string,
   projectDir: string,
@@ -97,22 +144,28 @@ export function createBrowserImportPatternResolver(
   readSource: (path: string) => Promise<string>,
   chargeProbe: () => void,
   config?: VeryfrontConfig,
+  deferServerOnly = false,
 ): ResolveBrowserImportPattern {
-  return async (parts) => {
+  return async (parts, exact = false) => {
     const prefix = parts[0];
     if (prefix === undefined || parts.length < 2) return [];
-    const root = normalizePath(
-      joinPath(getDirectory(filePath), prefix.slice(0, prefix.lastIndexOf("/") + 1)),
-    );
+    const folder = prefix.slice(0, prefix.lastIndexOf("/") + 1);
+    const root = normalizePath(joinPath(getDirectory(filePath), folder));
     if (!isWithinDirectory(projectDir, root)) return [];
     const targets = new Map<string, string>();
-    for await (const path of listScripts(root, projectDir, adapter, chargeProbe)) {
-      let specifier = relative(getDirectory(filePath), path).replaceAll("\\", "/");
-      if (!specifier.startsWith(".")) specifier = "./" + specifier;
-      const address = matchesPattern(parts, specifier) ? specifier : normalizeExtension(specifier);
+    // A wildcard within a filename only matches that directory.
+    const recursive = !exact || prefix === folder ||
+      parts.slice(1).some((part) => part.includes("/"));
+    for await (const path of listFiles(root, projectDir, adapter, chargeProbe, recursive)) {
+      const name = relative(root, path).replaceAll("\\", "/");
+      const specifier = folder + name;
+      const address = exact || matchesPattern(parts, specifier)
+        ? specifier
+        : normalizeExtension(specifier);
       if (
         !matchesPattern(parts, address) ||
-        !await admittedTarget(path, projectDir, readSource, config)
+        (!exact && !await isScriptTarget(path, readSource)) ||
+        !await admittedTarget(path, projectDir, readSource, config, deferServerOnly)
       ) continue;
       // Prefer a file whose authored extension matches the address.
       if (!targets.has(address) || address === specifier) targets.set(address, specifier);

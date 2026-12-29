@@ -789,10 +789,12 @@ export default "import server-only";`,
           .filter(({ path }) => path === font),
         [{ path: font, byteLength: 100_000, bytes: true }],
       );
-      // Computed match sets are rebuilt so new files can join them.
-      assertEquals(bundle.computedPatterns, true);
+      assertEquals(await validateBrowserModuleBundle(bundle, options), true);
+      await Deno.writeFile(`${projectDir}/fonts/new.bin`, content);
       assertEquals(await validateBrowserModuleBundle(bundle, options), false);
-      // Check the recorded byte dependencies independently of match-set invalidation.
+      await Deno.remove(`${projectDir}/fonts/new.bin`);
+      assertEquals(await validateBrowserModuleBundle(bundle, options), true);
+      // Exercise byte-content validation separately from pattern invalidation.
       const byteSnapshot = { ...bundle, computedPatterns: false };
       assertEquals(await validateBrowserModuleBundle(byteSnapshot, options), true);
       // Each of the two files fits into the smaller limit, but not both.

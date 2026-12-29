@@ -6,9 +6,26 @@ versions are listed at
 
 ## Unreleased
 
-## 0.1.1296 - 2026-12-29
+## 0.1.1297 - 2026-12-29
 
 ### Breaking
+
+#### Task and direct tool schemas fail invalid runs
+
+A task with invalid legacy config input now fails before `run()` with
+`INPUT_VALIDATION_FAILED`. Invalid task and direct tool output fails with
+`OUTPUT_VALIDATION_FAILED` and no returned output. A declared schema that no
+validator can compile fails closed with `error.detail.reason` set to
+`schema_uncompilable`. Validation errors are returned in `error.detail` instead
+of `metadata.schema_violation`. Schema-less tasks keep their existing behavior.
+
+Handle `OUTPUT_VALIDATION_FAILED` when matching `TaskRunResult.errorCode`,
+including in exhaustive switches. Correct invalid task output and legacy config
+before upgrading.
+
+Affected exports
+
+- `./task#TaskRunResult changed`
 
 #### Include the total in environment list fixtures
 
@@ -587,6 +604,12 @@ Affected exports
 - `./workflow no-longer-stable`
 
 ### Fixed
+
+#### Use 0.1.1297 instead of 0.1.1296
+
+Version 0.1.1296 is incomplete: its `@veryfront/ext-*` packages are on npm, but
+the matching `veryfront` package is not. If you installed an extension package
+at 0.1.1296, install `veryfront` and the extension at 0.1.1297.
 
 #### Integration flag guidance
 

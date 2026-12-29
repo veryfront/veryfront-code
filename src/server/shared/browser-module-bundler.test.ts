@@ -5,7 +5,12 @@ import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { wrapFSAdapter } from "#veryfront/platform/adapters/fs/wrapper.ts";
 import type { FSAdapter } from "#veryfront/platform/adapters/fs/veryfront/types.ts";
 import { snapshotVeryfrontError } from "#veryfront/errors/types.ts";
-import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import {
+  assertEquals,
+  assertInstanceOf,
+  assertRejects,
+  assertStringIncludes,
+} from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { register, tryResolve, unregister } from "#veryfront/extensions/contracts.ts";
 import type { Bundler } from "#veryfront/extensions/bundler/bundler.ts";
@@ -337,6 +342,29 @@ describe(
         if (previous) register("Bundler", previous);
         else unregister("Bundler");
       }
+    });
+
+    it("names the client importing a marked dependency", async () => {
+      const projectDir = "/project";
+      const entryPath = `${projectDir}/app/page.tsx`;
+      const adapter = createMockAdapter();
+      adapter.fs.files.set(
+        entryPath,
+        '"use client"; import { text } from "../lib/info.ts"; export default () => text;',
+      );
+      adapter.fs.files.set(
+        `${projectDir}/lib/info.ts`,
+        'import "server-only"; export const text = "fixture-value";',
+      );
+      const error = await assertRejects(
+        () => bundleBrowserModule(entryPath, { adapter, projectDir }),
+        Error,
+        "server-only",
+      );
+      assertInstanceOf(error, Error);
+      assertStringIncludes(error.message, "app/page.tsx");
+      assertEquals(error.message.includes(projectDir), false);
+      assertEquals(error.message.includes("fixture-value"), false);
     });
 
     it("rejects a browser entry containing a function-local server action", async () => {

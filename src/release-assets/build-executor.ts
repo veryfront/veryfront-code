@@ -3497,9 +3497,11 @@ async function runBuildInner(
       : null;
     if (sourceBoundaryViolation) {
       pushGap(moduleGaps, `module-boundary-failed:${logicalPath}`);
+      const error = describeBrowserModuleBoundaryViolation(sourceBoundaryViolation);
+      recordFailureReason(failureReasons, logicalPath, error);
       logger.warn("Browser module boundary rejected during release asset build", {
         path: logicalPath,
-        error: describeBrowserModuleBoundaryViolation(sourceBoundaryViolation),
+        error,
       });
       return [];
     }
@@ -3535,9 +3537,11 @@ async function runBuildInner(
       : null;
     if (transformedBoundaryViolation) {
       pushGap(moduleGaps, `module-boundary-failed:${logicalPath}`);
+      const error = describeBrowserModuleBoundaryViolation(transformedBoundaryViolation);
+      recordFailureReason(failureReasons, logicalPath, error);
       logger.warn("Browser module boundary rejected during release asset build", {
         path: logicalPath,
-        error: describeBrowserModuleBoundaryViolation(transformedBoundaryViolation),
+        error,
       });
       return [];
     }

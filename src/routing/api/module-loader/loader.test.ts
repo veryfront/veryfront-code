@@ -4333,6 +4333,21 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
     );
   });
 
+  it("loads a local JavaScript route with a server-only helper", async () => {
+    const projectDir = await makeTempDir();
+    const modulePath = join(projectDir, "route.js");
+    await fs.writeTextFile(
+      join(projectDir, "helper.js"),
+      `import "server-only"; export const greeting = "hello";`,
+    );
+    await fs.writeTextFile(
+      modulePath,
+      `import { greeting } from "./helper.js"; export const GET = () => new Response(greeting);`,
+    );
+    const route = await loadHandlerModule({ projectDir, modulePath, adapter, config: undefined });
+    assertEquals(await getText(route), "hello");
+  });
+
   denoIt("serves an edited helper of a directly loaded route on reload", async () => {
     // A route with only static local imports loads directly and shares its
     // helper's module instance with other routes. Deno keys that helper by its
