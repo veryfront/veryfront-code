@@ -1955,10 +1955,6 @@ export class AgentStreamHandler extends BaseHandler {
           claims: verifiedClaims,
         })
         : undefined;
-      if (detachedExecution && nativeRecovery) {
-        const accepted = await readAcceptedDetachedExecution(detachedExecution);
-        if (accepted) return this.respond(applyBuilderHeaders(accepted, builder.headers));
-      }
       if (detached && (payload.sourceProject || payload.managedRecoveryAdmission)) {
         throw new ControlPlaneRequestError(
           400,
@@ -2035,6 +2031,12 @@ export class AgentStreamHandler extends BaseHandler {
         ? createEventWriter(projectEventPersistence)
         : undefined;
       assertNamedSourceCredential(payload, apiAuthToken);
+      // Exact retries still need verified ingress and terminal authority. Return
+      // the original acceptance before repeating admission or loading source.
+      if (detachedExecution) {
+        const accepted = await readAcceptedDetachedExecution(detachedExecution);
+        if (accepted) return this.respond(applyBuilderHeaders(accepted, builder.headers));
+      }
       // Protocol version 2: consume the single-use dispatch admission while the
       // event cursor still equals the API's acknowledged position, before any
       // discovery, tool or model call.

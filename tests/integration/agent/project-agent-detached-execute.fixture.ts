@@ -150,19 +150,21 @@ try {
   if (rejected.status !== 401 || discoveryCount() !== 0) {
     throw new Error("Invalid terminal authority reached normal discovery");
   }
-  const response = await fetch(
-    `http://127.0.0.1:${server.addr.port}/api/control-plane/runs/run_1/execute`,
-    {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "x-veryfront-control-plane-jws": data.jws,
-        "X-Veryfront-Run-Terminal-Token": data.terminalToken,
-        "X-Veryfront-Run-Event-Token": "test-event-writer",
+  const dispatch = (token: string) =>
+    fetch(
+      `http://127.0.0.1:${server.addr.port}/api/control-plane/runs/run_1/execute`,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-veryfront-control-plane-jws": data.jws,
+          "X-Veryfront-Run-Terminal-Token": token,
+          "X-Veryfront-Run-Event-Token": "test-event-writer",
+        },
+        body: data.body,
       },
-      body: data.body,
-    },
-  );
+    );
+  const response = await dispatch(data.terminalToken);
   const ack = await response.json();
   if (data.interruptPublication) {
     resume.resolve();
@@ -180,6 +182,17 @@ try {
       throw new Error(`Native handler returned ${response.status}: ${JSON.stringify(ack)}`);
     }
     await done;
+    const invalidRetry = await dispatch("invalid.signature.value");
+    await invalidRetry.text();
+    if (invalidRetry.status !== 401) throw new Error("Unverified retry received acceptance");
+    const retry = await dispatch(data.terminalToken);
+    const repeated = await retry.json();
+    if (
+      retry.status !== 202 || JSON.stringify(repeated) !== JSON.stringify(ack) ||
+      discoveryCalls !== 1
+    ) {
+      throw new Error("Accepted retry repeated discovery or lost its acknowledgement");
+    }
     // Wait for private lifecycle cleanup after the callback response has returned.
     await new Promise((resolve) => setTimeout(resolve, 20));
     console.log(
