@@ -679,6 +679,48 @@ describe("schedule command", () => {
     ]);
   });
 
+  it("shows the pause reason and the last failure when Veryfront reports them", async () => {
+    const result = await statusCommand("get", [{
+      ...detail,
+      status: "paused",
+      next_run_at: null,
+      paused_reason: "Too many failures",
+      last_failure_at: "2026-12-29T07:00:00.000Z",
+      last_failure_code: "RUN_TIMEOUT",
+      last_successful_at: "2026-12-28T07:00:00.000Z",
+    }], { id: scheduleId });
+    assertEquals(result.output.slice(-2), [
+      "Paused: Too many failures",
+      "Last failure: 2026-12-29T07:00:00.000Z RUN_TIMEOUT",
+    ]);
+  });
+
+  it("omits the failure when a later run succeeded and the code when absent", async () => {
+    const failure = {
+      ...detail,
+      last_failure_at: "2026-12-29T07:00:00.000Z",
+      last_failure_code: null,
+    };
+    const noCode = await statusCommand("get", [failure], { id: scheduleId });
+    assertEquals(noCode.output.slice(-1), ["Last failure: 2026-12-29T07:00:00.000Z"]);
+    const healed = await statusCommand("get", [{
+      ...failure,
+      paused_reason: "  ",
+      last_successful_at: "2026-12-29T08:00:00.000Z",
+    }], { id: scheduleId });
+    assertEquals(healed.output.some((l) => /^(Paused|Last failure):/.test(l)), false);
+  });
+
+  it("prints neither line for a healthy schedule", async () => {
+    const result = await statusCommand("get", [{
+      ...detail,
+      paused_reason: null,
+      last_failure_at: null,
+      last_failure_code: null,
+    }], { id: scheduleId });
+    assertEquals(result.output.length, 8);
+  });
+
   it("shows a paused schedule with no next run", async () => {
     const result = await statusCommand("get", [{
       ...detail,
