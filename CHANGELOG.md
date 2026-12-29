@@ -110,6 +110,7 @@ private and `"false"` for public environments. Existing calls need no changes.
 
 Affected exports
 
+- `src/api/contract/api.generated#components changed`
 - `src/api/contract/api.generated#operations changed`
 - `./api/agents#createAgentsApi changed`
 - `./api/execution#createExecutionApi changed`
