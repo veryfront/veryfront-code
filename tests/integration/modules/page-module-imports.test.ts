@@ -785,8 +785,6 @@ export default "import server-only";`,
           ["import(`./texts/in${name}`)", true],
           ["require(`../full/other/${name}.txt`)", false],
           ["import(`./${name}.txt`)", true],
-          ["(require as any)(`./texts/${name}.txt`)", false],
-          ["require!(`../full/other/${name}.txt`)", false],
         ] as const
       ) {
         const inEntry: string[] = [];
@@ -820,6 +818,33 @@ export default "import server-only";`,
       }
     } finally {
       await Deno.remove(root, { recursive: true });
+    }
+  });
+
+  it("finds no files for a stored project in the folder that the process runs in", async () => {
+    const projectDir = "/project";
+    for (const form of ["(require as any)", "require!"]) {
+      const adapter = createMockAdapter();
+      Object.assign(adapter.fs, {
+        isVeryfrontAdapter: () => true,
+        isMultiProjectMode: () => true,
+        getUnderlyingAdapter: () => adapter.fs,
+        getAdapterType: () => "MultiProjectFSAdapter",
+      });
+      const path = "./tests/integration/modules/page-${name}.test.ts";
+      adapter.fs.files.set(
+        `${projectDir}/Entry.tsx`,
+        `"use client"; export const load = (name: string) => ${form}(\`${path}\`);`,
+      );
+      adapter.fs.files.set(`${projectDir}/Page.tsx`, `export { load } from "./Entry.tsx";`);
+      for (const page of ["Entry", "Page"]) {
+        const answer = await bundleBrowserModuleWithMetadata(`${projectDir}/${page}.tsx`, {
+          adapter,
+          projectDir,
+        }).then(({ source }) => source, (error) => String(error));
+        assertStringIncludes(answer, "Could not resolve require(", `${form} ${page}`);
+        assert(!answer.includes("page-module-imports"), answer);
+      }
     }
   });
 
