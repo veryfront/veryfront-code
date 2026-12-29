@@ -5,9 +5,9 @@ export const envHelp: CommandHelp = {
   name: "env",
   category: "deploy",
   description:
-    "Create, list or rename environments, check, set or rename variables, or mint a short-lived token",
+    "Create, list, rename or delete environments, manage variables, or mint a short-lived token",
   usage:
-    "veryfront env <create|list|token|vars> [options] | veryfront env rename <name> <new-name> [options] | veryfront env vars rename <KEY> <NEW_KEY> --env <name> [options]",
+    "veryfront env <create|list|token|vars> [options] | veryfront env delete <name> [options] | veryfront env rename <name> <new-name> [options] | veryfront env vars rename <KEY> <NEW_KEY> --env <name> [options]",
   subcommands: ENV_SUBCOMMANDS,
   nestedSubcommands: { vars: ["set", "rename"] },
   options: [
@@ -59,6 +59,11 @@ export const envHelp: CommandHelp = {
       description: "Project directory (default: current directory)",
     },
     {
+      flag: "-y, --yes",
+      subcommands: ["delete"],
+      description: "Confirm environment deletion without a prompt (delete only)",
+    },
+    {
       flag: "-j, --json",
       description: "Output a machine-readable JSON envelope",
     },
@@ -66,6 +71,8 @@ export const envHelp: CommandHelp = {
   examples: [
     "veryfront env create preview",
     "veryfront env rename qa qa-2",
+    "veryfront env delete preview-2 --yes",
+    "veryfront env delete preview-2 --project my-app --yes --json",
     "veryfront env list",
     "veryfront env list --name preview",
     "veryfront env list --search prev",
@@ -92,6 +99,9 @@ export const envHelp: CommandHelp = {
     "Renaming preview, staging or production stops the matching hosted URLs from resolving",
     "Update --env <name> references in scripts after a rename",
     "Requires VERYFRONT_API_KEY or an authenticated Veryfront login",
+    "Delete takes an exact environment name: veryfront env delete <name> [--project <ref>] [--yes] [--json]",
+    "Delete removes the environment and its deployments, domains and variables. Confirm the prompt or pass --yes; non-interactive and JSON use require --yes",
+    "The API refuses deletion of the last environment or an environment whose assignment changed or dedicated server retirement is pending",
     "Search requires a server that supports the environment search parameter; matching domains can be omitted from the response",
     "Sort requires a server that supports environment sort parameters; name sorts ascending and updated sorts newest first",
     "Search is a nonempty literal substring of the name or an attached domain; --search and --name intersect",

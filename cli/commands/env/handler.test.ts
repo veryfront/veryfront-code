@@ -114,7 +114,7 @@ describe("handleEnvCommand", () => {
       assertEquals(error.exitCode, 2);
       assertEquals(
         error.detail,
-        `Unknown env subcommand: ${subcommand}. ${suggestion}Usage: veryfront env create <name> | veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env vars set|rename ... | veryfront env rename <name> <new-name>`,
+        `Unknown env subcommand: ${subcommand}. ${suggestion}Usage: veryfront env create <name> | veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env vars set|rename ... | veryfront env delete <name> | veryfront env rename <name> <new-name>`,
       );
     });
   }
@@ -127,7 +127,7 @@ describe("handleEnvCommand", () => {
     assertStringIncludes(String(error), "Environment subcommand is required");
     assertStringIncludes(
       String(error),
-      "Usage: veryfront env create <name> | veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env vars set|rename ... | veryfront env rename <name> <new-name>",
+      "Usage: veryfront env create <name> | veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env vars set|rename ... | veryfront env delete <name> | veryfront env rename <name> <new-name>",
     );
     assertEquals((error as { exitCode?: number }).exitCode, 2);
   });

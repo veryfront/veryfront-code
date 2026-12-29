@@ -38,6 +38,27 @@ describe("Completions Command", () => {
       );
     });
 
+    it("completes --dir paths declared with a short alias in bash", () => {
+      const branch = /integration\)(.*?) ;;/s.exec(generateBashCompletions())?.[1] ?? "";
+      const action = branch.split('if [[ "${COMP_WORDS[COMP_CWORD-1]}" == --dir ]]; then')[1]
+        ?.split("fi\n")[0] ?? "";
+      assertStringIncludes(action, 'compgen -f -- "${cur}"');
+      assertStringIncludes(action, 'COMPREPLY+=("$file")');
+      assertStringIncludes(action, "return");
+    });
+
+    it("declares a file action for --dir in zsh", () => {
+      const branch = /integration\)(.*?) ;;/s.exec(generateZshCompletions())?.[1] ?? "";
+      assertMatch(branch, /--dir\[[^\]\n]*\]:dir:_files/);
+    });
+
+    it("requires a file argument for --dir and preserves its fish alias", () => {
+      assertStringIncludes(
+        generateFishCompletions(),
+        "-n '__fish_seen_subcommand_from integration' -l 'dir' -s 'd' -r -F",
+      );
+    });
+
     it("derives file completion from the path placeholder", () => {
       const option = integrationHelp.options!.find((option) =>
         option.flag === "--args-file <path>"
@@ -219,7 +240,7 @@ describe("Completions Command", () => {
     it("offers no declared values after free-form env flags", () => {
       const bash = /\n {4}env\)(.*?) ;;/s.exec(generateBashCompletions())?.[1] ?? "";
       const zsh = /\n {8}env\)(.*?) ;;/s.exec(generateZshCompletions())?.[1] ?? "";
-      for (const flag of ["env", "environment", "keys", "search", "name", "project", "dir"]) {
+      for (const flag of ["env", "environment", "keys", "search", "name", "project"]) {
         assertEquals(bash.includes(`== --${flag} ]]`), false, flag);
         assertMatch(zsh, new RegExp(`\\$'--${flag}\\[[^\\]\\n]*\\]'`));
         assertEquals(envFishLine(flag).includes(" -r"), false, flag);
@@ -234,11 +255,11 @@ describe("Completions Command", () => {
       assertEquals(generateFishCompletions().includes("-l 'account' -r"), false);
     });
 
-    it("reads sort candidates from the env help declaration in every shell", () => {
+    it("reads scoped sort candidates with a short alias in every shell", () => {
       const option = envHelp.options!.find((option) => option.flag.startsWith("--sort "))!;
       const original = option.flag;
       try {
-        option.flag = "--sort <oldest|newest>";
+        option.flag = "-s, --sort <oldest|newest>";
         for (
           const generate of [
             generateBashCompletions,
@@ -370,10 +391,10 @@ describe("Completions Command", () => {
   });
 
   describe("generateBashCompletions", () => {
-    it("offers create, list, token, vars and rename only immediately after env alongside its flags", () => {
+    it("offers create, list, delete, token, vars and rename only immediately after env alongside its flags", () => {
       const branch = /env\)(.*?) ;;/s.exec(generateBashCompletions())?.[1] ?? "";
       assertStringIncludes(branch, "if [[ $COMP_CWORD -eq 2 ]]");
-      assertStringIncludes(branch, 'subcommands="create list token vars rename"');
+      assertStringIncludes(branch, 'subcommands="create list delete token vars rename"');
       assertStringIncludes(branch, 'compgen -W "$subcommands --env');
       assertStringIncludes(branch, "--search");
       assertStringIncludes(branch, "--private");
@@ -450,10 +471,10 @@ describe("Completions Command", () => {
   });
 
   describe("generateZshCompletions", () => {
-    it("offers create, list, token, vars and rename only immediately after env alongside its flags", () => {
+    it("offers create, list, delete, token, vars and rename only immediately after env alongside its flags", () => {
       const branch = /env\)(.*?) ;;/s.exec(generateZshCompletions())?.[1] ?? "";
       assertStringIncludes(branch, "if (( CURRENT == 2 ))");
-      assertStringIncludes(branch, 'subcommands="create list token vars rename"');
+      assertStringIncludes(branch, 'subcommands="create list delete token vars rename"');
       assertStringIncludes(
         branch,
         `_arguments "1:subcommand:($subcommands)" "2:action:($actions)" '*:arg:()'`,
@@ -528,11 +549,11 @@ describe("Completions Command", () => {
   });
 
   describe("generateFishCompletions", () => {
-    it("offers create, list, token, vars and rename only immediately after env alongside its flags", () => {
+    it("offers create, list, delete, token, vars and rename only immediately after env alongside its flags", () => {
       const script = generateFishCompletions();
       assertStringIncludes(
         script,
-        "-n '__fish_seen_subcommand_from env; and test (count (commandline -opc)) -eq 2' -f -a 'create list token vars rename'",
+        "-n '__fish_seen_subcommand_from env; and test (count (commandline -opc)) -eq 2' -f -a 'create list delete token vars rename'",
       );
       assertStringIncludes(script, "-n '__fish_seen_subcommand_from env' -l 'env'");
       assertStringIncludes(script, "-n '__fish_seen_subcommand_from env' -l 'search'");
