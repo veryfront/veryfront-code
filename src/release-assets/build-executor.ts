@@ -3991,7 +3991,27 @@ async function runBuildInner(
   // many publishes the rest. Before this, a single unresolvable import failed
   // the whole manifest, and the renderer then 503'd every module on every
   // route because manifest admission had nothing to admit against.
-  const hasServeableRoute = Object.keys(routes).length > 0;
+  let hasServeableRoute = Object.keys(routes).length > 0;
+  if (!hasServeableRoute) {
+    // Named client pages are routed by the runtime rather than manifest.routes.
+    // Count only a fully finalized closure, just as for conventional pages.
+    for (const logicalPath of browserSeeds) {
+      if (getAppRouterRole(logicalPath, releaseConfig) !== "named") continue;
+      if (modules[logicalPath] === undefined) continue;
+      const closure = await collectRouteClosure(
+        [logicalPath],
+        transformedModules,
+        finalizedModulePaths,
+        knownPaths,
+        projectImportAliases,
+        serverModuleImports,
+      );
+      if (closure.gaps.length === 0) {
+        hasServeableRoute = true;
+        break;
+      }
+    }
+  }
   if (!hasServeableRoute) {
     for (const gap of moduleGaps) pushGap(gaps, gap);
     for (const routeGaps of droppedRoutes.values()) {

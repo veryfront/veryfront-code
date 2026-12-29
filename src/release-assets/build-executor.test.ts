@@ -464,12 +464,43 @@ describe("release asset build executor", () => {
         }, await tmp());
         assertEquals(result.success, true, result.error);
         const manifest = parseReleaseAssetManifest(rec.manifest);
+        assertExists(manifest);
         for (const path of ["open.tsx", "nested/index.tsx", "counter.client.tsx"]) {
           assertExists(manifest.modules[`${appRoot}/${path}`], path);
         }
         for (const path of ["closed.tsx", "_private/hidden.tsx", "open.test.tsx"]) {
           assertEquals(manifest.modules[`${appRoot}/${path}`], undefined, path);
         }
+      });
+    }
+  }
+
+  for (const rsc of [false, true]) {
+    for (const healthy of [false, true]) {
+      it(`isolates broken named pages with RSC ${rsc} and healthy page ${healthy}`, async () => {
+        const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
+        const files = [
+          { path: "app/bad.tsx", content: '"use client"; export default () => null;' },
+          ...(healthy
+            ? [{ path: "app/index.tsx", content: '"use client"; export default () => null;' }]
+            : []),
+        ];
+        const result = await runReleaseAssetBuild({
+          ...baseInput(makeClient(files, rec), (source, path) => {
+            if (path.endsWith("app/bad.tsx")) return Promise.reject(new Error("compile error"));
+            return Promise.resolve(source);
+          }),
+          loadConfig: releaseConfigLoader({ experimental: { rsc } }),
+        }, await tmp());
+        if (!healthy) {
+          assertCoverageFailure(result, rec, "module-transform-failed:app/bad.tsx");
+          return;
+        }
+        assertEquals(result.success, true, result.error);
+        const manifest = parseReleaseAssetManifest(rec.manifest);
+        assertExists(manifest);
+        assertExists(manifest.modules["app/index.tsx"]);
+        assertEquals(manifest.modules["app/bad.tsx"], undefined);
       });
     }
   }
