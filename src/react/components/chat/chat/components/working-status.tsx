@@ -34,7 +34,7 @@ export interface WorkingStatusProps {
 /** Render the turn's working status. */
 export function WorkingStatus({ phase, className }: WorkingStatusProps): React.JSX.Element {
   return (
-    <p role="status" className={cn("-mt-3 text-sm", className)}>
+    <p role="status" className={cn("text-sm", className)}>
       {phase === "waiting" && (
         <span className="vf-thinking">
           <Shimmer duration={1.5}>Thinking...</Shimmer>
@@ -54,6 +54,8 @@ const STEP_MARKERS = new Set(["step-start", "step-end"]);
 export interface WorkingStatusState {
   phase: WorkingStatusPhase;
   key: string;
+  /** The assistant message the status belongs under; absent before the turn's message exists. */
+  messageId?: string;
 }
 
 /** A number per message object: the stream hands over a new one on every update. */
@@ -116,6 +118,8 @@ export function getWorkingStatus(
   // Thinking until something shows: read what the transcript renders, not the
   // raw parts (runtime context, empty thoughts and step markers show nothing).
   const shown = groupPartsInOrder(parts);
-  if (shown.length === 0) return { phase: "waiting", key: `${turnId}-waiting` };
-  return { phase: "quiet", key: `${turnId}-${revisionOf(turn!)}` };
+  if (shown.length === 0) {
+    return { phase: "waiting", key: `${turnId}-waiting`, messageId: turn?.id };
+  }
+  return { phase: "quiet", key: `${turnId}-${revisionOf(turn!)}`, messageId: turn?.id };
 }

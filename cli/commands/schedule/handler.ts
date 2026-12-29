@@ -526,8 +526,18 @@ function parseRunStatuses(value: unknown): string[] {
   return [...new Set(statuses)];
 }
 
+function parseRunLimit(value: unknown): number | undefined {
+  if (value === undefined) return undefined;
+  const limit = typeof value === "string" || typeof value === "number" ? Number(value) : NaN;
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+    throw INVALID_ARGUMENT.create({ detail: "--limit must be a whole number from 1 to 100." });
+  }
+  return limit;
+}
+
 interface RunFilters {
   cursor?: string;
+  limit?: number;
   statuses: string[];
 }
 
@@ -546,6 +556,7 @@ async function showStoredScheduleRuns(
   });
   if (filters.cursor !== undefined) query.set("cursor", filters.cursor);
   for (const status of filters.statuses) query.append("status", status);
+  if (filters.limit !== undefined) query.set("limit", String(filters.limit));
   const page = await client.get<RunsOutput<"listProjectRuns">>(`${projectPath}/runs?${query}`);
   if (!getRunPage().safeParse(page).success) {
     throw API_CLIENT_ERROR.create({ detail: `Could not read the run history for "${id}".` });
@@ -667,6 +678,10 @@ export async function handleScheduleCommand(args: ParsedArgs): Promise<void> {
     throw INVALID_ARGUMENT.create({ detail: "--status is only supported by schedule runs." });
   }
 
+  if (args.limit !== undefined && opts.action !== "runs") {
+    throw INVALID_ARGUMENT.create({ detail: "--limit is only supported by schedule runs." });
+  }
+
   const update = {
     ...(opts.name === undefined ? {} : { name: opts.name }),
     ...(opts.cron === undefined ? {} : { schedule: opts.cron }),
@@ -747,7 +762,11 @@ export async function handleScheduleCommand(args: ParsedArgs): Promise<void> {
       opts.action,
       storedUuid ? { scheduleId: opts.id.toLowerCase() } : { sourceId: opts.id },
       args.yes === true || args.y === true,
-      { cursor: opts.cursor, statuses: parseRunStatuses(args.status) },
+      {
+        cursor: opts.cursor,
+        statuses: parseRunStatuses(args.status),
+        limit: parseRunLimit(args.limit),
+      },
     );
   }
 

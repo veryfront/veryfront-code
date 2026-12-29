@@ -52,6 +52,14 @@ describe("command-help", () => {
       assertStringIncludes(output, "non-interactive terminal");
     });
 
+    it("renders environment deletion examples and confirmation requirements", () => {
+      const output = captureConsoleLog(() => showCommandHelp("env"));
+      assertStringIncludes(output, "veryfront env delete preview-2 --yes");
+      assertStringIncludes(output, "veryfront env delete preview-2 --project my-app --yes --json");
+      assertStringIncludes(output, "deployments, domains and variables");
+      assertStringIncludes(output, "non-interactive and JSON use require --yes");
+    });
+
     it("shows how to set a variable from a flag or standard input", () => {
       const output = captureConsoleLog(() => showCommandHelp("env"));
       assertStringIncludes(output, "--value <value>");

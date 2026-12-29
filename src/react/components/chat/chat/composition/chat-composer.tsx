@@ -99,7 +99,7 @@ export function ChatInputExport(
       ref={ref}
       type="button"
       variant="icon-ghost"
-      size="icon-lg"
+      size="icon-default"
       on="card"
       onClick={(event) => onClick ? onClick(event, download) : download()}
       aria-label="Export conversation"

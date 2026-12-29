@@ -10,6 +10,7 @@
  */
 
 import { serverLogger } from "#veryfront/utils/logger/logger.ts";
+import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 import { unrefTimer } from "#veryfront/compat/process/lifecycle.ts";
 
 const logger = serverLogger.component("event-loop");
@@ -65,11 +66,17 @@ function defaultSchedule(tick: () => void, intervalMs: number): () => void {
 }
 
 function logStall(stall: EventLoopStall): void {
-  logger.error("Event loop stalled", {
-    lagMs: stall.lagMs,
-    inFlightCount: stall.inFlight.length,
-    inFlight: stall.inFlight,
-  });
+  runOutsideRequests(() =>
+    logger.error("Event loop stalled", {
+      lagMs: stall.lagMs,
+      inFlightCount: stall.inFlight.length,
+      inFlight: stall.inFlight.map(({ requestId, startTime, ageMs }) => ({
+        requestId,
+        startTime,
+        ageMs,
+      })),
+    })
+  );
 }
 
 export function createEventLoopStallDetector(

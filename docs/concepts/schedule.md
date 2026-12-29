@@ -183,9 +183,14 @@ veryfront schedule get daily-support-triage --json
 
 The command shows the cron expression, timezone, runtime target, concurrency
 policy, health, status, and next run time in UTC. The next run reads as `none`
-when the API reports no next fire, including for a paused schedule. With
-`--json`, `data` contains the complete schedule
-returned by the API. If the schedule is missing, the command exits with an error.
+when the API reports no next fire, including for a paused schedule.
+
+Both `get` and `update` show `Paused:` with the reason when Veryfront provides one.
+If the last failure occurred after the last successful run or no run has succeeded,
+`Last failure:` shows the failure time and the error code in parentheses when available.
+
+With `--json`, `data` contains the complete schedule returned by the API.
+If the schedule is missing, the command exits with an error.
 
 ## Update a stored schedule
 
@@ -222,6 +227,7 @@ recent agent, task, and workflow runs:
 ```sh
 veryfront schedule runs triage-new-cases
 veryfront schedule runs triage-new-cases --status failed,cancelled
+veryfront schedule runs triage-new-cases --limit 5
 veryfront schedule runs triage-new-cases --json
 ```
 
@@ -231,7 +237,8 @@ An unknown source ID exits with a readable error.
 
 Use `--status` to match any of `pending`, `running`, `waiting`, `completed`,
 `failed`, or `cancelled`. Repeat the flag or separate values with commas.
-Keep the same filter when you pass a cursor.
+Keep the same filter when you pass a cursor. Use `--limit <n>` to request
+1 to 100 runs per page (default 20). It works with `--status` and `--cursor`.
 
 With `--json`, `data` contains the project runs page unchanged, including
 `data` and `page_info.next`. Human output indicates when more runs are available.

@@ -316,6 +316,29 @@ describe("a layout that renders its own document", () => {
     assertEquals(flag(await render(page(), {}, { on: false })), undefined);
   });
 
+  it("leaves metadata styles and scripts in a complete document as they are with the setting off", async () => {
+    const html = await render(
+      `<!DOCTYPE html>${page()}`,
+      {
+        pageInfo: {
+          entity: {
+            path: "/project/pages/index.tsx",
+            frontmatter: {
+              styles: [{ content: ".x{}" }, { href: "/a.css" }],
+              scripts: [{ src: "/a.js" }, { content: "a()" }],
+            },
+          },
+        },
+        options: { nonce: "n" },
+      } as never,
+      { on: false },
+    );
+    for (const text of [".x{}</style>", "/a.css", "/a.js", "a()</script>"]) {
+      assertStringIncludes(html, text);
+    }
+    assertEquals(count(html, /<(?:style|link|script)[^>]*data-vf-shell-head[^>]*nonce/g), 0);
+  });
+
   it("keeps the CSP nonce on metadata styles that it moves next to the layout's tags", async () => {
     const styles = [{ content: "main{color:red}" }, { href: "/theme.css" }];
     const html = await render(page(), {

@@ -160,7 +160,7 @@ function AgentPickerTrigger(
       </button>
     )
     : (
-      <Pill className={cn("min-w-0 max-w-full", className)}>
+      <Pill on="card" className={cn("min-w-0 max-w-full", className)}>
         {content}
       </Pill>
     );

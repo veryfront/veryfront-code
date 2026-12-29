@@ -2,188 +2,196 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { parseCliArgs } from "#cli/shared/args";
+import { resetInteractiveMode, setNonInteractive } from "../../shared/interactive.ts";
 import { setJsonMode } from "../../shared/json-output.ts";
 import { handleEnvCommand } from "./handler.ts";
 
-function fixture(environments = [{ id: "env-9", name: "preview" }], failure?: Error) {
-  const calls: unknown[] = [];
+function fixture(options: {
+  environments?: { id: string; name: string }[];
+  status?: number;
+  detail?: string;
+  interactive?: boolean;
+  confirmed?: boolean;
+} = {}) {
+  const requests: { method: string; path: string; search: string }[] = [];
   const prompts: string[] = [];
-  return {
-    calls,
-    prompts,
-    deps: {
-      resolveConfig: () =>
-        Promise.resolve({
-          apiUrl: "https://control.example.test/api",
-          apiToken: "test-key",
-          projectSlug: "linked",
-        }),
-      isInteractive: () => false,
-      confirm: (message: string) => {
-        prompts.push(message);
-        return Promise.resolve(true);
-      },
-      createVariableClient: () => ({
-        get<T>(path: string, params?: Record<string, string>): Promise<T> {
-          calls.push({ path, params });
-          const page = params?.cursor
-            ? { data: environments.slice(1), page_info: { next: null } }
-            : {
-              data: environments.slice(0, 1),
-              page_info: { next: environments.length > 1 ? "next" : null },
-            };
-          return Promise.resolve(page as T);
-        },
-        delete<T>(path: string): Promise<T> {
-          calls.push({ method: "DELETE", path });
-          return failure ? Promise.reject(failure) : Promise.resolve({ ok: true } as T);
-        },
+  const dependencies = {
+    resolveConfig: () =>
+      Promise.resolve({
+        apiUrl: "https://control.example.test/api",
+        apiToken: "test-api-key",
+        projectId: "linked-id",
+        projectSlug: "linked-project",
       }),
+    isTerminal: () => options.interactive ?? false,
+    confirm: (message: string) => {
+      prompts.push(message);
+      return Promise.resolve(options.confirmed ?? true);
     },
+    createDeleteClient: () => ({
+      get<T>(path: string, params?: Record<string, string>): Promise<T> {
+        requests.push({
+          method: "GET",
+          path: `/api${path}`,
+          search: new URLSearchParams(params).toString(),
+        });
+        return Promise.resolve(
+          { data: options.environments ?? [{ id: "env-2", name: "preview-2" }] } as T,
+        );
+      },
+      delete<T>(path: string): Promise<T> {
+        requests.push({ method: "DELETE", path: `/api${path}`, search: "" });
+        if (options.detail) {
+          return Promise.reject(
+            Object.assign(new Error(options.detail), { status: options.status }),
+          );
+        }
+        return Promise.resolve({ id: "env-2" } as T);
+      },
+    }),
   };
-}
-const args = ["env", "vars", "delete", "LOG_LEVEL", "--env", "preview"];
-async function output(fn: () => Promise<void>) {
-  const lines: string[] = [];
-  const log = console.log;
-  console.log = (...values: unknown[]) => lines.push(values.map(String).join(" "));
-  try {
-    await fn();
-  } finally {
-    console.log = log;
+  async function run(flags: string[] = ["--yes"]) {
+    const output: string[] = [];
+    const original = console.log;
+    console.log = (...args: unknown[]) => output.push(args.map(String).join(" "));
+    try {
+      await handleEnvCommand(
+        parseCliArgs(["env", "delete", "preview-2", ...flags]),
+        dependencies,
+      );
+    } finally {
+      console.log = original;
+    }
+    return output;
   }
-  return lines;
+  return { requests, prompts, run };
 }
 
-describe("veryfront env vars delete", () => {
-  it("sends one DELETE and names the exact environment across pages", async () => {
-    const { deps, calls } = fixture([{ id: "wrong", name: "Preview" }, {
-      id: "env-9",
-      name: "preview",
-    }]);
-    const lines = await output(() =>
-      handleEnvCommand(parseCliArgs([...args, "--yes", "--project", "chosen"]), deps)
-    );
-    assertEquals(calls, [
-      { path: "/projects/chosen/environments", params: { limit: "100", name: "preview" } },
-      {
-        path: "/projects/chosen/environments",
-        params: { limit: "100", name: "preview", cursor: "next" },
-      },
-      { method: "DELETE", path: "/projects/chosen/environments/env-9/variables/LOG_LEVEL" },
-    ]);
-    assertEquals(lines, ['Deleted variable "LOG_LEVEL" from environment "preview".']);
+describe("veryfront env delete", () => {
+  it("resolves the exact name and sends one DELETE to the explicit project", async () => {
+    const test = fixture({
+      environments: [{ id: "wrong", name: "preview-20" }, { id: "env-2", name: "preview-2" }],
+    });
+    const output = await test.run(["--project", "chosen", "--yes"]);
+    assertEquals(test.requests.length, 2);
+    assertStringIncludes(test.requests[0]!.search, "name=preview-2");
+    assertEquals(test.requests[1], {
+      method: "DELETE",
+      path: "/api/projects/chosen/environments/env-2",
+      search: "",
+    });
+    assertStringIncludes(output.join(""), "preview-2");
+    assertStringIncludes(output.join(""), "env-2");
+    assertEquals(test.prompts, []);
   });
-  it("refuses non-interactive deletion before any request", async () => {
-    const { deps, calls } = fixture();
-    const error = await assertRejects(() => handleEnvCommand(parseCliArgs(args), deps));
-    assertStringIncludes(String(error), "--yes");
-    assertEquals(calls, []);
+  it("refuses noninteractive deletion before any request without --yes", async () => {
+    const test = fixture();
+    await assertRejects(() => test.run([]), Error, "Pass --yes to confirm environment deletion.");
+    assertEquals(test.requests, []);
   });
-  it("prompts interactively and cancellation sends no requests", async () => {
-    const { deps, calls, prompts } = fixture();
-    deps.isInteractive = () => true;
-    deps.confirm = (message) => {
-      prompts.push(message);
-      return Promise.resolve(false);
-    };
-    await output(() => handleEnvCommand(parseCliArgs(args), deps));
-    assertStringIncludes(prompts[0]!, "LOG_LEVEL");
-    assertStringIncludes(prompts[0]!, "preview");
-    assertEquals(calls, []);
+  it("refuses explicitly noninteractive deletion in a terminal before lookup", async () => {
+    const test = fixture({ interactive: true });
+    setNonInteractive(true);
+    try {
+      await assertRejects(() => test.run([]), Error, "Pass --yes");
+      assertEquals(test.requests, []);
+      assertEquals(test.prompts, []);
+    } finally {
+      resetInteractiveMode();
+    }
+  });
+  it("encodes project and environment path segments", async () => {
+    const test = fixture({ environments: [{ id: "env/a#b", name: "preview-2" }] });
+    await test.run(["--project", "chosen/a#b", "--yes"]);
+    assertEquals(test.requests[0]!.path, "/api/projects/chosen%2Fa%23b/environments");
+    assertEquals(test.requests[1]!.path, "/api/projects/chosen%2Fa%23b/environments/env%2Fa%23b");
+  });
+  it("asks about dependent resources and cancels without sending DELETE", async () => {
+    const test = fixture({ interactive: true, confirmed: false });
+    await test.run([]);
+    assertEquals(test.requests.filter((r) => r.method === "DELETE"), []);
+    assertStringIncludes(test.prompts.join(""), "preview-2");
+    assertStringIncludes(test.prompts.join(""), "deployments, domains and variables");
   });
   it("deletes after interactive confirmation", async () => {
-    const { deps, calls, prompts } = fixture();
-    deps.isInteractive = () => true;
-    await output(() => handleEnvCommand(parseCliArgs(args), deps));
-    assertEquals(prompts.length, 1);
-    assertEquals(calls.length, 2);
+    const test = fixture({ interactive: true });
+    await test.run([]);
+    assertEquals(test.prompts.length, 1);
+    assertEquals(test.requests.at(-1)?.method, "DELETE");
   });
-  it("prints the existing success envelope", async () => {
-    const { deps } = fixture();
+  it("uses the existing JSON success envelope and linked project", async () => {
     setJsonMode(true);
     try {
-      const lines = await output(() =>
-        handleEnvCommand(parseCliArgs([...args, "--yes", "--json"]), deps)
-      );
-      assertEquals(JSON.parse(lines.join("\n")), {
+      const test = fixture();
+      const output = await test.run(["-y", "--json"]);
+      assertEquals(JSON.parse(output.join("")), {
         success: true,
         command: "env",
-        data: { action: "delete", key: "LOG_LEVEL", environment: "preview", ok: true },
+        data: { action: "delete", environment: { id: "env-2", name: "preview-2" } },
       });
+      assertEquals(test.requests.at(-1)?.path, "/api/projects/linked-id/environments/env-2");
     } finally {
       setJsonMode(false);
+    }
+  });
+  it("rejects missing names, extra operands and unknown flags before config", async () => {
+    for (
+      const argv of [
+        ["env", "delete", "--yes"],
+        ["env", "delete", "preview-2", "extra", "--yes"],
+        ["env", "delete", "preview-2", "--force"],
+        ["env", "delete", "preview-2", "--project", "--yes"],
+      ]
+    ) {
+      let resolved = false;
+      await assertRejects(() =>
+        handleEnvCommand(parseCliArgs(argv), {
+          resolveConfig: () => {
+            resolved = true;
+            throw new Error("Unexpected config resolution");
+          },
+        }), Error);
+      assertEquals(resolved, false);
     }
   });
   it("requires --yes in JSON mode even in an interactive terminal", async () => {
-    const { deps, calls } = fixture();
-    deps.isInteractive = () => true;
     setJsonMode(true);
     try {
-      await assertRejects(() => handleEnvCommand(parseCliArgs([...args, "--json"]), deps));
+      const test = fixture({ interactive: true });
+      await assertRejects(() => test.run(["--json"]), Error, "Pass --yes");
+      assertEquals(test.requests, []);
     } finally {
       setJsonMode(false);
     }
-    assertEquals(calls, []);
   });
-  it("names a key not set on DELETE 404 without hiding other errors", async () => {
-    for (const status of [404, 403, 500]) {
-      const { deps } = fixture(undefined, Object.assign(new Error("request denied"), { status }));
-      const error = await assertRejects(() =>
-        handleEnvCommand(parseCliArgs([...args, "--yes"]), deps)
-      );
-      assertStringIncludes(
-        String(error),
-        status === 404
-          ? 'Variable "LOG_LEVEL" is not set in environment "preview"'
-          : "request denied",
-      );
-    }
-  });
-  it("refuses unknown or ambiguous environments without DELETE", async () => {
-    for (const environments of [[], [{ id: "a", name: "preview" }, { id: "b", name: "preview" }]]) {
-      const { deps, calls } = fixture(environments);
-      await assertRejects(() => handleEnvCommand(parseCliArgs([...args, "--yes"]), deps));
-      assertEquals(calls.some((call) => (call as { method?: string }).method === "DELETE"), false);
-    }
-  });
-  it("rejects URL dot segments before HTTP", async () => {
-    for (const key of [".", ".."]) {
-      const { deps, calls } = fixture();
-      await assertRejects(() =>
-        handleEnvCommand(
-          parseCliArgs(["env", "vars", "delete", key, "--env", "preview", "--yes"]),
-          deps,
-        )
-      );
-      assertEquals(calls, []);
-    }
-  });
-  it("encodes a key as one path segment", async () => {
-    const { deps, calls } = fixture();
-    await output(() =>
-      handleEnvCommand(
-        parseCliArgs(["env", "vars", "delete", "A/B?#", "--env", "preview", "--yes"]),
-        deps,
-      )
-    );
-    assertEquals(calls.at(-1), {
-      method: "DELETE",
-      path: "/projects/linked/environments/env-9/variables/A%2FB%3F%23",
+  for (
+    const [status, detail] of [[400, "Cannot delete the last environment"], [
+      409,
+      "Environment assignment changed",
+    ], [409, "Dedicated server retirement pending"]] as const
+  ) {
+    it(`preserves the API detail for ${status}: ${detail}`, async () => {
+      const test = fixture({ status, detail });
+      await assertRejects(() => test.run(), Error, detail);
+      assertEquals(test.requests.filter((r) => r.method === "DELETE").length, 1);
     });
-  });
-  it("rejects malformed arguments before HTTP", async () => {
-    for (
-      const argv of [
-        ["env", "vars", "delete", "--env", "preview", "--yes"],
-        ["env", "vars", "delete", "LOG_LEVEL", "--yes"],
-        [...args, "extra", "--yes"],
-        ["env", "vars", "typo", "LOG_LEVEL", "--env", "preview", "--yes"],
-      ]
-    ) {
-      const { deps, calls } = fixture();
-      await assertRejects(() => handleEnvCommand(parseCliArgs(argv), deps));
-      assertEquals(calls, []);
-    }
-  });
+  }
+  for (
+    const environments of [[], [{ id: "other", name: "preview-20" }], [{
+      id: "a",
+      name: "preview-2",
+    }, { id: "b", name: "preview-2" }]]
+  ) {
+    it(`refuses missing or ambiguous exact matches (${environments.length})`, async () => {
+      const test = fixture({ environments });
+      await assertRejects(
+        () => test.run(),
+        Error,
+        environments.length === 2
+          ? 'Found 2 environments named "preview-2"'
+          : 'Environment "preview-2" not found',
+      );
+      assertEquals(test.requests.filter((r) => r.method === "DELETE"), []);
+    });
+  }
 });

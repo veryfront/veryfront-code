@@ -1,4 +1,4 @@
-import { API_CLIENT_ERROR, INVALID_ARGUMENT, RESOURCE_NOT_FOUND } from "veryfront/errors";
+import { INVALID_ARGUMENT } from "veryfront/errors";
 import { getStdinReader, isInteractive, type StdinReader } from "veryfront/internal/platform";
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import type { InferSchema } from "veryfront/extensions/schema";
@@ -46,6 +46,7 @@ const getEnvironmentListArgsSchema = defineSchema((v) =>
     private: v.boolean().optional(),
     public: v.boolean().optional(),
     sort: v.enum(["name", "updated"]).optional(),
+    order: v.enum(["asc", "desc"]).optional(),
     projectReference: v.string().min(1).optional(),
     projectDir: v.string().optional(),
   }).refine(
@@ -62,6 +63,7 @@ export const parseEnvironmentListArgs = createArgParser(lazySchema(getEnvironmen
   private: { keys: ["private"], type: "boolean" },
   public: { keys: ["public"], type: "boolean" },
   sort: { keys: ["sort"], type: "string" },
+  order: { keys: ["order"], type: "string" },
   projectReference: CommonArgs.projectSlug,
   projectDir: CommonArgs.projectDir,
 }, { rejectUnknown: true });
@@ -120,71 +122,6 @@ export const parseSetVariableArgs = createArgParser(lazySchema(getSetVariableArg
   value: { keys: ["value"], type: "string", allowBlank: true },
 }, { rejectUnknown: true });
 
-const getEnvironmentVariableDeleteArgsSchema = defineSchema((v) =>
-  v.object({
-    environment: v.string().min(1),
-    key: v.string().min(1).refine(
-      (key) => key !== "." && key !== "..",
-      "Variable key must not be a URL dot segment",
-    ),
-    projectReference: v.string().min(1).optional(),
-    projectDir: v.string().optional(),
-    yes: v.boolean().default(false),
-  })
-);
-
-export const parseEnvironmentVariableDeleteArgs = createArgParser(
-  lazySchema(getEnvironmentVariableDeleteArgsSchema),
-  {
-    environment: CommonArgs.env,
-    key: { keys: [], type: "string", positional: 2 },
-    projectReference: CommonArgs.projectSlug,
-    projectDir: CommonArgs.projectDir,
-    yes: { keys: ["yes", "y"], type: "boolean" },
-  },
-  { rejectUnknown: true },
-);
-
-export interface EnvironmentVariableDeleteDependencies {
-  resolveConfig?: (projectDir?: string) => Promise<ResolvedConfig>;
-  createVariableClient?: (config: ResolvedConfig) => Pick<ApiClient, "get" | "delete">;
-  isInteractive?: () => boolean;
-  confirm?: (message: string) => Promise<boolean>;
-}
-
-export async function deleteEnvironmentVariable(
-  options: InferSchema<ReturnType<typeof getEnvironmentVariableDeleteArgsSchema>>,
-  dependencies: EnvironmentVariableDeleteDependencies = {},
-): Promise<void> {
-  const { targetConfig, projectReference } = await resolveEnvironmentTarget(options, dependencies);
-  const client = (dependencies.createVariableClient ?? createApiClient)(targetConfig);
-  const environment = await resolveVariableEnvironment(
-    client,
-    projectReference,
-    options.environment,
-  );
-  let result: { ok: boolean };
-  try {
-    result = await client.delete<{ ok: boolean }>(
-      `/projects/${projectReference}/environments/${environment.id}/variables/${
-        encodeURIComponent(options.key)
-      }`,
-    );
-  } catch (error) {
-    if (error instanceof Error && (error as Error & { status?: number }).status === 404) {
-      throw RESOURCE_NOT_FOUND.create({
-        detail: `Variable ${JSON.stringify(options.key)} is not set in environment ${
-          JSON.stringify(options.environment)
-        }.`,
-      });
-    }
-    throw error;
-  }
-  if (result?.ok !== true) {
-    throw API_CLIENT_ERROR.create({ detail: "The API did not confirm variable deletion." });
-  }
-}
-
 /** A variable as the list serves it: masked, never carrying a value. */
 export interface WireEnvironmentVariable {
   key: string;
@@ -221,7 +158,7 @@ export interface EnvironmentListDependencies {
   createListClient?: (config: ResolvedConfig) => Pick<ApiClient, "get">;
 }
 
-async function resolveEnvironmentTarget(
+export async function resolveEnvironmentTarget(
   options: Pick<EnvironmentListOptions, "projectReference" | "projectDir">,
   dependencies: Pick<EnvironmentTokenDependencies, "resolveConfig">,
 ) {
@@ -258,6 +195,7 @@ export async function listEnvironments(
       options.search,
       isProtected,
       options.sort,
+      options.order,
     )
   ) {
     // Older APIs can ignore the name filter.
@@ -268,7 +206,7 @@ export async function listEnvironments(
   return environments;
 }
 
-async function resolveVariableEnvironment(
+export async function resolveNamedEnvironment(
   client: Pick<ApiClient, "get">,
   projectReference: string,
   name: string,
@@ -320,7 +258,7 @@ export async function setEnvironmentVariable(
 ): Promise<{ key: string; environment_id: string }> {
   const { targetConfig, projectReference } = await resolveEnvironmentTarget(options, dependencies);
   const client = createApiClient(targetConfig, dependencies.transport);
-  const environment = await resolveVariableEnvironment(
+  const environment = await resolveNamedEnvironment(
     client,
     projectReference,
     options.environment,
@@ -390,7 +328,7 @@ export async function renameEnvironmentVariable(
 ): Promise<{ key: string; new_key: string; environment_id: string }> {
   const { targetConfig, projectReference } = await resolveEnvironmentTarget(options, dependencies);
   const client = createApiClient(targetConfig, dependencies.transport);
-  const environment = await resolveVariableEnvironment(
+  const environment = await resolveNamedEnvironment(
     client,
     projectReference,
     options.environment,
@@ -413,7 +351,7 @@ export async function listEnvironmentVariables(
   const { targetConfig, projectReference } = await resolveEnvironmentTarget(options, dependencies);
   const client = (dependencies.createListClient ?? createApiClient)(targetConfig);
 
-  const environment = await resolveVariableEnvironment(
+  const environment = await resolveNamedEnvironment(
     client,
     projectReference,
     options.environment,

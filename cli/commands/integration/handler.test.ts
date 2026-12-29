@@ -1,7 +1,12 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertInstanceOf, assertRejects } from "#veryfront/testing/assert.ts";
+import {
+  assertEquals,
+  assertInstanceOf,
+  assertRejects,
+  assertStringIncludes,
+} from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { VeryfrontError } from "veryfront/errors";
+import { formatCLIError, VeryfrontError } from "veryfront/errors";
 import {
   IntegrationApiError,
   type IntegrationClient,
@@ -295,6 +300,65 @@ describe("integration CLI envelopes", () => {
 });
 
 describe("integration subcommand usage", () => {
+  for (
+    const [args, shape, extras] of [
+      [["list", "gmail"], "list takes no integration name.", '"gmail".'],
+      [["tools", "gmail", "extra"], "tools takes one integration name.", '"extra".'],
+      [
+        ["call", "gmail__read", "a b", "extra"],
+        "call takes one canonical tool name.",
+        '"a b", "extra".',
+      ],
+    ] as const
+  ) {
+    it(`identifies surplus arguments for ${args[0]}`, async () => {
+      const error = await assertRejects(
+        () => handleIntegrationCommand({ _: ["integration", ...args] }),
+        VeryfrontError,
+      );
+      assertInstanceOf(error, VeryfrontError);
+      assertEquals(error.slug, "invalid-argument");
+      assertEquals(error.exitCode, 2);
+      assertEquals(
+        error.detail,
+        `veryfront integration ${shape} See veryfront integration --help. ` +
+          `Unexpected positional arguments: ${extras}`,
+      );
+    });
+  }
+
+  it("keeps the guidance when the CLI boundary redacts a surplus value", async () => {
+    const error = await assertRejects(
+      () =>
+        handleIntegrationCommand({ _: ["integration", "tools", "gmail", "token=abc123", "other"] }),
+      VeryfrontError,
+    );
+    const rendered = formatCLIError(error, { color: false });
+    assertStringIncludes(
+      rendered,
+      "veryfront integration tools takes one integration name. See veryfront integration --help.",
+    );
+    assertEquals(rendered.includes("abc123"), false);
+  });
+
+  it("preserves the JSON usage error for surplus arguments", async () => {
+    setJsonMode(true);
+    try {
+      const error = await assertRejects(
+        () => handleIntegrationCommand({ _: ["integration", "list", "gmail"] }),
+        VeryfrontError,
+      );
+      assertInstanceOf(error, VeryfrontError);
+      assertEquals(error.exitCode, 2);
+      assertEquals(
+        error.detail,
+        "Unexpected positional arguments. See veryfront integration --help.",
+      );
+    } finally {
+      setJsonMode(false);
+    }
+  });
+
   for (
     const [subcommand, suggestion] of [
       [undefined, undefined],
@@ -635,15 +699,18 @@ describe("integration connection inventory output", () => {
   const empty = "No connections found. Run veryfront integration connect github --project explicit";
   const reconnect =
     "Run veryfront integration connect github --project explicit --scope project to reconnect expired connections.";
+  const userCommand = "veryfront integration connect github --project explicit";
+  const projectCommand = `${userCommand} --scope project`;
   for (const json of [false, true]) {
     for (
-      const { scope, rows, visible, readable, flags = [], filters = {} } of [
+      const { scope, rows, visible, readable, nextStep, flags = [], filters = {} } of [
         {
           scope: undefined,
           flags: ["--search", search],
           filters: { search },
           rows: [second],
           visible: [second],
+          nextStep: projectCommand,
           readable: [lines[1], reconnect],
         },
         {
@@ -658,18 +725,21 @@ describe("integration connection inventory output", () => {
           scope: undefined,
           rows: connections,
           visible: connections,
+          nextStep: projectCommand,
           readable: [...lines, reconnect],
         },
         {
           scope: undefined,
           rows: [second, { ...second, id: "connection-d" }],
           visible: [second, { ...second, id: "connection-d" }],
+          nextStep: projectCommand,
           readable: [lines[1], "connection-d  project  expired  generation-b", reconnect],
         },
         {
           scope: undefined,
           rows: [second, { ...first, status: "expired" }],
           visible: [second, { ...first, status: "expired" }],
+          nextStep: `${projectCommand}\n${userCommand}`,
           readable: [
             lines[1],
             "connection-a  user  expired  generation-a  Personal GitHub",
@@ -677,7 +747,15 @@ describe("integration connection inventory output", () => {
             "Run veryfront integration connect github --project explicit to reconnect expired connections.",
           ],
         },
-        { scope: undefined, rows: [], visible: [], readable: [`${empty} to connect.`] },
+        {
+          scope: undefined,
+          rows: [],
+          visible: [],
+          readable: [`${empty} to connect.`],
+          nextStep: userCommand,
+        },
+        { scope: undefined, rows: [first], visible: [first], readable: [lines[0]] },
+        { scope: undefined, rows: [third], visible: [third], readable: [lines[2]] },
         {
           scope: undefined,
           flags: ["--search", "acme"],
@@ -720,6 +798,7 @@ describe("integration connection inventory output", () => {
           scope: "project",
           rows: connections,
           visible: [second],
+          nextStep: projectCommand,
           readable: [
             lines[1],
             "Run veryfront integration connect github --project explicit --scope project to reconnect expired connections.",
@@ -774,7 +853,11 @@ describe("integration connection inventory output", () => {
           });
           const expected = json
             ? [JSON.stringify(
-              { success: true, command: "integration", data: { connections: visible } },
+              {
+                success: true,
+                command: "integration",
+                data: { connections: visible, ...(nextStep ? { next_step: nextStep } : {}) },
+              },
               null,
               2,
             )]
@@ -1411,6 +1494,7 @@ describe("integration tools kind filter", () => {
                   command: "integration",
                   data: {
                     tools: [rows[kind === "read" ? 0 : 1]],
+                    excluded_unclassified: 2,
                   },
                 },
                 null,
@@ -1459,7 +1543,11 @@ describe("integration tools kind filter", () => {
             json
               ? [
                 JSON.stringify(
-                  { success: true, command: "integration", data: { tools: [] } },
+                  {
+                    success: true,
+                    command: "integration",
+                    data: { tools: [], excluded_unclassified: 1 },
+                  },
                   null,
                   2,
                 ),
@@ -1475,6 +1563,42 @@ describe("integration tools kind filter", () => {
         }
       });
     }
+  }
+  for (const kind of [undefined, "read"] as const) {
+    it(`omits exclusion count when no tools are excluded (kind=${kind})`, async () => {
+      const tools = kind
+        ? [{ name: "github__read", description: "Read issues" }]
+        : [{ name: "github__unknown", description: "Unclassified action" }];
+      const output: string[] = [];
+      const prior = console.log;
+      console.log = (value) => output.push(String(value));
+      setJsonMode(true);
+      try {
+        await handleIntegrationCommand({ _: ["integration", "tools", "github"], kind }, {
+          resolveConfig: () =>
+            Promise.resolve({
+              apiUrl: "https://api.example.test",
+              apiToken: "synthetic-token",
+              projectSlug: "example",
+            }),
+          createClient: () =>
+            Promise.resolve({
+              listTools: async function* () {
+                yield* tools;
+              },
+              getIntegration: () =>
+                Promise.resolve({
+                  tools: [{ id: "read", requires_write: false }],
+                }),
+            } as unknown as IntegrationClient),
+          registerSignals: () => () => {},
+        });
+        assertEquals(JSON.parse(output[0]!).data, { tools });
+      } finally {
+        console.log = prior;
+        setJsonMode(false);
+      }
+    });
   }
   for (const value of ["delete", "", true]) {
     it(`rejects invalid kind ${JSON.stringify(value)} before resolving config`, async () => {
@@ -1596,7 +1720,14 @@ describe("integration connection status filter", () => {
           json
             ? [
               JSON.stringify(
-                { success: true, command: "integration", data: { connections: rows } },
+                {
+                  success: true,
+                  command: "integration",
+                  data: {
+                    connections: rows,
+                    next_step: "veryfront integration connect github --project explicit",
+                  },
+                },
                 null,
                 2,
               ),

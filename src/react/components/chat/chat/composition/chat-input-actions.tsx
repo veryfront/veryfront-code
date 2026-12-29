@@ -63,7 +63,7 @@ export function ChatInputSend<T extends HTMLElement = HTMLElement>({
       asChild={asChild}
       variant="icon-primary"
       on="card"
-      size="icon-lg"
+      size="icon-default"
       aria-label={ariaLabel ?? "Send"}
       disabled={disabled || !c.canSubmit}
       onClick={(event: React.MouseEvent<HTMLElement>) => invokeChatInputClick(onClick, event, run)}
@@ -100,7 +100,8 @@ export function ChatInputStop<T extends HTMLElement = HTMLElement>({
       type={getChatInputActionType(asChild, children)}
       asChild={asChild}
       variant="icon-tertiary"
-      size="icon-lg"
+      on="card"
+      size="icon-default"
       aria-label={ariaLabel ?? "Stop"}
       disabled={disabled}
       onClick={(event: React.MouseEvent<HTMLElement>) => invokeChatInputClick(onClick, event, run)}
@@ -139,7 +140,7 @@ export function ChatInputVoice<T extends HTMLElement = HTMLElement>({
       asChild={asChild}
       variant="icon-ghost"
       on="card"
-      size="icon-lg"
+      size="icon-default"
       aria-label={ariaLabel ?? "Voice input"}
       aria-pressed={c.isListening}
       disabled={disabled}
