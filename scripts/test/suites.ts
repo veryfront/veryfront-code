@@ -196,6 +196,8 @@ export const UNIT_CWD_EXCLUSION_FILES: readonly string[] = Object.freeze([
 export const UNIT_SERIAL_FILES: readonly string[] = Object.freeze([
   "extensions/ext-bundler-esbuild/src/esbuild-bundler.test.ts",
   "src/agent/child-run/result-summary.test.ts",
+  // The data worker can be charged for process RSS growth from other test files.
+  "src/data/server-data-fetcher.test.ts",
   // Native watcher delivery is measured against a fixed deadline. Keep file-writing peers out.
   "src/platform/adapters/runtime/deno/filesystem-adapter.test.ts",
   "src/platform/compat/process/command.test.ts",

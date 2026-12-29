@@ -53,6 +53,7 @@ const UNIT_CWD_FILES = [
 const UNIT_SERIAL_FILES = [
   "extensions/ext-bundler-esbuild/src/esbuild-bundler.test.ts",
   "src/agent/child-run/result-summary.test.ts",
+  "src/data/server-data-fetcher.test.ts",
   "src/platform/adapters/runtime/deno/filesystem-adapter.test.ts",
   "src/platform/compat/process/command.test.ts",
   "src/transforms/mdx/esm-module-loader/utils/source-spans.test.ts",
@@ -166,7 +167,7 @@ describe("framework source preparation", () => {
 });
 
 describe("worker memory accounting", () => {
-  it("isolates the worker from process-wide RSS growth in integration and coverage", () => {
+  it("isolates workers from peer RSS growth in unit, integration and coverage", () => {
     const errorPages =
       "tests/integration/rendering/isolated-error-pages.test.ts";
     const frameworkImports =
@@ -196,6 +197,7 @@ describe("worker memory accounting", () => {
       "tests/integration/security/isolated-workflow-runs.test.ts";
     const peer = "tests/integration/runs/canonical-v1-read.test.ts";
     const isolated = [
+      "src/data/server-data-fetcher.test.ts",
       errorPages,
       frameworkImports,
       packages,
