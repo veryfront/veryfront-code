@@ -443,7 +443,8 @@ describe("schedule command", () => {
     status: "active",
   };
   const schedulesUrl = `${TEST_PUBLIC_API_ORIGIN}/projects/test-project/schedules`;
-  const lookup = `GET ${schedulesUrl}?source_trigger_id=weekday-digest`;
+  const lookup =
+    `GET ${schedulesUrl}?runtime_target_kind=main_branch&limit=200&source_trigger_id=weekday-digest`;
 
   async function statusCommand(
     action: string,
