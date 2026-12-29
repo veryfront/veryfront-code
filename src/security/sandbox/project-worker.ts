@@ -1249,7 +1249,7 @@ export class ProjectWorker {
    */
   terminate(): void {
     void this.shutdown();
-    logger.debug("Worker terminated");
+    this.runInContext(() => logger.debug("Worker terminated"));
   }
 
   /**
@@ -1381,7 +1381,7 @@ export class ProjectWorker {
       try {
         worker.terminate();
       } catch (error) {
-        logger.debug("Worker terminate failed", { error });
+        this.runInContext(() => logger.debug("Worker terminate failed", { error }));
       }
     }
 
@@ -1390,7 +1390,7 @@ export class ProjectWorker {
       try {
         egressBroker.close();
       } catch (error) {
-        logger.debug("Worker egress broker close failed", { error });
+        this.runInContext(() => logger.debug("Worker egress broker close failed", { error }));
       }
     }
     if (hadActiveWork) this.notifyIdleListeners();
@@ -1405,7 +1405,7 @@ export class ProjectWorker {
     void egressBroker.closed.then(
       () => runnerClosed,
       (error) => {
-        logger.debug("Worker egress broker shutdown failed", { error });
+        this.runInContext(() => logger.debug("Worker egress broker shutdown failed", { error }));
         return runnerClosed;
       },
     ).then(() => completion.resolve());

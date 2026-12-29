@@ -8,10 +8,16 @@ import {
   assertThrows,
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
+import { makeTempDir, withEnv } from "#veryfront/testing/deno-compat.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { ProjectWorker } from "./project-worker.ts";
-import type { Logger } from "#veryfront/utils/logger/logger.ts";
+import {
+  __registerLogRecordEmitter,
+  __resetLoggerConfigForTests,
+  __resetLogRecordEmitterForTests,
+  type LogEntry,
+  type Logger,
+} from "#veryfront/utils/logger/logger.ts";
 import { runWithRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import { buildWorkerPermissions } from "./worker-permissions.ts";
 import type { WorkerPermissions } from "./worker-permissions.ts";
@@ -23,7 +29,7 @@ import {
 } from "./worker-types.ts";
 import { WORKER_INTERNAL_EGRESS_OVERRIDE_ENV } from "./worker-egress-guard.ts";
 import type { WorkerEgressBroker } from "./worker-egress-guard.ts";
-import { computeHash } from "#veryfront/utils";
+import { computeHash, serverLogger } from "#veryfront/utils";
 import { SERVICE_OVERLOADED, VeryfrontError } from "#veryfront/errors";
 import { validateDataResult } from "#veryfront/data/data-result-validation.ts";
 import { fromFileUrl, join, toFileUrl } from "#veryfront/compat/path";
@@ -679,6 +685,54 @@ testSuite("ProjectWorker - error handling", () => {
       unsubscribe();
       worker.terminate();
     }
+  });
+
+  it("logs its end under the project that created it", async () => {
+    const entries: LogEntry[] = [];
+    const inRequestOf = <T>(project: string, run: () => T): T =>
+      runWithRequestContext({
+        logger: serverLogger.child({ project_id: project }),
+        requestId: `request-${project}`,
+        projectId: project,
+      }, run);
+    await withEnv({ LOG_LEVEL: "DEBUG" }, async () => {
+      __resetLoggerConfigForTests();
+      __registerLogRecordEmitter((entry) => entries.push(entry));
+      try {
+        const worker = inRequestOf("alpha", () => createTestWorker("test-log-context"));
+        inRequestOf("alpha", () => worker.start());
+        const parts = worker as unknown as { worker: Worker; egressBroker: unknown };
+        const stop = parts.worker.terminate.bind(parts.worker);
+        parts.worker.terminate = () => {
+          stop();
+          throw new Error("terminate");
+        };
+        parts.egressBroker = {
+          close: () => {
+            throw new Error("close");
+          },
+          closed: Promise.reject(new Error("closed")),
+        };
+        await inRequestOf("beta", () => {
+          worker.terminate();
+          return worker.shutdown();
+        });
+      } finally {
+        __resetLogRecordEmitterForTests();
+      }
+    });
+    __resetLoggerConfigForTests();
+
+    assertEquals(
+      entries.filter((entry) => /terminate|broker/.test(entry.message))
+        .map((entry) => [entry.message, entry.project_id]),
+      [
+        ["Worker terminate failed", "alpha"],
+        ["Worker egress broker close failed", "alpha"],
+        ["Worker terminated", "alpha"],
+        ["Worker egress broker shutdown failed", "alpha"],
+      ],
+    );
   });
 
   it("rejects malformed request ids before worker protocol admission", async () => {

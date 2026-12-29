@@ -2863,7 +2863,7 @@ export class WorkerPool {
 
     let workerShutdown: Promise<void>;
     try {
-      workerShutdown = Promise.resolve(entry.runInContext(() => entry.worker.shutdown()));
+      workerShutdown = Promise.resolve(entry.worker.shutdown());
     } catch (error) {
       entry.runInContext(() => logger.debug("Worker termination failed", { error }));
       workerShutdown = Promise.resolve();
