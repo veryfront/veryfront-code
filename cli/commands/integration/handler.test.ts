@@ -630,7 +630,7 @@ describe("integration connection inventory output", () => {
   ] as const;
   const empty = "No connections found. Run veryfront integration connect github --project explicit";
   const reconnect =
-    "Run veryfront integration connect github --project explicit to reconnect expired connections.";
+    "Run veryfront integration connect github --project explicit --scope project to reconnect expired connections.";
   for (const json of [false, true]) {
     for (
       const { scope, rows, visible, readable } of [
@@ -645,6 +645,17 @@ describe("integration connection inventory output", () => {
           rows: [second, { ...second, id: "connection-d" }],
           visible: [second, { ...second, id: "connection-d" }],
           readable: [lines[1], "connection-d  project  expired  generation-b", reconnect],
+        },
+        {
+          scope: undefined,
+          rows: [second, { ...first, status: "expired" }],
+          visible: [second, { ...first, status: "expired" }],
+          readable: [
+            lines[1],
+            "connection-a  user  expired  generation-a",
+            reconnect,
+            "Run veryfront integration connect github --project explicit to reconnect expired connections.",
+          ],
         },
         { scope: undefined, rows: [], visible: [], readable: [`${empty} to connect.`] },
         {

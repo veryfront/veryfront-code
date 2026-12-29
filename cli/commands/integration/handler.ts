@@ -85,6 +85,7 @@ function outputConnections(
   connections: IntegrationClientConnection[],
   command?: string,
   status?: string,
+  commandForScope?: (scope: IntegrationClientConnection["scope"]) => string,
 ): void {
   if (connections.length === 0 && status !== undefined) {
     console.log(`No connections match --status ${status}.`);
@@ -99,8 +100,13 @@ function outputConnections(
       `${connection.id}  ${connection.scope}  ${connection.status}  ${connection.connection_generation_id}`,
     );
   }
-  if (command && connections.some((connection) => connection.status === "expired")) {
-    console.log(`Run ${command} to reconnect expired connections.`);
+  if (commandForScope) {
+    const expiredScopes = new Set(
+      connections.filter((connection) => connection.status === "expired").map((row) => row.scope),
+    );
+    for (const scope of expiredScopes) {
+      console.log(`Run ${commandForScope(scope)} to reconnect expired connections.`);
+    }
   }
 }
 
@@ -321,6 +327,7 @@ export async function handleIntegrationCommand(
           rows,
           connectCommand(client, requireIntegrationTarget(options), options.scope),
           options.status,
+          (scope) => connectCommand(client, requireIntegrationTarget(options), scope),
         );
       }
       return;

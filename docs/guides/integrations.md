@@ -475,7 +475,7 @@ Without `--json`, the command prints one line per connection
 with its ID, scope (`user` or `project`), status (`connected`, `expired`, or
 `disconnected`), and connection generation ID. An empty list points you to
 `veryfront integration connect`. A list containing expired connections ends with
-one connect command to reconnect them. Use `--json` for the complete connection rows.
+one connect command per expired scope to reconnect them. Use `--json` for the complete connection rows.
 
 To remove one connection, use the ID and scope from `integration connections`.
 
