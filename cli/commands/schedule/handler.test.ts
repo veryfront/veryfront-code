@@ -448,7 +448,7 @@ describe("schedule command", () => {
   async function statusCommand(
     action: string,
     responses: unknown[],
-    { json = false, yes = false } = {},
+    { json = false, yes = false, cursor = undefined as string | undefined } = {},
   ) {
     const dir = await makeTempDirWithOptions({ prefix: "vf-schedule-status-" });
     const requests: string[] = [];
@@ -483,6 +483,7 @@ describe("schedule command", () => {
         "project-dir": dir,
         json,
         yes,
+        ...(cursor === undefined ? {} : { cursor }),
       });
       return { requests, output };
     } finally {
@@ -509,8 +510,54 @@ describe("schedule command", () => {
     assertEquals(result.output, [
       `2026-12-28T10:00:00Z  completed  ${runId}`,
       "not started  pending  run_pending",
-      "More agent runs are available. Use --json to read the next cursor.",
+      "More agent runs are available. Use --json to read the next cursor, then pass it with --cursor <value>.",
     ]);
+  });
+
+  for (const json of [false, true]) {
+    it(`passes the run-summary cursor in ${json ? "JSON" : "readable"} output`, async () => {
+      const page = {
+        data: [{ run_id: runId, status: "completed", started_at: null }],
+        page_info: { next: null },
+      };
+      const result = await statusCommand("runs", [
+        { data: [stored], page_info: { next: null } },
+        page,
+      ], { json, cursor: "page+/=?&" });
+      assertEquals(result.requests, [
+        lookup,
+        `GET ${schedulesUrl}/${scheduleId}/agent-run-summaries?cursor=page%2B%2F%3D%3F%26`,
+      ]);
+      if (json) {
+        assertEquals(result.output.map((line) => JSON.parse(line)), [{
+          success: true,
+          command: "schedule",
+          data: page,
+        }]);
+      } else {
+        assertEquals(result.output, [`not started  completed  ${runId}`]);
+      }
+    });
+  }
+
+  it("refuses an empty or whitespace-only run-summary cursor before making requests", async () => {
+    for (const cursor of ["", "   "]) {
+      await assertRejects(
+        () => statusCommand("runs", [], { cursor }),
+        Error,
+        "Option --cursor requires a value.",
+      );
+    }
+  });
+
+  it("refuses a cursor outside the runs action", async () => {
+    for (const action of ["list", "run", "activate", "pause", "resume", "delete"]) {
+      await assertRejects(
+        () => statusCommand(action, [], { cursor: "next-page" }),
+        Error,
+        "--cursor is only supported by schedule runs",
+      );
+    }
   });
 
   it("reports no recent agent runs", async () => {
@@ -532,7 +579,11 @@ describe("schedule command", () => {
       ]);
       assertEquals(result.output, [
         'No recent agent runs found for schedule "weekday-digest".',
-        ...(next ? ["More agent runs are available. Use --json to read the next cursor."] : []),
+        ...(next
+          ? [
+            "More agent runs are available. Use --json to read the next cursor, then pass it with --cursor <value>.",
+          ]
+          : []),
       ]);
     }
   });

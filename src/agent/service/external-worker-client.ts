@@ -67,6 +67,8 @@ export interface ExternalAgentWorkerSession {
 /** Public API contract for external agent worker run. */
 export interface ExternalAgentWorkerRun {
   run_id: string;
+  /** Canonical run identifier, or null when no canonical run exists. Older APIs omit it. */
+  canonical_run_id?: string | null;
   /** Execution fence returned by the claim. Older APIs omit it. */
   execution_id?: string;
   conversation_id: string;
@@ -91,6 +93,8 @@ export interface ExternalAgentWorkerRun {
   finished_at?: string | null;
   lease_owner: string | null;
   lease_expires_at: string | null;
+  /** Effective run-tree deadline, when configured. Older APIs omit it. */
+  effective_deadline_at?: string;
   worker_session: ExternalAgentWorkerSession | null;
 }
 
@@ -208,6 +212,7 @@ export const ExternalAgentWorkerSessionSchema = lazySchema(
 function externalAgentWorkerRun(v: SchemaValidator): Schema<ExternalAgentWorkerRun> {
   return v.object({
     run_id: v.string(),
+    canonical_run_id: v.string().uuid().nullable().optional(),
     execution_id: v.string().optional(),
     conversation_id: v.string().uuid(),
     message_id: v.string().uuid(),
@@ -231,6 +236,7 @@ function externalAgentWorkerRun(v: SchemaValidator): Schema<ExternalAgentWorkerR
     finished_at: v.string().nullable().optional(),
     lease_owner: v.string().nullable(),
     lease_expires_at: v.string().nullable(),
+    effective_deadline_at: v.string().optional(),
     worker_session: externalAgentWorkerSession(v).nullable().default(null),
   });
 }

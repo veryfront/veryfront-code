@@ -1,5 +1,6 @@
 import { readCredentialClaim } from "../../credential-claim.ts";
 import { logger as baseLogger } from "#veryfront/utils/logger/logger.ts";
+import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 import { CACHE_INVARIANT_VIOLATION } from "#veryfront/errors/error-registry.ts";
 import { INVALID_ARGUMENT } from "#veryfront/errors/error-registry/general.ts";
 import { SERVICE_OVERLOADED } from "#veryfront/errors/error-registry/server.ts";
@@ -327,9 +328,8 @@ export class ProxyFSAdapterManager {
     this.#now = config.now ?? currentTime;
 
     if (config.cleanupIntervalMs) {
-      this.cleanupTimer = setInterval(
-        (): void => this.cleanupIdleAdapters(),
-        config.cleanupIntervalMs,
+      this.cleanupTimer = runOutsideRequests(() =>
+        setInterval((): void => this.cleanupIdleAdapters(), config.cleanupIntervalMs)
       );
     }
 

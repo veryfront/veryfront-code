@@ -289,6 +289,50 @@ it("session updates retain the execution fence after completion clears authority
   );
 });
 
+for (
+  const [leaseCase, leaseFields] of Object.entries({
+    populated: {
+      canonical_run_id: id,
+      effective_deadline_at: "2026-12-29T01:00:00+01:00",
+    },
+    nullable: { canonical_run_id: null },
+    legacy: {},
+  })
+) {
+  for (const exact of [false, true]) {
+    it(`${exact ? "exact" : "numeric"} claims and renewals preserve ${leaseCase} lease fields`, async () => {
+      const numericExpected = { ...run, ...leaseFields };
+      const expected = exact
+        ? {
+          ...numericExpected,
+          event_id_encoding: "postgres-bigint-decimal-v1" as const,
+          latest_event_id: "9007199254740993",
+        }
+        : numericExpected;
+      const responses = [
+        { outcome: "claimed", run: expected, credentials },
+        { outcome: "renewed", run: expected, credentials },
+        { outcome: "renewed", run: expected, credentials },
+      ];
+      const client = createExternalAgentWorkerClient({
+        apiUrl: "https://api.example.test",
+        authToken: "owner",
+        fetch: () => Promise.resolve(Response.json(responses.shift())),
+      });
+      assertEquals(await (exact ? client.claimExactRun(input) : client.claimRun(input)), expected);
+      assertEquals(
+        await (exact ? client.renewExactRunLease(input) : client.renewRunLease(input)),
+        expected,
+      );
+      const renewal = await (exact
+        ? client.renewExactRunLeaseWithOutcome(input)
+        : client.renewRunLeaseWithOutcome(input));
+      assertEquals(renewal.outcome, "renewed");
+      assertEquals(renewal.run, expected);
+    });
+  }
+}
+
 const storedTimestamps = {
   created_at: "2026-12-27T10:00:00.000Z",
   started_at: "2026-12-27T10:01:00.000Z",

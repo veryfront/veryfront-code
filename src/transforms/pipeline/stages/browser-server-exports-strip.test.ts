@@ -2382,9 +2382,12 @@ export default function Page() { return null; }`,
     }
 
     function assertOneBareProjectImport(code: string): void {
-      const sideEffectImports = code.match(/import\s*["'][^"']+["'];/g) ?? [];
-      assertEquals(sideEffectImports.length, 1, code);
-      assertStringIncludes(sideEffectImports[0] ?? "", "/_veryfront/fs/");
+      const sideEffectImports = code.matchAll(/import\s*["']([^"']+)["'];/g);
+      assertEquals(
+        Array.from(sideEffectImports, (match) => match[1]),
+        ["./client-metrics.js"],
+        code,
+      );
       assertEquals(occurrences(code, "initClientMetrics"), 0);
     }
 

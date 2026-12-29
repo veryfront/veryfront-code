@@ -77,7 +77,15 @@ async function toolListingMarkers(
   return markers;
 }
 
-function outputConnections(connections: IntegrationClientConnection[], command?: string): void {
+function outputConnections(
+  connections: IntegrationClientConnection[],
+  command?: string,
+  status?: string,
+): void {
+  if (connections.length === 0 && status !== undefined) {
+    console.log(`No connections match --status ${status}.`);
+    return;
+  }
   if (connections.length === 0 && command) {
     console.log(`No connections found. Run ${command} to connect.`);
     return;
@@ -228,6 +236,8 @@ export async function handleIntegrationCommand(
   allowed(options.argumentsJson !== undefined, ["call"], "--args");
   allowed(options.argumentsFile !== undefined, ["call"], "--args-file");
   allowed(options.search !== undefined, ["list", "tools"], "--search");
+  allowed(options.status !== undefined, ["connections"], "--status");
+  allowed(options.category !== undefined, ["list"], "--category");
   allowed(options.kind !== undefined, ["tools"], "--kind");
   allowed(options.noBrowser || options.redirectUri !== undefined || args.timeout !== undefined, [
     "connect",
@@ -299,6 +309,7 @@ export async function handleIntegrationCommand(
         outputConnections(
           rows,
           connectCommand(client, requireIntegrationTarget(options), options.scope),
+          options.status,
         );
       }
       return;

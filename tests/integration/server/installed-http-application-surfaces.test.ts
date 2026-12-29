@@ -189,11 +189,62 @@ describe("installed HTTP application surfaces", () => {
     await assertPage(different);
   });
 
+  it("answers page HEAD with GET's status and content type and no body", async () => {
+    const get = await runtime.handle(
+      new Request(`${origin}/`, { headers: { accept: "text/html" } }),
+    );
+    assertEquals(get.status, 200);
+    assertStringIncludes(get.headers.get("content-type") ?? "", "text/html");
+    assertStringIncludes(await get.text(), "Installed application home");
+
+    const head = await runtime.handle(
+      new Request(`${origin}/`, { method: "HEAD", headers: { accept: "text/html" } }),
+    );
+    assertEquals(head.status, get.status);
+    assertEquals(head.headers.get("content-type"), get.headers.get("content-type"));
+    assertEquals(await head.text(), "");
+  });
+
   it("serves the fixture API GET with its query and middleware header", async () => {
     const response = await runtime.handle(new Request(`${origin}/api/echo?q=installed`));
     assertEquals(response.status, 200);
     assertEquals(response.headers.get("x-installed-middleware"), "applied");
     assertEquals(await response.json(), { method: "GET", query: "installed" });
+  });
+
+  it("redirects doubled-slash page GET and HEAD paths but lets POST fall through", async () => {
+    const url = `${origin}//?x=1`;
+    for (const method of ["GET", "HEAD"]) {
+      const response = await runtime.handle(
+        new Request(url, { method, headers: { accept: "text/html" }, redirect: "manual" }),
+      );
+      assertEquals(response.status, 308, method);
+      assertEquals(response.headers.get("location"), "/?x=1", method);
+      assertEquals(
+        response.headers.get("cache-control"),
+        "no-cache, no-store, must-revalidate",
+        method,
+      );
+      assertEquals(response.headers.get("x-installed-middleware"), "applied", method);
+      await response.arrayBuffer();
+    }
+
+    const page = await runtime.handle(
+      new Request(`${origin}/`, { headers: { accept: "text/html" } }),
+    );
+    const cookie = page.headers.getSetCookie().map((value) => value.split(";", 1)[0]).join("; ");
+    await page.text();
+    const headers = csrfMutationHeadersFor(url, {
+      cookie,
+      baseURI: `${origin}/`,
+      origin,
+    }, { headers: { cookie, origin, accept: "text/html" } });
+    assert(headers.has("x-csrf-token"), "Page must issue a CSRF token for the mutation");
+    const response = await runtime.handle(new Request(url, { method: "POST", headers }));
+    assertEquals(response.status, 404);
+    assertEquals(response.headers.get("location"), null);
+    assertEquals(response.headers.get("x-installed-middleware"), "applied");
+    await response.arrayBuffer();
   });
 
   it("echoes a POST body using the CSRF cookies issued by the page", async () => {

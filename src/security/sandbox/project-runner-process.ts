@@ -13,6 +13,7 @@
  */
 
 import { serverLogger } from "#veryfront/utils";
+import { captureRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import { INVALID_ARGUMENT } from "#veryfront/errors";
 import { getHostEnv } from "#veryfront/platform/compat/process.ts";
 import { getFrameworkRootFromMeta } from "#veryfront/platform/compat/vfs-paths.ts";
@@ -201,6 +202,8 @@ async function writeAll(connection: Deno.Conn, bytes: Uint8Array): Promise<void>
 class RunnerStartError extends Error {}
 
 export class ProjectRunnerProcess {
+  /** Runs work in the context of the worker that adopted the runner, or that created it. */
+  private runInContext = captureRequestContext();
   /** Called once when the runner fails or ends without being asked to. */
   onerror: ((event: Event) => void) | null = null;
 
@@ -320,6 +323,7 @@ export class ProjectRunnerProcess {
       });
     }
     this.permissions = permissions;
+    this.runInContext = captureRequestContext();
   }
 
   private failStart(error: unknown): void {
@@ -575,7 +579,7 @@ export class ProjectRunnerProcess {
     if (this.ended) return;
     this.ended = true;
     this.failure = reason;
-    logger.warn(reason, error === undefined ? {} : { error });
+    this.runInContext(() => logger.warn(reason, error === undefined ? {} : { error }));
     this.release();
     this.onerror?.(new Event("error", { cancelable: true }));
   }
@@ -600,7 +604,9 @@ export class ProjectRunnerProcess {
     this.socketDirectory = null;
     if (directory) {
       this.cleanup = Deno.remove(directory, { recursive: true }).catch((error) => {
-        logger.debug("Project runner socket directory was not removed", { error });
+        this.runInContext(() =>
+          logger.debug("Project runner socket directory was not removed", { error })
+        );
       });
     }
   }

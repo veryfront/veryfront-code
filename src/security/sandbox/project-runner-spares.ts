@@ -11,6 +11,7 @@
  */
 
 import { serverLogger } from "#veryfront/utils";
+import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 import { unrefTimer } from "#veryfront/platform/compat/process.ts";
 import {
   canPrestartProjectRunner,
@@ -80,7 +81,10 @@ export class ProjectRunnerSpares {
   private fill(): void {
     if (this.disposed || this.retryTimer !== undefined) return;
     if (!canPrestartProjectRunner(this.options.command)) return;
-    while (this.spares.length < this.count) this.startSpare();
+    // A spare belongs to no project until it is handed out.
+    runOutsideRequests(() => {
+      while (this.spares.length < this.count) this.startSpare();
+    });
   }
 
   private startSpare(): void {
@@ -88,7 +92,7 @@ export class ProjectRunnerSpares {
       command: this.options.command,
       startTimeoutMs: this.options.startTimeoutMs,
     });
-    spare.onerror = () => this.handleFailure(spare);
+    spare.onerror = () => runOutsideRequests(() => this.handleFailure(spare));
     this.spares.push(spare);
     spare.prestart();
   }
