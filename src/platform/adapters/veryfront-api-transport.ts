@@ -39,6 +39,14 @@ import {
   type VeryfrontApiRequestUrlResolver,
 } from "./veryfront-api-url.ts";
 
+import { getCapturedDenoRuntime, isDeno } from "#veryfront/platform/compat/runtime.ts";
+
+// Capture connection lifecycle methods before project modules can replace them.
+const denoRuntime = isDeno ? getCapturedDenoRuntime() : undefined;
+const createHttpClient = denoRuntime?.createHttpClient;
+const IntrinsicObjectCreate = Object.create;
+const closeHttpClient = denoRuntime?.HttpClient.prototype.close;
+
 const log = serverLogger.component("veryfront-api-transport");
 const apiClientLog = serverLogger.component("veryfront-api-client");
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -256,11 +264,16 @@ function createValidatedVeryfrontApiTransport<T>(
       let responseError: unknown;
       // The status of this attempt's response, kept even when decoding its body fails.
       let attemptStatus: number | undefined;
+      // A stream reset does not retire Deno's pooled HTTP2 session. After a
+      // header deadline, standard project reads must leave that session behind.
+      let freshProjectConnection = false;
       return await retryWithBackoff(
         async (signal, attempt) => {
           responseError = undefined;
           attemptStatus = undefined;
           const timing = operation && signal ? startRequestTiming(signal, timeoutMs) : undefined;
+          let privateClient: Deno.HttpClient | undefined;
+          let awaitingHeaders = false;
           const doFetch = async (): Promise<T> => {
             const headers = new NativeHeaders(requestHeaders);
             for (const [k, v] of defaultHeaderSnapshot) {
@@ -301,10 +314,22 @@ function createValidatedVeryfrontApiTransport<T>(
             } else {
               // Indexed, not destructured: destructuring runs Array.prototype's
               // iterator over a tuple that holds the credential-bearing init.
-              const fetchArguments = nativeFetchArguments(url, requestInit);
+              if (freshProjectConnection && createHttpClient) {
+                privateClient = IntrinsicReflectApply(createHttpClient, denoRuntime, [
+                  IntrinsicObjectCreate(null),
+                ]) as Deno.HttpClient;
+              }
+              const fetchArguments = nativeFetchArguments(
+                url,
+                privateClient
+                  ? createNativeRequestInit(requestInit, { client: privateClient })
+                  : requestInit,
+              );
               const direct = timing && beginRequestAttempt(signal);
               direct?.dispatched();
+              awaitingHeaders = true;
               res = await trustedHostFetch(fetchArguments[0], fetchArguments[1]);
+              awaitingHeaders = false;
               direct?.headers();
             }
             // A redirected 429 answers a later hop: the original request may have run.
@@ -336,6 +361,10 @@ function createValidatedVeryfrontApiTransport<T>(
             // The retry timer owns this signal after caller cancellation is excluded.
             // Fetch can also reject with AbortError before that timer fires.
             if (signal?.aborted) {
+              if (
+                awaitingHeaders && operation === "getProject" &&
+                !config.onResponse && !responseInit.onResponse
+              ) freshProjectConnection = true;
               log.warn(
                 "Request timed out",
                 timing
@@ -355,6 +384,12 @@ function createValidatedVeryfrontApiTransport<T>(
               }
             }
             throw error;
+          } finally {
+            // Standard project reads decode the body within this attempt.
+            // Streaming decoders are excluded above and keep their ownership.
+            if (privateClient && closeHttpClient) {
+              IntrinsicReflectApply(closeHttpClient, privateClient, []);
+            }
           }
         },
         {

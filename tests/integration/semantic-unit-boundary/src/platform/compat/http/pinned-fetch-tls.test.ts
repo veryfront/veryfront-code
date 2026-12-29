@@ -341,3 +341,75 @@ Deno.test("Deno pinned HTTPS transport honors the same ambient DENO_CERT root as
     );
   });
 });
+
+Deno.test("API header timeout retries use a fresh HTTP2 session", async () => {
+  await withTempDir(async (directory) => {
+    const rootPath = `${directory}/root.pem`;
+    const scriptPath = `${directory}/header-timeout.ts`;
+    await Deno.writeTextFile(rootPath, ROOT_CERTIFICATE);
+    await Deno.writeTextFile(
+      scriptPath,
+      `
+import { createSecureServer } from "node:http2";
+import { assertEquals } from ${JSON.stringify(ASSERT_MODULE.href)};
+import { createVeryfrontApiTransport } from ${
+        JSON.stringify(
+          new URL("src/platform/adapters/veryfront-api-transport.ts", REPOSITORY_ROOT).href,
+        )
+      };
+const server = createSecureServer({
+  key: ${JSON.stringify(LEAF_KEY)},
+  cert: ${JSON.stringify(LEAF_CERTIFICATE)},
+});
+const sessions = new Set();
+const requests = [];
+let stalled;
+server.on("session", (session) => {
+  sessions.add(session);
+  session.on("error", () => {});
+});
+server.on("stream", (stream) => {
+  stream.on("error", () => {});
+  requests.push(stream.session);
+  if (!stalled) stalled = stream.session;
+  if (stream.session === stalled) return;
+  stream.respond({ ":status": 200 });
+  stream.end(JSON.stringify({ recovered: true }));
+});
+await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+try {
+  const transport = createVeryfrontApiTransport({
+    baseUrl: "https://127.0.0.1:" + server.address().port,
+    getToken: () => "fixture-token",
+    retry: { maxRetries: 1, initialDelay: 1, maxDelay: 1 },
+    timeoutMs: 500,
+  });
+  assertEquals(await transport.request("/projects/fixture"), { recovered: true });
+  assertEquals(requests.length, 2);
+  assertEquals(sessions.size, 2);
+  assertEquals(requests[0] === requests[1], false);
+} finally {
+  for (const session of sessions) session.destroy();
+  await new Promise((resolve) => server.close(resolve));
+}
+`,
+    );
+    const result = await new Deno.Command(Deno.execPath(), {
+      args: [
+        "run",
+        "--config=deno.json",
+        "--no-check",
+        "--allow-read",
+        "--allow-env",
+        "--allow-net=127.0.0.1",
+        scriptPath,
+      ],
+      cwd: REPOSITORY_ROOT,
+      env: { DENO_CERT: rootPath },
+      signal: AbortSignal.timeout(CHILD_TIMEOUT_MS),
+      stdout: "piped",
+      stderr: "piped",
+    }).output();
+    assertEquals(result.success, true, new TextDecoder().decode(result.stderr));
+  });
+});
