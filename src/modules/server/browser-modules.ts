@@ -1458,21 +1458,28 @@ class BrowserModuleCollector {
         for (const target of files) this.#add(target, audience, folder);
       }
     }
-    let hasComputedImport = imports.unknown > 0;
-    for (const prefix of new Set(imports.prefixes)) {
-      for (const lookup of this.#lookups(prefix)) {
-        const start = resolvePrefix(prefix, address, lookup);
-        if (start === null) continue;
-        hasComputedImport = true;
-        this.#addComputedStart(start, audience);
-      }
-    }
+    const hasPrefix = this.#addPrefixes(imports.prefixes, address, audience);
+    const hasComputedImport = hasPrefix || imports.unknown > 0;
     if (hasComputedImport && audience === "browser") this.#hasComputedImport = true;
     this.#addAddresses(imports);
     this.#addAddresses(imports.passed, isOpenFolder);
     if (audience === "browser") this.#addCompleted(imports, address);
     this.#addTextSources(imports.textSources, address, audience);
     if (imports.data) this.#addPageAddresses(imports.data);
+  }
+
+  /** Add what computed imports with a fixed start can name. False when there are none. */
+  #addPrefixes(prefixes: readonly string[], address: string, audience: Audience): boolean {
+    let hasPrefix = false;
+    for (const prefix of new Set(prefixes)) {
+      for (const lookup of this.#lookups(prefix)) {
+        const start = resolvePrefix(prefix, address, lookup);
+        if (start === null) continue;
+        hasPrefix = true;
+        this.#addComputedStart(start, audience);
+      }
+    }
+    return hasPrefix;
   }
 
   /** The page can only use the addresses themselves, so other files stay unlisted. */

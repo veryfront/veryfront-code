@@ -280,7 +280,9 @@ describe("module path values", () => {
       ]
     ) {
       const { completed } = (await parse(list + code)).readModulePaths();
-      const files = completed.map((address) => address.replace(/^.*_vf_modules\/|\..*$/g, ""));
+      const files = completed.map((address) =>
+        address.replace(/^.*_vf_modules\//, "").replace(/\..*$/, "")
+      );
       assertEquals([...new Set(files)].sort(), ["a", "b"], code);
     }
   });
@@ -356,16 +358,17 @@ describe("module path values", () => {
   it("reads large files quickly", async () => {
     const nested = "a.map(n=>".repeat(200) + "use(n)/*end*/" + ")".repeat(200);
     const chain = Array.from({ length: 4_000 }, (_, index) => `x${index}=x${index + 1}`).join();
-    const many = `const n=[${
-      Array.from({ length: 4_000 }, (_, index) => `"p${index}"`)
-    }];use(n)/*end*/`;
+    const names = Array.from({ length: 4_000 }, (_, index) => `"p${index}"`);
+    const many = `const n=[${names}];use(n)/*end*/`;
     const keys = Array.from({ length: 4_000 }, (_, index) => `k${index}`);
-    const object = `const n={${keys.map((key) => `${key}:"${key}"`)}};use(n.k1)/*end*/;` +
+    const entries = keys.map((key) => `${key}:"${key}"`);
+    const object = `const n={${entries}};use(n.k1)/*end*/;` +
       keys.map((key) => `load("/_vf_modules/"+n.${key})`).join(";");
     const calls = "load(a,b);".repeat(20);
     const recursive = `const load=(a,b)=>{${calls}use(a+"/"+b)/*end*/};` +
       keys.slice(0, 100).map((key) => `load("${key}","${key}x")`).join(";");
-    const picked = `const rows=[${keys.map((key) => `{a:"${key}",b:"x${key}"}`)}];` +
+    const rows = keys.map((key) => `{a:"${key}",b:"x${key}"}`);
+    const picked = `const rows=[${rows}];` +
       `const show=(i,j)=>use(rows[i].a+rows[j].a+"/"+rows[i].b+rows[j].b)/*end*/`;
     const texts = keys.slice(0, 1_000).map((key) => `"${key}"`);
     const mutual = `const list=[${texts}];` +

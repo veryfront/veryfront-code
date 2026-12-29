@@ -147,7 +147,7 @@ function listNames(pattern: unknown): string[] {
   if (!isNode(pattern)) return [];
   if (pattern.type === "Identifier") return [String(pattern.name)];
   if (pattern.type === "AssignmentPattern") return listNames(pattern.left);
-  if (/Property$/.test(pattern.type)) return listNames(pattern.value);
+  if (pattern.type.endsWith("Property")) return listNames(pattern.value);
   return [...listNodes(pattern)].flatMap(listNames);
 }
 

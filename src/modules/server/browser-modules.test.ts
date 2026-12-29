@@ -803,6 +803,7 @@ describe("browser modules", () => {
     const helper = (id: string) =>
       `const url${id} = (dir, name) => \`/_vf_modules/\${dir}/\${name}.js\`;`;
     const at = (dir: string) => `\`/_vf_modules/\${${dir}}/\${key}.js\``;
+    const atName = (id: string) => at("DIR" + id);
     const written: ((dir: string, id: string) => [code: string, address: string])[] = [
       (dir) => ["", `"/_vf_modules/${dir}/a.js"`],
       (dir) => ["", `\`/_vf_modules/${dir}/\${key}.js\``],
@@ -815,15 +816,15 @@ describe("browser modules", () => {
       // The name stands for another value where the address is.
       (dir, id) => [
         `const DIR${id} = "${dir}"; globalThis.use(DIR${id});`,
-        `((DIR${id}) => ${at(`DIR${id}`)})(globalThis.dir)`,
+        `((DIR${id}) => ${atName(id)})(globalThis.dir)`,
       ],
       (dir, id) => [
         `const DIR${id} = "${dir}"; globalThis.use(DIR${id});`,
-        `(({ DIR${id} }) => ${at(`DIR${id}`)})(globalThis.dirs)`,
+        `(({ DIR${id} }) => ${atName(id)})(globalThis.dirs)`,
       ],
       (dir, id) => [
         `const DIR${id} = "${dir}"; globalThis.use(DIR${id});`,
-        `(() => { const DIR${id} = globalThis.dir; return ${at(`DIR${id}`)}; })()`,
+        `(() => { const DIR${id} = globalThis.dir; return ${atName(id)}; })()`,
       ],
       (dir) => [
         "",
@@ -969,9 +970,8 @@ describe("browser modules", () => {
     }
   });
 
-  it("reads a folder address in a constant like one in the code", async () => {
+  describe("a folder in a constant", () => {
     const folder = ["widgets/a.ts", "widgets/b.ts"];
-    const BASE = `const BASE = "/_vf_modules/widgets";`;
     const files = {
       "lib/other.ts": `export {};`,
       "server/db.ts": `export {};`,
@@ -979,220 +979,252 @@ describe("browser modules", () => {
       "widgets/b.ts": `export {};`,
       "widgets/deep/c.ts": `export {};`,
     };
-    const collectAll = async (code: string, src: string) => {
-      const script = (value: string) => `<script type="module" src={${value}} />`;
-      // With an import in the file, the compiler leaves the constants as they are.
-      const start = `import { useId } from "react"; export const id = useId;
+    const collectWidgets = async (page: string) => {
+      const paths = await collectPaths({ ...files, "pages/index.tsx": page });
+      return paths.filter((path) => path.startsWith("widgets/"));
+    };
+
+    it("counts like the same text in the address", async () => {
+      const BASE = `const BASE = "/_vf_modules/widgets";`;
+      const collectAll = async (code: string, src: string) => {
+        const script = (value: string) => `<script type="module" src={${value}} />`;
+        // With an import in the file, the compiler leaves the constants as they are.
+        const start = `import { useId } from "react"; export const id = useId;
         const name = globalThis.name, names = ["a"]; ${code}`;
-      const component = `${start} export default () => ${script(src)};`;
-      const local = `export default ({ name }) => { ${code} const names = ["a"];
+        const component = `${start} export default () => ${script(src)};`;
+        const local = `export default ({ name }) => { ${code} const names = ["a"];
         return ${script(src)}; };`;
-      const data = `${start} export async function getServerData() {
+        const data = `${start} export async function getServerData() {
           return { props: { src: ${src} } }; }
         export default ({ src }) => ${script("src")};`;
-      const found: string[][] = [];
+        const found: string[][] = [];
+        for (
+          const [page, source] of [
+            ["pages/index.tsx", component],
+            ["pages/index.tsx", data],
+            ["pages/index.tsx", local],
+            ["app/page.tsx", component],
+          ] as const
+        ) {
+          const paths = await collectPaths(
+            { ...files, [page]: source },
+            {},
+            page.startsWith("app"),
+          );
+          found.push(paths.filter((path) => path !== page));
+        }
+        return found;
+      };
       for (
-        const [page, source] of [
-          ["pages/index.tsx", component],
-          ["pages/index.tsx", data],
-          ["pages/index.tsx", local],
-          ["app/page.tsx", component],
+        const [code, src, inline, expected] of [
+          [BASE, "`${BASE}/${name}.js`", "`/_vf_modules/widgets/${name}.js`", folder],
+          [BASE, `BASE + "/" + name + ".js"`, `"/_vf_modules/widgets/" + name + ".js"`, folder],
+          [BASE, "`${BASE}/${name}.js?v=1`", "`/_vf_modules/widgets/${name}.js?v=1`", folder],
+          [BASE, "`${BASE}/a${name}.js`", "`/_vf_modules/widgets/a${name}.js`", ["widgets/a.ts"]],
+          [BASE, "`${BASE}/a.js`", `"/_vf_modules/widgets/a.js"`, ["widgets/a.ts"]],
+          [BASE, "`${BASE}${name}.js`", "`/_vf_modules/widgets${name}.js`", []],
+          [
+            BASE,
+            "names.map((id) => `${BASE}/${id}.js`)[0]",
+            "names.map((id) => `/_vf_modules/widgets/${id}.js`)[0]",
+            folder,
+          ],
+          [
+            `const FOLDER = "widgets";`,
+            "`/_vf_modules/${FOLDER}/${name}.js`",
+            "`/_vf_modules/widgets/${name}.js`",
+            folder,
+          ],
+          [
+            `const FOLDER = "widgets", END = ".js";`,
+            `"/_vf_modules/" + FOLDER + "/" + name + END`,
+            `"/_vf_modules/widgets/" + name + ".js"`,
+            folder,
+          ],
+          [
+            `const ROOT = "/_vf_modules";`,
+            "`${ROOT}/widgets/${name}.js`",
+            "`/_vf_modules/widgets/${name}.js`",
+            folder,
+          ],
+          [
+            `const ROOT = "/_vf_modules", FOLDER = "widgets";`,
+            "`${ROOT}/${FOLDER}/${name}.js`",
+            "`/_vf_modules/widgets/${name}.js`",
+            folder,
+          ],
+          [
+            `const ROOT = "/_vf_modules"; const FOLDER = "widgets";`,
+            `ROOT + "/" + FOLDER + "/" + name + ".js"`,
+            `"/_vf_modules/widgets/" + name + ".js"`,
+            folder,
+          ],
+          [
+            BASE.replace("widgets", "widgets/"),
+            `BASE + name + ".js"`,
+            `"/_vf_modules/widgets/" + name + ".js"`,
+            folder,
+          ],
         ] as const
       ) {
-        const paths = await collectPaths({ ...files, [page]: source }, {}, page.startsWith("app"));
-        found.push(paths.filter((path) => path !== page));
+        const found = await collectAll(code, src);
+        assertEquals(found, await collectAll("", inline), code + src);
+        assertEquals(
+          found,
+          [expected, expected, expected, expected].map((paths) => [...paths]),
+          src,
+        );
       }
-      return found;
-    };
-    for (
-      const [code, src, inline, expected] of [
-        [BASE, "`${BASE}/${name}.js`", "`/_vf_modules/widgets/${name}.js`", folder],
-        [BASE, `BASE + "/" + name + ".js"`, `"/_vf_modules/widgets/" + name + ".js"`, folder],
-        [BASE, "`${BASE}/${name}.js?v=1`", "`/_vf_modules/widgets/${name}.js?v=1`", folder],
-        [BASE, "`${BASE}/a${name}.js`", "`/_vf_modules/widgets/a${name}.js`", ["widgets/a.ts"]],
-        [BASE, "`${BASE}/a.js`", `"/_vf_modules/widgets/a.js"`, ["widgets/a.ts"]],
-        [BASE, "`${BASE}${name}.js`", "`/_vf_modules/widgets${name}.js`", []],
-        [
-          BASE,
-          "names.map((id) => `${BASE}/${id}.js`)[0]",
-          "names.map((id) => `/_vf_modules/widgets/${id}.js`)[0]",
-          folder,
-        ],
-        [
-          `const FOLDER = "widgets";`,
-          "`/_vf_modules/${FOLDER}/${name}.js`",
-          "`/_vf_modules/widgets/${name}.js`",
-          folder,
-        ],
-        [
-          `const FOLDER = "widgets", END = ".js";`,
-          `"/_vf_modules/" + FOLDER + "/" + name + END`,
-          `"/_vf_modules/widgets/" + name + ".js"`,
-          folder,
-        ],
-        [
-          `const ROOT = "/_vf_modules";`,
-          "`${ROOT}/widgets/${name}.js`",
-          "`/_vf_modules/widgets/${name}.js`",
-          folder,
-        ],
-        [
-          `const ROOT = "/_vf_modules", FOLDER = "widgets";`,
-          "`${ROOT}/${FOLDER}/${name}.js`",
-          "`/_vf_modules/widgets/${name}.js`",
-          folder,
-        ],
-        [
-          `const ROOT = "/_vf_modules"; const FOLDER = "widgets";`,
-          `ROOT + "/" + FOLDER + "/" + name + ".js"`,
-          `"/_vf_modules/widgets/" + name + ".js"`,
-          folder,
-        ],
-        [
-          BASE.replace("widgets", "widgets/"),
-          `BASE + name + ".js"`,
-          `"/_vf_modules/widgets/" + name + ".js"`,
-          folder,
-        ],
-      ] as const
-    ) {
-      const found = await collectAll(code, src);
-      assertEquals(found, await collectAll("", inline), code + src);
-      assertEquals(found, [expected, expected, expected, expected].map((paths) => [...paths]), src);
-    }
-    // Other values next to the folder do not matter, also when they depend on a call.
-    for (
-      const [code, dir] of [
-        [`const C = { dir: "widgets", format: (n) => n.toFixed(2) };`, "C.dir"],
-        [`const C = { dir: "widgets", onOpen(event) { event.stop(); } };`, "C.dir"],
-        [`const C = { dir: "widgets", View: (props) => <b>{props.id}</b> };`, "C.dir"],
-        [`const C = { dir: "widgets", columns: [{ render: (value) => value }] };`, "C.dir"],
-        [`const C = Object.freeze({ dir: "widgets", format: (n) => n + 1 });`, "C.dir"],
-        [`const { dir } = { dir: "widgets", format: (n) => n + 1 };`, "dir"],
-        [`const dir = ["widgets", (n) => n + 1][0];`, "dir"],
-      ] as const
-    ) {
-      const page = `import { useId } from "react"; export const id = useId; ${code}
+      for (
+        const [code, src] of [
+          [`const ROOT = "/_vf_modules";`, "`${ROOT}/${name}.js`"],
+          [`const ROOT = "/_vf_modules/";`, `ROOT + name + ".js"`],
+          [`let FOLDER = "widgets"; FOLDER = name;`, "`/_vf_modules/${FOLDER}/${name}.js`"],
+          [`let BASE = "/_vf_modules/widgets"; BASE = name;`, `BASE + "/" + name`],
+          [`const BASE = "/_vf_modules/" + ["widgets", "lib"][name];`, `BASE + "/" + name`],
+          [`const BASE = "/_vf_modules/" + ["widgets"][name];`, `BASE + "/" + name`],
+        ] as const
+      ) assertEquals(await collectAll(code, src), [[], [], [], []], code);
+    });
+
+    it("reads a constant folder next to other values", async () => {
+      // Other values next to the folder do not matter, also when they depend on a call.
+      for (
+        const [code, dir] of [
+          [`const C = { dir: "widgets", format: (n) => n.toFixed(2) };`, "C.dir"],
+          [`const C = { dir: "widgets", onOpen(event) { event.stop(); } };`, "C.dir"],
+          [`const C = { dir: "widgets", View: (props) => <b>{props.id}</b> };`, "C.dir"],
+          [`const C = { dir: "widgets", columns: [{ render: (value) => value }] };`, "C.dir"],
+          [`const C = Object.freeze({ dir: "widgets", format: (n) => n + 1 });`, "C.dir"],
+          [`const { dir } = { dir: "widgets", format: (n) => n + 1 };`, "dir"],
+          [`const dir = ["widgets", (n) => n + 1][0];`, "dir"],
+        ] as const
+      ) {
+        const page = `import { useId } from "react"; export const id = useId; ${code}
         export default ({ name }) => <script src={\`/_vf_modules/\${${dir}}/\${name}.js\`} />;`;
-      const paths = await collectPaths({ ...files, "pages/index.tsx": page });
-      assertEquals(paths, ["pages/index.tsx", ...folder], page);
-    }
-    // A whole address in the same text says nothing about the folder of another one.
-    for (
-      const [text, expected] of [
-        [
-          'import "/_vf_modules/lib/a.js"; load = (n) => import("/_vf_modules/${dir}/" + n + ".js");',
-          [],
-        ],
-        [
-          'import "/_vf_modules/${dir}/a.js"; load = (n) => import("/_vf_modules/${dir}/" + n + ".js");',
-          ["widgets/a.ts"],
-        ],
-        ['import "/_vf_modules/${dir}/a.js"; import "/_vf_modules/${dir}/b.js";', folder],
-      ] as const
-    ) {
-      const page = `import { useId } from "react"; export const id = useId;
+        const paths = await collectPaths({ ...files, "pages/index.tsx": page });
+        assertEquals(paths, ["pages/index.tsx", ...folder], page);
+      }
+    });
+
+    it("reads each address of a text on its own", async () => {
+      // A whole address in the same text says nothing about the folder of another one.
+      for (
+        const [text, expected] of [
+          [
+            'import "/_vf_modules/lib/a.js"; load = (n) => import("/_vf_modules/${dir}/" + n + ".js");',
+            [],
+          ],
+          [
+            'import "/_vf_modules/${dir}/a.js"; load = (n) => import("/_vf_modules/${dir}/" + n + ".js");',
+            ["widgets/a.ts"],
+          ],
+          ['import "/_vf_modules/${dir}/a.js"; import "/_vf_modules/${dir}/b.js";', folder],
+        ] as const
+      ) {
+        const page = `import { useId } from "react"; export const id = useId;
         const Boot = ({ dir }) => <script type="module" dangerouslySetInnerHTML={{ __html: \`${text}\` }} />;
         export default () => <Boot dir="widgets" />;`;
-      const paths = await collectPaths({ ...files, "pages/index.tsx": page });
-      assertEquals(paths.filter((path) => path.startsWith("widgets/")), [...expected], page);
-    }
-    // A name of one row does not belong to the folder of another row.
-    for (const missing of ["null", "query", `""`, `"x y"`]) {
-      const page = `import { useId } from "react"; export const id = useId;
+        assertEquals(await collectWidgets(page), [...expected], page);
+      }
+    });
+
+    it("keeps the folder and the file name of different rows apart", async () => {
+      // A name of one row does not belong to the folder of another row.
+      for (const missing of ["null", "query", `""`, `"x y"`]) {
+        const page = `import { useId } from "react"; export const id = useId;
         const Load = ({ dir, file }) => <script src={\`/_vf_modules/\${dir}/\${file}.js\`} />;
         export default ({ query }) => [{ d: "widgets", f: ${missing} }, { d: "other", f: "a" }]
           .map((row) => <Load dir={row.d} file={row.f || query} />);`;
-      for (const source of [page, page.replace("row.f || query", "row.f")]) {
-        const paths = await collectPaths({ ...files, "pages/index.tsx": source });
-        assertEquals(paths.filter((path) => path.startsWith("widgets/")), [], source);
+        for (const source of [page, page.replace("row.f || query", "row.f")]) {
+          assertEquals(await collectWidgets(source), [], source);
+        }
       }
-    }
-    for (
-      const [rows, expected] of [
-        [`[{ d: "widgets", f: query }, { d: query, f: "a" }]`, []],
-        [`[{ d: "widgets", f: null }, { d: query, f: "a" }]`, []],
-        [`[{ d: "widgets", f: query }, { f: "a" }]`, []],
-        [`[{ d: "widgets", f: "a" }, { d: query, f: query }]`, ["widgets/a.ts"]],
-        [`[{ d: "widgets", f: "a" }, { d: "", f: "" }]`, ["widgets/a.ts"]],
-      ] as const
-    ) {
-      const page = `import { useId } from "react"; export const id = useId;
+      for (
+        const [rows, expected] of [
+          [`[{ d: "widgets", f: query }, { d: query, f: "a" }]`, []],
+          [`[{ d: "widgets", f: null }, { d: query, f: "a" }]`, []],
+          [`[{ d: "widgets", f: query }, { f: "a" }]`, []],
+          [`[{ d: "widgets", f: "a" }, { d: query, f: query }]`, ["widgets/a.ts"]],
+          [`[{ d: "widgets", f: "a" }, { d: "", f: "" }]`, ["widgets/a.ts"]],
+        ] as const
+      ) {
+        const page = `import { useId } from "react"; export const id = useId;
         const Load = ({ dir, file }) => <script src={\`/_vf_modules/\${dir}/\${file}.js\`} />;
         export default ({ query }) => ${rows}.map((row) => <Load dir={row.d} file={row.f} />);`;
-      const paths = await collectPaths({ ...files, "pages/index.tsx": page });
-      assertEquals(paths.filter((path) => path.startsWith("widgets/")), [...expected], page);
-    }
-    // A variable that a loop sets is no constant, also when the loop unpacks its items.
-    for (
-      const left of [
-        "dir",
-        "[dir]",
-        "{ dir }",
-        "{ key: dir }",
-        "[{ dir = 1 }]",
-        "[...dir]",
-        "[box.dir]",
-      ]
-    ) {
-      const name = left.includes("box") ? "box.dir" : "dir";
-      const page = `import { useId } from "react"; export const id = useId;
+        assertEquals(await collectWidgets(page), [...expected], page);
+      }
+    });
+
+    it("does not read a variable that a loop sets as a constant", async () => {
+      // A variable that a loop sets is no constant, also when the loop unpacks its items.
+      for (
+        const left of [
+          "dir",
+          "[dir]",
+          "{ dir }",
+          "{ key: dir }",
+          "[{ dir = 1 }]",
+          "[...dir]",
+          "[box.dir]",
+        ]
+      ) {
+        const name = left.includes("box") ? "box.dir" : "dir";
+        const page = `import { useId } from "react"; export const id = useId;
         let dir = "widgets"; const box = { dir: "widgets" };
         export const load = (items) => { for (${left} of items); };
         export default ({ name }) => <script src={\`/_vf_modules/\${${name}}/\${name}.js\`} />;`;
-      const paths = await collectPaths({ ...files, "pages/index.tsx": page });
-      assertEquals(paths.filter((path) => path.startsWith("widgets/")), [], page);
-    }
-    // The name of a setter can also be the name of a property.
-    for (const setter of ["f", "d", "setValue"]) {
-      for (const start of ["", `{ d: "", f: "" }`]) {
-        const page = `import { useState } from "react";
+        assertEquals(await collectWidgets(page), [], page);
+      }
+    });
+
+    it("reads states whatever the setter is called", async () => {
+      // The name of a setter can also be the name of a property.
+      for (const setter of ["f", "d", "setValue"]) {
+        for (const start of ["", `{ d: "", f: "" }`]) {
+          const page = `import { useState } from "react";
           const Load = ({ d, f }) => <script src={\`/_vf_modules/\${d}/\${f}.js\`} />;
           export default () => { const [value, ${setter}] = useState(${start});
             return <main onClick={() => ${setter}({ d: "widgets", f: "a" })}>
               <Load d={value?.d} f={value?.f} /></main>; };`;
-        const paths = await collectPaths({ ...files, "pages/index.tsx": page });
-        assertEquals(paths.filter((path) => path.startsWith("widgets/")), ["widgets/a.ts"], page);
+          assertEquals(await collectWidgets(page), ["widgets/a.ts"], page);
+        }
       }
-    }
-    // A folder that a function only returns is passed to it, and no constant.
-    for (
-      const [code, dir] of [
-        [`const pick = (dir) => dir; const DIR = pick("widgets");`, "DIR"],
-        ['const pick = (dir) => `${dir}`; const DIR = pick("widgets");', "DIR"],
-        [`const pick = (dir) => ({ dir }); const C = pick("widgets");`, "C.dir"],
-        [`const pick = (dir = "widgets") => dir; const DIR = pick();`, "DIR"],
-        [`const pick = (key) => ({ a: "widgets" })[key]; const DIR = pick("a");`, "DIR"],
-      ] as const
-    ) {
-      for (const [file, expected] of [["${name}", []], ["a", ["widgets/a.ts"]]] as const) {
-        const page = `import { useId } from "react"; export const id = useId; ${code}
+    });
+
+    it("does not read a folder that a function only returns as a constant", async () => {
+      // A folder that a function only returns is passed to it, and no constant.
+      for (
+        const [code, dir] of [
+          [`const pick = (dir) => dir; const DIR = pick("widgets");`, "DIR"],
+          ['const pick = (dir) => `${dir}`; const DIR = pick("widgets");', "DIR"],
+          [`const pick = (dir) => ({ dir }); const C = pick("widgets");`, "C.dir"],
+          [`const pick = (dir = "widgets") => dir; const DIR = pick();`, "DIR"],
+          [`const pick = (key) => ({ a: "widgets" })[key]; const DIR = pick("a");`, "DIR"],
+        ] as const
+      ) {
+        for (const [file, expected] of [["${name}", []], ["a", ["widgets/a.ts"]]] as const) {
+          const page = `import { useId } from "react"; export const id = useId; ${code}
           export default ({ name }) => <script src={\`/_vf_modules/\${${dir}}/${file}.js\`} />;`;
-        const paths = await collectPaths({ ...files, "pages/index.tsx": page });
-        assertEquals(paths, ["pages/index.tsx", ...expected], page);
+          const paths = await collectPaths({ ...files, "pages/index.tsx": page });
+          assertEquals(paths, ["pages/index.tsx", ...expected], page);
+        }
       }
-    }
-    for (const hook of ["state = useMemo(() => (VALUE), [name])", "[state] = useState(VALUE)"]) {
-      for (const [folderName, expected] of [[`"widgets"`, folder], ["props.dir", []]] as const) {
-        const page = `import { useMemo, useState } from "react";
+    });
+
+    it("counts in the value of a hook", async () => {
+      for (const hook of ["state = useMemo(() => (VALUE), [name])", "[state] = useState(VALUE)"]) {
+        for (const [folderName, expected] of [[`"widgets"`, folder], ["props.dir", []]] as const) {
+          const page = `import { useMemo, useState } from "react";
           const Box = (props) => { const { name } = props;
             const ${hook.replace("VALUE", `{ dir: ${folderName}, id: name }`)};
             return <script src={\`/_vf_modules/\${state.dir}/\${name}.js\`} />; };
           export default ({ name }) => <Box dir="widgets" name={name} />;`;
-        const paths = await collectPaths({ ...files, "pages/index.tsx": page });
-        assertEquals(paths, ["pages/index.tsx", ...expected], page);
+          const paths = await collectPaths({ ...files, "pages/index.tsx": page });
+          assertEquals(paths, ["pages/index.tsx", ...expected], page);
+        }
       }
-    }
-    for (
-      const [code, src] of [
-        [`const ROOT = "/_vf_modules";`, "`${ROOT}/${name}.js`"],
-        [`const ROOT = "/_vf_modules/";`, `ROOT + name + ".js"`],
-        [`let FOLDER = "widgets"; FOLDER = name;`, "`/_vf_modules/${FOLDER}/${name}.js`"],
-        [`let BASE = "/_vf_modules/widgets"; BASE = name;`, `BASE + "/" + name`],
-        [`const BASE = "/_vf_modules/" + ["widgets", "lib"][name];`, `BASE + "/" + name`],
-        [`const BASE = "/_vf_modules/" + ["widgets"][name];`, `BASE + "/" + name`],
-      ] as const
-    ) assertEquals(await collectAll(code, src), [[], [], [], []], code);
+    });
   });
 
   it("reads a passed folder like one in the address for a fixed name", async () => {
@@ -1227,6 +1259,8 @@ describe("browser modules", () => {
     const trimmed = `const Box = ({ dir, name }) =>
       name ? ${script("`/_vf_modules/${dir}/${name.trim()}.js`")} : dir;`;
     const inline = (dir: string) => script("`/_vf_modules/" + dir + "/a.js`");
+    const scripts = (...values: string[]) => `<>${values.map(script).join("")}</>`;
+    const inlineA = script(`"/_vf_modules/lib/a.js"`);
     for (
       const [code, used, written, expected] of [
         [url, script(`url("widgets", name)`), inline("widgets"), widgets],
@@ -1265,7 +1299,7 @@ describe("browser modules", () => {
         [
           `${url} const Box = ({ dir, name }) => ${script("url(dir, name)")};`,
           `<><Box dir="widgets" name={name} /><Box dir="lib" name="a" /></>`,
-          `<>${inline("widgets")}${script(`"/_vf_modules/lib/a.js"`)}</>`,
+          `<>${inline("widgets")}${inlineA}</>`,
           ["lib/a.ts", ...widgets],
         ],
         [url, script(`url(".private", name)`), inline(".private"), none],
@@ -1281,13 +1315,13 @@ describe("browser modules", () => {
         [url, script(`url(other ? "lib" : other, name)`), inline("lib"), lib],
         [
           url,
-          `<>${script(`url("widgets", name)`)}${script(`url("lib", "a")`)}</>`,
-          `<>${inline("widgets")}${script(`"/_vf_modules/lib/a.js"`)}</>`,
+          scripts(`url("widgets", name)`, `url("lib", "a")`),
+          `<>${inline("widgets")}${inlineA}</>`,
           ["lib/a.ts", ...widgets],
         ],
         [
           url,
-          `<>${script(`url("widgets", name)`)}${script(`url("lib", name)`)}</>`,
+          scripts(`url("widgets", name)`, `url("lib", name)`),
           `<>${inline("widgets")}${inline("lib")}</>`,
           [...lib, ...widgets],
         ],
@@ -1356,7 +1390,7 @@ describe("browser modules", () => {
     for (
       const [code, used, expected] of [
         ...[`""`, "null", "undefined", "false", "NONE"].map((value) =>
-          [`const NONE = ""; ${box(`file = ${value}`)}`, `<Box dir="lib" />`, []] as const
+          [`const NONE = "";` + box("file = " + value), `<Box dir="lib" />`, []] as const
         ),
         [box("name", `const file = name || "";`), `<Box dir="lib" />`, []],
         [box("name", `const file = (name ?? "").trim();`), `<Box dir="lib" />`, []],
@@ -1386,8 +1420,9 @@ describe("browser modules", () => {
           `file.endsWith(".js") ? file.slice(0, -3) : file`,
           `file.replace(" ", "-")`,
         ].flatMap((name) => {
+          const component = box("file").replace("${file}", "${" + name + "}");
           const code = `import { slug } from "../ui/slug"; const names = globalThis.names;
-            ${box("file").replace("${file}", `\${${name}}`)}`;
+            ${component}`;
           return [
             [code, `<Box dir="lib" />`, []],
             [code, `<Box dir="lib" file={other} />`, none],
