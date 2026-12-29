@@ -1,4 +1,9 @@
 import {
+  createNativeTextAccumulator,
+  decodeNativeText,
+  encodeNativeText,
+} from "./native-recovery-text.ts";
+import {
   getVerifiedRecoveryExecutionAdmission as getVerifiedControlPlaneRecoveryAdmission,
   recoveryExecutionSnapshotEnvelope,
 } from "./recovery-execution-admission.ts";
@@ -156,6 +161,12 @@ export async function createManagedRecoveryWriter(input: {
     identity: admission.identity,
   });
   let diskSequence = (await home.read()).length;
+  const previousText = input.restoredSnapshot?.version === 2
+    ? decodeNativeText(input.restoredSnapshot)
+    : "";
+  const nativeText = admission.version === 2
+    ? createNativeTextAccumulator(previousText)
+    : undefined;
   let initialBoundary = true;
   let externalSequence = admission.acknowledgedExternalSequence;
   let appendTail = resolvePrivatePromise();
@@ -254,6 +265,13 @@ export async function createManagedRecoveryWriter(input: {
   ) => {
     const operation = chainPrivatePromise(appendTail, async () => {
       await active();
+      // Freeze text at the same serialized append boundary as the transcript.
+      if (nativeText && recoveryCheckpoint?.snapshot.version === 2) {
+        recoveryCheckpoint.snapshot.detachedFinalText = encodeNativeText(
+          recoveryCheckpoint.snapshot,
+          nativeText.checkpoint(),
+        );
+      }
       if (
         recoveryCheckpoint &&
         privateByteLength(encodePrivateText(privateJsonStringify(recoveryCheckpoint))) >
@@ -272,6 +290,13 @@ export async function createManagedRecoveryWriter(input: {
         receipt.externalSequence < externalSequence
       ) {
         throw new Error("Recovery event append receipt is inconsistent");
+      }
+      if (nativeText && typeof event.type === "string") {
+        nativeText.observe({
+          eventType: event.type,
+          externalSequence: receipt.externalSequence,
+          payload: event,
+        });
       }
       externalSequence = receipt.externalSequence;
       return receipt;
@@ -667,6 +692,7 @@ export async function createManagedRecoveryWriter(input: {
             pending_model_turn_message_ids: pendingModelTurnMessageIds,
             snapshot: {
               ...recoveryExecutionSnapshotEnvelope(admission),
+              ...(nativeText ? { detachedFinalText: "" } : {}),
               runtimeContinuation: matchingContinuation,
               initialHistoryMessageIds,
               initialHistoryMessageDigests,
@@ -721,9 +747,13 @@ export async function createManagedRecoveryWriter(input: {
         );
         if (initialPublication) await appendObservations();
         commitRecoveryBoundaryModelTurns(boundary, messages, history, transcriptReceipt);
+        const detachedFinalText = checkpoint?.snapshot.version === 2
+          ? checkpoint.snapshot.detachedFinalText
+          : "";
         const snapshot = parseRecoverySnapshot(
           snapshotDurableValue({
             ...recoveryExecutionSnapshotEnvelope(admission),
+            ...(nativeText ? { detachedFinalText } : {}),
             acknowledgedEventId: transcriptReceipt.eventId,
             acknowledgedExternalSequence: transcriptReceipt.externalSequence,
             ...(matchingContinuation ? { runtimeContinuation: matchingContinuation } : {}),

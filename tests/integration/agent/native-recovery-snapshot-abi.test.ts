@@ -82,6 +82,7 @@ it("native v2 snapshots retain exact source and physical custody with full conti
   const native = {
     ...vector,
     version: 2,
+    detachedFinalText: "",
     binding: {
       identity: vector.binding.identity,
       generation: vector.binding.generation,

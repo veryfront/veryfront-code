@@ -10,13 +10,15 @@ import {
 } from "#veryfront/internal-agents/project-event-writer.ts";
 import { createRuntimeAgentStreamResponse } from "#veryfront/internal-agents/run-stream.ts";
 import { AgentRunSessionManager } from "#veryfront/internal-agents/session-manager.ts";
-import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { recoverNativeText } from "#veryfront/internal-agents/native-recovery-text.ts";
+import { assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
   bindDetachedExecutionCancellation,
   bindDetachedExecutionPause,
   observeDetachedExecutionEvent,
   parseDetachedExecution,
+  restoreDetachedExecutionText,
   startDetachedProjectAgent,
 } from "#veryfront/internal-agents/detached-execution.ts";
 import { getRuntimeRunAgentInputSchema } from "#veryfront/internal-agents/schema.ts";
@@ -64,6 +66,47 @@ async function fixture() {
     }),
   };
 }
+
+function recoveredEvents() {
+  const messageId = "assistant";
+  const row = (
+    type: string,
+    contentId: string,
+    sequence: number,
+    extra: Record<string, string> = {},
+  ) => ({
+    eventType: type,
+    externalSequence: sequence,
+    payload: { type, messageId, contentId, ...extra },
+  });
+  return [
+    row("MESSAGES_SNAPSHOT", "old", 1, { delta: "Older conversation" }),
+    row("TEXT_MESSAGE_START", "a", 2, { role: "assistant" }),
+    row("TEXT_MESSAGE_CONTENT", "a", 3, { delta: "Be" }),
+    row("TEXT_MESSAGE_CONTENT", "a", 4, { delta: "fore" }),
+    row("TEXT_MESSAGE_END", "a", 5),
+    row("REASONING_MESSAGE_CONTENT", "private", 6, { delta: "private" }),
+    row("TEXT_MESSAGE_START", "b", 7, { role: "assistant" }),
+    row("TEXT_MESSAGE_CONTENT", "b", 8, { delta: "restart." }),
+    row("TEXT_MESSAGE_END", "b", 9),
+  ];
+}
+
+it("retains assistant blocks and refuses incomplete or foreign text spans", () => {
+  const rows = recoveredEvents();
+  assertEquals(recoverNativeText(rows), "Before\n\nrestart.");
+  assertThrows(() => recoverNativeText(rows.slice(2)));
+  assertThrows(() => recoverNativeText(rows.slice(0, -1)));
+  assertThrows(() =>
+    recoverNativeText([
+      { ...rows[1]!, payload: { ...rows[1]!.payload, role: "user" } },
+      ...rows.slice(2),
+    ])
+  );
+  assertThrows(() =>
+    recoverNativeText([{ ...rows[1]!, externalSequence: null }, ...rows.slice(2)])
+  );
+});
 
 describe("native detached lifecycle over real HTTP", () => {
   it("rejects changed signed invocation and unsupported recovery before callbacks", async () => {
@@ -153,6 +196,7 @@ describe("native detached lifecycle over real HTTP", () => {
           new ReadableStream<Uint8Array>({
             async start(controller) {
               await finished;
+              restoreDetachedExecutionText(f.runtimeInput, recoverNativeText(recoveredEvents()));
               const observe = (event: string, messageId: string, delta?: string) =>
                 observeDetachedExecutionEvent(f.runtimeInput, event, { messageId, delta });
               observe("TextMessageStart", "a");
@@ -219,7 +263,7 @@ describe("native detached lifecycle over real HTTP", () => {
       assertEquals(requests[1]?.terminal, "test-terminal-credential");
       assertEquals(requests[1]?.body, {
         status: "completed",
-        final_text: "Checking.\n\nDone.\n\nActual result",
+        final_text: "Before\n\nrestart.\n\nChecking.\n\nDone.\n\nActual result",
         output: null,
       });
     } finally {
@@ -698,6 +742,17 @@ it("persists real normal-agent model events before native terminal finalization"
     });
     const batches = observed.filter((request) => request.path.endsWith("/events"));
     assertEquals(batches.length > 0, true);
+    const persisted = batches.flatMap(({ body }) => body.events as { type: string }[]);
+    assertEquals(
+      recoverNativeText(
+        persisted.map((payload, index) => ({
+          eventType: payload.type,
+          externalSequence: index + 1,
+          payload,
+        })),
+      ),
+      "Durable normal agent result.",
+    );
     assertEquals(JSON.stringify(batches).includes("MODEL_CALL_CONTEXT"), true);
     assertEquals(batches[0]?.body.expected_previous_event_id, 3);
     assertEquals(JSON.stringify(batches).includes("Durable normal agent result."), true);

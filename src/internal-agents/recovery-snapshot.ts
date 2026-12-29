@@ -1,3 +1,4 @@
+import { decodeNativeText } from "./native-recovery-text.ts";
 import { copyPrivateMap, createPrivateMap } from "#veryfront/security/private-map.ts";
 import { createPrivateSet } from "#veryfront/security/private-set.ts";
 import {
@@ -109,6 +110,11 @@ export const getRecoverySnapshotSchema = defineSchema((v) =>
 export const getNativeRecoverySnapshotSchema = defineSchema((v) =>
   getRecoverySnapshotSchema().omit({ version: true, binding: true }).extend({
     version: v.literal(2),
+    detachedFinalText: v.union([
+      v.string().max(8 * 1024 * 1024),
+      v.object({ breaks: v.array(v.number().int().min(1).max(8 * 1024 * 1024)).max(32768) })
+        .strict(),
+    ]),
     binding: v.object({
       identity: getDurableRunIdentitySchema(),
       generation: getRecoveryGenerationSchema(),
@@ -131,6 +137,7 @@ export type NativeRecoverySnapshot = InferSchema<
 export function parseNativeRecoverySnapshot(value: unknown): NativeRecoverySnapshot {
   const data = getNativeRecoverySnapshotSchema().parse(snapshotDurableValue(value));
   const temporary = getNativeRecoverySnapshotSchema().parse(snapshotDurableValue(data));
+  decodeNativeText(data);
   return validateSnapshotData(data, temporary);
 }
 

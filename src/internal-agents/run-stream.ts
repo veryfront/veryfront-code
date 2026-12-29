@@ -1,3 +1,4 @@
+import { decodeNativeText } from "./native-recovery-text.ts";
 import { captureHostedKnowledgeRevocation } from "#veryfront/knowledge/verified-hosted-knowledge-context.ts";
 import { getServerResolvedProjectToolNames } from "#veryfront/agent/runtime/server-resolved-project-tools.ts";
 import { readRunStepCounts } from "#veryfront/agent/runtime/run-step-budget.ts";
@@ -6,6 +7,7 @@ import {
   bindDetachedExecutionCancellation,
   bindDetachedExecutionPause,
   observeDetachedExecutionEvent,
+  restoreDetachedExecutionText,
 } from "./detached-execution.ts";
 import {
   prepareSourceObservationFrames,
@@ -1624,6 +1626,9 @@ export async function createRuntimeAgentStreamResponse(
       managedRecovery.writer.bindSignal(abortSignal);
       recoveryLifetime = managedRecovery.lifetime;
       await recoveryLifetime.assertCurrent();
+      if (managedRecovery.snapshot?.version === 2) {
+        restoreDetachedExecutionText(input, decodeNativeText(managedRecovery.snapshot));
+      }
     }
   } catch (error) {
     revokeHostedKnowledge();

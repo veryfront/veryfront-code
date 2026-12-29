@@ -95,6 +95,20 @@ export function assertDetachedExecutionCurrent(input: RuntimeRunAgentInput): voi
   outcomes.get(input)?.assertCurrent();
 }
 
+/** Seed the finalizer before the resumed producer can emit any new deltas. */
+export function restoreDetachedExecutionText(
+  input: RuntimeRunAgentInput,
+  text: string | undefined,
+) {
+  const outcome = outcomes.get(input);
+  if (!outcome) return;
+  outcome.assertCurrent();
+  if (text === undefined || outcome.finalText.length) {
+    throw new Error("Missing or repeated native text restore");
+  }
+  appendDetachedText(outcome, text, false);
+}
+
 /** Observe only events emitted by the actual normal runtime, before presentation detaches. */
 export function observeDetachedExecutionEvent(
   input: RuntimeRunAgentInput,
@@ -122,11 +136,15 @@ export function observeDetachedExecutionEvent(
   const previous = outcome.textBlock;
   const newBlock = !previous || previous.messageId !== messageId ||
     previous.contentId !== contentId;
+  if (newBlock) outcome.textBlock = { messageId, contentId };
+  appendDetachedText(outcome, delta, newBlock);
+}
+
+function appendDetachedText(outcome: Outcome, delta: string, newBlock: boolean) {
   const separator = newBlock && outcome.finalText.length ? "\n\n" : "";
   if (outcome.finalText.length + separator.length + delta.length > 8 * 1024 * 1024) {
     throw new Error("Detached final text exceeds the runtime limit");
   }
-  if (newBlock) outcome.textBlock = { messageId, contentId };
   outcome.finalText += separator + delta;
 }
 

@@ -563,6 +563,9 @@ export function materializeAuthenticatedRecoverySuffix(input: {
   let snapshot = parseRecoverySnapshot(input.snapshot);
   if (!hasAuthenticatedRecoverySuffixProof(proof, snapshot, input)) throw invalidSuffix();
   const latest = input.suffix.continuations[input.suffix.continuations.length - 1];
+  // A local file cannot attest the terminal text. Its API continuation is
+  // committed after the snapshot event and is therefore in the bounded suffix.
+  if (snapshot.version === 2 && !latest) throw invalidSuffix();
   if (latest) snapshot = parseRecoverySnapshot(latest.fact.snapshot);
   if (!snapshot.runtimeContinuation) throw invalidSuffix();
   for (let eventIndex = 0; eventIndex < input.suffix.events.length; eventIndex++) {

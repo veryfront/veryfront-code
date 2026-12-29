@@ -8,3 +8,4 @@ export {
   type NativeRecoverySnapshot as NativeRecoverySnapshotV2,
   parseNativeRecoverySnapshot as parseNativeRecoverySnapshotV2,
 } from "../internal-agents/recovery-snapshot.ts";
+export { decodeNativeText, recoverNativeText } from "../internal-agents/native-recovery-text.ts";
