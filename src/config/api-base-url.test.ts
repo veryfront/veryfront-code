@@ -7,6 +7,17 @@ describe("deriveApiBaseUrl", () => {
     assertEquals(deriveApiBaseUrl(undefined), undefined);
     assertEquals(deriveApiBaseUrl(""), undefined);
     assertEquals(deriveApiBaseUrl("///"), undefined);
+    assertEquals(deriveApiBaseUrl(" \t\n"), undefined);
+  });
+  it("trims whitespace before deriving the trailing segment", () => {
+    assertEquals(
+      deriveApiBaseUrl(" \thttps://graphql.example/graphql/// \n"),
+      "https://graphql.example/api",
+    );
+    assertEquals(
+      deriveApiBaseUrl(" https://api.example/graphql-proxy/v1 "),
+      "https://api.example/graphql-proxy/v1",
+    );
   });
   it("derives https://graphql.example/graphql", () => {
     assertEquals(
