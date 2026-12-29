@@ -1298,5 +1298,40 @@
     "file": "src/internal-agents/run-stream.ts",
     "source": "setInterval(\n              enqueueHeartbeatIfAttached,\n              INTERNAL_AGENT_RUNTIME_HEARTBEAT_INTERVAL_MS,\n            )",
     "reason": "Request-owned stream heartbeat, cleared when its stream ends. Native timer inheritance preserves context without consulting mutable ambient context methods after project execution starts."
+  },
+  {
+    "file": "src/agent/service/project-run-ownership-monitor.ts",
+    "source": "setTimeout(fail, remaining)",
+    "reason": "Run-owned observation and expiry timers retain native context. Ambient logger ALS lookups can be replaced during project execution and must not abort valid ownership observations."
+  },
+  {
+    "file": "src/agent/service/project-run-ownership-monitor.ts",
+    "source": "setTimeout(() => {\n      if (stopped || signal.aborted) return;\n      pending = (async () => {\n        try {\n          const receipt = await observe(signal);\n          if (stopped || signal.aborted) return;\n          if (!Number.isSafeInteger(receipt.expiresAtMs) || receipt.expiresAtMs <= Date.now()) {\n            fail();\n            return;\n          }\n          expiry = Math.min(deadline, receipt.expiresAtMs);\n          arm();\n        } catch {\n          fail();\n        }\n      })();\n    }, Math.min(5000, Math.max(1, Math.floor(remaining / 2))))",
+    "reason": "Run-owned observation and expiry timers retain native context. Ambient logger ALS lookups can be replaced during project execution and must not abort valid ownership observations."
+  },
+  {
+    "file": "src/metrics/index.ts",
+    "source": "hostSetTimeout(() => {\n    apply(AbortControllerPrototypeAbort, controller, []);\n  }, directExportTimeoutMs)",
+    "reason": "Host direct-export deadline and batch dispatch retain native timer context. They emit no request logs and must not consult mutable logger ALS methods while dispatching credential-bearing exports."
+  },
+  {
+    "file": "src/metrics/index.ts",
+    "source": "setTimeout(() => {\n    void flushDirectMetrics();\n  }, DIRECT_FLUSH_DELAY_MS)",
+    "reason": "Host direct-export deadline and batch dispatch retain native timer context. They emit no request logs and must not consult mutable logger ALS methods while dispatching credential-bearing exports."
+  },
+  {
+    "file": "src/transforms/mdx/esm-module-loader/jsx-cache.ts",
+    "source": "hostSetInterval(() => {\n    void runLazyJsxArtifactHeartbeat();\n  }, JSX_CACHE_MTIME_REFRESH_INTERVAL_MS)",
+    "reason": "Host artifact retention and filesystem lease heartbeats retain native context. They only refresh metadata and must not consult mutable logger ALS methods after reserving references or acquiring a lock; shared logging maintenance has separate outside-request boundaries."
+  },
+  {
+    "file": "src/transforms/mdx/esm-module-loader/jsx-cache.ts",
+    "source": "hostSetInterval(\n    () => void primordialPromiseCatch(refreshAll(), () => undefined),\n    JSX_CACHE_MTIME_REFRESH_INTERVAL_MS,\n  )",
+    "reason": "Host artifact retention and filesystem lease heartbeats retain native context. They only refresh metadata and must not consult mutable logger ALS methods after reserving references or acquiring a lock; shared logging maintenance has separate outside-request boundaries."
+  },
+  {
+    "file": "src/transforms/mdx/esm-module-loader/jsx-cache.ts",
+    "source": "hostSetInterval(() => {\n      const now = new IntrinsicDate();\n      const refresh = localFs.utime?.(lockPath, now, now);\n      if (refresh) void primordialPromiseCatch(refresh, () => undefined);\n    }, JSX_ARTIFACT_LEASE_HEARTBEAT_MS)",
+    "reason": "Host artifact retention and filesystem lease heartbeats retain native context. They only refresh metadata and must not consult mutable logger ALS methods after reserving references or acquiring a lock; shared logging maintenance has separate outside-request boundaries."
   }
 ]

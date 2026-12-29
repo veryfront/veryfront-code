@@ -503,11 +503,9 @@ function runLazyJsxArtifactHeartbeat(): Promise<void> {
 
 function ensureLazyJsxArtifactHeartbeat(): void {
   if (lazyJsxArtifactHeartbeat !== undefined) return;
-  lazyJsxArtifactHeartbeat = runOutsideRequests(() =>
-    hostSetInterval(() => {
-      void runLazyJsxArtifactHeartbeat();
-    }, JSX_CACHE_MTIME_REFRESH_INTERVAL_MS)
-  );
+  lazyJsxArtifactHeartbeat = hostSetInterval(() => {
+    void runLazyJsxArtifactHeartbeat();
+  }, JSX_CACHE_MTIME_REFRESH_INTERVAL_MS);
   unrefTimer(lazyJsxArtifactHeartbeat);
 }
 
@@ -725,11 +723,9 @@ async function retainJsxArtifactPaths(
     releaseLazyReservation(false);
     throw error;
   }
-  const heartbeat = runOutsideRequests(() =>
-    hostSetInterval(
-      () => void primordialPromiseCatch(refreshAll(), () => undefined),
-      JSX_CACHE_MTIME_REFRESH_INTERVAL_MS,
-    )
+  const heartbeat = hostSetInterval(
+    () => void primordialPromiseCatch(refreshAll(), () => undefined),
+    JSX_CACHE_MTIME_REFRESH_INTERVAL_MS,
   );
   unrefTimer(heartbeat);
 
@@ -1118,13 +1114,11 @@ async function withFilesystemLease<T>(
   await acquireOwnedLease();
 
   const heartbeat = localFs.utime
-    ? runOutsideRequests(() =>
-      hostSetInterval(() => {
-        const now = new IntrinsicDate();
-        const refresh = localFs.utime?.(lockPath, now, now);
-        if (refresh) void primordialPromiseCatch(refresh, () => undefined);
-      }, JSX_ARTIFACT_LEASE_HEARTBEAT_MS)
-    )
+    ? hostSetInterval(() => {
+      const now = new IntrinsicDate();
+      const refresh = localFs.utime?.(lockPath, now, now);
+      if (refresh) void primordialPromiseCatch(refresh, () => undefined);
+    }, JSX_ARTIFACT_LEASE_HEARTBEAT_MS)
     : undefined;
   if (heartbeat !== undefined) unrefTimer(heartbeat);
 

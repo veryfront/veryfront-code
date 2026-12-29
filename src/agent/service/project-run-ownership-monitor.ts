@@ -1,6 +1,5 @@
 /** Stop executing when exact consumed-attempt ownership can no longer be observed. */
 
-import { captureRequestContext } from "#veryfront/utils/logger/request-context.ts";
 export function createProjectRunOwnershipMonitor(input: {
   initialExpiresAtMs: number;
   executionDeadlineAtMs: number;
@@ -41,8 +40,8 @@ export function createProjectRunOwnershipMonitor(input: {
       fail();
       return;
     }
-    expires = captureRequestContext()(setTimeout.bind(undefined, fail, remaining));
-    refresh = captureRequestContext()(setTimeout.bind(undefined, () => {
+    expires = setTimeout(fail, remaining);
+    refresh = setTimeout(() => {
       if (stopped || signal.aborted) return;
       pending = (async () => {
         try {
@@ -58,7 +57,7 @@ export function createProjectRunOwnershipMonitor(input: {
           fail();
         }
       })();
-    }, Math.min(5000, Math.max(1, Math.floor(remaining / 2)))));
+    }, Math.min(5000, Math.max(1, Math.floor(remaining / 2))));
   };
   signal.addEventListener("abort", stop, { once: true });
   if (signal.aborted) stop();

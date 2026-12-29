@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import "#veryfront/schemas/_test-setup.ts";
 /** @module transforms/mdx/esm-module-loader/jsx-cache.test */
 
@@ -72,6 +73,25 @@ function extractCachedJsxPath(code: string): string {
 }
 
 describe("ensureCachedJsxModulePatched", () => {
+  it("releases a filesystem lease when project code replaces the ambient context lookup", async () => {
+    const tempDir = await makeTempDir({ prefix: "vf-jsx-context-mutation-" });
+    const artifactPath = join(tempDir, "artifact.mjs");
+    const original = AsyncLocalStorage.prototype.getStore;
+    try {
+      AsyncLocalStorage.prototype.getStore = () => {
+        throw new Error("project replaced getStore");
+      };
+      assertEquals(await withJsxArtifactLock(artifactPath, async () => "completed"), "completed");
+    } finally {
+      AsyncLocalStorage.prototype.getStore = original;
+    }
+    try {
+      assertEquals(await withJsxArtifactLock(artifactPath, async () => "reacquired"), "reacquired");
+    } finally {
+      await remove(tempDir, { recursive: true });
+    }
+  });
+
   it("keeps cached exports readable while patching relative dnt imports", async () => {
     const tempDir = await makeTempDir({ prefix: "vf-jsx-patch-publication-" });
     const cachedPath = join(tempDir, "jsx-patch.mjs");
