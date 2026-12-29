@@ -1,5 +1,6 @@
 import { basename, dirname, join, resolve } from "#veryfront/compat/path/index.ts";
 import { createFileSystem, realPath } from "#veryfront/platform/compat/fs.ts";
+import { parseExtensionManifest } from "#veryfront/extensions/manifest-reader.ts";
 import { isPathContainedBy } from "#veryfront/platform/adapters/path-containment.ts";
 
 type LocalFileSystem = ReturnType<typeof createFileSystem>;
@@ -14,10 +15,13 @@ function parentsOf(folder: string): string[] {
 
 async function isWorkspace(fs: LocalFileSystem, folder: string): Promise<boolean> {
   if (await fs.exists(join(folder, "pnpm-workspace.yaml"))) return true;
-  for (const [file, field] of [["package.json", "workspaces"], ["deno.json", "workspace"]]) {
-    const text = await fs.readTextFile(join(folder, file!)).catch(() => "");
+  for (const file of ["package.json", "deno.json", "deno.jsonc"]) {
+    const text = await fs.readTextFile(join(folder, file)).catch(() => "");
     try {
-      if (Object.hasOwn(JSON.parse(text), field!)) return true;
+      const settings = parseExtensionManifest<object>(text, "jsonc", file);
+      if (Object.hasOwn(settings, file === "package.json" ? "workspaces" : "workspace")) {
+        return true;
+      }
     } catch {
       // Missing, or not a file that describes a workspace.
     }

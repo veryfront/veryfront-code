@@ -67,7 +67,7 @@ export interface BundleOptions {
   target?: string | string[];
   /** Enable minification. */
   minify?: boolean;
-  /** Enable source maps. */
+  /** Enable source maps. They lead to the files of the build, not to maps those files name. */
   sourcemap?: boolean | "inline" | "external" | "linked" | "both";
   /** Enable code splitting. */
   splitting?: boolean;

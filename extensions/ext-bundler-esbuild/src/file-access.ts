@@ -7,21 +7,29 @@
  * @module extensions/ext-bundler-esbuild/file-access
  */
 
-import type { BundleOptions, OnLoadArgs, OnLoadResult } from "veryfront/extensions/bundler";
+import type {
+  BundleOptions,
+  BundlerMessage,
+  OnLoadArgs,
+  OnLoadResult,
+} from "veryfront/extensions/bundler";
 import { Buffer } from "node:buffer";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, parse, relative, resolve, sep } from "node:path";
+import { basename, extname, isAbsolute, parse, relative, resolve, sep } from "node:path";
 import process from "node:process";
-import { pathToFileURL } from "node:url";
 
 const REFUSED_FILE =
   "The build may not read this file. It is not in a folder that was named for the build.";
-const SOURCE_MAP_REFERENCE = /([#@][ \t]*sourceMappingURL)=([^ \t\r\n]+)/g;
-const EMBEDDED_MAP = /^data:[^,]*,/;
-/** Files that can refer to a source map. */
-const HAS_SOURCE_MAP = /\.(?:[cm]?[jt]s|[jt]sx|css)$/i;
-const CODE_LOADERS = new Set(["js", "jsx", "ts", "tsx", "css", "global-css", "local-css"]);
+const REFUSED_SETTINGS =
+  "The build cannot use this file. It is not in a folder that was named for the build.";
+/** The last reference to a source map counts. This one never leads to a file. */
+const NO_SOURCE_MAP = "sourceMappingURL=/dev/null/none";
+/** The bundler changes a path with one of these names to another path. */
+const REWRITTEN_PATH = /[\\/](?:__virtual__|\$\$virtual)(?:[\\/]|$)/i;
+const SCRIPTS = new Set(["js", "jsx", "ts", "tsx"]);
+const STYLES = new Set(["css", "global-css", "local-css"]);
+const CODE_EXTENSION = /\.(?:[cm]?[jt]s|[jt]sx)$/i;
 
 function isInside(folder: string, path: string): boolean {
   const relation = relative(folder, path);
@@ -40,68 +48,46 @@ async function namedFolder(folder: string): Promise<string | null> {
   return shared.includes(real) ? null : real;
 }
 
-interface SourceMap {
-  sourceRoot?: unknown;
-  sources?: unknown;
-  sourcesContent?: unknown;
-  sections?: unknown;
-}
-
-/** The sources of a map that the bundler would read from disk. */
-function sourcesToRead(map: SourceMap | null): string[] {
-  if (map === null || typeof map !== "object") return [];
-  const sections = Array.isArray(map.sections) ? map.sections as { map?: SourceMap }[] : [];
-  const nested = sections.flatMap((section) => sourcesToRead(section?.map ?? null));
-  if (!Array.isArray(map.sources)) return nested;
-  const contents = Array.isArray(map.sourcesContent) ? map.sourcesContent : [];
-  const root = typeof map.sourceRoot === "string" ? map.sourceRoot : "";
-  const missing = map.sources.filter((source, index) =>
-    typeof source === "string" && typeof contents[index] !== "string"
-  ) as string[];
-  return [...nested, ...missing.flatMap((source) => root ? [source, `${root}/${source}`] : source)];
-}
-
-/** Decode "%2F" and the like, also where the result is not valid text. */
-function decoded(address: string): string {
-  const bytes = Buffer.from(address, "utf8").toString("latin1")
+/** Decode the text of a data URL. Bytes that are no valid text do not matter. */
+function textOfDataUrl(url: string): string {
+  const comma = url.indexOf(",");
+  const data = url.slice(comma + 1);
+  if (/;base64$/i.test(url.slice(0, comma))) return Buffer.from(data, "base64").toString("utf8");
+  const bytes = Buffer.from(data, "utf8").toString("latin1")
     .replace(/%([\da-f]{2})/gi, (_, code: string) => String.fromCharCode(parseInt(code, 16)));
   return Buffer.from(bytes, "latin1").toString("utf8");
 }
 
-/** The files that an address in a source map can name. It is a path or a URL. */
-function pathsOf(address: string, folder: string): string[] {
-  const paths = [address, decoded(address), decoded(address.replace(/[?#].*$/s, ""))]
-    .map((path) => resolve(folder, path));
-  try {
-    const url = new URL(address, pathToFileURL(resolve(folder, "_")));
-    if (url.protocol === "file:") {
-      const path = decoded(url.pathname);
-      paths.push(resolve(sep === "\\" ? path.replace(/^\/(?=[a-z]:)/i, "") : path));
-    }
-  } catch {
-    // The address is no URL.
-  }
-  return [...new Set(paths)];
+/** Failures of the bundler carry their messages. */
+interface BuildFailure extends Error {
+  errors: BundlerMessage[];
+  warnings: BundlerMessage[];
 }
 
-/** The text of a source map that is part of a file, or null when it cannot be decoded. */
-function embeddedMap(address: string): string | null {
-  const header = EMBEDDED_MAP.exec(address)?.[0];
-  if (header === undefined) return null;
-  const data = address.slice(header.length);
-  try {
-    if (!header.endsWith(";base64,")) return decodeURIComponent(data) || null;
-  } catch {
-    return null;
-  }
-  if (!/^[\w+/-]+=*$/.test(data)) return null;
-  return Buffer.from(data, "base64").toString("utf8");
+function isBuildFailure(error: unknown): error is BuildFailure {
+  return error instanceof Error && Array.isArray((error as BuildFailure).errors) &&
+    Array.isArray((error as BuildFailure).warnings);
+}
+
+/** Describe a failure as esbuild does. */
+function describeFailure(errors: BundlerMessage[]): string {
+  const lines = errors.slice(0, 5).map(({ text, location, pluginName }) => {
+    if (!location) return `\nerror: ${text}`;
+    const plugin = pluginName ? `[plugin: ${pluginName}] ` : "";
+    return `\n${location.file}:${location.line}:${location.column}: ERROR: ${plugin}${text}`;
+  });
+  if (errors.length > 5) lines.push("\n...");
+  return `Build failed with ${errors.length} error${errors.length === 1 ? "" : "s"}:${
+    lines.join("")
+  }`;
 }
 
 /** Checks the files that one build reads. */
 export class FileAccess {
   readonly #options: BundleOptions;
   readonly #folders = new Map<string, Promise<string | null>>();
+  /** The files that plugins loaded, as messages name them. */
+  readonly #loaded = new Set<string>();
 
   constructor(options: BundleOptions) {
     this.#options = options;
@@ -109,6 +95,7 @@ export class FileAccess {
 
   /** Whether the bundler itself may read a file. Links count as the file they lead to. */
   async allows(path: string): Promise<boolean> {
+    if (REWRITTEN_PATH.test(path)) return false;
     const file = await realPathOrNull(path);
     if (file === null || !await this.#isNamed(file)) return false;
     return await stat(file).then((info) => info.isFile(), () => false);
@@ -131,49 +118,101 @@ export class FileAccess {
       setup: (build: any) => {
         build.onLoad({ filter: /.*/, namespace: "file" }, async (args: OnLoadArgs) => {
           if (!await this.allows(args.path)) return { errors: [{ text: REFUSED_FILE }] };
-          if (!this.#options.sourcemap || args.with?.type || !this.#mayHaveMap(args.path)) {
-            return null;
-          }
+          if (!this.#options.sourcemap || args.with?.type) return null;
+          const loader = this.#loaderOf(args.path);
+          if (!SCRIPTS.has(loader) && !STYLES.has(loader)) return null;
           const code = await readFile(args.path, "utf8").catch(() => null);
           if (code === null) return null; // esbuild reports a file that it cannot read.
-          const contents = await this.#withoutOtherMaps(code, dirname(args.path));
+          const contents = this.#withoutMap(code, loader);
           if (contents === code) return null;
-          return await load({ contents, loader: "default", resolveDir: dirname(args.path) }, args);
+          return await load({ contents, loader: "default" }, args);
+        });
+        if (!this.#options.sourcemap) return;
+        build.onLoad({ filter: /.*/, namespace: "dataurl" }, (args: OnLoadArgs) => {
+          const loader = /^data:text\/css[;,]/i.test(args.path)
+            ? "css"
+            : /^data:text\/javascript[;,]/i.test(args.path)
+            ? "js"
+            : "";
+          if (args.with?.type || !loader) return null;
+          const code = textOfDataUrl(args.path);
+          const contents = this.#withoutMap(code, loader);
+          return contents === code ? null : { contents, loader };
         });
       },
     };
   }
 
-  #mayHaveMap(path: string): boolean {
-    const loaders = Object.entries(this.#options.loader ?? {});
-    return HAS_SOURCE_MAP.test(path) ||
-      loaders.some(([extension, loader]) => path.endsWith(extension) && CODE_LOADERS.has(loader));
-  }
-
   /** Prepare what a plugin loaded. */
-  async ofPlugin(result: OnLoadResult, args: OnLoadArgs): Promise<OnLoadResult> {
-    const { contents, loader = "js" } = result;
-    if (!this.#options.sourcemap || contents === undefined || contents === null) return result;
-    if (loader !== "default" && !CODE_LOADERS.has(loader)) return result;
-    const code = typeof contents === "string" ? contents : Buffer.from(contents).toString("utf8");
-    const checked = await this.#withoutOtherMaps(
-      code,
-      result.resolveDir ?? resolve(this.#cwd, dirname(args.path)),
+  ofPlugin(result: OnLoadResult, args: OnLoadArgs): OnLoadResult {
+    const { contents } = result;
+    if (contents === undefined || contents === null) return result;
+    this.#loaded.add(
+      args.namespace === "file" ? resolve(this.#cwd, args.path) : `${args.namespace}:${args.path}`,
     );
+    if (!this.#options.sourcemap) return result;
+    const code = typeof contents === "string" ? contents : Buffer.from(contents).toString("utf8");
+    const loader = result.loader === "default" ? this.#loaderOf(args.path) : result.loader ?? "js";
+    const checked = this.#withoutMap(code, loader);
     return checked === code ? result : { ...result, contents: checked };
   }
 
   /** Prepare the source that is part of the options. */
-  async ofOptions(): Promise<BundleOptions["stdin"]> {
+  ofOptions(): BundleOptions["stdin"] {
     const { stdin, sourcemap } = this.#options;
     if (!stdin || !sourcemap) return stdin;
-    const folder = resolve(this.#cwd, stdin.resolveDir ?? "");
-    const file = resolve(folder, stdin.sourcefile ?? "<stdin>");
-    let contents = stdin.contents;
-    for (const from of new Set([folder, dirname(file)])) {
-      contents = await this.#withoutOtherMaps(contents, from);
+    return { ...stdin, contents: this.#withoutMap(stdin.contents, stdin.loader ?? "js") };
+  }
+
+  /**
+   * Leave out lines of files that the build may not read. The bundler reads settings files, such
+   * as package.json, without asking a plugin, and quotes a line that it cannot use.
+   */
+  async messages(messages: readonly BundlerMessage[]): Promise<BundlerMessage[]> {
+    const checked: BundlerMessage[] = [];
+    let isRefused = false;
+    for (const message of messages) {
+      // An import can match many files. One message is enough.
+      if (message.text === REFUSED_FILE) {
+        if (isRefused) continue;
+        isRefused = true;
+      }
+      const notes = message.notes && await Promise.all(message.notes.map((it) => this.#quote(it)));
+      const quoted = message.pluginName ? message : await this.#quote(message);
+      const isSame = quoted === message &&
+        !notes?.some((it, index) => it !== message.notes![index]);
+      checked.push(isSame ? message : { ...quoted, notes });
     }
-    return { ...stdin, contents };
+    return checked;
+  }
+
+  /** Apply the same to a build that failed. */
+  async failure(error: unknown): Promise<void> {
+    if (!isBuildFailure(error)) return;
+    const { errors, message, stack } = error;
+    error.warnings = await this.messages(error.warnings);
+    const checked = await this.messages(errors);
+    if (checked.length === errors.length && checked.every((it, index) => it === errors[index])) {
+      return;
+    }
+    error.errors = checked;
+    error.message = describeFailure(checked);
+    error.stack = stack?.replace(message, () => error.message);
+  }
+
+  async #quote<T extends Pick<BundlerMessage, "text" | "location">>(message: T): Promise<T> {
+    const { location } = message;
+    if (!location || await this.#mayQuote(location.file)) return message;
+    return { ...message, text: REFUSED_SETTINGS, location: { ...location, lineText: "" } };
+  }
+
+  async #mayQuote(name: string): Promise<boolean> {
+    const { stdin } = this.#options;
+    const file = name.replace(/#sourceMappingURL$/, "").replace(/ with \{.*\}$/s, "");
+    if (stdin && (file === "<stdin>" || file === stdin.sourcefile)) return true;
+    const path = resolve(this.#cwd, file);
+    if (stdin?.sourcefile && path === resolve(this.#cwd, stdin.sourcefile)) return true;
+    return this.#loaded.has(file) || this.#loaded.has(path) || await this.allows(path);
   }
 
   get #cwd(): string {
@@ -181,53 +220,25 @@ export class FileAccess {
     return typeof absWorkingDir === "string" ? absWorkingDir : process.cwd();
   }
 
+  /** The loader that the bundler uses for a file. */
+  #loaderOf(path: string): string {
+    const name = basename(path);
+    const loaders = (this.#options.loader ?? {}) as Record<string, string>;
+    for (let dot = name.indexOf("."); dot !== -1; dot = name.indexOf(".", dot + 1)) {
+      const loader = loaders[name.slice(dot)];
+      if (loader) return loader;
+    }
+    if (extname(name) === "") return loaders[""] ?? "js";
+    return CODE_EXTENSION.test(name) ? "js" : /\.css$/i.test(name) ? "css" : "";
+  }
+
   /**
-   * Leave out references to source maps that need files the build may not read. A build that
-   * writes source maps reads those maps, and the sources they name, without asking a plugin.
+   * Leave out the source map of a file. A build that writes source maps reads the maps of its
+   * files, and the sources they name, without asking a plugin.
    */
-  async #withoutOtherMaps(code: string, folder: string): Promise<string> {
+  #withoutMap(code: string, loader: string): string {
     if (!code.includes("sourceMappingURL=")) return code;
-    let checked = "";
-    let end = 0;
-    for (const match of code.matchAll(SOURCE_MAP_REFERENCE)) {
-      if (await this.#mayReadMap(match[2]!, folder)) continue;
-      // The same length, so that all positions stay as they are.
-      checked += `${code.slice(end, match.index)}${match[1]} `;
-      end = match.index + match[1]!.length + 1;
-    }
-    return checked + code.slice(end);
-  }
-
-  async #mayReadMap(reference: string, folder: string): Promise<boolean> {
-    // A block comment can end right after the address.
-    const [address = ""] = reference.split("*/", 1);
-    const references = address === reference ? [reference] : [reference, address];
-    for (const each of references) {
-      if (each.startsWith("data:")) {
-        const map = embeddedMap(each);
-        if (map !== null && !await this.#mayReadSources(map, folder)) return false;
-        continue;
-      }
-      for (const path of pathsOf(each, folder)) {
-        if (await realPathOrNull(path) === null) continue; // There is nothing to read.
-        if (!await this.allows(path)) return false;
-        const map = await readFile(path, "utf8").catch(() => null);
-        if (map !== null && !await this.#mayReadSources(map, dirname(path))) return false;
-      }
-    }
-    return true;
-  }
-
-  async #mayReadSources(map: string, folder: string): Promise<boolean> {
-    let sources: string[];
-    try {
-      sources = sourcesToRead(JSON.parse(map));
-    } catch {
-      return false;
-    }
-    for (const path of new Set(sources.flatMap((source) => pathsOf(source, folder)))) {
-      if (await realPathOrNull(path) !== null && !await this.allows(path)) return false;
-    }
-    return true;
+    if (SCRIPTS.has(loader)) return `${code}\n//# ${NO_SOURCE_MAP}\n`;
+    return STYLES.has(loader) ? `${code}\n/*# ${NO_SOURCE_MAP} */\n` : code;
   }
 }

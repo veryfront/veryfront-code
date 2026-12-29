@@ -139,6 +139,16 @@ describe("folders that a build reads", () => {
     }
   });
 
+  it("does not follow a path that the bundler would change", async () => {
+    await write(join(project, "__virtual__", "a", "1", "other", "note.js"), "export default 1;");
+    const contents = 'import note from "./__virtual__/a/1/other/note.js"; console.log(note);';
+    const text = await outcome(() =>
+      bundle({ stdin: { contents, resolveDir: project }, readableFolders: [project] })
+    );
+    assert(text.includes(REFUSED), text);
+    assert(!text.includes(NOTE), text);
+  });
+
   it("never reads from the root of the disk or the folder for temporary files", async () => {
     for (const readableFolders of [["/"], [tmpdir()], ["/tmp"]]) {
       const options = { entryPoints: [join(other, "note.js")], readableFolders };
@@ -184,7 +194,6 @@ describe("source maps that a build reads", () => {
 
   const references: Record<string, () => string> = {
     "a map in another folder": () => "../other/note.map",
-    "an encoded address": () => "..%2Fother%2Fnote.map",
     "a source in another folder": () => embedded(map("../other/note.txt")),
     "a source below a root": () => embedded(map("note.txt", { sourceRoot: "../other" })),
     "a source of a section": () =>
@@ -192,35 +201,57 @@ describe("source maps that a build reads", () => {
         version: 3,
         sections: [{ offset: { line: 0, column: 0 }, map: JSON.parse(map("../other/note.txt")) }],
       })),
+    "an address that ends in another space": () => "../other/note.map\u2028x",
   };
+  const contentsWith = (reference: string) =>
+    `export const value = 1;\n//# sourceMappingURL=${reference}\n`;
   for (const [name, reference] of Object.entries(references)) {
     it(`leaves out ${name}`, async () => {
       await write(join(other, "note.map"), map("note.txt"));
-      const contents = `export const value = 1;\n//# sourceMappingURL=${reference()}\n`;
+      const contents = contentsWith(reference());
       const file = await write(join(project, "mapped.js"), contents);
-      const stdin = { contents, resolveDir: project, sourcefile: "entry.js" };
-      for (const source of [{ entryPoints: [file] }, { stdin }]) {
-        const options = { ...source, sourcemap: "inline", readableFolders: [project] } as const;
-        const text = await outcome(() => bundle(options));
-        assert(text.includes("value = 1"), text);
+      const plain = await write(join(project, "mapped"), contents);
+      const virtual: BundleOptions["plugins"] = [{
+        name: "virtual",
+        setup(build) {
+          build.onResolve({ filter: /^virtual$/ }, () => ({ path: join(project, "virtual.js") }));
+          build.onLoad({ filter: /virtual\.js$/ }, () => ({ contents, resolveDir: project }));
+        },
+      }];
+      const builds: BundleOptions[] = [
+        { entryPoints: [file] },
+        { entryPoints: [plain], outdir: root },
+        { stdin: { contents, resolveDir: project, sourcefile: "entry.js" } },
+        { entryPoints: ["virtual"], plugins: virtual },
+        { stdin: { contents: `import "data:text/javascript,${encodeURIComponent(contents)}";` } },
+      ];
+      for (const options of builds) {
+        const text = await outcome(() =>
+          bundle({ ...options, sourcemap: "inline", readableFolders: [project] })
+        );
+        assert(text.includes("sourceMappingURL=data:"), text);
         assert(!text.includes(NOTE), text);
       }
     });
   }
 
-  it("keeps maps and sources of the named folder", async () => {
-    await write(join(project, "own.map"), map("text/own.txt"));
-    const file = await write(
-      join(project, "own.js"),
-      "export const value = 1;\n//# sourceMappingURL=own.map\n",
-    );
-    const options: BundleOptions = {
-      entryPoints: [file],
-      sourcemap: "inline",
-      readableFolders: [project],
-    };
-    const text = await outcome(() => bundle(options));
-    assert(text.includes("own text"), text);
+  it("leaves out maps of styles and of very large files", async () => {
+    const reference = embedded(map(join(other, "note.txt")));
+    const large = `export const large = [${"1,".repeat(80_000)}];\n${contentsWith(reference)}`;
+    const files = [
+      await write(join(project, "large.js"), large),
+      await write(
+        join(project, "mapped.css"),
+        `a { color: red }\n/*# sourceMappingURL=${reference} */`,
+      ),
+    ];
+    for (const file of files) {
+      const text = await outcome(() =>
+        bundle({ entryPoints: [file], sourcemap: "inline", readableFolders: [project] })
+      );
+      assert(text.includes("sourceMappingURL=data:"), text.slice(0, 500));
+      assert(!text.includes(NOTE));
+    }
   });
 
   it("keeps text in the code that looks like a reference", async () => {
@@ -228,6 +259,85 @@ describe("source maps that a build reads", () => {
       "export default (map) => `//# sourceMappingURL=data:application/json;base64,${map}`;";
     const text = await bundle({ stdin: { contents: line }, sourcemap: "inline" });
     assert(text.includes("sourceMappingURL=data:application/json;base64,${map}"), text);
+  });
+});
+
+describe("messages of a build", () => {
+  const settings = "unquoted {";
+
+  it("quotes no settings file of another folder", async () => {
+    const outer = join(root, "outer");
+    const inner = join(outer, "inner");
+    await write(join(outer, "package.json"), settings);
+    const file = await write(join(inner, "entry.js"), 'import "./part.js";');
+    await write(join(inner, "part.js"), "export {}");
+    const extending = join(root, "extending");
+    await write(join(other, "settings"), settings);
+    await write(join(extending, "tsconfig.json"), '{ "extends": "../other/settings" }');
+    const typed = await write(join(extending, "entry.ts"), "export const a: number = 1;");
+    const resolving: BundleOptions["plugins"] = [{
+      name: "resolving",
+      setup(build) {
+        build.onResolve({ filter: /part/, namespace: "file" }, async (args) => {
+          if (args.pluginData) return undefined;
+          const { resolveDir, importer, kind } = args;
+          const options = { resolveDir, importer, kind, pluginData: true };
+          const { errors } = await build.resolve!(args.path, options as never) as {
+            errors?: unknown;
+          };
+          return { errors: [{ text: JSON.stringify(errors) }] } as never;
+        });
+      },
+    }];
+    const builds: BundleOptions[] = [
+      { entryPoints: [file], readableFolders: [inner] },
+      { entryPoints: [file], readableFolders: [inner], plugins: resolving },
+      { entryPoints: [typed], readableFolders: [extending] },
+      { stdin: { contents: 'import "./part.js";', resolveDir: inner } },
+    ];
+    for (const options of builds) {
+      const text = await outcome(() => bundle(options));
+      assert(text.includes("The build cannot use this file"), text);
+      assert(!text.includes("unquoted"), text);
+    }
+  });
+
+  it("quotes the files of the build", async () => {
+    const own = join(root, "quoted");
+    await write(join(own, "package.json"), settings);
+    const file = await write(join(own, "entry.js"), 'import "./part.js";');
+    await write(join(own, "part.js"), "export const = 1;");
+    const text = await outcome(() => bundle({ entryPoints: [file], readableFolders: [own] }));
+    assert(text.includes("unquoted"), text);
+    const loaded = await outcome(() =>
+      bundle({
+        entryPoints: ["virtual"],
+        plugins: [{
+          name: "virtual",
+          setup(build) {
+            build.onResolve({ filter: /.*/ }, () => ({ path: "page", namespace: "virtual" }));
+            build.onLoad({ filter: /.*/, namespace: "virtual" }, () => ({ contents: "let = = 1" }));
+          },
+        }],
+      })
+    );
+    assert(loaded.includes("let = = 1"), loaded);
+  });
+
+  it("reports the files of one import once", async () => {
+    const many = join(root, "many");
+    for (let index = 0; index < 20; index++) await write(join(many, `${index}.js`), "");
+    const error = await assertRejects(() =>
+      bundle({
+        stdin: {
+          contents: "export default (n) => import(`../many/${n}.js`);",
+          resolveDir: project,
+        },
+        readableFolders: [project],
+      })
+    );
+    assertEquals((error as unknown as { errors: unknown[] }).errors.length, 1);
+    assert((error as Error).message.startsWith("Build failed with 1 error:"));
   });
 });
 
@@ -423,6 +533,14 @@ describe("folders of a project", () => {
     const folders = await projectFolders(app);
     for (const folder of [app, workspace, linked, nested]) assert(folders.includes(folder), folder);
     for (const folder of [other, root, "/"]) assert(!folders.includes(folder), folder);
+  });
+
+  it("reads the settings of a workspace with comments", async () => {
+    const workspace = join(root, "commented");
+    await write(join(workspace, "deno.jsonc"), '{ /* members */ "workspace": ["./web"], }');
+    const folder = join(workspace, "web");
+    await mkdir(folder, { recursive: true });
+    assertEquals(await projectFolders(folder), [folder, workspace]);
   });
 
   it("has only the project when nothing is installed", async () => {
