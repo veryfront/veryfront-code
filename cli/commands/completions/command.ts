@@ -44,21 +44,32 @@ export function extractFishFlags(
 
 type FlagValue = "file" | { choices: string };
 
+/** Commands whose `--flag <a|b>` declarations list real values rather than placeholders. */
+const VALUE_COMPLETION_COMMANDS = new Set(["integration", "env"]);
+
 /** Read long flag arguments from the same declarations used by command help. */
 function declaredFlagValues(
   cmd: { name: string; options?: CommandOption[] },
 ): Map<string, FlagValue> {
   const values = new Map<string, FlagValue>();
-  // Only integration: other commands use the same syntax for placeholders (`--account <slug|id>`).
-  if (cmd.name !== "integration") return values;
+  // Other commands use the same syntax for placeholders (`--account <slug|id>`).
+  if (!VALUE_COMPLETION_COMMANDS.has(cmd.name)) return values;
   for (const option of cmd.options ?? []) {
     const match = /^--([\w-]+) <(path|[\w-]+(?:\|[\w-]+)+)>$/.exec(option.flag);
     if (!match) continue;
+    const flag = match[1]!;
     const argument = match[2]!;
-    values.set(
-      match[1]!,
-      argument === "path" ? "file" : { choices: argument.replaceAll("|", " ") },
-    );
+    if (argument === "path") {
+      values.set(flag, "file");
+      continue;
+    }
+    // A flag declared for two subcommands (`--sort`) offers the values of both.
+    const previous = values.get(flag);
+    const choices = new Set([
+      ...(typeof previous === "object" ? previous.choices.split(" ") : []),
+      ...argument.split("|"),
+    ]);
+    values.set(flag, { choices: [...choices].join(" ") });
   }
   return values;
 }
