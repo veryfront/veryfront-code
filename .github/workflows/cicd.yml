@@ -3815,6 +3815,7 @@ jobs:
           - veryfront-studio
           - veryfront-agent
           - veryfront-operator
+          - veryfront-e2e
     steps:
       - name: Build dispatch payload
         id: payload

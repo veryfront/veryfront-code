@@ -127,6 +127,40 @@ describe("server/shared/browser-module-boundary", () => {
     );
   });
 
+  it("keeps erased marker imports and exports browser-safe", async () => {
+    for (
+      const statement of [
+        'import type {} from "server-only";',
+        'import type { T } from "server-only";',
+        'export type { T } from "server-only";',
+        'export type * from "server-only";',
+        'import { type T } from "server-only";',
+        'export { type T } from "server-only";',
+      ]
+    ) {
+      assertEquals(
+        await inspectBrowserModuleBoundary(`${statement} export default "VIEW";`, "/p/view.ts"),
+        null,
+        statement,
+      );
+    }
+    for (
+      const statement of [
+        'import "server-only";',
+        'import {} from "server-only";',
+        'export {} from "server-only";',
+        'import { type T, value } from "server-only";',
+        'export { type T, value } from "server-only";',
+      ]
+    ) {
+      assertEquals(
+        await inspectBrowserModuleBoundary(`${statement} export default "VIEW";`, "/p/view.ts"),
+        { kind: "server-marker" },
+        statement,
+      );
+    }
+  });
+
   it("ignores directive-like text outside a function directive prologue", async () => {
     const sources = [
       `export function save() { /* "use server" */ return true; }`,

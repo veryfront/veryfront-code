@@ -15,7 +15,7 @@ import {
   upgradeImportAssertions,
 } from "#veryfront/transforms/esm/import-attributes.ts";
 import { ESBUILD_SUPPORTED_FEATURES } from "#veryfront/transforms/esm/transform-utils.ts";
-import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
+import { createFileSystem, exists } from "#veryfront/platform/compat/fs.ts";
 import { dirname, fromFileUrl, join, relative, toFileUrl } from "#veryfront/compat/path/index.ts";
 import { isWithinDirectory } from "#veryfront/utils/path-utils.ts";
 import { publishCacheFile } from "#veryfront/utils/cache-file-ops.ts";
@@ -56,6 +56,30 @@ import {
   veryfrontTransformCache,
 } from "./constants.ts";
 import { buildFrameworkVfModuleCacheFileName } from "../../../mdx/esm-module-loader/cache-format.ts";
+
+// A new root gets fresh observations even when its caller reuses the context.
+// Reuse successful observations locally; failed I/O must remain retryable by siblings.
+function readGraphSource(path: string, ctx: TransformContext): Promise<string> {
+  const reads = ctx.graphSources!.reads;
+  let pending = reads.get(path);
+  if (!pending) {
+    pending = ctx.fs.readTextFile(path);
+    reads.set(path, pending);
+    pending.catch(() => reads.delete(path));
+  }
+  return pending;
+}
+
+function probeGraphSource(path: string, ctx: TransformContext): Promise<boolean> {
+  const probes = ctx.graphSources!.probes;
+  let pending = probes.get(path);
+  if (!pending) {
+    pending = exists(path);
+    probes.set(path, pending);
+    pending.catch(() => probes.delete(path));
+  }
+  return pending;
+}
 
 /**
  * Unique token embedded in every cycle-detection placeholder as an extra
@@ -254,7 +278,7 @@ async function transformAndCacheFallbackDep(
   }
   let depContent: string;
   try {
-    depContent = await ctx.fs.readTextFile(resolvedPath);
+    depContent = await readGraphSource(resolvedPath, ctx);
   } catch (error) {
     logger.warn(
       `${LOG_PREFIX} Depth-limit fallback could not read dependency`,
@@ -357,7 +381,12 @@ async function rewriteFallbackRelativeImports(
     if (/\.(json|css|svg|png|jpg|jpeg|gif|ico|woff2?|ttf|eot)$/.test(specifier)) {
       continue;
     }
-    const resolvedPath = await resolveRelativeFrameworkImport(specifier, sourcePath, ctx.fs);
+    const resolvedPath = await resolveRelativeFrameworkImport(
+      specifier,
+      sourcePath,
+      ctx.fs,
+      (path) => probeGraphSource(path, ctx),
+    );
     if (!resolvedPath) {
       logger.warn(
         `${LOG_PREFIX} Depth-limit fallback could not resolve relative import "${specifier}"`,
@@ -440,6 +469,7 @@ export async function transformFrameworkCode(
   const captured = ctx.reactPeers ? undefined : captureSSRReactRuntimeIdentity();
   ctx = {
     ...ctx,
+    graphSources: ctx.graphSources ?? { reads: new Map(), probes: new Map() },
     reactPeers: ctx.reactPeers ?? captured!.peers,
     reactRuntimeScope: captured?.scope ?? ctx.reactRuntimeScope ??
       getSSRReactRuntimeCacheScope(ctx.reactPeers),
@@ -606,7 +636,12 @@ async function transformFrameworkCodeUncoalesced(
           continue;
         }
 
-        const resolvedPath = await resolveRelativeFrameworkImport(specifier, sourcePath, ctx.fs);
+        const resolvedPath = await resolveRelativeFrameworkImport(
+          specifier,
+          sourcePath,
+          ctx.fs,
+          (path) => probeGraphSource(path, ctx),
+        );
         if (!resolvedPath) {
           if (throwOnMissingImport) {
             throw IMPORT_RESOLUTION_ERROR.create({
@@ -646,7 +681,7 @@ async function transformFrameworkCodeUncoalesced(
         }
 
         try {
-          const depContent = await ctx.fs.readTextFile(resolvedPath);
+          const depContent = await readGraphSource(resolvedPath, ctx);
           const dependencyTransformKey = buildFrameworkTransformCacheKey(
             resolvedPath,
             ctx.reactVersion,
@@ -775,17 +810,18 @@ export async function resolveAndTransformVeryfrontImport(
   const captured = ctx.reactPeers ? undefined : captureSSRReactRuntimeIdentity();
   ctx = {
     ...ctx,
+    graphSources: ctx.graphSources ?? { reads: new Map(), probes: new Map() },
     reactPeers: ctx.reactPeers ?? captured!.peers,
     reactRuntimeScope: captured?.scope ?? ctx.reactRuntimeScope ??
       getSSRReactRuntimeCacheScope(ctx.reactPeers),
   };
   const sourcePath = Object.hasOwn(ROOT_BUNDLED_EXTENSION_SOURCES, specifier)
-    ? await resolveRootBundledExtensionSourcePath(specifier)
-    : await resolveVeryfrontSourcePath(specifier);
+    ? await resolveRootBundledExtensionSourcePath(specifier, (path) => probeGraphSource(path, ctx))
+    : await resolveVeryfrontSourcePath(specifier, (path) => probeGraphSource(path, ctx));
   if (!sourcePath) return null;
 
   try {
-    const content = await ctx.fs.readTextFile(sourcePath);
+    const content = await readGraphSource(sourcePath, ctx);
     const transformKey = buildFrameworkTransformCacheKey(
       `${specifier}:${sourcePath}`,
       ctx.reactVersion,

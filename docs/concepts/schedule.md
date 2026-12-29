@@ -238,12 +238,15 @@ An unknown source ID exits with a readable error.
 
 Use `--status` to match any of `pending`, `running`, `waiting`, `completed`,
 `failed`, or `cancelled`. Repeat the flag or separate values with commas.
-Keep the same filter when you pass a cursor. Use `--limit <n>` to request
-1 to 100 runs per page (default 20). It works with `--status` and `--cursor`.
+Use `--limit <n>` to request 1 to 100 runs per page (default 20).
+
+When another page is available, run the command on the last line to read it.
+The command includes the next cursor and keeps your `--status` and `--limit` values.
+If you specified a project directory, the command includes it with `--dir`.
 
 With `--json`, `data` contains the project runs page unchanged, including
-`data` and `page_info.next`. Human output indicates when more runs are available.
-Pass the next cursor with `--cursor <value>` to read another page.
+`data` and `page_info.next`. Pass `page_info.next` with `--cursor <value>`
+and keep the same filters to read the next page.
 
 ## Delete a stored schedule
 

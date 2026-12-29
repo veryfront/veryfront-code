@@ -295,15 +295,25 @@ function resolveRuntimeFallbackErrorMessage(error: unknown): string {
   }
 }
 
+/** Where an uncurated failure came from, when the caller knows it. */
+type RuntimeFailureOrigin = "runtime" | "provider";
+
+function resolveFallbackOperatorCode(error: unknown, origin: RuntimeFailureOrigin): string {
+  if (isUnknownConfiguredToolsError(error)) return AGENT_TOOLS_NOT_CONFIGURED_CODE;
+  if (origin === "provider") return PROVIDER_FAILURE_UNCLASSIFIED_CODE;
+  return RUNTIME_FAILURE_UNCLASSIFIED_CODE;
+}
+
 /**
  * The caller sees the fallback message with no code. Operators get a platform code, chosen from
- * the error's class only, never from its text.
+ * the error's class and known origin only, never from its text.
  */
-function resolveRuntimeFallbackErrorEvent(error: unknown): RuntimeStreamErrorEvent {
+function resolveRuntimeFallbackErrorEvent(
+  error: unknown,
+  origin: RuntimeFailureOrigin = "runtime",
+): RuntimeStreamErrorEvent {
   recordOperatorFailureCode(
-    isUnknownConfiguredToolsError(error)
-      ? AGENT_TOOLS_NOT_CONFIGURED_CODE
-      : RUNTIME_FAILURE_UNCLASSIFIED_CODE,
+    resolveFallbackOperatorCode(error, origin),
     RUNTIME_ERROR_EVENT_FAILURE_SITE,
   );
   return { type: "error", error: resolveRuntimeFallbackErrorMessage(error) };
@@ -413,8 +423,15 @@ export function resolveRuntimeExecutionErrorEvent(error: unknown): RuntimeStream
   return resolveRuntimeFallbackErrorEvent(error);
 }
 
-/** Preserve only curated provider terminal details across the runtime stream boundary. */
-export function resolveRuntimeStreamErrorEvent(error: unknown): RuntimeStreamErrorEvent {
+/**
+ * Preserve only curated provider terminal details across the runtime stream boundary.
+ *
+ * `origin` only picks the operator code recorded for an uncurated failure; the event is the same.
+ */
+export function resolveRuntimeStreamErrorEvent(
+  error: unknown,
+  origin: RuntimeFailureOrigin = "runtime",
+): RuntimeStreamErrorEvent {
   try {
     const contextWindowError = registeredContextWindowErrorEvent(error);
     if (contextWindowError) return contextWindowError;
@@ -445,9 +462,9 @@ export function resolveRuntimeStreamErrorEvent(error: unknown): RuntimeStreamErr
       };
     }
 
-    return resolveRuntimeFallbackErrorEvent(error);
+    return resolveRuntimeFallbackErrorEvent(error, origin);
   } catch {
-    return resolveRuntimeFallbackErrorEvent(error);
+    return resolveRuntimeFallbackErrorEvent(error, origin);
   }
 }
 
@@ -2350,7 +2367,11 @@ export function processStreamInternal(
               throw createRuntimeProviderStreamFailure(typedPart.error);
             }
             logger.warn("Runtime stream error:", typedPart.error);
-            sendSSE(controller, encoder, resolveRuntimeStreamErrorEvent(typedPart.error));
+            sendSSE(
+              controller,
+              encoder,
+              resolveRuntimeStreamErrorEvent(typedPart.error, "provider"),
+            );
             break;
           }
 

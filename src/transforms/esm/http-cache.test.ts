@@ -40,6 +40,7 @@ import { MAX_BUNDLE_CHUNK_SIZE_BYTES } from "#veryfront/utils/constants/buffers.
 import { HTTP_MODULE_FETCH_TIMEOUT_MS } from "#veryfront/utils/constants/http.ts";
 import { OutboundRequestBlockedError } from "#veryfront/security/http/outbound-fetch.ts";
 import { VeryfrontError } from "#veryfront/errors";
+import { withTimeoutThrow } from "#veryfront/rendering/utils/stream-utils.ts";
 import { MODULE_LOAD_TIMEOUT_MS } from "#veryfront/rendering/orchestrator/module-collection.ts";
 import { isTenantSourceBuildError } from "#veryfront/errors/tenant-classification.ts";
 import { FakeTime } from "#std/testing/time";
@@ -474,12 +475,21 @@ describe("HTTP Bundle Cache", { sanitizeResources: false, sanitizeOps: false }, 
     const moduleUrl = "https://93.184.216.34/abandoned-owner.js";
     const oldWriteStarted = Promise.withResolvers<void>();
     const releaseOldWrite = Promise.withResolvers<void>();
-    const originalWriteTextFile = Deno.writeTextFile.bind(Deno);
+    const originalWriteTextFile = Deno.writeTextFile;
+    const originalRemove = Deno.remove;
+    let stalePath: string | URL | undefined;
+    const staleRemoved = Promise.withResolvers<void>();
     const distributed = new Map<string, string>();
     let fetchCount = 0;
 
+    Deno.remove = (path, options) => {
+      const removal = originalRemove(path, options);
+      if (path === stalePath) staleRemoved.resolve(removal);
+      return removal;
+    };
     Deno.writeTextFile = async (path, data, options) => {
       if (typeof data === "string" && data.includes('generation = "stale"')) {
+        stalePath = path;
         oldWriteStarted.resolve();
         await releaseOldWrite.promise;
       }
@@ -510,16 +520,23 @@ describe("HTTP Bundle Cache", { sanitizeResources: false, sanitizeOps: false }, 
         });
 
         await oldWriteStarted.promise;
-        controller.abort(new DOMException("render abandoned", "AbortError"));
-        await assertRejects(() => abandoned, DOMException, "render abandoned");
+        try {
+          controller.abort(new DOMException("render abandoned", "AbortError"));
+          await assertRejects(() => abandoned, DOMException, "render abandoned");
 
-        const replacement = await cacheHttpImportsToLocal(source, options);
-        assert(replacement.code.includes("file://"));
-        releaseOldWrite.resolve();
-        while (inFlightHttpFetches.size > 0) {
-          await new Promise((resolve) => setTimeout(resolve, 1));
+          const replacement = await cacheHttpImportsToLocal(source, options);
+          assert(replacement.code.includes("file://"));
+        } finally {
+          // Abort evicts the owner from the registry before its staged write finishes.
+          releaseOldWrite.resolve();
+          await withTimeoutThrow(
+            staleRemoved.promise,
+            HTTP_MODULE_FETCH_TIMEOUT_MS,
+            "abandoned HTTP bundle cleanup",
+          );
         }
 
+        assertEquals(inFlightHttpFetches.size, 0);
         const bundleFiles: string[] = [];
         for await (const entry of readDir(tempDir)) {
           if (entry.isFile && entry.name.startsWith("http-") && entry.name.endsWith(".mjs")) {
@@ -537,8 +554,8 @@ describe("HTTP Bundle Cache", { sanitizeResources: false, sanitizeOps: false }, 
         assertEquals(fetchCount, 2);
       });
     } finally {
-      releaseOldWrite.resolve();
       Deno.writeTextFile = originalWriteTextFile;
+      Deno.remove = originalRemove;
     }
   });
 

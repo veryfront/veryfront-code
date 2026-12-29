@@ -243,6 +243,11 @@ own `import(path)`, it loads only the files that pages use. The same happens aft
 restart while a file does not compile, until you fix that file. The server log names it.
 Release builds do not support these imports.
 
+In hosted previews, you can use a computed `import()` in a browser event handler that the
+page's data functions never call. In `getServerData`, `getStaticData`, API routes and other
+server code, write the path as a string literal. If a data function uses a computed import,
+the build error names the file and line.
+
 ## Generated directories
 
 These directories hold derived output only, so deleting them is safe: the next

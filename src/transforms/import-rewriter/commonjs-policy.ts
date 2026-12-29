@@ -77,6 +77,16 @@ export function throwConfiguredServerExternalBrowserViolation(
   });
 }
 
+/** Discover CommonJS browser imports with the capable-parser fallback. */
+export async function findStaticCommonJsBrowserImports(
+  code: string,
+  filePath: string,
+): Promise<readonly string[]> {
+  const parser = await getCommonJsParser();
+  assertCommonJsCapableParser(parser);
+  return await parser.findStaticCommonJsImports({ code, filePath });
+}
+
 /** Enforce declared package boundaries for CommonJS syntax esbuild does not always resolve. */
 export async function assertNoConfiguredCommonJsBrowserImports(
   code: string,
@@ -89,13 +99,7 @@ export async function assertNoConfiguredCommonJsBrowserImports(
     return;
   }
 
-  const parser = await getCommonJsParser();
-  assertCommonJsCapableParser(parser);
-
-  const specifiers = await parser.findStaticCommonJsImports({
-    code,
-    filePath: context.filePath,
-  });
+  const specifiers = await findStaticCommonJsBrowserImports(code, context.filePath);
   assertNoConfiguredCommonJsSpecifiers(specifiers, context);
 }
 
