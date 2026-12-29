@@ -99,6 +99,7 @@ async function admittedTarget(
   projectDir: string,
   readSource: (path: string) => Promise<string>,
   config?: VeryfrontConfig,
+  deferServerOnly = false,
 ): Promise<boolean> {
   const policy = classifyBrowserModuleAbsoluteSourcePath(path, projectDir, {
     config,
@@ -112,7 +113,18 @@ async function admittedTarget(
   }
   // These are dependencies of an admitted browser entry. Like static imports,
   // they inherit its client boundary; server-only restrictions still apply.
-  return !await inspectBrowserModuleBoundary(source, path);
+  const violation = await inspectBrowserModuleBoundary(source, path);
+  return !violation || (deferServerOnly && violation.kind !== "parse-error");
+}
+
+async function isScriptTarget(
+  path: string,
+  readSource: (path: string) => Promise<string>,
+): Promise<boolean> {
+  if (/\.(?:[cm]?[jt]sx?)$/.test(path)) return true;
+  if (/\.[^/]+$/.test(path)) return false;
+  const source = await readSource(path);
+  return (await inspectBrowserModuleBoundary(source, path))?.kind !== "parse-error";
 }
 
 /** Resolve browser patterns through the same bounded reader as static browser imports. */
@@ -123,6 +135,7 @@ export function createBrowserImportPatternResolver(
   readSource: (path: string) => Promise<string>,
   chargeProbe: () => void,
   config?: VeryfrontConfig,
+  deferServerOnly = false,
 ): ResolveBrowserImportPattern {
   return async (parts, exact = false) => {
     const prefix = parts[0];
@@ -135,7 +148,7 @@ export function createBrowserImportPatternResolver(
     const recursive = !exact || prefix === folder ||
       parts.slice(1).some((part) => part.includes("/"));
     for await (const path of listFiles(root, projectDir, adapter, chargeProbe, recursive)) {
-      if (!exact && !/\.(?:[cm]?[jt]sx?)$/.test(path)) continue;
+      if (!exact && !await isScriptTarget(path, readSource)) continue;
       const name = relative(root, path).replaceAll("\\", "/");
       const specifier = folder + name;
       const address = exact || matchesPattern(parts, specifier)
@@ -143,7 +156,7 @@ export function createBrowserImportPatternResolver(
         : normalizeExtension(specifier);
       if (
         !matchesPattern(parts, address) ||
-        !await admittedTarget(path, projectDir, readSource, config)
+        !await admittedTarget(path, projectDir, readSource, config, deferServerOnly)
       ) continue;
       // Prefer a file whose authored extension matches the address.
       if (!targets.has(address) || address === specifier) targets.set(address, specifier);

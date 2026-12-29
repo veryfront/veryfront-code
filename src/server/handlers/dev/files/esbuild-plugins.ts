@@ -69,6 +69,8 @@ const SCRIPT_EXTENSIONS = [
 const LOADABLE_PATH_PATTERN = /\.(?:[jt]sx?|[cm][jt]s|json)$/i;
 const JSON_PATH_PATTERN = /\.json$/i;
 const PROJECT_FS_NAMESPACE = "veryfront-project-fs";
+const COMPUTED_PROJECT_FS_NAMESPACE = "veryfront-computed-project-fs";
+export const BROWSER_COMPUTED_IMPORT_PREFIX = "veryfront-computed:";
 
 interface ProjectFsPluginData {
   absolutePath: string;
@@ -86,6 +88,8 @@ export interface RelativeFsPluginOptions {
   transformBrowserModule?: (source: string, path: string) => Promise<string>;
   /** The same authority for files that needn't be text. */
   readBrowserFile?: (path: string) => Promise<Uint8Array>;
+  /** Resolve synthetic addresses emitted by the computed-import transformer. */
+  resolveComputedImport?: (specifier: string) => string | undefined;
 }
 
 function getLoaderForPath(path: string): EsbuildLoader {
@@ -258,8 +262,14 @@ export function createRelativeFsPlugin(
       // the request context captured at plugin setup so context-scoped
       // adapters (MultiProjectFSAdapter) can resolve the project.
       build.onResolve(
-        { filter: /^(\.?\.?\/|\/)\/*/ },
+        { filter: /^(?:\.?\.?\/|\/|veryfront-computed:)/ },
         wrapWithCurrentContext(async (args: OnResolveArgs) => {
+          const computedPath = args.path.startsWith(BROWSER_COMPUTED_IMPORT_PREFIX)
+            ? options.resolveComputedImport?.(args.path)
+            : undefined;
+          if (args.path.startsWith(BROWSER_COMPUTED_IMPORT_PREFIX) && !computedPath) {
+            return { errors: [{ text: "Unknown computed browser import", location: null }] };
+          }
           // VULN-FS-6: NUL bytes are never legitimate in module paths.
           if (args.path.includes("\0")) {
             return {
@@ -277,9 +287,10 @@ export function createRelativeFsPlugin(
           // `joinPath` so downstream `adapter.fs.stat` lookups match the file
           // system's canonical key. Still inside the containment check below.
           const candidate = normalizePath(
-            args.path.startsWith("/")
-              ? joinPath(projectDir, args.path)
-              : joinPath(basedir, args.path),
+            computedPath ??
+              (args.path.startsWith("/")
+                ? joinPath(projectDir, args.path)
+                : joinPath(basedir, args.path)),
           );
 
           // VULN-FS-6: refuse anything that, after joining, escapes the project
@@ -317,7 +328,7 @@ export function createRelativeFsPlugin(
                   }
                   return {
                     path: getProjectModuleIdentity(projectDir, f),
-                    namespace: PROJECT_FS_NAMESPACE,
+                    namespace: computedPath ? COMPUTED_PROJECT_FS_NAMESPACE : PROJECT_FS_NAMESPACE,
                     pluginData: { absolutePath: f } satisfies ProjectFsPluginData,
                   };
                 }
@@ -446,9 +457,14 @@ export function createRelativeFsPlugin(
 
       // Native matches and project-reader matches share loader selection.
       // Only scripts go through the client source transforms.
-      async function loadPattern(args: OnLoadArgs) {
+      async function loadPattern(args: OnLoadArgs, deferServerOnly = true) {
         if (LOADABLE_PATH_PATTERN.test(args.path)) {
-          return loadModule(args.path, Boolean(options.enforceBrowserBoundaries), undefined, true);
+          return loadModule(
+            args.path,
+            Boolean(options.enforceBrowserBoundaries),
+            undefined,
+            deferServerOnly,
+          );
         }
         const loader = getLoaderForOtherFile(args);
         if (!loader) {
@@ -457,7 +473,7 @@ export function createRelativeFsPlugin(
           };
         }
         const loaded = loader === "js"
-          ? await loadModule(args.path, true, undefined, true)
+          ? await loadModule(args.path, true, undefined, deferServerOnly)
           : await loadModule(args.path, false, options.readBrowserFile);
         return "contents" in loaded ? { ...loaded, loader } : loaded;
       }
@@ -467,21 +483,29 @@ export function createRelativeFsPlugin(
           filter: options.enforceBrowserBoundaries ? /.*/ : LOADABLE_PATH_PATTERN,
           namespace: "file",
         },
-        wrapWithCurrentContext(loadPattern),
+        wrapWithCurrentContext((args: OnLoadArgs) => loadPattern(args)),
       );
 
-      build.onLoad(
-        { filter: /.*/, namespace: PROJECT_FS_NAMESPACE },
-        wrapWithCurrentContext((args: OnLoadArgs) => {
-          const absolutePath = getProjectFsPluginPath(args);
-          if (!absolutePath) {
-            return {
-              errors: [{ text: "Browser dependency path metadata is unavailable", location: null }],
-            };
-          }
-          return loadPattern({ ...args, path: absolutePath });
-        }),
-      );
+      for (const namespace of [PROJECT_FS_NAMESPACE, COMPUTED_PROJECT_FS_NAMESPACE]) {
+        build.onLoad(
+          { filter: /.*/, namespace },
+          wrapWithCurrentContext((args: OnLoadArgs) => {
+            const absolutePath = getProjectFsPluginPath(args);
+            if (!absolutePath) {
+              return {
+                errors: [{
+                  text: "Browser dependency path metadata is unavailable",
+                  location: null,
+                }],
+              };
+            }
+            return loadPattern(
+              { ...args, path: absolutePath },
+              namespace === COMPUTED_PROJECT_FS_NAMESPACE,
+            );
+          }),
+        );
+      }
     },
   };
 }

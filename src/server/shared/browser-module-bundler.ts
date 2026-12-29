@@ -7,8 +7,15 @@ import { basename, relative } from "#veryfront/compat/path/index.ts";
 import type { OnLoadArgs, OnResolveArgs, Plugin, PluginBuild } from "veryfront/extensions/bundler";
 import { buildImportMapJson } from "#veryfront/html";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
-import { getEsbuildLoader, isWithinDirectory } from "#veryfront/utils/path-utils.ts";
 import {
+  getDirectory,
+  getEsbuildLoader,
+  isWithinDirectory,
+  joinPath,
+  normalizePath,
+} from "#veryfront/utils/path-utils.ts";
+import {
+  BROWSER_COMPUTED_IMPORT_PREFIX,
   createBareExternalPlugin,
   createHttpExternalPlugin,
   createRelativeFsPlugin,
@@ -186,6 +193,7 @@ export interface BrowserModuleBundleDependency {
 }
 
 interface AssetPattern {
+  exact?: boolean;
   filePath: string;
   parts: string[];
   matches: string[];
@@ -808,6 +816,7 @@ function createComputedImportTransformer(
 ) {
   let patterns = false;
   const assetPatterns: AssetPattern[] = [];
+  const computedTargets = new Map<string, string>();
   let probes = 0;
   const chargeProbe = () => {
     throwIfAborted(signal);
@@ -834,18 +843,28 @@ function createComputedImportTransformer(
           tracked.readMetadataSource,
           chargeProbe,
           options.config,
+          true,
         )(parts, exact);
-        if (exact) {
+        if (exact || (parts.at(-1) === "" && parts.at(-2)?.endsWith("/"))) {
           const matches = targets.map((target) => target.path);
-          assetPatterns.push({ filePath: path, parts, matches });
+          assetPatterns.push({ filePath: path, parts, matches, exact });
         } else patterns = true;
-        return targets;
+        return targets.map((target) => {
+          const address = BROWSER_COMPUTED_IMPORT_PREFIX + computedTargets.size;
+          computedTargets.set(address, normalizePath(joinPath(getDirectory(path), target.path)));
+          return { ...target, path: address };
+        });
       },
       () => {
         patterns = true;
       },
     );
-  return { transform, assetPatterns, hasPatterns: () => patterns };
+  return {
+    transform,
+    assetPatterns,
+    hasPatterns: () => patterns,
+    resolveComputedImport: (specifier: string) => computedTargets.get(specifier),
+  };
 }
 
 export function bundleBrowserModuleWithMetadata(
@@ -1004,6 +1023,7 @@ export function bundleBrowserModuleWithMetadata(
                 readBrowserModule: tracked.readSource,
                 transformBrowserModule: computedImports.transform,
                 readBrowserFile: tracked.readBytes,
+                resolveComputedImport: computedImports.resolveComputedImport,
                 serverExternalPackages: options.config?.build?.serverExternalPackages,
               }),
               createBareExternalPlugin({
@@ -1119,7 +1139,7 @@ export async function validateBrowserModuleBundle(
     throwIfAborted(signal);
     tracked = createTrackingAdapter(options.adapter, options.projectDir, limits, signal);
     let probes = 0;
-    for (const { filePath, parts, matches } of bundle.assetPatterns ?? []) {
+    for (const { filePath, parts, matches, exact = true } of bundle.assetPatterns ?? []) {
       const current = await createBrowserImportPatternResolver(
         filePath,
         options.projectDir,
@@ -1130,7 +1150,8 @@ export async function validateBrowserModuleBundle(
           if (++probes > limits.maxResolutionProbes) throw new RangeError("Asset probe limit");
         },
         options.importMap?.config,
-      )(parts, true);
+        true,
+      )(parts, exact);
       if (current.length !== matches.length || current.some(({ path }, i) => path !== matches[i])) {
         return false;
       }

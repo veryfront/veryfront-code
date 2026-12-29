@@ -221,7 +221,7 @@ describe("browser computed imports", () => {
     const output = await preserveBrowserComputedImports(source, "/project/app/page.ts", "/project");
     assertEquals(output.split("/_vf_modules/app/").length - 1, 8000);
   });
-  it("keeps suffix-free imports on the module server without enumerating unrelated assets", async () => {
+  it("discovers only scripts for suffix-free imports and retains module-server fallback", async () => {
     for (const expression of ['"./widgets/" + name', "`./widgets/${name}`"]) {
       let resolutions = 0;
       const output = await preserveBrowserComputedImports(
@@ -229,15 +229,13 @@ describe("browser computed imports", () => {
         "/project/app/page.ts",
         "/project",
         undefined,
-        () => {
+        (_parts, exact) => {
           resolutions++;
-          return Promise.resolve([
-            { specifier: "./widgets/logo.svg", path: "./widgets/logo.svg" },
-            { specifier: "./widgets/LICENSE", path: "./widgets/LICENSE" },
-          ]);
+          assertEquals(exact, false);
+          return Promise.resolve([]);
         },
       );
-      assertEquals(resolutions, 0);
+      assertEquals(resolutions, 1);
       const load = new Function(
         "capture",
         output.replaceAll("import(", "capture(") + "; return load;",

@@ -937,6 +937,7 @@ describe(
       extension = ".ts",
       symlinkSegment: "directory" | "file" | null = null,
       importSpecifier = `./dependency${extension}`,
+      includeComputedImport = false,
     ): Promise<{ errors: ReadonlyArray<{ text: string }>; output: string }> {
       const projectDir = "/project";
       const dependencyPath = `${projectDir}/app/dependency${extension}`;
@@ -986,6 +987,9 @@ describe(
           stdin: {
             contents: [
               '"use client";',
+              ...(includeComputedImport
+                ? ['export const load = () => import("veryfront-computed:dependency");']
+                : []),
               `import { marker } from "${importSpecifier}";`,
               "console.log(marker);",
             ].join("\n"),
@@ -996,6 +1000,10 @@ describe(
           plugins: [
             createRelativeFsPlugin(projectDir, adapter, {
               enforceBrowserBoundaries: true,
+              resolveComputedImport: includeComputedImport
+                ? (specifier) =>
+                  specifier === "veryfront-computed:dependency" ? dependencyPath : undefined
+                : undefined,
             }),
           ],
         });
@@ -1036,6 +1044,20 @@ describe(
         `'use server';\nexport const marker = "${marker}";`,
       );
 
+      assertEquals(errors.some(({ text }) => text.includes("declares use server")), true);
+      assertEquals(output.includes(marker), false);
+    });
+
+    it("keeps static dependency boundaries when a computed import shares the target", async () => {
+      const marker = "STATIC_SERVER_DEPENDENCY_MARKER";
+      const { errors, output } = await bundleClientDependency(
+        `'use server';\nexport const marker = "${marker}";`,
+        false,
+        ".ts",
+        null,
+        "./dependency.ts",
+        true,
+      );
       assertEquals(errors.some(({ text }) => text.includes("declares use server")), true);
       assertEquals(output.includes(marker), false);
     });

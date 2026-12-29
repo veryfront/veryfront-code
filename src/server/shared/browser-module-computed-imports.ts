@@ -182,13 +182,13 @@ export async function preserveBrowserComputedImports(
     const resolvePart = (part: string[]) => {
       if (part.length === 1) return [{ specifier: part[0], path: part[0] }];
       if (!/^\.\.?\//.test(part[0] ?? "")) return [];
-      // An open-ended suffix-free import (`./widgets/${name}`) may refer to a
-      // script beside unrelated assets. Retain runtime module serving instead of
-      // bundling every file there. A literal filename prefix (`./texts/pl${name}`)
-      // names its targets, so those files are bundled.
-      if (!commonJS && !attributes && part.at(-1) === "" && part.at(-2)!.endsWith("/")) return [];
-      const exact = commonJS || !!attributes || !/\.(?:[cm]?[jt]sx?)$/.test(part.at(-1)!);
-      if (!exact) onPattern?.();
+      // Open-ended imports discover scripts only; unrelated assets stay on the
+      // module-server fallback. Filename prefixes retain exact asset discovery.
+      const openEnded = !commonJS && !attributes && part.at(-1) === "" &&
+        part.at(-2)!.endsWith("/");
+      const exact = !openEnded &&
+        (commonJS || !!attributes || !/\.(?:[cm]?[jt]sx?)$/.test(part.at(-1)!));
+      if (!exact && !openEnded) onPattern?.();
       return resolvePattern!(part, exact);
     };
     const targets = (await Promise.all(parts.map(resolvePart))).flat();
