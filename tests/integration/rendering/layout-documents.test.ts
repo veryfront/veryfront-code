@@ -186,8 +186,9 @@ describe("a layout that renders its own document", () => {
   });
 
   it("stays the page's document without the setting if it has a doctype", async () => {
+    const viewport = `<meta name="viewport" content="a"/>`;
     const html = await render(
-      `<!DOCTYPE html>${page(`<meta name="viewport" content="a"/>`)}`,
+      "<!DOCTYPE html>" + page(viewport),
       { collectedMetadata: { meta: [{ name: "viewport", content: "b" }] } },
       { on: false },
     );
