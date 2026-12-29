@@ -125,6 +125,8 @@ override is needed, and other outbound requests keep their existing restrictions
 
 Use `veryfront integration get gmail --project "$VERYFRONT_PROJECT"` to read
 its description, setup step titles, environment variable names and tool count.
+When the response includes connection counts, it also prints separate project and
+user summaries with connected, expired and disconnected counts.
 Add `--json` for full catalog details, including setup instructions and tool metadata.
 
 Tool discovery works before any connection exists. The response lists each
@@ -154,8 +156,8 @@ veryfront integration list --search gmail --project "$VERYFRONT_PROJECT" --json
 veryfront integration tools gmail --project "$VERYFRONT_PROJECT" --json
 ```
 
-Without `--json`, `integration tools` prints one line per tool. For connected
-integrations, each line lists any required argument names. If you see
+Without `--json`, `integration tools` prints one line per tool. Each line lists any
+required argument names, including catalog tools shown before you connect. If you see
 `(requires labelId)`, include `labelId` in the JSON object you pass to
 `integration call` with `--args`. Use `--json` for the full input schema.
 
