@@ -7,6 +7,8 @@ import {
 const REPOSITORY_ROOT = new URL("../../../", import.meta.url);
 const SCAN_ROOTS = ["cli", "extensions", "react", "src", "tests"];
 const SKIPPED_DIRECTORIES = new Set(["node_modules", ".git"]);
+/** Short-lived CLI copies the startup tests write and delete while this scan runs. */
+const STARTUP_COPIES = "cli/__tests__/fixtures/startup-copies";
 const SOURCE_FILE = /\.(?:ts|tsx|js|mjs)$/;
 const TEST_FILE = /\.test\.tsx?$/;
 /** Any call that changes the working directory, directly or through a wrapper. */
@@ -27,7 +29,9 @@ async function collectSourceFiles(directory: string, files: string[]): Promise<v
   for await (const entry of Deno.readDir(new URL(`${directory}/`, REPOSITORY_ROOT))) {
     const path = `${directory}/${entry.name}`;
     if (entry.isDirectory) {
-      if (!SKIPPED_DIRECTORIES.has(entry.name)) await collectSourceFiles(path, files);
+      if (!SKIPPED_DIRECTORIES.has(entry.name) && path !== STARTUP_COPIES) {
+        await collectSourceFiles(path, files);
+      }
     } else if (entry.isFile && SOURCE_FILE.test(entry.name)) {
       files.push(path);
     }
@@ -136,5 +140,19 @@ Deno.test("the working-directory scan follows wrappers and the commands that cal
     ]
   ) {
     assertEquals(changing.has(file), true, file);
+  }
+});
+
+Deno.test("the working-directory scan ignores CLI copies that other tests create and delete", async () => {
+  const copies = new URL(`${STARTUP_COPIES}/`, REPOSITORY_ROOT);
+  await Deno.mkdir(copies, { recursive: true });
+  const copy = await Deno.makeTempDir({ dir: copies.pathname, prefix: "case-" });
+  try {
+    await Deno.writeTextFile(`${copy}/router.ts`, "export {};\n");
+    const files: string[] = [];
+    await collectSourceFiles("cli/__tests__", files);
+    assertEquals(files.filter((file) => file.startsWith(`${STARTUP_COPIES}/`)), []);
+  } finally {
+    await Deno.remove(copy, { recursive: true });
   }
 });
