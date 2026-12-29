@@ -197,6 +197,7 @@ describe("stable root publication", () => {
             VERSION: "0.1.0",
             GITHUB_SHA: "expected-head",
             NPM_PACK_DIR: "artifact",
+            NPM_INSTALL_INDEX_WAIT_ATTEMPTS: "1",
           },
         );
         const lines = (await Deno.readTextFile(log)).trim().split("\n");
@@ -216,6 +217,66 @@ describe("stable root publication", () => {
       });
     });
   }
+});
+
+describe("stable root install index wait", () => {
+  async function verifyWithReads(
+    appearsOnRead: number,
+    attempts: number,
+  ) {
+    return await withTempDir(async (stateDir) => {
+      const root = `${stateDir}/npm`;
+      await Deno.mkdir(root);
+      await Deno.writeTextFile(
+        `${root}/package.json`,
+        JSON.stringify({
+          name: "veryfront",
+          dependencies: { "@veryfront/ext-yaml": "0.1.0" },
+        }),
+      );
+      const reads = `${stateDir}/reads`;
+      await Deno.writeTextFile(reads, "");
+      const output = await runBash(
+        [
+          "set -euo pipefail",
+          'source "$SCRIPT_PATH"',
+          "sleep() { :; }",
+          "fetch_npm_abbreviated_packument() {",
+          '  echo read >> "$READS"',
+          '  n="$(wc -l < "$READS" | tr -d \' \')"',
+          '  if [ "$n" -lt "$APPEARS_ON" ]; then echo \'{"versions":{}}\'; return; fi',
+          `  jq -n --arg name "$1" '{versions:{"0.1.0":{name:$name,version:"0.1.0"}}}'`,
+          "}",
+          'verify_stable_root_extensions "$ROOT"',
+        ].join("\n"),
+        {
+          ROOT: root,
+          READS: reads,
+          APPEARS_ON: String(appearsOnRead),
+          VERSION: "0.1.0",
+          NPM_INSTALL_INDEX_WAIT_ATTEMPTS: String(attempts),
+        },
+      );
+      const count = (await Deno.readTextFile(reads)).trim().split("\n").length;
+      return { output, count };
+    });
+  }
+
+  it("continues when the extension appears on the third read", async () => {
+    const { output, count } = await verifyWithReads(3, 5);
+    assertEquals(output.code, 0, decoder.decode(output.stderr));
+    assertEquals(count, 3);
+  });
+
+  it("fails closed within the limit when the extension never appears", async () => {
+    const { output, count } = await verifyWithReads(1000, 4);
+    assertEquals(output.code, 1);
+    assertEquals(count, 4);
+    assertStringIncludes(
+      decoder.decode(output.stderr),
+      "unavailable in the npm install index; root latest is unchanged",
+    );
+  });
 });
 
 describe("npm package publishing", () => {
