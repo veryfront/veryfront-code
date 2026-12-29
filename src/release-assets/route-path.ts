@@ -6,6 +6,11 @@ export function isPrivateRouteFolder(name: string): boolean {
   return name.startsWith("_");
 }
 
+/** A test or spec module in a page tree does not define a page. */
+export function isTestPageFile(path: string): boolean {
+  return /\.(?:test|spec)\.[^/\\]+$/i.test(path);
+}
+
 const PAGE_MODULE_EXTENSION = /\.(tsx|ts|jsx|mdx|js)$/;
 const DECLARATION_MODULE_EXTENSION = /\.d\.(tsx|ts)$/;
 

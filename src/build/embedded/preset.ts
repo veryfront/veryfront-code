@@ -2,6 +2,7 @@ import { bundlerLogger as logger } from "#veryfront/utils";
 import { createError, ROUTE_CONFLICT, toError } from "#veryfront/errors";
 import * as esbuild from "veryfront/extensions/bundler";
 import { join } from "#veryfront/compat/path/index.ts";
+import { isPrivateRouteFolder, isTestPageFile } from "#veryfront/release-assets/route-path.ts";
 import { compileMDXToJS } from "../compiler/index.ts";
 import { runtime } from "#veryfront/platform/adapters/detect.ts";
 import type { EmbeddedBundleManifest } from "../renderer/types/bundler-types.ts";
@@ -256,7 +257,8 @@ export function normalizePageRoutePath(relPath: string): string {
 
 /** @internal — exported for testing */
 export function isPageFile(name: string): boolean {
-  return (name.endsWith(".mdx") || name.endsWith(".md")) && !name.startsWith("_");
+  return (name.endsWith(".mdx") || name.endsWith(".md")) && !name.startsWith("_") &&
+    !isTestPageFile(name);
 }
 
 async function findOrCreateEntryPath(
@@ -372,6 +374,7 @@ async function discoverAppRoutes(
       const relNext = rel ? `${rel}/${ent.name}` : ent.name;
 
       if (ent.isDirectory) {
+        if (isPrivateRouteFolder(ent.name)) continue;
         await walk(abs, relNext);
         continue;
       }
@@ -419,6 +422,7 @@ async function discoverPagesRoutes(
       const relNext = rel ? `${rel}/${ent.name}` : ent.name;
 
       if (ent.isDirectory) {
+        if (isPrivateRouteFolder(ent.name)) continue;
         await walk(abs, relNext);
         continue;
       }
