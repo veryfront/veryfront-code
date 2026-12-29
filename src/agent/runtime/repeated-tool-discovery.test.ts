@@ -34,8 +34,9 @@ for (const loading of ["deferred", "proxy"] as const) {
             }],
           }
           : list("read"),
-        (options, call) =>
-          options.toolChoice === "none" ? { text: "0 files" } : loading === "proxy"
+        (options, call) => {
+          if (options.toolChoice === "none") return { text: "0 files" };
+          return loading === "proxy"
             ? {
               toolCalls: [{
                 id: `loop-${call}`,
@@ -43,7 +44,8 @@ for (const loading of ["deferred", "proxy"] as const) {
                 input: { names: [target] },
               }],
             }
-            : search(`loop-${call}`),
+            : search(`loop-${call}`);
+        },
       ], { repeatLastTurn: true });
       const assistant = agent(
         {
