@@ -1085,6 +1085,20 @@ describe("Git probe classification", () => {
       );
     });
   }
+  for (const code of [124, 125, 130, 1, 128]) {
+    it(`refuses failed status code ${code} despite a valid HEAD`, () => {
+      assertEquals(
+        gitProbesAreIndeterminate(
+          { success: true, code: 0, stdout: "a".repeat(40) },
+          { success: false, code },
+          "a".repeat(40),
+          true,
+          false,
+        ),
+        true,
+      );
+    });
+  }
   it("does not admit an abnormal HEAD even with an unborn flag", () => {
     assertEquals(
       gitProbesAreIndeterminate(
