@@ -75054,7 +75054,8 @@ export const connectors: IntegrationConfig[] = [
     "name": "stripe",
     "displayName": "Stripe",
     "icon": "stripe.svg",
-    "description": "Access Stripe payment data, customers, subscriptions, and balance information",
+    "description":
+      "Read Stripe customers, catalog, subscriptions, invoices, refunds, disputes, events and balance information",
     "auth": {
       "type": "api-key",
       "requiredApis": [{
@@ -75345,6 +75346,357 @@ export const connectors: IntegrationConfig[] = [
             ],
             "outputFields": [{ "name": "has_more" }],
             "omitted": "payment method details, outcome data, and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "stripe__get_product",
+      "name": "Get Product",
+      "description": "Retrieve a Stripe product",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/products/{productId}",
+        "params": {
+          "productId": {
+            "type": "string",
+            "in": "path",
+            "description": "Stripe product ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "stripe__get_price",
+      "name": "Get Price",
+      "description": "Retrieve a Stripe price",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/prices/{priceId}",
+        "params": {
+          "priceId": {
+            "type": "string",
+            "in": "path",
+            "description": "Stripe price ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "stripe__get_refund",
+      "name": "Get Refund",
+      "description": "Retrieve a Stripe refund",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/refunds/{refundId}",
+        "params": {
+          "refundId": {
+            "type": "string",
+            "in": "path",
+            "description": "Stripe refund ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "stripe__get_dispute",
+      "name": "Get Dispute",
+      "description": "Retrieve a Stripe dispute",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/disputes/{disputeId}",
+        "params": {
+          "disputeId": {
+            "type": "string",
+            "in": "path",
+            "description": "Stripe dispute ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "stripe__get_event",
+      "name": "Get Event",
+      "description": "Retrieve a Stripe event",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/events/{eventId}",
+        "params": {
+          "eventId": {
+            "type": "string",
+            "in": "path",
+            "description": "Stripe event ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "stripe__get_invoice",
+      "name": "Get Invoice",
+      "description": "Retrieve a Stripe invoice",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/invoices/{invoiceId}",
+        "params": {
+          "invoiceId": {
+            "type": "string",
+            "in": "path",
+            "description": "Stripe invoice ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "stripe__get_subscription",
+      "name": "Get Subscription",
+      "description": "Retrieve a Stripe subscription",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/subscriptions/{subscriptionId}",
+        "params": {
+          "subscriptionId": {
+            "type": "string",
+            "in": "path",
+            "description": "Stripe subscription ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "stripe__list_products",
+      "name": "List Products",
+      "description": "List Stripe products",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/products",
+        "params": {
+          "active": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Filter active or inactive products",
+          },
+          "ending_before": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Object ID for the previous page. Use either ending_before or starting_after.",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results to return (1-100)",
+            "default": 25,
+          },
+          "starting_after": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Last object ID from the previous page. Use either starting_after or ending_before.",
+          },
+        },
+      },
+    }, {
+      "id": "stripe__list_prices",
+      "name": "List Prices",
+      "description": "List Stripe prices",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/prices",
+        "params": {
+          "active": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Filter active or inactive prices",
+          },
+          "currency": {
+            "type": "string",
+            "in": "query",
+            "description": "Three-letter currency code",
+          },
+          "product": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by Stripe product ID",
+          },
+          "ending_before": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Object ID for the previous page. Use either ending_before or starting_after.",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results to return (1-100)",
+            "default": 25,
+          },
+          "starting_after": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Last object ID from the previous page. Use either starting_after or ending_before.",
+          },
+        },
+      },
+    }, {
+      "id": "stripe__list_refunds",
+      "name": "List Refunds",
+      "description": "List Stripe refunds",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/refunds",
+        "params": {
+          "charge": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by Stripe charge ID",
+          },
+          "payment_intent": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by Stripe payment intent ID",
+          },
+          "ending_before": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Object ID for the previous page. Use either ending_before or starting_after.",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results to return (1-100)",
+            "default": 25,
+          },
+          "starting_after": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Last object ID from the previous page. Use either starting_after or ending_before.",
+          },
+        },
+      },
+    }, {
+      "id": "stripe__list_disputes",
+      "name": "List Disputes",
+      "description": "List Stripe disputes",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/disputes",
+        "params": {
+          "charge": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by Stripe charge ID",
+          },
+          "payment_intent": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by Stripe payment intent ID",
+          },
+          "ending_before": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Object ID for the previous page. Use either ending_before or starting_after.",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results to return (1-100)",
+            "default": 25,
+          },
+          "starting_after": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Last object ID from the previous page. Use either starting_after or ending_before.",
+          },
+        },
+      },
+    }, {
+      "id": "stripe__list_events",
+      "name": "List Events",
+      "description": "List Stripe events",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/events",
+        "params": {
+          "type": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by event type, for example invoice.paid",
+          },
+          "ending_before": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Object ID for the previous page. Use either ending_before or starting_after.",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results to return (1-100)",
+            "default": 25,
+          },
+          "starting_after": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Last object ID from the previous page. Use either starting_after or ending_before.",
+          },
+        },
+      },
+    }, {
+      "id": "stripe__search_customers",
+      "name": "Search Customers",
+      "description": "Search Stripe customers",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/customers/search",
+        "params": {
+          "query": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Stripe customer search query. Results are eventually consistent and search is unavailable to merchants in India. Example: name:'Synthetic Customer'",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results to return (1-100)",
+            "default": 25,
+          },
+          "page": {
+            "type": "string",
+            "in": "query",
+            "description": "Opaque next_page token from the previous search result",
           },
         },
       },
