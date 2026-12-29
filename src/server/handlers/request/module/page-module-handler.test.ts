@@ -100,19 +100,40 @@ describe("server/handlers/request/module/page-module-handler", () => {
         pageModule: { type: "component", code: "export default () => null;", slug: "docs" },
       } as unknown as Awaited<ReturnType<Renderer["renderPage"]>>)
     ));
-    const cases = [["site", "pages"], ["pages", "app"], ["/app", "app"]];
-    for (const [projectDir, router] of cases) {
-      const ctx = makeCtx(projectDir!);
-      ctx.config = { router: router as "app" | "pages" };
-      const files = (ctx.adapter as ReturnType<typeof createMockAdapter>).fs.files;
-      files.set(`${projectDir}/app/mail.tsx`, "export default () => null;");
-      const page = router === "app" ? "mail" : "docs";
-      const response = await callPageModule(
-        new Request(`http://localhost/_veryfront/pages/${page}.js`),
-        ctx,
-      );
-      await response.body?.cancel();
-      assertEquals([projectDir, response.status], [projectDir, router === "app" ? 404 : 200]);
+    const source = "export default () => null;";
+    for (const projectDir of ["site", "pages", "/app"]) {
+      // Some adapters report the path of a file from inside the project directory.
+      for (const isProjectRelative of [false, true]) {
+        const ctx = makeCtx(projectDir);
+        const { fs } = ctx.adapter as ReturnType<typeof createMockAdapter>;
+        const root = isProjectRelative ? "" : `${projectDir}/`;
+        fs.files.set(`${root}app/mail.tsx`, source);
+        fs.files.set(`${root}app/open.tsx`, `"use client"; ${source}`);
+        if (isProjectRelative) {
+          Object.assign(fs, {
+            resolveFile: (base: string) => {
+              const path = `${base.slice(projectDir.length + 1)}.tsx`;
+              return Promise.resolve(fs.files.has(path) ? path : null);
+            },
+          });
+        }
+        for (
+          const [router, page, status] of [
+            ["pages", "docs", 200],
+            ["app", "open", 200],
+            ["app", "mail", 404],
+          ] as const
+        ) {
+          ctx.config = { router };
+          const url = `http://localhost/_veryfront/pages/${page}.js`;
+          const response = await callPageModule(new Request(url), ctx);
+          await response.body?.cancel();
+          assertEquals(
+            [projectDir, isProjectRelative, page, response.status],
+            [projectDir, isProjectRelative, page, status],
+          );
+        }
+      }
     }
   });
 

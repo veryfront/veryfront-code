@@ -49,12 +49,12 @@ export async function isServerRenderedPage(
 
 /**
  * Adapters name a file with the project directory in front, or from inside it when
- * they don't use the directory.
+ * they don't use the directory. Null for a file outside the project.
  */
 function toProjectPath(path: string, projectDir: string): string | null {
-  return isAbsolute(path) || !isAbsolute(projectDir)
-    ? pathBelowRoot(path, projectDir)
-    : normalizeLogicalPath(path);
+  if (isAbsolute(path)) return pathBelowRoot(path, projectDir);
+  const below = isAbsolute(projectDir) ? null : pathBelowRoot(path, projectDir);
+  return below ?? normalizeLogicalPath(path);
 }
 
 /**
