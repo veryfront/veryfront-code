@@ -178,7 +178,7 @@ function MessageActionBarRoot({
       <div
         ref={ref}
         className={cn(
-          "flex items-center gap-0.5 opacity-0 group-hover/msg:opacity-100 transition-all duration-200",
+          "flex items-center gap-1 opacity-0 transition-opacity group-hover/msg:opacity-100 group-focus-within/msg:opacity-100",
           className,
         )}
       >

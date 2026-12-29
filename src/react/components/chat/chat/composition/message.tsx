@@ -505,7 +505,8 @@ function MessageActionsWrapper(
       {...props}
       ref={ref}
       className={cn(
-        "flex items-center gap-0.5 opacity-0 group-hover/msg:opacity-100 transition-all duration-200",
+        // Studio's meta row: shown while the message is hovered or holds focus.
+        "flex items-center gap-1 opacity-0 transition-opacity group-hover/msg:opacity-100 group-focus-within/msg:opacity-100",
         className,
       )}
     >
@@ -641,7 +642,7 @@ function MessageTokens(
             "inline-flex items-center rounded-full px-2 h-7 text-xs tabular-nums text-[var(--faint)] transition-all hover:bg-[var(--tertiary)] hover:text-[var(--foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--edge-medium)]",
             // Hidden until the message is hovered — matching the action
             // buttons — but stays visible while its popover is open.
-            "opacity-0 transition-opacity group-hover/msg:opacity-100 focus-visible:opacity-100",
+            "opacity-0 transition-opacity group-hover/msg:opacity-100 group-focus-within/msg:opacity-100",
             open && "opacity-100",
             className,
           )}
@@ -746,7 +747,7 @@ function MessageDefault(
       <MessageContent />
       <MessageSources onSourceClick={onSourceClick} />
       {status}
-      <div className="mt-1 flex h-6 items-center gap-0.5">
+      <div className="mt-1 flex h-6 items-center gap-2">
         <MessageActionsWrapper />
         <MessageTokens />
       </div>

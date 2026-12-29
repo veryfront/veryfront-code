@@ -126,7 +126,7 @@ function ChatMessageListContent({
   return (
     <div
       ref={setContentRef}
-      className={cn("max-w-[850px] mx-auto px-9 py-6 space-y-5", className)}
+      className={cn("max-w-[850px] mx-auto px-9 pt-6 pb-12 md:pt-12 md:pb-16 space-y-5", className)}
       {...props}
     >
       {children ?? (

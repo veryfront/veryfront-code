@@ -239,6 +239,11 @@ describe("Message.Header — sub-parts", () => {
     assertStringIncludes(reply, time);
     assertStringIncludes(reply, "opacity-0");
     assertStringIncludes(reply, "group-hover/msg:opacity-100");
+    // As in Studio, the actions show for a keyboard user too, a gap-1 apart.
+    assertStringIncludes(
+      reply,
+      "flex items-center gap-1 opacity-0 transition-opacity group-hover/msg:opacity-100 group-focus-within/msg:opacity-100",
+    );
 
     const own = renderToString(
       <Message

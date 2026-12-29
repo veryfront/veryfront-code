@@ -47,6 +47,12 @@ const sourceMessage: ChatMessage = {
 };
 
 describe("ChatMessageList", () => {
+  it("leaves Studio's gutters around the transcript, so the last message never sits against the input", () => {
+    const html = renderToString(<ChatMessageList messages={[]} />);
+    // Studio: 48px over the first message on desktop, 64px under the last.
+    assertStringIncludes(html, "pt-6 pb-12 md:pt-12 md:pb-16");
+  });
+
   it("exposes the inner transcript column as a compound part", () => {
     assert(typeof ChatMessageList.Content === "function");
 
@@ -70,7 +76,7 @@ describe("ChatMessageList", () => {
       />,
     );
 
-    const column = html.indexOf("max-w-[850px] mx-auto px-9 py-6");
+    const column = html.indexOf("max-w-[850px] mx-auto px-9 pt-6");
     const lastMessage = html.indexOf("Compose the transcript.");
     const notice = html.indexOf("The agent stopped answering.");
     assert(column >= 0 && lastMessage > column, "the transcript column renders the message");
