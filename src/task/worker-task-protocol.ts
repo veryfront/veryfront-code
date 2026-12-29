@@ -89,10 +89,14 @@ const getTaskRunResultSchema = defineSchema((v) => {
     retryable: v.literal(true).optional(),
     errorCode: v.enum([
       "INPUT_VALIDATION_FAILED",
+      "OUTPUT_VALIDATION_FAILED",
       "TASK_FILESYSTEM_READ_ONLY",
       "TASK_EXECUTION_FAILED",
     ]).optional(),
-    errorDetail: v.object({ errors: errors() }).strict().optional(),
+    errorDetail: v.object({
+      errors: errors(),
+      reason: v.enum(["invalid", "schema_uncompilable"]).optional(),
+    }).strict().optional(),
     inputSchemaSha256: sha256().optional(),
     outputSchemaSha256: sha256().optional(),
     schemaViolation: v.object({

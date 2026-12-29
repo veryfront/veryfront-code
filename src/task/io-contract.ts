@@ -1,11 +1,8 @@
 /**
- * Declared task schema checks, warning phase.
+ * Declared task schema enforcement.
  *
- * Validation happens once, here in the runtime. Submitted `input` that violates the declared
- * `inputSchema` fails before user code runs. Everything else is recorded as a schema violation
- * and the run completes as before: config that violates `inputSchema` on a config-only run, a
- * return value that violates `outputSchema`, and a raw JSON Schema that no validator can
- * compile (reported as unenforced, never as enforced). Failing those is the enforcement phase.
+ * Invalid input fails before user code runs. Invalid output and schemas that cannot
+ * be compiled fail closed. Schema-less tasks retain their existing behavior.
  *
  * @module task/io-contract
  */
@@ -54,7 +51,7 @@ function fromJsonSchemaIssues(
   issues: readonly JsonSchemaValidationIssue[],
 ): SchemaValidationError[] {
   // Index loops, not slice/map: task code may have replaced Array methods before its output
-  // is checked, and a warning-phase mismatch must still be recorded rather than throw.
+  // is checked, and validation errors must still be reported rather than throw.
   const errors: SchemaValidationError[] = [];
   const count = issues.length < MAX_SCHEMA_VALIDATION_ERRORS
     ? issues.length
