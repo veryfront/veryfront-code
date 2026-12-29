@@ -655,7 +655,7 @@ describe("integration connection inventory output", () => {
           visible: [second, { ...first, status: "expired" }],
           readable: [
             lines[1],
-            "connection-a  user  expired  generation-a",
+            "connection-a  user  expired  generation-a  Personal GitHub",
             reconnect,
             "Run veryfront integration connect github --project explicit to reconnect expired connections.",
           ],
