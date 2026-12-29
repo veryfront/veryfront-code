@@ -1,3 +1,4 @@
+import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 import { serverLogger } from "#veryfront/utils";
 import { getEnvNumber, unrefTimer } from "#veryfront/compat/process.ts";
 import {
@@ -46,23 +47,25 @@ export class ProjectIsolationManager {
   }
 
   private startCleanup(): void {
-    this.cleanupInterval = setInterval(() => {
-      const now = Date.now();
+    this.cleanupInterval = runOutsideRequests(() =>
+      setInterval(() => {
+        const now = Date.now();
 
-      for (const [slug, state] of this.projects.entries()) {
-        state.failures = state.failures.filter(
-          (t) => now - t < this.config.failureWindowMs,
-        );
+        for (const [slug, state] of this.projects.entries()) {
+          state.failures = state.failures.filter(
+            (t) => now - t < this.config.failureWindowMs,
+          );
 
-        if (
-          state.inFlight === 0 &&
-          state.failures.length === 0 &&
-          state.circuitOpenedAt === 0
-        ) {
-          this.projects.delete(slug);
+          if (
+            state.inFlight === 0 &&
+            state.failures.length === 0 &&
+            state.circuitOpenedAt === 0
+          ) {
+            this.projects.delete(slug);
+          }
         }
-      }
-    }, 60_000);
+      }, 60_000)
+    );
 
     // Global singleton cleanup should not keep short-lived CLI processes alive.
     unrefTimer(this.cleanupInterval);

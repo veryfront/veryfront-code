@@ -31,7 +31,7 @@ import {
 } from "#veryfront/platform/compat/primordials/promise.ts";
 import { isAlreadyExistsError, isNotFoundError } from "#veryfront/platform/compat/fs.ts";
 import { unrefTimer } from "#veryfront/platform/compat/process.ts";
-import { rendererLogger as logger } from "#veryfront/utils";
+import { getBaseLogger, rendererLogger as logger } from "#veryfront/utils";
 import { Semaphore } from "#veryfront/utils/semaphore.ts";
 import { parseImports } from "#veryfront/transforms/esm/lexer.ts";
 import {
@@ -47,6 +47,10 @@ import { rewriteDntImports } from "./module-fetcher/index.ts";
 import { MAX_MDX_MODULE_IMPORTS_PER_FILE } from "#veryfront/transforms/mdx/esm-module-loader/module-fetcher/limits.ts";
 import { getMdxEsmCacheDir } from "#veryfront/utils/cache-dir.ts";
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
+
+// Host maintenance can outlive the transform that starts it. Avoid both request
+// attribution and mutable ambient context methods on these cleanup paths.
+const maintenanceLogger = getBaseLogger("renderer", { injectTraceContext: false });
 
 /** Bound on the cached-module paths this process remembers as normalized. */
 const MAX_NORMALIZED_MODULE_MEMO_ENTRIES = 4096;
@@ -1037,9 +1041,12 @@ async function removeFilesystemLeaseTransitionIfOwned(
   try {
     await removeFilesystemLeaseIfOwned(leaseTransitionPath(lockPath), owner);
   } catch (error) {
-    logger.debug(`${LOG_PREFIX_MDX_LOADER} Failed to release JSX cache lease transition`, {
-      error: cacheFilesystemErrorCode(error),
-    });
+    maintenanceLogger.debug(
+      `${LOG_PREFIX_MDX_LOADER} Failed to release JSX cache lease transition`,
+      {
+        error: cacheFilesystemErrorCode(error),
+      },
+    );
     scheduleLeaseRecoveryPruneRetry(lockPath);
   }
 }
@@ -1158,7 +1165,7 @@ async function withFilesystemLease<T>(
       await localFs.remove(releasePath);
     } catch (error) {
       if (!isNotFoundError(error)) {
-        logger.debug(`${LOG_PREFIX_MDX_LOADER} Failed to release JSX cache lease`, {
+        maintenanceLogger.debug(`${LOG_PREFIX_MDX_LOADER} Failed to release JSX cache lease`, {
           error: cacheFilesystemErrorCode(error),
         });
         scheduleLeaseRecoveryPruneRetry(lockPath);
@@ -1435,7 +1442,7 @@ async function persistJsxCachePruneRequest(
       return request.generation;
     });
   } catch (error) {
-    logger.debug(`${LOG_PREFIX_MDX_LOADER} Failed to persist JSX cache prune request`, {
+    maintenanceLogger.debug(`${LOG_PREFIX_MDX_LOADER} Failed to persist JSX cache prune request`, {
       error: cacheFilesystemErrorCode(error),
     });
     return undefined;
@@ -1447,7 +1454,7 @@ async function removePersistedJsxCachePruneRequest(path: string): Promise<void> 
     await getLocalFs().remove(path);
   } catch (error) {
     if (!isNotFoundError(error)) {
-      logger.debug(`${LOG_PREFIX_MDX_LOADER} Failed to retire JSX cache prune request`, {
+      maintenanceLogger.debug(`${LOG_PREFIX_MDX_LOADER} Failed to retire JSX cache prune request`, {
         error: cacheFilesystemErrorCode(error),
       });
     }
@@ -1520,9 +1527,12 @@ async function retirePersistedJsxCachePruneRequest(
     });
   } catch (error) {
     if (!isNotFoundError(error)) {
-      logger.debug(`${LOG_PREFIX_MDX_LOADER} Failed to retire completed JSX prune request`, {
-        error: cacheFilesystemErrorCode(error),
-      });
+      maintenanceLogger.debug(
+        `${LOG_PREFIX_MDX_LOADER} Failed to retire completed JSX prune request`,
+        {
+          error: cacheFilesystemErrorCode(error),
+        },
+      );
     }
   }
 }
@@ -1637,9 +1647,12 @@ async function promotePersistedJsxCachePruneRequest(
     }
   } catch (error) {
     if (!isNotFoundError(error)) {
-      logger.debug(`${LOG_PREFIX_MDX_LOADER} Failed to read persisted JSX prune requests`, {
-        error: cacheFilesystemErrorCode(error),
-      });
+      maintenanceLogger.debug(
+        `${LOG_PREFIX_MDX_LOADER} Failed to read persisted JSX prune requests`,
+        {
+          error: cacheFilesystemErrorCode(error),
+        },
+      );
       requestTombstoneRetryAtMs = hostNow() + JSX_CACHE_VARIANT_MIN_AGE_MS;
     }
   }
@@ -1872,7 +1885,7 @@ async function revisitJsxCacheDirectory(
         : runInJsxCachePruneGeneration(pruneGeneration, collect));
     });
   } catch (error) {
-    logger.debug(`${LOG_PREFIX_MDX_LOADER} Scheduled JSX cache prune failed`, {
+    maintenanceLogger.debug(`${LOG_PREFIX_MDX_LOADER} Scheduled JSX cache prune failed`, {
       error: cacheFilesystemErrorCode(error),
     });
     // A pass that throws, rather than preserving an artifact and naming a
@@ -2228,7 +2241,7 @@ async function removeJsxArtifactUnlessServed(
       await getLocalFs().remove(artifactPath);
     } catch (error) {
       if (!isNotFoundError(error)) {
-        logger.debug(`${LOG_PREFIX_MDX_LOADER} Failed to remove JSX cache artifact`, {
+        maintenanceLogger.debug(`${LOG_PREFIX_MDX_LOADER} Failed to remove JSX cache artifact`, {
           error: cacheFilesystemErrorCode(error),
         });
         return {
@@ -2368,9 +2381,12 @@ async function collectExcessJsxArtifacts(
       collectArtifactEntry(entry);
     }
   } catch (error) {
-    logger.debug(`${LOG_PREFIX_MDX_LOADER} Failed to scan JSX cache artifacts for pruning`, {
-      error: cacheFilesystemErrorCode(error),
-    });
+    maintenanceLogger.debug(
+      `${LOG_PREFIX_MDX_LOADER} Failed to scan JSX cache artifacts for pruning`,
+      {
+        error: cacheFilesystemErrorCode(error),
+      },
+    );
     if (!isNotFoundError(error) && mayArmJsxCachePruneRetry(pruneGeneration)) {
       scheduleJsxCachePruneRetry(
         esmCacheDir,

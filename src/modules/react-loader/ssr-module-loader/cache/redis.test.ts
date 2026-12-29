@@ -1,4 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { requestContextStore } from "#veryfront/utils/logger/request-context.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { denoAdapter } from "#veryfront/platform/adapters/runtime/deno/index.ts";
@@ -120,6 +121,29 @@ describe("SSR distributed cache batched reads", () => {
     };
     return { backend, calls };
   }
+
+  it("flushes request reads without consulting mutable logger context methods", async () => {
+    const { backend } = scopedBackend();
+    const originalBackend = CacheBackends.ssrModule;
+    const originalGetStore = requestContextStore.getStore;
+    CacheBackends.ssrModule = () => Promise.resolve(backend);
+    try {
+      const redis = await import("./redis.ts?logger-context-mutation-test");
+      const codes = await inProject("project-a", "token-a", () =>
+        runWithCacheBatching(async () => {
+          requestContextStore.getStore = () => {
+            throw new Error("project replaced logger context lookup");
+          };
+          const first = await redis.getFromRedis("k1");
+          assertEquals(first, "code of k1 for project-a");
+          return [first, await redis.getFromRedis("k1")];
+        }));
+      assertEquals(codes, ["code of k1 for project-a", "code of k1 for project-a"]);
+    } finally {
+      requestContextStore.getStore = originalGetStore;
+      CacheBackends.ssrModule = originalBackend;
+    }
+  });
 
   it("batches and shares reads within one request and project", async () => {
     const { backend, calls } = scopedBackend();

@@ -1,4 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { requestContextStore } from "#veryfront/utils/logger/request-context.ts";
 import { assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { exists, makeTempDir, remove, writeTextFile } from "../fs.ts";
@@ -920,5 +921,24 @@ describe("process-state probe runners", () => {
     assertEquals(runProbe("ps", ["-p", "1"]), undefined);
     status = null;
     assertEquals(runProbe("ps", ["-p", "1"]), undefined);
+  });
+});
+
+describe("captured command logger context independence", () => {
+  it("drains successful commands without consulting mutable logger context methods", async () => {
+    const original = requestContextStore.getStore;
+    try {
+      requestContextStore.getStore = () => {
+        throw new Error("project replaced logger context lookup");
+      };
+      const result = await runCommand(execPath(), {
+        args: runtimeEvalArgs('console.log("drained")'),
+        capture: true,
+      });
+      assertEquals(result.code, 0);
+      assertEquals(result.stdout?.trim(), "drained");
+    } finally {
+      requestContextStore.getStore = original;
+    }
   });
 });
