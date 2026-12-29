@@ -49,6 +49,7 @@ import {
   getListReleaseFilesResponseSchema,
   getProjectSchema,
   getProjectWithEnvironmentsSchema,
+  getReleaseAssetLookupResponseSchema,
   getReleaseAssetManifestBuildResponseSchema,
   getReleaseAssetManifestResponseSchema,
   getReleaseAssetManifestStateResponseSchema,
@@ -59,6 +60,7 @@ import {
   type PageInfo,
   type Project,
   type ProjectFile,
+  type ReleaseAssetLookupResponse,
   type ReleaseAssetManifestApiResponse,
   type ReleaseAssetManifestBuildResponse,
   type ReleaseAssetManifestStateResponse,
@@ -1340,6 +1342,29 @@ export class VeryfrontAPIOperations {
       replaySafe: true,
     });
     return getReleaseAssetManifestBuildResponseSchema().parse(raw);
+  }
+
+  /** Which of the given hashes the project's latest published release assets already include. */
+  async lookupReleaseAssets(
+    projectRef: string,
+    version: string,
+    contentHashes: readonly string[],
+    signal?: AbortSignal,
+  ): Promise<ReleaseAssetLookupResponse> {
+    const url = `/projects/${encodeURIComponent(projectRef)}/releases/${
+      encodeURIComponent(version)
+    }/asset-manifest/assets/lookup`;
+    logger.debug("lookupReleaseAssets", { projectRef, version, count: contentHashes.length });
+
+    const raw = await this.request(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content_hashes: contentHashes }),
+      signal,
+      // Changes nothing, so a repeat is harmless.
+      replaySafe: true,
+    });
+    return getReleaseAssetLookupResponseSchema().parse(raw);
   }
 
   async writeReleaseAsset(

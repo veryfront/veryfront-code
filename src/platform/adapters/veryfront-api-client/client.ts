@@ -125,8 +125,8 @@ export interface VeryfrontApiStyleArtifacts {
  * are their deprecated aliases.
  * `listReleaseFiles()`, `listAllReleaseFiles()` and `getReleaseFile()` read the files a
  * release pins; the release is an ID, a version or `latest`, and the results keep their
- * snake_case fields. `startReleaseAssetManifestBuild()`, `writeReleaseAsset()`,
- * `writeReleaseAssetManifest()` and `updateReleaseAssetManifestState()` build a release's
+ * snake_case fields. `startReleaseAssetManifestBuild()`, `lookupReleaseAssets()`,
+ * `writeReleaseAsset()`, `writeReleaseAssetManifest()` and `updateReleaseAssetManifestState()` build a release's
  * asset manifest; `beginReleaseAssetManifestBuild()`, `uploadReleaseAsset()`,
  * `putReleaseAssetManifest()` and `reportReleaseAssetManifestState()` are their deprecated
  * aliases. `listEnvironmentFiles()`, `listAllEnvironmentFiles()` and
@@ -766,6 +766,16 @@ export class VeryfrontApiClient {
     signal?: AbortSignal,
   ) {
     return this.operations.startReleaseAssetManifestBuild(projectRef, version, signal);
+  }
+
+  /** Which of the given hashes the project's latest published release assets already include. */
+  lookupReleaseAssets(
+    version: string,
+    contentHashes: readonly string[],
+    projectRef = this.requireProjectSlug(),
+    signal?: AbortSignal,
+  ) {
+    return this.operations.lookupReleaseAssets(projectRef, version, contentHashes, signal);
   }
 
   writeReleaseAsset(

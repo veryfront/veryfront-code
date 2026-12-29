@@ -280,6 +280,12 @@ export const getReleaseAssetUploadResponseSchema = defineSchema((v) =>
   })
 );
 
+export const getReleaseAssetLookupResponseSchema = defineSchema((v) =>
+  v.object({
+    stored_content_hashes: v.array(v.string()),
+  })
+);
+
 export const getDependencyArtifactAssetUploadResponseSchema = defineSchema((v) =>
   v.object({
     stored: v.literal(true),
@@ -388,6 +394,9 @@ export type ReleaseAssetManifestBuildResponse = InferSchema<
 >;
 export type ReleaseAssetUploadResponse = InferSchema<
   ReturnType<typeof getReleaseAssetUploadResponseSchema>
+>;
+export type ReleaseAssetLookupResponse = InferSchema<
+  ReturnType<typeof getReleaseAssetLookupResponseSchema>
 >;
 export type DependencyArtifactAssetUploadResponse = InferSchema<
   ReturnType<typeof getDependencyArtifactAssetUploadResponseSchema>

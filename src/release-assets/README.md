@@ -69,6 +69,12 @@ coverage before its first upload, then accepts only a `ready` acknowledgement
 for the exact manifest version. This prevents an incomplete build from leaving
 unreferenced immutable assets or silently delegating selected entries to JIT.
 
+Before uploading, the executor asks the optional `lookupReleaseAssets()` client
+method which hashes the project's latest published release already includes, and
+uploads only the others. The lookup only saves uploads: if it fails, every asset
+is uploaded, and if the API refuses the manifest after a skip, the skipped
+assets are uploaded and the same manifest is put once more.
+
 ### JIT fallback is not an authorization fallback
 
 When a manifest is unavailable, timed out, not ready, or invalid, readers return `null`. Callers then use the existing release-scoped JIT

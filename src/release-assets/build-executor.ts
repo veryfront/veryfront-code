@@ -89,6 +89,7 @@ import { computeHashBytes } from "#veryfront/utils";
 import {
   RELEASE_ASSET_BASE_PATH,
   RELEASE_ASSET_CONTENT_TYPES,
+  RELEASE_ASSET_LOOKUP_BATCH_SIZE,
   RELEASE_ASSET_MANIFEST_LIMITS,
   RELEASE_ASSET_MANIFEST_SCHEMA_VERSION,
   RELEASE_ASSET_MAX_PENDING_BYTES,
@@ -287,6 +288,14 @@ export interface ReleaseAssetBuildClient {
   listAllReleaseFiles(
     version: string,
   ): Promise<Array<{ path: string; content?: string }>>;
+  /**
+   * Which of the given content hashes the project already has stored. Optional:
+   * without it, or when it fails, the build uploads every asset.
+   */
+  lookupReleaseAssets?(
+    version: string,
+    contentHashes: readonly string[],
+  ): Promise<readonly string[]>;
   uploadReleaseAsset(
     version: string,
     contentHash: string,
@@ -4027,7 +4036,7 @@ async function runBuildInner(
 
   // Upload only after coverage is proven complete, so failed builds do not
   // leave unreferenced immutable assets behind.
-  await uploadWithConcurrency(uploadQueue, RELEASE_ASSET_UPLOAD_CONCURRENCY, async (asset) => {
+  const uploadAsset = async (asset: PreparedAsset): Promise<void> => {
     const stored = requirePendingAsset(pendingBytes, asset);
     const acknowledgement = await client.uploadReleaseAsset(
       input.releaseVersionRef,
@@ -4045,7 +4054,15 @@ async function runBuildInner(
       throw new Error("Release asset upload was not acknowledged");
     }
     forgetPendingAsset(pendingBytes, asset);
-  });
+  };
+  const storedHashes = await findStoredAssetHashes(client, input, uploadQueue);
+  // Skipped assets keep their pending bytes until the API accepts the manifest.
+  const skippedAssets = uploadQueue.filter((asset) => storedHashes.has(asset.contentHash));
+  await uploadWithConcurrency(
+    uploadQueue.filter((asset) => !storedHashes.has(asset.contentHash)),
+    RELEASE_ASSET_UPLOAD_CONCURRENCY,
+    uploadAsset,
+  );
 
   // 6. Assemble and PUT the manifest.
   const manifest: ReleaseAssetManifest = {
@@ -4082,10 +4099,23 @@ async function runBuildInner(
   if (!verifiedManifest) {
     throw new Error("Release asset manifest failed internal validation");
   }
-  const result = await client.putReleaseAssetManifest(
-    input.releaseVersionRef,
-    verifiedManifest,
-  );
+  const putManifest = () =>
+    client.putReleaseAssetManifest(input.releaseVersionRef, verifiedManifest);
+  let result: Awaited<ReturnType<typeof putManifest>>;
+  try {
+    result = await putManifest();
+  } catch (error) {
+    if (skippedAssets.length === 0) throw error;
+    // The API refuses a manifest whose assets are not all stored. Upload what
+    // was skipped and put the same manifest once more.
+    logger.warn("Release asset manifest PUT failed; uploading the skipped assets", {
+      releaseId: input.releaseId,
+      skippedCount: skippedAssets.length,
+      error,
+    });
+    await uploadWithConcurrency(skippedAssets, RELEASE_ASSET_UPLOAD_CONCURRENCY, uploadAsset);
+    result = await putManifest();
+  }
   const acknowledgedState = readOwnDataProperty(result, "state");
   const acknowledgedManifestVersion = readOwnDataProperty(result, "manifest_version");
   if (
@@ -4102,6 +4132,8 @@ async function runBuildInner(
     moduleCount: Object.keys(modules).length,
     cssCount: css.length,
     routeCount: Object.keys(routes).length,
+    uploadedCount: uploadQueue.length - skippedAssets.length,
+    skippedCount: skippedAssets.length,
     state: "ready",
   });
 
@@ -4113,6 +4145,37 @@ async function runBuildInner(
     routeCount: Object.keys(routes).length,
     coverageFailures: [],
   };
+}
+
+/**
+ * Content hashes in the queue that the project already has stored.
+ *
+ * Only saves uploads: a failed lookup leaves every asset to be uploaded, and
+ * the API still checks that each asset is stored before it accepts a manifest.
+ */
+async function findStoredAssetHashes(
+  client: ReleaseAssetBuildClient,
+  input: ReleaseAssetBuildInput,
+  uploadQueue: readonly PreparedAsset[],
+): Promise<ReadonlySet<string>> {
+  if (typeof client.lookupReleaseAssets !== "function") return new Set();
+  const hashes = [...new Set(uploadQueue.map((asset) => asset.contentHash))];
+  const stored = new Set<string>();
+  try {
+    for (let start = 0; start < hashes.length; start += RELEASE_ASSET_LOOKUP_BATCH_SIZE) {
+      const batch = hashes.slice(start, start + RELEASE_ASSET_LOOKUP_BATCH_SIZE);
+      for (const hash of await client.lookupReleaseAssets(input.releaseVersionRef, batch)) {
+        stored.add(hash);
+      }
+    }
+  } catch (error) {
+    logger.warn("Stored release asset lookup failed; uploading every asset", {
+      releaseId: input.releaseId,
+      error,
+    });
+    return new Set();
+  }
+  return stored;
 }
 
 async function releaseFileSetSignature(sourceByPath: Map<string, string>): Promise<string> {

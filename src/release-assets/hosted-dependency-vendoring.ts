@@ -146,6 +146,7 @@ function createHostedBuildAttempt(
   source: ReleaseAssetBuildClient,
   options: { resumedStart?: ReleaseAssetBuildStart; mayRetry: boolean },
 ): HostedBuildAttempt {
+  const lookupReleaseAssets = source.lookupReleaseAssets?.bind(source);
   const attempt: HostedBuildAttempt = {
     start: options.resumedStart,
     publishStarted: false,
@@ -153,6 +154,8 @@ function createHostedBuildAttempt(
       beginReleaseAssetManifestBuild: async (version) =>
         attempt.start ??= await source.beginReleaseAssetManifestBuild(version),
       listAllReleaseFiles: (version) => source.listAllReleaseFiles(version),
+      // A lookup publishes nothing, so a source retry stays possible after it.
+      ...(lookupReleaseAssets ? { lookupReleaseAssets } : {}),
       uploadReleaseAsset: (version, hash, contentType, bytes) => {
         attempt.publishStarted = true;
         return source.uploadReleaseAsset(version, hash, contentType, bytes);
