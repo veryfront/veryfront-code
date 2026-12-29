@@ -93,7 +93,8 @@ export async function outputStoredSchedule(
     (!Number.isFinite(succeededAt) || failedAt > succeededAt)
   ) {
     const code = text(schedule.last_failure_code);
-    lines.push(`Last failure: ${failureAt}${code ? ` ${code}` : ""}`);
+    const suffix = code ? ` (${code})` : "";
+    lines.push(`Last failure: ${failureAt}${suffix}`);
   }
   for (const line of lines) cliLogger.info(sanitizeLogText(line));
 }
