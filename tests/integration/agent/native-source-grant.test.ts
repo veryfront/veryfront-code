@@ -2,6 +2,10 @@ import {
   bindManagedRecoveryCredentials,
   createManagedRecoveryHttpTransport,
 } from "#veryfront/internal-agents/managed-recovery-http.ts";
+import {
+  getBootManagedRecoveryFactory,
+  prepareBootNativeRecoveryAdmission,
+} from "#veryfront/internal-agents/managed-recovery-runtime-bootstrap.ts";
 import { createNativeRecoveryExecutionView } from "#veryfront/internal-agents/native-recovery-execution-view.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
@@ -150,6 +154,13 @@ it("retains disjoint native admission only on exact signed claims and rejects ex
       terminalToken: "terminal",
       writerToken: "writer",
     });
+    // Signed credentials cannot replace the protected host mount in a worker.
+    getBootManagedRecoveryFactory();
+    await assertRejects(
+      () => prepareBootNativeRecoveryAdmission(claims),
+      Error,
+      "Native recovery lacks protected boot custody",
+    );
     const paths: string[] = [];
     const { eventPersistence: _persistence, expiresAt: _expires, ...ownership } = admission;
     const transport = createManagedRecoveryHttpTransport(

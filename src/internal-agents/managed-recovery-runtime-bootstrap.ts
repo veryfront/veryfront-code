@@ -10,6 +10,7 @@ import {
 import { somePrivateArray } from "#veryfront/security/private-array.ts";
 import { isAbsolute, join } from "node:path";
 import { existsSync, lstatSync } from "node:fs";
+import { getCapturedDenoRuntime } from "#veryfront/platform/compat/runtime.ts";
 import { getHostBootEnv } from "#veryfront/platform/compat/process/env.ts";
 import { getRecoverySourceBindingSchema } from "./recovery-admission-schema.ts";
 import {
@@ -86,7 +87,12 @@ export async function prepareBootNativeRecoveryAdmission(
 /** Called exactly once while the global runtime manager is built, before project evaluation. */
 export function getBootManagedRecoveryFactory(): ManagedRecoveryOwnerFactory | undefined {
   if (initialized) return bootFactory;
-  if (existsSync("/var/run/veryfront/native-installation/receipt.json")) {
+  // Isolated project workers also import the SDK. Never probe a host mount
+  // outside their read grant. Native admission still requires captured custody.
+  const path = "/var/run/veryfront/native-installation/receipt.json";
+  const deno = getCapturedDenoRuntime();
+  const canProbe = !deno || deno.permissions?.querySync({ name: "read", path }).state === "granted";
+  if (canProbe && existsSync(path)) {
     nativeBoot = captureNativePhysicalBoot();
     const apiOrigin = getHostBootEnv("VERYFRONT_API_BASE_URL") ??
       getHostBootEnv("VERYFRONT_API_URL") ?? "https://api.veryfront.com";
