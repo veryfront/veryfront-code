@@ -601,12 +601,25 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
           reactPeers,
         } = dependencyState;
 
-        const { getCompiledSnippetAsync } = await import(
+        const { getCompiledSnippetEntryAsync, snippetScope } = await import(
           "#veryfront/rendering/snippet-renderer.ts"
         );
-        const snippetCode = await getCompiledSnippetAsync(hash, snippetProjectId);
+        const snippet = await getCompiledSnippetEntryAsync(
+          hash,
+          snippetProjectId,
+          snippetScope({
+            isLocalProject: isExplicitlyLocalProject(options),
+            environment: options.mode === "production" || options.mode === "preview"
+              ? options.mode
+              : undefined,
+            contentSourceId: dependencySource.contentSourceId,
+            releaseId: dependencySource.releaseId ?? options.releaseId,
+            branch: dependencySource.branch ?? options.branch,
+          }),
+        );
+        const snippetCode = snippet?.code;
 
-        if (!snippetCode) {
+        if (!snippet || !snippetCode) {
           logger.warn("Snippet not found in cache", { hash });
           return moduleNotFound(method, "Snippet not found");
         }
@@ -618,7 +631,7 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
         if (!isSSR) {
           const boundaryReason = await inspectBrowserSourceBoundary(
             snippetCode,
-            `_snippets/${hash}.tsx`,
+            `${snippet.filePath}.tsx`,
           );
           if (boundaryReason) {
             logger.warn("Rejected server-only snippet from browser module endpoint", {
@@ -639,18 +652,14 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
         try {
           const transformedCode = await transformModuleToServable({
             source: snippetCode,
-            sourceFile: `_snippets/${hash}.tsx`,
+            sourceFile: `${snippet.filePath}.tsx`,
             projectDir,
             adapter,
             transformOpts: {
               projectId: effectiveProjectId,
               dev,
               ssr: isSSR,
-              moduleServerUrl: !isSSR &&
-                  dependencyPinningCacheKey.startsWith("on:") &&
-                  !pathPin.found
-                ? "/_vf_modules"
-                : undefined,
+              moduleServerUrl: isSSR ? `${url.origin}/_vf_modules` : "/_vf_modules",
               moduleServerOrigin: url.origin,
               reactVersion,
               reactPeers,
@@ -671,7 +680,7 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
               resolveCacheBuster: createSSRTargetCacheBusterResolver({
                 secureFs,
                 projectDir,
-                currentModulePath: `_snippets/${hash}.js`,
+                currentModulePath: `${snippet.filePath}.tsx`,
                 projectId: effectiveProjectId,
                 projectSlug: snippetProjectSlug,
                 branch: snippetBranch,

@@ -13,6 +13,8 @@ import { makeTempDir, remove } from "#veryfront/testing/deno-compat.ts";
 import {
   clearSnippetCacheForProject,
   getCompiledSnippet,
+  getCompiledSnippetAsync,
+  snippetScope,
 } from "#veryfront/rendering/snippet-renderer.ts";
 
 describe("shared snippet cache", () => {
@@ -28,21 +30,51 @@ describe("shared snippet cache", () => {
       const hash = "a790edeba13ccca7";
       const cache = await createCacheBackend({ keyPrefix: "snippet" });
       assertEquals(cache.type, "disk");
-      const code = "export default function Snippet() { return null; }";
+      const scope = snippetScope({ contentSourceId: "branch:main" });
+      const key = (id: string, value = scope) => JSON.stringify(["snippet-v2", id, value, hash]);
+      const code =
+        'import { label } from "./label.ts"; export default function Snippet() { return label; }';
       const entry = JSON.stringify({
         code,
+        scope,
+        filePath: "/snippet-cache-project/components/card.snippet.mdx",
         frontmatter: {},
         projectSlug: ownerSlug,
         projectId: ownerId,
       });
+      await cache.set(key(ownerId), entry, 600);
+      await cache.set(
+        key(ownerId, snippetScope({ releaseId: "release-a", contentSourceId: "branch:main" })),
+        entry,
+        600,
+      );
+      const releaseScope = snippetScope({ releaseId: "release-b", contentSourceId: "branch:main" });
+      await cache.set(
+        key(ownerId, releaseScope),
+        JSON.stringify({ ...JSON.parse(entry), scope: releaseScope }),
+        600,
+      );
+      await cache.set(key("another-project"), entry, 600);
       await cache.set(`${ownerId}:${hash}`, entry, 600);
-      await cache.set(`another-project:${hash}`, entry, 600);
       await cache.set(hash, JSON.stringify({ code, frontmatter: {}, projectSlug: ownerSlug }), 600);
-      assertEquals(getCompiledSnippet(hash, ownerId), undefined);
+      const legacyHash = "legacy-fixture-hash";
+      await cache.set(`${ownerId}:${legacyHash}`, entry, 600);
+      await cache.set(legacyHash, entry, 600);
+      assertEquals(await getCompiledSnippetAsync(legacyHash, ownerId, scope), undefined);
+      assertEquals(getCompiledSnippet(hash, ownerId, scope), undefined);
       const adapter = createMockAdapter();
+      adapter.fs.files.set(
+        "/snippet-cache-project/components/label.js",
+        'export const label = "fixture";',
+      );
       const config = validateVeryfrontConfig({});
       const projectDir = "/snippet-cache-project";
-      const request = async (projectId: string | undefined, projectSlug: string) => {
+      const request = async (
+        projectId: string | undefined,
+        projectSlug: string,
+        releaseId?: string,
+        branch: string | null = null,
+      ) => {
         const result = await handleModuleServer(
           new Request(`https://${projectSlug}.example/_vf_modules/_snippets/${hash}.js`),
           {
@@ -59,8 +91,9 @@ describe("shared snippet cache", () => {
               adapter,
               config,
               isLocalProject: false,
-              environment: "preview",
-              branch: null,
+              environment: releaseId ? "production" : "preview",
+              branch,
+              releaseId,
               contentSourceId: "branch:main",
               parsedDomain: parseProjectDomain(`${projectSlug}.example`),
               token: "",
@@ -76,12 +109,21 @@ describe("shared snippet cache", () => {
       assertEquals((await request(undefined, ownerId)).status, 404);
       const other = await request("another-project", "fixture-b");
       assertEquals(other.status, 404);
-      assertEquals(getCompiledSnippet(hash, "another-project"), undefined);
+      assertEquals(getCompiledSnippet(hash, "another-project", scope), undefined);
       assertEquals((await request("fresh-project", ownerSlug)).status, 404);
+      assertEquals((await request(ownerId, ownerSlug, "release-a")).status, 404);
+      assertEquals((await request(ownerId, ownerSlug, undefined, "feature")).status, 404);
+      const release = await request(ownerId, ownerSlug, "release-b");
+      assertEquals(release.status, 200);
+      assertStringIncludes(await release.text(), "components/label.js");
       const owner = await request(ownerId, ownerSlug);
       assertEquals(owner.status, 200);
-      assertStringIncludes(await owner.text(), "Snippet");
-      assertEquals(getCompiledSnippet(hash, ownerId), code);
+      const transformed = await owner.text();
+      assertStringIncludes(transformed, "Snippet");
+      assertStringIncludes(transformed, "components/label.js");
+      assertEquals(getCompiledSnippet(hash, ownerId, scope), code);
+      assertEquals((await request(ownerId, ownerSlug, "release-a")).status, 404);
+      assertEquals((await request(ownerId, ownerSlug, undefined, "feature")).status, 404);
     } finally {
       clearSnippetCacheForProject("fixture-a");
       if (oldBackend === undefined) deleteEnv("VF_CACHE_BACKEND");
