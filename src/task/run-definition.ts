@@ -14,7 +14,6 @@ import {
   type RunSchemaPairSnapshot,
 } from "#veryfront/schemas/schema-identity.ts";
 import type { RunTaskOptions, TaskRunResult } from "./runner.ts";
-import type { TaskDefinition } from "./types.ts";
 
 // Captured before project code runs, which shares these globals.
 const reflectApply = Reflect.apply;
@@ -31,34 +30,6 @@ export type RunSchemaCapture = (
   definition: { readonly inputSchema?: unknown; readonly outputSchema?: unknown },
   signal?: AbortSignal,
 ) => Promise<CapturedRunSchemas>;
-
-function observeTaskDefinition(
-  definition: TaskDefinition,
-  signal: AbortSignal,
-  lifecycle: TaskExecutionLifecycle,
-): TaskDefinition {
-  const run = definition.run;
-  return {
-    ...definition,
-    run: async (...args: Parameters<typeof run>) => {
-      await lifecycle.started();
-      // Persistence awaited before entry; cancellation during it must not enter project code.
-      if (isAbortSignalAborted(signal)) {
-        throw getAbortSignalReason(signal) ??
-          new DOMException("This operation was aborted", "AbortError");
-      }
-      let success = false;
-      try {
-        const value = await reflectApply(run, definition, args);
-        success = true;
-        return value;
-      } finally {
-        // An abort is not settlement evidence and terminal runs reject new observations.
-        if (!isAbortSignalAborted(signal)) await lifecycle.finished(success);
-      }
-    },
-  };
-}
 
 /** `options.task.definition` is the captured definition of `captureTaskDefinition`. */
 export async function runTaskDefinition(
@@ -82,6 +53,31 @@ export async function runTaskDefinition(
       outputSchema: pinOutput(schemas.output),
     };
   }
-  if (lifecycle) definition = observeTaskDefinition(definition, signal, lifecycle);
-  return await runTask({ ...options, task: { ...task, definition } }, schemas);
+  let started = false;
+  if (lifecycle) {
+    const captured = definition;
+    const run = definition.run;
+    definition = {
+      ...definition,
+      run: async (...args: Parameters<typeof run>) => {
+        await lifecycle.started();
+        if (isAbortSignalAborted(signal)) {
+          throw getAbortSignalReason(signal) ??
+            new DOMException("This operation was aborted", "AbortError");
+        }
+        started = true;
+        return await reflectApply(run, captured, args);
+      },
+    };
+  }
+  let success = false;
+  try {
+    const result = await runTask({ ...options, task: { ...task, definition } }, schemas);
+    success = result.success;
+    return result;
+  } finally {
+    // Output validation is part of execution. A rejected output must not emit a completed step.
+    // An abort is not settlement evidence and terminal runs reject new observations.
+    if (started && !isAbortSignalAborted(signal)) await lifecycle?.finished(success);
+  }
 }

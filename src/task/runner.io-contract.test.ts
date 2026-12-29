@@ -197,6 +197,15 @@ describe("src/task/runner declared schemas (enforcement)", () => {
     assertEquals(result.schemaViolation, null);
   });
 
+  it("describes an uncompilable input schema without running user code", async () => {
+    const { task, calls } = schemaTask({ inputSchema: { type: "unknown" } });
+    const result = await runTask({ task }, createInMemoryHostRuntime());
+    assertEquals(calls.length, 0);
+    assertEquals(result.errorCode, "INPUT_VALIDATION_FAILED");
+    assertEquals(result.errorDetail?.reason, "schema_uncompilable");
+    assertMatch(result.error ?? "", /schema could not be compiled/);
+  });
+
   it("fails a task whose return value violates its declared outputSchema", async () => {
     const { task } = schemaTask({ outputSchema: ticketOutputSchema }, {
       category: "billing",
@@ -207,6 +216,7 @@ describe("src/task/runner declared schemas (enforcement)", () => {
     assertEquals(result.result, undefined);
     assertEquals(result.errorCode, "OUTPUT_VALIDATION_FAILED");
     assertEquals(result.errorDetail?.errors.map((error) => error.path), ["/confidence"]);
+    assertMatch(result.error ?? "", /confidence/);
     assertEquals(result.schemaViolation, null);
     assertEquals(result.outputSchemaSha256, await schemaIdentitySha256(ticketOutputSchema));
   });
@@ -264,6 +274,7 @@ describe("src/task/runner declared schemas (enforcement)", () => {
     assertEquals(result.result, undefined);
     assertEquals(result.errorCode, "OUTPUT_VALIDATION_FAILED");
     assertEquals(result.errorDetail, { reason: "schema_uncompilable", errors: [] });
+    assertMatch(result.error ?? "", /schema could not be compiled/);
     assertEquals(result.schemaViolation, null);
   });
 

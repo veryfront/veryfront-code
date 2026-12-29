@@ -393,7 +393,9 @@ export async function runTask(
       return {
         success: false,
         error: `${label} "${task.id}" input failed inputSchema validation: ${
-          formatSchemaValidationErrors(inputCheck.errors)
+          inputCheck.reason === "schema_uncompilable"
+            ? "schema could not be compiled"
+            : formatSchemaValidationErrors(inputCheck.errors)
         }`,
         errorCode: INPUT_VALIDATION_FAILED_CODE,
         errorDetail: { errors: inputCheck.errors, reason: inputCheck.reason },
@@ -436,9 +438,17 @@ export async function runTask(
       if (check.outcome === "valid") {
         result = check.value;
       } else {
+        const errors = check.outcome === "invalid" ? check.errors : [];
+        const detail = check.outcome === "schema_uncompilable"
+          ? "schema could not be compiled"
+          : formatSchemaValidationErrors(errors);
+        logger.warn(`${label} "${task.id}" output failed its outputSchema`, {
+          ...(targetKind === "tool" ? { toolId: task.id } : { taskId: task.id }),
+          errorCount: errors.length,
+        });
         return {
           success: false,
-          error: `${label} "${task.id}" output failed outputSchema validation`,
+          error: `${label} "${task.id}" output failed outputSchema validation: ${detail}`,
           errorCode: OUTPUT_VALIDATION_FAILED_CODE,
           errorDetail: {
             reason: check.outcome,
