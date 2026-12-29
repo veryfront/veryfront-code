@@ -126,9 +126,11 @@ describe("ensureCachedJsxModulePatched", () => {
         }),
       }, () => __jsxCacheInternals.revisitJsxCacheDirectory(join(tempDir, "missing"), tempDir));
       assertEquals(entries.length, 1);
-      assertEquals(entries[0].project_slug, undefined);
-      assertEquals(entries[0].request_id, undefined);
-      assertEquals(entries[0].context?.projectSlug, undefined);
+      const entry = entries[0];
+      assertExists(entry);
+      assertEquals(entry.project_slug, undefined);
+      assertEquals(entry.request_id, undefined);
+      assertEquals(entry.context?.projectSlug, undefined);
     } finally {
       setLogLevel(level);
       unsubscribe();
