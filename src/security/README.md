@@ -209,6 +209,11 @@ Hosted proxy mode requires both `VERYFRONT_API_INTERNAL_USER` and
 `/internal/project-environment-variables` endpoint and the project-scoped
 management endpoint. `VERYFRONT_API_INTERNAL_URL` is read from the host
 environment only; project overlays and project env files cannot set it.
+Hosted filesystem metadata, file reads and project event WebSockets also use
+that internal origin when configured. Private shared-source bearers may reach
+only this captured origin (HTTP or HTTPS), in addition to the existing host source
+API origin. Later project environment writes cannot authorize another origin.
+Stored-login credentials retain their separate host API origin policy.
 Before using those host credentials, the runtime verifies the request bearer
 token against the project-scoped management endpoint. A missing credential, redirected
 endpoint, or failed internal request is an error. There is no compatibility

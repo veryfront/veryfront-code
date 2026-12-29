@@ -1,6 +1,15 @@
+import { createRecoveryStreamBarrier } from "#veryfront/runtime/recovery-stream-barrier.ts";
+import { decodeNativeText } from "./native-recovery-text.ts";
 import { captureHostedKnowledgeRevocation } from "#veryfront/knowledge/verified-hosted-knowledge-context.ts";
 import { getServerResolvedProjectToolNames } from "#veryfront/agent/runtime/server-resolved-project-tools.ts";
 import { readRunStepCounts } from "#veryfront/agent/runtime/run-step-budget.ts";
+import {
+  assertDetachedExecutionCurrent,
+  bindDetachedExecutionCancellation,
+  bindDetachedExecutionPause,
+  observeDetachedExecutionEvent,
+  restoreDetachedExecutionText,
+} from "./detached-execution.ts";
 import {
   prepareSourceObservationFrames,
   SOURCE_SNAPSHOT_SSE_EVENT_NAME,
@@ -1558,6 +1567,7 @@ export async function createRuntimeAgentStreamResponse(
     toolCount: input.tools.length,
     contextCount: input.context.length,
   });
+  assertDetachedExecutionCurrent(input);
   const projectWriter = getProjectEventWriter(input);
   const managedClaims = getManagedRecoveryInputClaims(input);
   const managedRecovery = managedClaims
@@ -1573,6 +1583,12 @@ export async function createRuntimeAgentStreamResponse(
     threadId: input.threadId,
     servingIdentity: deps.servingIdentity,
   });
+  bindDetachedExecutionCancellation(input, () => {
+    deps.sessionManager.cancelRun(input.runId, abortSignal);
+  });
+  const recoveryStreamBarrier = managedRecovery?.writer
+    ? createRecoveryStreamBarrier(abortSignal)
+    : undefined;
   let recoveryLifetime: Awaited<ReturnType<typeof startManagedRecoveryLifetime>> | undefined;
   // A tool declared with `approval` asks a checker through this run's input requests. Only a
   // run the host bound to the project can hold them; any other run keeps failing closed.
@@ -1614,6 +1630,13 @@ export async function createRuntimeAgentStreamResponse(
       managedRecovery.writer.bindSignal(abortSignal);
       recoveryLifetime = managedRecovery.lifetime;
       await recoveryLifetime.assertCurrent();
+      if (managedRecovery.snapshot?.version === 2) {
+        restoreDetachedExecutionText(
+          input,
+          decodeNativeText(managedRecovery.snapshot),
+          managedRecovery.snapshot.runtimeContinuation?.completed === true,
+        );
+      }
     }
   } catch (error) {
     revokeHostedKnowledge();
@@ -1638,6 +1661,9 @@ export async function createRuntimeAgentStreamResponse(
     }
   };
   const manualPause = runtimeManualPauseCapabilities.get(input);
+  if (manualPause) {
+    bindDetachedExecutionPause(input, () => isHostedAgentPauseAcknowledged(manualPause));
+  }
   let settledStop: (outcome?: RunStopSettlement) => void;
   try {
     if (manualPause) bindHostedAgentPauseLifetime(manualPause, abortSignal);
@@ -1701,6 +1727,7 @@ export async function createRuntimeAgentStreamResponse(
   let delegatedChildRuns: DelegatedChildRunScope | undefined;
   try {
     projectWriter?.bindObservationSink(modelCallContextRelay.sink);
+    managedRecovery?.writer?.bindObservationSink(modelCallContextRelay.sink);
     const executionModel = getAgentExecutionConfig(agent.config).model ??
       resolveConfiguredAgentModel();
     const forwardedAllowedRemoteToolNames = getAllowedRemoteToolNames(input.forwardedProps);
@@ -2011,6 +2038,8 @@ export async function createRuntimeAgentStreamResponse(
           ...(managedRecovery?.writer
             ? {
               persistRecoveryBoundary: managedRecovery.writer.persistBoundary,
+              drainRecoveryStream: recoveryStreamBarrier!.drain,
+              recoveryTextAlreadyAcknowledged: managedRecovery.snapshot?.version === 2,
               ...(managedRecovery.snapshot?.runtimeContinuation
                 ? { recoveryContinuation: managedRecovery.snapshot.runtimeContinuation }
                 : {}),
@@ -2049,7 +2078,10 @@ export async function createRuntimeAgentStreamResponse(
     const maxOutputTokens = getForwardedMaxOutputTokens(input.forwardedProps);
     if (managedRecovery) await managedRecovery.owner.assertCurrentOwnership();
     const candidateRuntimeStream = await runWithExecutionOwnershipGuard(
-      recoveryLifetime?.assertCurrent,
+      async () => {
+        await recoveryLifetime?.assertCurrent();
+        assertDetachedExecutionCurrent(input);
+      },
       () =>
         runWithRecoveryToolExecutionPolicy(
           managedRecovery?.writer?.executeTool ?? projectWriter?.executeTool,
@@ -2182,6 +2214,7 @@ export async function createRuntimeAgentStreamResponse(
           };
 
           const enqueueIfAttached = (event: string, payload: Record<string, unknown>) => {
+            observeDetachedExecutionEvent(input, event, payload);
             const [timed] = stampAgUiEventTiming(state, [{ event, payload }]);
             const encodedEvent = formatAgUiEvent(event, timed?.payload ?? payload);
             if (!clientAttached) {
@@ -2437,7 +2470,10 @@ export async function createRuntimeAgentStreamResponse(
               // rather than from a continuation of stream() needs the sink in
               // scope on the read that triggers the pull.
               const { done, value } = await runWithExecutionOwnershipGuard(
-                recoveryLifetime?.assertCurrent,
+                async () => {
+                  await recoveryLifetime?.assertCurrent();
+                  assertDetachedExecutionCurrent(input);
+                },
                 () =>
                   runWithRecoveryToolExecutionPolicy(
                     managedRecovery?.writer?.executeTool ?? projectWriter?.executeTool,
@@ -2466,6 +2502,7 @@ export async function createRuntimeAgentStreamResponse(
                 break;
               }
 
+              if (recoveryStreamBarrier?.consume(value)) continue;
               remainder += decoder.decode(value, { stream: true });
               const parsed = parseSseJsonEvents(remainder);
               remainder = parsed.remainder;

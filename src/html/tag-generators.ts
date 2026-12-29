@@ -488,15 +488,19 @@ export interface SelectedHeadTag {
   readonly html: string;
 }
 
-/** Serialize the metadata tags that `include` keeps, for a head that the author wrote. */
+/**
+ * Serialize the metadata tags that `include` keeps, for a head that the author
+ * wrote. `nonce` goes on the tags that take one, as in the framework's own head.
+ */
 export function generateSelectedHeadTags(
   metadata: HTMLMetadata,
   effectiveTitle: string,
   include: (descriptor: ManagedHeadDescriptor) => boolean,
+  nonce?: string,
 ): SelectedHeadTag[] {
   return buildStructuredHeadTags(metadata, effectiveTitle).flatMap((tag) => {
     const descriptor = descriptorFromStructuredHeadTag(tag);
     if (descriptor === null || !include(descriptor)) return [];
-    return [{ descriptor, html: serializeStructuredHeadTags([tag]) }];
+    return [{ descriptor, html: serializeStructuredHeadTags([tag], nonce) }];
   });
 }

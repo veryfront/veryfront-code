@@ -30,6 +30,8 @@ let bundleCache: { js: string; etag: string } | null = null;
 /** Resolve the bridge source directory from this module's location. */
 const BRIDGE_DIR = new URL("../../../studio/bridge/", import.meta.url).pathname;
 
+const FRAMEWORK_DIR = new URL("../../../", import.meta.url).pathname;
+
 /**
  * Compute a content hash for ETag.
  */
@@ -64,6 +66,7 @@ async function bundleBridge(): Promise<{ js: string; etag: string }> {
     format: "esm",
     platform: "browser",
     target: "es2022",
+    readableFolders: [FRAMEWORK_DIR],
     stdin: {
       contents: source,
       loader: "ts",

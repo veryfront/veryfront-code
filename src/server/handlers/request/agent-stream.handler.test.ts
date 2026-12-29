@@ -1,3 +1,4 @@
+import { RecoveryOwnerAcquisitionConflictError } from "#veryfront/internal-agents/recovery-session-owner.ts";
 import { registerCachedSourceObserver } from "#veryfront/platform/adapters/fs/cached-source-observation.ts";
 import { getServiceRuntimeIdentity } from "#veryfront/agent/service/runtime-identity.ts";
 import { createTerminalRunControl } from "#veryfront/agent/runtime/terminal-run-control.ts";
@@ -6263,6 +6264,38 @@ describe("server/handlers/request/agent-stream.handler", () => {
     }
   });
 
+  it("returns 409 for typed owner acquisition conflict without executing runtime work", async () => {
+    let runtimeCalls = 0;
+    const handler = createTestAgentStreamHandler({
+      sessionManager: new AgentRunSessionManager(),
+      getAgent: (id) => id === "assistant-1" ? createAgent("assistant-1") : undefined,
+      getAllAgentIds: () => ["assistant-1"],
+      ensureProjectDiscovery: async () => {
+        throw new RecoveryOwnerAcquisitionConflictError();
+      },
+      createRuntime: () => {
+        runtimeCalls++;
+        throw new Error("Runtime must not execute");
+      },
+    });
+    const body = createAgentStreamRequestBody();
+    const { jws, publicKeyPem } = await createControlPlaneSignature(body, { requestId: "run_1" });
+    const result = await handler.handle(
+      new Request("https://example.com/api/control-plane/runs/run_1/stream", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-veryfront-control-plane-jws": jws },
+        body,
+      }),
+      createCtx(publicKeyPem),
+    );
+    assertExists(result.response);
+    assertEquals(result.response.status, 409);
+    assertEquals(await result.response.json(), {
+      error: "Managed recovery generation cannot replace this owner",
+    });
+    assertEquals(runtimeCalls, 0);
+  });
+
   it("returns 500 when runtime execution setup fails unexpectedly", async () => {
     const sessionManager = new AgentRunSessionManager();
     const handler = createTestAgentStreamHandler({
@@ -6272,6 +6305,39 @@ describe("server/handlers/request/agent-stream.handler", () => {
       sessionManager,
       createRuntime: () => {
         throw new Error("runtime boom");
+      },
+    });
+
+    const body = createAgentStreamRequestBody();
+    const { jws, publicKeyPem } = await createControlPlaneSignature(body, { requestId: "run_1" });
+
+    const result = await handler.handle(
+      new Request("https://example.com/api/control-plane/runs/run_1/stream", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-veryfront-control-plane-jws": jws,
+        },
+        body,
+      }),
+      createCtx(publicKeyPem),
+    );
+
+    assertExists(result.response);
+    assertEquals(result.response.status, 500);
+    assertEquals(await result.response.json(), { error: "Internal agent stream failed" });
+    assertEquals(sessionManager.getRunStatus("run_1"), null);
+  });
+
+  it("keeps an untyped owner-conflict lookalike failure at 500", async () => {
+    const sessionManager = new AgentRunSessionManager();
+    const handler = createTestAgentStreamHandler({
+      ensureProjectDiscovery: async () => createEmptyDiscoveryResult(),
+      getAgent: (id) => id === "assistant-1" ? createAgent("assistant-1") : undefined,
+      getAllAgentIds: () => ["assistant-1"],
+      sessionManager,
+      createRuntime: () => {
+        throw new Error("Managed recovery generation cannot replace this owner");
       },
     });
 

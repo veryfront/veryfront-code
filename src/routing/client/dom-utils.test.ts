@@ -1568,6 +1568,35 @@ describe("DOM Utils", () => {
       }
     });
 
+    it("forces a document navigation when the server says the document needs one", () => {
+      const restoreDOMParser = installJSDOMParser();
+      try {
+        const hydration = (data: Record<string, unknown>) =>
+          `<script id="veryfront-hydration-data" type="application/json">${
+            JSON.stringify(data)
+          }</script>`;
+        const page = (data: Record<string, unknown>) =>
+          `<!doctype html><html><head><script src="/layout.js"></script></head><body>${
+            hydration(data)
+          }<div id="root"><main>Hi</main></div></body></html>`;
+
+        assertEquals(
+          parsePageDataFromHTML(page({ requiresFullDocumentNavigation: true })).pageData
+            .requiresFullDocumentNavigation,
+          true,
+          "a layout's head script outside the root must force a document navigation",
+        );
+        assertEquals(
+          parsePageDataFromHTML(page({ requiresFullDocumentNavigation: "yes" })).pageData
+            .requiresFullDocumentNavigation,
+          undefined,
+          "only a literal true counts",
+        );
+      } finally {
+        restoreDOMParser();
+      }
+    });
+
     it("keeps a script-free app root on the soft transition path", () => {
       const restoreDOMParser = installJSDOMParser();
       try {

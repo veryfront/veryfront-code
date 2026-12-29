@@ -1,6 +1,6 @@
 import { isIP } from "node:net";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   __getCapturedHostFetchForTests,
@@ -520,6 +520,12 @@ function createEntrySource(
   };\n${exports}\nexport default moduleValue;\n`;
 }
 
+/** The outermost "node_modules" folder of an installed file, which holds what it imports. */
+function installedPackagesFolder(path: string): string {
+  const [parent = "", ...rest] = path.split(/(?<=[\\/]node_modules)[\\/]/, 2);
+  return rest.length > 0 ? parent : dirname(path);
+}
+
 async function buildOfflineReactModules(): Promise<ReadonlyMap<string, string>> {
   const bundler = new EsbuildBundler();
   try {
@@ -550,6 +556,9 @@ async function buildOfflineReactModules(): Promise<ReadonlyMap<string, string>> 
       chunkNames: "chunks/[name]-[hash]",
       publicPath: `${OFFLINE_REACT_ORIGIN}${OFFLINE_REACT_MODULE_PREFIX.slice(0, -1)}`,
       define: { "process.env.NODE_ENV": '"production"' },
+      readableFolders: reactPathByReactDomDirectory.flatMap(({ reactPath, reactDomDirectory }) =>
+        [reactPath, reactDomDirectory].map(installedPackagesFolder)
+      ),
       plugins: [{
         name: "veryfront-offline-react-entries",
         setup(build) {

@@ -6517,6 +6517,7 @@ describe("createNativeCommonJSPlugin", () => {
       platform: "neutral",
       target: "es2022",
       inject: [shimPath],
+      readableFolders: [projectDir],
       external: ["node:*"],
       plugins: [createNativeCommonJSPlugin(["cjs-lib"])],
       stdin: {

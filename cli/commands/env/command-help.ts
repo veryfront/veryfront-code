@@ -4,13 +4,19 @@ import { ENV_SUBCOMMANDS } from "./subcommands.ts";
 export const envHelp: CommandHelp = {
   name: "env",
   category: "deploy",
-  description: "List environments, check variable keys, or mint a short-lived token",
-  usage: "veryfront env <list|token|vars> [options]",
+  description: "List or rename environments, check or set variables, or mint a short-lived token",
+  usage:
+    "veryfront env <list|token|vars> [options] | veryfront env rename <name> <new-name> [options]",
   subcommands: ENV_SUBCOMMANDS,
+  nestedSubcommands: { vars: ["set"] },
   options: [
     {
       flag: "-e, --env, --environment <name>",
-      description: "Environment to read or mint a token for (required for token and vars)",
+      description: "Exact environment name (required for token and vars)",
+    },
+    {
+      flag: "--value <value>",
+      description: "Value to set (vars set only). Omit to read piped standard input",
     },
     {
       flag: "--keys <A,B>",
@@ -57,6 +63,7 @@ export const envHelp: CommandHelp = {
     },
   ],
   examples: [
+    "veryfront env rename qa qa-2",
     "veryfront env list",
     "veryfront env list --name preview",
     "veryfront env list --search prev",
@@ -68,11 +75,16 @@ export const envHelp: CommandHelp = {
     "veryfront env vars --env preview --sort updated",
     "veryfront env vars --env preview --keys LOG_LEVEL,API_URL",
     "veryfront env vars --env preview --keys LOG_LEVEL,API_URL --json",
+    "veryfront env vars set LOG_LEVEL --env preview --value debug",
+    "printf '%s' debug | veryfront env vars set LOG_LEVEL --env preview --json",
     "veryfront env token --env production",
     "veryfront env token --env staging --project my-app",
     "veryfront env token --env production --json",
   ],
   notes: [
+    "Rename requires an exact, unique environment name",
+    "Renaming preview, staging or production stops the matching hosted URLs from resolving",
+    "Update --env <name> references in scripts after a rename",
     "Requires VERYFRONT_API_KEY or an authenticated Veryfront login",
     "Search requires a server that supports the environment search parameter; matching domains can be omitted from the response",
     "Sort requires a server that supports environment sort parameters; name sorts ascending and updated sorts newest first",
@@ -81,6 +93,8 @@ export const envHelp: CommandHelp = {
     'List shows the name, environment ID, hostname if assigned, active release ID, any attached domains, "private" for protected environments, and last update time in UTC when available',
     'Vars shows each variable key, "no value" when it has none, and its last update time. Values are never printed',
     'With --keys, vars reads only the named keys and prints each absent key as "missing". JSON includes variables and missing arrays. More than 100 keys are refused before any request',
+    "Use vars set <KEY> to create or replace a variable. Pipe sensitive values through standard input to keep them out of shell history. The CLI removes one final line ending from standard input",
+    "Use --value= for an empty value, or --value=-text for a value starting with a hyphen",
     "The token is bound to one project and environment and expires after the API-provided lifetime",
     "Human output for token contains only the credential. Capture it with command substitution instead of pasting it into another command",
   ],

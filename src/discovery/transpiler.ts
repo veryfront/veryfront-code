@@ -7,6 +7,8 @@
 
 import type { Plugin, PluginBuild } from "veryfront/extensions/bundler";
 import { ensureDefaultBundlerContracts } from "#veryfront/extensions/bundler/defaults.ts";
+import { projectFolders } from "#veryfront/extensions/bundler/project-folders.ts";
+import { isVirtualFilesystem } from "#veryfront/platform/adapters/fs/wrapper.ts";
 import { isDeno, isDenoCompiled } from "#veryfront/platform/compat/runtime.ts";
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
 import * as pathHelper from "#veryfront/compat/path";
@@ -15,6 +17,11 @@ import { getEsbuildLoader } from "#veryfront/utils/path-utils.ts";
 import type { FileSystemAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { FileDiscoveryContext } from "./types.ts";
 import { rewriteDiscoveryImports, rewriteForDeno } from "./import-rewriter.ts";
+import { isNativeSnapshotFileSystem } from "#veryfront/internal-agents/native-snapshot-filesystem.ts";
+import {
+  assertNativeSnapshotModuleImports,
+  createNativeSnapshotImportPolicy,
+} from "#veryfront/internal-agents/native-snapshot-import-policy.ts";
 import {
   classifyProjectNpmImport,
   describeNpmImport,
@@ -39,7 +46,7 @@ import {
   VeryfrontError,
 } from "#veryfront/errors";
 import { wrapWithCurrentContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
-import { getDiscoveryRuntimeModules } from "./runtime-modules.ts";
+import { loadDiscoveryRuntimeModules } from "./runtime-modules.ts";
 import { isExplicitHostProjectCodeExecutionAllowed } from "#veryfront/security/project-locality.ts";
 import { LOCKFILE_CLIENTS, type PackageClient } from "#veryfront/utils/package-client.ts";
 
@@ -100,7 +107,8 @@ let veryfrontGlobalsInitialized = false;
 async function ensureVeryfrontGlobals(): Promise<void> {
   if (veryfrontGlobalsInitialized || !isDenoCompiled) return;
 
-  (globalThis as Record<string, unknown>).__VERYFRONT_MODULES__ = getDiscoveryRuntimeModules();
+  (globalThis as Record<string, unknown>).__VERYFRONT_MODULES__ =
+    await loadDiscoveryRuntimeModules();
 
   veryfrontGlobalsInitialized = true;
 }
@@ -110,7 +118,7 @@ async function ensureVeryfrontGlobals(): Promise<void> {
  */
 function createFsAdapterPlugin(
   fsAdapter: FileSystemAdapter,
-  onDependencyLoaded?: (path: string, content: string) => void,
+  onDependencyLoaded?: (path: string, content: string) => void | Promise<void>,
   projectDir = ".",
   relativeEntry = false,
 ): Plugin {
@@ -194,7 +202,7 @@ function createFsAdapterPlugin(
         wrapWithCurrentContext(async (args) => {
           try {
             const content = await fsAdapter.readFile(args.path);
-            onDependencyLoaded?.(args.path, content);
+            await onDependencyLoaded?.(args.path, content);
             return {
               contents: content,
               loader: getEsbuildLoader(args.path),
@@ -2729,6 +2737,25 @@ function classifyBundleFailure(
   return COMPILATION_ERROR.create({ detail, cause });
 }
 
+const foldersOfContext = new WeakMap<FileDiscoveryContext, Promise<string[]>>();
+
+/** The folders to read from disk. None when the project itself is not on disk. */
+async function localProjectFolders(
+  filePath: string,
+  context: FileDiscoveryContext,
+): Promise<string[]> {
+  if (context.fsAdapter && isVirtualFilesystem(context.fsAdapter)) return [];
+  if (!await createFileSystem().exists(filePath)) return [];
+  let folders = foldersOfContext.get(context);
+  if (!folders) {
+    folders = projectFolders(
+      context.baseDir ? context.baseDir : pathHelper.dirname(filePath),
+    );
+    foldersOfContext.set(context, folders);
+  }
+  return await folders;
+}
+
 /**
  * Import and transpile a module for discovery
  */
@@ -2774,6 +2801,8 @@ export async function importModule(
 
   // A compiled binary cannot resolve `npm:` specifiers for project code, so its
   // declared dependency pins decide what the bundler inlines below.
+  const nativeSnapshot = !!context.fsAdapter && isNativeSnapshotFileSystem(context.fsAdapter);
+  if (nativeSnapshot) await assertNativeSnapshotModuleImports(source, filePath);
   const compiled = context.compiledRuntime ?? isDenoCompiled;
   // Which registry the project itself installs from decides whether the CDN's
   // copy of a name is its dependency at all. Both are project-level metadata,
@@ -2806,6 +2835,7 @@ export async function importModule(
     file,
     await computeHash(source),
     compiled,
+    nativeSnapshot,
     dependencyPins,
     // Hashed, not embedded: `registrySources` holds the whole parsed lockfile,
     // and a key is retained for every discovered module, so copying a
@@ -2839,7 +2869,8 @@ export async function importModule(
     ? [
       createFsAdapterPlugin(
         context.fsAdapter!,
-        (path, content) => {
+        async (path, content) => {
+          if (nativeSnapshot) await assertNativeSnapshotModuleImports(content, path);
           bundledDeps.push({ path, content });
         },
         context.baseDir,
@@ -2847,6 +2878,8 @@ export async function importModule(
       ),
     ]
     : [];
+
+  if (nativeSnapshot) plugins.unshift(createNativeSnapshotImportPolicy());
 
   // Registered for every compiled run, pins or not: a specifier no runtime can
   // serve is reported from here even when the project declared nothing. Only a
@@ -2898,6 +2931,7 @@ export async function importModule(
       banner: compiled ? { js: requireResolveHelperSource() } : undefined,
       resolveExtensions: [".ts", ".tsx", ".js", ".jsx", ".mjs"],
       plugins,
+      readableFolders: await localProjectFolders(filePath, context),
       // Externalize all bare-specifier imports so npm packages a tool/agent file
       // depends on (e.g. `pdf-parse`, `mammoth`) are not pulled into the
       // discovery bundle. Discovery only needs the module's exports; the

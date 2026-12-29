@@ -31,6 +31,8 @@ export interface ArgSpec {
   type: "string" | "boolean" | "number" | "array";
   /** Positional argument index (0 = first arg after command) */
   positional?: number;
+  /** Accept an explicit empty or whitespace-only string payload. */
+  allowBlank?: boolean;
 }
 
 /**
@@ -111,7 +113,9 @@ function findValuelessStringOption<T>(
     for (const key of spec.keys) {
       const value = args[key];
       if (value === undefined || typeof value === "number") continue;
-      if (typeof value === "string" && (allowBlank || value.trim() !== "")) continue;
+      if (typeof value === "string" && (allowBlank || spec.allowBlank || value.trim() !== "")) {
+        continue;
+      }
       const error = Object.assign(
         new Error(`Option ${optionName(key)} requires a value.`),
         { issues: [] },

@@ -1,4 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { API_CLIENT_ERROR } from "#veryfront/errors";
 import "../transforms/plugins/__tests__/code-parser-setup.ts";
 // Server MDX pages are compiled before their imports are collected, which
 // resolves the ContentProcessor contract provided by @veryfront/ext-content-mdx.
@@ -331,6 +332,117 @@ describe("release asset build executor", () => {
     assert(rec.uploads.length >= 2);
     assert(rec.uploads.some((u) => u.contentType === "text/javascript"));
     assert(rec.uploads.some((u) => u.contentType === "text/css"));
+  });
+
+  describe("assets the project already has", () => {
+    const files = [
+      {
+        path: "pages/index.tsx",
+        content:
+          'import { Button } from "../components/Button.tsx"; export default () => <Button />;',
+      },
+      { path: "components/Button.tsx", content: "export const Button = () => null;" },
+    ];
+    const newRecord = (): Recorded => ({ began: false, uploads: [], manifest: null, states: [] });
+    const build = async (rec: Recorded, overrides: Partial<ReleaseAssetBuildClient> = {}) =>
+      await runReleaseAssetBuild(
+        baseInput(makeClient(files, rec, overrides), (source) => Promise.resolve(source)),
+        await tmp(),
+      );
+    const uploadedHashes = (rec: Recorded) => rec.uploads.map(({ hash }) => hash).sort();
+    const refusal = (status: number) =>
+      API_CLIENT_ERROR.create({ detail: `API request failed: ${status}`, status });
+    const manifestAssets = (rec: Recorded) => {
+      const manifest = parseReleaseAssetManifest(rec.manifest);
+      assertExists(manifest);
+      const { modules, css, routes, dependencies } = manifest;
+      return { modules, css, routes, dependencies };
+    };
+
+    it("uploads only what a repeat release changed, and publishes the same manifest", async () => {
+      const first = newRecord();
+      assertEquals((await build(first)).success, true);
+      const all = uploadedHashes(first);
+      assert(all.length >= 3);
+      const [changed, ...unchanged] = all;
+
+      const repeat = newRecord();
+      const lookups: string[][] = [];
+      const result = await build(repeat, {
+        lookupReleaseAssets: (_version, hashes) => {
+          lookups.push([...hashes].sort());
+          return Promise.resolve(unchanged);
+        },
+      });
+
+      assertEquals(result.success, true);
+      assertEquals(lookups, [all]);
+      assertEquals(uploadedHashes(repeat), [changed]);
+      assertEquals(manifestAssets(repeat), manifestAssets(first));
+    });
+
+    it("uploads every asset when the lookup fails", async () => {
+      const first = newRecord();
+      await build(first);
+
+      const rec = newRecord();
+      const result = await build(rec, {
+        lookupReleaseAssets: () => Promise.reject(new Error("lookup unavailable")),
+      });
+
+      assertEquals(result.success, true);
+      assertEquals(uploadedHashes(rec), uploadedHashes(first));
+    });
+
+    it("uploads the skipped assets and puts again when the API refuses the manifest", async () => {
+      const first = newRecord();
+      await build(first);
+      const all = uploadedHashes(first);
+
+      const rec = newRecord();
+      const puts: Array<{ manifest: unknown; uploads: number }> = [];
+      const result = await build(rec, {
+        lookupReleaseAssets: (_version, hashes) => Promise.resolve([...hashes]),
+        putReleaseAssetManifest: (_version, manifest) => {
+          puts.push({ manifest, uploads: rec.uploads.length });
+          return puts.length === 1
+            ? Promise.reject(refusal(400))
+            : Promise.resolve({ state: "ready", manifest_version: 7 });
+        },
+      });
+
+      assertEquals(result.success, true);
+      assertEquals(puts.map(({ uploads }) => uploads), [0, all.length]);
+      assertEquals(puts[0]?.manifest, puts[1]?.manifest);
+      assertEquals(uploadedHashes(rec), all);
+      assertEquals(rec.states, []);
+    });
+
+    it("tries once more only when a refusal can be about a skipped asset", async () => {
+      for (
+        const { skips, status, expectedPuts } of [
+          { skips: true, status: 400, expectedPuts: 2 },
+          { skips: false, status: 400, expectedPuts: 1 },
+          { skips: true, status: 409, expectedPuts: 1 },
+          { skips: true, status: 403, expectedPuts: 1 },
+          { skips: true, status: 503, expectedPuts: 1 },
+        ]
+      ) {
+        const rec = newRecord();
+        let puts = 0;
+        const result = await build(rec, {
+          lookupReleaseAssets: (_version, hashes) => Promise.resolve(skips ? [...hashes] : []),
+          putReleaseAssetManifest: () => {
+            puts++;
+            return Promise.reject(refusal(status));
+          },
+        });
+
+        assertEquals(result.success, false);
+        assertEquals(puts, expectedPuts, `skips ${skips}, status ${status}`);
+        assertEquals(rec.states.map(({ state }) => state), ["failed"]);
+      }
+    });
   });
 
   it("assembles App Router page routes from app/page modules", async () => {

@@ -385,6 +385,26 @@ describe("server/runtime-handler/request-tracker", () => {
   });
 
   describe("env and releaseId tracking", () => {
+    for (const releaseId of [undefined, "rel-123"]) {
+      it(`logs preview completion with release ${releaseId ?? "absent"}`, () => {
+        const entries = captureLogs();
+        const key = requestTracker.start(
+          "req-release",
+          "proj",
+          "/page",
+          "GET",
+          "preview",
+          releaseId,
+        );
+        requestTracker.complete(key, 500);
+        const entry = entries.find((entry) => entry.message === "GET /page 500");
+        assertEquals(entry !== undefined, true);
+        const serialized = JSON.parse(JSON.stringify(entry));
+        assertEquals(serialized.release_id, releaseId);
+        assertEquals(serialized.release_id === "undefined", false);
+      });
+    }
+
     it("should accept optional env and releaseId", () => {
       requestTracker.start("req-env", "proj", "/path", "GET", "production", "rel-123");
       const requests = requestTracker.getInFlightRequests();

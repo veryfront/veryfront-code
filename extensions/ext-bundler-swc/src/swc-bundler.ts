@@ -1,5 +1,5 @@
 import { type Options as SwcOptions, transform as transformWithSwc } from "@swc/wasm";
-import { EsbuildBundler } from "@veryfront/ext-bundler-esbuild";
+import { EsbuildBundler, FileAccess } from "@veryfront/ext-bundler-esbuild";
 import { parseExtensionManifest } from "veryfront/extensions";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -285,12 +285,14 @@ function createSwcFallbackPlugin(
   flags: TypeScriptDecoratorOptions,
   options: BundleOptions,
 ): BundlerPlugin {
+  const fileAccess = new FileAccess(options);
   return {
     name: "veryfront-swc-typescript",
     setup(build) {
       build.onLoad({ filter: /\.(?:[cm]?ts|tsx)$/ }, async (args) => {
         const loader = loaderForPath(args.path);
-        if (!loader) return undefined;
+        // The bundler refuses a file that it may not read.
+        if (!loader || !await fileAccess.allows(args.path)) return undefined;
         options.signal?.throwIfAborted();
         const code = await readFile(args.path, "utf8");
         const contents = await withReflectionRuntime(
