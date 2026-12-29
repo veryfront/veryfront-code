@@ -465,16 +465,22 @@ connect session is created. Use `--json` to receive the one-time URL. JSON outpu
 retains the complete envelope.
 
 `veryfront integration connections` lists all visible connections by default.
+Use `--search "Platform team"` to match text in the integration name, connection
+display name, provider account name, project name or project slug. The search
+ignores case. In TypeScript, use
+`client.listConnections("gmail", { search: "Platform team" })`.
+
+Combine `--search` with `--status` and `--scope` to narrow the results.
 Use `--status expired,disconnected` to list only those states. The server applies
-the filter before pagination. Accepted values are `connected`, `expired` and
+both search and status filters before pagination. Accepted status values are `connected`, `expired` and
 `disconnected`, separated by commas. The TypeScript client accepts the same list
 as `client.listConnections("gmail", { status: "expired,disconnected" })`.
 Use `--scope user` or `--scope project` to list only that scope in either output format.
 
 Without `--json`, the command prints one line per connection
 with its ID, scope (`user` or `project`), status (`connected`, `expired`, or
-`disconnected`), and connection generation ID. An empty list points you to
-`veryfront integration connect`. Use `--json` for the complete connection rows.
+`disconnected`), and connection generation ID. An empty list without a search or status filter
+points you to `veryfront integration connect`. Use `--json` for the complete connection rows.
 
 To remove one connection, use the ID and scope from `integration connections`.
 

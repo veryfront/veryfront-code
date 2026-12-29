@@ -6,6 +6,16 @@ versions are listed at
 
 ## Unreleased
 
+### Added: Search integration connections
+
+Run `veryfront integration connections github --search "Platform team"` to find
+matching connections. You can combine the search with `--status` and `--scope`.
+
+Affected exports
+
+- `./integrations#IntegrationClient changed` accepts an optional `search` string
+  on `listConnections`. Existing calls need no changes.
+
 ### Added: Filter integration connections by status
 
 Use `veryfront integration connections github --status expired,disconnected` to
