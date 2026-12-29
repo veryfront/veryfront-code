@@ -47,6 +47,16 @@ function elementName(node: ASTNode | undefined): string {
   return typeof node?.name === "string" ? node.name : "";
 }
 
+/** Whether the code uses `children`, and not only mentions it in text. */
+function usesChildren(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(usesChildren);
+  if (typeof value !== "object" || value === null) return false;
+  const node = value as Partial<ASTNode>;
+  if (typeof node.type !== "string") return false;
+  return (node.type === "Identifier" && node.name === "children") ||
+    Object.values(node).some(usesChildren);
+}
+
 /** A provider around `children`: consumers elsewhere in the layout may work. */
 async function findProvider(source: string, filePath: string): Promise<string | undefined> {
   const parser = resolve<CodeParser>("CodeParser");
@@ -54,8 +64,7 @@ async function findProvider(source: string, filePath: string): Promise<string | 
   parser.traverse(await parser.parse({ code: source, filePath }), {
     JSXElement({ node }) {
       const name = elementName((node.openingElement as ASTNode).name as ASTNode);
-      const content = source.slice(node.start as number, node.end as number);
-      if (name.endsWith("Provider") && /\bchildren\b/.test(content)) provider ??= name;
+      if (name.endsWith("Provider") && usesChildren(node.children)) provider ??= name;
     },
   });
   return provider;

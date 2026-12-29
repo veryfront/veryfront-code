@@ -96,7 +96,7 @@ describe("page and layout code that has no effect", () => {
       {
         path: "/project/app/g.tsx",
         source:
-          `export default ({ children }) => <><AppProvider><Menu /></AppProvider>{children}</>;`,
+          `export default ({ children }) => <><AppProvider value="children"><Menu /> children {"children"}</AppProvider>{children}</>;`,
         staysOnServer: true,
       },
       { path: "/project/app/f.mdx", source: `export const metadata = {};` },
