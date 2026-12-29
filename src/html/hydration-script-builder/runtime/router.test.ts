@@ -1009,6 +1009,17 @@ describe("hydration-script-builder/runtime/router", () => {
     assertEquals(harness.replacedHrefs(), ["https://veryfront.test/next"]);
   });
 
+  it("leaves a merged layout document through a document navigation", async () => {
+    const harness = createRouterHarness({
+      hydrationData: { requiresFullDocumentNavigation: true },
+    });
+    harness.window.__veryfrontHydrationComplete?.();
+    harness.router.prefetch("/next");
+    await harness.runtime.navigateSPA("/next");
+    assertEquals(harness.fetchCalls, [], "the soft path would keep the layout's document state");
+    assertEquals(harness.window.location.href, "https://veryfront.test/next");
+  });
+
   it("uses the current document URL for relative local island navigation", async () => {
     const harness = createRouterHarness({
       pathname: "/docs/item",

@@ -241,6 +241,25 @@ export function snapshotClientRouteHead(
 }
 
 /**
+ * Whether the server marked this document as one that only a document
+ * navigation can enter or leave: a merged layout document has attributes,
+ * scripts and styles outside the root that a soft transition can neither
+ * install nor remove.
+ */
+export function documentRequiresFullNavigation(targetDocument: Document = document): boolean {
+  const hydrationDataScript = findServerHydrationDataElement(targetDocument);
+  if (!hydrationDataScript?.textContent) return false;
+  try {
+    const hydrationData = JSON.parse(hydrationDataScript.textContent) as {
+      requiresFullDocumentNavigation?: unknown;
+    };
+    return hydrationData.requiresFullDocumentNavigation === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Whether a destination has to be committed by the browser's document loader.
  *
  * Inline scripts never execute through an `innerHTML` transition and a soft
