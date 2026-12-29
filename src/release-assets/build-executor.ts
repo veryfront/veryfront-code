@@ -587,6 +587,7 @@ function isBrowserModule(path: string, directories: ReleaseRouterDirectories): b
   if (!isTransformableBrowserModule(path)) return false;
   if (routeForConfiguredPage(path, directories) !== null) return true;
   return isConfiguredAppRouterLayout(path, directories) ||
+    isConfiguredAppRouterReservedComponent(path, directories) ||
     BROWSER_MODULE_DIRS.some((dir) => path.startsWith(dir));
 }
 
@@ -598,6 +599,19 @@ function isConfiguredAppRouterLayout(path: string, directories: ReleaseRouterDir
   const fileName = segments.pop();
   if (!fileName || !/^layout\.(tsx|ts|jsx|mdx|js)$/.test(fileName)) return false;
   return !segments.some((segment) => segment.startsWith("@") || segment.startsWith("_"));
+}
+
+/** Components the renderer loads by convention rather than a page import. */
+function isConfiguredAppRouterReservedComponent(
+  path: string,
+  directories: ReleaseRouterDirectories,
+): boolean {
+  const appPath = configuredRoutePath(path, directories, "app");
+  if (!appPath?.startsWith("app/")) return false;
+  const segments = appPath.slice("app/".length).split("/");
+  const fileName = segments.pop();
+  return !!fileName && /^(error|loading|not-found)\.(tsx|jsx)$/.test(fileName) &&
+    !segments.some((segment) => segment.startsWith("@") || segment.startsWith("_"));
 }
 
 function isConfiguredAppRouterModule(
@@ -612,6 +626,7 @@ function isConfiguredAppRouterBrowserEntry(
   directories: ReleaseRouterDirectories,
 ): boolean {
   return isConfiguredAppRouterLayout(path, directories) ||
+    isConfiguredAppRouterReservedComponent(path, directories) ||
     (routeForConfiguredPage(path, directories) !== null &&
       isConfiguredAppRouterModule(path, directories));
 }

@@ -430,6 +430,61 @@ describe("release asset build executor", () => {
     assertEquals(manifest.modules["app/page.tsx"], undefined);
   });
 
+  for (const appRoot of ["app", "site"]) {
+    it(`publishes browser-reachable reserved components under ${appRoot}`, async () => {
+      const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
+      const clientPaths = [
+        "error.tsx",
+        "nested/error.jsx",
+        "(group)/error.tsx",
+        "loading.tsx",
+        "not-found.tsx",
+      ];
+      const serverPaths = ["server/error.tsx", "server/loading.tsx", "server/not-found.tsx"];
+      const excludedPaths = [
+        "global-error.tsx",
+        "template.tsx",
+        "_private/error.tsx",
+        "@slot/error.tsx",
+      ];
+      const files = [
+        { path: `${appRoot}/page.tsx`, content: "export default () => null;" },
+        ...clientPaths.map((path) => ({
+          path: `${appRoot}/${path}`,
+          content: '"use client"; import { label } from "./helper.js"; export default () => label;',
+        })),
+        ...["", "nested/", "(group)/"].map((dir) => ({
+          path: `${appRoot}/${dir}helper.js`,
+          content: 'export const label = "Try again";',
+        })),
+        ...serverPaths.map((path) => ({
+          path: `${appRoot}/${path}`,
+          content: 'import "./secret.ts"; export default () => "<REDACTED>";',
+        })),
+        { path: `${appRoot}/server/secret.ts`, content: 'export const secret = "<REDACTED>";' },
+        ...excludedPaths.map((path) => ({
+          path: `${appRoot}/${path}`,
+          content: '"use client"; export default () => null;',
+        })),
+      ];
+      const result = await runReleaseAssetBuild({
+        ...baseInput(makeClient(files, rec), (source) => Promise.resolve(source)),
+        loadConfig: releaseConfigLoader({ directories: { app: appRoot, pages: "pages" } }),
+      }, await tmp());
+      assertEquals(result.success, true, result.error);
+      const manifest = parseReleaseAssetManifest(rec.manifest);
+      assertExists(manifest);
+      for (const path of clientPaths) assertExists(manifest.modules[`${appRoot}/${path}`], path);
+      for (const dir of ["", "nested/", "(group)/"]) {
+        assertExists(manifest.modules[`${appRoot}/${dir}helper.js`]);
+      }
+      for (const path of [...serverPaths, ...excludedPaths, "server/secret.ts"]) {
+        assertEquals(manifest.modules[`${appRoot}/${path}`], undefined, path);
+      }
+      assert(rec.uploads.every((upload) => !upload.text.includes("<REDACTED>")));
+    });
+  }
+
   it("does not publish App Router server modules or their server-only imports", async () => {
     const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
     const files = [
