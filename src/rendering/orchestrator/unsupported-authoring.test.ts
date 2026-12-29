@@ -1,0 +1,80 @@
+import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import { beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
+import {
+  __resetUnsupportedAuthoringForTests,
+  type AuthoredFile,
+  warnAboutUnsupportedAuthoring,
+} from "./unsupported-authoring.ts";
+
+describe("page and layout code that has no effect", () => {
+  let messages: string[];
+
+  beforeEach(() => {
+    messages = [];
+    __resetUnsupportedAuthoringForTests();
+  });
+
+  const check = (file: Partial<AuthoredFile>, projectId = "one") =>
+    warnAboutUnsupportedAuthoring({
+      projectId,
+      projectDir: "/project",
+      fs: createMockAdapter().fs,
+      files: [{ path: "/project/app/layout.tsx", ...file }],
+    }, (message) => messages.push(message));
+
+  it("warns about a metadata export once per file and project", async () => {
+    const source = `export const metadata = { title: "A" };`;
+    await check({ source });
+    await check({ source, staysOnServer: true });
+    assertEquals(messages.length, 1);
+    assertStringIncludes(messages[0]!, `"metadata" export in app/layout.tsx`);
+
+    await check({ source }, "two");
+    assertEquals(messages.length, 2);
+  });
+
+  it("warns about a generateMetadata export", async () => {
+    await check({ source: `export async function generateMetadata() { return {}; }` });
+    assertStringIncludes(messages[0]!, `"generateMetadata" export`);
+  });
+
+  it("warns about a provider in a layout that stays on the server", async () => {
+    const source = `export default ({ children }) => <Theme.Provider>{children}</Theme.Provider>;`;
+    await check({ source, staysOnServer: true });
+    assertEquals(messages.length, 1);
+    assertStringIncludes(messages[0]!, "Provider in app/layout.tsx");
+  });
+
+  it("stays quiet when the code has an effect or only mentions it", async () => {
+    const provider = `export default ({ children }) => <AppProvider>{children}</AppProvider>;`;
+    const files = [
+      { path: "/project/app/a.tsx", source: provider },
+      { path: "/project/app/b.tsx", source: `"use client";\n${provider}`, staysOnServer: true },
+      { path: "/project/app/c.tsx", source: `const metadata = {}; // export const metadata` },
+      { path: "/project/app/d.tsx", source: `export type metadata = string;` },
+      { path: "/project/app/e.tsx", source: `// <AppProvider>\nexport {};`, staysOnServer: true },
+      { path: "/project/app/f.mdx", source: `export const metadata = {};` },
+    ];
+    for (const file of files) await check(file);
+    assertEquals(messages, []);
+  });
+
+  it("doesn't repeat the work for a file that it can't check", async () => {
+    let reads = 0;
+    const fs = createMockAdapter().fs;
+    fs.readFile = () => {
+      reads++;
+      return Promise.reject(new Error("unreadable"));
+    };
+    const files = [{ path: "/project/app/layout.tsx" }];
+    for (let render = 0; render < 3; render++) {
+      await warnAboutUnsupportedAuthoring({ projectId: "p", projectDir: "/project", fs, files });
+    }
+    assertEquals(reads, 1);
+    const source = `export const metadata = {};`;
+    await check({ path: "/project/app/a.tsx", source: `${source}{` });
+    await check({ path: "/project/app/b.tsx", source: source + " ".repeat(100_000) });
+    assertEquals(messages, []);
+  });
+});
