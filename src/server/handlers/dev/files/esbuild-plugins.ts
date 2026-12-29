@@ -217,7 +217,11 @@ async function hasServerOnlyMarker(source: string, filePath: string): Promise<bo
     const value = staticString(source);
     if (value !== undefined && marker.test(value)) found = true;
   };
-  const inspect = ({ node }: NodePath) => inspectSpecifier(node.source);
+  const inspect = ({ node }: NodePath) => {
+    // A type-only declaration is erased from the bundle and never loads the module.
+    if (node.importKind === "type" || node.exportKind === "type") return;
+    inspectSpecifier(node.source);
+  };
   parser.traverse(ast, {
     ImportDeclaration: inspect,
     ExportNamedDeclaration: inspect,

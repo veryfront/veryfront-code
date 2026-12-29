@@ -655,6 +655,38 @@ export default "import server-only";`,
     }
   });
 
+  it("distinguishes runtime markers from type-only declarations in script patterns", async () => {
+    const projectDir = await Deno.realPath(await makeTempDir({ prefix: "vf-page-imports-" }));
+    try {
+      await Deno.mkdir(`${projectDir}/ui`);
+      await Deno.writeTextFile(
+        `${projectDir}/ui/Types.ts`,
+        'import type {} from "server-only"; export type { T } from "server-only"; export default "VIEW";',
+      );
+      await Deno.writeTextFile(
+        `${projectDir}/ui/Data.ts`,
+        'require("server-only"); export default "SERVER_REQUIRED_MARKER";',
+      );
+      const entryPath = `${projectDir}/Entry.tsx`;
+      for (const call of ["import", "require"]) {
+        await Deno.writeTextFile(
+          entryPath,
+          `"use client"; export const load = (name) => ${call}(\`./ui/\${name}\`);`,
+        );
+        const { source } = await bundleBrowserModuleWithMetadata(entryPath, {
+          adapter: denoAdapter,
+          projectDir,
+        });
+        assertEquals(source.includes("SERVER_REQUIRED_MARKER"), false, call);
+        const module = await import(`data:text/javascript,${encodeURIComponent(source)}`);
+        assertEquals((await module.load("Types.ts")).default, "VIEW");
+        await assertRejects(async () => await module.load("Data.ts"), Error);
+      }
+    } finally {
+      await Deno.remove(projectDir, { recursive: true });
+    }
+  });
+
   it("keeps the bytes of a file that isn't text", async () => {
     const projectDir = await Deno.realPath(await makeTempDir({ prefix: "vf-page-imports-" }));
     const options = { adapter: denoAdapter, projectDir };
