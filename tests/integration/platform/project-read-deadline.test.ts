@@ -23,7 +23,14 @@ describe("project read deadline", () => {
         const signal = init?.signal;
         assertExists(signal);
         return new Promise<Response>((_resolve, reject) => {
-          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+          signal.addEventListener(
+            "abort",
+            () =>
+              reject(
+                signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason)),
+              ),
+            { once: true },
+          );
         });
       }, async () => {
         const caller = new AbortController();
@@ -61,7 +68,14 @@ describe("project read deadline", () => {
       signal = init?.signal ?? undefined;
       assertExists(signal);
       return new Promise<Response>((_resolve, reject) => {
-        signal!.addEventListener("abort", () => reject(signal!.reason), { once: true });
+        signal!.addEventListener(
+          "abort",
+          () =>
+            reject(
+              signal!.reason instanceof Error ? signal!.reason : new Error(String(signal!.reason)),
+            ),
+          { once: true },
+        );
       });
     }, async () => {
       const result = assertRejects(() => operations().listProjects());
@@ -86,7 +100,14 @@ describe("project read deadline", () => {
       const signal = init?.signal;
       assertExists(signal);
       return new Promise<Response>((_resolve, reject) => {
-        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        signal.addEventListener(
+          "abort",
+          () =>
+            reject(
+              signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason)),
+            ),
+          { once: true },
+        );
       });
     }, async () => {
       const caller = new AbortController();
