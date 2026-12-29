@@ -9,6 +9,7 @@
  */
 
 import type { VeryfrontConfig } from "#veryfront/config";
+import { NODE_BUILTINS } from "#veryfront/transforms/import-rewriter/node-builtins.ts";
 import { normalizeLogicalPath } from "#veryfront/release-assets/project-imports.ts";
 
 const SCRIPT_EXTENSION = /\.(?:[cm]?[jt]s|[jt]sx|mdx)$/;
@@ -20,6 +21,9 @@ const FRAMEWORK_PACKAGE = /^(?:veryfront|@veryfront\/.+|react|react-dom)$/;
 /** Settings that can declare aliases in files or ways this module does not read. */
 const INDIRECT_ALIASES = /"(?:extends|workspaces?|links|references)"\s*:|\\u/;
 const ALIAS_ENTRY = /"([^"\n]+)"\s*:\s*(?:\[\s*)?"([^"\n]+)"/g;
+const BUILTINS: ReadonlySet<string> = new Set(NODE_BUILTINS);
+/** Longer import paths name no project file. */
+const MAX_SPECIFIER_LENGTH = 2_000;
 const OTHER_SITE = /^(?:(?:https?|npm|node|jsr|data|bun):|\/\/)/;
 const PACKAGE_NAME = /^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*(?:\/|$)/i;
 
@@ -65,7 +69,9 @@ export interface ServerImportSources {
 export class ServerImportNames {
   readonly #sources: ServerImportSources;
   readonly #aliases: ServerAlias[];
-  /** Packages that a `package.json` declares. */
+  /** Packages that a `package.json` in the project describes. */
+  readonly #localPackages = new Set<string>();
+  /** Packages that a `package.json` depends on. */
   readonly #packages = new Set<string>();
   /** Names of every folder and file, without extensions. */
   readonly #names = new Set<string>();
@@ -73,6 +79,8 @@ export class ServerImportNames {
   readonly #stems = new Map<string, { stem: string; path: string }[]>();
   /** Text of every file that can declare aliases. */
   #settings = "";
+  /** Code that can declare aliases. */
+  #code = "";
 
   private constructor(sources: ServerImportSources) {
     this.#sources = sources;
@@ -97,10 +105,11 @@ export class ServerImportNames {
 
   /** Add the files a specifier can name. Returns false when none of its aliases names one. */
   addFiles(specifier: string, files: Set<string>): boolean {
+    if (specifier.length > MAX_SPECIFIER_LENGTH) return false;
     const hasAlias = this.addAliased(specifier, files);
     const isRelative = /^\.{0,2}\//.test(specifier);
     if (!isRelative && specifier.includes("/") && !this.isPackage(specifier)) {
-      this.#addByName(specifier.slice(specifier.indexOf("/") + 1), files);
+      this.addNamed(specifier.slice(specifier.indexOf("/") + 1), files);
     }
     return hasAlias;
   }
@@ -114,7 +123,7 @@ export class ServerImportNames {
         ? target.replace(/^@/, "")
         : alias.base + target;
       // `baseUrl` can move the target to another folder.
-      if (!OTHER_SITE.test(target)) this.#addByName(target.replace(/^(?:\.{0,2}\/)+/, ""), files);
+      if (!OTHER_SITE.test(target)) this.addNamed(target, files);
       for (const file of this.#sources.resolve(path)) {
         files.add(file);
         isFound = true;
@@ -129,19 +138,28 @@ export class ServerImportNames {
     const targets = this.#aliases.flatMap((alias) => applyAlias(alias, specifier) ?? []);
     if (targets.some((target) => /^(?:\.{0,2}\/|@\/|file:)/.test(target))) return false;
     if (targets.some((target) => OTHER_SITE.test(target))) return true;
-    if (!PACKAGE_NAME.test(specifier)) return false;
+    if (BUILTINS.has(specifier)) return true;
+    if (!PACKAGE_NAME.test(specifier) || this.isLocalPackage(specifier)) return false;
 
     const parts = specifier.split("/");
     const name = parts.slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
     if (this.#packages.has(name) || FRAMEWORK_PACKAGE.test(name)) return true;
     // Without a declaration, nothing in the project may hint at an alias or folder.
-    return !this.#names.has(parts[0]!.replace(/^@/, "")) && !this.#settings.includes(parts[0]!) &&
+    return !this.#names.has(parts[0]!.replace(/^@/, "")) && !this.#code.includes(parts[0]!) &&
+      !['"', "/", "\\", "*"].some((end) => this.#settings.includes(`"${parts[0]}${end}`)) &&
       !INDIRECT_ALIASES.test(this.#settings);
+  }
+
+  /** True for a package whose own code is in the project. */
+  isLocalPackage(specifier: string): boolean {
+    const parts = specifier.split("/", 2);
+    return this.#localPackages.has(parts[0]!) || this.#localPackages.has(parts.join("/"));
   }
 
   async #readSettings(): Promise<void> {
     const { paths, read } = this.#sources;
     const texts: string[] = [];
+    const code: string[] = [];
     const readFile = async (path: string) => {
       const source = await read(path);
       if (source === null) return;
@@ -150,6 +168,7 @@ export class ServerImportNames {
       this.#aliases.push(...aliases);
       if (!/(?:^|\/)package\.json$/.test(path)) return;
       for (const { key, target } of aliases) {
+        if (key === "name") this.#localPackages.add(target);
         if (PACKAGE_VERSION.test(target)) this.#packages.add(key);
       }
     };
@@ -160,9 +179,10 @@ export class ServerImportNames {
       if (path && paths.has(path)) await readFile(path);
     }
     for (const path of paths) {
-      if (path.startsWith("veryfront.config.")) texts.push(await read(path) ?? "");
+      if (path.startsWith("veryfront.config.")) code.push(await read(path) ?? "");
     }
     this.#settings = texts.join("\n");
+    this.#code = code.join("\n");
   }
 
   #addStem(stem: string, path: string): void {
@@ -176,8 +196,10 @@ export class ServerImportNames {
    * Add every file whose path ends with this one. An alias may stand for another
    * folder than the one a lookup finds first.
    */
-  #addByName(path: string, files: Set<string>): void {
-    const stem = path.replace(/\/[/.]*$/, "").replace(SCRIPT_EXTENSION, "");
+  addNamed(path: string, files: Set<string>): void {
+    if (path.length > MAX_SPECIFIER_LENGTH) return;
+    const parts = path.split("/").filter((part) => part !== "" && part !== "." && part !== "..");
+    const stem = parts.join("/").replace(SCRIPT_EXTENSION, "");
     if (stem === "") return;
     for (const file of this.#stems.get(stem.slice(stem.lastIndexOf("/") + 1)) ?? []) {
       if (file.stem.endsWith(`/${stem}`)) files.add(file.path);
