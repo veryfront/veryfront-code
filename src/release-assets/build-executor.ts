@@ -583,10 +583,15 @@ function isTraversableServerModule(
 }
 
 /** True when a logical path should seed the browser module graph. */
-function isBrowserModule(path: string, directories: ReleaseRouterDirectories): boolean {
+function isBrowserModule(
+  path: string,
+  directories: ReleaseRouterDirectories,
+  rscEnabled: boolean,
+): boolean {
   if (!isTransformableBrowserModule(path)) return false;
   if (routeForConfiguredPage(path, directories) !== null) return true;
   return isConfiguredAppRouterLayout(path, directories) ||
+    isConfiguredAppRouterReservedComponent(path, directories, rscEnabled) ||
     BROWSER_MODULE_DIRS.some((dir) => path.startsWith(dir));
 }
 
@@ -598,6 +603,22 @@ function isConfiguredAppRouterLayout(path: string, directories: ReleaseRouterDir
   const fileName = segments.pop();
   if (!fileName || !/^layout\.(tsx|ts|jsx|mdx|js)$/.test(fileName)) return false;
   return !segments.some((segment) => segment.startsWith("@") || segment.startsWith("_"));
+}
+
+/** Components the renderer loads by convention rather than a page import. */
+function isConfiguredAppRouterReservedComponent(
+  path: string,
+  directories: ReleaseRouterDirectories,
+  rscEnabled = true,
+): boolean {
+  const appPath = configuredRoutePath(path, directories, "app");
+  if (!appPath?.startsWith("app/")) return false;
+  const segments = appPath.slice("app/".length).split("/");
+  const fileName = segments.pop();
+  // Non-RSC hydration loads only the error fallback by convention.
+  const convention = rscEnabled ? /^(error|loading|not-found)\.(tsx|jsx)$/ : /^error\.(tsx|jsx)$/;
+  return !!fileName && convention.test(fileName) &&
+    !segments.some((segment) => segment.startsWith("@") || segment.startsWith("_"));
 }
 
 function isConfiguredAppRouterModule(
@@ -3716,7 +3737,8 @@ async function runBuildInner(
     const pagesRouterEntry = routeForConfiguredPage(logicalPath, routeDirectories) !== null &&
       !isConfiguredAppRouterModule(logicalPath, routeDirectories);
     const nonRscAppRouterEntry = !releaseRscEnabled &&
-      isConfiguredAppRouterBrowserEntry(logicalPath, routeDirectories);
+      (isConfiguredAppRouterBrowserEntry(logicalPath, routeDirectories) ||
+        isConfiguredAppRouterReservedComponent(logicalPath, routeDirectories, false));
     if ((pagesRouterEntry || nonRscAppRouterEntry) && hasServerDirective) {
       pushGap(moduleGaps, `module-boundary-failed:${logicalPath}`);
       logger.warn("Browser module boundary rejected during release asset build", {
@@ -3958,7 +3980,7 @@ async function runBuildInner(
   const moduleQueue: string[] = [];
   const queuedModules = new Set<string>();
   const browserSeeds = [...sourceByPath.keys()].filter((logicalPath) =>
-    isBrowserModule(logicalPath, routeDirectories)
+    isBrowserModule(logicalPath, routeDirectories, releaseRscEnabled)
   );
   const seedRank = (logicalPath: string): number => {
     const source = sourceByPath.get(logicalPath) ?? "";
@@ -3982,7 +4004,8 @@ async function runBuildInner(
     const pagesRouterEntry = routeForConfiguredPage(logicalPath, routeDirectories) !== null &&
       !isConfiguredAppRouterModule(logicalPath, routeDirectories);
     const nonRscAppRouterEntry = !releaseRscEnabled &&
-      isConfiguredAppRouterBrowserEntry(logicalPath, routeDirectories);
+      (isConfiguredAppRouterBrowserEntry(logicalPath, routeDirectories) ||
+        isConfiguredAppRouterReservedComponent(logicalPath, routeDirectories, false));
     if (pagesRouterEntry || nonRscAppRouterEntry) {
       clientTrustedPaths.add(logicalPath);
     }
