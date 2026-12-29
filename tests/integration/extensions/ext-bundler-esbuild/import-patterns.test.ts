@@ -253,6 +253,16 @@ describe("imports that are only known when they run", () => {
     }
   });
 
+  it("can be in a very long address", async () => {
+    const code = `export const it = (name) => import(\`./\${name}.js\`);"${"x".repeat(1_000_000)}"`;
+    const source = `export * from "data:text/javascript;base64,${btoa(code)}";`;
+    for (const sourcemap of [false, "inline"] as const) {
+      const { code: built, errors } = await build(source, { sourcemap });
+      assertEquals(errors, []);
+      assertStringIncludes(built, "Module not found in bundle");
+    }
+  });
+
   it("find no files for a source without a folder", async () => {
     for (const [path, count] of [["../other/", 1], ["./", 0], ["../../../../../../", 0]] as const) {
       const failure = await bundler.bundle({

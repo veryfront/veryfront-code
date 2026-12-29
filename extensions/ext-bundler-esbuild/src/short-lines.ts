@@ -114,7 +114,9 @@ export class ShortLines {
     const code = typeof contents === "string" ? contents : Buffer.from(contents).toString("utf8");
     const name = loader === "default" ? loaderForPath(args.path, this.#settings) : loader ?? "js";
     const origin = args.namespace === "file" ? "plugin" : "options";
-    return await this.#load({ code, loader: name, path: args.path, origin }, result) ?? result;
+    // An address has the whole source, which is too long for the command line of a check.
+    const path = args.namespace === "dataurl" ? "<data>" : args.path;
+    return await this.#load({ code, loader: name, path, origin }, result) ?? result;
   }
 
   onResolved(path: string): void {
