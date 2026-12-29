@@ -20,8 +20,10 @@ import {
   parseEnvironmentTokenArgs,
   parseEnvironmentVariableDeleteArgs,
   parseEnvironmentVariablesArgs,
+  parseRenameVariableArgs,
   parseSetVariableArgs,
   renameEnvironment,
+  renameEnvironmentVariable,
   setEnvironmentVariable,
 } from "./command.ts";
 import { ENV_SUBCOMMANDS } from "./subcommands.ts";
@@ -39,7 +41,7 @@ export async function handleEnvCommand(
   if (typeof subcommand !== "string" || subcommand.length === 0) {
     throw INVALID_ARGUMENT.create({
       detail:
-        "Environment subcommand is required. Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env rename <name> <new-name>",
+        "Environment subcommand is required. Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env vars set|rename|delete ... | veryfront env rename <name> <new-name>",
     });
   }
   if (!ENV_SUBCOMMANDS.some((command) => command === subcommand)) {
@@ -47,7 +49,7 @@ export async function handleEnvCommand(
     throw INVALID_ARGUMENT.create({
       detail: `Unknown env subcommand: ${subcommand}. ` +
         (suggestion ? `Did you mean ${suggestion}? ` : "") +
-        "Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env rename <name> <new-name>",
+        "Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env vars set|rename|delete ... | veryfront env rename <name> <new-name>",
     });
   }
 
@@ -138,6 +140,23 @@ export async function handleEnvCommand(
         `Deleted variable ${JSON.stringify(options.key)} from environment ${
           JSON.stringify(options.environment)
         }.`,
+      );
+      return;
+    }
+    if (args._[2] === "rename") {
+      if (args._.length !== 5) {
+        throw INVALID_ARGUMENT.create({
+          detail: "Usage: veryfront env vars rename <KEY> <NEW_KEY> --env <name>",
+        });
+      }
+      const options = parseArgsOrThrow(parseRenameVariableArgs, "env vars rename", args);
+      const result = await renameEnvironmentVariable(options, dependencies);
+      if (isJsonMode()) {
+        await outputJson(createSuccessEnvelope("env", result));
+        return;
+      }
+      console.log(
+        `Renamed ${result.key} to ${result.new_key} in ${JSON.stringify(options.environment)}.`,
       );
       return;
     }

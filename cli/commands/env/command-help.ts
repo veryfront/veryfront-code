@@ -6,9 +6,9 @@ export const envHelp: CommandHelp = {
   category: "deploy",
   description: "List or rename environments, manage variables, or mint a short-lived token",
   usage:
-    "veryfront env <list|token|vars> [options] | veryfront env rename <name> <new-name> [options] | veryfront env vars delete <KEY> --env <name> [options]",
+    "veryfront env <list|token|vars> [options] | veryfront env rename <name> <new-name> [options] | veryfront env vars rename <KEY> <NEW_KEY> --env <name> [options] | veryfront env vars delete <KEY> --env <name> [options]",
   subcommands: ENV_SUBCOMMANDS,
-  nestedSubcommands: { vars: ["set", "delete"] },
+  nestedSubcommands: { vars: ["set", "rename", "delete"] },
   options: [
     {
       flag: "-e, --env, --environment <name>",
@@ -83,6 +83,8 @@ export const envHelp: CommandHelp = {
     "veryfront env vars --env preview --keys LOG_LEVEL,API_URL --json",
     "veryfront env vars set LOG_LEVEL --env preview --value debug",
     "printf '%s' debug | veryfront env vars set LOG_LEVEL --env preview --json",
+    "veryfront env vars rename LOG_LEVEL APP_LOG_LEVEL --env preview",
+    "veryfront env vars rename LOG_LEVEL APP_LOG_LEVEL --env preview --json",
     "veryfront env token --env production",
     "veryfront env token --env staging --project my-app",
     "veryfront env token --env production --json",
@@ -102,6 +104,7 @@ export const envHelp: CommandHelp = {
     'Vars shows each variable key, "no value" when it has none, and its last update time. Values are never printed',
     'With --keys, vars reads only the named keys and prints each absent key as "missing". JSON includes variables and missing arrays. More than 100 keys are refused before any request',
     "Use vars set <KEY> to create or replace a variable. Pipe sensitive values through standard input to keep them out of shell history. The CLI removes one final line ending from standard input",
+    "Use vars rename <KEY> <NEW_KEY> to rename one variable. Its value is kept and is never read, sent or printed",
     "Use --value= for an empty value, or --value=-text for a value starting with a hyphen",
     "The token is bound to one project and environment and expires after the API-provided lifetime",
     "Human output for token contains only the credential. Capture it with command substitution instead of pasting it into another command",

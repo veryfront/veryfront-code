@@ -727,7 +727,7 @@ describe("cli/router helpers", () => {
         assertEquals(parsed.error.registrySlug, "invalid-argument");
         assertEquals(
           parsed.error.message,
-          "Environment subcommand is required. Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env rename <name> <new-name>",
+          "Environment subcommand is required. Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env vars set|rename|delete ... | veryfront env rename <name> <new-name>",
         );
       } finally {
         restoreAll();

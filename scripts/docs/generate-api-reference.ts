@@ -2402,7 +2402,7 @@ const CATEGORY_LABELS: Record<CommandCategory, string> = {
 // Hand-written notes rendered below a category's command table.
 const CATEGORY_NOTES: Partial<Record<CommandCategory, string>> = {
   auth:
-    "`veryfront whoami` validates an API key by listing projects (`GET /projects`), because the current user endpoint (`GET /me`) accepts only sign-in sessions. For an API key, `whoami` reports the credential type, not a user.",
+    "`veryfront whoami` uses `GET /api-keys/self` to show the key name, prefix, type, scopes and expiry. Personal keys have no project or account restriction. Project and account keys show the ID they are restricted to. Use `--json` to include the key ID, scope, project and account IDs, and status. If the endpoint returns 404, the CLI checks `GET /projects` and reports only that you use an API key and where it came from.",
 };
 
 const CATEGORY_ORDER: CommandCategory[] = [
