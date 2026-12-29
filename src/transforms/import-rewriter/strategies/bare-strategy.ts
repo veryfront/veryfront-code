@@ -69,6 +69,8 @@ function resolvePinnedVersion(
   return resolveDependencyPinForImport(packageName, ctx);
 }
 
+const EMPTY_MODULE_SPECIFIER = "data:text/javascript,export%20default%20undefined%3B";
+
 export class BareStrategy implements ImportRewriteStrategy {
   readonly name = "bare";
   readonly priority = 2;
@@ -145,6 +147,13 @@ export class BareStrategy implements ImportRewriteStrategy {
     // path, so an app that does not use the backend never loads them at all.
     if (parsed && isServerOnlyPackage(parsed.packageName, ctx.serverExternalPackages)) {
       return { specifier: null };
+    }
+
+    // `import "server-only"` marks a file as server-only. The npm package throws
+    // outside a react-server build, so on the server it resolves to an empty
+    // module. Browser code never reaches this: the browser boundary refuses it.
+    if (ctx.target === "ssr" && parsed?.packageName === "server-only") {
+      return { specifier: EMPTY_MODULE_SPECIFIER };
     }
 
     if (ctx.target === "ssr") {
