@@ -899,8 +899,17 @@ describe("veryfront env vars", () => {
 describe("veryfront env rename", () => {
   it("documents rename in help and usage with an example", () => {
     assertEquals(envHelp.subcommands?.includes("rename"), true);
-    assertStringIncludes(envHelp.usage, "rename");
-    assertEquals(envHelp.examples?.includes("veryfront env rename preview staging-2"), true);
+    assertStringIncludes(envHelp.usage, "rename <name> <new-name>");
+    assertEquals(envHelp.examples?.includes("veryfront env rename qa qa-2"), true);
+  });
+
+  it("documents the routing and script references affected by rename", () => {
+    const notes = envHelp.notes?.join(" ") ?? "";
+    assertStringIncludes(
+      notes,
+      "Renaming preview, staging or production stops the matching hosted URLs from resolving",
+    );
+    assertStringIncludes(notes, "Update --env <name> references in scripts after a rename");
   });
 
   const renamed = { id: "env-9", name: "staging-2", protected: false, hostname: null };
