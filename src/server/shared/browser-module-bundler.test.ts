@@ -339,6 +339,28 @@ describe(
       }
     });
 
+    it("names the client importing a marked dependency", async () => {
+      const projectDir = "/project";
+      const entryPath = `${projectDir}/app/page.tsx`;
+      const adapter = createMockAdapter();
+      adapter.fs.files.set(
+        entryPath,
+        '"use client"; import { text } from "../lib/info.ts"; export default () => text;',
+      );
+      adapter.fs.files.set(
+        `${projectDir}/lib/info.ts`,
+        'import "server-only"; export const text = "fixture-value";',
+      );
+      const error = await assertRejects(
+        () => bundleBrowserModule(entryPath, { adapter, projectDir }),
+        Error,
+        "server-only",
+      );
+      assertStringIncludes(error.message, "app/page.tsx");
+      assertEquals(error.message.includes(projectDir), false);
+      assertEquals(error.message.includes("fixture-value"), false);
+    });
+
     it("rejects a browser entry containing a function-local server action", async () => {
       const projectDir = "/project";
       const entryPath = `${projectDir}/app/Counter.tsx`;

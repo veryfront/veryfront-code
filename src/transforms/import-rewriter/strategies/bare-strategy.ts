@@ -6,7 +6,10 @@
  */
 
 import { isCrossProjectImport } from "#veryfront/transforms/shared/cross-project-import.ts";
-import { parseBarePackageSpecifier } from "#veryfront/transforms/shared/package-specifier.ts";
+import {
+  parseBarePackageSpecifier,
+  SERVER_MARKER,
+} from "#veryfront/transforms/shared/package-specifier.ts";
 import {
   isConfiguredServerExternalPackage,
   isServerOnlyPackage,
@@ -99,6 +102,13 @@ export class BareStrategy implements ImportRewriteStrategy {
   }
 
   rewrite(info: ImportSpecifierInfo, ctx: RewriteContext): RewriteResult {
+    // `import "server-only"` marks a file as server-only. The npm package throws
+    // outside a react-server build, so on the server it resolves to an empty
+    // module. Browser code never reaches this: the browser boundary refuses it.
+    if (ctx.target === "ssr" && SERVER_MARKER.test(info.specifier)) {
+      return { specifier: EMPTY_MODULE_SPECIFIER };
+    }
+
     // Normalise an explicit Deno `npm:` prefix (`npm:zod@4.0.0`): the package
     // underneath is what matters for both the server-only check and the esm.sh
     // rewrite. The `npm:` scheme alone does not imply server-only.
@@ -147,13 +157,6 @@ export class BareStrategy implements ImportRewriteStrategy {
     // path, so an app that does not use the backend never loads them at all.
     if (parsed && isServerOnlyPackage(parsed.packageName, ctx.serverExternalPackages)) {
       return { specifier: null };
-    }
-
-    // `import "server-only"` marks a file as server-only. The npm package throws
-    // outside a react-server build, so on the server it resolves to an empty
-    // module. Browser code never reaches this: the browser boundary refuses it.
-    if (ctx.target === "ssr" && parsed?.packageName === "server-only") {
-      return { specifier: EMPTY_MODULE_SPECIFIER };
     }
 
     if (ctx.target === "ssr") {

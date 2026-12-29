@@ -180,6 +180,22 @@ describe("npm packages of pages rendered in the project worker", () => {
 
   const HTML = '<article data-version="2.0.0">hello</article>';
 
+  it("resolves server-only markers in both data and render workers", async () => {
+    const html = await renderHome({
+      "lib/info.ts": `import "server-only";
+import "npm:server-only";
+import "server-only@0.0.1";
+import "npm:server-only@0.0.1";
+export function greeting() { return "hello"; }
+`,
+      "pages/index.tsx": `import { greeting } from "../lib/info.ts";
+export function getServerData() { return { props: { text: greeting() } }; }
+export default function Page({ text }) { return <p>{text + " " + greeting()}</p>; }
+`,
+    }, pinned({ react: REACT_DEFAULT_VERSION }));
+    assertStringIncludes(html, "<p>hello hello</p>");
+  });
+
   it("renders packages imported at a version, by npm: and by esm.sh URL", async () => {
     for (
       const [markdownSpecifier, gfmSpecifier] of [

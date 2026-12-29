@@ -41,7 +41,10 @@ import {
   assertNoConfiguredCommonJsBrowserImports,
   findStaticCommonJsBrowserImports,
 } from "#veryfront/transforms/import-rewriter/commonjs-policy.ts";
-import { parseBarePackageSpecifier } from "#veryfront/transforms/shared/package-specifier.ts";
+import {
+  parseBarePackageSpecifier,
+  SERVER_MARKER,
+} from "#veryfront/transforms/shared/package-specifier.ts";
 import {
   describeServerExternalBrowserViolation,
   getConfiguredServerExternalPackage,
@@ -172,7 +175,6 @@ function getProjectFsPluginPath(args: OnLoadArgs): string | null {
 async function hasServerOnlyMarker(source: string, filePath: string): Promise<boolean> {
   const parser = tryResolve<CodeParser>("CodeParser");
   if (!parser) throw new Error("Browser dependency could not be safely analyzed");
-  const marker = /^(?:npm:)?server-only(?:@[^/]*)?$/;
   let found = false;
   const ast = await parser.parse({ code: source, filePath });
   const templateString = (node: ASTNode, depth: number): string | undefined => {
@@ -215,7 +217,7 @@ async function hasServerOnlyMarker(source: string, filePath: string): Promise<bo
   };
   const inspectSpecifier = (source: unknown) => {
     const value = staticString(source);
-    if (value !== undefined && marker.test(value)) found = true;
+    if (value !== undefined && SERVER_MARKER.test(value)) found = true;
   };
   const inspect = ({ node }: NodePath) => {
     // A type-only declaration is erased from the bundle and never loads the module.
@@ -241,7 +243,7 @@ async function hasServerOnlyMarker(source: string, filePath: string): Promise<bo
     },
   });
   const required = await findStaticCommonJsBrowserImports(source, filePath);
-  return found || required.some((name) => marker.test(name));
+  return found || required.some((name) => SERVER_MARKER.test(name));
 }
 
 /** Create relative file system plugin for resolving imports via adapter's fs */
