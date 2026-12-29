@@ -567,7 +567,7 @@ export function applyHeadToDocument(
   const metadataTags = generateSelectedHeadTags(metadata, title, (descriptor) => {
     const keys = descriptorKeys(descriptor);
     return !keys.some((key) => headKeys.has(key) || keepsAuthored(key));
-  }, nonce);
+  }, options.followsFrameworkHead ? nonce : undefined);
   const { scripts, other } = buildHeadElementTags(head, nonce);
   const isReplaced = (key: string | undefined, index: number) =>
     options.followsFrameworkHead === true && key !== undefined &&

@@ -267,8 +267,9 @@ export function findOverriddenLayoutTags(
  * page replaced, React's tag takes the page's value and the server's copy
  * goes, so the page's value still wins and appears once. When an inner
  * layout's tag replaced it, React adds that one too, so React's copy of the
- * outer tag loses its attributes and has no effect. The script has to be
- * the last element of the head.
+ * outer tag loses its attributes and has no effect. So does a layout tag that
+ * React adds when it already uses a tag with the page's value. The script has
+ * to be the last element of the head.
  */
 export function buildLayoutHeadScript(
   layout: LayoutDocument,
@@ -283,16 +284,18 @@ export function buildLayoutHeadScript(
   function plain(e){var c=e.cloneNode(true);c.removeAttribute("${HEAD_SHELL_PROVENANCE_ATTRIBUTE}");c.removeAttribute("nonce");c.removeAttribute("itemprop");return c}
   function usedByReact(e){return Object.keys(e).some(function(key){return key.indexOf("__react")===0})}
   function make(tag,attributes){var e=document.createElement(tag);attributes.forEach(function(a){e.setAttribute(a[0],a[1])});return e}
+  function clear(node){[].slice.call(node.attributes).forEach(function(a){node.removeAttribute(a.name)})}
   function takeWinner(node){
-    overridden.forEach(function(o){
-      if(node.tagName.toLowerCase()!==o.tagName||!plain(node).isEqualNode(make(o.tagName,o.layout)))return;
-      if(o.replacedByLayout){[].slice.call(node.attributes).forEach(function(a){node.removeAttribute(a.name)});return}
-      var winner=make(o.tagName,o.winner),server=own.filter(function(e){return !usedByReact(e)&&e.tagName===node.tagName&&plain(e).isEqualNode(winner)})[0];
-      if(!server)return;
-      [].slice.call(node.attributes).forEach(function(a){node.removeAttribute(a.name)});
-      o.winner.forEach(function(a){node.setAttribute(a[0],a[1])});
-      server.remove();own=own.filter(function(e){return e!==server});
-    });
+    var o=overridden.filter(function(o){return node.tagName.toLowerCase()===o.tagName&&plain(node).isEqualNode(make(o.tagName,o.layout))})[0];
+    if(!o)return;
+    if(o.replacedByLayout)return clear(node);
+    var winner=make(o.tagName,o.winner),copies=[].filter.call(head.children,function(e){return e!==node&&plain(e).isEqualNode(winner)});
+    if(copies.some(usedByReact))return clear(node);
+    var server=copies.filter(function(e){return own.indexOf(e)>=0})[0];
+    if(!server)return;
+    clear(node);
+    o.winner.forEach(function(a){node.setAttribute(a[0],a[1])});
+    server.remove();own=own.filter(function(e){return e!==server});
   }
   function added(node){
     if(!/^(TITLE|META|LINK|STYLE)$/.test(node.tagName)||node.rel==="stylesheet"||own.indexOf(node)>=0)return;

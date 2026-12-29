@@ -188,6 +188,54 @@ describe("the head of a layout that also runs in the browser", () => {
     assertEquals(canonicals.map((link) => link.getAttribute("href")), ["/inner"]);
   });
 
+  describe("when two layouts declare a tag that the page replaced", () => {
+    const attributes = (href: string) => [["rel", "canonical"], ["href", href]] as const;
+    const link = (key: string, href: string) =>
+      React.createElement("link", { key, rel: "canonical", href });
+    const cases = [
+      {
+        name: "and the page has the outer layout's value",
+        page: "/outer",
+        overridden: [
+          { tagName: "link", layout: attributes("/inner"), winner: attributes("/outer") },
+          {
+            tagName: "link",
+            layout: attributes("/outer"),
+            winner: attributes("/outer"),
+            replacedByLayout: true,
+          },
+        ],
+        tags: [link("outer", "/outer"), link("inner", "/inner")],
+      },
+      {
+        name: "and both layouts have the same value",
+        page: "/page",
+        overridden: [
+          { tagName: "link", layout: attributes("/layout"), winner: attributes("/page") },
+        ],
+        tags: [link("outer", "/layout"), link("inner", "/layout")],
+      },
+    ] as const;
+
+    for (const { name, page, overridden, tags } of cases) {
+      for (const mode of ["render", "hydrate"] as const) {
+        it(`keeps the page's value once ${name} (${mode})`, async () => {
+          await stop();
+          await start(
+            `<title>Page</title><link rel="canonical" href="${page}" ` +
+              `${HEAD_SHELL_PROVENANCE_ATTRIBUTE}="true">`,
+            overridden,
+          );
+          const tree = [TAGS[0], ...tags];
+          await (mode === "render" ? render(tree) : hydrate(tree));
+
+          const canonicals = dom.window.document.head.querySelectorAll("link[rel], link[href]");
+          assertEquals([...canonicals].map((node) => node.getAttribute("href")), [page]);
+        });
+      }
+    }
+  });
+
   it("keeps a tag that React already uses", async () => {
     const { document } = dom.window;
     Object.assign(document.querySelector("meta")!, { __reactFiber$a: {} });
