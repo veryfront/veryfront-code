@@ -191,7 +191,7 @@ describe("veryfront env list", () => {
           } else {
             assertEquals(output.stdout, [
               "staging  env-2  no active deployment",
-              "production  env-1  app.example.test  release release-1",
+              "production  env-1  app.example.test  release release-1  shop.example.test, custom.example.test",
             ]);
           }
         } finally {
