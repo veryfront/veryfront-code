@@ -7,6 +7,7 @@
  * @module module-system/react-loader/ssr-module-loader/import-rewriter
  */
 
+import { sourceModulePath } from "#veryfront/transforms/import-rewriter/url-builder.ts";
 import { replaceSpecifiers } from "#veryfront/transforms/esm/lexer.ts";
 
 const reflectApply = Reflect.apply;
@@ -68,6 +69,7 @@ export async function rewriteCrossProjectImport(
   const replacements = new mapConstructor<string, string>();
   setMapValue(replacements, specifier, replacement);
   setMapValue(replacements, jsSpecifier, replacement);
+  setMapValue(replacements, sourceModulePath(specifier), replacement);
 
   return await replaceSpecifiers(
     transformed,
@@ -155,6 +157,9 @@ function buildAliasImportPatterns(specifier: string, fromRelativeDir: string): s
     : `${aliasPath}.js`;
   const patterns = [
     specifier,
+    `${relativePrefix}${sourceModulePath(aliasPath)}`,
+    `/_vf_modules/${sourceModulePath(aliasPath)}`,
+    `_vf_modules/${sourceModulePath(aliasPath)}`,
     `${relativePrefix}${compiledAliasPath}`,
     `/_vf_modules/${compiledAliasPath}`,
     `_vf_modules/${compiledAliasPath}`,
@@ -176,12 +181,12 @@ function buildAbsoluteImportPatterns(
   const depFile = substringString(depRelativePath, lastSlash + 1);
 
   const relativePath = computeRelativePath(fromRelativeDir, depDir, depFile);
-  return [toJsExtension(relativePath)];
+  return [sourceModulePath(relativePath), toJsExtension(relativePath)];
 }
 
 function buildRelativeImportPatterns(specifier: string): string[] {
   const jsPath = toJsExtension(specifier);
-  const patterns = [jsPath];
+  const patterns = [sourceModulePath(specifier), jsPath];
 
   if (!(reflectApply(stringEndsWith, jsPath, [".js"]) as boolean)) {
     patterns[patterns.length] = `${jsPath}.js`;

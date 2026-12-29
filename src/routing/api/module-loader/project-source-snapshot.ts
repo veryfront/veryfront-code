@@ -328,10 +328,9 @@ export async function createProjectSourceSnapshot(
       ) {
         const authorized = await resolveAuthorizedReadPath(candidate, roots);
         try {
-          const exact = await reader.readUtf8(
-            authorized,
-            MAX_WORKER_MODULE_SOURCE_BYTES,
-            "Project source",
+          const exact = await recordFailure(
+            () => reader.readUtf8(authorized, MAX_WORKER_MODULE_SOURCE_BYTES, "Project source"),
+            (error) => error instanceof TypeError && error.message.startsWith("Project source"),
           );
           if (exact.content === original) return candidate;
         } catch (error) {

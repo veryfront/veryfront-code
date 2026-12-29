@@ -15,6 +15,8 @@ import {
   parseEsmShUrl,
 } from "#veryfront/transforms/shared/esm-sh-specifier.ts";
 
+import { splitSpecifierSuffix } from "../shared/specifier-suffix.ts";
+
 export { isEsmShUrl, type ParsedEsmShUrl, parseEsmShUrl };
 
 /**
@@ -453,6 +455,19 @@ export function buildCrossProjectUrl(
 export function buildVeryfrontModuleUrl(path: string): string {
   const normalizedPath = path.replace(/\.(tsx?|jsx)$/, ".js");
   return `/_vf_modules/_veryfront/${normalizedPath}`;
+}
+
+const sourceEnding = /\.(tsx?|jsx|mjs|mdx)$/;
+const matchSourceEnding = sourceEnding.exec.bind(sourceEnding);
+
+/**
+ * Preserve explicit source endings before the JavaScript transport suffix.
+ * Authored .js imports retain TypeScript's conventional .js-to-.ts lookup.
+ * Client-boundary references use their known filename, including .js, directly.
+ */
+export function sourceModulePath(specifier: string): string {
+  const { path, suffix } = splitSpecifierSuffix(specifier);
+  return matchSourceEnding(path) ? `${path}.js${suffix}` : specifier;
 }
 
 /**

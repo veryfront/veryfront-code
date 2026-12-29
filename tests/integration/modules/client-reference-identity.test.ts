@@ -17,6 +17,10 @@ import { REACT_DEFAULT_VERSION } from "#veryfront/utils/constants/cdn.ts";
 import { buildRelease, registerBuildExtensions } from "./page-module-imports.test-helpers.ts";
 import { serveModule } from "#veryfront/modules/server/module-server.ts";
 
+import { aliasStrategy } from "#veryfront/transforms/import-rewriter/strategies/alias-strategy.ts";
+import { relativeStrategy } from "#veryfront/transforms/import-rewriter/strategies/relative-strategy.ts";
+import { rewriteWithImportRewriteCore } from "#veryfront/transforms/import-rewriter/core.ts";
+
 for (const extension of ["ts", "tsx", "js", "jsx", "mjs"]) {
   it(`retains the client reference source ending: ${extension}`, async () => {
     const source = await registerClientExports(
@@ -83,6 +87,33 @@ for (const [clientExt, siblingExt] of [["ts", "tsx"], ["js", "jsx"]]) {
         );
         assertEquals(response.status, 200);
         assertStringIncludes(body, "client-marker");
+        // Imports authored inside client modules must name the same exact file.
+        for (const specifier of [`./counter.${clientExt}`, `@/components/counter.${clientExt}`]) {
+          const rewritten = await rewriteWithImportRewriteCore({
+            code: `import { Counter } from "${specifier}";`,
+            strategies: [aliasStrategy, relativeStrategy],
+            context: {
+              filePath: `${projectDir}/components/parent.tsx`,
+              projectDir,
+              projectId: "test",
+              target: "browser",
+              dev: true,
+              reactVersion: REACT_DEFAULT_VERSION,
+              moduleServerUrl: "/_vf_modules",
+            },
+          });
+          const childAddress = /\/_vf_modules\/[^";]+/.exec(rewritten)![0];
+          const child = await serveModule(new Request(`http://localhost:3000${childAddress}`), {
+            projectId: "test",
+            projectDir,
+            adapter: denoAdapter,
+            ...runtime,
+          });
+          assertEquals(child.status, clientExt === "js" ? 404 : 200);
+          const childBody = await child.text();
+          if (clientExt !== "js") assertStringIncludes(childBody, "client-marker");
+          assertEquals(childBody.includes("sibling-marker"), false);
+        }
         const legacy = await serveModule(
           new Request("http://localhost:3000/_vf_modules/components/counter.js"),
           {

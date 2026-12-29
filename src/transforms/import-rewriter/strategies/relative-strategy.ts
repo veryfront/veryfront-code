@@ -8,7 +8,7 @@ import {
   appendDependencyPinningKey,
   appendDependencyPinningPathKey,
   buildModuleServerUrl,
-  normalizeExtension,
+  sourceModulePath,
 } from "../url-builder.ts";
 import { getProjectRelativePath } from "../project-paths.ts";
 
@@ -23,9 +23,7 @@ export class RelativeStrategy implements ImportRewriteStrategy {
   rewrite(info: ImportSpecifierInfo, ctx: RewriteContext): RewriteResult {
     const { specifier } = info;
 
-    const rewrittenSpecifier = /\.(tsx?|jsx)$/.test(specifier)
-      ? normalizeExtension(specifier)
-      : specifier;
+    const rewrittenSpecifier = sourceModulePath(specifier);
 
     // For both SSR and browser: if moduleServerUrl is available, resolve to module server URL.
     // This is critical for compiled Deno binaries where framework files are served via module server.
@@ -50,7 +48,7 @@ export class RelativeStrategy implements ImportRewriteStrategy {
       };
     }
 
-    if (/\.(tsx?|jsx|mdx)$/.test(specifier)) {
+    if (rewrittenSpecifier !== specifier) {
       return { specifier: rewrittenSpecifier };
     }
 

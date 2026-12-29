@@ -1945,7 +1945,13 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
     assertEquals(response.status, 200);
     const text = await response.text();
     assertEquals(text.includes("#deno-config"), false);
-    assertEquals(text.includes("./version-constant.js"), true);
+    assertEquals(text.includes("./version-constant.ts.js"), true);
+    const child = await serve(
+      new Request(
+        "http://localhost:3000/_vf_modules/_veryfront/utils/version-constant.ts.js",
+      ),
+    );
+    assertEquals(child.status, 200);
     assertEquals(/with\s*\{\s*type\s*:\s*["']json["']\s*\}/.test(text), false);
   });
 

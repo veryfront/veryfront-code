@@ -53,6 +53,21 @@ describe("rewriteCrossProjectImport", () => {
 });
 
 describe("rewriteLocalImports", () => {
+  it("maps exact source transport addresses to their materialized files", async () => {
+    for (const specifier of ["./helper.tsx", "@/lib/helper.tsx", "/project/lib/helper.tsx"]) {
+      let address = "./helper.tsx.js";
+      if (specifier.startsWith("@/")) address = "/_vf_modules/lib/helper.tsx.js";
+      if (specifier.startsWith("/project/")) address = "../lib/helper.tsx.js";
+      const result = await rewriteLocalImports(
+        `import { value } from "${address}";`,
+        new Map([[specifier, "/cache/exact.mjs"]]),
+        "/project/pages/page.tsx",
+        "/project",
+      );
+      assertEquals(result, 'import { value } from "file:///cache/exact.mjs";');
+    }
+  });
+
   const projectDir = "/project";
 
   it("returns unchanged code when map is empty", async () => {

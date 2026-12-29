@@ -16,6 +16,22 @@ function snapshotOf(readFile: (path: string) => Promise<string>) {
 }
 
 describe("routing/api/module-loader/project-source-snapshot", () => {
+  it("records transient identity reads but excludes invalid contents", async () => {
+    for (const contentFailure of [false, true]) {
+      const snapshot = await createProjectSourceSnapshot(PROJECT_DIR, {
+        fs: {
+          readFile: () => Promise.resolve("export const value = 1;"),
+          readFileBytesWithinLimit: () =>
+            Promise.reject(
+              contentFailure ? new RangeError("too large") : new TypeError("fetch failed"),
+            ),
+        },
+      } as unknown as RuntimeAdapter);
+      await assertRejects(() => snapshot.locate(`${PROJECT_DIR}/virtual-entry.js`));
+      assertEquals(snapshot.hasFailedRead(), !contentFailure);
+    }
+  });
+
   it("tells a failed read from a path that has no such file", async () => {
     const files = createFileSystem();
     const local = await snapshotOf((path) => files.readTextFile(path));

@@ -29,6 +29,29 @@ function makeInfo(specifier: string): ImportSpecifierInfo {
 }
 
 describe("AliasStrategy", () => {
+  it("keeps query and fragment after the transport suffix", () => {
+    const result = aliasStrategy.rewrite(
+      makeInfo("@/helper.tsx?raw#part"),
+      makeCtx({ moduleServerUrl: "/_vf_modules" }),
+    );
+    assertEquals(result.specifier, "/_vf_modules/helper.tsx.js?raw#part");
+  });
+
+  it("retains every authored source ending across alias transports", () => {
+    for (const target of ["browser", "ssr"] as const) {
+      for (const moduleServerUrl of [undefined, "/_vf_modules"]) {
+        for (const extension of ["ts", "tsx", "jsx", "mjs"]) {
+          const result = aliasStrategy.rewrite(
+            makeInfo(`@/helper.${extension}`),
+            makeCtx({ target, moduleServerUrl }),
+          );
+          const prefix = target === "ssr" || moduleServerUrl ? "/_vf_modules/" : "../";
+          assertEquals(result.specifier, `${prefix}helper.${extension}.js`);
+        }
+      }
+    }
+  });
+
   describe("matches", () => {
     it("should match @/ imports", () => {
       assertEquals(aliasStrategy.matches("@/components/Button", makeCtx()), true);
@@ -101,7 +124,7 @@ describe("AliasStrategy", () => {
         makeInfo("@/lib/data.tsx"),
         makeCtx({ target: "ssr", filePath: "/project/pages/index.tsx" }),
       );
-      assertEquals(result.specifier, "/_vf_modules/lib/data.js");
+      assertEquals(result.specifier, "/_vf_modules/lib/data.tsx.js");
     });
 
     describe("moduleServerUrl path", () => {
@@ -207,13 +230,11 @@ describe("AliasStrategy", () => {
       });
 
       it("should rewrite an explicit .ts extension to .js", () => {
-        // A browser cannot execute a module served as application/typescript, so
-        // source extensions must never survive into an emitted specifier.
         const result = aliasStrategy.rewrite(
           makeInfo("@/lib/constants.ts"),
           makeCtx({ filePath: "/project/pages/test/b-ts-ext-lib.tsx" }),
         );
-        assertEquals(result.specifier, "../../lib/constants.js");
+        assertEquals(result.specifier, "../../lib/constants.ts.js");
       });
 
       it("should rewrite an explicit .tsx extension to .js", () => {
@@ -221,13 +242,10 @@ describe("AliasStrategy", () => {
           makeInfo("@/components/Badge.tsx"),
           makeCtx({ filePath: "/project/pages/test/c-tsx-ext-component.tsx" }),
         );
-        assertEquals(result.specifier, "../../components/Badge.js");
+        assertEquals(result.specifier, "../../components/Badge.tsx.js");
       });
 
-      // Guard, not a regression: `jsx?` in the extension guard has always
-      // matched a bare `.js`, so this has never produced `.js.js`. The test
-      // holds that behaviour in place.
-      it("should leave an explicit .js extension alone", () => {
+      it("retains an explicit .js filename", () => {
         const result = aliasStrategy.rewrite(
           makeInfo("@/lib/legacy.js"),
           makeCtx({ filePath: "/project/pages/index.tsx" }),
@@ -246,7 +264,7 @@ describe("AliasStrategy", () => {
 
         assertEquals(
           result.specifier,
-          "../lib/child.js",
+          "../lib/child.ts.js",
         );
       });
     });
@@ -257,7 +275,7 @@ describe("AliasStrategy", () => {
           makeInfo("@/lib/constants.ts"),
           makeCtx({ moduleServerUrl: "/_vf_modules" }),
         );
-        assertEquals(result.specifier, "/_vf_modules/lib/constants.js");
+        assertEquals(result.specifier, "/_vf_modules/lib/constants.ts.js");
       });
 
       it("should rewrite .tsx to .js for ssr", () => {
@@ -270,7 +288,7 @@ describe("AliasStrategy", () => {
         );
         // The SSR adapter appends the snapshot together with its other query
         // params, so this intermediate path must remain query-free.
-        assertEquals(result.specifier, "/_vf_modules/components/Badge.js");
+        assertEquals(result.specifier, "/_vf_modules/components/Badge.tsx.js");
       });
     });
 
