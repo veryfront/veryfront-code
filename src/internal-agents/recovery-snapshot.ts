@@ -41,6 +41,10 @@ import {
 } from "#veryfront/agent/runtime/provider-replay.ts";
 import { getToolCallAdmissionReceiptSchema } from "#veryfront/runtime/tool-call-admission-receipt.ts";
 import { getRecoveryAdmissionSchema } from "./recovery-admission-schema.ts";
+import { getNativeRecoverySourceSchema } from "./native-recovery-source.ts";
+import { getNativePhysicalBindingSchema } from "./native-installation-boot.ts";
+import { getRecoveryGenerationSchema } from "./recovery-admission-schema.ts";
+import { getDurableRunIdentitySchema } from "./durable-run-home-schema.ts";
 import { snapshotDurableValue } from "./durable-run-home-schema.ts";
 
 const getSnapshotBindingSchema = defineSchema(() =>
@@ -100,8 +104,48 @@ export const getRecoverySnapshotSchema = defineSchema((v) =>
     toolBoundaries: v.array(getToolBoundarySchema()).max(1_000),
   }).strict()
 );
+/** Native snapshots retain their execution source and physical custody without a release alias. */
+export const getNativeRecoverySnapshotSchema = defineSchema((v) =>
+  getRecoverySnapshotSchema().omit({ version: true, binding: true }).extend({
+    version: v.literal(2),
+    binding: v.object({
+      identity: getDurableRunIdentitySchema(),
+      generation: getRecoveryGenerationSchema(),
+      source: getNativeRecoverySourceSchema(),
+      physicalBinding: getNativePhysicalBindingSchema(),
+    }).strict().refine(
+      (binding) =>
+        binding.identity.projectId === binding.source.projectId &&
+        binding.identity.projectId === binding.physicalBinding.projectId &&
+        binding.identity.sourceHash === binding.source.manifestHash,
+      "Native snapshot source does not match its durable identity",
+    ),
+  }).strict()
+);
+export type NativeRecoverySnapshot = InferSchema<
+  ReturnType<typeof getNativeRecoverySnapshotSchema>
+>;
+
+/** Data validation only; this parser never grants boot, generation or execution authority. */
+export function parseNativeRecoverySnapshot(value: unknown): NativeRecoverySnapshot {
+  const data = getNativeRecoverySnapshotSchema().parse(snapshotDurableValue(value));
+  const temporary = getNativeRecoverySnapshotSchema().parse(snapshotDurableValue(data));
+  return validateSnapshotData(data, temporary);
+}
+
 export type RecoverySnapshot = InferSchema<ReturnType<typeof getRecoverySnapshotSchema>>;
 export type RecoverySnapshotBinding = RecoverySnapshot["binding"];
+export type ExecutionRecoverySnapshot = RecoverySnapshot | NativeRecoverySnapshot;
+
+/** Select an explicit wire version; no native-to-release conversion is permitted. */
+export function parseExecutionRecoverySnapshot(value: unknown): ExecutionRecoverySnapshot {
+  const data = snapshotDurableValue(value);
+  if (typeof data === "object" && data !== null && "version" in data && data.version === 2) {
+    return parseNativeRecoverySnapshot(data);
+  }
+  return parseRecoverySnapshot(data);
+}
+
 const invalid = () => new Error("Recovery snapshot is inconsistent or unsafe to restore");
 
 /** Data validation only. Disk records, admission receipts and annotations cannot authorize effects. */
@@ -110,6 +154,13 @@ export function parseRecoverySnapshot(value: unknown): RecoverySnapshot {
   // Provider correlation uses private message metadata while validating. Keep
   // those temporary message identities separate from the public parser result.
   const snapshot = getRecoverySnapshotSchema().parse(snapshotDurableValue(dataOnlySnapshot));
+  return validateSnapshotData(dataOnlySnapshot, snapshot);
+}
+
+type SnapshotData = Omit<RecoverySnapshot, "version" | "binding"> & {
+  binding: { identity: RecoverySnapshot["binding"]["identity"] };
+};
+function validateSnapshotData<T extends SnapshotData>(dataOnlySnapshot: T, snapshot: T): T {
   const { identity } = snapshot.binding;
   if (
     createPrivateSet(snapshot.toolExposureCheckpoint.loadedToolNames).size !==
@@ -515,6 +566,20 @@ export function validateRecoverySnapshotForRestore(
   const snapshot = parseRecoverySnapshot(value);
   const expected = getSnapshotBindingSchema().parse(expectedBinding);
   if (!isDeepStrictEqual(snapshot.binding, expected)) throw invalid();
+  return validateSnapshotRestorability(snapshot);
+}
+
+/** Native binding remains exact; predecessor generation selection belongs to the owner. */
+export function validateNativeRecoverySnapshotForRestore(
+  value: unknown,
+  expectedBinding: NativeRecoverySnapshot["binding"],
+): NativeRecoverySnapshot {
+  const snapshot = parseNativeRecoverySnapshot(value);
+  if (!isDeepStrictEqual(snapshot.binding, expectedBinding)) throw invalid();
+  return validateSnapshotRestorability(snapshot);
+}
+
+function validateSnapshotRestorability<T extends ExecutionRecoverySnapshot>(snapshot: T): T {
   if (
     somePrivateArray(snapshot.toolBoundaries, (boundary) => boundary.kind === "admitted-intent")
   ) {

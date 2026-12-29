@@ -34,7 +34,16 @@ import type { HandlerContext } from "#veryfront/types";
 import { serverLogger } from "#veryfront/utils";
 import { HTTP_INTERNAL_SERVER_ERROR } from "#veryfront/utils/constants/index.ts";
 
+import {
+  getNativeRecoveryAdmissionSchema,
+  type NativeRecoveryAdmission,
+} from "./native-recovery-admission-schema.ts";
 import { getRecoveryAdmissionSchema, type RecoveryAdmission } from "./recovery-admission-schema.ts";
+
+import {
+  getNativeRecoverySourceSchema,
+  type NativeRecoverySource,
+} from "./native-recovery-source.ts";
 
 const CONTROL_PLANE_JWS_HEADER = "x-veryfront-control-plane-jws";
 const MAX_CONTROL_PLANE_SIGNATURE_AGE_SECONDS = 60;
@@ -79,7 +88,29 @@ const verifiedPlatformGrants = createPrivateWeakStore<
   >
 >();
 
+const verifiedNativeRecoveryGrants = createPrivateWeakStore<object, NativeRecoveryAdmission>();
+
+/** Signed data only. Protected boot and live ownership are still required before recovery. */
+export function getVerifiedControlPlaneNativeRecoveryAdmission(
+  claims: VerifiedControlPlaneRequestClaims,
+): NativeRecoveryAdmission | undefined {
+  const grant = verifiedNativeRecoveryGrants.get(claims);
+  if (grant && grant.expiresAt <= DateNow()) throw new Error("Native recovery admission expired");
+  return grant;
+}
+
 const verifiedRecoveryGrants = createPrivateWeakStore<object, RecoveryAdmission>();
+const verifiedNativeSources = createPrivateWeakStore<object, {
+  source: Readonly<NativeRecoverySource>;
+  expiresAt: number;
+}>();
+
+/** A source seal is readable only from the original exact-body operator-verified claims. */
+export function getVerifiedNativeExecutionSource(claims: VerifiedControlPlaneRequestClaims) {
+  const grant = verifiedNativeSources.get(claims);
+  if (grant && grant.expiresAt <= DateNow() / 1000) throw new Error("Native source grant expired");
+  return grant?.source;
+}
 
 /** Only an exact-body signature from the operator boot key can carry recovery authority. */
 export function getVerifiedControlPlaneRecoveryAdmission(
@@ -372,6 +403,72 @@ export async function verifyControlPlaneRequest(
     // loading. Legacy transport/cache compatibility deliberately stays separate.
     const pinnedKey = getHostBootEnv("CHANNEL_DISPATCH_SIGNING_PUBLIC_KEY");
     const body = readControlPlaneBody(rawBody);
+    if (body && ObjectHasOwn(body, "nativeExecutionSource")) {
+      requirePinnedRecoveryKey(pinnedKey);
+      if (
+        requestMethod !== "POST" || !requestPath.endsWith("/execute") ||
+        !ObjectHasOwn(body, "detachedExecution")
+      ) {
+        throw new Error("Native source requires detached execute ingress");
+      }
+      await verifyControlPlaneJws(controlPlaneJws, rawBody, {
+        ...verificationOptions,
+        publicKeyPem: pinnedKey,
+      });
+      const source = getNativeRecoverySourceSchema().parse(
+        readOwnDataProperty(body, "nativeExecutionSource", "Native execution source"),
+      );
+      const run = readOwnDataProperty(body, "run", "Native execution source");
+      const project = readOwnDataProperty(run, "project", "Native execution source");
+      if (
+        source.projectId !== claims.project_id ||
+        readOwnDataProperty(project, "projectId", "Native execution source") !== source.projectId ||
+        readOwnDataProperty(run, "runId", "Native execution source") !== claims.sub
+      ) {
+        throw new Error("Native source grant scope is invalid");
+      }
+      verifiedNativeSources.set(
+        verifiedClaims,
+        ObjectFreeze({
+          source: ObjectFreeze(source),
+          expiresAt: claims.exp,
+        }),
+      );
+    }
+
+    if (body && ObjectHasOwn(body, "nativeRecoveryAdmission")) {
+      requirePinnedRecoveryKey(pinnedKey);
+      if (
+        requestMethod !== "POST" || !requestPath.endsWith("/execute") ||
+        !ObjectHasOwn(body, "detachedExecution") || ObjectHasOwn(body, "managedRecoveryAdmission")
+      ) throw new Error("Native recovery requires exclusive detached execute ingress");
+      await verifyControlPlaneJws(controlPlaneJws, rawBody, {
+        ...verificationOptions,
+        publicKeyPem: pinnedKey,
+      });
+      const admission = getNativeRecoveryAdmissionSchema().parse(
+        readOwnDataProperty(body, "nativeRecoveryAdmission", "Native recovery admission"),
+      );
+      const source = verifiedNativeSources.get(verifiedClaims)?.source;
+      if (
+        admission.identity.publicRunId !== claims.sub ||
+        admission.identity.projectId !== claims.project_id ||
+        admission.expiresAt > claims.exp * 1000 || admission.expiresAt <= DateNow() ||
+        (source && (
+          source.executionSnapshotId !== admission.source.executionSnapshotId ||
+          source.manifestHash !== admission.source.manifestHash ||
+          source.manifestVersion !== admission.source.manifestVersion ||
+          source.fileCount !== admission.source.fileCount ||
+          source.totalBytes !== admission.source.totalBytes
+        ))
+      ) throw new Error("Native recovery admission scope is invalid");
+      ObjectFreeze(admission.identity);
+      ObjectFreeze(admission.generation);
+      ObjectFreeze(admission.source);
+      ObjectFreeze(admission.physicalBinding);
+      verifiedNativeRecoveryGrants.set(verifiedClaims, ObjectFreeze(admission));
+    }
+
     if (body && ObjectHasOwn(body, "managedRecoveryAdmission")) {
       // A recovery request may never fall back to ordinary execution authority.
       requirePinnedRecoveryKey(pinnedKey);
@@ -487,6 +584,7 @@ export async function verifyControlPlaneRequest(
 }
 
 interface ExecuteIngressReceipt {
+  readonly kind: "project" | "agent";
   readonly rawBody: string;
   readonly claims: VerifiedControlPlaneRequestClaims;
   readonly projectSlug: string;
@@ -549,15 +647,27 @@ export async function prepareControlPlaneExecuteIngress(
       throw new ControlPlaneRequestError(400, "Unsupported schema snapshot protocol");
     }
   }
+  const agentRun = body && readOwnDataProperty(body, "run", "Agent run", false);
+  const isAgent = typeof agentRun === "object" && agentRun !== null && !ArrayIsArray(agentRun);
+  const project = isAgent
+    ? readOwnDataProperty(agentRun, "project", "Agent project", false)
+    : undefined;
+  const projectId = isAgent && typeof project === "object" && project !== null
+    ? readOwnDataProperty(project, "projectId", "Project", false)
+    : body && readOwnDataProperty(body, "projectId", "Project", false);
+  const bodyRunId = isAgent
+    ? readOwnDataProperty(agentRun, "runId", "Run", false)
+    : body && readOwnDataProperty(body, "runId", "Run", false);
   if (
-    !body || readOwnDataProperty(body, "projectId", "Project", false) !== ctx.projectId ||
-    readOwnDataProperty(body, "runId", "Run", false) !== runId
+    !body || projectId !== ctx.projectId || bodyRunId !== runId ||
+    (isAgent && ObjectHasOwn(body, "kind"))
   ) {
     throw new ControlPlaneRequestError(401, "Invalid control-plane signature");
   }
   executeIngressReceipts.set(
     req,
     ObjectFreeze({
+      kind: isAgent ? "agent" : "project",
       rawBody,
       claims,
       projectSlug: ctx.projectSlug,
@@ -565,6 +675,11 @@ export async function prepareControlPlaneExecuteIngress(
       runId,
     }),
   );
+}
+
+/** Route only from the private pre-configuration receipt; this exposes no authority. */
+export function getControlPlaneExecuteIngressKind(req: Request): "agent" | "project" | undefined {
+  return executeIngressReceipts.get(req)?.kind;
 }
 
 /** Consume once on the identical Request and routed identity; never refresh signature time. */

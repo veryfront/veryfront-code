@@ -3,7 +3,13 @@ import {
   selectRunEventAppendEndpoint,
 } from "#veryfront/runtime/embedding-model-call-context.ts";
 import { readModelCallCaptureWireReceipt } from "#veryfront/runtime/model-call-capture-receipt.ts";
-import { chainPrivatePromise } from "#veryfront/security/private-promise.ts";
+import { createNativeExecutionSourceReader } from "./native-execution-source-http.ts";
+import { isDeepStrictEqual } from "node:util";
+import {
+  getNativeRecoveryOwnershipReceiptSchema,
+  type NativeRecoveryAdmission,
+} from "./native-recovery-admission-schema.ts";
+import { readBoundedJson } from "./recovery-http-response.ts";
 import {
   bindHostedToolCallAdmissionWriter,
   createHostedRunEventWriterCapability,
@@ -12,18 +18,14 @@ import {
   type AdmitExecutorToolCall,
   bindToolCallAdmissionOwner,
 } from "#veryfront/runtime/tool-call-admission-dispatch.ts";
-import { mapPrivateArray, pushPrivateArray } from "#veryfront/security/private-array.ts";
-import {
-  privateByteLength,
-  PrivateUint8Array,
-  setPrivateBytes,
-} from "#veryfront/security/private-bytes.ts";
-import { createPrivateTextDecoder } from "#veryfront/security/private-text.ts";
+import { mapPrivateArray } from "#veryfront/security/private-array.ts";
 import { privateJsonStringify } from "#veryfront/security/private-json.ts";
 import { isPrivateConversationRunEvent } from "#veryfront/agent/conversation/private-run-event.ts";
-import { readRecoveryAppendAcknowledgement } from "./recovery-append-acknowledgement.ts";
+import {
+  isRecoveryAppendAcknowledgementLoss,
+  readRecoveryAppendAcknowledgement,
+} from "./recovery-append-acknowledgement.ts";
 import type { RecoveryEventAppend } from "./managed-recovery-writer.ts";
-import { cancelPrivateStream, getPrivateStreamReader } from "#veryfront/security/private-stream.ts";
 import {
   assertNativeRequestProcessing,
   createNativeRequestInit,
@@ -32,6 +34,7 @@ import { createVeryfrontApiOriginBoundOutboundFetch } from "#veryfront/security/
 import { verifyNativeReleaseFiles } from "./verify-native-release-files.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import {
+  getVerifiedControlPlaneNativeRecoveryAdmission,
   getVerifiedControlPlaneRecoveryAdmission,
   type VerifiedControlPlaneRequestClaims,
 } from "./control-plane-auth.ts";
@@ -43,10 +46,6 @@ import { MAX_RECOVERY_SUFFIX_SINGLE_ENTRY_PAGE_BYTES } from "./recovery-suffix.t
 import { MAX_RECOVERY_SOURCE_RESPONSE_BYTES } from "./recovery-source-manifest.ts";
 
 const NativeURL = URL;
-const parseJson = JSON.parse;
-const apply = Reflect.apply;
-const responseBody = Object.getOwnPropertyDescriptor(Response.prototype, "body")!.get!;
-const responseOk = Object.getOwnPropertyDescriptor(Response.prototype, "ok")!.get!;
 const timeout = AbortSignal.timeout.bind(AbortSignal);
 const privateCredentials = createPrivateWeakStore<
   object,
@@ -55,9 +54,25 @@ const privateCredentials = createPrivateWeakStore<
     terminal: string;
     source: string;
     writer?: string;
-    admission: RecoveryAdmission;
+    admission: RecoveryAdmission | NativeRecoveryAdmission;
   }>
 >();
+function recoveryPath(
+  admission: RecoveryAdmission | NativeRecoveryAdmission,
+  resource: "ownership" | "events",
+): string {
+  const prefix = admission.version === 2 ? "native-recovery" : "recovery";
+  return `/runs/${admission.identity.canonicalRunId}/runtime/${prefix}-${resource}`;
+}
+
+const readOwnershipReceipt = (
+  admission: RecoveryAdmission | NativeRecoveryAdmission,
+  value: unknown,
+) =>
+  admission.version === 2
+    ? getNativeRecoveryOwnershipReceiptSchema().parse(value)
+    : getRecoveryOwnershipReceiptSchema().parse(value);
+
 const token = (value: unknown): value is string =>
   typeof value === "string" && value.length > 0 && value.length <= 16_384 &&
   /^[\x21-\x7e]+$/.test(value);
@@ -72,12 +87,14 @@ export function bindManagedRecoveryCredentials(
     writerToken?: string | null;
   },
 ): void {
-  const admission = getVerifiedControlPlaneRecoveryAdmission(claims);
+  const admission = getVerifiedControlPlaneNativeRecoveryAdmission(claims) ??
+    getVerifiedControlPlaneRecoveryAdmission(claims);
   if (!admission) return;
   const source = input.sourceAuthToken ?? input.authToken;
   if (
     !token(input.authToken) || !token(input.terminalToken) || !token(source) ||
-    (admission.identity.projectId !== admission.sourceBinding.projectId && !input.sourceAuthToken)
+    (admission.version === 1 &&
+      admission.identity.projectId !== admission.sourceBinding.projectId && !input.sourceAuthToken)
   ) {
     throw new Error("Managed recovery requires original paired and source credentials");
   }
@@ -94,37 +111,6 @@ export function bindManagedRecoveryCredentials(
   );
 }
 
-async function readBoundedJson(response: Response, maximum: number): Promise<unknown> {
-  const body: ReadableStream<Uint8Array> | null = apply(responseBody, response, []);
-  if (!apply(responseOk, response, []) || !body) {
-    if (body) await chainPrivatePromise(cancelPrivateStream(body), () => {}, () => {});
-    throw new Error("Managed recovery authority request failed");
-  }
-  const reader = getPrivateStreamReader(body);
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  try {
-    for (;;) {
-      const result = await reader.read();
-      if (result.done) break;
-      size += privateByteLength(result.value);
-      if (size > maximum) throw new Error("Managed recovery authority response exceeds its bound");
-      pushPrivateArray(chunks, result.value);
-    }
-    const bytes = new PrivateUint8Array(size);
-    let offset = 0;
-    for (let index = 0; index < chunks.length; index++) {
-      const chunk = chunks[index]!;
-      setPrivateBytes(bytes, chunk, offset);
-      offset += privateByteLength(chunk);
-    }
-    return parseJson(createPrivateTextDecoder("utf-8", { fatal: true }).decode(bytes));
-  } finally {
-    await chainPrivatePromise(reader.cancel(), () => {}, () => {});
-    reader.releaseLock();
-  }
-}
-
 /** Capture a host-configured origin and transport once, before project evaluation. */
 export function createManagedRecoveryHttpTransport(
   apiOrigin: string,
@@ -137,6 +123,7 @@ export function createManagedRecoveryHttpTransport(
   ) {
     throw new Error("Managed recovery requires a trusted HTTPS API origin");
   }
+  const nativeSourceReader = createNativeExecutionSourceReader(apiOrigin);
   const fetchCaptured = fetcher ?? createVeryfrontApiOriginBoundOutboundFetch(apiOrigin);
   const request = (path: string, headers: Record<string, string>) => {
     const init = createNativeRequestInit(undefined, {
@@ -155,6 +142,21 @@ export function createManagedRecoveryHttpTransport(
     return credentials;
   };
   return Object.freeze({
+    async readNativeSource(
+      claims: VerifiedControlPlaneRequestClaims,
+      assertCurrent: () => Promise<void>,
+    ) {
+      const credentials = credentialsFor(claims);
+      if (credentials.admission.version !== 2) {
+        throw new Error("Native source requires native admission");
+      }
+      return await nativeSourceReader({
+        claims,
+        authToken: credentials.invocation,
+        terminalToken: credentials.terminal,
+        assertCurrent,
+      });
+    },
     async readRecoverySuffixPage(
       claims: VerifiedControlPlaneRequestClaims,
       input: {
@@ -177,7 +179,7 @@ export function createManagedRecoveryHttpTransport(
       }
       return await readBoundedJson(
         await request(
-          `/runs/${credentials.admission.identity.canonicalRunId}/runtime/recovery-events` +
+          recoveryPath(credentials.admission, "events") +
             `?after_event_id=${input.afterEventId}&through_event_id=${input.throughEventId}&through_external_sequence=${input.throughExternalSequence}&limit=${input.limit}`,
           {
             authorization: `Bearer ${credentials.invocation}`,
@@ -220,10 +222,11 @@ export function createManagedRecoveryHttpTransport(
       const writer = credentials.writer;
       if (!token(writer)) throw new Error("Managed recovery original event writer is unavailable");
       const canonicalRunId = credentials.admission.identity.canonicalRunId;
-      const initial = getRecoveryOwnershipReceiptSchema().parse(
+      const initial = readOwnershipReceipt(
+        credentials.admission,
         await readBoundedJson(
           await request(
-            `/runs/${canonicalRunId}/runtime/recovery-ownership`,
+            recoveryPath(credentials.admission, "ownership"),
             {
               authorization: `Bearer ${credentials.invocation}`,
               "x-veryfront-run-terminal-token": credentials.terminal,
@@ -242,7 +245,11 @@ export function createManagedRecoveryHttpTransport(
         initial.generation.workerId !== admission.generation.workerId ||
         initial.generation.dispatchNonce !== admission.generation.dispatchNonce ||
         initial.generation.transportRecoveryAttempt !==
-          admission.generation.transportRecoveryAttempt
+          admission.generation.transportRecoveryAttempt ||
+        (admission.version === 2 && (
+          initial.version !== 2 || !isDeepStrictEqual(initial.source, admission.source) ||
+          !isDeepStrictEqual(initial.physicalBinding, admission.physicalBinding)
+        ))
       ) {
         throw new Error("Recovery event writer ownership receipt is foreign");
       }
@@ -273,29 +280,45 @@ export function createManagedRecoveryHttpTransport(
           undefined,
           1_048_576,
         );
-        const init = createNativeRequestInit(undefined, {
-          method: "POST",
-          redirect: "error",
-          signal: timeout(10_000),
-          cache: "no-store",
-          headers: {
-            authorization: `Bearer ${writer}`,
-            "content-type": "application/json",
-            "cache-control": "no-store",
-          },
-          body,
-        });
-        assertNativeRequestProcessing();
-        appendOutcomeUnknown = true;
-        const response = await fetchCaptured(
-          new NativeURL(`/runs/${canonicalRunId}/${appendEndpoint}`, origin),
-          init,
-        );
-        const acknowledgement = await readRecoveryAppendAcknowledgement(
-          response,
-          canonicalRunId,
-          isPrivate ? externalCursor : undefined,
-        );
+        const readAcknowledgement = async () => {
+          for (let attempt = 0;; attempt++) {
+            let retryable = true;
+            try {
+              const init = createNativeRequestInit(undefined, {
+                method: "POST",
+                redirect: "error",
+                signal: timeout(10_000),
+                cache: "no-store",
+                headers: {
+                  authorization: `Bearer ${writer}`,
+                  "content-type": "application/json",
+                  "cache-control": "no-store",
+                },
+                body,
+              });
+              assertNativeRequestProcessing();
+              appendOutcomeUnknown = true;
+              const response = await fetchCaptured(
+                new NativeURL(`/runs/${canonicalRunId}/${appendEndpoint}`, origin),
+                init,
+              );
+              retryable = false;
+              return await readRecoveryAppendAcknowledgement(
+                response,
+                canonicalRunId,
+                isPrivate ? externalCursor : undefined,
+              );
+            } catch (error) {
+              // Only an occurrence-bound tool start can replay the original
+              // immutable append after an ambiguous acknowledgement loss.
+              if (
+                !occurrenceId || attempt !== 0 ||
+                (!retryable && !isRecoveryAppendAcknowledgementLoss(error))
+              ) throw error;
+            }
+          }
+        };
+        const acknowledgement = await readAcknowledgement();
         for (const capture of acknowledgement.model_call_captures ?? []) {
           if ((appendEndpoint === "embedding-contexts") !== ("kind" in capture)) {
             throw new Error("Recovery capture kind differs from its append endpoint");
@@ -358,16 +381,19 @@ export function createManagedRecoveryHttpTransport(
     readOwnership: async (claims: VerifiedControlPlaneRequestClaims) => {
       const credentials = credentialsFor(claims);
       const response = await request(
-        `/runs/${credentials.admission.identity.canonicalRunId}/runtime/recovery-ownership`,
+        recoveryPath(credentials.admission, "ownership"),
         {
           authorization: `Bearer ${credentials.invocation}`,
           "x-veryfront-run-terminal-token": credentials.terminal,
         },
       );
-      return getRecoveryOwnershipReceiptSchema().parse(await readBoundedJson(response, 65_536));
+      return readOwnershipReceipt(credentials.admission, await readBoundedJson(response, 65_536));
     },
     listImmutableReleaseFiles: async (claims: VerifiedControlPlaneRequestClaims) => {
       const credentials = credentialsFor(claims);
+      if (credentials.admission.version !== 1) {
+        throw new Error("Native recovery cannot use release source routing");
+      }
       const binding = credentials.admission.sourceBinding;
       const response = await request(
         `/projects/${binding.projectId}/releases/${binding.releaseId}/source-manifest?representation=native`,

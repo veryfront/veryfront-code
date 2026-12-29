@@ -1,4 +1,8 @@
 import {
+  getVerifiedRecoveryExecutionAdmission as getVerifiedControlPlaneRecoveryAdmission,
+  recoveryExecutionSnapshotEnvelope,
+} from "./recovery-execution-admission.ts";
+import {
   chainPrivatePromise,
   createPrivateDeferred,
   resolvePrivatePromise,
@@ -16,14 +20,18 @@ import {
   somePrivateArray,
 } from "#veryfront/security/private-array.ts";
 import {
-  getRecoveryCheckpointSidecarSchema,
+  type ExecutionRecoveryCheckpointSidecar as RecoveryCheckpointSidecar,
+  getExecutionRecoveryCheckpointSidecarSchema as getRecoveryCheckpointSidecarSchema,
   MAX_RECOVERY_CHECKPOINT_BYTES,
   type RecoveryCheckpointAcknowledgement,
-  type RecoveryCheckpointSidecar,
 } from "./recovery-checkpoint-contract.ts";
 import { privateJsonStringify } from "#veryfront/security/private-json.ts";
 import { recoveryHistoryMessageDigest } from "./recovery-history.ts";
-import type { AgentRunEvent } from "#veryfront/runtime/model-call-context.ts";
+import type { AgentRunEvent, AgentRunEventSink } from "#veryfront/runtime/model-call-context.ts";
+import {
+  bindRuntimeObservationWriterCapability,
+  createRuntimeObservationWriterCapability,
+} from "#veryfront/runtime/runtime-observation-carrier.ts";
 import type { AgentRunModelCallCaptureReceipt } from "#veryfront/runtime/model-call-capture-receipt.ts";
 import { join } from "node:path";
 import type { AgentRuntimeRecoveryBoundary } from "#veryfront/agent/runtime/index.ts";
@@ -44,15 +52,12 @@ import {
 import type { RecoveryToolExecutionPolicy } from "#veryfront/runtime/execution-ownership-guard.ts";
 import { snapshotDurableValue } from "./durable-run-home-schema.ts";
 import { DurableRunHome } from "./durable-run-home.ts";
-import {
-  getVerifiedControlPlaneRecoveryAdmission,
-  type VerifiedControlPlaneRequestClaims,
-} from "./control-plane-auth.ts";
+import { type VerifiedControlPlaneRequestClaims } from "./control-plane-auth.ts";
 import type { RecoverySessionOwner } from "./recovery-session-owner.ts";
 import {
+  type ExecutionRecoverySnapshot as RecoverySnapshot,
   getRecoveryContinuationSchema,
-  parseRecoverySnapshot,
-  type RecoverySnapshot,
+  parseExecutionRecoverySnapshot as parseRecoverySnapshot,
 } from "./recovery-snapshot.ts";
 
 /** Original authenticated append result; event IDs must be the accepted/replayed rows. */
@@ -192,6 +197,17 @@ export async function createManagedRecoveryWriter(input: {
   const assertNotFailed = () => {
     if (failure) throw failure.error;
   };
+  const observationWriter = createRuntimeObservationWriterCapability({
+    scope: {
+      runId: admission.identity.publicRunId,
+      canonicalRunId: admission.identity.canonicalRunId,
+      projectId: admission.identity.projectId,
+    },
+    assertActive() {
+      assertNotFailed();
+      signal?.throwIfAborted();
+    },
+  });
   const modelTurns = createPrivateMap<string, unknown>();
   const restoredTurns = input.restoredSnapshot?.modelTurns ?? [];
   for (let index = 0; index < restoredTurns.length; index++) {
@@ -546,6 +562,9 @@ export async function createManagedRecoveryWriter(input: {
   };
 
   return Object.freeze({
+    bindObservationSink(sink: AgentRunEventSink) {
+      bindRuntimeObservationWriterCapability(sink, observationWriter);
+    },
     bindSignal(value: AbortSignal) {
       if (signal) throw new Error("Recovery writer lifetime already bound");
       signal = value;
@@ -647,12 +666,7 @@ export async function createManagedRecoveryWriter(input: {
             snapshot_event_index: 0,
             pending_model_turn_message_ids: pendingModelTurnMessageIds,
             snapshot: {
-              version: 1,
-              binding: {
-                identity: admission.identity,
-                generation: admission.generation,
-                sourceBinding: admission.sourceBinding,
-              },
+              ...recoveryExecutionSnapshotEnvelope(admission),
               runtimeContinuation: matchingContinuation,
               initialHistoryMessageIds,
               initialHistoryMessageDigests,
@@ -709,12 +723,7 @@ export async function createManagedRecoveryWriter(input: {
         commitRecoveryBoundaryModelTurns(boundary, messages, history, transcriptReceipt);
         const snapshot = parseRecoverySnapshot(
           snapshotDurableValue({
-            version: 1,
-            binding: {
-              identity: admission.identity,
-              generation: admission.generation,
-              sourceBinding: admission.sourceBinding,
-            },
+            ...recoveryExecutionSnapshotEnvelope(admission),
             acknowledgedEventId: transcriptReceipt.eventId,
             acknowledgedExternalSequence: transcriptReceipt.externalSequence,
             ...(matchingContinuation ? { runtimeContinuation: matchingContinuation } : {}),
