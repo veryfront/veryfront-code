@@ -12,7 +12,7 @@ function makeCtx(overrides: Partial<HandlerContext> = {}): HandlerContext {
       env: { get: () => undefined },
     },
     securityConfig: {},
-    isLocalProject: false,
+    isLocalProject: true,
     config: {
       openapi: {
         enabled: true,
@@ -26,19 +26,45 @@ function makeCtx(overrides: Partial<HandlerContext> = {}): HandlerContext {
 }
 
 describe("server/handlers/request/openapi-docs.handler", () => {
+  for (const isLocalProject of [false, undefined]) {
+    it(`refuses docs when isLocalProject is ${isLocalProject}`, async () => {
+      const handler = new OpenAPIDocsHandler();
+      const result = await handler.handle(
+        new Request("https://example.test/_docs"),
+        makeCtx({ isLocalProject }),
+      );
+      assertEquals(result.response?.status, 503);
+      assertEquals(
+        result.response?.headers.get("cache-control"),
+        "no-cache, no-store, must-revalidate",
+      );
+      assertEquals(await result.response!.json(), {
+        error: "Isolated OpenAPI generation is unavailable",
+      });
+    });
+  }
+
+  it("continues for unrelated paths on installed projects", async () => {
+    const result = await new OpenAPIDocsHandler().handle(
+      new Request("https://example.test/other"),
+      makeCtx({ isLocalProject: false }),
+    );
+    assertEquals(result.response, undefined);
+  });
+
   it("adds matching nonces to inline docs assets", async () => {
     const handler = new OpenAPIDocsHandler();
     const result = await handler.handle(new Request("http://localhost/_docs"), makeCtx());
     const response = result.response!;
     const body = await response.text();
+    assertEquals(response.status, 200);
+    assertEquals(response.headers.get("cache-control"), "no-cache, no-store, must-revalidate");
+    assertEquals(body.includes('data-url="/_openapi.json"'), true);
 
-    // Either header carries the policy: the floor is served report-only
-    // until a project opts in, and this asserts nonce alignment either way.
-    const csp = // Reported first: the enforced header carries only the directives that
-      // bind, and the nonce lives in the reported `script-src`.
-      response.headers.get("content-security-policy-report-only") ??
-        response.headers.get("content-security-policy") ?? "";
-    const nonceMatch = csp.match(/nonce-([^' ;]+)/);
+    // Local projects do not emit CSP, but generated assets still share one nonce.
+    assertEquals(response.headers.get("content-security-policy"), null);
+    assertEquals(response.headers.get("content-security-policy-report-only"), null);
+    const nonceMatch = body.match(/<style nonce="([^"]+)"/);
 
     assertEquals(Boolean(nonceMatch), true);
     const nonce = nonceMatch![1]!;
