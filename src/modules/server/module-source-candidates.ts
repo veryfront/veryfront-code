@@ -38,18 +38,32 @@ export function getSourceExtensions(): string[] {
   return [...SOURCE_EXTENSIONS];
 }
 
-/** List the project-relative files that `basePath` may resolve to.
- * A source ending left after removing the transport suffix names one file.
- * It must never fall back to another source or a shortened directory.
- */
+/** List what `stem` can be found as. Each is a path without its extension. */
+export function listModuleSourceStems(stem: string): string[] {
+  return [
+    stem,
+    ...STRIPPED_PREFIXES
+      .filter((prefix) => stem.startsWith(prefix))
+      .map((prefix) => stem.slice(prefix.length)),
+    `${stem}/index`,
+    ...COMMON_DIRECTORIES.map((dir) => `${dir}/${stem}`),
+  ];
+}
+
+/** Read the path without its extension, as `listModuleSourceCandidates` does. */
+export function readModuleSourceStem(basePath: string): string {
+  const stem = basePath.replace(KNOWN_EXTENSION, "").replace(/^\/+/, "");
+  return stem.startsWith("_vf_modules/") ? stem.slice("_vf_modules/".length) : stem;
+}
+
+/** List source candidates. An explicit source ending must resolve exactly. */
 export function listModuleSourceCandidates(
   basePath: string,
   requestedModulePath: string = basePath,
 ): ModuleSourceCandidates {
   const known = KNOWN_EXTENSION.exec(basePath);
   const requestedExtension = KNOWN_EXTENSION.exec(requestedModulePath)?.[1] ?? known?.[1] ?? null;
-  let stem = (known ? basePath.replace(KNOWN_EXTENSION, "") : basePath).replace(/^\/+/, "");
-  if (stem.startsWith("_vf_modules/")) stem = stem.slice("_vf_modules/".length);
+  const stem = readModuleSourceStem(basePath);
 
   const fallback = requestedExtension !== null && requestedExtension !== "json"
     ? SOURCE_EXTENSIONS.filter((ext) => ext !== ".json")
@@ -64,13 +78,6 @@ export function listModuleSourceCandidates(
     basePathExtension: known?.[0] ?? null,
     requestedExtension,
     exactPath: known ? basePath : null,
-    groups: known ? [] : [
-      withExtensions(stem),
-      ...STRIPPED_PREFIXES
-        .filter((prefix) => stem.startsWith(prefix))
-        .map((prefix) => withExtensions(stem.slice(prefix.length))),
-      withExtensions(`${stem}/index`),
-      ...COMMON_DIRECTORIES.map((dir) => withExtensions(`${dir}/${stem}`)),
-    ],
+    groups: known ? [] : listModuleSourceStems(stem).map(withExtensions),
   };
 }

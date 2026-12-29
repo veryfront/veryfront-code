@@ -43,6 +43,7 @@ const getEnvironmentListArgsSchema = defineSchema((v) =>
     search: v.string().min(1).optional(),
     private: v.boolean().optional(),
     public: v.boolean().optional(),
+    sort: v.enum(["name", "updated"]).optional(),
     projectReference: v.string().min(1).optional(),
     projectDir: v.string().optional(),
   }).refine(
@@ -58,6 +59,7 @@ export const parseEnvironmentListArgs = createArgParser(lazySchema(getEnvironmen
   search: { keys: ["search"], type: "string" },
   private: { keys: ["private"], type: "boolean" },
   public: { keys: ["public"], type: "boolean" },
+  sort: { keys: ["sort"], type: "string" },
   projectReference: CommonArgs.projectSlug,
   projectDir: CommonArgs.projectDir,
 }, { rejectUnknown: true });
@@ -124,7 +126,7 @@ export interface EnvironmentListDependencies {
 }
 
 async function resolveEnvironmentTarget(
-  options: EnvironmentListOptions,
+  options: Pick<EnvironmentListOptions, "projectReference" | "projectDir">,
   dependencies: Pick<EnvironmentTokenDependencies, "resolveConfig">,
 ) {
   // --project names the target itself. Without it the project must be linked
@@ -159,6 +161,7 @@ export async function listEnvironments(
       undefined,
       options.search,
       isProtected,
+      options.sort,
     )
   ) {
     // Older APIs can ignore the name filter.

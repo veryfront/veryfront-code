@@ -18,12 +18,18 @@ export const envHelp: CommandHelp = {
     },
     {
       flag: "--sort <key|updated>",
+      subcommands: ["vars"],
       description:
         "Sort variables by key (default) or newest update first (vars only, incompatible with --keys)",
     },
     {
       flag: "--search <text>",
       description: "Filter the list by a name or domain substring (case-insensitive)",
+    },
+    {
+      flag: "--sort <name|updated>",
+      subcommands: ["list"],
+      description: "Sort the list by name ascending or most recently updated",
     },
     {
       flag: "--name <name>",
@@ -55,6 +61,7 @@ export const envHelp: CommandHelp = {
     "veryfront env list --name preview",
     "veryfront env list --search prev",
     "veryfront env list --public",
+    "veryfront env list --sort updated",
     "veryfront env list --project my-app --json",
     "veryfront env vars --env preview",
     "veryfront env vars --env preview --json",
@@ -68,6 +75,7 @@ export const envHelp: CommandHelp = {
   notes: [
     "Requires VERYFRONT_API_KEY or an authenticated Veryfront login",
     "Search requires a server that supports the environment search parameter; matching domains can be omitted from the response",
+    "Sort requires a server that supports environment sort parameters; name sorts ascending and updated sorts newest first",
     "Search is a nonempty literal substring of the name or an attached domain; --search and --name intersect",
     "--private and --public are mutually exclusive and intersect with --name and --search",
     "List shows the name, environment ID, hostname if assigned, and active release ID",
