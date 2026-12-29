@@ -516,7 +516,10 @@ describe("modules that pages import", () => {
     try {
       await Deno.mkdir(`${projectDir}/fonts`);
       const font = `${projectDir}/fonts/plain.bin`;
-      await Deno.writeFile(font, new Uint8Array([0, 128, 255]));
+      const content = new Uint8Array(100_000);
+      content.set([0, 128, 255]);
+      await Deno.writeFile(font, content);
+      await Deno.writeFile(`${projectDir}/fonts/other.bin`, content);
       const entryPath = `${projectDir}/Entry.tsx`;
       await Deno.writeTextFile(
         entryPath,
@@ -524,20 +527,22 @@ describe("modules that pages import", () => {
           import(\`./fonts/\${name}.bin\`, { with: { type: "bytes" } });`,
       );
       const bundle = await bundleBrowserModuleWithMetadata(entryPath, options);
-      assertStringIncludes(bundle.source, `"AID/"`);
+      assertStringIncludes(bundle.source, `"AID/`);
       assertEquals(
         bundle.dependencies.map(({ path, byteLength, bytes }) => ({ path, byteLength, bytes }))
           .filter(({ path }) => path === font),
-        [{ path: font, byteLength: 3, bytes: true }],
+        [{ path: font, byteLength: 100_000, bytes: true }],
       );
       assertEquals(await validateBrowserModuleBundle(bundle, options), true);
-      const total = bundle.dependencies.reduce((sum, file) => sum + file.byteLength, 0);
+      // Each of the two files fits into the smaller limit, but not both.
+      const withLimit = (maxAggregateInputBytes: number) =>
+        bundleBrowserModuleWithMetadata(entryPath, {
+          ...options,
+          limits: { maxAggregateInputBytes },
+        });
+      await withLimit(250_000);
       await assertRejects(
-        () =>
-          bundleBrowserModuleWithMetadata(entryPath, {
-            ...options,
-            limits: { maxAggregateInputBytes: total - 1 },
-          }),
+        () => withLimit(150_000),
         Error,
         "aggregate byte limit",
       );
@@ -545,12 +550,13 @@ describe("modules that pages import", () => {
         () =>
           bundleBrowserModuleWithMetadata(entryPath, {
             ...options,
-            limits: { maxDependencies: 1 },
+            limits: { maxDependencies: 2 },
           }),
         Error,
         "dependency limit",
       );
-      await Deno.writeFile(font, new Uint8Array([0, 128, 254]));
+      content[2] = 254;
+      await Deno.writeFile(font, content);
       assertEquals(await validateBrowserModuleBundle(bundle, options), false);
     } finally {
       await Deno.remove(projectDir, { recursive: true });
