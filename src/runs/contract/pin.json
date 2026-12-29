@@ -13,7 +13,7 @@
     "runs-api.generated.ts": "263784fe823784e911e8b785c93c1243e9ba312d1b57f9dba5d5bccfb6dd5977",
     "openapi.target.json": "53466ca191d3a187c4a109b01ffb18e38a247c1ee7223934b3073bb7f490f7fb",
     "runs-fixtures.generated.ts": "61ec7415cf573cb84960806c254fe4257362c06f5f47f10652a5d57ae5970061",
-    "runs-response-schemas.generated.ts": "a9e7feb764fcfb0ee1eb281b7cdf7d9e645b77b8f83a4885f075cb0c81c75e77"
+    "runs-response-schemas.generated.ts": "d2be63722fea17430b4deb217bad055701d7ad1da9bc6d50db28ca3d13439658"
   },
   "fixturesGeneratedBy": "deno task contracts:runs:fixtures"
 }

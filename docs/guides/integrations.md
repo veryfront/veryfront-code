@@ -164,16 +164,18 @@ veryfront integration tools github --kind read --json
 ```
 
 Both filters exclude tools without a classification, including registered MCP
-server tools without a catalog entry. Readable output reports how many unclassified
-tools were excluded. JSON output filters only `data.tools` and adds no exclusion
-count. An empty filtered array does not prove that unclassified tools are read-only.
+server tools without a catalog entry. For connected integrations, readable output
+reports how many unclassified tools were excluded. JSON output filters `data.tools`
+or, before connection, `data.catalog_tools`, and adds no exclusion count. An empty
+filtered array does not prove that unclassified tools are read-only.
 List tools without `--kind` to see all discovery rows, or use
 `integration get <integration> --json` to inspect catalog write flags.
 
-For an unconnected integration, readable output lists the catalog tools with the
-same read/write markers, followed by the command to connect. The `--kind` filter
-applies only to discovered `tools` and leaves `catalog_tools`, `connected`, and
-`next_step` unchanged.
+Before you connect an integration, readable output lists the catalog tools with
+the same read/write markers, followed by the command to connect. The `--kind`
+filter excludes unclassified tools from `catalog_tools` and leaves `connected`
+and `next_step` unchanged. Combine `--kind` with `--search` to search within the
+requested kind.
 
 Before you connect Gmail, `integration tools gmail --json` returns `tools: []` under `data`
 because the project lists only tools from connected integrations. Look for

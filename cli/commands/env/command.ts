@@ -64,7 +64,11 @@ const getEnvironmentVariablesArgsSchema = defineSchema((v) =>
       .refine((keys) => keys.split(",").length <= 100, "Provide at most 100 keys")
       .refine((keys) => keys.split(",").some((key) => key.trim()), "Provide at least one key")
       .optional(),
-  })
+    sort: v.enum(["key", "updated"]).optional(),
+  }).refine(
+    (args) => args.sort === undefined || args.keys === undefined,
+    "Choose either --sort or --keys",
+  )
 );
 
 export type EnvironmentVariablesOptions = InferSchema<
@@ -78,6 +82,7 @@ export const parseEnvironmentVariablesArgs = createArgParser(
     projectReference: CommonArgs.projectSlug,
     projectDir: CommonArgs.projectDir,
     keys: { keys: ["keys"], type: "string" },
+    sort: { keys: ["sort"], type: "string" },
   },
   { rejectUnknown: true },
 );
@@ -190,6 +195,10 @@ export async function listEnvironmentVariables(
   do {
     const params: Record<string, string> = { limit: "100" };
     if (cursor) params.cursor = cursor;
+    if (options.sort === "updated") {
+      params.sort_by = "updated_at";
+      params.sort_order = "desc";
+    }
     const response = await client.get<ListEnvironmentVariablesResponse>(
       `/projects/${projectReference}/environments/${environment.id}/variables`,
       params,
