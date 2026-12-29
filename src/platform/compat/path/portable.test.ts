@@ -13,6 +13,7 @@ import {
   portableNormalize,
   portableParse,
   portableRelative,
+  portableRelativeGeneral,
   portableResolve,
 } from "./portable.ts";
 
@@ -255,6 +256,49 @@ describe("platform/compat/path/portable", () => {
         false,
       ),
       "src/index.js",
+    );
+  });
+
+  it("answers plain POSIX paths exactly like the general relative algorithm", () => {
+    // Absolute paths over alphabets that include the shapes the fast case must
+    // reject (`.`, `..`, empty segments, backslashes) and the ones it must
+    // accept (dots inside names, case variants), plus trailing separators.
+    const absolutePaths = (alphabet: readonly string[], maxDepth: number): string[] => {
+      const paths: string[] = [];
+      let frontier = [""];
+      for (let depth = 0; depth < maxDepth; depth++) {
+        const next = frontier.flatMap((prefix) =>
+          alphabet.map((segment) => `${prefix}/${segment}`)
+        );
+        paths.push(...next, ...next.map((path) => `${path}/`));
+        frontier = next;
+      }
+      return paths;
+    };
+    const paths = [
+      "/",
+      ...absolutePaths(["a", "b", "A", "a.b", "...", ".x", ".", "..", "", "c\\d"], 2),
+      ...absolutePaths(["a", "b", ".", ".."], 3),
+    ];
+    paths.push("relative/a", "a", ".", "", "//a/b");
+
+    const differences: string[] = [];
+    for (const from of paths) {
+      for (const to of paths) {
+        const expected = portableRelativeGeneral(from, to, false);
+        const actual = portableRelative(from, to, false);
+        if (actual !== expected) differences.push(`${from} -> ${to}: ${actual} != ${expected}`);
+      }
+    }
+
+    assertEquals(differences.slice(0, 10), []);
+  });
+
+  it("keeps Windows paths on the general algorithm", () => {
+    assertEquals(portableRelative("C:/a/b", "c:/A/c", true), "../c");
+    assertEquals(
+      portableRelative("C:/a/b", "c:/A/c", true),
+      portableRelativeGeneral("C:/a/b", "c:/A/c", true),
     );
   });
 });
