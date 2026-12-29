@@ -1,3 +1,5 @@
+import { INVALID_ARGUMENT } from "veryfront/errors";
+import { getStdinReader, isInteractive, type StdinReader } from "veryfront/internal/platform";
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import type { InferSchema } from "veryfront/extensions/schema";
 import { CommonArgs, createArgParser } from "#cli/shared/args";
@@ -96,6 +98,28 @@ export const parseEnvironmentVariablesArgs = createArgParser(
   { rejectUnknown: true },
 );
 
+const ENVIRONMENT_VARIABLE_KEY = /^[A-Za-z_]\w*$/;
+
+const getSetVariableArgsSchema = defineSchema((v) =>
+  v.object({
+    environment: v.string().min(1),
+    projectReference: v.string().min(1).optional(),
+    projectDir: v.string().optional(),
+    key: v.string().regex(ENVIRONMENT_VARIABLE_KEY, "Provide a valid environment variable key"),
+    value: v.string().optional(),
+  })
+);
+
+type SetVariableOptions = InferSchema<ReturnType<typeof getSetVariableArgsSchema>>;
+
+export const parseSetVariableArgs = createArgParser(lazySchema(getSetVariableArgsSchema), {
+  environment: CommonArgs.env,
+  projectReference: CommonArgs.projectSlug,
+  projectDir: CommonArgs.projectDir,
+  key: { keys: [], type: "string", positional: 2 },
+  value: { keys: ["value"], type: "string", allowBlank: true },
+}, { rejectUnknown: true });
+
 /** A variable as the list serves it: masked, never carrying a value. */
 export interface WireEnvironmentVariable {
   key: string;
@@ -118,6 +142,13 @@ type EnvironmentTokenControlPlane = Pick<
 export interface EnvironmentTokenDependencies {
   resolveConfig?: (projectDir?: string) => Promise<ResolvedConfig>;
   createControlPlane?: (config: ResolvedConfig) => EnvironmentTokenControlPlane;
+}
+
+export interface EnvironmentWriteDependencies {
+  resolveConfig?: (projectDir?: string) => Promise<ResolvedConfig>;
+  getStdinReader?: typeof getStdinReader;
+  isInteractive?: typeof isInteractive;
+  transport?: typeof fetch;
 }
 
 export interface EnvironmentListDependencies {
@@ -197,7 +228,71 @@ async function resolveVariableEnvironment(
   return environment;
 }
 
-const ENVIRONMENT_VARIABLE_KEY = /^[A-Za-z_]\w*$/;
+async function readVariableValue(reader: StdinReader): Promise<string> {
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let text = "";
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      text += decoder.decode(value, { stream: true });
+    }
+    text += decoder.decode();
+  } finally {
+    reader.releaseLock();
+  }
+  // Accept one line terminator from a pipe without trimming multiline values.
+  const value = text.replace(/\r?\n$/, "");
+  if (!value) {
+    throw INVALID_ARGUMENT.create({ detail: "Provide a value with --value or standard input." });
+  }
+  return value;
+}
+
+export async function setEnvironmentVariable(
+  options: SetVariableOptions,
+  dependencies: EnvironmentWriteDependencies = {},
+): Promise<{ key: string; environment_id: string }> {
+  const { targetConfig, projectReference } = await resolveEnvironmentTarget(options, dependencies);
+  const client = createApiClient(targetConfig, dependencies.transport);
+  const environment = await resolveVariableEnvironment(
+    client,
+    projectReference,
+    options.environment,
+  );
+  if (options.value === undefined && (dependencies.isInteractive ?? isInteractive)()) {
+    throw INVALID_ARGUMENT.create({
+      detail: "Provide a value with --value or pipe standard input.",
+    });
+  }
+  const value = options.value ??
+    await readVariableValue((dependencies.getStdinReader ?? getStdinReader)());
+  try {
+    await client.put(
+      `/projects/${projectReference}/environments/${environment.id}/variables/${options.key}`,
+      { value },
+      { retryPolicy: "none" },
+    );
+  } catch (error) {
+    // Drop the whole detail when it echoes the payload: replacement positions
+    // can reveal short values, and JSON can escape multiline or quoted values.
+    if (
+      value && error instanceof Error &&
+      [value, JSON.stringify(value).slice(1, -1)].some((form) => error.message.includes(form))
+    ) {
+      const status = "status" in error && typeof error.status === "number"
+        ? error.status
+        : undefined;
+      const statusText = status ? ` (HTTP ${status})` : "";
+      throw Object.assign(
+        new Error(`Environment variable write failed${statusText}.`),
+        { status },
+      );
+    }
+    throw error;
+  }
+  return { key: options.key, environment_id: environment.id };
+}
 
 const getRenameVariableArgsSchema = defineSchema((v) =>
   v.object({
@@ -213,7 +308,7 @@ const getRenameVariableArgsSchema = defineSchema((v) =>
   })
 );
 
-export type RenameVariableOptions = InferSchema<ReturnType<typeof getRenameVariableArgsSchema>>;
+type RenameVariableOptions = InferSchema<ReturnType<typeof getRenameVariableArgsSchema>>;
 
 export const parseRenameVariableArgs = createArgParser(lazySchema(getRenameVariableArgsSchema), {
   environment: CommonArgs.env,
@@ -223,18 +318,13 @@ export const parseRenameVariableArgs = createArgParser(lazySchema(getRenameVaria
   newKey: { keys: [], type: "string", positional: 3 },
 }, { rejectUnknown: true });
 
-export interface EnvironmentVariableRenameDependencies {
-  resolveConfig?: (projectDir?: string) => Promise<ResolvedConfig>;
-  createVariableRenameClient?: (config: ResolvedConfig) => Pick<ApiClient, "get" | "patch">;
-}
-
 /** Renames one variable. Sends only the new key: the stored value is never read or sent. */
 export async function renameEnvironmentVariable(
   options: RenameVariableOptions,
-  dependencies: EnvironmentVariableRenameDependencies = {},
+  dependencies: EnvironmentWriteDependencies = {},
 ): Promise<{ key: string; new_key: string; environment_id: string }> {
   const { targetConfig, projectReference } = await resolveEnvironmentTarget(options, dependencies);
-  const client = (dependencies.createVariableRenameClient ?? createApiClient)(targetConfig);
+  const client = createApiClient(targetConfig, dependencies.transport);
   const environment = await resolveVariableEnvironment(
     client,
     projectReference,

@@ -8,8 +8,9 @@ import {
   assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { observeFetchRequestInit } from "#veryfront/testing/mock-fetch.ts";
 import { parseCliArgs } from "#cli/shared/args";
-import { createApiClient, type ResolvedConfig } from "#cli/shared/config";
+import type { ResolvedConfig } from "#cli/shared/config";
 import type { ParsedArgs } from "#cli/shared/types";
 import { VeryfrontError } from "veryfront/errors";
 import type { WireEnvironment } from "../../shared/deployment/control-plane.ts";
@@ -113,7 +114,7 @@ describe("handleEnvCommand", () => {
       assertEquals(error.exitCode, 2);
       assertEquals(
         error.detail,
-        `Unknown env subcommand: ${subcommand}. ${suggestion}Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env rename <name> <new-name>`,
+        `Unknown env subcommand: ${subcommand}. ${suggestion}Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env vars set|rename ... | veryfront env rename <name> <new-name>`,
       );
     });
   }
@@ -126,7 +127,7 @@ describe("handleEnvCommand", () => {
     assertStringIncludes(String(error), "Environment subcommand is required");
     assertStringIncludes(
       String(error),
-      "Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env rename <name> <new-name>",
+      "Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env vars set|rename ... | veryfront env rename <name> <new-name>",
     );
     assertEquals((error as { exitCode?: number }).exitCode, 2);
   });
@@ -1041,6 +1042,164 @@ describe("veryfront env rename", () => {
   });
 });
 
+describe("veryfront env vars set", () => {
+  const args = ["env", "vars", "set", "LOG_LEVEL", "--env", "preview"];
+
+  function fixture(
+    names = ["preview-old", "preview"],
+    problem?: string,
+    stdin?: string,
+    interactive = false,
+  ) {
+    const calls: unknown[] = [];
+    const bytes = new TextEncoder().encode(stdin);
+    const chunks = [bytes.slice(0, 2), bytes.slice(2)];
+    const deps = {
+      resolveConfig: dependencies.resolveConfig,
+      isInteractive: () => interactive,
+      getStdinReader: () => {
+        if (stdin === undefined) throw new Error("Unexpected stdin read");
+        return {
+          read: () => Promise.resolve({ done: chunks.length === 0, value: chunks.shift() }),
+          releaseLock: () => {},
+        };
+      },
+      transport: ((input, init) => {
+        const { method, body } = observeFetchRequestInit(init);
+        const url = new URL(String(input));
+        calls.push([method, url.pathname + url.search, body]);
+        if (method === "GET") {
+          return Promise.resolve(Response.json({
+            data: names.map((name, i) => ({ id: `env-${i}`, name })),
+          }));
+        }
+        return Promise.resolve(
+          problem
+            ? Response.json({ detail: problem }, { status: 503 })
+            : Response.json({ key: "LOG_LEVEL", value: "debug" }),
+        );
+      }) satisfies typeof fetch,
+    };
+    const run = (argv: string[]) => handleEnvCommand(parseCliArgs(argv), deps);
+    return { calls, run };
+  }
+
+  for (const pipe of [false, true]) {
+    it(`writes once from ${pipe ? "stdin" : "--value"} without printing the value`, async () => {
+      const { calls, run } = fixture(undefined, undefined, pipe ? "debug\r\n" : undefined);
+      const output = await captureConsole(() =>
+        run([...args, "--project", "app", ...(pipe ? [] : ["--value", "debug"])])
+      );
+      assertEquals(calls, [
+        ["GET", "/api/projects/app/environments?limit=100&name=preview", undefined],
+        ["PUT", "/api/projects/app/environments/env-1/variables/LOG_LEVEL", '{"value":"debug"}'],
+      ]);
+      assertEquals(output, { stdout: ["Set LOG_LEVEL in preview."], stderr: [] });
+    });
+  }
+
+  it("preserves multiline input and returns only the key and environment id in JSON", async () => {
+    const { calls, run } = fixture(undefined, undefined, " α\nsecond line \n");
+    setJsonMode(true);
+    try {
+      const output = await captureConsole(() => run([...args, "--json"]));
+      assertEquals(calls[1], [
+        "PUT",
+        "/api/projects/my-project/environments/env-1/variables/LOG_LEVEL",
+        JSON.stringify({ value: " α\nsecond line " }),
+      ]);
+      assertEquals(output.stderr, []);
+      assertEquals(JSON.parse(output.stdout.join("")), {
+        success: true,
+        command: "env",
+        data: { key: "LOG_LEVEL", environment_id: "env-1" },
+      });
+    } finally {
+      setJsonMode(false);
+    }
+  });
+
+  for (
+    const [names, message] of [
+      [["preview-old"], 'Environment "preview" not found in project my-project.'],
+      [
+        ["preview", "preview"],
+        'Found 2 environments named "preview". Choose a unique environment name.',
+      ],
+    ] as const
+  ) {
+    it(message, async () => {
+      const { calls, run } = fixture([...names]);
+      await assertRejects(() => run([...args, "--value", "debug"]), Error, message);
+      assertEquals(calls.length, 1);
+    });
+  }
+
+  it("shows problem detail without echoing the value or retrying the write", async () => {
+    const { calls, run } = fixture(undefined, "Cannot store debug right now.");
+    const error = await assertRejects(() => run([...args, "--value", "debug"]));
+    assertInstanceOf(error, Error);
+    assertEquals(error.message, "Environment variable write failed (HTTP 503).");
+    assertEquals(calls.length, 2);
+  });
+
+  for (const value of ["", "   ", "-debug"]) {
+    it(`accepts a literal flag payload ${JSON.stringify(value)}`, async () => {
+      const { calls, run } = fixture();
+      await captureConsole(() => run([...args, `--value=${value}`]));
+      assertEquals(calls[1], [
+        "PUT",
+        "/api/projects/my-project/environments/env-1/variables/LOG_LEVEL",
+        JSON.stringify({ value }),
+      ]);
+    });
+  }
+
+  for (const value of ['a"b\nSECRET', "e"]) {
+    it(`suppresses a problem that echoes ${JSON.stringify(value)}`, async () => {
+      const { calls, run } = fixture(undefined, `Invalid body ${JSON.stringify({ value })}`);
+      const error = await assertRejects(() => run([...args, "--value", value]));
+      assertInstanceOf(error, Error);
+      assertEquals(error.message, "Environment variable write failed (HTTP 503).");
+      assertEquals((error as Error & { status: number }).status, 503);
+      assertEquals(calls.length, 2);
+    });
+  }
+
+  it("preserves a problem detail that does not contain the value", async () => {
+    const { run } = fixture(undefined, "Service unavailable");
+    await assertRejects(() => run([...args, "--value", "debug"]), Error, "Service unavailable");
+  });
+
+  it("requires a flag or pipe in a terminal without reading stdin", async () => {
+    const { calls, run } = fixture(undefined, undefined, undefined, true);
+    await assertRejects(() => run(args), VeryfrontError, "Provide a value");
+    assertEquals(calls.length, 1);
+  });
+
+  it("refuses empty stdin without a write", async () => {
+    const { calls, run } = fixture(undefined, undefined, "");
+    await assertRejects(() => run(args), VeryfrontError, "Provide a value");
+    assertEquals(calls.length, 1);
+  });
+
+  it("rejects malformed writes before making any request", async () => {
+    const { calls, run } = fixture();
+    for (
+      const argv of [
+        ["env", "vars", "set", "--env", "preview"],
+        [...args, "extra"],
+        [...args, "--keys", "OTHER"],
+        [...args, "--value"],
+        ["env", "vars", "set", "..", "--env", "preview", "--value", "debug"],
+      ]
+    ) {
+      await assertRejects(() => run(argv), VeryfrontError);
+    }
+    assertEquals(calls, []);
+  });
+});
+
 describe("veryfront env vars rename", () => {
   const args = ["env", "vars", "rename", "LOG_LEVEL", "APP_LOG_LEVEL", "--env", "preview"];
 
@@ -1051,8 +1210,8 @@ describe("veryfront env vars rename", () => {
     const calls: unknown[] = [];
     const transport = ((input, init) => {
       const url = new URL(String(input));
-      const method = init?.method ?? "GET";
-      calls.push([method, url.pathname + url.search, init?.body]);
+      const { method, body } = observeFetchRequestInit(init);
+      calls.push([method, url.pathname + url.search, body]);
       if (method === "GET") {
         return Promise.resolve(Response.json({
           data: names.map((name, i) => ({ id: `env-${i}`, name })),
@@ -1066,7 +1225,7 @@ describe("veryfront env vars rename", () => {
     }) satisfies typeof fetch;
     const deps = {
       resolveConfig: dependencies.resolveConfig,
-      createVariableRenameClient: (config: ResolvedConfig) => createApiClient(config, transport),
+      transport,
     };
     const run = (argv: string[]) => handleEnvCommand(parseCliArgs(argv), deps);
     return { calls, run };
@@ -1169,7 +1328,7 @@ describe("veryfront env vars rename", () => {
   });
 
   it("documents rename in help and examples", () => {
-    assertEquals(envHelp.nestedSubcommands?.vars, ["rename"]);
+    assertEquals(envHelp.nestedSubcommands?.vars, ["set", "rename"]);
     assertStringIncludes(envHelp.usage, "env vars rename <KEY> <NEW_KEY> --env <name>");
     assertEquals(
       envHelp.examples?.includes("veryfront env vars rename LOG_LEVEL APP_LOG_LEVEL --env preview"),

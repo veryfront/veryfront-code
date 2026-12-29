@@ -98,7 +98,10 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
   const documentPinKey = deps.documentDependencyPinningCacheKey;
   // Local page data targets the framework shell. An authored document has
   // no such root, so keep its native links and history across page changes.
-  const documentNavigation = isLocalDocumentIsland(deps.initialHydrationData);
+  // A merged layout document has attributes, scripts and styles outside the
+  // root that a soft transition would leave behind, so it is left the same way.
+  const documentNavigation = isLocalDocumentIsland(deps.initialHydrationData) ||
+    deps.initialHydrationData.requiresFullDocumentNavigation === true;
 
   // ============================================
   // Hydration state tracking
