@@ -1,6 +1,10 @@
 /** Defaults remain useful for browser delivery, but are not authored package overrides. */
 const inheritedImports = new WeakMap<object, Readonly<Record<string, string>>>();
 
+/**
+ * Keep the imports object when passing merged configuration to a build.
+ * Cloning or serializing it drops provenance and makes every entry explicit.
+ */
 export function recordDefaultImports(
   imports: Record<string, string>,
   defaults: Readonly<Record<string, string>>,

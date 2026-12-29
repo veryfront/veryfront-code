@@ -13,7 +13,7 @@ import {
   prepareDataModule,
   prepareHandlerModule,
 } from "#veryfront/routing/api/module-loader/loader.ts";
-import { mergeConfigs } from "#veryfront/config/loader.ts";
+import { getConfig } from "#veryfront/config/loader.ts";
 import type { AppRouteHandler } from "#veryfront/routing/api/module-loader/types.ts";
 import { validateHTTPImports } from "#veryfront/routing/api/module-loader/http-validator.ts";
 import {
@@ -107,7 +107,7 @@ export function GET() { return new Response(view().props.children); }`,
             );
             try {
               const options = {
-                config: mergeConfigs({}),
+                config: await getConfig(projectDir, adapter),
                 projectDir,
                 adapter,
                 modulePath: join(

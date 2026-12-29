@@ -629,7 +629,9 @@ export type { VeryfrontConfig } from "./schemas/index.ts";
  * @see plans/architecture-audit/007.3-default-config-shared-reference.md
  */
 function getDefaultImportMapForConfig(): { imports: ReturnType<typeof getReactImportMap> } {
-  return { imports: getReactImportMap(REACT_DEFAULT_VERSION) };
+  const imports = getReactImportMap(REACT_DEFAULT_VERSION);
+  recordDefaultImports(imports, imports);
+  return { imports };
 }
 
 function requireProxyApiBaseUrl(value: string | undefined): string {
