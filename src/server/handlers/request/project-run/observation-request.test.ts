@@ -1,9 +1,9 @@
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import {
-  _resetShimForTests,
-  setGlobalActiveSpanAccessor,
-} from "#veryfront/observability/tracing/api-shim.ts";
+  captureOperatorFailureCodes,
+  type OperatorFailureCapture,
+} from "#veryfront/observability/operator-failure-code.test-helpers.ts";
 import { readRejectionCode, recordGenericObservationFailureCode } from "./observation-request.ts";
 
 function reply(body: string | null, status = 400) {
@@ -42,35 +42,16 @@ describe("readRejectionCode", () => {
 });
 
 describe("recordGenericObservationFailureCode", () => {
-  const originalConsole = { log: console.log, warn: console.warn, error: console.error };
-  afterEach(() => {
-    Object.assign(console, originalConsole);
-    _resetShimForTests();
-  });
+  let capture: OperatorFailureCapture | undefined;
+  afterEach(() => capture?.restore());
 
-  function capture() {
-    const logs: unknown[][] = [];
-    const events: Array<{ name: string; attributes: unknown }> = [];
-    const sink = (...args: unknown[]) => {
-      logs.push(args);
-    };
-    console.log = sink;
-    console.warn = sink;
-    console.error = sink;
-    const span = {
-      addEvent: (name: string, attributes?: unknown) => events.push({ name, attributes }),
-      setAttribute: () => {},
-      isRecording: () => true,
-    };
-    setGlobalActiveSpanAccessor({
-      getActiveSpan: () => span as never,
-      getSpan: () => span as never,
-    });
-    return { logs, events };
+  function captureOperator() {
+    capture = captureOperatorFailureCodes();
+    return capture;
   }
 
   it("logs the code and records it on the active span", () => {
-    const { logs, events } = capture();
+    const { logs, events } = captureOperator();
     recordGenericObservationFailureCode("RUN_CONTEXT_UNAVAILABLE");
     assertEquals(logs.length, 1);
     assertEquals(JSON.stringify(logs).includes("RUN_CONTEXT_UNAVAILABLE"), true);
@@ -79,7 +60,7 @@ describe("recordGenericObservationFailureCode", () => {
   });
 
   it("neither logs nor records a token, a connection string or other text", () => {
-    const { logs, events } = capture();
+    const { logs, events } = captureOperator();
     const values: unknown[] = [
       "sk-ant-abc123DEF",
       "ghp_AbC123",
