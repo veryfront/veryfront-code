@@ -903,12 +903,14 @@ describe("veryfront env vars set", () => {
     names = ["preview-old", "preview"],
     problem?: string,
     stdin?: string,
+    interactive = false,
   ) {
     const calls: unknown[] = [];
     const bytes = new TextEncoder().encode(stdin);
     const chunks = [bytes.slice(0, 2), bytes.slice(2)];
     const deps = {
       resolveConfig: dependencies.resolveConfig,
+      isInteractive: () => interactive,
       getStdinReader: () => {
         if (stdin === undefined) throw new Error("Unexpected stdin read");
         return {
@@ -991,8 +993,41 @@ describe("veryfront env vars set", () => {
     const { calls, run } = fixture(undefined, "Cannot store debug right now.");
     const error = await assertRejects(() => run([...args, "--value", "debug"]));
     assertInstanceOf(error, Error);
-    assertEquals(error.message, "Cannot store [REDACTED] right now.");
+    assertEquals(error.message, "Environment variable write failed (HTTP 503).");
     assertEquals(calls.length, 2);
+  });
+
+  for (const value of ["", "   ", "-debug"]) {
+    it(`accepts a literal flag payload ${JSON.stringify(value)}`, async () => {
+      const { calls, run } = fixture();
+      await captureConsole(() => run([...args, `--value=${value}`]));
+      assertEquals(calls[1], [
+        "PUT",
+        "/api/projects/my-project/environments/env-1/variables/LOG_LEVEL",
+        JSON.stringify({ value }),
+      ]);
+    });
+  }
+
+  for (const value of ['a"b\nSECRET', "e"]) {
+    it(`suppresses a problem that echoes ${JSON.stringify(value)}`, async () => {
+      const { calls, run } = fixture(undefined, `Invalid body ${JSON.stringify({ value })}`);
+      const error = await assertRejects(() => run([...args, "--value", value]));
+      assertEquals(error.message, "Environment variable write failed (HTTP 503).");
+      assertEquals((error as Error & { status: number }).status, 503);
+      assertEquals(calls.length, 2);
+    });
+  }
+
+  it("preserves a problem detail that does not contain the value", async () => {
+    const { run } = fixture(undefined, "Service unavailable");
+    await assertRejects(() => run([...args, "--value", "debug"]), Error, "Service unavailable");
+  });
+
+  it("requires a flag or pipe in a terminal without reading stdin", async () => {
+    const { calls, run } = fixture(undefined, undefined, undefined, true);
+    await assertRejects(() => run(args), VeryfrontError, "Provide a value");
+    assertEquals(calls.length, 1);
   });
 
   it("refuses empty stdin without a write", async () => {

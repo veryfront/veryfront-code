@@ -1,5 +1,5 @@
 import { INVALID_ARGUMENT } from "veryfront/errors";
-import { getStdinReader, type StdinReader } from "veryfront/internal/platform";
+import { getStdinReader, isInteractive, type StdinReader } from "veryfront/internal/platform";
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import type { InferSchema } from "veryfront/extensions/schema";
 import { CommonArgs, createArgParser } from "#cli/shared/args";
@@ -115,7 +115,7 @@ export const parseSetVariableArgs = createArgParser(lazySchema(getSetVariableArg
   projectReference: CommonArgs.projectSlug,
   projectDir: CommonArgs.projectDir,
   key: { keys: [], type: "string", positional: 2 },
-  value: { keys: ["value"], type: "string" },
+  value: { keys: ["value"], type: "string", allowBlank: true },
 }, { rejectUnknown: true });
 
 /** A variable as the list serves it: masked, never carrying a value. */
@@ -145,6 +145,7 @@ export interface EnvironmentTokenDependencies {
 export interface EnvironmentWriteDependencies {
   resolveConfig?: (projectDir?: string) => Promise<ResolvedConfig>;
   getStdinReader?: typeof getStdinReader;
+  isInteractive?: typeof isInteractive;
   transport?: typeof fetch;
 }
 
@@ -257,6 +258,11 @@ export async function setEnvironmentVariable(
     projectReference,
     options.environment,
   );
+  if (options.value === undefined && (dependencies.isInteractive ?? isInteractive)()) {
+    throw INVALID_ARGUMENT.create({
+      detail: "Provide a value with --value or pipe standard input.",
+    });
+  }
   const value = options.value ??
     await readVariableValue((dependencies.getStdinReader ?? getStdinReader)());
   try {
@@ -266,9 +272,20 @@ export async function setEnvironmentVariable(
       { retryPolicy: "none" },
     );
   } catch (error) {
-    // A problem response can quote the submitted value.
-    if (error instanceof Error && error.message.includes(value)) {
-      throw new Error(error.message.replaceAll(value, "[REDACTED]"));
+    // Drop the whole detail when it echoes the payload: replacement positions
+    // can reveal short values, and JSON can escape multiline or quoted values.
+    if (
+      value && error instanceof Error &&
+      [value, JSON.stringify(value).slice(1, -1)].some((form) => error.message.includes(form))
+    ) {
+      const status = "status" in error && typeof error.status === "number"
+        ? error.status
+        : undefined;
+      const statusText = status ? ` (HTTP ${status})` : "";
+      throw Object.assign(
+        new Error(`Environment variable write failed${statusText}.`),
+        { status },
+      );
     }
     throw error;
   }

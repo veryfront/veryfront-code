@@ -15,7 +15,7 @@ export const envHelp: CommandHelp = {
     },
     {
       flag: "--value <value>",
-      description: "Value to set (vars set only). Omit to read from standard input",
+      description: "Value to set (vars set only). Omit to read piped standard input",
     },
     {
       flag: "--keys <A,B>",
@@ -89,6 +89,7 @@ export const envHelp: CommandHelp = {
     'Vars shows each variable key, "no value" when it has none, and its last update time. Values are never printed',
     'With --keys, vars reads only the named keys and prints each absent key as "missing". JSON includes variables and missing arrays. More than 100 keys are refused before any request',
     "Use vars set <KEY> to create or replace a variable. Pipe sensitive values through standard input to keep them out of shell history. The CLI removes one final line ending from standard input",
+    "Use --value= for an empty value, or --value=-text for a value starting with a hyphen",
     "The token is bound to one project and environment and expires after the API-provided lifetime",
     "Human output for token contains only the credential. Capture it with command substitution instead of pasting it into another command",
   ],
