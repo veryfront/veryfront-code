@@ -25,7 +25,6 @@ import type {
   Plugin,
   TypeScriptDecoratorOptions,
 } from "veryfront/extensions/bundler";
-import { readTypeScriptDecoratorOptions } from "veryfront/extensions/bundler";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import { SERVER_ESM_TARGET } from "#veryfront/transforms/esm/http-cache-helpers.ts";
@@ -77,6 +76,8 @@ import { createFileSystem, realPath } from "#veryfront/platform/compat/fs.ts";
 import type { FileSystem } from "#veryfront/platform/compat/fs.ts";
 import { captureBoundedTextReader } from "#veryfront/platform/adapters/bounded-text-reader.ts";
 import * as pathHelper from "#veryfront/compat/path";
+import { readTypeScriptCompilerOptions } from "#veryfront/extensions/bundler/typescript-config.ts";
+import { isNotFoundError } from "#veryfront/platform/compat/not-found-error.ts";
 import { cwd } from "#veryfront/compat/process.ts";
 import { FILE_EXTENSIONS, getLoaderForFile, validateModulePath } from "./loader-helpers.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
@@ -541,13 +542,42 @@ function selectedTypeScriptBundler():
   return bundler?.shouldBundleTypeScript ? bundler : undefined;
 }
 
+async function hasProjectTypeScriptConfig(
+  projectDir: string,
+  adapter: RuntimeAdapter,
+): Promise<boolean> {
+  try {
+    await adapter.fs.stat(pathHelper.join(projectDir, "tsconfig.json"));
+    return true;
+  } catch (error) {
+    if (isNotFoundError(error)) return false;
+    throw error;
+  }
+}
+
 async function readProjectTypeScriptDecoratorOptions(
   projectDir: string,
   sourceSnapshot: ProjectSourceSnapshot,
   allowHostConfigReads: boolean,
 ): Promise<TypeScriptDecoratorOptions> {
+  const options = await readProjectTypeScriptCompilerOptions(
+    projectDir,
+    sourceSnapshot,
+    allowHostConfigReads,
+  );
+  return {
+    experimentalDecorators: options.experimentalDecorators === true,
+    emitDecoratorMetadata: options.emitDecoratorMetadata === true,
+  };
+}
+
+async function readProjectTypeScriptCompilerOptions(
+  projectDir: string,
+  sourceSnapshot: ProjectSourceSnapshot,
+  allowHostConfigReads: boolean,
+): Promise<Readonly<Record<string, unknown>>> {
   const projectRoot = pathHelper.resolve(projectDir);
-  return await readTypeScriptDecoratorOptions({
+  return await readTypeScriptCompilerOptions({
     configPath: pathHelper.join(projectRoot, "tsconfig.json"),
     readTextFile: async (path) => {
       const resolvedPath = pathHelper.resolve(path);
@@ -2679,8 +2709,10 @@ function buildTranspiledModuleSourceUncached(options: {
         ? new Map(Object.entries(renderDependencies))
         : await readProjectDependencies(projectDir, sourceSnapshot);
       const typeScriptBundler = selectedTypeScriptBundler();
+      const hasTypeScriptConfig = typeScriptBundler !== undefined ||
+        await hasProjectTypeScriptConfig(projectDir, adapter);
       const typescriptDecoratorOptions = resolvedDecoratorOptions ??
-        (typeScriptBundler
+        (hasTypeScriptConfig
           ? await readProjectTypeScriptDecoratorOptions(
             projectDir,
             sourceSnapshot,
@@ -2767,8 +2799,25 @@ function buildTranspiledModuleSourceUncached(options: {
           : "export { require, Worker };",
       ].join("\n");
 
-      const buildOptions = typescriptDecoratorOptions
-        ? typeScriptBuildOptions(projectDir, typescriptDecoratorOptions, bundleTypeScript)
+      // Preserve native tsconfig discovery for ordinary default-bundler builds.
+      // Only a legacy-decorator opt-in needs snapshot flags on that path.
+      const buildOptions = typescriptDecoratorOptions &&
+          (typeScriptBundler !== undefined || typescriptDecoratorOptions.experimentalDecorators)
+        ? {
+          ...typeScriptBuildOptions(projectDir, typescriptDecoratorOptions, bundleTypeScript),
+          ...(typeScriptBundler === undefined
+            ? {
+              absWorkingDir: projectDir,
+              tsconfigRaw: {
+                compilerOptions: await readProjectTypeScriptCompilerOptions(
+                  projectDir,
+                  sourceSnapshot,
+                  allowHostTypeScriptConfigReads,
+                ),
+              },
+            }
+            : {}),
+        }
         : {};
       const workingDir = buildOptions.absWorkingDir ?? cwd();
       // A data build resolves a non-relative import only once its data
