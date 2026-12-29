@@ -89,7 +89,7 @@ export const integrationHelp: CommandHelp = {
     "Get prints a summary with setup step titles, environment variable names, project and user connection counts when available, and tool count. Connection-based integrations also show the connect command. Use --json for full catalog details.",
     "List and tools print one line per result. List shows each available category in parentheses after the integration name.",
     "Each tool row lists the required argument names for call --args. Use --json for the full input schema.",
-    "When list or tools has no matching rows, the readable line names the active --search, --category or --kind filters. JSON output is unchanged.",
+    "When list, tools or connections has no matching rows, the readable line names every active filter and its value (--search, --category, --kind, --status or --scope). JSON output is unchanged.",
     "When --category matches no integrations, readable output also lists the available categories from the full catalog.",
     "Tools marked [write] change data. [unknown] means classification is unavailable. Use --json for the complete structured response.",
     "Requires an existing platform login or trusted API credential; this command does not launch a second platform login.",

@@ -94,15 +94,16 @@ async function toolListingMarkers(
 function outputConnections(
   connections: IntegrationClientConnection[],
   command?: string,
-  { status, search }: { status?: string; search?: string } = {},
+  { status, search, scope }: { status?: string; search?: string; scope?: string } = {},
   commandForScope?: (scope: IntegrationClientConnection["scope"]) => string,
 ): void {
-  if (connections.length === 0 && search !== undefined) {
-    console.log("No connections match the search and selected filters.");
-    return;
-  }
-  if (connections.length === 0 && status !== undefined) {
-    console.log(`No connections match --status ${status}.`);
+  const filters = [
+    ["search", search],
+    ["status", status],
+    ["scope", scope],
+  ].flatMap(([flag, value]) => value === undefined ? [] : [`--${flag} ${line(value)}`]);
+  if (connections.length === 0 && filters.length) {
+    console.log(`No connections match ${filters.join(" ")}.`);
     return;
   }
   if (connections.length === 0 && command) {
@@ -385,7 +386,7 @@ export async function handleIntegrationCommand(
         outputConnections(
           rows,
           connectCommand(client, requireIntegrationTarget(options), options.scope),
-          options,
+          { ...options, scope: args.scope === undefined ? undefined : options.scope },
           (scope) => connectCommand(client, requireIntegrationTarget(options), scope),
         );
       }
