@@ -47,7 +47,7 @@ describe("installed HTTP application channel invoke surface", () => {
       `export default { fs: { type: "local" } };`,
     );
     runtime = await withEnv(
-      { PROXY_MODE: "0", CHANNEL_DISPATCH_SIGNING_PUBLIC_KEY: undefined },
+      { PROXY_MODE: "0" },
       () =>
         createExecutorHttpApplicationRuntime({
           installation,
@@ -109,15 +109,15 @@ describe("installed HTTP application channel invoke surface", () => {
     const [name, body] of [
       ["a well-formed body", JSON.stringify(payload)],
       ["malformed JSON", '{"dispatchId":'],
-    ]
+    ] as const
   ) {
     it(`answers POST with ${name} with the unconfigured dispatch response`, async () => {
       const url = `${origin}/channels/invoke`;
       const headers = await mutationHeaders(url);
       // This fixture has no host dispatch key. Configuration is checked before body parsing.
       const response = await withEnv(
-        { CHANNEL_DISPATCH_SIGNING_PUBLIC_KEY: undefined },
-        () => runtime.handle(new Request(url, { method: "POST", headers, body })),
+        { CHANNEL_DISPATCH_SIGNING_PUBLIC_KEY: "" },
+        async () => await runtime.handle(new Request(url, { method: "POST", headers, body })),
       );
       assertEquals(response.status, 500);
       assertEquals(response.headers.get("content-type"), "application/json; charset=utf-8");
@@ -127,12 +127,34 @@ describe("installed HTTP application channel invoke surface", () => {
     });
   }
 
+  it("reaches the dispatch response with a dispatch header and no browser cookies", async () => {
+    const response = await withEnv(
+      { CHANNEL_DISPATCH_SIGNING_PUBLIC_KEY: "" },
+      async () =>
+        await runtime.handle(
+          new Request(`${origin}/channels/invoke`, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              "x-veryfront-dispatch-jws": "invalid-test-signature",
+            },
+            body: JSON.stringify(payload),
+          }),
+        ),
+    );
+    assertEquals(response.status, 500);
+    assertEquals(response.headers.get("content-type"), "application/json; charset=utf-8");
+    assertEquals(await response.json(), {
+      error: "Channel dispatch verification is not configured",
+    });
+  });
+
   for (
     const [method, path] of [
       ["GET", "/channels/invoke"],
       ["GET", "/channels/unknown"],
       ["POST", "/channels/unknown"],
-    ]
+    ] as const
   ) {
     it(`leaves ${method} ${path} to the application's unknown-path response`, async () => {
       const init = method === "POST"
