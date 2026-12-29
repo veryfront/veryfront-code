@@ -7064,6 +7064,8 @@ export async function bundleProjectConfigSourceForImport(
   if (entryLoader === "ts" || entryLoader === "tsx") {
     await rejectComputedConfigDynamicImports(source);
   }
+  // The project, and the packages of its workspace as their imports are resolved.
+  const readableFolders = [configDir];
   const result = await bundle({
     bundle: true,
     write: false,
@@ -7072,6 +7074,7 @@ export async function bundleProjectConfigSourceForImport(
     conditions: CONFIG_NODE_BUNDLE_CONDITIONS,
     mainFields: ["main"],
     target: "es2022",
+    readableFolders,
     plugins: [{
       name: "veryfront-project-config-externals",
       setup(build) {
@@ -7330,6 +7333,7 @@ export async function bundleProjectConfigSourceForImport(
             : null;
           if (linkedRoot !== null) {
             mapSet(linkedWorkspaceRoots, linkedRoot, true);
+            readableFolders[readableFolders.length] = linkedRoot;
             if (await useNativeCommonJsRequire(resolvedPath)) {
               return bindExternalCommonJsRequire(args.path, args.importer);
             }

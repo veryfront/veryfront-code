@@ -151,7 +151,9 @@ function catalogListingRows(target: string, tools: Record<string, unknown>[]): s
     if (!displayName) return [];
     const description = typeof tool.description === "string" ? tool.description : "";
     const marker = toolListingMarker(tool.requires_write) ?? " [unknown]";
-    return [formatListingRow(displayName, description, marker)];
+    return [
+      formatListingRow(displayName, description, requiredArgumentsHint(tool.input_schema) + marker),
+    ];
   });
 }
 
@@ -183,6 +185,21 @@ function outputIntegrationDetails(details: IntegrationDetails, client: Integrati
         : []
     ).filter(Boolean);
     if (names.length) console.log(`Environment variables: ${names.join(", ")}`);
+  }
+  for (
+    const [label, counts] of [
+      ["Project connections", details.project_connections],
+      ["Your connections", details.project_user_connections],
+    ] as const
+  ) {
+    if (!counts || typeof counts !== "object" || Array.isArray(counts)) continue;
+    if (
+      typeof counts.connected !== "number" || typeof counts.expired !== "number" ||
+      typeof counts.disconnected !== "number"
+    ) continue;
+    console.log(
+      `${label}: ${counts.connected} connected, ${counts.expired} expired, ${counts.disconnected} disconnected`,
+    );
   }
   const count = Array.isArray(details.tools) ? details.tools.length : 0;
   const project = projectFlag(client.project?.slug);
@@ -443,6 +460,27 @@ export async function handleIntegrationCommand(
         console.log(
           filters.length ? `No ${noun} match ${filters.join(" ")}.` : `No ${noun} found.`,
         );
+        if (options.subcommand === "list" && options.category !== undefined) {
+          try {
+            const categories = new Set<string>();
+            for await (const integration of client.listIntegrations()) {
+              const category = typeof integration.category === "string"
+                ? line(integration.category)
+                : "";
+              if (category) categories.add(category);
+            }
+            if (categories.size) {
+              console.log(
+                `Available categories: ${
+                  [...categories].sort((a, b) => a.localeCompare(b)).join(", ")
+                }.`,
+              );
+            }
+          } catch {
+            // Advisory only: keep the successful empty listing result.
+            controller.signal.throwIfAborted();
+          }
+        }
       }
       const markers = options.subcommand === "tools" && rows.length > 0
         ? filteredMarkers ?? await toolListingMarkers(client, requireIntegrationTarget(options))

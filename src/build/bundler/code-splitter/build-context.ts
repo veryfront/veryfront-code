@@ -7,6 +7,7 @@ import { type BuildContext, context } from "veryfront/extensions/bundler";
 import { join } from "#veryfront/compat/path/index.ts";
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
 import { getReactImportMap, REACT_DEFAULT_VERSION } from "#veryfront/utils";
+import { projectFolders } from "#veryfront/extensions/bundler/project-folders.ts";
 import { createSplitterPlugin } from "./esbuild-plugin.ts";
 import type { SplitOptions } from "./types.ts";
 
@@ -94,5 +95,6 @@ export async function createBuildContext(
       __DEV__: JSON.stringify(isDevelopment),
     },
     plugins: [createSplitterPlugin(options.projectDir)],
+    readableFolders: [...await projectFolders(options.projectDir), shimFile],
   });
 }

@@ -77,6 +77,8 @@ export interface RelativeFsPluginOptions {
    * supplied, the read itself replaces mutable directory-walk admission.
    */
   readBrowserModule?: (path: string) => Promise<string>;
+  /** The same authority for files that needn't be text. */
+  readBrowserFile?: (path: string) => Promise<Uint8Array>;
 }
 
 function getLoaderForPath(path: string): EsbuildLoader {
@@ -247,6 +249,7 @@ export function createRelativeFsPlugin(
       async function loadModule(
         filePath: string,
         enforceBrowserBoundaries: boolean,
+        readFile?: (path: string) => Promise<Uint8Array>,
       ) {
         // VULN-FS-6: belt-and-braces — reject any onLoad call whose path
         // escapes the project root or carries a NUL byte. onResolve already
@@ -281,6 +284,7 @@ export function createRelativeFsPlugin(
           }
         }
         try {
+          if (readFile) return { contents: await readFile(filePath) };
           const contents = enforceBrowserBoundaries && options.readBrowserModule
             ? await options.readBrowserModule(filePath)
             : await adapter.fs.readFile(filePath);
@@ -359,7 +363,7 @@ export function createRelativeFsPlugin(
                 }],
               };
             }
-            const loaded = await loadModule(args.path, false);
+            const loaded = await loadModule(args.path, false, options.readBrowserFile);
             return "contents" in loaded ? { ...loaded, loader } : loaded;
           }),
         );

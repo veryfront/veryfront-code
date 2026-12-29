@@ -1,4 +1,5 @@
 import { tryResolve } from "veryfront/extensions";
+import { metricsManager } from "#veryfront/observability/metrics/manager.ts";
 import type { TracingExporter } from "#veryfront/extensions/observability/tracing-exporter.ts";
 import {
   type GlobalTelemetryAPIConfig,
@@ -29,9 +30,13 @@ export function wireTracingShim(): () => boolean {
   const dispose = (): boolean => {
     if (!installation.dispose()) return false;
     __registerLogRecordEmitter(null);
+    metricsManager.setServerMetricsEnabled(false);
     return true;
   };
   try {
+    // Keep metrics startup and teardown diagnostics out of the previous log bridge.
+    __registerLogRecordEmitter(null);
+    metricsManager.setServerMetricsEnabled(config.metricsApi != null);
     __registerLogRecordEmitter(logRecordEmitter);
     bootstrapLog.debug(
       tracing

@@ -347,6 +347,7 @@ describe("SwcBundler decorator metadata", () => {
       const result = await bundler.bundle({
         absWorkingDir: projectDir,
         entryPoints: [`${projectDir}/entry.ts`],
+        readableFolders: [projectDir],
         bundle: true,
         write: false,
         format: "esm",
@@ -400,6 +401,7 @@ describe("SwcBundler decorator metadata", () => {
         format: "esm",
         platform: "neutral",
         plugins: [plugin],
+        readableFolders: [projectDir],
         stdin: {
           contents: `export { resolved } from "virtual-target";`,
           loader: "ts",
@@ -529,6 +531,7 @@ describe("SwcBundler decorator metadata", () => {
       const bundled = await bundler.bundle({
         absWorkingDir: projectDir,
         entryPoints: [`${projectDir}/entry.js`],
+        readableFolders: [projectDir],
         bundle: true,
         write: false,
         format: "esm",
@@ -609,6 +612,7 @@ describe("SwcBundler decorator metadata", () => {
 
       const result = await bundler.bundle({
         entryPoints: [`${projectDir}/entry.ts`],
+        readableFolders: [projectDir],
         bundle: true,
         write: false,
         format: "esm",
@@ -712,6 +716,7 @@ describe("SwcBundler decorator metadata", () => {
         format: "esm",
         platform: "node",
         target: "es2022",
+        readableFolders: [`${cwd()}/node_modules`],
         stdin: {
           sourcefile: "class-validator-fixture.ts",
           resolveDir: cwd(),

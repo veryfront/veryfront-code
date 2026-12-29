@@ -1,7 +1,7 @@
 import type { Meter } from "#veryfront/observability/tracing/api-shim.ts";
 import { serverLogger } from "#veryfront/utils/logger/logger.ts";
 import type { MetricsConfig, MetricsInstruments, RuntimeState } from "../metrics/types.ts";
-import { createBuildInstruments } from "./build-instruments.ts";
+import { createBuildInstruments, createReleaseAssetBuildInstruments } from "./build-instruments.ts";
 import { createCacheInstruments, createCacheObservableBindings } from "./cache-instruments.ts";
 import { createDataInstruments } from "./data-instruments.ts";
 import { createErrorInstruments } from "./error-instruments.ts";
@@ -82,14 +82,25 @@ export function isInitializedInstrumentSet(instruments: MetricsInstruments): boo
   return initializedInstrumentSets.has(instruments);
 }
 
+export type InstrumentScope = "all" | "release-assets";
+
 export function initializeInstruments(
   meter: Meter,
   config: MetricsConfig,
   runtimeState: RuntimeState,
+  scope: InstrumentScope = "all",
 ): MetricsInstruments {
   const emptyInstruments = createEmptyInstruments();
 
   try {
+    if (scope === "release-assets") {
+      const instruments = {
+        ...emptyInstruments,
+        ...createReleaseAssetBuildInstruments(meter, config),
+      };
+      initializedInstrumentSets.add(instruments);
+      return instruments;
+    }
     const instruments: MetricsInstruments = {
       ...emptyInstruments,
       ...createHttpInstruments(meter, config),

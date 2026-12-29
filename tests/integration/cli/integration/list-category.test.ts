@@ -29,7 +29,7 @@ describe("integration list category catalog requests", () => {
         queries.push(Object.fromEntries(url.searchParams));
         return Response.json({
           data: [],
-          page_info: { next: queries.length === 1 ? "page2" : null },
+          page_info: { next: queries.length % 2 === 1 ? "page2" : null },
         });
       }, () =>
         handleIntegrationCommand(parseCliArgs(["integration", "list", ...flags]), {
@@ -44,7 +44,7 @@ describe("integration list category catalog requests", () => {
         ...defaults,
         ...filters,
         cursor: "page2",
-      }]);
+      }, ...("category" in filters ? [defaults, { ...defaults, cursor: "page2" }] : [])]);
     });
   }
 });
