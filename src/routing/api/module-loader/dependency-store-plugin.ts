@@ -39,6 +39,13 @@ import type {
 import { isAllowedRemoteHost, restrictedRuntimeModuleReason } from "./http-validator.ts";
 import { getLockfileEntryForBuild, type LockfileManager } from "#veryfront/utils";
 import { wrapWithCurrentContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
+import {
+  pickPackageExportEntry,
+  resolveContainedPackagePath,
+  resolvePackageExportPath,
+} from "#veryfront/transforms/import-rewriter/package-resolution.ts";
+import { versionAdmission } from "#veryfront/platform/compat/semver.ts";
+import { REACT_DEFAULT_VERSION } from "#veryfront/utils/constants/cdn.ts";
 import { isExactVersion } from "#veryfront/transforms/dependency-store/store.ts";
 import {
   type BuildBudgetOptions,
@@ -183,6 +190,8 @@ export interface DependencyStorePluginOptions {
   allowedHosts: string[];
   /** The project's import lockfile, whose pinned versions the store honours. */
   lockfile?: LockfileManager;
+  /** Limit store linking to these packages, preserving installed project copies. */
+  packages?: ReadonlySet<string>;
   /** What this build may take from the store. */
   budget?: BuildBudgetOptions;
   /** The registry build targets of a render build, over a URL's own. */
@@ -260,6 +269,65 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
     return present;
   }
 
+  const readInstalledModule = wrapWithCurrentContext(async (name: string, specifier: string) => {
+    const directory = pathHelper.join(projectDir, "node_modules", name);
+    const manifest = JSON.parse(
+      await sourceSnapshot.readTextFile(
+        pathHelper.join(directory, "package.json"),
+      ),
+    );
+    const subpath = specifier.slice(name.length);
+    let entry: unknown;
+    if (manifest.exports) {
+      entry = resolvePackageExportPath(manifest.exports, subpath ? `.${subpath}` : ".");
+      if (!entry && !subpath) entry = pickPackageExportEntry(manifest.exports);
+    } else {
+      entry = subpath ? `.${subpath}` : manifest.module ?? manifest.main ?? "./index.js";
+    }
+    const resolved = typeof entry === "string"
+      ? resolveContainedPackagePath(directory, entry)
+      : null;
+    if (!resolved) throw new Error(`Cannot resolve installed ${specifier}`);
+    // Export targets are exact. Legacy main entries and subpaths need file
+    // resolution here because esbuild takes a plugin's file path literally.
+    if (manifest.exports) return resolved;
+    const located = await sourceSnapshot.locate(resolved);
+    if (!located || !resolveContainedPackagePath(directory, located)) {
+      throw new Error(`Cannot resolve installed ${specifier}`);
+    }
+    return located;
+  });
+
+  /** React and its renderer must select the same version. */
+  let selectedReactVersion: Promise<string> | undefined;
+  async function resolveReactVersion(): Promise<string> {
+    const declarations = [declaredDependencies.get("react"), declaredDependencies.get("react-dom")]
+      .filter((value): value is string => value !== undefined);
+    const exact = declarations.find(isExactVersion);
+    const candidate = exact ?? REACT_DEFAULT_VERSION;
+    if (declarations.every((range) => versionAdmission(candidate, range) === true)) {
+      return candidate;
+    }
+    const requested = declarations[0] ?? REACT_DEFAULT_VERSION;
+    if (!exact && store.acceptsVersion(requested)) {
+      const entry = await load({
+        name: "react",
+        version: requested,
+        subpath: "",
+        query: queryWithLinkedPackages("", "react", declaredDependencies),
+      });
+      if (declarations.every((range) => versionAdmission(entry.version, range) !== false)) {
+        return entry.version;
+      }
+    }
+    throw new Error("React and React DOM need compatible exact versions in package.json");
+  }
+
+  function reactVersion(): Promise<string> {
+    selectedReactVersion ??= resolveReactVersion();
+    return selectedReactVersion;
+  }
+
   /**
    * The store request for a bare or `npm:` specifier, or null to leave it
    * alone. `resolvesInProject` says whether the import already resolves from
@@ -278,9 +346,14 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
     if (parsed === null || !NPM_PACKAGE_NAME.test(parsed.packageName)) return null;
     const name = parsed.packageName;
     if (isFrameworkLinked(name)) return null;
+    if (options.packages && !options.packages.has(name)) return null;
+    if (options.packages && await isInstalled(name)) return null;
 
     const inlineVersion = bare.startsWith(`${name}@`);
-    if (!inlineVersion && !specifier.startsWith("npm:")) {
+    if (
+      !inlineVersion && !specifier.startsWith("npm:") && !options.packages &&
+      !(REACT_IMPORT.test(name) && !(await isInstalled(name)))
+    ) {
       const resolution = await resolvesInProject();
       if (resolution === "resolved") return null;
       // A declared package the build leaves external loads at run time, which
@@ -290,10 +363,17 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
 
     const declared = declaredDependencies.get(name);
     if (!inlineVersion && declared !== undefined && !isRegistryVersion(declared)) return null;
+    // A bare React name receives a default from resolveBareSpecifier. The
+    // project declaration takes precedence over that generated default.
+    let version = declared ?? parsed.version ?? null;
+    if (inlineVersion) {
+      version = parsed.version;
+    } else if (REACT_IMPORT.test(name)) {
+      version = await reactVersion();
+    }
     return {
       name,
-      // React has no inline version here, and resolves to the framework's.
-      version: parsed.version ?? declared ?? null,
+      version,
       subpath: parsed.subpath,
       query: queryWithLinkedPackages("", name, declaredDependencies),
     };
@@ -307,6 +387,7 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
   async function requestForUrl(url: string): Promise<DependencyRequest | null> {
     const parsed = parseEsmShUrl(url);
     if (parsed === null || !NPM_PACKAGE_NAME.test(parsed.packageName)) return null;
+    if (options.packages && !options.packages.has(parsed.packageName)) return null;
     // A host the project does not allow is rejected by the remote import plugin.
     if (!isAllowedRemoteHost(new URL(url), allowedHosts)) return null;
     let version = parsed.version;
@@ -367,6 +448,12 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
           }
           // Any other remote module's imports belong to the remote import plugin.
           if (args.namespace === HTTP_URL_NAMESPACE && !fromStore) return undefined;
+          if (/^react(?:-dom)?(?:\/|$)/.test(args.path)) {
+            const name = args.path.startsWith("react-dom") ? "react-dom" : "react";
+            if (await isInstalled(name)) {
+              return { path: await readInstalledModule(name, args.path), namespace: "file" };
+            }
+          }
           const url = ESM_SH_URL.test(args.path);
           const request = url
             ? await requestForUrl(args.path)

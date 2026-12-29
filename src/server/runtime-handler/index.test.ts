@@ -13,6 +13,9 @@ import type { RuntimeAdapter, RuntimeId } from "#veryfront/platform/adapters/bas
 import { createMockAdapter as createRouteMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import type { HandlerContext } from "#veryfront/types";
 import type { VeryfrontConfig } from "#veryfront/config";
+import { __setHostedConfigEvaluatorForTests } from "#veryfront/config/loader.ts";
+import { evaluateDeclarativeConfigWithParser } from "#veryfront/config/declarative-evaluator.ts";
+import { BabelParseOnlyParser } from "@veryfront/ext-parser-babel/parser-only";
 import { SOURCE_SNAPSHOT_FRESHNESS_UNAVAILABLE } from "#veryfront/errors";
 import { DenoAdapter } from "#veryfront/platform/adapters/runtime/deno/index.ts";
 import {
@@ -1349,6 +1352,13 @@ describe("server/runtime-handler/index", () => {
       allowHostProjectCodeExecution: true,
     });
 
+    // These cases exercise snapshot admission, not evaluator worker startup.
+    // Keep the real parser and config validation, but avoid the worker's wall-clock
+    // budget racing the snapshot guard on a loaded runner. Worker lifecycle and
+    // deadlines are covered in declarative-evaluator-worker-runner.test.ts.
+    __setHostedConfigEvaluatorForTests((payload) =>
+      evaluateDeclarativeConfigWithParser(payload.evaluationOptions, new BabelParseOnlyParser())
+    );
     try {
       const response = await withMockFetch(
         (input) => {
@@ -1383,6 +1393,7 @@ describe("server/runtime-handler/index", () => {
       );
       return { response, sourceVersion, otelRequestCount: otelRequests.count() };
     } finally {
+      __setHostedConfigEvaluatorForTests();
       if (originalApiBaseUrl === undefined) Deno.env.delete("VERYFRONT_API_BASE_URL");
       else Deno.env.set("VERYFRONT_API_BASE_URL", originalApiBaseUrl);
       if (originalTrustedProxy === undefined) {
