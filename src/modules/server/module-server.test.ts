@@ -340,11 +340,14 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
         Promise.reject(limit.create({
           detail: "sensitive adapter detail",
         }));
-      const response = await serveModule(new Request("http://localhost:3000/_vf_modules/pages/index.js"), {
-        projectId: `module-admission-${slug}`,
-        projectDir,
-        adapter,
-      });
+      const response = await serveModule(
+        new Request("http://localhost:3000/_vf_modules/pages/index.js"),
+        {
+          projectId: `module-admission-${slug}`,
+          projectDir,
+          adapter,
+        },
+      );
       assertEquals(response.status, 500);
       assertEquals(
         await response.text(),
