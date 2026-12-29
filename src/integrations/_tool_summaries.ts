@@ -3415,6 +3415,20 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     "outputFields": [{ "name": "@odata.nextLink" }, { "name": "@odata.count" }],
     "omitted": "category provider-specific payload fields",
   },
+  "outlook__list_child_folders": {
+    "collectionKeys": ["value", "folders", "data"],
+    "collectionName": "folders",
+    "itemFields": [
+      { "name": "id" },
+      { "name": "displayName" },
+      { "name": "parentFolderId" },
+      { "name": "childFolderCount" },
+      { "name": "unreadItemCount" },
+      { "name": "totalItemCount" },
+    ],
+    "outputFields": [{ "name": "@odata.nextLink" }, { "name": "@odata.count" }],
+    "omitted": "folder provider-specific payload fields",
+  },
   "outlook__list_conversation_messages": {
     "collectionKeys": ["value", "data", "messages"],
     "collectionName": "messages",

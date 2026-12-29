@@ -505,8 +505,8 @@ export async function computePipelineConfigIdentity(
     studioEmbed,
     dev,
   });
-  // v5 preserves MDX layout exports before minification.
-  let identity = "veryfront:transform-pipeline:v5;";
+  // v6 resolves MDX project imports through the shared browser resolver.
+  let identity = "veryfront:transform-pipeline:v6;";
   if (ssrImports === "references") identity += "ssr-imports=references-v1;";
   identity += `base=${encodeIdentityPrimitive(baseIdentity)};`;
   identity += `ssr=${encodeIdentityPrimitive(ssr)};`;

@@ -59,12 +59,13 @@ export async function handleEnvCommand(
 
   if (subcommand === "vars") {
     const options = parseArgsOrThrow(parseEnvironmentVariablesArgs, "env vars", args);
-    const variables = await listEnvironmentVariables(options, dependencies);
+    const result = await listEnvironmentVariables(options, dependencies);
+    const { variables, missing = [] } = result;
     if (isJsonMode()) {
-      await outputJson(createSuccessEnvelope("env", { variables }));
+      await outputJson(createSuccessEnvelope("env", result));
       return;
     }
-    if (variables.length === 0) {
+    if (variables.length === 0 && missing.length === 0) {
       console.log("No variables.");
       return;
     }
@@ -73,6 +74,9 @@ export async function handleEnvCommand(
         [variable.key, variable.has_value ? "" : "no value", variable.updated_at]
           .filter(Boolean).join("  "),
       );
+    }
+    for (const key of missing) {
+      console.log(`${key}  missing`);
     }
     return;
   }

@@ -6,6 +6,17 @@ versions are listed at
 
 ## Unreleased
 
+### Added: Filter integration connections by status
+
+Use `veryfront integration connections github --status expired,disconnected` to
+list connections in those states. The client also accepts an optional `status`
+string on `listConnections`. Existing calls need no changes.
+
+Affected exports
+
+- `./integrations#IntegrationClient changed`: `listConnections` accepts an optional
+  status filter. Existing parameters and return types are unchanged.
+
 ### Added: Filter the integration catalog by category
 
 Run `veryfront integration list --category communication` or call
@@ -87,6 +98,24 @@ Affected exports
 - `src/runs/contract/runs-api.generated#operations changed`
 - `src/runs/target/client#RunsOperationId changed`
 - `src/runs/target/client#RunsOutput changed`
+
+### Breaking: Include request counts in API key list fixtures
+
+Set `requests_30d` on each item in a typed `listApiKeys` response fixture.
+Use the number of requests in the past 30 days, including `0` for an unused
+key, or `null` when the caller cannot see usage. Fixtures for
+`listAccountApiKeys` stay the same.
+
+Both listings now accept `search`, `permission` and `expires` filters and
+`sort_by: "expires_at"`. Existing calls need no changes.
+
+Affected exports
+
+- `src/api/contract/api.generated#operations changed`
+- `./api/agents#createAgentsApi changed`
+- `./api/execution#createExecutionApi changed`
+- `./api/identity-access#createIdentityAccessApi changed`
+- `./api/runtime#createRuntimeApi changed`
 
 ### Breaking: Type exact worker claim and lease outcomes
 

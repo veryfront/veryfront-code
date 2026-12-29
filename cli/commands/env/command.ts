@@ -53,7 +53,32 @@ export const parseEnvironmentListArgs = createArgParser(lazySchema(getEnvironmen
   projectDir: CommonArgs.projectDir,
 }, { rejectUnknown: true });
 
-export const parseEnvironmentVariablesArgs = parseEnvironmentTokenArgs;
+const getEnvironmentVariablesArgsSchema = defineSchema((v) =>
+  v.object({
+    environment: v.string().min(1),
+    projectReference: v.string().min(1).optional(),
+    projectDir: v.string().optional(),
+    keys: v.string()
+      .refine((keys) => keys.split(",").length <= 100, "Provide at most 100 keys")
+      .refine((keys) => keys.split(",").some((key) => key.trim()), "Provide at least one key")
+      .optional(),
+  })
+);
+
+export type EnvironmentVariablesOptions = InferSchema<
+  ReturnType<typeof getEnvironmentVariablesArgsSchema>
+>;
+
+export const parseEnvironmentVariablesArgs = createArgParser(
+  lazySchema(getEnvironmentVariablesArgsSchema),
+  {
+    environment: CommonArgs.env,
+    projectReference: CommonArgs.projectSlug,
+    projectDir: CommonArgs.projectDir,
+    keys: { keys: ["keys"], type: "string" },
+  },
+  { rejectUnknown: true },
+);
 
 /** A variable as the list serves it: masked, never carrying a value. */
 export interface WireEnvironmentVariable {
@@ -118,9 +143,9 @@ export async function listEnvironments(
 }
 
 export async function listEnvironmentVariables(
-  options: EnvironmentTokenOptions,
+  options: EnvironmentVariablesOptions,
   dependencies: EnvironmentListDependencies = {},
-): Promise<WireEnvironmentVariable[]> {
+): Promise<{ variables: WireEnvironmentVariable[]; missing?: string[] }> {
   const { targetConfig, projectReference } = await resolveEnvironmentTarget(options, dependencies);
   const client = (dependencies.createListClient ?? createApiClient)(targetConfig);
 
@@ -142,6 +167,14 @@ export async function listEnvironmentVariables(
     );
   }
 
+  if (options.keys !== undefined) {
+    const response = await client.get<{ data: WireEnvironmentVariable[]; missing: string[] }>(
+      `/projects/${projectReference}/environments/${environment.id}/variable-keys`,
+      { keys: options.keys },
+    );
+    return { variables: response.data, missing: response.missing };
+  }
+
   const variables: WireEnvironmentVariable[] = [];
   let cursor: string | null | undefined;
   do {
@@ -154,7 +187,7 @@ export async function listEnvironmentVariables(
     variables.push(...response.data);
     cursor = response.page_info?.next;
   } while (cursor);
-  return variables;
+  return { variables };
 }
 
 export async function mintEnvironmentAccessToken(

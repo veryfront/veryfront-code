@@ -155,6 +155,11 @@ const readRequestSignal = captureInheritedGetter<AbortSignal>(
   "signal",
   "Request",
 );
+const readResponseStatus = captureInheritedGetter<number>(
+  Response.prototype,
+  "status",
+  "Response",
+);
 const headersGet = Headers.prototype.get;
 const headersForEach = Headers.prototype.forEach;
 const abortSignalAbortedGetter = getOwnPropertyDescriptor(
@@ -975,6 +980,27 @@ async function serializeRequest(
 /** @internal Captured-primordial request serialization regression hook. */
 export const __serializeRequestForTests = serializeRequest;
 
+/**
+ * Note that a route itself answered with a server error. Thrown errors and
+ * failed builds are logged where they happen, but an answer such as
+ * `new Response(null, { status: 500 })` leaves no other cause in the log.
+ * An answer the route got from a framework handler it calls counts as its own.
+ */
+function noteRouteServerError(response: Response, match: RouteMatch): Response {
+  const status = readResponseStatus(response);
+  if (status >= 500) {
+    const route = match.route.pattern;
+    logger.warn("API route answered with a server error", {
+      route,
+      status,
+      // Name the route here too, in place of the address of this one request.
+      pathname: route,
+      request_url: route,
+    });
+  }
+  return response;
+}
+
 function deserializeResponse(s: SerializedResponse): Response {
   return deserializeRouteResponse(s);
 }
@@ -1381,9 +1407,12 @@ function executeAppRouteIsolated(
         );
 
         if (workerResponse.type === "route-stream") {
-          return streamedWorkerResponseToResponse(workerResponse, (records) => {
-            if (parent) traceProvider?.importSpans?.(records, parent);
-          });
+          return noteRouteServerError(
+            streamedWorkerResponseToResponse(workerResponse, (records) => {
+              if (parent) traceProvider?.importSpans?.(records, parent);
+            }),
+            match,
+          );
         }
         if (
           parent &&
@@ -1405,6 +1434,7 @@ function executeAppRouteIsolated(
             pathname,
             isLocalProject,
           );
+        if (workerResponse.type === "result") noteRouteServerError(response, match);
         return method === "HEAD" ? normalizeRouteHeadResponse(response) : response;
       } catch (error) {
         return handleAPIError(error, pathname, isLocalProject);
@@ -1488,9 +1518,12 @@ function executePagesRouteIsolated(
         );
 
         if (workerResponse.type === "route-stream") {
-          return streamedWorkerResponseToResponse(workerResponse, (records) => {
-            if (parent) traceProvider?.importSpans?.(records, parent);
-          });
+          return noteRouteServerError(
+            streamedWorkerResponseToResponse(workerResponse, (records) => {
+              if (parent) traceProvider?.importSpans?.(records, parent);
+            }),
+            match,
+          );
         }
         if (
           parent &&
@@ -1512,6 +1545,7 @@ function executePagesRouteIsolated(
             pathname,
             isLocalProject,
           );
+        if (workerResponse.type === "result") noteRouteServerError(response, match);
         return method === "HEAD" ? normalizeRouteHeadResponse(response) : response;
       } catch (error) {
         return handleAPIError(error, pathname, isLocalProject);
@@ -1754,9 +1788,10 @@ export function executeAppRoute(
         const result = isTrustedRouteResponsePromise(pendingResult)
           ? await pendingResult
           : pendingResult;
-        return method === "HEAD"
-          ? normalizeRouteHeadResponse(result)
-          : normalizeRouteResponse(result);
+        return noteRouteServerError(
+          method === "HEAD" ? normalizeRouteHeadResponse(result) : normalizeRouteResponse(result),
+          match,
+        );
       } catch (error) {
         return handleAPIError(error, pathname, isLocalProject);
       }
@@ -1844,9 +1879,10 @@ export function executePagesRoute(
         const result = isTrustedRouteResponsePromise(pendingResult)
           ? await pendingResult
           : pendingResult;
-        return method === "HEAD"
-          ? normalizeRouteHeadResponse(result)
-          : normalizeRouteResponse(result);
+        return noteRouteServerError(
+          method === "HEAD" ? normalizeRouteHeadResponse(result) : normalizeRouteResponse(result),
+          match,
+        );
       } catch (error) {
         return handleAPIError(error, pathname, isLocalProject);
       }

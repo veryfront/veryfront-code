@@ -208,7 +208,11 @@ export interface IntegrationClient {
   /** Traverse visible connection metadata without selecting a different identity. */
   listConnections(
     integration: string,
-    options?: { signal?: AbortSignal },
+    options?: {
+      signal?: AbortSignal;
+      /** Comma-separated connection states: connected, expired or disconnected. */
+      status?: string;
+    },
   ): AsyncIterable<IntegrationClientConnection>;
   /** Start an API OAuth handoff or return catalog credential setup requirements. */
   connect(

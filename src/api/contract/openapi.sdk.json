@@ -207192,11 +207192,55 @@
           {
             "schema": {
               "type": "string",
-              "format": "uuid"
+              "format": "uuid",
+              "description": "UUID of the account that owns the API keys."
             },
             "required": true,
+            "description": "UUID of the account that owns the API keys.",
             "name": "account_id",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "description": "Case-insensitive substring of the name, key prefix or ID."
+            },
+            "required": false,
+            "description": "Case-insensitive substring of the name, key prefix or ID.",
+            "name": "search",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "maxItems": 100,
+              "description": "Match any exact displayed scope. Repeat the parameter or separate values with commas."
+            },
+            "required": false,
+            "description": "Match any exact displayed scope. Repeat the parameter or separate values with commas.",
+            "name": "permission",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "never",
+                "upcoming",
+                "expired"
+              ],
+              "description": "Match no expiry, a future expiry or a past or current expiry. Combined with status, which defaults to active. Use status=all to include expired or revoked keys."
+            },
+            "required": false,
+            "description": "Match no expiry, a future expiry or a past or current expiry. Combined with status, which defaults to active. Use status=all to include expired or revoked keys.",
+            "name": "expires",
+            "in": "query"
           },
           {
             "schema": {
@@ -207222,9 +207266,11 @@
                 "revoked",
                 "all"
               ],
-              "default": "active"
+              "default": "active",
+              "description": "Filter by key status. `active` (default) returns keys that have neither expired nor been revoked. `expired` returns expired keys that have not been revoked. `revoked` returns revoked keys even if they have expired. `all` includes every status."
             },
             "required": false,
+            "description": "Filter by key status. `active` (default) returns keys that have neither expired nor been revoked. `expired` returns expired keys that have not been revoked. `revoked` returns revoked keys even if they have expired. `all` includes every status.",
             "name": "status",
             "in": "query"
           },
@@ -207234,12 +207280,14 @@
               "enum": [
                 "created_at",
                 "name",
-                "last_used_at"
+                "last_used_at",
+                "expires_at"
               ],
               "default": "created_at",
               "description": "Sort field. Defaults to \"created_at\"."
             },
             "required": false,
+            "description": "Field to sort by. Defaults to created_at; ties break by key ID ascending.",
             "name": "sort_by",
             "in": "query"
           },
@@ -207279,7 +207327,8 @@
                         "properties": {
                           "id": {
                             "type": "string",
-                            "format": "uuid"
+                            "format": "uuid",
+                            "description": "API key ID used to look up, update or revoke the key."
                           },
                           "project_id": {
                             "type": "null"
@@ -207292,28 +207341,42 @@
                             "format": "uuid"
                           },
                           "name": {
-                            "type": "string"
+                            "type": "string",
+                            "description": "Display name of the key."
                           },
                           "key_prefix": {
-                            "type": "string"
+                            "type": "string",
+                            "description": "Public prefix used to identify the key without revealing its secret."
                           },
                           "last_used_at": {
                             "type": [
                               "string",
                               "null"
-                            ]
+                            ],
+                            "format": "date-time",
+                            "description": "When the key was last used, or null if no use has been recorded.",
+                            "example": "2026-01-01T00:00:00.123Z"
                           },
                           "expires_at": {
                             "type": [
                               "string",
                               "null"
-                            ]
+                            ],
+                            "format": "date-time",
+                            "description": "When the key expires, or null if it has no expiration date.",
+                            "example": "2026-01-01T00:00:00.123Z"
                           },
                           "created_at": {
-                            "type": "string"
+                            "type": "string",
+                            "format": "date-time",
+                            "description": "When the key was created.",
+                            "example": "2026-01-01T00:00:00.123Z"
                           },
                           "updated_at": {
-                            "type": "string"
+                            "type": "string",
+                            "format": "date-time",
+                            "description": "When the key was last updated.",
+                            "example": "2026-01-01T00:00:00.123Z"
                           },
                           "status": {
                             "type": "string",
@@ -207321,19 +207384,24 @@
                               "active",
                               "expired",
                               "revoked"
-                            ]
+                            ],
+                            "description": "Current key status. A revoked key stays revoked even after its expiration date."
                           },
                           "revoked_at": {
                             "type": [
                               "string",
                               "null"
-                            ]
+                            ],
+                            "format": "date-time",
+                            "description": "When the key was revoked, or null if it has not been revoked.",
+                            "example": "2026-01-01T00:00:00.123Z"
                           },
                           "scopes": {
                             "type": "array",
                             "items": {
                               "type": "string"
-                            }
+                            },
+                            "description": "Permissions granted to the key, such as `read` or `files:write`."
                           },
                           "scope": {
                             "type": "string",
@@ -207382,6 +207450,37 @@
                     "data",
                     "page_info"
                   ]
+                },
+                "example": {
+                  "data": [
+                    {
+                      "id": "44444444-4444-4444-8444-444444444444",
+                      "project_id": null,
+                      "user_id": null,
+                      "name": "Release reader",
+                      "key_prefix": "vf_00000000",
+                      "expires_at": null,
+                      "created_at": "2026-04-08T09:00:00.000Z",
+                      "scopes": [
+                        "read"
+                      ],
+                      "scope": "account",
+                      "last_used_at": null,
+                      "updated_at": "2026-04-08T09:00:00.000Z",
+                      "status": "active",
+                      "revoked_at": null,
+                      "account_id": "55555555-5555-4555-8555-555555555555",
+                      "budget": null,
+                      "budget_status": null,
+                      "inference_limits": null
+                    }
+                  ],
+                  "page_info": {
+                    "self": null,
+                    "first": null,
+                    "next": null,
+                    "prev": null
+                  }
                 }
               }
             }
@@ -208407,6 +208506,48 @@
           {
             "schema": {
               "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "description": "Case-insensitive substring of the name, key prefix or ID."
+            },
+            "required": false,
+            "description": "Case-insensitive substring of the name, key prefix or ID.",
+            "name": "search",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "maxItems": 100,
+              "description": "Match any exact displayed scope. Repeat the parameter or separate values with commas."
+            },
+            "required": false,
+            "description": "Match any exact displayed scope. Repeat the parameter or separate values with commas.",
+            "name": "permission",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "never",
+                "upcoming",
+                "expired"
+              ],
+              "description": "Match no expiry, a future expiry or a past or current expiry. Combined with status, which defaults to active. Use status=all to include expired or revoked keys."
+            },
+            "required": false,
+            "description": "Match no expiry, a future expiry or a past or current expiry. Combined with status, which defaults to active. Use status=all to include expired or revoked keys.",
+            "name": "expires",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
               "enum": [
                 "personal",
                 "account",
@@ -208428,9 +208569,11 @@
                 "revoked",
                 "all"
               ],
-              "default": "active"
+              "default": "active",
+              "description": "Filter by key status. `active` (default) returns keys that have neither expired nor been revoked. `expired` returns expired keys that have not been revoked. `revoked` returns revoked keys even if they have expired. `all` includes every status."
             },
             "required": false,
+            "description": "Filter by key status. `active` (default) returns keys that have neither expired nor been revoked. `expired` returns expired keys that have not been revoked. `revoked` returns revoked keys even if they have expired. `all` includes every status.",
             "name": "status",
             "in": "query"
           },
@@ -208440,12 +208583,14 @@
               "enum": [
                 "created_at",
                 "name",
-                "last_used_at"
+                "last_used_at",
+                "expires_at"
               ],
               "default": "created_at",
               "description": "Sort field. Defaults to \"created_at\"."
             },
             "required": false,
+            "description": "Field to sort by. Defaults to created_at; ties break by key ID ascending.",
             "name": "sort_by",
             "in": "query"
           },
@@ -208485,49 +208630,67 @@
                         "properties": {
                           "id": {
                             "type": "string",
-                            "format": "uuid"
+                            "format": "uuid",
+                            "description": "API key ID used to look up, update or revoke the key."
                           },
                           "project_id": {
                             "type": [
                               "string",
                               "null"
                             ],
-                            "format": "uuid"
+                            "format": "uuid",
+                            "description": "ID of the project the key is restricted to, or null for a key without a project."
                           },
                           "user_id": {
                             "type": "string",
-                            "format": "uuid"
+                            "format": "uuid",
+                            "description": "ID of the user who created the key."
                           },
                           "account_id": {
                             "type": [
                               "string",
                               "null"
                             ],
-                            "format": "uuid"
+                            "format": "uuid",
+                            "description": "ID of the account that owns the key. Null or omitted for personal and project keys."
                           },
                           "name": {
-                            "type": "string"
+                            "type": "string",
+                            "description": "Display name of the key."
                           },
                           "key_prefix": {
-                            "type": "string"
+                            "type": "string",
+                            "description": "Public prefix used to identify the key without revealing its secret."
                           },
                           "last_used_at": {
                             "type": [
                               "string",
                               "null"
-                            ]
+                            ],
+                            "format": "date-time",
+                            "description": "When the key was last used, or null if no use has been recorded.",
+                            "example": "2026-01-01T00:00:00.123Z"
                           },
                           "expires_at": {
                             "type": [
                               "string",
                               "null"
-                            ]
+                            ],
+                            "format": "date-time",
+                            "description": "When the key expires, or null if it has no expiration date.",
+                            "example": "2026-01-01T00:00:00.123Z"
                           },
                           "created_at": {
-                            "type": "string"
+                            "type": "string",
+                            "format": "date-time",
+                            "description": "When the key was created.",
+                            "example": "2026-01-01T00:00:00.123Z"
                           },
                           "updated_at": {
-                            "type": "string"
+                            "type": "string",
+                            "format": "date-time",
+                            "description": "When the key was last updated.",
+                            "example": "2026-01-01T00:00:00.123Z"
                           },
                           "status": {
                             "type": "string",
@@ -208535,19 +208698,24 @@
                               "active",
                               "expired",
                               "revoked"
-                            ]
+                            ],
+                            "description": "Current key status. A revoked key stays revoked even after its expiration date."
                           },
                           "revoked_at": {
                             "type": [
                               "string",
                               "null"
-                            ]
+                            ],
+                            "format": "date-time",
+                            "description": "When the key was revoked, or null if it has not been revoked.",
+                            "example": "2026-01-01T00:00:00.123Z"
                           },
                           "scopes": {
                             "type": "array",
                             "items": {
                               "type": "string"
-                            }
+                            },
+                            "description": "Permissions granted to the key, such as `read` or `files:write`."
                           },
                           "scope": {
                             "type": "string",
@@ -208559,6 +208727,14 @@
                           },
                           "inference_limits": {
                             "$ref": "#/components/schemas/ApiKeyInferenceLimitsSummary"
+                          },
+                          "requests_30d": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ],
+                            "minimum": 0,
+                            "description": "API requests made with the key over the last 30 days, from recorded API call usage; 0 when it made none. Null for a key on a project where the caller lacks `project.api_keys.read`."
                           },
                           "budget": {
                             "$ref": "#/components/schemas/SubjectBudget"
@@ -208582,6 +208758,7 @@
                           "scopes",
                           "scope",
                           "inference_limits",
+                          "requests_30d",
                           "budget",
                           "budget_status"
                         ]
@@ -208595,6 +208772,37 @@
                     "data",
                     "page_info"
                   ]
+                },
+                "example": {
+                  "data": [
+                    {
+                      "id": "33333333-3333-4333-8333-333333333333",
+                      "project_id": "11111111-1111-4111-a111-111111111111",
+                      "user_id": "22222222-2222-4222-8222-222222222222",
+                      "name": "Release reader",
+                      "key_prefix": "vf_00000000",
+                      "expires_at": null,
+                      "created_at": "2026-04-08T09:00:00.000Z",
+                      "scopes": [
+                        "read"
+                      ],
+                      "scope": "project",
+                      "last_used_at": null,
+                      "updated_at": "2026-04-08T09:00:00.000Z",
+                      "status": "active",
+                      "revoked_at": null,
+                      "budget": null,
+                      "budget_status": null,
+                      "inference_limits": null,
+                      "requests_30d": 0
+                    }
+                  ],
+                  "page_info": {
+                    "self": null,
+                    "first": null,
+                    "next": null,
+                    "prev": null
+                  }
                 }
               }
             }

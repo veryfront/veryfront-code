@@ -14,6 +14,7 @@ import {
   type ValidationResult,
 } from "./path-validation.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
+import { registerNativePathForwarder } from "./path-validation/fast-path.ts";
 import { INVALID_ARGUMENT, NOT_SUPPORTED, SECURITY_VIOLATION } from "#veryfront/errors";
 import { isProxyWithoutHooks } from "#veryfront/platform/compat/error-introspection.ts";
 import {
@@ -467,6 +468,8 @@ function snapshotFilesystem(
   if (realPath !== undefined) {
     snapshot.realPath = (path) => Reflect.apply(realPath, fileSystem, [path]) as Promise<string>;
   }
+  // lstat and realPath above forward unchanged to the supplied filesystem.
+  registerNativePathForwarder(snapshot, fileSystem);
 
   return Object.freeze(snapshot);
 }
@@ -488,6 +491,9 @@ function snapshotValidationAdapter(fileSystem: RuntimeAdapter["fs"]): RuntimeAda
   if (semantics !== undefined && "value" in semantics && semantics.value === "none") {
     validationFs.symlinkSemantics = "none";
   }
+  // lstat and realPath are forwarded below unchanged, so a snapshot over a
+  // native adapter keeps its native path semantics for validation.
+  registerNativePathForwarder(validationFs, fileSystem);
 
   const stat = snapshotFilesystemMethod(fileSystem, "stat");
   if (stat !== undefined) {

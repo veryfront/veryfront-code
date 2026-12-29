@@ -406,6 +406,125 @@ describe("veryfront env vars", () => {
     };
   }
 
+  function mockLookup(records = variables, missing = ["NOT_SET"]) {
+    const { calls, deps } = mockVars([]);
+    const baseClient = deps.createListClient;
+    deps.createListClient = () => ({
+      get<T>(path: string, params?: Record<string, string>): Promise<T> {
+        if (path.endsWith("/variable-keys")) {
+          calls.push({ path, params });
+          return Promise.resolve({ data: records, missing } as T);
+        }
+        if (!path.endsWith("/environments")) throw new Error("Unexpected list request");
+        return baseClient().get<T>(path, params);
+      },
+    });
+    return { calls, deps };
+  }
+
+  it("looks up named keys and prints missing keys without values", async () => {
+    setJsonMode(false);
+    const { calls, deps } = mockLookup();
+    const output = await captureConsole(() =>
+      handleEnvCommand(
+        parseCliArgs(["env", "vars", "--env", "preview", "--keys", "API_URL,EMPTY,NOT_SET"]),
+        deps,
+      )
+    );
+    assertEquals(output, {
+      stdout: [
+        "API_URL  2026-12-02T00:00:00Z",
+        "EMPTY  no value  2026-12-03T00:00:00Z",
+        "NOT_SET  missing",
+      ],
+      stderr: [],
+    });
+    assertEquals(calls, [
+      { path: "/projects/my-project/environments", params: { limit: "100", name: "preview" } },
+      {
+        path: "/projects/my-project/environments/env-9/variable-keys",
+        params: { keys: "API_URL,EMPTY,NOT_SET" },
+      },
+    ]);
+  });
+
+  it("returns found and missing keys in the JSON envelope", async () => {
+    const { deps } = mockLookup();
+    setJsonMode(true);
+    try {
+      const output = await captureConsole(() =>
+        handleEnvCommand(
+          parseCliArgs([
+            "env",
+            "vars",
+            "--env",
+            "preview",
+            "--keys",
+            "API_URL,EMPTY,NOT_SET",
+            "--json",
+          ]),
+          deps,
+        )
+      );
+      assertEquals(JSON.parse(output.stdout[0]!), {
+        success: true,
+        command: "env",
+        data: { variables, missing: ["NOT_SET"] },
+      });
+      assertEquals(output.stderr, []);
+    } finally {
+      setJsonMode(false);
+    }
+  });
+
+  it("prints missing keys when no requested key exists", async () => {
+    setJsonMode(false);
+    const { deps } = mockLookup([], ["NOT_SET"]);
+    const output = await captureConsole(() =>
+      handleEnvCommand(parseCliArgs(["env", "vars", "--env", "preview", "--keys", "NOT_SET"]), deps)
+    );
+    assertEquals(output, { stdout: ["NOT_SET  missing"], stderr: [] });
+  });
+
+  it("rejects 101 keys before resolving config or sending any request", async () => {
+    let resolved = false;
+    const { calls, deps } = mockLookup();
+    deps.resolveConfig = () => {
+      resolved = true;
+      throw new Error("Unexpected config resolution");
+    };
+    const keys = Array.from({ length: 101 }, (_, i) => `KEY_${i}`).join(",");
+    const error = await assertRejects(() =>
+      handleEnvCommand(parseCliArgs(["env", "vars", "--env", "preview", "--keys", keys]), deps)
+    );
+    assertStringIncludes(String(error), "100");
+    assertEquals(resolved, false);
+    assertEquals(calls, []);
+  });
+
+  it("accepts exactly 100 entries without listing variables", async () => {
+    setJsonMode(false);
+    const { calls, deps } = mockLookup([], []);
+    const keys = Array.from({ length: 100 }, (_, i) => `KEY_${i}`).join(",");
+    await captureConsole(() =>
+      handleEnvCommand(parseCliArgs(["env", "vars", "--env", "preview", "--keys", keys]), deps)
+    );
+    assertEquals(calls.at(-1), {
+      path: "/projects/my-project/environments/env-9/variable-keys",
+      params: { keys },
+    });
+  });
+
+  it("rejects a missing or blank keys argument before HTTP", async () => {
+    for (const flags of [["--keys"], ["--keys", ""], ["--keys", " , "]]) {
+      const { calls, deps } = mockLookup();
+      await assertRejects(() =>
+        handleEnvCommand(parseCliArgs(["env", "vars", "--env", "preview", ...flags]), deps)
+      );
+      assertEquals(calls, []);
+    }
+  });
+
   it("prints keys, no value and update time across pages", async () => {
     setJsonMode(false);
     const { calls, deps } = mockVars(variables);

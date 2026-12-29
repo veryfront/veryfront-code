@@ -1,3 +1,4 @@
+import { FakeTime } from "#std/testing/time";
 import { BrokerIngressError } from "./broker-ingress.ts";
 import { dispatchAdmittedProjectRun } from "./admitted-project-run-dispatch.ts";
 import { sealIngressCredentials } from "#veryfront/security/http/ingress-credentials.ts";
@@ -69,9 +70,10 @@ async function fixture(value = body(), altered = false) {
 describe("admitted project dispatch ordering", () => {
   it("aborts active dispatch when read-only ownership is refused without consuming again", async () => {
     const f = await fixture(), owner = new AbortController();
+    using time = new FakeTime();
+    const dispatched = Promise.withResolvers<void>();
     let admissions = 0, observations = 0;
     const request = new Request(f.request, { signal: owner.signal });
-    let rescue: ReturnType<typeof setTimeout> | undefined;
     const work = dispatchAdmittedProjectRun({
       request,
       context: f.context,
@@ -95,31 +97,27 @@ describe("admitted project dispatch ordering", () => {
           attempt_id: body().executionAttemptId,
           request_sha256: JSON.parse(String(init?.body)).request_sha256,
           runtime_configuration: body().runtimeConfiguration,
-          // Observed halfway through, so a busy runner has half a second of slack.
-          expires_at: new Date(Date.now() + 1_000).toISOString(),
-          execution_expires_at: new Date(Date.now() + 10000).toISOString(),
+          // Admission captures real Date.now before FakeTime is installed.
+          // Leave real-clock headroom, then advance only the observation timer.
+          expires_at: new Date(Date.now() + 60_000).toISOString(),
+          execution_expires_at: new Date(Date.now() + 600_000).toISOString(),
         }));
       },
       dispatch(_source, _selected, _deadline, signal) {
+        dispatched.resolve();
         return new Promise<void>((resolve) =>
           signal.addEventListener("abort", () => resolve(), { once: true })
         );
       },
     });
     try {
-      await Promise.race([
-        work,
-        new Promise<never>((_resolve, reject) => {
-          rescue = setTimeout(
-            () => reject(new Error("Ownership monitor failed to stop dispatch")),
-            5_000,
-          );
-        }),
-      ]);
+      await Promise.race([dispatched.promise, work]);
+      assertEquals(observations, 0);
+      await time.tickAsync(5_000);
+      await work;
       assertEquals(admissions, 1);
       assertEquals(observations, 1);
     } finally {
-      clearTimeout(rescue);
       owner.abort();
       await work;
     }
