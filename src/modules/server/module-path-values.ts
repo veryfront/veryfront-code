@@ -1173,7 +1173,10 @@ export class CodeValues {
     for (const node of this.#assignments) this.#changeMembers(child(node, "left"));
     for (const node of this.#changes) {
       if (isMember(node)) this.#changeMembers(node);
-      else this.#changeValue(node);
+      else if (/Pattern$/.test(node.type)) {
+        this.#changeMembers(node);
+        this.#bind(node, [], {}, (target) => this.#changeValue(target));
+      } else this.#changeValue(node);
     }
     for (const call of this.#calls) {
       const callee = child(call, "callee");

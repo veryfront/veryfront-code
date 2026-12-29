@@ -1123,6 +1123,26 @@ describe("browser modules", () => {
       const paths = await collectPaths({ ...files, "pages/index.tsx": page });
       assertEquals(paths.filter((path) => path.startsWith("widgets/")), [...expected], page);
     }
+    // A variable that a loop sets is no constant, also when the loop unpacks its items.
+    for (
+      const left of [
+        "dir",
+        "[dir]",
+        "{ dir }",
+        "{ key: dir }",
+        "[{ dir = 1 }]",
+        "[...dir]",
+        "[box.dir]",
+      ]
+    ) {
+      const name = left.includes("box") ? "box.dir" : "dir";
+      const page = `import { useId } from "react"; export const id = useId;
+        let dir = "widgets"; const box = { dir: "widgets" };
+        export const load = (items) => { for (${left} of items); };
+        export default ({ name }) => <script src={\`/_vf_modules/\${${name}}/\${name}.js\`} />;`;
+      const paths = await collectPaths({ ...files, "pages/index.tsx": page });
+      assertEquals(paths.filter((path) => path.startsWith("widgets/")), [], page);
+    }
     // The name of a setter can also be the name of a property.
     for (const setter of ["f", "d", "setValue"]) {
       for (const start of ["", `{ d: "", f: "" }`]) {
