@@ -1472,6 +1472,66 @@ describe("invalidateMdxEsmModule (#2077 self-heal)", () => {
 });
 
 describe("invalidateModulePaths — edge cases", () => {
+  it("invalidates qualified addresses and persists source edits across reloads", async () => {
+    clearModulePathCache();
+    const cacheDir = await makeTempDir({ prefix: "vf-qualified-invalidate-" });
+    try {
+      for (const ext of ["ts", "tsx", "js", "jsx", "mjs", "mdx", "md"]) {
+        for (const suffix of ["", "?v=1#part", "?url=https://example.test/x"]) {
+          const address = `_vf_modules/lib/constants.${ext}.js${suffix}`;
+          const cache = await getModulePathCache(cacheDir);
+          const path = await cacheModule(address, "export const value = 1;", cacheDir, cache, log);
+          const key = buildMdxEsmPathCacheKey(address);
+          verifiedModuleDeps.set(`${path}:${key}`, true);
+          invalidateModulePaths([`lib/constants.${ext}`]);
+          await waitForDiskCleanup();
+          assertEquals(cache.has(key), false, ext);
+          assertEquals(verifiedModuleDeps.has(`${path}:${key}`), false, ext);
+          assertEquals(await exists(path!), false, ext);
+          clearModulePathCache();
+          assertEquals((await getModulePathCache(cacheDir)).has(key), false, ext);
+        }
+      }
+    } finally {
+      await remove(cacheDir, { recursive: true });
+      clearModulePathCache();
+    }
+  });
+
+  it("looks up and self-heals exact source entries alongside older addresses", async () => {
+    clearModulePathCache();
+    const cacheDir = await makeTempDir({ prefix: "vf-qualified-lookup-" });
+    try {
+      const cache = await getModulePathCache(cacheDir);
+      const oldPath = await cacheModule(
+        "_vf_modules/lib/constants.js",
+        "export const value = 1;",
+        cacheDir,
+        cache,
+        log,
+      );
+      const exactPath = await cacheModule(
+        "_vf_modules/lib/constants.ts.js",
+        "export const value = 2;",
+        cacheDir,
+        cache,
+        log,
+      );
+      assertEquals(await lookupMdxEsmCache("lib/constants.ts", cacheDir), {
+        status: "hit",
+        path: exactPath,
+      });
+      assertEquals(invalidateMdxEsmModule(cacheDir, "lib/constants.ts"), true);
+      await waitForDiskCleanup();
+      assertEquals(cache.has(buildMdxEsmPathCacheKey("_vf_modules/lib/constants.ts.js")), false);
+      assertEquals(cache.has(buildMdxEsmPathCacheKey("_vf_modules/lib/constants.js")), false);
+      assertEquals(oldPath !== exactPath, true);
+    } finally {
+      await remove(cacheDir, { recursive: true });
+      clearModulePathCache();
+    }
+  });
+
   it("clears verifiedModuleDeps so stale entries can't bypass validation", async () => {
     clearModulePathCache();
 

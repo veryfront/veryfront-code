@@ -207,7 +207,7 @@ function normalizeModuleSourcePath(path: string, projectDir?: string): string {
   return relativePath
     .replaceAll("\\", "/")
     .replace(/^\/+/, "")
-    .replace(/\.(tsx?|jsx?|mdx)$/, "");
+    .replace(/\.(?:[cm]?[jt]sx?|mdx?)$/, "");
 }
 
 function loadCycleManifestSources(cacheDir: string, serialized: unknown): void {
@@ -715,30 +715,22 @@ function invalidateMdxEsmModuleFromCache(
   expectedCachedPath?: string,
   cacheVariant?: string,
 ): boolean {
-  const cacheKey = toMdxEsmCacheKey(filePath, projectDir, reactVersion, cacheVariant);
-  const cachedPath = cache.get(cacheKey);
-  if (cachedPath === undefined) {
+  let invalidated = false;
+  for (const cacheKey of toMdxEsmCacheKeys(filePath, projectDir, reactVersion, cacheVariant)) {
+    const cachedPath = cache.get(cacheKey);
     if (expectedCachedPath) verifiedModuleDeps.delete(`${expectedCachedPath}:${cacheKey}`);
-    return false;
+    if (cachedPath === undefined) continue;
+    if (expectedCachedPath && !isSameCachedPath(cachedPath, expectedCachedPath)) continue;
+    cache.delete(cacheKey);
+    verifiedModuleDeps.delete(`${cachedPath}:${cacheKey}`);
+    logger.debug(`${LOG_PREFIX_MDX_LOADER} Self-heal invalidated missing module`, {
+      filePath,
+      cachedPath,
+    });
+    invalidated = true;
   }
-
-  if (expectedCachedPath && !isSameCachedPath(cachedPath, expectedCachedPath)) {
-    verifiedModuleDeps.delete(`${expectedCachedPath}:${cacheKey}`);
-    return false;
-  }
-
-  cache.delete(cacheKey);
-  verifiedModuleDeps.delete(`${cachedPath}:${cacheKey}`);
-  if (expectedCachedPath && expectedCachedPath !== cachedPath) {
-    verifiedModuleDeps.delete(`${expectedCachedPath}:${cacheKey}`);
-  }
-  logger.debug(`${LOG_PREFIX_MDX_LOADER} Self-heal invalidated missing module`, {
-    filePath,
-    cachedPath,
-  });
-
-  queueIndexPersist([cacheDir]);
-  return true;
+  if (invalidated) queueIndexPersist([cacheDir]);
+  return invalidated;
 }
 
 export function invalidateMdxEsmModule(
@@ -800,8 +792,10 @@ export async function invalidateMdxEsmModuleForCachedPath(
 }
 
 function extractNormalizedCachedModulePath(cachedKey: string): string {
-  const normalizedPath = cachedKey.match(/(?:^|:)(_vf_modules\/[^:]+)$/)?.[1] ?? cachedKey;
-  return normalizedPath.replace(/^_vf_modules\//, "").replace(/\.js$/, "");
+  const normalizedPath = cachedKey.match(/(?:^|:)(_vf_modules\/.*)$/)?.[1] ?? cachedKey;
+  return normalizeModuleSourcePath(
+    normalizedPath.replace(/^_vf_modules\//, "").replace(/[?#].*$/s, "").replace(/\.js$/, ""),
+  );
 }
 
 export async function clearESMDiskCache(): Promise<void> {
@@ -984,12 +978,12 @@ export async function clearAllLocalCaches(
   );
 }
 
-function toMdxEsmCacheKey(
+function toMdxEsmCacheKeys(
   filePath: string,
   projectDir?: string,
   reactVersion = REACT_DEFAULT_VERSION,
   cacheVariant?: string,
-): string {
+): string[] {
   let relativePath = filePath;
 
   if (projectDir && filePath.startsWith(projectDir)) {
@@ -999,7 +993,12 @@ function toMdxEsmCacheKey(
   relativePath = relativePath.replace(/^\/+/, "");
   const jsPath = relativePath.replace(/\.(tsx?|jsx|mdx)$/, ".js");
 
-  return buildMdxEsmPathCacheKey(`_vf_modules/${jsPath}`, reactVersion, cacheVariant);
+  const paths = /\.(?:[cm]?[jt]sx?|mdx?)$/.test(relativePath)
+    ? [`${relativePath}.js`, jsPath]
+    : [jsPath];
+  return [...new Set(paths)].map((path) =>
+    buildMdxEsmPathCacheKey(`_vf_modules/${path}`, reactVersion, cacheVariant)
+  );
 }
 
 export async function lookupMdxEsmCache(
@@ -1017,8 +1016,9 @@ export async function lookupMdxEsmCache(
   cacheVariant?: string,
 ): Promise<CacheLookupResult> {
   const cache = await getModulePathCache(cacheDir);
-  const cacheKey = toMdxEsmCacheKey(filePath, projectDir, reactVersion, cacheVariant);
-
+  const cacheKey = toMdxEsmCacheKeys(filePath, projectDir, reactVersion, cacheVariant)
+    .find((key) => cache.has(key));
+  if (!cacheKey) return { status: "miss" };
   const cachedPath = cache.get(cacheKey);
   if (!cachedPath) return { status: "miss" };
 

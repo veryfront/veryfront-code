@@ -581,7 +581,7 @@ describe("transforms/esm/specifier-resolver", () => {
         ["@/components/Icon.svg", "/_vf_modules/components/Icon.svg.js"],
         ["@/components/Button", "/_vf_modules/components/Button.js"],
         ["@/styles/globals.css", "/_vf_modules/styles/globals.css"],
-        ["@/vendor/bundle.mjs", "/_vf_modules/vendor/bundle.mjs.js"],
+        ["@/vendor/bundle.mjs", "/_vf_modules/vendor/bundle.mjs"],
         ["@/vendor/bundle.cjs", "/_vf_modules/vendor/bundle.cjs"],
       ];
 
