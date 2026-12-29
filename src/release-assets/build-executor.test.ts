@@ -485,6 +485,59 @@ describe("release asset build executor", () => {
     });
   }
 
+  for (const appRoot of ["app", "site"]) {
+    for (const name of ["error", "loading", "not-found"]) {
+      it(`inherits client imports of ${name} under ${appRoot}`, async () => {
+        const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
+        const files = [
+          {
+            path: `${appRoot}/page.tsx`,
+            content: `"use client"; import Fallback from "./${name}.tsx"; export default Fallback;`,
+          },
+          {
+            path: `${appRoot}/${name}.tsx`,
+            content: 'import { label } from "./helper.ts"; export default () => label;',
+          },
+          { path: `${appRoot}/helper.ts`, content: 'export const label = "fallback";' },
+        ];
+        const result = await runReleaseAssetBuild({
+          ...baseInput(makeClient(files, rec), (source) => Promise.resolve(source)),
+          loadConfig: releaseConfigLoader({ directories: { app: appRoot, pages: "pages" } }),
+        }, await tmp());
+        assertEquals(result.success, true, result.error);
+        const manifest = parseReleaseAssetManifest(rec.manifest);
+        assertExists(manifest);
+        assertExists(manifest.routes["/"]);
+        for (const file of files) assertExists(manifest.modules[file.path], file.path);
+      });
+    }
+  }
+
+  it("seeds only the error convention in non-RSC browser builds", async () => {
+    const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
+    const files = [
+      { path: "app/page.tsx", content: "export default () => null;" },
+      { path: "app/error.tsx", content: 'import "./error-helper.ts"; export default () => null;' },
+      { path: "app/error-helper.ts", content: 'export const label = "Try again";' },
+      { path: "app/loading.tsx", content: 'import "./private.ts"; export default () => null;' },
+      { path: "app/not-found.tsx", content: 'import "./private.ts"; export default () => null;' },
+      { path: "app/private.ts", content: 'export const secret = "<REDACTED>";' },
+    ];
+    const result = await runReleaseAssetBuild({
+      ...baseInput(makeClient(files, rec), (source) => Promise.resolve(source)),
+      loadConfig: releaseConfigLoader({ experimental: { rsc: false } }),
+    }, await tmp());
+    assertEquals(result.success, true, result.error);
+    const manifest = parseReleaseAssetManifest(rec.manifest);
+    assertExists(manifest);
+    assertExists(manifest.routes["/"]);
+    assertExists(manifest.modules["app/error.tsx"]);
+    assertExists(manifest.modules["app/error-helper.ts"]);
+    for (const path of ["app/loading.tsx", "app/not-found.tsx", "app/private.ts"]) {
+      assertEquals(manifest.modules[path], undefined, path);
+    }
+  });
+
   it("does not publish App Router server modules or their server-only imports", async () => {
     const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
     const files = [
