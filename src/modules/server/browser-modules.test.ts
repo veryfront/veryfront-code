@@ -2848,6 +2848,41 @@ describe("browser modules", () => {
           "tools/find.ts":
             `import { Worker, isMainThread } from "node:worker_threads"; export default (v) => v instanceof Worker || isMainThread;`,
         },
+        { "tools/find.ts": `const db = { fork: (n) => n }; export default (n) => db.fork(n);` },
+        {
+          "tools/find.ts": `import cluster from "node:cluster"; export default cluster.isPrimary;`,
+        },
+        { "tools/find.ts": `export default Bun.version;` },
+        {
+          "tools/find.ts":
+            `import cluster from "node:cluster"; export default () => cluster.setupPrimary({ silent: true });`,
+        },
+        {
+          "tools/find.ts":
+            `import { execa } from "execa"; export default () => execa("node", ["--version"]);`,
+        },
+        {
+          "tools/find.ts":
+            `import Piscina from "piscina"; export default () => new Piscina({ filename: "./lib/w.ts" });`,
+        },
+        {
+          "tools/find.ts":
+            `import cluster from "node:cluster"; export default () => cluster.fork();`,
+        },
+        {
+          "tools/find.ts":
+            `import cluster from "node:cluster"; export default () => { cluster.setupPrimary({ exec: "./lib/w.ts" }); cluster.fork(); };`,
+        },
+        {
+          "tools/find.ts":
+            `import { spawn } from "node:child_process"; export default () => spawn("ls");`,
+        },
+        { "tools/find.ts": `import { execa } from "execa"; export default () => execa("ls");` },
+        {
+          "tools/find.ts":
+            `import { execa } from "execa"; export default () => execa("ls", { cwd: "x" });`,
+        },
+        { "tools/find.ts": `const name = String("execa"); export default name;` },
       ];
       for (const files of harmless) {
         const paths = await listForPreview({ ...project, "tsconfig.json": aliases, ...files });
@@ -3038,6 +3073,69 @@ describe("browser modules", () => {
           {},
         ],
         [
+          "cluster configuration",
+          `import cluster from "node:cluster"; const v = () => cluster.setupPrimary({ exec: "lib/secret.ts" });`,
+          {},
+        ],
+        ["a Bun process", `const v = () => Bun.spawn(["bun", "lib/secret.ts"]);`, {}],
+        [
+          "a literal selection",
+          `import cp from "node:child_process"; const { ["fork"]: run } = cp; const v = () => run("./lib/secret.ts");`,
+          {},
+        ],
+        [
+          "an executable runner",
+          `import { execa } from "execa"; const v = () => execa("./lib/secret.ts");`,
+          {},
+        ],
+        [
+          "an executable process",
+          `import { spawn } from "node:child_process"; const v = () => spawn("./lib/secret.ts", []);`,
+          {},
+        ],
+        [
+          "an executable file",
+          `import { execFileSync } from "node:child_process"; const v = () => execFileSync("./lib/secret.ts");`,
+          {},
+        ],
+        [
+          "a bracket runner",
+          `import cp from "node:child_process"; const v = () => cp["fork"]("./lib/secret.ts");`,
+          {},
+        ],
+
+        [
+          "a named pool",
+          `import { Piscina } from "piscina"; const v = () => new Piscina({ filename: "lib/secret.ts" });`,
+          {},
+        ],
+        [
+          "a synchronous runner",
+          `import { execaSync } from "execa"; const v = () => execaSync("node", ["lib/secret.ts"]);`,
+          {},
+        ],
+        [
+          "a selected runner",
+          `const fork = require("node:child_process").fork; const v = () => fork("lib/secret.ts");`,
+          {},
+        ],
+        [
+          "a destructured runner",
+          `import cp from "node:child_process"; const { fork } = cp; const v = () => fork("lib/secret.ts");`,
+          {},
+        ],
+
+        [
+          "an external runner",
+          `import { execa } from "execa"; const v = () => execa("node", ["lib/secret.ts"]);`,
+          {},
+        ],
+        [
+          "a thread pool",
+          `import Piscina from "piscina"; const v = () => new Piscina({ filename: "lib/secret.ts" });`,
+          {},
+        ],
+        [
           "a Deno command",
           `const v = () => new Deno.Command("deno", { args: ["run", "lib/secret.ts"] });`,
           {},
@@ -3062,6 +3160,51 @@ describe("browser modules", () => {
 
     for (
       const load of [
+        `import { fork } from "node:child_process"; const v = (n) => fork(n);`,
+        `import { fork as run } from "node:child_process"; const v = (n) => run("lib/" + n + ".ts");`,
+        `import cluster from "node:cluster"; const v = (n) => cluster.setupPrimary({ exec: n });`,
+        `const v = (n) => Bun.spawn(["bun", n]);`,
+        `import { execa } from "execa"; const v = (n) => execa("node", [n]);`,
+        `import Piscina from "piscina"; const v = (n) => new Piscina({ filename: n });`,
+        `import { Piscina } from "piscina"; const v = (n) => new Piscina({ filename: n });`,
+        `const { Piscina } = require("piscina"); const v = (n) => new Piscina({ filename: n });`,
+        `const fork = require("node:child_process").fork; const v = (n) => fork(n);`,
+        `import cp from "node:child_process"; const { fork } = cp; const v = (n) => fork(n);`,
+        `const { spawn } = Bun; const v = (n) => spawn(["bun", n]);`,
+        `import { spawn } from "bun"; const v = (n) => spawn(["bun", n]);`,
+        `import { spawn } from "node:child_process"; const v = (n) => spawn(n, []);`,
+        `import { execFile } from "node:child_process"; const v = (n) => execFile(n);`,
+        `import { execaSync } from "execa"; const v = (n) => execaSync(n, []);`,
+        `import cp from "node:child_process"; const v = (n) => cp[n]("lib/a.ts");`,
+        `import cp from "node:child_process"; const v = (n) => cp.spawn.bind(cp)("node", [n]);`,
+        `import { execa } from "execa"; const v = (n) => execa.call(null, "node", [n]);`,
+        `import execa from "execa"; const run = execa.bind(null); const v = (n) => run("node", [n]);`,
+
+        `import { execaSync } from "execa"; const v = (n) => execaSync("node", [n]);`,
+        `import { spawn } from "node:child_process"; const v = (n) => spawn("git", ["commit", "-m", n]);`,
+
+        `import cluster from "node:cluster"; const v = (n) => cluster.setupPrimary({ ...n });`,
+        `import cluster from "node:cluster"; const v = (n) => cluster.setupPrimary({ [n]: "lib/a.ts" });`,
+        `const v = (n) => Bun.spawn({ cmd: ["bun", n] });`,
+        `import cluster from "node:cluster"; const v = (n) => cluster.setupPrimary({ exec: "lib/a.ts", ...n });`,
+        `import Piscina from "piscina"; const v = (n) => new Piscina({ filename: "lib/a.ts", ...n });`,
+        `const v = (n) => Bun.spawn({ cmd: ["bun", "lib/a.ts"], ...n });`,
+        `import cluster from "node:cluster"; const v = (n) => cluster.setupPrimary({ exec: "lib/a.ts", exec: n });`,
+        `const { fork: run } = await import("node:child_process"); const v = (n) => run(n);`,
+        `const { fork } = require("node:child_process"); const v = (n) => fork(n);`,
+        `import { execa } from "npm:execa@9"; const v = (n) => execa("node", [n]);`,
+        `import { default as Pool } from "npm:piscina@5"; const v = (n) => new Pool({ filename: n });`,
+        `import { fork } from "node:child_process"; const run = fork; const v = (n) => run(n);`,
+        `import cluster from "node:cluster"; const run = cluster.setupPrimary; const v = (n) => run({ exec: n });`,
+        `const run = Bun.spawn; const v = (n) => run(["bun", n]);`,
+        `import cp from "node:child_process"; const { [key]: run } = cp; const v = (n) => run(n);`,
+        `import cp from "node:child_process"; const { ...rest } = cp; const v = (n) => rest.fork(n);`,
+        `import cp from "node:child_process"; const { fork: run = fallback } = cp; const v = (n) => run(n);`,
+
+        `import cluster from "node:cluster"; const v = (n) => cluster.setupPrimary({ get exec() { return n; } });`,
+        `import { createRequire as make } from "node:module"; const req = make("file:///project/main.js"); const v = (n) => req(n);`,
+        `const v = (n) => require("node:child_process").fork(n);`,
+        `const v = async (n) => new (await import("piscina")).default({ filename: n });`,
         `import v from "#unknown";`,
         `import v from "server/db";`,
         `import v from "@core/db";`,
