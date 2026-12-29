@@ -40,12 +40,13 @@ import {
   parseServerResolvedProviderReplayCheckpoints,
 } from "#veryfront/agent/runtime/provider-replay.ts";
 import { getToolCallAdmissionReceiptSchema } from "#veryfront/runtime/tool-call-admission-receipt.ts";
-import { getRecoveryAdmissionSchema } from "./recovery-admission-schema.ts";
+import {
+  getRecoveryAdmissionSchema,
+  getRecoveryGenerationSchema,
+} from "./recovery-admission-schema.ts";
 import { getNativeRecoverySourceSchema } from "./native-recovery-source.ts";
 import { getNativePhysicalBindingSchema } from "./native-installation-boot.ts";
-import { getRecoveryGenerationSchema } from "./recovery-admission-schema.ts";
-import { getDurableRunIdentitySchema } from "./durable-run-home-schema.ts";
-import { snapshotDurableValue } from "./durable-run-home-schema.ts";
+import { getDurableRunIdentitySchema, snapshotDurableValue } from "./durable-run-home-schema.ts";
 
 const getSnapshotBindingSchema = defineSchema(() =>
   getRecoveryAdmissionSchema().pick({ identity: true, generation: true, sourceBinding: true })
@@ -161,7 +162,37 @@ type SnapshotData = Omit<RecoverySnapshot, "version" | "binding"> & {
   binding: { identity: RecoverySnapshot["binding"]["identity"] };
 };
 function validateSnapshotData<T extends SnapshotData>(dataOnlySnapshot: T, snapshot: T): T {
-  const { identity } = snapshot.binding;
+  const history = validateHistory(snapshot);
+  const turns = validateModelTurns(snapshot, history);
+  const tools = collectTranscriptTools(snapshot, history.historyIds);
+  const transcript = separateLocalEffects(snapshot, history.historyIds, turns.replay, tools);
+  validateBoundaries(snapshot, turns, tools);
+  const continuation = snapshot.runtimeContinuation;
+  if (continuation) {
+    validatePresentation(snapshot, history.historyIds, continuation);
+    const trusted = validateTrustedSkills(snapshot, continuation);
+    const overrides = validateSkillOverrides(snapshot, history.historyIds, continuation, trusted);
+    validateResponses(continuation, history.historyIds, transcript, overrides);
+    const { messages } = history;
+    const generatedIds = continuation.runtimeGeneratedMessageIds ?? [];
+    if (
+      createPrivateSet(generatedIds).size !== generatedIds.length ||
+      somePrivateArray(generatedIds, (id) => messages.get(id)?.role !== "user")
+    ) throw invalid();
+  }
+  return dataOnlySnapshot;
+}
+
+type Continuation = NonNullable<SnapshotData["runtimeContinuation"]>;
+type History = ReturnType<typeof validateHistory>;
+type Turns = ReturnType<typeof validateModelTurns>;
+type Tools = ReturnType<typeof collectTranscriptTools>;
+type Transcript = ReturnType<typeof separateLocalEffects>;
+type Entry = Continuation["toolCalls"][number];
+const callKey = (messageId: string, toolCallId: string) =>
+  `${messageId.length}:${messageId}${toolCallId}`;
+
+function validateHistory(snapshot: SnapshotData) {
   if (
     createPrivateSet(snapshot.toolExposureCheckpoint.loadedToolNames).size !==
       snapshot.toolExposureCheckpoint.loadedToolNames.length
@@ -210,6 +241,10 @@ function validateSnapshotData<T extends SnapshotData>(dataOnlySnapshot: T, snaps
   }
   // Replay metadata is accepted only when its provider blocks match the anchored historical transcript.
   applyProviderReplayCheckpointsToMessages(snapshot.messages, historicalReplay);
+  return { historyIds, messages };
+}
+
+function validateModelTurns(snapshot: SnapshotData, { historyIds, messages }: History) {
   const turnIds = createPrivateSet<string>();
   const turnSequences = createPrivateMap<string, number>();
   const replay: ReturnType<typeof parseServerResolvedProviderReplayCheckpoints> = [];
@@ -228,6 +263,22 @@ function validateSnapshotData<T extends SnapshotData>(dataOnlySnapshot: T, snaps
     priorSequence = turn.acknowledgedExternalSequence;
     if (turn.providerReplayCheckpoint) pushPrivateArray(replay, turn.providerReplayCheckpoint);
   }
+  validateProviderMetadata(snapshot, messages, replay);
+  if (
+    somePrivateArray(
+      snapshot.messages,
+      (message) =>
+        message.role === "assistant" && !historyIds.has(message.id) && !turnIds.has(message.id),
+    )
+  ) throw invalid();
+  return { turnIds, turnSequences, replay };
+}
+
+function validateProviderMetadata(
+  snapshot: SnapshotData,
+  messages: History["messages"],
+  replay: ReturnType<typeof parseServerResolvedProviderReplayCheckpoints>,
+) {
   const parsedReplay = parseServerResolvedProviderReplayCheckpoints(replay);
   if (snapshot.runtimeContinuation?.providerMetadata?.length) {
     applyProviderReplayCheckpointsToMessages(snapshot.messages, parsedReplay);
@@ -243,15 +294,9 @@ function validateSnapshotData<T extends SnapshotData>(dataOnlySnapshot: T, snaps
       metadataIds.add(entry.messageId);
     }
   }
-  if (
-    somePrivateArray(
-      snapshot.messages,
-      (message) =>
-        message.role === "assistant" && !historyIds.has(message.id) && !turnIds.has(message.id),
-    )
-  ) throw invalid();
-  const callKey = (messageId: string, toolCallId: string) =>
-    `${messageId.length}:${messageId}${toolCallId}`;
+}
+
+function collectTranscriptTools(snapshot: SnapshotData, historyIds: Set<string>) {
   const latestCallKeys = createPrivateMap<string, string>();
   const resultMessageIds = createPrivateMap<string, string>();
   const calls = createPrivateMap<string, {
@@ -266,46 +311,62 @@ function validateSnapshotData<T extends SnapshotData>(dataOnlySnapshot: T, snaps
   >();
   const providerCalls = createPrivateSet<string>();
   const providerResults = createPrivateMap<string, string>();
+
+  type Message = SnapshotData["messages"][number];
+  type ToolPart = Message["parts"][number] & { toolCallId: string; toolName: string };
+  const recordResult = (message: Message, part: ToolPart) => {
+    const key = latestCallKeys.get(part.toolCallId);
+    if (
+      (message.role !== "assistant" && message.role !== "tool") || !key || results.has(key)
+    ) throw invalid();
+    results.set(key, getToolResultPartSchema().parse(part));
+    resultMessageIds.set(key, message.id);
+    if ("providerExecuted" in part && part.providerExecuted === true) {
+      providerResults.set(key, part.toolName);
+    }
+  };
+  const recordCall = (message: Message, part: ToolPart) => {
+    if (!("args" in part || "input" in part)) return;
+    const key = callKey(message.id, part.toolCallId);
+    if (message.role !== "assistant" || calls.has(key)) throw invalid();
+    const preceding = latestCallKeys.get(part.toolCallId);
+    if (preceding && !results.has(preceding)) throw invalid();
+    latestCallKeys.set(part.toolCallId, key);
+    if ("providerExecuted" in part && part.providerExecuted === true) {
+      if (
+        !historyIds.has(message.id) &&
+        !somePrivateArray(
+          snapshot.modelTurns,
+          (turn) => turn.messageId === message.id && turn.providerReplayCheckpoint,
+        )
+      ) throw invalid();
+      providerCalls.add(key);
+    }
+    calls.set(key, {
+      messageId: message.id,
+      toolName: part.toolName,
+      input: "args" in part ? part.args : part.input,
+      inputText: "inputText" in part ? part.inputText : undefined,
+    });
+  };
   for (let messageIndex = 0; messageIndex < snapshot.messages.length; messageIndex++) {
     const message = snapshot.messages[messageIndex]!;
     for (let partIndex = 0; partIndex < message.parts.length; partIndex++) {
       const part = message.parts[partIndex]!;
       if (!("toolCallId" in part) || !("toolName" in part)) continue;
-      if (part.type === "tool-result") {
-        const key = latestCallKeys.get(part.toolCallId);
-        if (
-          (message.role !== "assistant" && message.role !== "tool") || !key || results.has(key)
-        ) throw invalid();
-        results.set(key, getToolResultPartSchema().parse(part));
-        resultMessageIds.set(key, message.id);
-        if ("providerExecuted" in part && part.providerExecuted === true) {
-          providerResults.set(key, part.toolName);
-        }
-      } else if ("args" in part || "input" in part) {
-        const key = callKey(message.id, part.toolCallId);
-        if (message.role !== "assistant" || calls.has(key)) throw invalid();
-        const preceding = latestCallKeys.get(part.toolCallId);
-        if (preceding && !results.has(preceding)) throw invalid();
-        latestCallKeys.set(part.toolCallId, key);
-        if ("providerExecuted" in part && part.providerExecuted === true) {
-          if (
-            !historyIds.has(message.id) &&
-            !somePrivateArray(
-              snapshot.modelTurns,
-              (turn) => turn.messageId === message.id && turn.providerReplayCheckpoint,
-            )
-          ) throw invalid();
-          providerCalls.add(key);
-        }
-        calls.set(key, {
-          messageId: message.id,
-          toolName: part.toolName,
-          input: "args" in part ? part.args : part.input,
-          inputText: "inputText" in part ? part.inputText : undefined,
-        });
-      }
+      if (part.type === "tool-result") recordResult(message, part);
+      else recordCall(message, part);
     }
   }
+  return { calls, results, resultMessageIds, providerCalls, providerResults };
+}
+
+function separateLocalEffects(
+  snapshot: SnapshotData,
+  historyIds: Set<string>,
+  replay: Turns["replay"],
+  { calls, results, resultMessageIds, providerCalls, providerResults }: Tools,
+) {
   // Keep the original full transcript facts. History and provider-owned calls
   // are excluded from local effect admission below, but may still be present
   // in native response bookkeeping.
@@ -335,6 +396,15 @@ function validateSnapshotData<T extends SnapshotData>(dataOnlySnapshot: T, snaps
     }
     if (providerResults.size) throw invalid();
   }
+  return { transcriptCalls, transcriptResults };
+}
+
+function validateBoundaries(
+  snapshot: SnapshotData,
+  { turnIds, turnSequences }: Turns,
+  { calls, results }: Tools,
+) {
+  const { identity } = snapshot.binding;
   const coveredCalls = createPrivateSet<string>();
   const occurrences = createPrivateSet<string>();
   const acknowledgedEventIds = createPrivateSet<string>();
@@ -379,183 +449,203 @@ function validateSnapshotData<T extends SnapshotData>(dataOnlySnapshot: T, snaps
     }
   }
   if (coveredCalls.size !== calls.size || results.size !== 0) throw invalid();
-  const continuation = snapshot.runtimeContinuation;
-  if (continuation) {
-    // Native interrupted-step recovery can retain a prior presentation or join
-    // its recorded prefix with the next assistant text. Runtime bootstrap and
-    // resumed tool messages can also follow the last presented model output.
-    // Require source-backed text without assuming every assistant is a model
-    // step or deriving independent step/budget state from transcript length.
-    const assistantTexts = mapPrivateArray(
-      filterPrivateArray(
-        snapshot.messages,
-        (message) => message.role === "assistant" && !historyIds.has(message.id),
-      ),
-      (message) => getTextFromMemoryParts(message.parts),
+}
+
+function validatePresentation(
+  snapshot: SnapshotData,
+  historyIds: Set<string>,
+  continuation: Continuation,
+) {
+  // Native interrupted-step recovery can retain a prior presentation or join
+  // its recorded prefix with the next assistant text. Runtime bootstrap and
+  // resumed tool messages can also follow the last presented model output.
+  // Require source-backed text without assuming every assistant is a model
+  // step or deriving independent step/budget state from transcript length.
+  const assistantTexts = mapPrivateArray(
+    filterPrivateArray(
+      snapshot.messages,
+      (message) => message.role === "assistant" && !historyIds.has(message.id),
+    ),
+    (message) => getTextFromMemoryParts(message.parts),
+  );
+  const presentations = createPrivateSet(assistantTexts);
+  presentations.add("");
+  const recoveryText = continuation.interruptedLocalToolBatchRecoveryText;
+  if (recoveryText !== undefined) {
+    if (
+      !continuation.recoveredInterruptedLocalToolBatch ||
+      !somePrivateArray(assistantTexts, (text) => text === recoveryText)
+    ) throw invalid();
+    presentations.add(recoveryText + (assistantTexts[assistantTexts.length - 1] ?? ""));
+  }
+  if (!presentations.has(continuation.latestAssistantText)) throw invalid();
+}
+const refKey = (messageId: string, partIndex: number) =>
+  `${messageId.length}:${messageId}:${partIndex}`;
+
+function validateTrustedSkills(snapshot: SnapshotData, continuation: Continuation) {
+  const trustedIds = continuation.trustedSkillLoadResultIds ?? [];
+  if (createPrivateSet(trustedIds).size !== trustedIds.length) throw invalid();
+  const trustedRefs = continuation.trustedSkillLoadResultRefs ?? [];
+  const trustedRefKeys = createPrivateSet(
+    mapPrivateArray(trustedRefs, (ref) => refKey(ref.messageId, ref.partIndex)),
+  );
+  if (trustedRefKeys.size !== trustedRefs.length) throw invalid();
+  if (trustedIds.length || trustedRefs.length) {
+    // Reuse the runtime's own eligibility checks for unique successful skill
+    // activation results instead of inventing a second result-shape policy.
+    const eligibleRefs = getEligiblePauseCheckpointSkillLoadResultRefs(
+      snapshot.messages,
+      trustedIds,
+      trustedRefs,
     );
-    const presentations = createPrivateSet(assistantTexts);
-    presentations.add("");
-    const recoveryText = continuation.interruptedLocalToolBatchRecoveryText;
-    if (recoveryText !== undefined) {
-      if (
-        !continuation.recoveredInterruptedLocalToolBatch ||
-        !somePrivateArray(assistantTexts, (text) => text === recoveryText)
-      ) throw invalid();
-      presentations.add(recoveryText + (assistantTexts[assistantTexts.length - 1] ?? ""));
-    }
-    if (!presentations.has(continuation.latestAssistantText)) throw invalid();
-    const trustedIds = continuation.trustedSkillLoadResultIds ?? [];
-    if (createPrivateSet(trustedIds).size !== trustedIds.length) throw invalid();
-    const trustedRefs = continuation.trustedSkillLoadResultRefs ?? [];
-    const refKey = (messageId: string, partIndex: number) =>
-      `${messageId.length}:${messageId}:${partIndex}`;
-    const trustedRefKeys = createPrivateSet(
-      mapPrivateArray(trustedRefs, (ref) => refKey(ref.messageId, ref.partIndex)),
-    );
-    if (trustedRefKeys.size !== trustedRefs.length) throw invalid();
-    if (trustedIds.length || trustedRefs.length) {
-      // Reuse the runtime's own eligibility checks for unique successful skill
-      // activation results instead of inventing a second result-shape policy.
-      const eligibleRefs = getEligiblePauseCheckpointSkillLoadResultRefs(
-        snapshot.messages,
-        trustedIds,
+    const eligibleIds = createPrivateSet(mapPrivateArray(eligibleRefs, (ref) => ref.toolCallId));
+    if (somePrivateArray(trustedIds, (id) => !eligibleIds.has(id))) throw invalid();
+    if (
+      somePrivateArray(
         trustedRefs,
-      );
-      const eligibleIds = createPrivateSet(mapPrivateArray(eligibleRefs, (ref) => ref.toolCallId));
-      if (somePrivateArray(trustedIds, (id) => !eligibleIds.has(id))) throw invalid();
+        (ref) =>
+          !somePrivateArray(
+            eligibleRefs,
+            (eligible) =>
+              eligible.messageIndex === ref.messageIndex &&
+              eligible.messageId === ref.messageId && eligible.partIndex === ref.partIndex &&
+              eligible.toolCallId === ref.toolCallId,
+          ),
+      )
+    ) throw invalid();
+  }
+  const trustedIdSet = createPrivateSet(trustedIds);
+  return { trustedIdSet, trustedRefKeys };
+}
+
+function validateSkillOverrides(
+  snapshot: SnapshotData,
+  historyIds: Set<string>,
+  continuation: Continuation,
+  { trustedIdSet, trustedRefKeys }: ReturnType<typeof validateTrustedSkills>,
+) {
+  const overridesAtResult = createPrivateMap<string, SkillDelegationOverrides | undefined>();
+  const overrideCallKeys = createPrivateMap<string, string>();
+  let activeOverrides: SkillDelegationOverrides | undefined;
+  let reachedCurrentRun = false;
+  const visitPart = (message: SnapshotData["messages"][number], partIndex: number) => {
+    const part = message.parts[partIndex]!;
+    if (!("toolCallId" in part)) return;
+    if ("args" in part || "input" in part) {
+      overrideCallKeys.set(part.toolCallId, callKey(message.id, part.toolCallId));
+    }
+    if (part.type !== "tool-result" || !("result" in part)) return;
+    const key = overrideCallKeys.get(part.toolCallId);
+    if (!key) throw invalid();
+    overridesAtResult.set(key, activeOverrides);
+    if (
+      trustedIdSet.has(part.toolCallId) || trustedRefKeys.has(refKey(message.id, partIndex))
+    ) {
+      activeOverrides = extractSkillDelegationOverrides(getSkillActivationResult(part.result));
+    }
+  };
+  for (let messageIndex = 0; messageIndex < snapshot.messages.length; messageIndex++) {
+    const message = snapshot.messages[messageIndex]!;
+    if (!historyIds.has(message.id) && !reachedCurrentRun) {
+      // Native hydration restores history capabilities, never its delegation
+      // policy. Only activations executed during this run may set that policy.
+      activeOverrides = undefined;
+      reachedCurrentRun = true;
+    }
+    for (let partIndex = 0; partIndex < message.parts.length; partIndex++) {
+      visitPart(message, partIndex);
+    }
+  }
+  if (
+    !isDeepStrictEqual(
+      continuation.activeSkillDelegationOverrides,
+      reachedCurrentRun ? activeOverrides : undefined,
+    )
+  ) throw invalid();
+  return { activeOverrides, overridesAtResult };
+}
+
+function responseKey(
+  entry: Entry,
+  transcriptCalls: Transcript["transcriptCalls"],
+  historyIds: Set<string>,
+  responseCallKeys: Set<string>,
+) {
+  // Native response bookkeeping accumulates calls in execution order. The
+  // provider may reuse an ID in another model turn, never within one turn.
+
+  let historyKey: string | undefined;
+  let hasCurrentCall = false;
+  for (const [key, candidate] of transcriptCalls) {
+    if (key !== callKey(candidate.messageId, entry.id)) continue;
+    if (historyIds.has(candidate.messageId)) {
+      if (!responseCallKeys.has(key)) historyKey ??= key;
+    } else {
+      hasCurrentCall = true;
+      if (!responseCallKeys.has(key)) return key;
+    }
+  }
+  // Never fall back to history after consuming a current-run occurrence.
+  return hasCurrentCall ? undefined : historyKey;
+}
+
+function validateResponses(
+  continuation: Continuation,
+  historyIds: Set<string>,
+  { transcriptCalls, transcriptResults }: Transcript,
+  { activeOverrides, overridesAtResult }: ReturnType<typeof validateSkillOverrides>,
+) {
+  const responseCallKeys = createPrivateSet<string>();
+  for (let entryIndex = 0; entryIndex < continuation.toolCalls.length; entryIndex++) {
+    const entry = continuation.toolCalls[entryIndex]!;
+    const key = responseKey(entry, transcriptCalls, historyIds, responseCallKeys);
+    const call = key ? transcriptCalls.get(key) : undefined;
+    const result = key ? transcriptResults.get(key) : undefined;
+    if (
+      !key || !call || entry.name !== call.toolName ||
+      entry.inputText !== call.inputText
+    ) throw invalid();
+    if (!isDeepStrictEqual(entry.args, call.input)) {
+      const input = getToolCallSchema().pick({ args: true }).safeParse({ args: call.input });
       if (
-        somePrivateArray(
-          trustedRefs,
-          (ref) =>
-            !somePrivateArray(
-              eligibleRefs,
-              (eligible) =>
-                eligible.messageIndex === ref.messageIndex &&
-                eligible.messageId === ref.messageId && eligible.partIndex === ref.partIndex &&
-                eligible.toolCallId === ref.toolCallId,
-            ),
+        !input.success ||
+        !isDeepStrictEqual(
+          entry.args,
+          applySkillDelegationOverridesToToolInput(
+            call.toolName,
+            input.data.args,
+            overridesAtResult.has(key) ? overridesAtResult.get(key) : activeOverrides,
+          ),
         )
       ) throw invalid();
     }
-    const trustedIdSet = createPrivateSet(trustedIds);
-    const overridesAtResult = createPrivateMap<string, SkillDelegationOverrides | undefined>();
-    const overrideCallKeys = createPrivateMap<string, string>();
-    let activeOverrides: SkillDelegationOverrides | undefined;
-    let reachedCurrentRun = false;
-    for (let messageIndex = 0; messageIndex < snapshot.messages.length; messageIndex++) {
-      const message = snapshot.messages[messageIndex]!;
-      if (!historyIds.has(message.id) && !reachedCurrentRun) {
-        // Native hydration restores history capabilities, never its delegation
-        // policy. Only activations executed during this run may set that policy.
-        activeOverrides = undefined;
-        reachedCurrentRun = true;
-      }
-      for (let partIndex = 0; partIndex < message.parts.length; partIndex++) {
-        const part = message.parts[partIndex]!;
-        if (!("toolCallId" in part)) continue;
-        if ("args" in part || "input" in part) {
-          overrideCallKeys.set(part.toolCallId, callKey(message.id, part.toolCallId));
-        }
-        if (part.type !== "tool-result" || !("result" in part)) continue;
-        const key = overrideCallKeys.get(part.toolCallId);
-        if (!key) throw invalid();
-        overridesAtResult.set(key, activeOverrides);
-        if (
-          trustedIdSet.has(part.toolCallId) || trustedRefKeys.has(refKey(message.id, partIndex))
-        ) {
-          activeOverrides = extractSkillDelegationOverrides(getSkillActivationResult(part.result));
-        }
-      }
-    }
-    if (
-      !isDeepStrictEqual(
-        continuation.activeSkillDelegationOverrides,
-        reachedCurrentRun ? activeOverrides : undefined,
-      )
-    ) throw invalid();
-    const responseCallKeys = createPrivateSet<string>();
-    for (let entryIndex = 0; entryIndex < continuation.toolCalls.length; entryIndex++) {
-      const entry = continuation.toolCalls[entryIndex]!;
-      // Native response bookkeeping accumulates calls in execution order. The
-      // provider may reuse an ID in another model turn, never within one turn.
-      let key: string | undefined;
-      for (const [candidateKey, candidate] of transcriptCalls) {
-        if (
-          candidateKey === callKey(candidate.messageId, entry.id) &&
-          !historyIds.has(candidate.messageId) && !responseCallKeys.has(candidateKey)
-        ) {
-          key = candidateKey;
-          break;
-        }
-      }
-      if (!key) {
-        // Native checkpoints may also retain sealed incoming-history bookkeeping.
-        // Never fall back to history after consuming a current-run occurrence.
-        let hasCurrentCall = false;
-        for (const [candidateKey, candidate] of transcriptCalls) {
-          if (
-            candidateKey === callKey(candidate.messageId, entry.id) &&
-            !historyIds.has(candidate.messageId)
-          ) hasCurrentCall = true;
-        }
-        if (!hasCurrentCall) {
-          for (const [candidateKey, candidate] of transcriptCalls) {
-            if (
-              candidateKey === callKey(candidate.messageId, entry.id) &&
-              !responseCallKeys.has(candidateKey)
-            ) {
-              key = candidateKey;
-              break;
-            }
-          }
-        }
-      }
-      const call = key ? transcriptCalls.get(key) : undefined;
-      const result = key ? transcriptResults.get(key) : undefined;
-      if (
-        !key || !call || entry.name !== call.toolName ||
-        entry.inputText !== call.inputText
-      ) throw invalid();
-      if (!isDeepStrictEqual(entry.args, call.input)) {
-        const input = getToolCallSchema().pick({ args: true }).safeParse({ args: call.input });
-        if (
-          !input.success ||
-          !isDeepStrictEqual(
-            entry.args,
-            applySkillDelegationOverridesToToolInput(
-              call.toolName,
-              input.data.args,
-              overridesAtResult.has(key) ? overridesAtResult.get(key) : activeOverrides,
-            ),
-          )
-        ) throw invalid();
-      }
-      responseCallKeys.add(key);
-      if (!result) {
-        if (
-          (entry.status !== "pending" && entry.status !== "executing") ||
-          entry.result !== undefined || entry.error !== undefined
-        ) throw invalid();
-        continue;
-      }
-      const error = getToolResultError(result.result);
-      if (error === undefined) {
-        if (
-          entry.status !== "completed" || entry.error !== undefined ||
-          !isDeepStrictEqual(entry.result, result.result)
-        ) throw invalid();
-      } else if (
-        entry.status !== "error" || entry.error !== error ||
-        (entry.result !== undefined && !isDeepStrictEqual(entry.result, result.result))
-      ) throw invalid();
-    }
-    const generatedIds = continuation.runtimeGeneratedMessageIds ?? [];
-    if (
-      createPrivateSet(generatedIds).size !== generatedIds.length ||
-      somePrivateArray(generatedIds, (id) => messages.get(id)?.role !== "user")
-    ) throw invalid();
+    responseCallKeys.add(key);
+    validateResponseResult(entry, result);
   }
-  return dataOnlySnapshot;
+}
+
+function validateResponseResult(
+  entry: Entry,
+  result: InferSchema<ReturnType<typeof getToolResultPartSchema>> | undefined,
+) {
+  if (!result) {
+    if (
+      (entry.status !== "pending" && entry.status !== "executing") ||
+      entry.result !== undefined || entry.error !== undefined
+    ) throw invalid();
+    return;
+  }
+  const error = getToolResultError(result.result);
+  if (error === undefined) {
+    if (
+      entry.status !== "completed" || entry.error !== undefined ||
+      !isDeepStrictEqual(entry.result, result.result)
+    ) throw invalid();
+  } else if (
+    entry.status !== "error" || entry.error !== error ||
+    (entry.result !== undefined && !isDeepStrictEqual(entry.result, result.result))
+  ) throw invalid();
 }
 
 /** Fail closed until an unresolved intent has a separately verified durable effect receipt. */

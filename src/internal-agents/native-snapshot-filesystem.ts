@@ -26,13 +26,12 @@ export function createNativeSnapshotFileSystem(
   const files = createPrivateMap<string, number>();
   const directories = createPrivateMap<string, DirEntry[]>();
   directories.set("", []);
-  for (const path of provider.paths) {
-    const segments = path.split("/");
-    if (
-      segments.length > 64 || segments.some((part) => !part || part === "." || part === "..") ||
-      path.includes("\\") || path.includes("\0") || path.startsWith("/")
-    ) throw new Error("Invalid execution source member path");
-    files.set(path, privateByteLength(encodePrivateText(provider.read(path))));
+  const ensureDirectory = (child: string) => {
+    if (directories.has(child)) return;
+    if (directories.size >= 10_001) throw new Error("Execution source directories exceed bound");
+    directories.set(child, []);
+  };
+  const indexMember = (segments: string[]) => {
     let parent = "";
     for (let index = 0; index < segments.length; index++) {
       const name = segments[index];
@@ -46,14 +45,18 @@ export function createNativeSnapshotFileSystem(
         throw new Error("Conflicting execution source member");
       }
       if (!existing) entries.push({ name, isFile: file, isDirectory: !file, isSymlink: false });
-      if (!file && !directories.has(child)) {
-        if (directories.size >= 10_001) {
-          throw new Error("Execution source directories exceed bound");
-        }
-        directories.set(child, []);
-      }
+      if (!file) ensureDirectory(child);
       parent = child;
     }
+  };
+  for (const path of provider.paths) {
+    const segments = path.split("/");
+    if (
+      segments.length > 64 || segments.some((part) => !part || part === "." || part === "..") ||
+      path.includes("\\") || path.includes("\0") || path.startsWith("/")
+    ) throw new Error("Invalid execution source member path");
+    files.set(path, privateByteLength(encodePrivateText(provider.read(path))));
+    indexMember(segments);
   }
   const relative = (path: string) => {
     const resolved = resolve(root, path);

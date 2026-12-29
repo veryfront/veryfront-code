@@ -6,7 +6,6 @@ import { getVerifiedRecoveryExecutionAdmission as getVerifiedControlPlaneRecover
 import { prepareBootNativeRecoveryAdmission } from "#veryfront/internal-agents/managed-recovery-runtime-bootstrap.ts";
 import { createNativeExecutionSourceReader } from "#veryfront/internal-agents/native-execution-source-http.ts";
 import { createNativeSnapshotFileSystem } from "#veryfront/internal-agents/native-snapshot-filesystem.ts";
-import { getVerifiedNativeExecutionSource } from "#veryfront/internal-agents/control-plane-auth.ts";
 import { evaluateHostedConfigSource } from "#veryfront/config/loader.ts";
 import { VERYFRONT_CONFIG_FILES } from "#veryfront/config/config-files.ts";
 import {
@@ -14,7 +13,7 @@ import {
   readAcceptedDetachedExecution,
   startDetachedProjectAgent,
 } from "#veryfront/internal-agents/detached-execution.ts";
-import { INITIALIZATION_ERROR } from "#veryfront/errors";
+import type { ProjectEventPersistence } from "#veryfront/agent/hosted/event-persistence-contract.ts";
 import { assertWorkerAgentSupported } from "#veryfront/agent/hosted/worker-agent-stand-ins.ts";
 import { isAgentIsolationEnabled } from "#veryfront/security/sandbox/worker-pool.ts";
 import {
@@ -135,6 +134,7 @@ import {
   consumeControlPlaneExecuteIngress,
   ControlPlaneRequestError,
   getControlPlaneExecuteIngressKind,
+  getVerifiedNativeExecutionSource,
   verifyControlPlaneRequest,
 } from "#veryfront/internal-agents/control-plane-auth.ts";
 import {
@@ -165,6 +165,7 @@ import {
   AUTHENTICATION_REQUIRED,
   CONFIG_INVALID,
   errorToResponse,
+  INITIALIZATION_ERROR,
   INVALID_ARGUMENT,
   isVeryfrontError,
   PERMISSION_DENIED,
@@ -1998,18 +1999,19 @@ export class AgentStreamHandler extends BaseHandler {
           return { canonicalRunId: currentRunId, projectId, terminalToken, authToken };
         })()
         : undefined;
-      const projectEventPersistence = detachedExecution && currentRunId
-        ? {
+      let projectEventPersistence: ProjectEventPersistence | undefined;
+      if (detachedExecution && currentRunId) {
+        projectEventPersistence = {
           mode: "runtime-owned-v1" as const,
           canonicalRunId: currentRunId,
           latestEventId: 0,
           latestExternalEventSequence: 0,
-        }
-        : platformDependencies !== undefined
-        ? getProjectEventPersistenceSchema().optional().parse(
+        };
+      } else if (platformDependencies !== undefined) {
+        projectEventPersistence = getProjectEventPersistenceSchema().optional().parse(
           IntrinsicReflectApply(JsonParse, JSON, [rawBody]).projectEventPersistence,
-        )
-        : undefined;
+        );
+      }
       const createEventWriter = (
         cursor: { latestEventId: number; latestExternalEventSequence: number },
       ) => {
@@ -2194,6 +2196,8 @@ export class AgentStreamHandler extends BaseHandler {
           },
         }
         : requestScopedContext;
+      const runWithoutSourceCredential = <T>(context: HandlerContext, fn: () => Promise<T>) =>
+        withoutVerifiedCacheApiCredential(() => inSourceContext(context, fn))();
       const inSourceContext = <T>(context: HandlerContext, fn: () => Promise<T>) =>
         nativeSnapshot ? fn() : this.withAgentSourceContext(context, payload.agentSource, fn);
 
@@ -2567,7 +2571,7 @@ export class AgentStreamHandler extends BaseHandler {
                 : undefined;
               await assertRecoveryActive();
               const nativeConfigFile = nativeSnapshot
-                ? VERYFRONT_CONFIG_FILES.find((name) => nativeSnapshot.paths.includes(name))
+                ? findNativeConfigFile(nativeSnapshot.paths)
                 : undefined;
               const sourceConfig = nativeSnapshot && nativeSourceNamespace
                 ? await evaluateHostedConfigSource({
@@ -2661,12 +2665,10 @@ export class AgentStreamHandler extends BaseHandler {
                   ),
                 );
               };
-              return await withoutVerifiedCacheApiCredential(() =>
-                inSourceContext(
-                  projectScopedContext,
-                  executeInAgentSourceContext,
-                )
-              )();
+              return await runWithoutSourceCredential(
+                projectScopedContext,
+                executeInAgentSourceContext,
+              );
             }),
         );
       const runWithInvocationCleanup = async () => {
@@ -2817,4 +2819,8 @@ export class AgentStreamHandler extends BaseHandler {
     }
     return this.respond(builder.json({ error: "Internal agent stream failed" }, 500));
   }
+}
+
+function findNativeConfigFile(paths: readonly string[]) {
+  return VERYFRONT_CONFIG_FILES.find((name) => paths.includes(name));
 }

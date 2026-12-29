@@ -332,6 +332,29 @@ export async function startDetachedProjectAgent(input: {
       void heartbeat(false).catch(lose);
     }, min(20_000, remaining / 2));
   };
+  const tryFinalize = async (body: unknown) => {
+    try {
+      const response = await fetch(`${base}/finalize`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${input.authToken}`,
+          "X-Veryfront-Run-Terminal-Token": input.terminalToken,
+          "Idempotency-Key": `detached-finalize:${execution.receipt.dispatchAttemptId}`,
+        },
+        body: privateJsonStringify(body),
+        signal: timeout(min(15_000, max(1, deadline - monotonicNow()))),
+      });
+      await response.body?.cancel();
+      if (response.ok) return true;
+      if (response.status < 500 && response.status !== 408 && response.status !== 429) {
+        throw new ControlPlaneRequestError(response.status, "Detached finalization was refused");
+      }
+    } catch (error) {
+      if (error instanceof ControlPlaneRequestError) throw error;
+    }
+    return false;
+  };
   const finalize = async () => {
     if (outcome.paused()) return;
     if (!current || monotonicNow() >= deadline) {
@@ -349,26 +372,7 @@ export async function startDetachedProjectAgent(input: {
       };
     while (active && current && monotonicNow() < deadline) {
       if (outcome.paused()) return;
-      try {
-        const response = await fetch(`${base}/finalize`, {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            authorization: `Bearer ${input.authToken}`,
-            "X-Veryfront-Run-Terminal-Token": input.terminalToken,
-            "Idempotency-Key": `detached-finalize:${execution.receipt.dispatchAttemptId}`,
-          },
-          body: privateJsonStringify(body),
-          signal: timeout(min(15_000, max(1, deadline - monotonicNow()))),
-        });
-        await response.body?.cancel();
-        if (response.ok) return;
-        if (response.status < 500 && response.status !== 408 && response.status !== 429) {
-          throw new ControlPlaneRequestError(response.status, "Detached finalization was refused");
-        }
-      } catch (error) {
-        if (error instanceof ControlPlaneRequestError) throw error;
-      }
+      if (await tryFinalize(body)) return;
       if (!active || !current || monotonicNow() >= deadline) break;
       await new Promise<void>((resolve) =>
         schedule(resolve, min(100, max(1, deadline - monotonicNow())))

@@ -1905,13 +1905,7 @@ it("project Promise.then replacement cannot falsely acknowledge an unpersisted b
       },
     });
     const initial = await captureInitialNativeRecoveryBoundary();
-    Object.defineProperty(Promise.prototype, "then", {
-      configurable: true,
-      writable: true,
-      value() {
-        return capturedResolve(undefined);
-      },
-    });
+    assertEquals(Reflect.set(Promise.prototype, "then", () => capturedResolve(undefined)), true);
     let error: unknown;
     try {
       await writer.persistBoundary(initial);

@@ -1,11 +1,15 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
+import { mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { it } from "#veryfront/testing/bdd.ts";
 import {
   assertNativePhysicalBootBinding,
   assertNativePhysicalMountIdentity,
   assertNativePhysicalMounts,
   parseNativePhysicalBootReceipt,
+  readNativeBootProjection,
 } from "#veryfront/internal-agents/native-installation-boot.ts";
 
 const id = "10000000-0000-4000-8000-000000000001";
@@ -96,4 +100,23 @@ it("accepts the fixed Linux run alias and keeps exact read-only mount identities
       "/run",
     )
   );
+});
+
+it("binds protected projection bytes to the opened file and rejects oversized or redirected reads", () => {
+  const dir = mkdtempSync(join(tmpdir(), "boot-projection-"));
+  try {
+    const file = join(dir, "pod-uid");
+    writeFileSync(file, id);
+    const original = readNativeBootProjection(file, 128);
+    assertEquals(original.text, id);
+    assertEquals(original.ino, statSync(file).ino);
+    assertEquals(original.dev, statSync(file).dev);
+    assertThrows(() => readNativeBootProjection(file, id.length - 1));
+    assertThrows(() => readNativeBootProjection(dir, 128));
+    const alias = join(dir, "redirect");
+    symlinkSync(file, alias);
+    assertThrows(() => readNativeBootProjection(alias, 128));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

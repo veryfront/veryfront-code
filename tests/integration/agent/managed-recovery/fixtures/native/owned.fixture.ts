@@ -50,7 +50,10 @@ export default agent({
       description: "Record the owned recovery effect.",
       inputSchema: defineSchema((v) => v.object({}))(),
       execute: async (_args, context) => {
-        if (!context?.authToken || !context.runId || !context.projectId || !context.toolCallId) {
+        if (
+          typeof context?.authToken !== "string" || !context.authToken || !context.runId ||
+          !context.projectId || !context.toolCallId
+        ) {
           throw new Error("Owned effect requires the original run tool context");
         }
         const response = await fetch("https://native-proof.veryfront.test/owned-effect", {

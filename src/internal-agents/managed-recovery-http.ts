@@ -282,7 +282,7 @@ export function createManagedRecoveryHttpTransport(
         );
         const readAcknowledgement = async () => {
           for (let attempt = 0;; attempt++) {
-            let retryable = true;
+            let response: Response;
             try {
               const init = createNativeRequestInit(undefined, {
                 method: "POST",
@@ -298,11 +298,15 @@ export function createManagedRecoveryHttpTransport(
               });
               assertNativeRequestProcessing();
               appendOutcomeUnknown = true;
-              const response = await fetchCaptured(
+              response = await fetchCaptured(
                 new NativeURL(`/runs/${canonicalRunId}/${appendEndpoint}`, origin),
                 init,
               );
-              retryable = false;
+            } catch (error) {
+              if (!occurrenceId || attempt !== 0) throw error;
+              continue;
+            }
+            try {
               return await readRecoveryAppendAcknowledgement(
                 response,
                 canonicalRunId,
@@ -313,7 +317,7 @@ export function createManagedRecoveryHttpTransport(
               // immutable append after an ambiguous acknowledgement loss.
               if (
                 !occurrenceId || attempt !== 0 ||
-                (!retryable && !isRecoveryAppendAcknowledgementLoss(error))
+                !isRecoveryAppendAcknowledgementLoss(error)
               ) throw error;
             }
           }

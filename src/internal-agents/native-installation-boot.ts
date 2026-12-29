@@ -1,6 +1,19 @@
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import { isDeepStrictEqual } from "node:util";
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { createPrivateTextDecoder } from "#veryfront/security/private-text.ts";
+import { privateByteSubarray, PrivateUint8Array } from "#veryfront/security/private-bytes.ts";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+  Stats,
+  statSync,
+} from "node:fs";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 
 const bootBindings = createPrivateWeakStore<
@@ -30,7 +43,7 @@ export const getNativePhysicalBindingSchema = defineSchema((v) =>
     pvcUid: v.string().uuid(),
     statefulSetUid: v.string().uuid(),
     podUid: v.string().uuid(),
-    namespace: v.string().regex(/^veryfront-server-5[0-9]{9}$/),
+    namespace: v.string().regex(/^veryfront-server-5\d{9}$/),
     statefulSet: v.string(),
     pod: v.string(),
     pvc: v.string(),
@@ -83,6 +96,49 @@ export function assertNativePhysicalMountIdentity(
   }
 }
 
+const openProjection = openSync;
+const inspectProjection = fstatSync;
+const inspectProjectionPath = lstatSync;
+const readProjection = readSync;
+const closeProjection = closeSync;
+const projectionFlags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+const isFile = Stats.prototype.isFile;
+const apply = Reflect.apply;
+
+/** Read the resolved projection through the descriptor that supplies its custody identity. */
+export function readNativeBootProjection(path: string, limit: number) {
+  const fd = openProjection(path, projectionFlags);
+  try {
+    const info = inspectProjection(fd);
+    // Some Node-compatible runtimes ignore O_NOFOLLOW. Match the opened file
+    // to the directory entry without following a replacement symlink.
+    const entry = inspectProjectionPath(path);
+    if (!apply(isFile, entry, []) || entry.dev !== info.dev || entry.ino !== info.ino) {
+      throw new Error("Native boot projection path changed");
+    }
+    if (!apply(isFile, info, []) || info.size > limit) {
+      throw new Error("Invalid native boot projection size or kind");
+    }
+    const bytes = new PrivateUint8Array(info.size + 1);
+    let count = 0;
+    while (count <= info.size) {
+      const n = readProjection(fd, bytes, count, info.size + 1 - count, null);
+      if (!n) break;
+      count += n;
+    }
+    if (count !== info.size) throw new Error("Native boot projection size changed while reading");
+    return {
+      dev: info.dev,
+      ino: info.ino,
+      text: createPrivateTextDecoder("utf-8", { fatal: true }).decode(
+        privateByteSubarray(bytes, 0, count),
+      ),
+    };
+  } finally {
+    closeProjection(fd);
+  }
+}
+
 /** Capture before authored configuration. This alone never admits a run or advertises recovery. */
 export function captureNativePhysicalBoot() {
   const canonicalRunDirectory = realpath("/var/run");
@@ -105,13 +161,11 @@ export function captureNativePhysicalBoot() {
     !podPath.startsWith(`${canonicalPodDirectory}/`) ||
     realpath(durableDirectory) !== durableDirectory
   ) throw new Error("Native physical boot projection escaped its fixed mount");
-  if (stat(receiptPath).size > 16_384 || stat(podPath).size > 128) {
-    throw new Error("Native physical boot projection exceeds its bound");
-  }
-  // The global runtime manager is imported before extension registration. Capture
-  // the actual protected bytes now; schema providers must not be required at boot.
-  const rawReceipt: unknown = parse(read(receiptPath, "utf8"));
-  const podUid = read(podPath, "utf8").trim();
+  // Capture before authored configuration or schema provider registration.
+  const receiptFile = readNativeBootProjection(receiptPath, 16_384);
+  const podFile = readNativeBootProjection(podPath, 128);
+  const rawReceipt: unknown = parse(receiptFile.text);
+  const podUid = podFile.text.trim();
   if (
     typeof rawReceipt !== "object" || rawReceipt === null ||
     ownDescriptor(rawReceipt, "podUid")?.value !== podUid
@@ -120,8 +174,6 @@ export function captureNativePhysicalBoot() {
   }
   let parsedReceipt: ReturnType<typeof parseNativePhysicalBootReceipt> | undefined;
   const receipt = () => parsedReceipt ??= parseNativePhysicalBootReceipt(rawReceipt, podUid);
-  const receiptFile = stat(receiptPath);
-  const podFile = stat(podPath);
   const initial = stat(durableDirectory);
   if (!initial.isDirectory()) throw new Error("Native durable mount is unavailable");
   const boot = freeze({
@@ -135,8 +187,8 @@ export function captureNativePhysicalBoot() {
       );
       const currentReceiptRoot = stat(canonicalReceiptDirectory);
       const currentPodRoot = stat(canonicalPodDirectory);
-      const currentReceiptFile = stat(receiptPath);
-      const currentPodFile = stat(podPath);
+      const currentReceiptFile = readNativeBootProjection(receiptPath, 16_384);
+      const currentPodFile = readNativeBootProjection(podPath, 128);
       const current = stat(durableDirectory);
       if (
         realpath("/var/run") !== canonicalRunDirectory ||
@@ -149,7 +201,7 @@ export function captureNativePhysicalBoot() {
         current.dev !== initial.dev || current.ino !== initial.ino ||
         realpath(`${receiptDirectory}/receipt.json`) !== receiptPath ||
         realpath(`${podDirectory}/pod-uid`) !== podPath ||
-        read(podPath, "utf8").trim() !== podUid
+        currentPodFile.text !== podFile.text || currentReceiptFile.text !== receiptFile.text
       ) throw new Error("Native physical boot custody changed");
     },
   });
