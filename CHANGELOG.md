@@ -6,7 +6,7 @@ versions are listed at
 
 ## Unreleased
 
-### Changed: Task and direct tool schemas fail invalid runs
+### Breaking: Task and direct tool schemas fail invalid runs
 
 A task with invalid legacy config input now fails before `run()` with
 `INPUT_VALIDATION_FAILED`. Invalid task and direct tool output fails with
@@ -14,6 +14,14 @@ A task with invalid legacy config input now fails before `run()` with
 validator can compile fails closed with `error.detail.reason` set to
 `schema_uncompilable`. Validation errors are returned in `error.detail` instead
 of `metadata.schema_violation`. Schema-less tasks keep their existing behavior.
+
+Handle `OUTPUT_VALIDATION_FAILED` when matching `TaskRunResult.errorCode`,
+including in exhaustive switches. Correct invalid task output and legacy config
+before upgrading.
+
+Affected exports
+
+- `./task#TaskRunResult changed`
 
 ## 0.1.1296 - 2026-12-29
 
