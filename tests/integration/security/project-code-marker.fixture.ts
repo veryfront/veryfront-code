@@ -92,6 +92,9 @@ adapter.env.set("VERYFRONT_API_BASE_URL", `${origin}/api`);
 for (const [path, source] of Object.entries(files)) {
   adapter.fs.files.set(`${projectDir}/${path}`, source);
 }
+// The hosted filesystem lists missing release build output as empty.
+// The mock throws for a missing directory during hydration lookup.
+adapter.fs.directories.add(`${projectDir}/dist/_veryfront`);
 // A shared runtime also reads project files by their path inside the project.
 for (const method of ["readFile", "exists", "stat", "readDir"] as const) {
   const original = adapter.fs[method].bind(adapter.fs) as (path: string) => never;

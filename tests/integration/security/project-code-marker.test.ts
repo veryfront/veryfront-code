@@ -386,6 +386,11 @@ describe("where project code runs", () => {
       assertEquals(answered?.status, 200, `${kind}\n${run.log}`);
       assertStringIncludes(answered!.body, `${kind} output`, kind);
     }
+    for (const kind of ["pages-page", "page-data"]) {
+      const answer = run.answers.get(kind);
+      assertEquals(answer?.status, 200, `${kind}\n${run.log}`);
+      assertStringIncludes(answer!.body, `${kind} output`, kind);
+    }
     for (const mark of run.marks) assertNotEquals(mark.pid, run.serverPid, mark.kind);
   });
 });
