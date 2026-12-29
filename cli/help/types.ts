@@ -13,6 +13,8 @@ export interface CommandOption {
   flag: string;
   description: string;
   default?: string;
+  /** Restrict completion candidates to these subcommands. */
+  subcommands?: readonly string[];
 }
 
 export interface CommandHelp {

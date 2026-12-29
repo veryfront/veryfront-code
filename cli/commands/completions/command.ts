@@ -50,11 +50,13 @@ const VALUE_COMPLETION_COMMANDS = new Set(["integration", "env"]);
 /** Read long flag arguments from the same declarations used by command help. */
 function declaredFlagValues(
   cmd: { name: string; options?: CommandOption[] },
+  subcommand?: string,
 ): Map<string, FlagValue> {
   const values = new Map<string, FlagValue>();
   // Other commands use the same syntax for placeholders (`--account <slug|id>`).
   if (!VALUE_COMPLETION_COMMANDS.has(cmd.name)) return values;
   for (const option of cmd.options ?? []) {
+    if (option.subcommands && !option.subcommands.includes(subcommand ?? "")) continue;
     const match = /^--([\w-]+) <(path|[\w-]+(?:\|[\w-]+)+)>$/.exec(option.flag);
     if (!match) continue;
     const flag = match[1]!;
@@ -63,7 +65,7 @@ function declaredFlagValues(
       values.set(flag, "file");
       continue;
     }
-    // A flag declared for two subcommands (`--sort`) offers the values of both.
+    // Combine declarations only within the selected subcommand.
     const previous = values.get(flag);
     const choices = new Set([
       ...(typeof previous === "object" ? previous.choices.split(" ") : []),
@@ -108,6 +110,21 @@ export function generateBashCompletions(): string {
       script += `      if [[ $COMP_CWORD -eq 2 ]]; then\n`;
       script += `        subcommands="${cmd.subcommands.join(" ")}"\n`;
       script += `      fi\n`;
+      for (const subcommand of cmd.subcommands) {
+        const scopedOptions = (cmd.options ?? []).filter((o) =>
+          o.subcommands?.includes(subcommand)
+        );
+        for (
+          const [flag, value] of declaredFlagValues({ ...cmd, options: scopedOptions }, subcommand)
+        ) {
+          if (value === "file") continue;
+          script +=
+            `      if [[ "\${COMP_WORDS[2]}" == ${subcommand} && "\${COMP_WORDS[COMP_CWORD-1]}" == --${flag} ]]; then\n`;
+          script += `        COMPREPLY=( $(compgen -W "${value.choices}" -- "\${cur}") )\n`;
+          script += `        return\n`;
+          script += `      fi\n`;
+        }
+      }
       for (const [flag, value] of declaredFlagValues(cmd)) {
         script += `      if [[ "\${COMP_WORDS[COMP_CWORD-1]}" == --${flag} ]]; then\n`;
         if (value === "file") {
@@ -161,9 +178,12 @@ export function generateZshCompletions(): string {
   script += `      case \${words[1]} in\n`;
 
   for (const cmd of commands) {
-    const flags = extractLongFlags(cmd.options ?? []).concat(GLOBAL_FLAGS);
+    const flags = [...new Set(extractLongFlags(cmd.options ?? []).concat(GLOBAL_FLAGS))];
     const flagValues = declaredFlagValues(cmd);
     if (flags.length > 0) {
+      const scopedFlags = new Set(
+        (cmd.options ?? []).filter((o) => o.subcommands).flatMap((o) => extractLongFlags([o])),
+      );
       const zshFlags = flags.map((f) => {
         const name = f.slice(2);
         const value = flagValues.get(name);
@@ -173,6 +193,7 @@ export function generateZshCompletions(): string {
         const description = shellEscape(
           (cmd.options ?? []).find((o) => o.flag.includes(f))?.description ?? "",
         );
+        if (scopedFlags.has(f)) return `$'${f}[${description}]'":${name}:($scoped_${name})"`;
         return `$'${f}[${description}]${valueAction}'`;
       }).join(" ");
       if (cmd.subcommands?.length) {
@@ -182,6 +203,18 @@ export function generateZshCompletions(): string {
         script += `          if (( CURRENT == 2 )); then\n`;
         script += `            subcommands="${cmd.subcommands.join(" ")}"\n`;
         script += `          fi\n`;
+        for (const flag of scopedFlags) {
+          const name = flag.slice(2);
+          script += `          local scoped_${name}=""\n`;
+          for (const subcommand of cmd.subcommands) {
+            const value = declaredFlagValues(cmd, subcommand).get(name);
+            if (value && value !== "file") {
+              script += `          if [[ "\${words[2]}" == ${subcommand} ]]; then\n`;
+              script += `            scoped_${name}="${value.choices}"\n`;
+              script += `          fi\n`;
+            }
+          }
+        }
         script += `          _arguments "1:subcommand:($subcommands)" '*:arg:()' ${zshFlags} ;;\n`;
       } else {
         script += `        ${cmd.name}) _arguments ${zshFlags} ;;\n`;
@@ -216,15 +249,22 @@ export function generateFishCompletions(): string {
     }
     const flags = extractFishFlags(cmd.options ?? []);
     const flagValues = declaredFlagValues(cmd);
-    for (const flag of flags) {
+    for (const [index, flag] of flags.entries()) {
+      const option = cmd.options![index]!;
       if (flag.long) {
         const desc = shellEscape(flag.description);
-        let line =
-          `complete -c veryfront -n '__fish_seen_subcommand_from ${cmd.name}' -l '${flag.long}'`;
+        const condition = option.subcommands
+          ? `__fish_seen_subcommand_from ${cmd.name}; and contains -- (commandline -opc)[3] ${
+            option.subcommands.join(" ")
+          }`
+          : `__fish_seen_subcommand_from ${cmd.name}`;
+        let line = `complete -c veryfront -n '${condition}' -l '${flag.long}'`;
         if (flag.short) {
           line += ` -s '${flag.short}'`;
         }
-        const value = flagValues.get(flag.long);
+        const value = option.subcommands
+          ? declaredFlagValues({ ...cmd, options: [option] }, option.subcommands[0]).get(flag.long)
+          : flagValues.get(flag.long);
         if (value === "file") line += ` -r -F`;
         else if (value) line += ` -r -f -a '${value.choices}'`;
         line += ` -d '${desc}'\n`;
