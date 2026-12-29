@@ -288,9 +288,14 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
       ? resolveContainedPackagePath(directory, entry)
       : null;
     if (!resolved) throw new Error(`Cannot resolve installed ${specifier}`);
-    // Retain project-boundary loading and analysis, and include the module in
-    // worker output rather than leaving a bare runtime import.
-    return resolved;
+    // Export targets are exact. Legacy main entries and subpaths need file
+    // resolution here because esbuild takes a plugin's file path literally.
+    if (manifest.exports) return resolved;
+    const located = await sourceSnapshot.locate(resolved);
+    if (!located || !resolveContainedPackagePath(directory, located)) {
+      throw new Error(`Cannot resolve installed ${specifier}`);
+    }
+    return located;
   });
 
   /** React and its renderer must select the same version. */

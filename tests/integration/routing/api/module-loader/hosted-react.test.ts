@@ -160,22 +160,40 @@ export function GET() { return new Response(view().props.children); }`,
       }
     }
   }
-  for (const worker of [false, true]) {
-    it(`preserves installed React for direct JSX (worker=${worker})`, async () => {
+  for (
+    const { worker, legacy } of [
+      { worker: false, legacy: false },
+      { worker: true, legacy: false },
+      { worker: false, legacy: true },
+      { worker: true, legacy: true },
+    ]
+  ) {
+    it(`preserves installed React for direct JSX (worker=${worker}, legacy=${legacy})`, async () => {
       const projectDir = await Deno.realPath(await makeTempDir());
       const files = {
-        "package.json": JSON.stringify({ dependencies: { react: "19.1.1" } }),
+        "package.json": JSON.stringify({
+          dependencies: { react: "19.1.1", "react-dom": "19.1.1" },
+        }),
         "node_modules/react/package.json": JSON.stringify({
           name: "react",
           version: "19.1.1",
           type: "module",
-          exports: { ".": "./index.js", "./jsx-runtime": "./jsx-runtime.js" },
+          main: "./index",
+          exports: legacy ? undefined : { ".": "./index.js", "./jsx-runtime": "./jsx-runtime.js" },
         }),
         "node_modules/react/jsx-runtime.js":
           `export function jsx(type, props) { return { type, props }; }`,
         "node_modules/react/index.js": `export const marker = "project-react";`,
+        "node_modules/react-dom/package.json": JSON.stringify({
+          name: "react-dom",
+          version: "19.1.1",
+          type: "module",
+          exports: legacy ? undefined : { "./server": "./server.js" },
+        }),
+        "node_modules/react-dom/server.js": `export const renderer = "project-dom";`,
         "app/api/tsx/route.tsx": `import { marker } from "react";
-export function GET() { return new Response(marker + (<span>installed</span>).props.children); }`,
+import { renderer } from "react-dom/server";
+export function GET() { return new Response(marker + renderer + (<span>installed</span>).props.children); }`,
       };
       for (const [file, contents] of Object.entries(files)) {
         await Deno.mkdir(join(projectDir, file, ".."), { recursive: true });
@@ -209,7 +227,11 @@ export function GET() { return new Response(marker + (<span>installed</span>).pr
         if (worker) {
           const prepared = await prepareHandlerModule(options);
           assertStringIncludes(prepared.source, "project-react");
-          assertEquals(/from ["']react(?:\/jsx-runtime)?["']/.test(prepared.source), false);
+          assertStringIncludes(prepared.source, "project-dom");
+          assertEquals(
+            /from ["']react(?:\/jsx-runtime|-dom\/server)?["']/.test(prepared.source),
+            false,
+          );
         } else {
           const route = await loadHandlerModule({
             ...options,
@@ -222,7 +244,7 @@ export function GET() { return new Response(marker + (<span>installed</span>).pr
               identity: null,
               env: {},
             })).text(),
-            "project-reactinstalled",
+            "project-reactproject-dominstalled",
           );
         }
       } finally {
