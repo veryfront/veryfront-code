@@ -108,12 +108,14 @@ describe("server/shared/browser-module-boundary", () => {
   });
 
   it("refuses a file that imports the server-only marker", async () => {
-    for (const statement of [
-      `import "server-only";`,
-      `import "npm:server-only";`,
-      `import "server-only@0.0.1";`,
-      `export * from "server-only";`,
-    ]) {
+    for (
+      const statement of [
+        `import "server-only";`,
+        `import "npm:server-only";`,
+        `import "server-only@0.0.1";`,
+        `export * from "server-only";`,
+      ]
+    ) {
       assertEquals(
         await inspectBrowserModuleBoundary(`${statement}\nexport const a = 1;`, "/p/app/a.ts"),
         { kind: "server-marker" },
