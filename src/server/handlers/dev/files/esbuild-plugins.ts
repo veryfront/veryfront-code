@@ -77,6 +77,8 @@ export interface RelativeFsPluginOptions {
    * supplied, the read itself replaces mutable directory-walk admission.
    */
   readBrowserModule?: (path: string) => Promise<string>;
+  /** Transform admitted browser source before bundling. */
+  transformBrowserModule?: (source: string, path: string) => Promise<string>;
 }
 
 function getLoaderForPath(path: string): EsbuildLoader {
@@ -303,10 +305,17 @@ export function createRelativeFsPlugin(
               };
             }
           }
+          let browserSource = enforceBrowserBoundaries && !JSON_PATH_PATTERN.test(filePath)
+            ? await stripServerFunctions(contents, filePath)
+            : contents;
+          if (
+            enforceBrowserBoundaries && !JSON_PATH_PATTERN.test(filePath) &&
+            options.transformBrowserModule
+          ) {
+            browserSource = await options.transformBrowserModule(browserSource, filePath);
+          }
           return {
-            contents: enforceBrowserBoundaries && !JSON_PATH_PATTERN.test(filePath)
-              ? await stripServerFunctions(contents, filePath)
-              : contents,
+            contents: browserSource,
             loader: getLoaderForPath(filePath),
             ...(enforceBrowserBoundaries
               ? { resolveDir: getDirectory(filePath), watchFiles: [filePath] }

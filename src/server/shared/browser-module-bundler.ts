@@ -1,3 +1,4 @@
+import { preserveBrowserComputedImports } from "./browser-module-computed-imports.ts";
 import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/dependency-snapshot.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
@@ -904,7 +905,12 @@ export function bundleBrowserModuleWithMetadata(
             jsxImportSource: "react",
             external: ["react", "react-dom", "react/jsx-runtime", "react/jsx-dev-runtime"],
             stdin: {
-              contents: await stripServerFunctions(src, absPath),
+              contents: await preserveBrowserComputedImports(
+                await stripServerFunctions(src, absPath),
+                absPath,
+                options.projectDir,
+                dependencyPinningCacheKey,
+              ),
               loader: getEsbuildLoader(absPath),
               resolveDir: getDirectory(absPath),
               sourcefile: getSafeBrowserModuleIdentity(absPath, options.projectDir),
@@ -914,6 +920,13 @@ export function bundleBrowserModuleWithMetadata(
               createRelativeFsPlugin(options.projectDir, tracked.adapter, {
                 enforceBrowserBoundaries: true,
                 readBrowserModule: tracked.readSource,
+                transformBrowserModule: (source, path) =>
+                  preserveBrowserComputedImports(
+                    source,
+                    path,
+                    options.projectDir,
+                    dependencyPinningCacheKey,
+                  ),
                 serverExternalPackages: options.config?.build?.serverExternalPackages,
               }),
               createBareExternalPlugin({

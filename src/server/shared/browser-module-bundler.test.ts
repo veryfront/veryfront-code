@@ -93,6 +93,31 @@ describe(
       assertEquals(output.includes(tenantMarker), false);
     });
 
+    for (const nested of [false, true]) {
+      it(`preserves computed imports in ${nested ? "bundled dependencies" : "client entries"}`, async () => {
+        const adapter = createMockAdapter();
+        const projectDir = "/computed-project";
+        const entryPath = `${projectDir}/app/page.tsx`;
+        const loader = "export const load = (name) => import(`../widgets/${name}.js`);";
+        adapter.fs.files.set(
+          entryPath,
+          nested
+            ? '"use client"; export { load } from "../lib/loader.ts";'
+            : '"use client"; ' + loader,
+        );
+        adapter.fs.files.set(`${projectDir}/lib/loader.ts`, loader);
+        adapter.fs.files.set(`${projectDir}/widgets/Map.tsx`, 'export const marker = "MAP";');
+        const output = await bundleBrowserModule(entryPath, { adapter, projectDir });
+        assertStringIncludes(output, "../widgets/");
+        assertStringIncludes(
+          output,
+          nested ? "/_vf_modules/lib/loader.js" : "/_vf_modules/app/page.js",
+        );
+        assertEquals(output.includes("__glob"), false);
+        assertEquals(output.includes(projectDir), false);
+      });
+    }
+
     it("bundles JSON imported by a client page dependency", async () => {
       const projectDir = "/project";
       const entryPath = `${projectDir}/app/page.tsx`;
