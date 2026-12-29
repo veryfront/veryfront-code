@@ -897,6 +897,8 @@ describe("integration discovery output", () => {
         setJsonMode(json);
         const next =
           "Connect github first: run veryfront integration connect github --project example, then run this command again.";
+        const catalogTool = { ...tool, requires_write: false };
+        const catalogTools = kind === "write" ? [] : [catalogTool];
         try {
           await handleIntegrationCommand({
             _: ["integration", "tools", "github"],
@@ -916,7 +918,7 @@ describe("integration discovery output", () => {
                 getIntegration: () =>
                   Promise.resolve({
                     credential_requirement: { mode: "oauth_connection" },
-                    tools: [tool],
+                    tools: [catalogTool],
                   }),
               } as unknown as IntegrationClient),
             registerSignals: () => () => {},
@@ -929,7 +931,12 @@ describe("integration discovery output", () => {
                   {
                     success: true,
                     command: "integration",
-                    data: { tools: [], connected: false, catalog_tools: [tool], next_step: next },
+                    data: {
+                      tools: [],
+                      connected: false,
+                      catalog_tools: catalogTools,
+                      next_step: next,
+                    },
                   },
                   null,
                   2,
@@ -937,7 +944,11 @@ describe("integration discovery output", () => {
               ]
               : [
                 "No tools found.",
-                "Catalog tools are available. Use --json to inspect catalog_tools before connecting.",
+                ...(catalogTools.length
+                  ? [
+                    "Catalog tools are available. Use --json to inspect catalog_tools before connecting.",
+                  ]
+                  : []),
                 next,
               ],
           );
