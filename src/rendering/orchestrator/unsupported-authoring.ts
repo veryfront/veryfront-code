@@ -12,7 +12,7 @@ import { resolve } from "#veryfront/extensions/contracts.ts";
 import type { ASTNode, CodeParser } from "#veryfront/extensions/parser/index.ts";
 import type { FileSystemAdapter } from "#veryfront/platform/adapters/base.ts";
 import { extractExportNames } from "#veryfront/rendering/rsc/export-extractor.ts";
-import { hasUseClientDirective } from "#veryfront/rendering/rsc/page-island.ts";
+import { hasUseClientDirective, isAppRouterPath } from "#veryfront/rendering/rsc/page-island.ts";
 import { rendererLogger as logger } from "#veryfront/utils";
 import { relative } from "#veryfront/compat/path/index.ts";
 
@@ -31,6 +31,8 @@ export interface AuthoredFile {
   source?: string;
   /** The browser starts the page without this layout around it. */
   staysOnServer?: boolean;
+  /** The route page, rather than one of its layouts. */
+  isPage?: boolean;
 }
 
 export interface UnsupportedAuthoringInput {
@@ -40,6 +42,9 @@ export interface UnsupportedAuthoringInput {
   projectDir: string;
   fs: FileSystemAdapter | undefined;
   files: readonly AuthoredFile[];
+  isLocalProject?: boolean;
+  serverComponents?: boolean;
+  appDir?: string;
 }
 
 function elementName(node: ASTNode | undefined): string {
@@ -76,9 +81,74 @@ async function findProvider(source: string, filePath: string): Promise<string | 
   return provider;
 }
 
+const INTERACTIVE_HOOKS = new Set([
+  "useState",
+  "useReducer",
+  "useEffect",
+  "useLayoutEffect",
+  "useInsertionEffect",
+  "useImperativeHandle",
+  "useSyncExternalStore",
+  "useTransition",
+  "useDeferredValue",
+  "useOptimistic",
+  "useActionState",
+]);
+
+function isEventHandler(attribute: ASTNode): boolean {
+  if (
+    attribute.type !== "JSXAttribute" ||
+    !/^on[A-Z]/.test(elementName(attribute.name as ASTNode))
+  ) return false;
+  const value = attribute.value as ASTNode | undefined;
+  if (value?.type !== "JSXExpressionContainer") return false;
+  const expression = value.expression as ASTNode;
+  return expression.type !== "NullLiteral" && expression.type !== "BooleanLiteral" &&
+    expression.type !== "JSXEmptyExpression" &&
+    !(expression.type === "Identifier" && expression.name === "undefined");
+}
+
+/** Inspect syntax, so comments, strings and props on components do not warn. */
+async function hasInteractivity(source: string, filePath: string): Promise<boolean> {
+  const parser = resolve<CodeParser>("CodeParser");
+  const ast = await parser.parse({ code: source, filePath });
+  const hooks = new Set<string>();
+  const namespaces = new Set<string>();
+  parser.traverse(ast, {
+    ImportDeclaration({ node }) {
+      if ((node.source as ASTNode).value !== "react" || node.importKind === "type") return;
+      for (const specifier of node.specifiers as ASTNode[]) {
+        if (specifier.importKind === "type") continue;
+        const local = elementName(specifier.local as ASTNode);
+        if (specifier.type === "ImportSpecifier") {
+          if (INTERACTIVE_HOOKS.has(elementName(specifier.imported as ASTNode))) hooks.add(local);
+        } else namespaces.add(local);
+      }
+    },
+  });
+  let interactive = false;
+  parser.traverse(ast, {
+    CallExpression({ node }) {
+      const callee = node.callee as ASTNode;
+      if (callee.type === "Identifier" && hooks.has(elementName(callee))) interactive = true;
+      if (
+        callee.type === "MemberExpression" && callee.computed !== true &&
+        namespaces.has(elementName(callee.object as ASTNode)) &&
+        INTERACTIVE_HOOKS.has(elementName(callee.property as ASTNode))
+      ) interactive = true;
+    },
+    JSXOpeningElement({ node }) {
+      const tag = node.name as ASTNode;
+      if (tag.type !== "JSXIdentifier" || !/^[a-z]/.test(elementName(tag))) return;
+      if ((node.attributes as ASTNode[]).some(isEventHandler)) interactive = true;
+    },
+  });
+  return interactive;
+}
+
 async function checkFile(
   file: AuthoredFile,
-  checks: { metadata: boolean; provider: boolean },
+  checks: { metadata: boolean; provider: boolean; interactivity: boolean },
   input: UnsupportedAuthoringInput,
   warn: Warn,
 ): Promise<void> {
@@ -88,7 +158,8 @@ async function checkFile(
   const mayExportMetadata = checks.metadata && /\b(?:metadata|generateMetadata)\b/.test(source);
   const mayProvide = checks.provider && source.includes("Provider") &&
     !hasUseClientDirective(source, file.path);
-  if (!mayExportMetadata && !mayProvide) return;
+  const mayInteract = checks.interactivity && !hasUseClientDirective(source, file.path);
+  if (!mayExportMetadata && !mayProvide && !mayInteract) return;
 
   await ensureDefaultParserContracts();
   const name = relative(input.projectDir, file.path);
@@ -102,6 +173,13 @@ async function checkFile(
       );
     }
   }
+  if (mayInteract && await hasInteractivity(source, file.path)) {
+    warn(
+      `Interactivity in ${name} does not run in the browser. Add "use client" at the start of this file, or move the interactive part to a component that starts with "use client".`,
+      { file: name },
+    );
+  }
+
   const provider = mayProvide ? await findProvider(source, file.path) : undefined;
   if (provider) {
     warn(
@@ -129,10 +207,13 @@ export async function warnAboutUnsupportedAuthoring(
   for (const file of input.files) {
     if (!/\.[jt]sx?$/.test(file.path)) continue;
     const checks = {
+      interactivity: file.isPage === true && !input.isLocalProject && !input.serverComponents &&
+        isAppRouterPath(file.path, input.projectDir, input.appDir ?? "app") &&
+        isFirst("interactivity", ...scope, file.path),
       metadata: isFirst("metadata", ...scope, file.path),
       provider: file.staysOnServer === true && isFirst("provider", ...scope, file.path),
     };
-    if (!checks.metadata && !checks.provider) continue;
+    if (!checks.metadata && !checks.provider && !checks.interactivity) continue;
     try {
       await checkFile(file, checks, input, warn);
     } catch (error) {

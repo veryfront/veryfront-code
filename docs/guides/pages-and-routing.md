@@ -317,6 +317,13 @@ export default function Counter() {
 }
 ```
 
+With server components turned off, published sites and hosted Previews warn when an
+App Router page without `"use client"` calls a React state or effect hook or passes
+an event handler to an HTML element. Read the warning in your project's logs in
+Studio. Add `"use client"` to the page, or move its interactive part to a component
+that starts with it. Veryfront reports this warning once per file and release.
+Client files, including `.client.tsx` files, and `veryfront dev` do not trigger it.
+
 A context provider in a layout that stays on the server doesn't reach client components in the browser.
 Put it in a client component that wraps the components that need it. The server log warns
 about most layouts that wrap `children` in such a provider.
