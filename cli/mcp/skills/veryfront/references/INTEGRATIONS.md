@@ -14,6 +14,18 @@ Full guide: https://veryfront.com/docs/code/guides/integrations
 Never ask for, print, or store provider passwords, OAuth tokens, API keys, or
 the Veryfront token in prompts, tool arguments, files, or logs.
 
+## Find an integration
+
+Search the catalog before choosing `<NAME>`:
+
+```bash
+veryfront integration list --search "<TEXT>" --json
+```
+
+Use a provider name or task description for `<TEXT>`. Take `<NAME>` from a
+matching catalog row. To narrow the catalog by category, use
+`veryfront integration list --category "<CATEGORY>" --json`.
+
 ## Procedure
 
 Always pass the project explicitly. Never let Veryfront or yourself pick a
@@ -28,8 +40,8 @@ from that tool's input schema, for example `{"q":"in:inbox","maxResults":1}` for
 `gmail__list_emails`:
 
 ```bash
-veryfront integration tools "<NAME>" --project "<PROJECT_SLUG>" --json
-veryfront integration connections "<NAME>" --project "<PROJECT_SLUG>" --json
+veryfront integration tools "<NAME>" --project "<PROJECT_SLUG>" --kind read --json
+veryfront integration connections "<NAME>" --project "<PROJECT_SLUG>" --status connected --json
 veryfront integration status "<NAME>" --project "<PROJECT_SLUG>" \
   --tool "<TOOL>" --connection "<CONNECTION_ID>" \
   --expected-generation "<CONNECTION_GENERATION_ID>" --json
@@ -57,9 +69,11 @@ cat args.json | veryfront integration call "<TOOL>" --project "<PROJECT_SLUG>" \
 
 `--args` and `--args-file` are mutually exclusive. Use only one per call.
 
-1. Discover the tool and its input schema with `integration tools`.
-2. Read `integration connections`. Use a row with `status: "connected"`. If
-   several rows qualify, ask the person which account to use.
+1. Discover read tools and their input schemas with `integration tools --kind read --json`.
+   The filter uses catalog classification and excludes unclassified tools. For a
+   requested write, use `--kind write`; omit `--kind` to inspect all tools.
+2. Read `integration connections --status connected --json`. If several rows
+   qualify, ask the person which account to use.
 3. Check readiness with `integration status --tool`. Continue only when
    `selection.state` is `selected` and `local_eligibility.state` is `eligible`.
 4. Call once with `--connection` and `--expected-generation` from that row.
