@@ -1,10 +1,17 @@
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 
+const namespace = "veryfront-server-2847395106";
+const ordinaryHost = `${namespace}.${namespace}.svc.cluster.local`;
+const verifiedHost =
+  `fw-4og1sx0wpug6bz5f2vb8qruk2geg9nwv786ngf3qgy79ljxqkb.${namespace}.svc.cluster.local`;
+
 /** Which assignment the control plane reports for a project, by its domain. */
 const HOSTNAMES: Record<string, string | null> = {
   // Reached through the HTTP forward proxy the test runs, because an assigned
   // server is always addressed on its default port.
+  "verified.example.test": ordinaryHost,
+  "mismatch.example.test": ordinaryHost,
   "running.example.test": "running.dedicated.test",
   "assigned.example.test": "running.dedicated.test",
   "resetting.example.test": "resetting.dedicated.test",
@@ -22,6 +29,8 @@ const PROFILES = new Map([
   ["missing.example.test", `sha256:${"d".repeat(64)}`],
   ["offline.example.test", RESETTING],
   ["assigned.example.test", CURRENT],
+  ["verified.example.test", CURRENT],
+  ["mismatch.example.test", CURRENT],
 ]);
 
 const PROJECT_ID = "project-1";
@@ -58,10 +67,11 @@ function answerControlPlane(request: Request): Response {
     const domain = url.searchParams.get("environmentId")!.replace(/^env-/, "");
     if (!(domain in HOSTNAMES)) return Response.json({ server: null, assignment: "none" });
     const hostname = HOSTNAMES[domain];
+    const shortId = domain === "verified.example.test" ? "2847395106" : "2847395107";
     return Response.json(
       hostname === null ? { server: null, assignment: "unavailable" } : {
         assignment: "running",
-        server: { id: "server-1", short_id: "1", hostname, status: "running" },
+        server: { id: "server-1", short_id: shortId, hostname, status: "running" },
       },
     );
   }
@@ -211,6 +221,10 @@ async function withProxy(
   }
 }
 
+// Exercise the proxy's idempotent retry with a bounded body. The transport
+// can replay a bodyless GET on disconnect before the proxy sees a failure.
+const retryRequest = { method: "OPTIONS", body: "x" };
+
 const unavailable = {
   error: "Dedicated Runtime Unavailable",
   code: "DEDICATED_RUNTIME_UNAVAILABLE",
@@ -224,6 +238,33 @@ const webSocketHeaders = {
 };
 
 describe("proxy dedicated routing", () => {
+  it("pins an assigned release to its verified Service without a generic fallback", async () => {
+    const pools = JSON.stringify([[CURRENT, "http://current.pool.test"]]);
+    await withProxy("true", async ({ request, sharedRequests, dedicatedRequests }) => {
+      const response = await request("verified.example.test", {
+        headers: { "x-framework-profile-digest": PREVIOUS },
+        path: "/render?view=1",
+      });
+      assertEquals([response.status, await response.text()], [200, "dedicated"]);
+      assertEquals((await request("mismatch.example.test")).status, 503);
+      const refused = await request("mismatch.example.test", {
+        path: "/_ws",
+        headers: webSocketHeaders,
+      });
+      assertEquals(refused.status, 503);
+      assertEquals(
+        (await request("verified.example.test", { ...retryRequest, path: "/resetting" })).status,
+        502,
+      );
+      assertEquals(dedicatedRequests, [
+        `http://${verifiedHost}/render?view=1`,
+        `http://${verifiedHost}/resetting`,
+        `http://${verifiedHost}/resetting`,
+      ]);
+      assertEquals(sharedRequests, []);
+    }, pools);
+  });
+
   it("pins HTTP, retries and WebSocket upgrades to the deployment profile", async () => {
     const seen: string[] = [];
     const renderer = (major: string) =>
@@ -256,7 +297,7 @@ describe("proxy dedicated routing", () => {
             503,
           );
         }
-        assertEquals((await request("offline.example.test")).status, 502);
+        assertEquals((await request("offline.example.test", retryRequest)).status, 502);
         assertEquals(dedicatedRequests, [
           "http://resetting.pool.test/",
           "http://resetting.pool.test/",

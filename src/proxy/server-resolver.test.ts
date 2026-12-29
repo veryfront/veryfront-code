@@ -950,6 +950,59 @@ Deno.test("ServerResolver", async (t) => {
 
 Deno.test("strict dedicated assignment resolution", async (t) => {
   const strict = { requireAssignment: true };
+  await t.step(
+    "framework routing requires a fresh assignment with its own server identity",
+    async () => {
+      let calls = 0;
+      const hostname = "veryfront-server-2847395106.veryfront-server-2847395106.svc.cluster.local";
+      const fetchImpl = () =>
+        Promise.resolve(Response.json(
+          ++calls === 1
+            ? {
+              assignment: "running",
+              server: { id: "srv", short_id: "2847395106", hostname, status: "running" },
+            }
+            : { assignment: "unavailable", server: null },
+        ));
+      for (const options of [{}, { ...strict, cacheAssignments: true }]) {
+        const resolver = new ServerResolver("https://api.example.test", "", "", 0, {
+          ...options,
+          fetchImpl,
+        });
+        try {
+          await assertRejects(
+            () => resolver.resolveFrameworkAssignment("env"),
+            DedicatedServerLookupUnavailable,
+          );
+        } finally {
+          resolver.close();
+        }
+      }
+      assertEquals(calls, 0);
+      const resolver = new ServerResolver("https://api.example.test", "", "", 0, {
+        ...strict,
+        fetchImpl,
+      });
+      try {
+        const targetUrl = `http://${hostname}`;
+        assertEquals(
+          await Promise.all([
+            resolver.resolve("env"),
+            resolver.resolveFrameworkAssignment("env"),
+          ]),
+          [targetUrl, { shortId: "2847395106", targetUrl }],
+        );
+        assertEquals(calls, 1);
+        await assertRejects(
+          () => resolver.resolveFrameworkAssignment("env"),
+          DedicatedServerLookupUnavailable,
+        );
+        assertEquals(calls, 2);
+      } finally {
+        resolver.close();
+      }
+    },
+  );
   await t.step("strict assignment option must be boolean", () => {
     assertThrows(
       () =>
