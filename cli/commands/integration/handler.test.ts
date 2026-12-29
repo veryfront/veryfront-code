@@ -652,7 +652,7 @@ describe("integration connection inventory output", () => {
           filters: { search, status: "expired" },
           rows: [second],
           visible: [],
-          readable: ["No connections match the search and selected filters."],
+          readable: [`No connections match --search ${search} --status expired --scope user.`],
         },
         {
           scope: undefined,
@@ -679,6 +679,38 @@ describe("integration connection inventory output", () => {
         },
         { scope: undefined, rows: [], visible: [], readable: [`${empty} to connect.`] },
         {
+          scope: undefined,
+          flags: ["--search", "acme"],
+          filters: { search: "acme" },
+          rows: [],
+          visible: [],
+          readable: ["No connections match --search acme."],
+        },
+        {
+          scope: undefined,
+          flags: ["--search", "acme", "--status", "connected"],
+          filters: { search: "acme", status: "connected" },
+          rows: [],
+          visible: [],
+          readable: ["No connections match --search acme --status connected."],
+        },
+        {
+          scope: "project",
+          flags: ["--status", "connected"],
+          filters: { status: "connected" },
+          rows: [],
+          visible: [],
+          readable: ["No connections match --status connected --scope project."],
+        },
+        {
+          scope: undefined,
+          flags: ["--search", "two\nwords\t\u001b[0m"],
+          filters: { search: "two\nwords\t\u001b[0m" },
+          rows: [],
+          visible: [],
+          readable: ["No connections match --search two words [0m."],
+        },
+        {
           scope: "user",
           rows: connections,
           visible: [first, third],
@@ -697,7 +729,7 @@ describe("integration connection inventory output", () => {
           scope: "project",
           rows: [first],
           visible: [],
-          readable: [`${empty} --scope project to connect.`],
+          readable: ["No connections match --scope project."],
         },
       ]
     ) {
