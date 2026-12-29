@@ -1454,7 +1454,8 @@ export class EventWaitManager {
    * process died with this timer in it.
    */
   private scheduleExpiry(wait: PersistedPendingEventWait, minimumDelayMs = 0): void {
-    if (!wait.expiresAt || this.destroyed) return;
+    const expiresAt = wait.expiresAt;
+    if (!expiresAt || this.destroyed) return;
     this.clearOwnedExpiry(wait.id);
     const timer = captureRequestContext()(() =>
       setTimeout(() => {
@@ -1463,7 +1464,7 @@ export class EventWaitManager {
           logger.error("Failed to apply event wait timeout", { waitId: wait.id }, error);
           this.scheduleExpiry(wait, MIN_EXPIRY_RETRY_DELAY_MS);
         });
-      }, Math.max(minimumDelayMs, wait.expiresAt.getTime() - Date.now()))
+      }, Math.max(minimumDelayMs, expiresAt.getTime() - Date.now()))
     );
     // Unreferenced like the sweep interval: a deadline timer is a convenience
     // for promptness, not what keeps the wait enforceable. A process done with
