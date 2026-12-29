@@ -845,15 +845,22 @@ describe("integration discovery output", () => {
       id: tool.name,
       name: "Get Current User",
       description: tool.description,
+      input_schema: { required: [] },
       requires_write: false,
     },
     {
       id: "create_issue",
       name: "Create Issue",
       description: " Create\nissue\t ",
+      input_schema: { required: ["owner", "repo", "title"] },
       requires_write: true,
     },
-    { id: "github__other", name: "Other", description: "" },
+    {
+      id: "github__other",
+      name: "Other",
+      description: "",
+      input_schema: { required: ["repo", "issue\nnumber", null, " "] },
+    },
     { name: "Unnamed ID", description: null, requires_write: false },
     { description: "Missing identifier" },
   ];
@@ -968,13 +975,18 @@ describe("integration discovery output", () => {
       }
     }
     const readRow = "github__get_current_user - Get the current user";
-    const writeRow = "github__create_issue - Create issue [write]";
+    const writeRow = "github__create_issue - Create issue (requires owner, repo, title) [write]";
     const catalogCases = [
       {
         label: "all",
         flags: {},
         expectedTools: catalogTools,
-        rows: [readRow, writeRow, "github__other [unknown]", "Unnamed ID"],
+        rows: [
+          readRow,
+          writeRow,
+          "github__other (requires repo, issue number) [unknown]",
+          "Unnamed ID",
+        ],
       },
       {
         label: "read",
