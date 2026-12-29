@@ -98,7 +98,10 @@ export async function listStoredSchedules(
   const signal = AbortSignal.timeout(5_000);
   let cursor: string | null = null;
   do {
-    const params: Record<string, string> = {};
+    const params: Record<string, string> = {
+      runtime_target_kind: "main_branch",
+      limit: "200",
+    };
     if (sourceTriggerId) params.source_trigger_id = sourceTriggerId;
     if (cursor) params.cursor = cursor;
     const page = getStoredPage().safeParse(
