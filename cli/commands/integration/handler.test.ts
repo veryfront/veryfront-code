@@ -1083,6 +1083,7 @@ describe("integration get output", () => {
                 Promise.resolve({
                   apiUrl: "https://api.example.test",
                   apiToken: "synthetic-token",
+                  projectSlug: "example",
                 }),
               createClient: () =>
                 Promise.resolve({
