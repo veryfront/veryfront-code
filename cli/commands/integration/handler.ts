@@ -118,9 +118,16 @@ function line(value: string): string {
   return value.replace(/[\p{Cc}\s]+/gu, " ").trim();
 }
 
-function formatListingRow(name: string, description: string, marker: string): string {
+function requiredArgumentsHint(schema: unknown): string {
+  if (!schema || typeof schema !== "object" || !("required" in schema)) return "";
+  if (!Array.isArray(schema.required)) return "";
+  const names = schema.required.filter((key) => typeof key === "string").map(line).filter(Boolean);
+  return names.length ? ` (requires ${names.join(", ")})` : "";
+}
+
+function formatListingRow(name: string, description: string, suffix: string): string {
   const text = line(description);
-  return (text ? `${name} - ${text}` : name) + marker;
+  return (text ? `${name} - ${text}` : name) + suffix;
 }
 
 function catalogListingRows(target: string, tools: Record<string, unknown>[]): string[] {
@@ -430,7 +437,8 @@ export async function handleIntegrationCommand(
           : "";
         const name = line(row.name) + (category ? ` (${category})` : "");
         const marker = options.subcommand === "tools" ? markers.get(row.name) ?? " [unknown]" : "";
-        console.log(formatListingRow(name, row.description, marker));
+        const hint = options.subcommand === "tools" ? requiredArgumentsHint(row.inputSchema) : "";
+        console.log(formatListingRow(name, row.description, hint + marker));
       }
       if (unclassifiedCount > 0) {
         const noun = unclassifiedCount === 1 ? "tool" : "tools";
