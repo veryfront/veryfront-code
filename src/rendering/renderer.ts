@@ -1,3 +1,4 @@
+import { isLayoutDocumentsEnabled } from "#veryfront/rendering/layout-documents-setting.ts";
 import { isRSCEnabled } from "#veryfront/utils/feature-flags.ts";
 import { serverClientBoundaryCacheScope } from "#veryfront/rendering/rsc/server-jsx/config.ts";
 import { captureLocalReactPeers } from "#veryfront/platform/compat/react-paths.ts";
@@ -625,6 +626,7 @@ export class Renderer {
         releaseKey,
         ctx.mode,
         releaseManifest.manifestVersion,
+        isLayoutDocumentsEnabled(),
       ),
     };
   }

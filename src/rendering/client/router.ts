@@ -5,6 +5,7 @@ import ReactDOM from "react-dom/client";
 import type { Root } from "react-dom/client";
 import type { GlobalWithReactDOM } from "#veryfront/types/global-guards.ts";
 import {
+  documentRequiresFullNavigation,
   extractPageDataFromScript,
   NavigationHandlers,
   PageLoader,
@@ -94,6 +95,8 @@ export class VeryfrontRouter {
   private baseUrl: string;
   private currentPath: string;
   private root: Root | null = null;
+  /** The current document can only be left through the browser's document loader. */
+  private leavesByDocumentNavigation = false;
   private options: RouterOptions;
   private spaMode: boolean;
   private spaNavigationHandler: SpaNavigationHandler | null = null;
@@ -198,6 +201,7 @@ export class VeryfrontRouter {
     const ReactDOMToUse = (globalThis as typeof globalThis & GlobalWithReactDOM).ReactDOM ??
       ReactDOM;
     prepareFrameworkTitlesForReact(document);
+    this.leavesByDocumentNavigation = documentRequiresFullNavigation(document);
     this.root = ReactDOMToUse.createRoot(rootElement);
 
     document.addEventListener("click", this.handleClick);
@@ -325,7 +329,7 @@ export class VeryfrontRouter {
 
       if (data) {
         if (!this.isCurrentNavigation(navigationId)) return false;
-        if (updateUI && data.requiresFullDocumentNavigation) {
+        if (updateUI && (data.requiresFullDocumentNavigation || this.leavesByDocumentNavigation)) {
           globalThis.location.assign(path);
           return true;
         }
@@ -345,7 +349,7 @@ export class VeryfrontRouter {
       const data = await this.pageLoader.loadPage(path);
       if (!this.isCurrentNavigation(navigationId)) return false;
 
-      if (updateUI && data.requiresFullDocumentNavigation) {
+      if (updateUI && (data.requiresFullDocumentNavigation || this.leavesByDocumentNavigation)) {
         globalThis.location.assign(path);
         return true;
       }

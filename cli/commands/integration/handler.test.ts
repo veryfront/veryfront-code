@@ -876,7 +876,7 @@ describe("integration discovery output", () => {
     {
       id: tool.name,
       name: "Get Current User",
-      description: tool.description,
+      description: "Get current user",
       input_schema: { required: [] },
       requires_write: false,
     },
@@ -896,21 +896,24 @@ describe("integration discovery output", () => {
     { name: "Unnamed ID", description: null, requires_write: false },
     { description: "Missing identifier" },
   ];
+  const readRow = "github__get_current_user - Get current user";
   function registerDiscoveryTests(json: boolean) {
     for (const subcommand of ["list", "tools"] as const) {
       for (const empty of [false, true]) {
         const first = subcommand === "list" ? integration : tool;
         const emptyMessage = subcommand === "list" ? "No integrations found." : "No tools found.";
         const textRows = empty ? [emptyMessage] : [
-          `${first.name} - ${first.description}${subcommand === "tools" ? " [unknown]" : ""}`,
+          subcommand === "tools" ? readRow : `${first.name} - ${first.description}`,
           subcommand === "list"
             ? "slack (communication) - Team chat"
             : "slack - Team chat [unknown]",
           subcommand === "list" ? "another (dev tools)" : "another [unknown]",
           subcommand === "tools"
-            ? "github__write - Change data (requires labelId) [write]"
+            ? "github__write - Update label (requires labelId) [write]"
             : "github__write - Change data",
-          `github__write_empty${subcommand === "tools" ? " [write]" : ""}`,
+          subcommand === "tools"
+            ? "github__write_empty - Add label [write]"
+            : "github__write_empty",
           "github__read - Read data",
           subcommand === "tools"
             ? "multiline - A short description here (requires repo, issue number) [unknown]"
@@ -976,9 +979,14 @@ describe("integration discovery output", () => {
                     assertEquals(empty, false);
                     return Promise.resolve({
                       tools: [
-                        { id: "write", requires_write: true },
-                        { id: "github__write_empty", requires_write: true },
-                        { id: "read", requires_write: false },
+                        catalogTools[0],
+                        { id: "write", description: " Update\nlabel ", requires_write: true },
+                        {
+                          id: "github__write_empty",
+                          description: "Add label",
+                          requires_write: true,
+                        },
+                        { id: "read", description: " \t", requires_write: false },
                       ],
                     });
                   },
@@ -1006,7 +1014,6 @@ describe("integration discovery output", () => {
         });
       }
     }
-    const readRow = "github__get_current_user - Get the current user";
     const writeRow = "github__create_issue - Create issue (requires owner, repo, title) [write]";
     const catalogCases = [
       {
@@ -1386,9 +1393,9 @@ describe("integration tools kind filter", () => {
                   getIntegration: () =>
                     Promise.resolve({
                       tools: [
-                        { id: "read", requires_write: false },
-                        { id: "github__write", requires_write: true },
-                        { id: "unknown" },
+                        { id: "read", description: "Read issues", requires_write: false },
+                        { id: "github__write", description: "Create issue", requires_write: true },
+                        { id: "unknown", description: "Unclassified action" },
                       ],
                     }),
                 } as unknown as IntegrationClient),
@@ -1410,7 +1417,9 @@ describe("integration tools kind filter", () => {
                 2,
               )]
               : [
-                `github__${kind} - ${kind}${kind === "write" ? " [write]" : ""}`,
+                kind === "write"
+                  ? "github__write - Create issue [write]"
+                  : "github__read - Read issues",
                 "Excluded 2 tools with unknown read/write classification.",
               ],
           );

@@ -11,6 +11,7 @@ import {
   type EnvironmentRenameDependencies,
   type EnvironmentTokenDependencies,
   type EnvironmentVariableDeleteDependencies,
+  type EnvironmentWriteDependencies,
   listEnvironments,
   listEnvironmentVariables,
   mintEnvironmentAccessToken,
@@ -19,7 +20,9 @@ import {
   parseEnvironmentTokenArgs,
   parseEnvironmentVariableDeleteArgs,
   parseEnvironmentVariablesArgs,
+  parseSetVariableArgs,
   renameEnvironment,
+  setEnvironmentVariable,
 } from "./command.ts";
 import { ENV_SUBCOMMANDS } from "./subcommands.ts";
 
@@ -29,6 +32,7 @@ export async function handleEnvCommand(
     & EnvironmentTokenDependencies
     & EnvironmentListDependencies
     & EnvironmentVariableDeleteDependencies
+    & EnvironmentWriteDependencies
     & EnvironmentRenameDependencies = {},
 ): Promise<void> {
   const subcommand = args._[1];
@@ -98,8 +102,8 @@ export async function handleEnvCommand(
   }
 
   if (subcommand === "vars") {
-    if (args._.length > 2) {
-      if (args._[2] !== "delete" || args._.length !== 4) {
+    if (args._[2] === "delete") {
+      if (args._.length !== 4) {
         throw INVALID_ARGUMENT.create({
           detail: "Usage: veryfront env vars delete <KEY> --env <name> [--yes]",
         });
@@ -135,6 +139,21 @@ export async function handleEnvCommand(
           JSON.stringify(options.environment)
         }.`,
       );
+      return;
+    }
+    if (args._[2] !== undefined) {
+      if (args._[2] !== "set" || args._.length !== 4) {
+        throw INVALID_ARGUMENT.create({
+          detail: "Usage: veryfront env vars set <KEY> --env <name> [--value <value>]",
+        });
+      }
+      const options = parseArgsOrThrow(parseSetVariableArgs, "env vars set", args);
+      const result = await setEnvironmentVariable(options, dependencies);
+      if (isJsonMode()) {
+        await outputJson(createSuccessEnvelope("env", result));
+        return;
+      }
+      console.log(`Set ${result.key} in ${options.environment}.`);
       return;
     }
     const options = parseArgsOrThrow(parseEnvironmentVariablesArgs, "env vars", args);
