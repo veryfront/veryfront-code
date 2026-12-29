@@ -52,7 +52,7 @@ requires no Node builtin shims. The existing `veryfront/runs/target` SDK entry
 continues to include its server transport.
 
 ```ts
-import { validateRunsResponse, type RunsResponseOf } from "veryfront/runs/contract";
+import { type RunsResponseOf, validateRunsResponse } from "veryfront/runs/contract";
 
 function readRun(body: unknown): RunsResponseOf<"Run"> {
   const result = validateRunsResponse("Run", body);
@@ -367,6 +367,8 @@ When Cloud reports the next fire time in UTC, the line adds
 `next run: 2026-12-29T08:00:00.000Z`, or `next run: none` if Cloud reports none.
 When Veryfront reports a system pause reason, the line adds `paused: <reason>`
 inside the stored status bracket.
+When Veryfront reports a timezone warning, the line appends
+`timezone warning: <message>` inside the same bracket.
 The CLI matches by source trigger ID, so a match does not confirm that you
 pushed your latest edits.
 
@@ -378,6 +380,8 @@ for a paused, deleting or completed schedule, when the run limit is reached, or
 when no next fire can be calculated.
 `storedSchedule.paused_reason` holds the system pause reason when available. It
 is `null` or omitted when Cloud reports no reason.
+`storedSchedule.timezone_warning` holds the timezone warning when available. It
+is `null` for a supported timezone and omitted when unavailable or malformed.
 If Cloud is unavailable or your login has expired, the CLI
 still lists local definitions and omits the status and `storedSchedule`.
 
