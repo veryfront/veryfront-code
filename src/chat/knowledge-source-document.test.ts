@@ -113,3 +113,15 @@ describe("chat/knowledge-source-document", () => {
     }
   });
 });
+
+it("keeps upload metadata out of a citation from a bounded read too", () => {
+  const title = "1797525008760-ef935a_moby-dick-100";
+  const source = deriveKnowledgeSourceDocumentChunk({
+    toolName: "veryfront__get_file",
+    output: {
+      path: KNOWLEDGE_PATH,
+      content: "---\ntitle: " + title + "\nsource: " + title + ".pdf\n---\n# Chapter 1",
+    },
+  });
+  assertEquals(source?.title, "moby-dick-100.pdf");
+});

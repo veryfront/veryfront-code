@@ -276,6 +276,19 @@ describe("cli/shared/args", () => {
   });
 
   describe("parseCliArgs", () => {
+    it("keeps schedule run cursors as string values before or after the schedule id", () => {
+      for (
+        const argv of [
+          ["schedule", "runs", "weekday-digest", "--cursor", "00123"],
+          ["schedule", "runs", "--cursor", "00123", "weekday-digest"],
+        ]
+      ) {
+        const args = parseCliArgs(argv);
+        assertEquals(args.cursor, "00123");
+        assertEquals(args._, ["schedule", "runs", "weekday-digest"]);
+      }
+    });
+
     it("should keep the positional argument after --binary", () => {
       const args = parseCliArgs(["serve", "--binary", "project"]);
 

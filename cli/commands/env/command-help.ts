@@ -4,13 +4,17 @@ import { ENV_SUBCOMMANDS } from "./subcommands.ts";
 export const envHelp: CommandHelp = {
   name: "env",
   category: "deploy",
-  description: "List environments or variable keys, or mint a short-lived token",
+  description: "List environments, check variable keys, or mint a short-lived token",
   usage: "veryfront env <list|token|vars> [options]",
   subcommands: ENV_SUBCOMMANDS,
   options: [
     {
       flag: "-e, --env, --environment <name>",
       description: "Environment to read or mint a token for (required for token and vars)",
+    },
+    {
+      flag: "--keys <A,B>",
+      description: "Check up to 100 variable keys and report missing keys (vars only)",
     },
     {
       flag: "--name <name>",
@@ -35,6 +39,8 @@ export const envHelp: CommandHelp = {
     "veryfront env list --project my-app --json",
     "veryfront env vars --env preview",
     "veryfront env vars --env preview --json",
+    "veryfront env vars --env preview --keys LOG_LEVEL,API_URL",
+    "veryfront env vars --env preview --keys LOG_LEVEL,API_URL --json",
     "veryfront env token --env production",
     "veryfront env token --env staging --project my-app",
     "veryfront env token --env production --json",
@@ -43,6 +49,7 @@ export const envHelp: CommandHelp = {
     "Requires VERYFRONT_API_KEY or an authenticated Veryfront login",
     "List shows the name, environment ID, hostname if assigned, and active release ID",
     'Vars shows each variable key, "no value" when it has none, and its last update time. Values are never printed',
+    'With --keys, vars reads only the named keys and prints each absent key as "missing". JSON includes variables and missing arrays. More than 100 keys are refused before any request',
     "The token is bound to one project and environment and expires after the API-provided lifetime",
     "Human output for token contains only the credential. Capture it with command substitution instead of pasting it into another command",
   ],

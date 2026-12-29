@@ -81,6 +81,11 @@ export interface ProjectContextOptions {
   releaseId?: string | null;
   branch?: string | null;
   environmentName?: string | null;
+  /**
+   * True when the credential belongs to one project run and no later request
+   * will carry it. Storage only: it never changes what the credential may read.
+   */
+  singleUseCredential?: boolean;
   /** Cancels only this caller's wait for eager release initialization. */
   initializationSignal?: AbortSignal;
 }

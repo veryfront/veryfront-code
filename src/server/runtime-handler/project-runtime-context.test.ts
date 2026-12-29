@@ -8,6 +8,8 @@ import {
 } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
+import type { ProjectContextOptions } from "#veryfront/platform/adapters/fs/veryfront/types.ts";
+import { runWithRequestContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 import type { ProjectEnvironmentScope } from "#veryfront/server/project-env/cache.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import {
@@ -1931,6 +1933,85 @@ describe("resolveProjectRuntimeContext", () => {
       assertEquals(result.rawEnvVars, expectedLoads ? { PROJECT_SECRET: "retained" } : {});
     });
   }
+
+  it("marks the credential as single use only while executing a project run", async () => {
+    const { createControlPlaneSignature } = await import(
+      "../handlers/request/internal-agent-run.test-helpers.ts"
+    );
+    const runPath = "/api/control-plane/runs/run_1/execute";
+    const body = JSON.stringify({
+      runId: "run_1",
+      projectId: "proj-proxy",
+      kind: "task",
+      target: "task:knowledge-ingest",
+    });
+    const signed = await createControlPlaneSignature(body, {
+      audience: "proxy-project",
+      projectId: "proj-proxy",
+      requestId: "run_1",
+      requestMethod: "POST",
+      requestPath: runPath,
+    });
+    const contextMarkers = async (path: string, init: RequestInit) => {
+      const markers: unknown[] = [];
+      const adapter = createExtendedMockAdapter();
+      const originalGet = adapter.env.get.bind(adapter.env);
+      adapter.env.get = (name: string) =>
+        name === "CHANNEL_DISPATCH_SIGNING_PUBLIC_KEY" ? signed.publicKeyPem : originalGet(name);
+      Object.assign(adapter.fs, {
+        runWithContext: (
+          projectSlug: string,
+          token: string,
+          fn: () => Promise<unknown>,
+          projectId?: string,
+          options?: ProjectContextOptions,
+        ) => {
+          markers.push(options?.singleUseCredential);
+          return runWithRequestContext({ projectSlug, token, projectId, ...options }, fn);
+        },
+      });
+      const req = new Request(`http://localhost${path}`, {
+        ...init,
+        headers: {
+          ...init.headers,
+          "x-project-slug": "proxy-project",
+          "x-project-id": "proj-proxy",
+          "x-token": "proxy-token",
+          "x-environment-id": "env-production",
+        },
+      });
+      const url = new URL(req.url);
+      await resolveProjectRuntimeContext(makeRuntimeContextInput({
+        req,
+        url,
+        adapter,
+        headers: extractRequestHeaders(req, url, true, true),
+        requestContext: createRequestContext(req, { proxyTrusted: true }),
+        isProxyMode: true,
+        projectIdentity: {
+          projectSlug: "proxy-project",
+          projectId: "proj-proxy",
+          releaseId: `rel-single-use-${path}`,
+          environmentName: "Production",
+          proxyEnv: "production",
+          parsedDomain: defaultParsedDomain,
+        },
+        envVarCache: { get: () => Promise.resolve({}) },
+      }));
+      return markers;
+    };
+
+    // The config load and the CSP derivation; either can be the first to list files.
+    assertEquals(
+      await contextMarkers(runPath, {
+        method: "POST",
+        body,
+        headers: { "x-veryfront-control-plane-jws": signed.jws },
+      }),
+      [true, true],
+    );
+    assertEquals(await contextMarkers("/", {}), [undefined, undefined]);
+  });
 
   it("keeps exact-source control-plane config undefined at the runtime-context boundary", async () => {
     __resetLoggerConfigForTests();

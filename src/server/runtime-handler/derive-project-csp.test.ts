@@ -76,6 +76,22 @@ const PRODUCTION = {
 };
 
 describe("server/runtime-handler/deriveProjectCspOrigins", () => {
+  it("passes on that the credential belongs to one run", async () => {
+    __clearDerivedCspCacheForTests();
+    const { adapter } = createHostedAdapter({ requireInitialization: true });
+    const markers: unknown[] = [];
+    const fs = adapter.fs as unknown as { runWithContext: (...args: unknown[]) => unknown };
+    const runWithContext = fs.runWithContext;
+    fs.runWithContext = (...args) => {
+      markers.push((args[4] as { singleUseCredential?: boolean }).singleUseCredential);
+      return runWithContext(...args);
+    };
+
+    await deriveProjectCspOrigins({ adapter, ...PRODUCTION, singleUseCredential: true });
+    await deriveProjectCspOrigins({ adapter, ...PRODUCTION, singleUseCredential: false });
+    assertEquals(markers, [true, undefined]);
+  });
+
   it("derives origins for a hosted production release", async () => {
     // The case that was broken in production: a release-backed adapter that has
     // not been initialized for this request yet.

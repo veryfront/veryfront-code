@@ -91,22 +91,41 @@ function frontmatterLines(lines: readonly string[]): readonly string[] | null {
   return close < 0 ? null : lines.slice(1, close);
 }
 
+/** A search result and a bounded file read must publish the same reader-facing title. */
+export function knowledgeCitationTitle(
+  title: string,
+  source?: string,
+  uploadId?: string,
+): string {
+  // Studio names uploads <timestamp>-<nonce>_<filename>. Older ingests use
+  // that storage name, without the extension, as the document title.
+  const clean = (value: string) => value.trim().replace(/^(?:\d{13}-[a-z0-9]{6}_)+/i, "");
+  const name = clean(title);
+  const filename = clean(source ?? "");
+  const display = filename.replace(/\.[a-z0-9]+$/i, "") === name && !/[/\\]/.test(filename)
+    ? filename
+    : name;
+  if (
+    !display || /knowledge[/\\]|https?:\/\/|veryfront\.(?:org|com)\//i.test(display) ||
+    (uploadId && display.includes(uploadId)) ||
+    /\b[0-7][0-9A-HJKMNP-TV-Z]{25}\b/i.test(display)
+  ) {
+    return "Document";
+  }
+  return display;
+}
+
 /** The document's title: its frontmatter `title`, else its first top-level heading. */
 function readDocumentTitle(content: string): string | null {
   const lines = content.split("\n").map((line) => line.trimEnd());
   const frontmatter = frontmatterLines(lines);
-  for (const line of frontmatter ?? []) {
-    if (!line.startsWith("title:")) continue;
-    const title = unquote(line.slice("title:".length));
-    if (title.length > 0) return title;
-  }
+  const field = (key: string) => {
+    const line = frontmatter?.find((line) => line.startsWith(key + ":"));
+    return line && unquote(line.slice(key.length + 1));
+  };
   const body = frontmatter ? lines.slice(frontmatter.length + 2) : lines;
-  for (const line of body) {
-    if (!line.startsWith("# ")) continue;
-    const title = line.slice(2).trim();
-    if (title.length > 0) return title;
-  }
-  return null;
+  const title = field("title") || body.find((line) => line.startsWith("# "))?.slice(2).trim();
+  return title ? knowledgeCitationTitle(title, field("source"), field("source_upload_id")) : null;
 }
 
 /** Opaque citation id for a knowledge document: stable for one path, never the path itself. */

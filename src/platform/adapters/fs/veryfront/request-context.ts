@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
+import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import {
   registerRequestContextAccessor,
   registerRequestScopedFileCacheIsolation,
@@ -72,6 +73,19 @@ function runWithRequestContextStore<T>(
   return IntrinsicReflectApply(AsyncLocalStorageRun, asyncLocalStorage, [context, fn]) as T;
 }
 
+/**
+ * Contexts whose credential belongs to one project run, so no later request
+ * will carry it. Kept beside the context because `RequestContext` is part of
+ * the public API. Storage only: it never changes what the credential may read.
+ */
+const singleUseCredentialContexts = createPrivateWeakStore<RequestContext, true>();
+
+/** True inside a request whose credential no later request will carry. */
+export function hasSingleUseCredential(): boolean {
+  const store = getRequestContextStore();
+  return store !== undefined && singleUseCredentialContexts.get(store) === true;
+}
+
 export function getCurrentRequestContext(): RequestContext | null {
   return getRequestContextStore() ?? null;
 }
@@ -83,7 +97,9 @@ registerRequestContextAccessor(getCurrentRequestContext);
 function runWithoutRequestScopedFileCacheInStore<T>(fn: () => T): T {
   const store = getRequestContextStore();
   if (!store?.fileCache) return fn();
-  return runWithRequestContextStore({ ...store, fileCache: new Map<string, string>() }, fn);
+  const isolated = { ...store, fileCache: new Map<string, string>() };
+  if (singleUseCredentialContexts.get(store)) singleUseCredentialContexts.set(isolated, true);
+  return runWithRequestContextStore(isolated, fn);
 }
 
 registerRequestScopedFileCacheIsolation(runWithoutRequestScopedFileCacheInStore);
@@ -135,6 +151,7 @@ export function runWithRequestContext<T>(
     releaseId?: string | null;
     branch?: string | null;
     environmentName?: string | null;
+    singleUseCredential?: boolean;
   },
   fn: () => Promise<T>,
 ): Promise<T> {
@@ -149,6 +166,7 @@ export function runWithRequestContext<T>(
     environmentName: options.environmentName ?? null,
     fileCache: new Map<string, string>(),
   };
+  if (options.singleUseCredential) singleUseCredentialContexts.set(context, true);
   return runWithRequestContextStore(context, fn);
 }
 

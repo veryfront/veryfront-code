@@ -405,6 +405,7 @@ const COMMAND_VALUE_ARG_KEYS: Readonly<Record<string, readonly string[]>> = {
     "action",
     "id",
     "input",
+    "cursor",
   ],
   schema: ["category", "c"],
   serve: ["mode", "m", "port", "p", "hostname", "host", "binary-path"],

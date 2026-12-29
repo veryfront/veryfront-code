@@ -37,16 +37,16 @@ The CLI groups commands by category. Each command supports `--help` for its full
 
 ### Deploy & Sync
 
-| Command                 | Description                                                     |
-| ----------------------- | --------------------------------------------------------------- |
-| `veryfront deploy`      | Promote a branch to an environment                              |
-| `veryfront env`         | List environments or variable keys, or mint a short-lived token |
-| `veryfront integration` | Connect or disconnect integrations and inspect or call tools    |
-| `veryfront lock`        | Manage remote import lockfile for reproducible builds           |
-| `veryfront merge`       | Merge a branch into main (or another branch)                    |
-| `veryfront pull`        | Download project files from Veryfront remote                    |
-| `veryfront push`        | Push source to a cloud preview                                  |
-| `veryfront up`          | Create and publish the initial cloud preview                    |
+| Command                 | Description                                                         |
+| ----------------------- | ------------------------------------------------------------------- |
+| `veryfront deploy`      | Promote a branch to an environment                                  |
+| `veryfront env`         | List environments, check variable keys, or mint a short-lived token |
+| `veryfront integration` | Connect or disconnect integrations and inspect or call tools        |
+| `veryfront lock`        | Manage remote import lockfile for reproducible builds               |
+| `veryfront merge`       | Merge a branch into main (or another branch)                        |
+| `veryfront pull`        | Download project files from Veryfront remote                        |
+| `veryfront push`        | Push source to a cloud preview                                      |
+| `veryfront up`          | Create and publish the initial cloud preview                        |
 
 ### Project
 
