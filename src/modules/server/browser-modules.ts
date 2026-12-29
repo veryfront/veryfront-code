@@ -214,6 +214,8 @@ export interface BrowserModules {
   paths: ReadonlySet<string>;
   /** The files in `paths` that are listed only because code can name any file. */
   loose: ReadonlySet<string>;
+  /** The files that the bundle of a loose file may contain. */
+  bundleable: ReadonlySet<string>;
   /** False when a file could not be read, so files may be missing from `paths`. */
   complete: boolean;
   /** True when the check of a file did not finish. A later list can hold what it imports. */
@@ -1289,6 +1291,13 @@ interface ServerFiles {
   computed: boolean;
 }
 
+/** A file that code can name in ways this module can't read. */
+interface LooseFile {
+  path: string;
+  /** Folder of the address that names it. */
+  folder: string;
+}
+
 /**
  * Who runs a file on the server: `server` code, a server `component`, a `page` that also
  * runs in the browser, or a `script` that no other code is known to use.
@@ -1326,7 +1335,8 @@ class BrowserModuleCollector {
   /** What computed imports with a fixed folder start with, by browser file. */
   readonly #starts = new Map<string, ReadonlySet<string>>();
   /** Files that such an import can find in another folder. */
-  readonly #otherFolders = new Set<string>();
+  readonly #otherFolders: LooseFile[] = [];
+  #hasTakenScripts = false;
   /** Imports that name no known file, by browser file. */
   readonly #unresolved = new Map<string, Set<string>>();
   /** True when code completes an address without a fixed folder. */
@@ -1353,23 +1363,36 @@ class BrowserModuleCollector {
     await this.#followQueue();
 
     const linked = new Set(this.#browser);
-    const { looseFilesFor } = this.#input;
-    const isOpen = this.#computed.size > 0 ||
-      (looseFilesFor === "addresses" && this.#hasOpenAddress);
-    if (looseFilesFor && isOpen) {
-      await this.#addLooseFiles(entries, [
-        ...[...this.#paths].filter((path) => SCRIPT_FILE.test(path) && !path.endsWith(".mdx")),
-        ...this.#otherFolders,
-      ]);
-    } else if ([...this.#otherFolders].some((path) => !linked.has(path))) {
-      await this.#addLooseFiles(entries, [...this.#otherFolders]);
+    let server: ServerFiles | null = null;
+    // A loose file can import more files in ways this module can't read.
+    for (let files = this.#takeLooseFiles(); files.length > 0; files = this.#takeLooseFiles()) {
+      server ??= await this.#collectServerFiles(entries);
+      await this.#addLooseFiles(files, server);
+    }
+    const loose = new Set([...this.#browser].filter((path) => !linked.has(path)));
+    if (server) {
+      logger.info("Listed files for computed imports", {
+        files: loose.size,
+        serverFiles: server.paths.size,
+        unread: server.unread.length,
+        isKnown: this.#isKnown(server),
+      });
     }
     return {
       paths: this.#browser,
-      loose: new Set([...this.#browser].filter((path) => !linked.has(path))),
+      loose,
+      bundleable: server ? this.#listBundleable(server) : this.#browser,
       complete: this.#complete,
       provisional: this.#provisional,
     };
+  }
+
+  /** Every file that is not known to be server code. */
+  #listBundleable(server: ServerFiles): Set<string> {
+    return new Set([...this.#paths].filter((path) =>
+      this.#browser.has(path) ||
+      (!NEVER_BROWSER_FILE.test(path) && isOpenFolder(path) && !server.paths.has(path))
+    ));
   }
 
   async #followQueue(): Promise<void> {
@@ -1386,32 +1409,43 @@ class BrowserModuleCollector {
     }
   }
 
-  /** Add the scripts that code can name in ways this module can't read, except server code. */
-  async #addLooseFiles(entries: readonly string[], scripts: readonly string[]): Promise<void> {
-    const server = await this.#collectServerFiles(entries);
-    let files = scripts.filter((path) =>
-      !NEVER_BROWSER_FILE.test(path) && isOpenFolder(path) && !server.paths.has(path)
-    );
-    if (server.unread.length > 0) {
-      const previous = this.#input.previous?.loose;
-      // A broken file may have just started to import a file that was loose before.
-      files = files.filter((path) => {
-        const name = path.slice(path.lastIndexOf("/") + 1).replace(SCRIPT_FILE, "");
-        return previous?.has(path) && !server.unread.some((source) => source.includes(name));
-      });
+  /** List the scripts that code can name in ways this module can't read, each one once. */
+  #takeLooseFiles(): LooseFile[] {
+    const { looseFilesFor } = this.#input;
+    if (!looseFilesFor) return [];
+    const files = this.#otherFolders.splice(0);
+    const isOpen = this.#computed.size > 0 ||
+      (looseFilesFor === "addresses" && this.#hasOpenAddress);
+    if (isOpen && !this.#hasTakenScripts) {
+      this.#hasTakenScripts = true;
+      for (const path of this.#paths) {
+        if (!SCRIPT_FILE.test(path) || path.endsWith(".mdx")) continue;
+        files.push({ path, folder: parentFolder(path) });
+      }
     }
-    const isKnown = !server.computed && !this.#hasUnservableFile && this.#complete &&
-      !this.#provisional;
-    if (!isKnown) files = [];
+    return files;
+  }
+
+  /** Whether it is known which files only server code uses. */
+  #isKnown(server: ServerFiles): boolean {
+    return !server.computed && !this.#hasUnservableFile && this.#complete && !this.#provisional;
+  }
+
+  /** Add loose files, except server code. */
+  async #addLooseFiles(files: readonly LooseFile[], server: ServerFiles): Promise<void> {
     this.#serverFiles = server.paths;
-    for (const path of files) this.#add(path, "browser");
+    if (!this.#isKnown(server)) return;
+    const previous = this.#input.previous?.loose;
+    for (const { path, folder } of files) {
+      if (NEVER_BROWSER_FILE.test(path) || !isOpenFolder(path)) continue;
+      if (server.unread.length > 0 && !this.#browser.has(path)) {
+        // A broken file may have just started to import a file that was loose before.
+        const name = path.slice(path.lastIndexOf("/") + 1).replace(SCRIPT_FILE, "");
+        if (!previous?.has(path) || server.unread.some((source) => source.includes(name))) continue;
+      }
+      this.#add(path, "browser", folder);
+    }
     await this.#followQueue();
-    logger.info("Listed files for computed imports", {
-      files: files.length,
-      serverFiles: server.paths.size,
-      unread: server.unread.length,
-      isKnown,
-    });
   }
 
   /** Collect every file that server code imports, including through data functions. */
@@ -1910,8 +1944,12 @@ class BrowserModuleCollector {
     if (audience === "server" || !this.#input.looseFilesFor) return;
     // A lookup finds a name that is missing in this folder in some other folders.
     for (const stem of listModuleSourceStems(start).slice(1)) {
-      if (stem === "") continue;
-      for (const path of findImportable(this.#sortedPaths, stem)) this.#otherFolders.add(path);
+      for (const path of findImportable(this.#sortedPaths, stem)) {
+        if (stem === "" && path.includes("/")) continue;
+        // The browser resolves the imports of the file from the address it asked for.
+        const folder = parentFolder(start + path.slice(stem.length));
+        this.#otherFolders.push({ path, folder });
+      }
     }
   }
 

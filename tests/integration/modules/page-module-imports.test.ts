@@ -593,12 +593,16 @@ describe("modules that pages import", () => {
       "ui/Go.tsx": `"use client"; export default ({ path }) => <i onClick={() => import(path)} />;`,
       "lib/keys.ts": `export const key = "MARK_KEY";`,
       "lib/size.ts": `export const size = "MARK_SIZE";`,
+      "lib/labels.json": `{"a":"MARK_LABEL"}`,
+      "lib/labels.mts": `import labels from "./labels.json"; export { labels };`,
       "lib/more.mts": `export { key } from "./keys";`,
       "lib/dir/index.mts": `export { key } from "../keys";`,
       "tools/find.ts": `import { key } from "../lib/keys"; export default key;`,
     };
     const imports: Record<string, string> = {
       Size: `import { size } from "../../lib/size"; export const a = size;`,
+      Labels: `export const a = require("../../lib/labels.json").a;`,
+      Module: `import { labels } from "../../lib/labels.mts"; export const a = labels;`,
       Direct: `import { key } from "../../lib/keys"; export const a = key;`,
       Helper: `import { key } from "../../lib/more.mts"; export const a = key;`,
       Folder: `import { key } from "../../lib/dir"; export const a = key;`,
@@ -633,7 +637,7 @@ describe("modules that pages import", () => {
             },
           );
           const code = await response.text();
-          const isListed = path === "ui/Go" || path.endsWith("/Size");
+          const isListed = /\/(?:Go|Size|Labels|Module)$/.test(path);
           assertEquals([path, response.status], [path, isListed ? 200 : 404]);
           assertEquals([path, code.includes("MARK_KEY")], [path, false]);
         }

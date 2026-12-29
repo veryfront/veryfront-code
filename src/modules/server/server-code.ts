@@ -25,7 +25,7 @@ type LoadedCode = Omit<ServerCode, "hasAction">;
 const LOADS_CODE = /\b(?:require|createRequire|Worker)\b/;
 const WORKER_NAME = /\bWorker as ([\w$]+)/g;
 /** Code that can load a file by a path in any of its texts. */
-const NAMES_PATHS = /\bimport\s*\.\s*meta\b|\b(?:__dirname|__filename|child_process)\b/;
+const NAMES_PATHS = /\bimport\s*\.\s*meta\b|\b(?:__dirname|__filename|child_process|Deno)\b/;
 const SCRIPT_PATH = /["'`}]([^\s"'`$\\{}]{1,500})(?=["'`])/g;
 const SCRIPT_NAME = /\.(?:[cm]?[jt]s|[jt]sx|json)$/;
 const ACTION = /\{(?:["'][^"'\\]{0,100}["'];){0,5}["']use server["']/;

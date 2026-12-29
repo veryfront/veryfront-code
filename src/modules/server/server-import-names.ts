@@ -26,6 +26,8 @@ const ALIAS_ENTRY = /"([^"\n]+)"\s*:\s*(?:\[\s*)?"([^"\n]+)"/g;
 const BUILTINS: ReadonlySet<string> = new Set(NODE_BUILTINS);
 /** More aliases with a `*` or a folder take too long to try on every import. */
 const MAX_PATTERNS = 1_000;
+/** Looking up more matches of aliases takes too long. */
+const MAX_MATCHES = 100_000;
 /** Longer import paths name no project file. */
 const MAX_SPECIFIER_LENGTH = 2_000;
 const OTHER_SITE = /^(?:(?:https?|npm|node|jsr|data|bun):|\/\/)/;
@@ -82,6 +84,7 @@ export class ServerImportNames {
   readonly #patterns: ServerAlias[] = [];
   /** What the aliases make of each specifier, once every alias is known. */
   readonly #targets = new Map<string, readonly AliasTarget[]>();
+  #matches = 0;
   /** Packages that a `package.json` in the project describes. */
   readonly #localPackages = new Set<string>();
   /** Packages that a `package.json` depends on. */
@@ -116,9 +119,9 @@ export class ServerImportNames {
     return names;
   }
 
-  /** False when there are too many aliases to know what an import names. */
+  /** False when aliases have too many matches to know what an import names. */
   get isKnown(): boolean {
-    return this.#patterns.length <= MAX_PATTERNS;
+    return this.#patterns.length <= MAX_PATTERNS && this.#matches <= MAX_MATCHES;
   }
 
   /** Add the files a specifier can name. Returns false when none of its aliases names one. */
@@ -133,8 +136,12 @@ export class ServerImportNames {
   }
 
   addAliased(specifier: string, files: Set<string>): boolean {
+    const targets = this.#findTargets(specifier);
+    this.#matches += targets.length;
+    if (!this.isKnown) return false;
+
     let isFound = false;
-    for (const { alias, target } of this.#findTargets(specifier)) {
+    for (const { alias, target } of targets) {
       const path = /^(?:@?\/|_vf_modules\/)/.test(target)
         ? target.replace(/^@/, "")
         : alias.base + target;
@@ -182,14 +189,16 @@ export class ServerImportNames {
 
   #findTargets(specifier: string): readonly AliasTarget[] {
     let targets = this.#targets.get(specifier);
-    if (!targets) this.#targets.set(specifier, targets = this.#applyAliases(specifier));
+    if (!targets) {
+      targets = this.isKnown ? this.#applyAliases(specifier) : [];
+      this.#targets.set(specifier, targets);
+    }
     return targets;
   }
 
   #applyAliases(specifier: string): AliasTarget[] {
     const exact = this.#exact.get(specifier) ?? [];
     const found = exact.map((alias) => ({ alias, target: alias.target }));
-    if (!this.isKnown) return found;
     for (const alias of this.#patterns) {
       const target = alias.key === specifier ? null : applyPattern(alias, specifier);
       if (target !== null) found.push({ alias, target });

@@ -2694,6 +2694,29 @@ describe("browser modules", () => {
         await listForPreview(files),
         ["components/widgets/B.ts", "pages/index.tsx", "ui/dep.ts", "widgets/A.ts"],
       );
+      // Each loose file can name more of them, and the address decides what its imports name.
+      const more = {
+        ...files,
+        "components/widgets/B.ts":
+          'import "../shared"; export default (n) => import(`/_vf_modules/extras/${n}.js`);',
+        "shared.ts": `export {};`,
+        "components/shared.ts": `export {};`,
+        "components/extras/C.ts": `export {};`,
+      };
+      const found = await listForPreview(more);
+      for (const path of ["shared.ts", "components/extras/C.ts"]) {
+        assertEquals([path, found.includes(path)], [path, true]);
+      }
+      assertEquals(found.includes("components/widgets/db.ts"), false);
+      const atRoot = {
+        "pages/index.tsx":
+          "export default ({ n }) => <i onClick={() => import(`../components/${n}.js`)} />;",
+        "Button.ts": `export {};`,
+        "db.ts": `export {};`,
+        "ui/other.ts": `export {};`,
+        "tools/find.ts": `import "../db"; export default 1;`,
+      };
+      assertEquals(await listForPreview(atRoot), ["Button.ts", "pages/index.tsx"]);
       const opened = { ...files, "pages/any.tsx": `export default ({ p }) => import(p);` };
       assertEquals((await listForPreview(opened)).includes("components/widgets/B.ts"), true);
     });
@@ -2777,21 +2800,33 @@ describe("browser modules", () => {
       assertEquals(paths, listed);
     });
 
+    it("leaves out loose files when aliases have too many matches", async () => {
+      const code = Array.from({ length: 200 }, (_, index) => `import "p${index}";`).join("\n");
+      for (const [count, isListed] of [[10, true], [900, false]] as const) {
+        const aliases = Array(count).fill(`"p*":"npm:p*"`).join(",");
+        const paths = await listForPreview({
+          ...project,
+          "deno.json": `{"imports":{${aliases}}}`,
+          "pages/api/a.ts": code,
+        });
+        assertEquals([count, paths.includes("widgets/size.ts")], [count, isListed]);
+      }
+    });
+
     it("lists loose files next to server code that is easy to read", async () => {
       const aliases = `{"compilerOptions":{"paths":{"@/*":["./*"]}}}`;
-      for (
-        const files of [
-          { "tools/find.ts": `import path from "path"; export default path;` },
-          { "tools/find.ts": `import c from "crypto"; export default c;`, "lib/crypto.ts": `` },
-          {
-            "scripts/gen.ts":
-              `import { dirname } from "node:path"; export default (n) => import(dirname(import.meta.url) + n);`,
-          },
-          { "tools/find.ts": `export default new URL("./rows.csv", import.meta.url);` },
-          { "tools/find.ts": `export default "Tools require (a) approval, see createRequire";` },
-          { "widgets/size.ts": `// import fs from "node:fs";\nexport const size = 1;` },
-        ]
-      ) {
+      const harmless: Record<string, string>[] = [
+        { "tools/find.ts": `import path from "path"; export default path;` },
+        { "tools/find.ts": `import c from "crypto"; export default c;`, "lib/crypto.ts": `` },
+        {
+          "scripts/gen.ts":
+            `import { dirname } from "node:path"; export default (n) => import(dirname(import.meta.url) + n);`,
+        },
+        { "tools/find.ts": `export default new URL("./rows.csv", import.meta.url);` },
+        { "tools/find.ts": `export default "Tools require (a) approval, see createRequire";` },
+        { "widgets/size.ts": `// import fs from "node:fs";\nexport const size = 1;` },
+      ];
+      for (const files of harmless) {
         const paths = await listForPreview({ ...project, "tsconfig.json": aliases, ...files });
         assertEquals([files, paths.includes("widgets/Chart.tsx")], [files, true]);
         assertEquals([files, paths.includes("widgets/size.ts")], [files, true]);
@@ -2906,6 +2941,11 @@ describe("browser modules", () => {
         [
           "a child process",
           `import { fork } from "node:child_process"; const v = () => fork("./lib/secret.ts");`,
+          {},
+        ],
+        [
+          "a Deno command",
+          `const v = () => new Deno.Command("deno", { args: ["run", "lib/secret.ts"] });`,
           {},
         ],
         ["a CommonJS module", `import v from "../lib/load.cjs";`, {
