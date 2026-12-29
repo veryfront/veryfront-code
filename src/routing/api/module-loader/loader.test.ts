@@ -6050,6 +6050,61 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       }
     });
 
+    it("separates a project file that does not parse from a parser the build chose", () => {
+      const captures: unknown[] = [];
+      setApplicationErrorReporter({
+        capture(error) {
+          captures.push(error);
+          return "event-id";
+        },
+        flush() {
+          return Promise.resolve(true);
+        },
+      });
+      try {
+        const text = `Expected ")" but found ":"`;
+        const ownSource = buildFailure(
+          [{ text, location: { file: "components/Counter.tsx", line: 4, column: 45 } }],
+          "/project",
+          "/project",
+        );
+        captureApplicationError(ownSource, { boundary: "api.modulePath" });
+        assertEquals(captures, [], "the project's own syntax error is a user fault");
+        assertMatch(
+          ownSource.message,
+          /components\/Counter\.tsx:4:46: Expected/,
+          "the caller still gets the file and the position",
+        );
+
+        // A path with no ending is read as plain JavaScript by fallback, so the
+        // same text can mean the fallback was wrong about a TypeScript file.
+        const guessedLanguage = buildFailure(
+          [{ text, location: { file: "components/Counter", line: 4, column: 45 } }],
+          "/project",
+          "/project",
+        );
+        // A location the project does not own is this server's own source.
+        const outsideProject = buildFailure(
+          [{ text, location: { file: "../framework/entry.tsx", line: 1, column: 0 } }],
+          "/project",
+          "/project",
+        );
+        // A remote module is validated, not authored here, and its origin is
+        // never a project path.
+        const remote = buildFailure(
+          [{ text, location: { file: "http-url:https://esm.sh/counter.tsx", line: 1, column: 0 } }],
+          "/project",
+          "/project",
+        );
+        for (const fault of [guessedLanguage, outsideProject, remote]) {
+          captureApplicationError(fault, { boundary: "api.modulePath" });
+          assert(captures.includes(fault), fault.message);
+        }
+      } finally {
+        setApplicationErrorReporter(undefined);
+      }
+    });
+
     for (const prepare of [prepareHandlerModule, prepareDataModule, prepareRenderModule]) {
       it(`${prepare.name} keeps dynamic-key rejections out of application error capture`, async () => {
         const projectDir = await makeTempDir();
@@ -6113,6 +6168,47 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
         }
       });
     }
+
+    // The capability validator parses every executable module before esbuild
+    // does, so a route or component that does not parse is already refused with
+    // a marked rejection. Data the project imports is read as data, never
+    // validated, so the bundler's own diagnostic is the only report of it.
+    it("keeps data the project cannot parse out of application error capture", async () => {
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "page.tsx");
+      await fs.writeTextFile(join(projectDir, "counter.json"), `{ "start": }\n`);
+      await fs.writeTextFile(
+        modulePath,
+        [
+          `import counter from "./counter.json" with { type: "json" };`,
+          `export const getServerData = () => counter;`,
+          `export default function Page() { return null; }`,
+        ].join("\n"),
+      );
+      const captures: unknown[] = [];
+      setApplicationErrorReporter({
+        capture(error) {
+          captures.push(error);
+          return "event-id";
+        },
+        flush() {
+          return Promise.resolve(true);
+        },
+      });
+      try {
+        const error = await assertRejects(
+          () => prepareDataModule({ projectDir, modulePath, adapter, config: undefined }),
+          Error,
+          "counter.json",
+        );
+        assertEquals((error as Error).name, "VeryfrontError[api]");
+        captureApplicationError(error, { boundary: "api.modulePath" });
+        assertEquals(captures, [], "source the project wrote is the project's to fix");
+      } finally {
+        setApplicationErrorReporter(undefined);
+        await fs.remove(projectDir, { recursive: true });
+      }
+    });
   });
 });
 

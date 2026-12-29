@@ -47,6 +47,7 @@ import {
 } from "./worker-render-plugin.ts";
 import {
   isSeparator,
+  lastPathSegment,
   redactedErrorMessage,
   redactFreeText,
   remoteOrigin,
@@ -2427,10 +2428,66 @@ interface BuildMessage {
 }
 
 /**
+ * The file endings `getLoaderForFile` reads a module's language from. A path
+ * that ends in one of these is parsed as the language it names. Any other
+ * path, one with no ending at all above all, is parsed as plain JavaScript by
+ * fallback, so a syntax error there can be the fallback rather than the file.
+ */
+const SELF_DESCRIBED_MODULE_ENDINGS = new Set([
+  ".ts",
+  ".tsx",
+  ".js",
+  ".jsx",
+  ".mjs",
+  ".cjs",
+  ".json",
+]);
+
+/** Whether the file's own ending selected the parser that read it. */
+function namesItsOwnLanguage(file: string): boolean {
+  const name = lastPathSegment(file);
+  const dot = name.lastIndexOf(".");
+  return dot > 0 && SELF_DESCRIBED_MODULE_ENDINGS.has(name.slice(dot).toLowerCase());
+}
+
+/**
+ * Whether `error` names a position in the project's own source.
+ *
+ * esbuild reports a parse failure against the file it was reading, so a
+ * diagnostic that points inside the project describes code the project wrote,
+ * the same verdict `transforms/pipeline/stages/compile.ts` reaches for a page.
+ * The file has to name its own language as well: a path whose ending says
+ * nothing is parsed as plain JavaScript by fallback, and a refusal there can
+ * be that fallback choosing wrong, which stays this server's fault.
+ */
+function isProjectSourceDiagnostic(
+  error: BuildMessage,
+  projectDir: string,
+  workingDir: string,
+): boolean {
+  const location = error.location?.file;
+  if (location === undefined || location.length === 0) return false;
+  // Drop an esbuild namespace such as `vf-adapter:`, but not a URL's own scheme.
+  const file = replaceMatches(location, /^[a-z][a-z-]+:(?!\/\/)/g, () => "");
+  if (testPattern(/^https?:\/\//i, file) || !namesItsOwnLanguage(file)) return false;
+  const absolute = isSeparator(file[0]) || (file[1] === ":" && isSeparator(file[2]));
+  return isWithinDirectory(
+    pathHelper.resolve(projectDir),
+    absolute ? pathHelper.resolve(file) : pathHelper.resolve(workingDir, file),
+  );
+}
+
+/**
  * A failed build, reported by its first error with a project-relative
  * location. esbuild's own failure message gives the location relative to the
  * build's working directory, a `../` climb that spells out the machine's
  * absolute path. `workingDir` is that directory.
+ *
+ * A build that failed only on the project's own source carries the import
+ * rejection marker, so the response still names the file, the position and the
+ * parser's own message while the error tracker drops it: the caller already has
+ * everything the capture would hold, and one project whose code does not parse
+ * can retry as often as it likes.
  *
  * @internal Exported for the location-label regression test.
  */
@@ -2454,7 +2511,11 @@ export function buildFailure(
   const message = `[API] handler build failed: ${where}${
     redactFreeText(text.length > 0 ? text : "unknown error")
   }`;
-  return errors.length > 0 && errors.every((error) => isApiImportRejection(error.detail))
+  return errors.length > 0 &&
+      errors.every((error) =>
+        isApiImportRejection(error.detail) ||
+        isProjectSourceDiagnostic(error, projectDir, workingDir)
+      )
     ? createApiImportRejection(message)
     : toError(createError({ type: "api", message }));
 }
