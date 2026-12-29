@@ -12,6 +12,7 @@ import {
 import { DENO_ONLY_TESTS } from "../../tests/deno-only-tests.mjs";
 import { discoverTests } from "./test-layout.ts";
 import {
+  isProcessIsolatedTestFile,
   LEAF_TEST_SUITES,
   UNIT_CWD_EXCLUSION_FILES,
   UNIT_CWD_FILES,
@@ -374,6 +375,8 @@ export function medianDuration(
  * Estimates sum top-level test times per file in successful merge-queue run
  * 52425181388 (2026-12-29); sub-second/new files use one second. Refresh with
  * scripts/test/integration-durations.ts and all three successful shard logs.
+ * Isolated files run serially. Parallel batches in that run processed about
+ * 2.2 seconds of test work per wall second, so scale their cost accordingly.
  */
 export async function planIntegrationShard(
   shard: SuiteShard,
@@ -383,13 +386,13 @@ export async function planIntegrationShard(
       suite,
     ) => planSuiteFiles({ suite })),
   );
-  const selected = new Set(
-    selectDurationShard(
-      plans.flatMap((plan) => plan.files),
-      shard,
-      integrationDurations,
-    ),
-  );
+  const files = plans.flatMap((plan) => plan.files);
+  const wallDurations = Object.fromEntries(files.map((file) => [
+    file,
+    (integrationDurations[file as keyof typeof integrationDurations] ?? 1) /
+    (isProcessIsolatedTestFile(file) ? 1 : 2.2),
+  ]));
+  const selected = new Set(selectDurationShard(files, shard, wallDurations));
   return plans.map((plan) => ({
     ...plan,
     files: plan.files.filter((path) => selected.has(path)),

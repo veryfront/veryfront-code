@@ -1,8 +1,16 @@
-import { assertEquals } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { parseIntegrationTimingLogs } from "./integration-durations.ts";
+import {
+  parseIntegrationTimingLogs,
+  validateTimingCoverage,
+} from "./integration-durations.ts";
 
 describe("integration timing refresh", () => {
+  it("rejects partial refreshes before replacing the timing table", () => {
+    assertThrows(() => validateTimingCoverage({ a: 1 }, ["a", "b", "c"]));
+    assertThrows(() => validateTimingCoverage({}, []));
+    validateTimingCoverage({ a: 1, b: 2, c: 3 }, ["a", "b", "c"]);
+  });
   it("sums top-level parallel results without double-counting nested steps", () => {
     assertEquals(
       parseIntegrationTimingLogs([
