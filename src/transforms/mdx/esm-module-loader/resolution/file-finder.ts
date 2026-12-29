@@ -149,7 +149,9 @@ export async function resolveModuleFile(
 
   const resolvedFrameworkPath = await resolveFrameworkSourcePath(filePathWithoutJs, {
     fileSystem: localFs,
-    extensions: [".tsx.src", ".ts.src", ".jsx.src", ".js.src", ".tsx", ".ts", ".jsx", ".js"],
+    extensions: hasKnownExt
+      ? ["", ".src"]
+      : [".tsx.src", ".ts.src", ".jsx.src", ".js.src", ".tsx", ".ts", ".jsx", ".js"],
     includeIndexFallback: false,
   });
   if (resolvedFrameworkPath) {

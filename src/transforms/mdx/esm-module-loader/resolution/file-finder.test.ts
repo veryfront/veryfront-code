@@ -67,6 +67,25 @@ async function assertResolvedModuleFile(
 }
 
 describe("resolveModuleFile", () => {
+  it("resolves source-qualified framework references without appending another ending", async () => {
+    await assertResolvedModuleFile(
+      "_vf_modules/_veryfront/html/managed-head-protocol.ts.js",
+      "src/html/managed-head-protocol.ts",
+    );
+    await assertResolvedModuleFile(
+      "_vf_modules/_veryfront/rendering/client/browser-logger.ts.js",
+      "src/rendering/client/browser-logger.ts",
+    );
+    assertEquals(
+      await resolveModuleFile(
+        "_vf_modules/_veryfront/html/managed-head-protocol.tsx.js",
+        mockAdapter,
+      ),
+      null,
+      "an explicit missing source must not resolve its sibling ending",
+    );
+  });
+
   it("does not call adapter.fs.resolveFile for framework paths", async () => {
     const { adapter, wasCalled } = createResolveFileTrackingAdapter();
 
