@@ -24,6 +24,7 @@ import {
 import { API_CLIENT_ERROR, VeryfrontError } from "./types.ts";
 import { getHostSecret } from "#veryfront/platform/compat/process/env.ts";
 import {
+  isHostInternalSourceApiOrigin,
   requireHostPrivateApiHttps,
   resolveHostOwnedApiBaseUrl,
   resolveHostOwnedSourceApiBaseUrl,
@@ -540,7 +541,10 @@ export class VeryfrontAPIOperations {
       () => {
         const token = this.#tokenProvider();
         const isStoredLogin = token === getHostSecret("VERYFRONT_API_TOKEN");
-        if (isStoredLogin || isPrivateSourceCredential(token)) {
+        if (
+          isStoredLogin ||
+          (isPrivateSourceCredential(token) && !isHostInternalSourceApiOrigin(apiBaseUrl))
+        ) {
           requireHostPrivateApiHttps(apiBaseUrl);
           const selectedOrigin = tokenBoundaryApply(
             tokenBoundaryOriginGetter,
