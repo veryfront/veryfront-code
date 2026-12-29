@@ -388,18 +388,28 @@ export function resolveRelayableExecutionFailure(
   return undefined;
 }
 
+/** The public code a lifecycle failure shows callers, if it has one. */
+function streamLifecyclePublicCode(error: StreamLifecycleFailure): string | undefined {
+  const lifecycleCode = error.lifecycleError.code;
+  if (lifecycleCode === "PROVIDER_TERMINAL_ERROR") {
+    return error.lifecycleError.providerCode || undefined;
+  }
+  if (
+    lifecycleCode === FIRST_PROGRESS_TIMEOUT_CODE || lifecycleCode === SEMANTIC_IDLE_TIMEOUT_CODE
+  ) {
+    return lifecycleCode;
+  }
+  return undefined;
+}
+
 /** The caller-visible event for a lifecycle failure. Records nothing. */
 function streamLifecycleFailureEvent(error: StreamLifecycleFailure): RuntimeStreamErrorEvent {
   const lifecycleCode = error.lifecycleError.code;
+  const publicCode = streamLifecyclePublicCode(error);
   return {
     type: "error",
     error: error.lifecycleError.publicMessage,
-    ...(lifecycleCode === "PROVIDER_TERMINAL_ERROR" && error.lifecycleError.providerCode
-      ? { code: error.lifecycleError.providerCode }
-      : lifecycleCode === FIRST_PROGRESS_TIMEOUT_CODE ||
-          lifecycleCode === SEMANTIC_IDLE_TIMEOUT_CODE
-      ? { code: lifecycleCode }
-      : {}),
+    ...(publicCode ? { code: publicCode } : {}),
     ...(lifecycleCode === "PROVIDER_TERMINAL_ERROR"
       ? creditLimitField(error.lifecycleError.providerLimit)
       : {}),
