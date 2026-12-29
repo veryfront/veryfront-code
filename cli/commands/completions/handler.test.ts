@@ -209,6 +209,7 @@ describe("Completions Command", () => {
       assertStringIncludes(branch, "if [[ $COMP_CWORD -eq 2 ]]");
       assertStringIncludes(branch, 'subcommands="list run runs activate pause resume delete"');
       assertStringIncludes(branch, 'compgen -W "$subcommands --input');
+      assertStringIncludes(branch, "--cursor");
     });
 
     it("adds integration subcommands only at the second argument", () => {
@@ -270,6 +271,7 @@ describe("Completions Command", () => {
       assertStringIncludes(branch, 'subcommands="list run runs activate pause resume delete"');
       assertStringIncludes(branch, `_arguments "1:subcommand:($subcommands)" '*:arg:()'`);
       assertStringIncludes(branch, "--input[");
+      assertStringIncludes(branch, "--cursor[");
     });
 
     it("completes the first integration argument alongside its flags", () => {
@@ -331,6 +333,7 @@ describe("Completions Command", () => {
         "-n '__fish_seen_subcommand_from schedule; and test (count (commandline -opc)) -eq 2' -f -a 'list run runs activate pause resume delete'",
       );
       assertStringIncludes(script, "-n '__fish_seen_subcommand_from schedule' -l 'input'");
+      assertStringIncludes(script, "-n '__fish_seen_subcommand_from schedule' -l 'cursor'");
     });
 
     it("offers integration subcommands only immediately after integration", () => {
