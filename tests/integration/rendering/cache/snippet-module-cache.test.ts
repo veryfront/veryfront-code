@@ -14,6 +14,7 @@ import {
   clearSnippetCacheForProject,
   getCompiledSnippet,
   getCompiledSnippetAsync,
+  snippetCacheKey,
   snippetScope,
 } from "#veryfront/rendering/snippet-renderer.ts";
 
@@ -31,7 +32,7 @@ describe("shared snippet cache", () => {
       const cache = await createCacheBackend({ keyPrefix: "snippet" });
       assertEquals(cache.type, "disk");
       const scope = snippetScope({ contentSourceId: "branch:main" });
-      const key = (id: string, value = scope) => JSON.stringify(["snippet-v2", id, value, hash]);
+      const key = (id: string, value = scope) => snippetCacheKey(id, hash, value);
       const code =
         'import { label } from "./label.ts"; export default function Snippet() { return label; }';
       const entry = JSON.stringify({
@@ -116,6 +117,30 @@ describe("shared snippet cache", () => {
       const release = await request(ownerId, ownerSlug, "release-b");
       assertEquals(release.status, 200);
       assertStringIncludes(await release.text(), "components/label.js");
+      const localScope = snippetScope({ isLocalProject: true });
+      await cache.set(
+        key(ownerId, localScope),
+        JSON.stringify({
+          ...JSON.parse(entry),
+          scope: localScope,
+        }),
+        600,
+      );
+      const { serveModule } = await import("#veryfront/modules/server/module-server.ts");
+      const localSSR = await serveModule(
+        new Request(`http://localhost:3000/_vf_modules/_snippets/${hash}.js?ssr=true`),
+        {
+          projectId: ownerId,
+          projectUUID: ownerId,
+          projectDir,
+          adapter,
+          isLocalProject: true,
+          allowSSRModuleMode: true,
+          dev: true,
+        },
+      );
+      assertEquals(localSSR.status, 200);
+      assertStringIncludes(await localSSR.text(), "label.js?ssr=true&v=");
       const owner = await request(ownerId, ownerSlug);
       assertEquals(owner.status, 200);
       const transformed = await owner.text();

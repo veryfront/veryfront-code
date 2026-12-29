@@ -604,6 +604,7 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
         const { getCompiledSnippetEntryAsync, snippetScope } = await import(
           "#veryfront/rendering/snippet-renderer.ts"
         );
+        const snippetSource = typeof dependencySource === "string" ? undefined : dependencySource;
         const snippet = await getCompiledSnippetEntryAsync(
           hash,
           snippetProjectId,
@@ -612,9 +613,9 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
             environment: options.mode === "production" || options.mode === "preview"
               ? options.mode
               : undefined,
-            contentSourceId: dependencySource.contentSourceId,
-            releaseId: dependencySource.releaseId ?? options.releaseId,
-            branch: dependencySource.branch ?? options.branch,
+            contentSourceId: snippetSource?.contentSourceId ?? options.contentSourceId,
+            releaseId: snippetSource?.releaseId ?? options.releaseId,
+            branch: snippetSource?.branch ?? options.branch,
           }),
         );
         const snippetCode = snippet?.code;
@@ -659,7 +660,7 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
               projectId: effectiveProjectId,
               dev,
               ssr: isSSR,
-              moduleServerUrl: isSSR ? `${url.origin}/_vf_modules` : "/_vf_modules",
+              moduleServerUrl: "/_vf_modules",
               moduleServerOrigin: url.origin,
               reactVersion,
               reactPeers,

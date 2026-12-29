@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { contentSourceDiagnostic } from "#veryfront/transforms/mdx/compiler/mdx-compiler.ts";
 import { computeContentSourceId } from "#veryfront/cache/keys.ts";
 import {
@@ -224,8 +225,10 @@ export async function snippetHash(
   return (await computeHash(JSON.stringify([projectId, scope, filePath, content]))).slice(0, 16);
 }
 
-function snippetCacheKey(projectId: string, hash: string, scope: string): string {
-  return JSON.stringify(["snippet-v2", projectId, scope, hash]);
+export function snippetCacheKey(projectId: string, hash: string, scope: string): string {
+  return `v2:${
+    createHash("sha256").update(JSON.stringify([projectId, scope, hash])).digest("hex")
+  }`;
 }
 
 async function cacheCompiledSnippet(hash: string, entry: SnippetCacheEntry): Promise<void> {

@@ -8,6 +8,7 @@ import { register, tryResolve, unregister } from "#veryfront/extensions/contract
 import type { ContentProcessor } from "#veryfront/extensions/content/index.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
+import { isValidCacheKey } from "#veryfront/cache/keys.ts";
 import { computeHash } from "#veryfront/utils";
 import { clearReactVersionCache } from "#veryfront/transforms/esm/package-registry.ts";
 import { DEPENDENCY_PINNING_ENV_FLAG } from "#veryfront/release-assets/constants.ts";
@@ -23,6 +24,7 @@ import {
   clearSnippetCacheForProject,
   getCompiledSnippet,
   renderSnippet,
+  snippetCacheKey,
   snippetHash,
   snippetScope,
   wrapSnippetInHTMLShell,
@@ -598,4 +600,16 @@ describe("rendering/snippet-renderer", () => {
       clearSnippetCache();
     });
   });
+});
+
+Deno.test("snippet keys satisfy the API cache policy", () => {
+  const key = snippetCacheKey(
+    "fixture-project",
+    "0123456789abcdef",
+    snippetScope({
+      contentSourceId: "branch:feature/one",
+      branch: "feature/one",
+    }),
+  );
+  assertEquals(isValidCacheKey(`snippet:${key}`), true);
 });
