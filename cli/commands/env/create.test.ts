@@ -137,6 +137,31 @@ describe("veryfront env create", () => {
     assertEquals(requests.length, 1);
   });
 
+  it("preserves API suggestions and project token guidance on a 403", async () => {
+    const { requests, dependencies } = testControlPlane(() =>
+      Response.json({
+        slug: "forbidden",
+        title: "Forbidden",
+        status: 403,
+        detail: "No access",
+        suggestion: "Ask an owner.",
+      }, { status: 403, headers: { "content-type": "application/problem+json" } })
+    );
+    const error = await assertRejects(() =>
+      handleEnvCommand(parseCliArgs(["env", "create", "preview"]), {
+        ...dependencies,
+        resolveConfig: async () => ({
+          ...await dependencies.resolveConfig(),
+          apiTokenSource: "env-file" as const,
+        }),
+      })
+    );
+    assertStringIncludes(String(error), "No access. Ask an owner.");
+    assertStringIncludes(String(error), "VERYFRONT_API_TOKEN was loaded from a project .env file");
+    assertStringIncludes(String(error), "veryfront login");
+    assertEquals(requests.length, 1);
+  });
+
   it("registers create in help and examples", () => {
     assertEquals(envHelp.subcommands?.includes("create"), true);
     assertStringIncludes(envHelp.usage, "create");

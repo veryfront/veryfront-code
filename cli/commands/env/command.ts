@@ -1,11 +1,13 @@
-import { type ApiConfig, createApiConfig } from "#veryfront/api/client.ts";
-import { createRuntimeApi } from "#veryfront/api/runtime.generated.ts";
+import { type ApiConfig, createApiConfig, readVeryfrontApiProblem } from "veryfront/api";
+import { createRuntimeApi } from "veryfront/api/runtime";
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import type { InferSchema } from "veryfront/extensions/schema";
 import { CommonArgs, createArgParser } from "#cli/shared/args";
 import {
+  addApiTokenSourceHint,
   type ApiClient,
   createApiClient,
+  formatApiError,
   resolveConfigWithAuth,
   type ResolvedConfig,
   resolveLinkedProjectConfigWithAuth,
@@ -282,8 +284,21 @@ export async function createEnvironment(
       },
     },
   });
-  return api.createEnvironment({
-    path: { project_reference: projectReference },
-    body: { name: options.name },
-  });
+  try {
+    return await api.createEnvironment({
+      path: { project_reference: projectReference },
+      body: { name: options.name },
+    });
+  } catch (error) {
+    const problem = readVeryfrontApiProblem(error);
+    if (!problem) throw error;
+    throw new Error(
+      addApiTokenSourceHint(
+        formatApiError(problem, "Could not create environment"),
+        problem.status,
+        targetConfig.apiTokenSource,
+      ),
+      { cause: error },
+    );
+  }
 }
