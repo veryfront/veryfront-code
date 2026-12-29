@@ -41,7 +41,7 @@ export const integrationHelp: CommandHelp = {
         "Read a JSON object from a UTF-8 file or - for stdin. Use only with call, without --args.",
     },
     {
-      flag: "--status <list>",
+      flag: "--status <connected|expired|disconnected>",
       description: "Connections only: connected, expired or disconnected, comma-separated",
     },
     { flag: "--search <text>", description: "Catalog search or tool-name filter" },

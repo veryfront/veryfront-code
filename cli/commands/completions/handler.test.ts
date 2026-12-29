@@ -55,6 +55,31 @@ describe("Completions Command", () => {
       assertStringIncludes(line, " -r -f -a 'read write'");
     });
 
+    it("offers only connected, expired and disconnected after --status in bash", () => {
+      const script = generateBashCompletions();
+      assertStringIncludes(
+        script,
+        'if [[ "${COMP_WORDS[COMP_CWORD-1]}" == --status ]]; then\n' +
+          '        COMPREPLY=( $(compgen -W "connected expired disconnected" -- "${cur}") )\n',
+      );
+      assertEquals(script.split("== --status ]]; then").length, 2);
+    });
+
+    it("declares a status value action in zsh", () => {
+      assertMatch(
+        generateZshCompletions(),
+        /--status\[[^\]\n]*\]:status:\(connected expired disconnected\)/,
+      );
+    });
+
+    it("requires a status argument and disables file candidates in fish", () => {
+      const line =
+        generateFishCompletions().split("\n").find((line) =>
+          line.includes("__fish_seen_subcommand_from integration") && line.includes("-l 'status'")
+        ) ?? "";
+      assertStringIncludes(line, " -r -f -a 'connected expired disconnected'");
+    });
+
     it("offers no declared values after free-form integration flags", () => {
       assertEquals(generateBashCompletions().includes("== --search ]]"), false);
       assertMatch(generateZshCompletions(), /\$'--search\[[^\]\n]*\]'/);
