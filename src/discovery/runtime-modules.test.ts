@@ -6,11 +6,21 @@ import {
   type DiscoveryRuntimeModules,
   loadDiscoveryRuntimeModules,
   registerDiscoveryRuntimeModules,
+  registerDiscoveryRuntimeModulesLoader,
 } from "./runtime-modules.ts";
 
 describe("loadDiscoveryRuntimeModules", () => {
-  it("loads the bootstrap on first use and returns every discovery module", async () => {
+  it("runs the registered loader once on first use and returns every discovery module", async () => {
+    let loads = 0;
+    registerDiscoveryRuntimeModulesLoader(() => {
+      loads++;
+      return import("./runtime-modules-bootstrap.ts");
+    });
+
     const modules = await loadDiscoveryRuntimeModules();
+    await loadDiscoveryRuntimeModules();
+
+    assertEquals(loads, 1);
 
     assertEquals(Object.keys(modules).sort(), [...DISCOVERY_GLOBAL_VERYFRONT_MODULES].sort());
     for (const name of DISCOVERY_GLOBAL_VERYFRONT_MODULES) {
