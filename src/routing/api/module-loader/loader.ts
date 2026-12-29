@@ -1,3 +1,4 @@
+import { authoredImports } from "#veryfront/config/import-map-provenance.ts";
 import { parseMaskedImports, replaceSpecifiers } from "#veryfront/transforms/esm/lexer.ts";
 import {
   registerClientExports,
@@ -1452,7 +1453,10 @@ function importMapTarget(
 ): string | null {
   // A project's own veryfront config wins over its Deno config for the same
   // specifier, matching how the rest of the build reads resolve options.
-  const configured = lookupSpecifierMapping(config?.resolve?.importMap?.imports ?? {}, args.path);
+  const configured = lookupSpecifierMapping(
+    authoredImports(config?.resolve?.importMap?.imports),
+    args.path,
+  );
   const referrer = args.importer ||
     (args.resolveDir ? `${args.resolveDir}${pathHelper.sep}` : undefined);
   return configured ?? lookupImportMapEntry(denoImports, args.path, referrer);
@@ -1481,7 +1485,7 @@ function createImportMapPlugin(options: {
     config,
     linksReact = false,
   } = options;
-  const configuredImports = config?.resolve?.importMap?.imports ?? {};
+  const configuredImports = authoredImports(config?.resolve?.importMap?.imports);
   const importMapEntries = new Set([
     ...Object.keys(denoImports.imports),
     ...Object.values(denoImports.scopes).flatMap((scope) => Object.keys(scope)),

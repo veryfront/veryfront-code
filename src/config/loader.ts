@@ -1,3 +1,4 @@
+import { recordDefaultImports } from "./import-map-provenance.ts";
 import type { VeryfrontConfig } from "./schemas/index.ts";
 import { validateVeryfrontConfig } from "./schemas/index.ts";
 import {
@@ -2052,6 +2053,13 @@ export function mergeConfigs(userConfig: Partial<VeryfrontConfig>): VeryfrontCon
     };
   }
 
+  if (merged.resolve?.importMap?.imports) {
+    recordDefaultImports(
+      merged.resolve.importMap.imports,
+      defaultMap?.imports ?? {},
+      userMap?.imports,
+    );
+  }
   return merged;
 }
 
