@@ -7,6 +7,7 @@
  */
 import "../../_helpers/contract-init.ts";
 import { MdxContentProcessor } from "@veryfront/ext-content-mdx";
+import { TailwindCSSProcessor } from "@veryfront/ext-css-tailwind";
 import { register } from "#veryfront/extensions/contracts.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { runWithRequestContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
@@ -80,9 +81,13 @@ for (
 ) Deno.env.set(name, value);
 
 register("ContentProcessor", new MdxContentProcessor());
+register("CSSProcessor", new TailwindCSSProcessor());
 
 const projectDir = "/virtual/app";
 const adapter = createMockAdapter();
+// Hosted source releases have no built hydration files. Their adapter returns
+// an empty listing here so rendering uses the serving runtime's fallback.
+adapter.fs.directories.add(`${projectDir}/dist/_veryfront`);
 adapter.env.set("VERYFRONT_API_BASE_URL", `${origin}/api`);
 for (const [path, source] of Object.entries(files)) {
   adapter.fs.files.set(`${projectDir}/${path}`, source);

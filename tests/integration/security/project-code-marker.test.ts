@@ -382,6 +382,9 @@ describe("where project code runs", () => {
     const run = await runServer("pages-router", { ...HOST_EXECUTION, ...PROJECT_PROCESSES });
     for (const kind of kindsOf("pages-router")) {
       assertEquals(phasesOf(run, kind), expectedPhases(kind), `${kind}\n${run.log}`);
+      const answered = run.answers.get(kind);
+      assertEquals(answered?.status, 200, `${kind}\n${run.log}`);
+      assertStringIncludes(answered!.body, `${kind} output`, kind);
     }
     for (const mark of run.marks) assertNotEquals(mark.pid, run.serverPid, mark.kind);
   });
