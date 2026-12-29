@@ -511,6 +511,28 @@ describe(
         assertEquals(html.includes("react@19.2.4"), false);
       });
 
+      it("keeps dollar signs in the page data as written", async () => {
+        const adapter = createMemoryAdapter();
+        const title = "$$ $' $`";
+        await buildPagesRoutes([{ slug: "page", path: "/page", file: "pages/page.mdx" }], {
+          adapter,
+          renderer: {
+            renderPage: () =>
+              Promise.resolve({
+                html: "<html><head></head><body>content</body></html>",
+                frontmatter: { title },
+              }),
+          } as unknown as VeryfrontRenderer,
+          projectDir: "/tmp/dollar",
+          outputDir: "/tmp/dollar-out",
+          config: createMockConfig(),
+          enablePrefetch: false,
+          chunkManifest: null,
+        });
+        const html = adapter.fs.files.get("/tmp/dollar-out/page/index.html") ?? "";
+        assertStringIncludes(html, JSON.stringify({ title }));
+      });
+
       it("should return empty stats for empty routes", async () => {
         const stats = await buildPagesRoutes([], {
           adapter: createMockAdapter(),
