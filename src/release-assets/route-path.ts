@@ -1,6 +1,11 @@
 import { hasControlCharacters } from "./string-validation.ts";
 import { RELEASE_ASSET_MANIFEST_LIMITS } from "./constants.ts";
 
+/** True for an App Router folder such as `_parts`, which holds no routes. */
+export function isPrivateRouteFolder(name: string): boolean {
+  return name.startsWith("_");
+}
+
 const PAGE_MODULE_EXTENSION = /\.(tsx|ts|jsx|mdx|js)$/;
 const DECLARATION_MODULE_EXTENSION = /\.d\.(tsx|ts)$/;
 
@@ -96,7 +101,7 @@ export function routeForPage(logicalPath: string): string | null {
     if (
       segments.some((segment) =>
         segment.startsWith("@") ||
-        segment.startsWith("_") ||
+        isPrivateRouteFolder(segment) ||
         (segment.startsWith("(") &&
           (!segment.endsWith(")") || segment.length === 2))
       )

@@ -5,7 +5,6 @@ import { profilePhase, SpanNames } from "#veryfront/observability";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { serverLogger } from "#veryfront/utils";
 import { isMarkdownPreview as checkMarkdownPreview } from "#veryfront/transforms/md/utils.ts";
-import { getReadyManifestForRenderAsync } from "#veryfront/release-assets/manifest-cache.ts";
 import {
   RELEASE_MODULE_RUNTIME_VERSION_PARAM,
   RELEASE_MODULE_VERSION_PARAM,
@@ -35,6 +34,7 @@ import {
 import type { HTMLGenerationOptions } from "./types.ts";
 import { buildImportMap, buildRootAttributes, shouldDisableLayout } from "./utils.ts";
 import { appendDependencyPinningPathKey } from "#veryfront/transforms/import-rewriter/url-builder.ts";
+import { getReleaseManifestForPage } from "#veryfront/modules/server/project-browser-modules.ts";
 import { determineClientModuleStrategy } from "#veryfront/rendering/rsc/client-module-strategy.ts";
 
 function trimBoundarySlashes(value: string): string {
@@ -278,12 +278,21 @@ async function generateHTMLShellPartsImpl(
   const explicitReleaseManifest =
     (options as HTMLGenerationOptions & { releaseAssetManifest?: ReleaseAssetManifest | null })
       .releaseAssetManifest;
-  const releaseManifest = options.studioEmbed
-    ? null
-    : explicitReleaseManifest !== undefined
-    ? explicitReleaseManifest
-    : await profilePhase("html.release_asset_manifest", () =>
-      getReadyManifestForRenderAsync(options.releaseId));
+  let releaseManifest: ReleaseAssetManifest | null = null;
+  if (!options.studioEmbed) {
+    releaseManifest = explicitReleaseManifest === undefined
+      ? await profilePhase(
+        "html.release_asset_manifest",
+        () =>
+          getReleaseManifestForPage(options.releaseId, {
+            adapter: options.adapter,
+            projectDir: options.projectDir,
+            projectId: options.projectId,
+            config: options.config,
+          }),
+      )
+      : explicitReleaseManifest;
+  }
 
   const importMapPromise = buildImportMap({
     adapter: options.adapter,

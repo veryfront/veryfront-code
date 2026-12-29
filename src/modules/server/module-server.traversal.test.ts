@@ -25,6 +25,11 @@ describe("serveModule path traversal", () => {
       `${projectDir}/components/data.json`,
       JSON.stringify({ ok: true }),
     );
+    await Deno.mkdir(`${projectDir}/pages`, { recursive: true });
+    await Deno.writeTextFile(
+      `${projectDir}/pages/index.tsx`,
+      `import data from "../components/data.json"; export default () => data;`,
+    );
     // Sits beside the project root, reachable only by escaping it.
     await Deno.writeTextFile(`${root}/secret.tsx`, `export const secret = "${SECRET}";\n`);
   });

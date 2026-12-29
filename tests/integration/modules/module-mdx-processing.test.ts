@@ -12,19 +12,25 @@ Deno.test({
   fn: async () => {
     await ensureDefaultParserContracts();
     const projectDir = await makeTempDirWithOptions({ prefix: "vf-mdx-processing-" });
-    await Deno.mkdir(`${projectDir}/components`);
+    await Deno.mkdir(`${projectDir}/pages`);
+    const accepted = {
+      warmup: "# Hello",
+      inline: "`<script `".repeat(1000),
+      fenced: "```html\n" + "<script ".repeat(6000) + "\n```",
+    };
+    const rejected = {
+      separated: "`<script` ".repeat(80000),
+      "large-fenced": "```html\n" + "<script ".repeat(100000) + "\n```",
+      paragraphs: "`<script`\n\n".repeat(70000),
+    };
+    for (const [name, source] of Object.entries({ ...accepted, ...rejected })) {
+      await Deno.writeTextFile(`${projectDir}/pages/${name}.mdx`, source);
+    }
     try {
-      for (
-        const [name, source] of Object.entries({
-          warmup: "# Hello",
-          inline: "`<script `".repeat(1000),
-          fenced: "```html\n" + "<script ".repeat(6000) + "\n```",
-        })
-      ) {
-        await Deno.writeTextFile(`${projectDir}/components/${name}.mdx`, source);
+      for (const [name, source] of Object.entries(accepted)) {
         const start = performance.now();
         const response = await serveModule(
-          new Request(`http://localhost/_vf_modules/components/${name}.mdx`),
+          new Request(`http://localhost/_vf_modules/pages/${name}.mdx`),
           { projectId: "mdx-processing", projectDir, adapter: denoAdapter, dev: true },
         );
         const body = await response.text();
@@ -33,17 +39,10 @@ Deno.test({
         console.log(`${name}: ${source.length} characters in ${elapsed}ms`);
         assert(elapsed < 3000, `${name} processing took ${elapsed}ms`);
       }
-      for (
-        const [name, source] of Object.entries({
-          separated: "`<script` ".repeat(80000),
-          fenced: "```html\n" + "<script ".repeat(100000) + "\n```",
-          paragraphs: "`<script`\n\n".repeat(70000),
-        })
-      ) {
-        await Deno.writeTextFile(`${projectDir}/components/${name}.mdx`, source);
+      for (const [name, source] of Object.entries(rejected)) {
         const start = performance.now();
         const response = await serveModule(
-          new Request(`http://localhost/_vf_modules/components/${name}.mdx`),
+          new Request(`http://localhost/_vf_modules/pages/${name}.mdx`),
           { projectId: "mdx-processing", projectDir, adapter: denoAdapter, dev: true },
         );
         const body = await response.text();

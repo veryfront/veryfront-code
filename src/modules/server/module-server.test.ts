@@ -18,6 +18,7 @@ import "#veryfront/schemas/_test-setup.ts";
 
 import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { withTempDir } from "#veryfront/testing/deno-compat.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import {
   buildServerTimingHeader,
@@ -153,6 +154,15 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
     });
   }
 
+  /** Give the project a page that imports `files`. */
+  async function writePageImporting(projectDir: string, ...files: string[]): Promise<void> {
+    await Deno.mkdir(`${projectDir}/pages`, { recursive: true });
+    await Deno.writeTextFile(
+      `${projectDir}/pages/index.ts`,
+      files.map((file) => `import "../${file}";`).join("\n"),
+    );
+  }
+
   function extractChildVersion(code: string): string {
     const match = code.match(/\.\/child\.js\?ssr=true&v=([^"']+)/);
     return match?.[1] ?? "";
@@ -262,6 +272,10 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
     const secret = "sensitive adapter failure";
     const adapter = createMockAdapter();
     adapter.fs.files.set(sourcePath, "export const page = true;");
+    adapter.fs.files.set(
+      `${projectDir}/pages/index.ts`,
+      `export { page as default } from "../page";`,
+    );
     const originalReadFile = adapter.fs.readFileBytesWithinLimit!.bind(adapter.fs);
     adapter.fs.readFileBytesWithinLimit = (path, byteLimit) => {
       if (path === sourcePath) return Promise.reject(new Error(secret));
@@ -320,17 +334,20 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
       assertEquals(definition.status, 500);
       const projectDir = `/module-admission-${slug}`;
       const adapter = createMockAdapter();
-      adapter.fs.files.set(`${projectDir}/page.ts`, "export const page = true;");
+      adapter.fs.files.set(`${projectDir}/pages/index.ts`, "export const page = true;");
       const limit = defineError({ slug, category: "MODULE", status: 413, title: "private title" });
       adapter.fs.readFileBytesWithinLimit = () =>
         Promise.reject(limit.create({
           detail: "sensitive adapter detail",
         }));
-      const response = await serveModule(new Request("http://localhost:3000/_vf_modules/page.js"), {
-        projectId: `module-admission-${slug}`,
-        projectDir,
-        adapter,
-      });
+      const response = await serveModule(
+        new Request("http://localhost:3000/_vf_modules/pages/index.js"),
+        {
+          projectId: `module-admission-${slug}`,
+          projectDir,
+          adapter,
+        },
+      );
       assertEquals(response.status, 500);
       assertEquals(
         await response.text(),
@@ -349,6 +366,10 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
     const sourcePath = `${projectDir}/lib/data.json`;
     const adapter = createMockAdapter();
     adapter.fs.files.set(sourcePath, `{ "value": 1 }`);
+    adapter.fs.files.set(
+      `${projectDir}/pages/index.tsx`,
+      `import data from "../lib/data.json"; export default () => data;`,
+    );
     const originalReadFile = adapter.fs.readFileBytesWithinLimit!.bind(adapter.fs);
     adapter.fs.readFileBytesWithinLimit = (path, byteLimit) => {
       if (path === sourcePath) return Promise.reject(new Error("json transform failed"));
@@ -431,6 +452,10 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
     const secret = "sensitive json failure";
     const adapter = createMockAdapter();
     adapter.fs.files.set(sourcePath, `{ "value": 1 }`);
+    adapter.fs.files.set(
+      `${projectDir}/pages/index.tsx`,
+      `import data from "../lib/data.json"; export default () => data;`,
+    );
     const originalReadFile = adapter.fs.readFileBytesWithinLimit!.bind(adapter.fs);
     adapter.fs.readFileBytesWithinLimit = (path, byteLimit) => {
       if (path === sourcePath) return Promise.reject(new Error(secret));
@@ -655,6 +680,16 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
           `export async function save() { "use server"; return "entry-server-action"; }`,
         ].join("\n"),
       );
+      await Deno.mkdir(`${projectDir}/app/clients`);
+      await Deno.writeTextFile(
+        `${projectDir}/app/clients/page.tsx`,
+        [
+          `import "../client";`,
+          `import "../leaky-client";`,
+          `import "../action-client";`,
+          `export default function View() { return null; }`,
+        ].join("\n"),
+      );
       const { serveModule } = await import("./module-server.ts");
       const options = {
         projectId: "test",
@@ -820,6 +855,10 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
     }
     imports.push("export default function Client() { return null; }");
     adapter.fs.files.set(`${projectDir}/app/client.tsx`, imports.join("\n"));
+    adapter.fs.files.set(
+      `${projectDir}/app/page.tsx`,
+      `export { default } from "./client";`,
+    );
 
     const { serveModule } = await import("./module-server.ts");
     const options = {
@@ -858,6 +897,10 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
       `${projectDir}/app/client.tsx`,
       '"use client"; export default function Client() {}',
     );
+    adapter.fs.files.set(
+      `${projectDir}/app/page.tsx`,
+      `export { default } from "./client";`,
+    );
     Object.assign(adapter, {
       moduleLoader: {
         importModule: (ref: { kind: string; specifier?: string }) => {
@@ -881,7 +924,7 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
           warnings: [],
           errors: [],
         }),
-      transform: () => Promise.resolve({ code: "", warnings: [] }),
+      transform: ({ code }) => Promise.resolve({ code, warnings: [] }),
     });
     setEnv(DEPENDENCY_PINNING_ENV_FLAG, "1");
     setEnv(DEPENDENCY_PINNING_ROLLOUT_PERCENT_ENV, "100");
@@ -927,6 +970,10 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
     const requestedCacheKey = `on:${hashString(JSON.stringify(Object.entries(dependencies)))}`;
     const adapter = createMockAdapter();
     adapter.fs.files.set(clientPath, '"use client"; export default function Client() {}');
+    adapter.fs.files.set(
+      `${projectDir}/app/page.tsx`,
+      `export { default } from "./client";`,
+    );
     adapter.fs.files.set(packagePath, JSON.stringify({ dependencies }));
     const occupyingPaths = [0, 1].map(
       (index) => `${projectDir}/app/occupying-${index}.ts`,
@@ -964,7 +1011,7 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
           errors: [],
         };
       },
-      transform: () => Promise.resolve({ code: "", warnings: [] }),
+      transform: ({ code }) => Promise.resolve({ code, warnings: [] }),
     });
     setEnv(DEPENDENCY_PINNING_ENV_FLAG, "1");
     clearReactVersionCache();
@@ -1039,6 +1086,15 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
         `"use client"; export default function Client${index}() { return null; }`,
       );
     }
+    adapter.fs.files.set(
+      `${projectDir}/app/page.tsx`,
+      entryPaths.map((_, index) => `import "./client-${index}";`).join("\n"),
+    );
+
+    // The list of page modules has its own reads, shared by every request.
+    const config = { experimental: { rsc: true } };
+    const { getBrowserModules } = await import("./project-browser-modules.ts");
+    await getBrowserModules({ adapter, projectDir, projectId, releaseId: null, config });
 
     const exactRead = adapter.fs.readFileBytesWithinLimit!;
     const snapshotRead = adapter.fs.readFileSnapshotWithinLimit!;
@@ -1086,7 +1142,7 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
           warnings: [],
           errors: [],
         }),
-      transform: () => Promise.resolve({ code: "", warnings: [] }),
+      transform: ({ code }) => Promise.resolve({ code, warnings: [] }),
     });
 
     try {
@@ -1102,7 +1158,7 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
             isLocalProject: false,
             isProxyMode: true,
             mode: "preview",
-            config: { experimental: { rsc: true } },
+            config,
           },
         );
       const controller = new AbortController();
@@ -1229,6 +1285,13 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
           "webhooks/private.js",
           "evals/private.js",
           ".env.js",
+          "@/tools/private.js",
+          "@/@/tools/private.js",
+          "@//@/tools/private.js",
+          "x/../@/tools/private.js",
+          "x/../tools/private.js",
+          "./tools/private.js",
+          "@/components/Button.js",
         ]
       ) {
         const response = await serveModule(
@@ -1255,6 +1318,30 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
       globalThis.fetch = originalFetch;
       await Deno.remove(projectDir, { recursive: true });
     }
+  });
+
+  it("fetches the normalized path of a cross-project module", async () => {
+    const { serveModule } = await import("./module-server.ts");
+    const fetched: string[] = [];
+    await withTempDir(async (projectDir) => {
+      for (const path of ["components/Button.js", "components//Button.js"]) {
+        await withMockFetch(
+          (input) => {
+            fetched.push(new URL(input instanceof Request ? input.url : input).pathname);
+            return Promise.resolve(new Response("", { status: 404 }));
+          },
+          () =>
+            serveModule(
+              new Request(`http://localhost:3000/_vf_modules/_cross/remote@1.0.0/@/${path}`),
+              { projectId: "local-project", projectDir, adapter: denoAdapter },
+            ),
+        );
+      }
+    });
+    assertEquals(fetched, [
+      "/remote@1.0.0/@/components/Button.js",
+      "/remote@1.0.0/@/components/Button.js",
+    ]);
   });
 
   it("rejects encoded cross-project paths before registry access", async () => {
@@ -1318,6 +1405,7 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
 
     try {
       await Deno.mkdir(`${projectDir}/components`, { recursive: true });
+      await writePageImporting(projectDir, "components/App.tsx", "components/Secret.ts");
       await Deno.writeTextFile(
         `${projectDir}/components/App.tsx`,
         `export default function App() { return "safe"; }`,
@@ -1394,7 +1482,12 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
       await Deno.mkdir(`${projectDir}/app`, { recursive: true });
       await Deno.writeTextFile(
         `${projectDir}/app/page.tsx`,
-        `export const marker = "server-page"; export default function Page() { return null; }`,
+        [
+          `import "./client";`,
+          `import "./unlisted-client";`,
+          `export const marker = "server-page";`,
+          `export default function Page() { return null; }`,
+        ].join("\n"),
       );
       await Deno.writeTextFile(
         `${projectDir}/app/layout.tsx`,
@@ -1633,6 +1726,7 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
 
     try {
       await Deno.mkdir(`${projectDir}/components`, { recursive: true });
+      await writePageImporting(projectDir, "components/Collision", "components/Collision.ts");
       await Deno.writeTextFile(
         `${projectDir}/components/Collision.ts`,
         `export const source = "manifested-ts";`,
@@ -2060,6 +2154,10 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
       "/shared-project-dir/components/Missing.tsx",
       "export const value = 1;",
     );
+    presentAdapter.fs.files.set(
+      "/shared-project-dir/pages/index.ts",
+      `import "../components/Missing";`,
+    );
     const secondResponse = await serveModule(request, {
       projectId: "fallback-project",
       projectUUID: "project-b",
@@ -2081,6 +2179,7 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
     const projectDir = "/module-json-miss-poisoning";
     const adapter = createMockAdapter();
     adapter.fs.files.set(`${projectDir}/lib/data.json`, `{ "value": 1 }`);
+    adapter.fs.files.set(`${projectDir}/pages/index.ts`, `import "../lib/data.json";`);
     const options = { projectId: "module-json-miss-poisoning", projectDir, adapter, dev: true };
 
     const poisoningResponse = await serveModule(
@@ -2158,6 +2257,7 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
 
     try {
       await Deno.mkdir(`${projectDir}/components`, { recursive: true });
+      await writePageImporting(projectDir, "components/App.ts");
       await Deno.writeTextFile(
         `${projectDir}/components/App.ts`,
         `export const value = 1;\n`,
@@ -2181,6 +2281,7 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
     const projectDir = await Deno.makeTempDir({ prefix: "vf-standalone-module-cache-" });
     try {
       await Deno.mkdir(`${projectDir}/components`, { recursive: true });
+      await writePageImporting(projectDir, "components/App.ts");
       await Deno.writeTextFile(`${projectDir}/components/App.ts`, "export const value = 1;");
       for (const method of ["GET", "HEAD"]) {
         const response = await serveProductionModule(
@@ -2204,6 +2305,7 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
 
     try {
       await Deno.mkdir(`${projectDir}/components`, { recursive: true });
+      await writePageImporting(projectDir, "components/App.ts");
       await Deno.writeTextFile(
         `${projectDir}/components/App.ts`,
         `export const secret = 1;\n`,
@@ -2253,6 +2355,7 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
 
     try {
       await Deno.mkdir(`${projectDir}/components`, { recursive: true });
+      await writePageImporting(projectDir, "components/App.ts");
       await Deno.writeTextFile(
         `${projectDir}/components/App.ts`,
         `export const value = 1;\n`,
@@ -2288,6 +2391,7 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
 
     try {
       await Deno.mkdir(`${projectDir}/components`, { recursive: true });
+      await writePageImporting(projectDir, "components/App.ts");
       await Deno.writeTextFile(
         `${projectDir}/components/App.ts`,
         `export const value = 1;\n`,
@@ -2316,6 +2420,7 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
 
     try {
       await Deno.mkdir(`${projectDir}/components`, { recursive: true });
+      await writePageImporting(projectDir, "components/App.ts");
       await Deno.writeTextFile(
         `${projectDir}/components/App.ts`,
         `export const value = 1;\n`,
@@ -2345,6 +2450,7 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
 
     try {
       await Deno.mkdir(`${projectDir}/components/blog`, { recursive: true });
+      await writePageImporting(projectDir, "components/blog/BlogList.ts");
       await Deno.writeTextFile(
         `${projectDir}/components/blog/BlogList.ts`,
         [
@@ -2425,6 +2531,7 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
 
     try {
       await Deno.mkdir(`${projectDir}/components`, { recursive: true });
+      await writePageImporting(projectDir, "components/App.ts");
       await Deno.writeTextFile(
         `${projectDir}/components/App.ts`,
         `export const value = 1;\n`,
@@ -2439,7 +2546,8 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
       assertEquals(Boolean(first.record.phases["module.source_lookup"]), true);
       assertEquals(Boolean(first.record.phases["module.transform"]), true);
       assertEquals(second.record.phases["module.response_cache_hit"], 0);
-      assertEquals("module.source_lookup" in second.record.phases, false);
+      // The file is looked up again to check that a page still loads it.
+      assertEquals("module.source_lookup" in second.record.phases, true);
       assertEquals("module.transform" in second.record.phases, false);
     } finally {
       await Deno.remove(projectDir, { recursive: true });
@@ -2494,6 +2602,7 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
 
     try {
       await Deno.mkdir(`${projectDir}/components`, { recursive: true });
+      await writePageImporting(projectDir, "components/App.ts");
       await Deno.writeTextFile(
         `${projectDir}/components/App.ts`,
         `export const value = 1;\n`,
@@ -2510,7 +2619,8 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
       assertEquals(Boolean(first.record.phases["module.source_lookup"]), true);
       assertEquals(Boolean(first.record.phases["module.transform"]), true);
       assertEquals(second.record.phases["module.response_cache_hit"], 0);
-      assertEquals("module.source_lookup" in second.record.phases, false);
+      // The file is looked up again to check that a page still loads it.
+      assertEquals("module.source_lookup" in second.record.phases, true);
       assertEquals("module.transform" in second.record.phases, false);
     } finally {
       await Deno.remove(projectDir, { recursive: true });
@@ -2522,6 +2632,7 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
 
     try {
       await Deno.mkdir(`${projectDir}/components`, { recursive: true });
+      await writePageImporting(projectDir, "components/App.ts");
       await Deno.writeTextFile(
         `${projectDir}/components/App.ts`,
         `export const value = 1;\n`,
@@ -2643,6 +2754,7 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
         `/*! @vf-source: ${sourceUrl} */\nexport default {};`,
       );
       await Deno.mkdir(`${projectDir}/components`, { recursive: true });
+      await writePageImporting(projectDir, "components/App.tsx");
       await Deno.writeTextFile(
         `${projectDir}/components/App.tsx`,
         `import React from ${JSON.stringify(`file://${dependencyPath}`)};\nexport default React;\n`,
@@ -2703,6 +2815,7 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
         `/*! @vf-source: ${sourceUrl} */\nexport default {};`,
       );
       await Deno.mkdir(`${projectDir}/components`, { recursive: true });
+      await writePageImporting(projectDir, "components/App.tsx");
       await Deno.writeTextFile(
         `${projectDir}/components/App.tsx`,
         `import React from ${JSON.stringify(`file://${dependencyPath}`)};\nexport default React;\n`,
@@ -2763,6 +2876,7 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
         `/*! @vf-source: ${sourceUrl} */\nexport default {};`,
       );
       await Deno.mkdir(`${projectDir}/components`, { recursive: true });
+      await writePageImporting(projectDir, "components/App.tsx");
       await Deno.writeTextFile(
         `${projectDir}/components/App.tsx`,
         `import React from ${JSON.stringify(`file://${dependencyPath}`)};\nexport default React;\n`,
@@ -3569,6 +3683,7 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
     try {
       setEnv(DEPENDENCY_PINNING_ENV_FLAG, "1");
       await Deno.mkdir(`${projectDir}/components`, { recursive: true });
+      await writePageImporting(projectDir, "components/Parent.ts");
       await Deno.writeTextFile(
         `${projectDir}/package.json`,
         JSON.stringify({
@@ -3808,6 +3923,7 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
         `/*! @vf-source: ${sourceUrl} */\nexport default {};`,
       );
       await Deno.mkdir(`${projectDir}/components`, { recursive: true });
+      await writePageImporting(projectDir, "components/App.tsx");
       await Deno.writeTextFile(
         `${projectDir}/components/App.tsx`,
         `import React from ${JSON.stringify(`file://${dependencyPath}`)};\nexport default React;\n`,
@@ -3848,7 +3964,8 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
       assertEquals(Boolean(second.record.phases["module.source_lookup"]), true);
       assertEquals("module.response_cache_hit" in second.record.phases, false);
       assertEquals(third.record.phases["module.response_cache_hit"], 0);
-      assertEquals("module.source_lookup" in third.record.phases, false);
+      // The file is looked up again to check that a page still loads it.
+      assertEquals("module.source_lookup" in third.record.phases, true);
     } finally {
       await Deno.remove(projectDir, { recursive: true });
       await Deno.remove(cacheDir, { recursive: true });

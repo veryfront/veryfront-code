@@ -289,10 +289,14 @@ describe("release asset build executor", () => {
   it("assembles a ready manifest from the module closure", async () => {
     const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
     const files = [
-      { path: "pages/index.tsx", content: "export default () => null;" },
+      {
+        path: "pages/index.tsx",
+        content: `import { Button } from "../components/Button"; export default () => <Button />;`,
+      },
       { path: "pages/api/hello.ts", content: "export function GET() {}" },
       { path: "pages/_app.tsx", content: "export default ({ Component }) => <Component />;" },
       { path: "components/Button.tsx", content: "export const Button = () => null;" },
+      { path: "components/Unused.tsx", content: "export const Unused = () => null;" },
       { path: "README.md", content: "# docs" },
     ];
     const client = makeClient(files, rec);
@@ -313,13 +317,15 @@ describe("release asset build executor", () => {
     assertEquals(manifest.manifestVersion, 7);
     assertExists(manifest.modules["pages/index.tsx"]);
     assertExists(manifest.modules["components/Button.tsx"]);
+    // No page loads this component.
+    assertEquals(manifest.modules["components/Unused.tsx"], undefined);
     // README is not a browser module — excluded.
     assertEquals(manifest.modules["README.md"], undefined);
     // Pages Router API and reserved framework files are not browser routes.
     assertEquals(manifest.modules["pages/api/hello.ts"], undefined);
     assertEquals(manifest.modules["pages/_app.tsx"], undefined);
-    // Page route maps to its module (single module, no imports).
-    assertEquals(manifest.routes["/"]?.modules, ["pages/index.tsx"]);
+    // Page route maps to its module and the modules it imports.
+    assertEquals(manifest.routes["/"]?.modules, ["pages/index.tsx", "components/Button.tsx"]);
     assertEquals(manifest.css.length, 1);
     // Project modules, framework dependencies, and compiled CSS are uploaded.
     assert(rec.uploads.length >= 2);
@@ -4994,7 +5000,7 @@ describe("release asset build executor", () => {
   it("does not rewrite import-like strings or comments in transformed modules", async () => {
     const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
     const files = [
-      { path: "pages/index.tsx", content: "export default function Page() { return null; }" },
+      { path: "pages/index.tsx", content: `import "../components/Button";` },
       { path: "components/Button.tsx", content: "export const Button = () => null;" },
     ];
     const client = makeClient(files, rec);
@@ -5228,6 +5234,123 @@ describe("release asset build executor", () => {
     const result = await runReleaseAssetBuild(baseInput(client, transform), await tmp());
 
     assertCoverageFailure(result, rec, "module-transform-failed:pages/index.tsx");
+  });
+
+  for (
+    const [name, directory, path, source] of [
+      ["a server action", "", "lib/save.ts", `"use server"; IMPORT`],
+      ["an API route", "src/", "src/app/api/save/route.ts", "IMPORT"],
+      ["a file next to a page", "src/", "src/app/save.ts", "IMPORT"],
+      ["a file in a hidden folder", "", "lib/.data/save.ts", "IMPORT"],
+    ] as const
+  ) {
+    it(`does not publish what ${name} imports`, async () => {
+      const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
+      const files = [
+        {
+          path: `${directory}app/page.tsx`,
+          content:
+            `import Loader from "@/${directory}components/Loader.tsx"; export default () => <Loader />;`,
+        },
+        {
+          path: `${directory}components/Loader.tsx`,
+          content: `"use client"; export default function Loader({ name }) {
+            return <script type="module" src={"/_vf_modules/${directory}lib/" + name + ".js"} />;
+          }`,
+        },
+        { path: `${directory}lib/widget.ts`, content: "export {};" },
+        {
+          path,
+          content: source.replace(
+            "IMPORT",
+            `import { store } from "@/${directory}lib/store.ts";
+              export async function POST(value) { return store(value); }`,
+          ),
+        },
+        {
+          path: `${directory}lib/store.ts`,
+          content: `import { target } from "./target.ts"; export const store = (x) => [target, x];`,
+        },
+        { path: `${directory}lib/target.ts`, content: `export const target = "";` },
+      ];
+
+      const result = await runReleaseAssetBuild(
+        {
+          ...baseInput(makeClient(files, rec), (source) => Promise.resolve(source)),
+          loadConfig: () =>
+            Promise.resolve({
+              experimental: { rsc: true },
+              directories: { app: `${directory}app` },
+            }),
+        },
+        await tmp(),
+      );
+
+      assertEquals(result.success, true, result.error);
+      const manifest = parseReleaseAssetManifest(rec.manifest);
+      assertExists(manifest);
+      assertEquals(
+        Object.keys(manifest.modules).sort(),
+        [`${directory}components/Loader.tsx`, `${directory}lib/widget.ts`],
+      );
+    });
+  }
+
+  it("publishes listed files that only an unlisted file imports", async () => {
+    const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
+    const files = [
+      {
+        path: "pages/board.tsx",
+        content: `export default function Board({ names }) {
+            return names.map((name) =>
+              <script type="module" src={"/_vf_modules/widgets/" + name + ".js"} />);
+          }`,
+      },
+      {
+        path: "lib/registry.ts",
+        content: `import * as chart from "../widgets/chart.ts"; export const widgets = { chart };`,
+      },
+      { path: "widgets/chart.ts", content: "export {};" },
+    ];
+
+    const result = await runReleaseAssetBuild(
+      baseInput(makeClient(files, rec), (source) => Promise.resolve(source)),
+      await tmp(),
+    );
+
+    assertEquals(result.success, true, result.error);
+    const manifest = parseReleaseAssetManifest(rec.manifest);
+    assertExists(manifest);
+    assertEquals(Object.keys(manifest.modules).sort(), ["pages/board.tsx", "widgets/chart.ts"]);
+  });
+
+  it("builds the other pages when the browser cannot load one", async () => {
+    const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
+    const files = [
+      {
+        path: "pages/settings.tsx",
+        content: `const config = { b: 2 };
+          const { a = 1 } = config;
+          export async function getServerData() { return { props: { a } }; }
+          export default function Settings() { return null; }`,
+      },
+      {
+        path: "pages/index.tsx",
+        content: `import "../lib/label.ts"; export default function Home() { return null; }`,
+      },
+      { path: "lib/label.ts", content: "export {};" },
+    ];
+
+    const result = await runReleaseAssetBuild(
+      baseInput(makeClient(files, rec), (source) => Promise.resolve(source)),
+      await tmp(),
+    );
+
+    assertEquals(result.success, true, result.error);
+    const manifest = parseReleaseAssetManifest(rec.manifest);
+    assertExists(manifest);
+    assertExists(manifest.routes["/"]);
+    assertExists(manifest.modules["lib/label.ts"]);
   });
 
   it("dedupes identical transformed bytes into a single upload", async () => {
