@@ -59,14 +59,15 @@ async function findProvider(source: string, filePath: string): Promise<string | 
 
 async function checkFile(
   file: AuthoredFile,
+  checks: { metadata: boolean; provider: boolean },
   input: UnsupportedAuthoringInput,
   warn: Warn,
 ): Promise<void> {
   const source = file.source ?? await input.fs?.readFile(file.path);
   if (!source || source.length > MAX_SOURCE_LENGTH) return;
 
-  const mayExportMetadata = /\b(?:metadata|generateMetadata)\b/.test(source);
-  const mayProvide = file.staysOnServer === true && source.includes("Provider") &&
+  const mayExportMetadata = checks.metadata && /\b(?:metadata|generateMetadata)\b/.test(source);
+  const mayProvide = checks.provider && source.includes("Provider") &&
     !hasUseClientDirective(source, file.path);
   if (!mayExportMetadata && !mayProvide) return;
 
@@ -91,6 +92,14 @@ async function checkFile(
   }
 }
 
+/** Whether this is the first time, and remember it. */
+function isFirst(...key: string[]): boolean {
+  const entry = JSON.stringify(key);
+  if (checked.has(entry) || checked.size >= MAX_CHECKED_FILES) return false;
+  checked.add(entry);
+  return true;
+}
+
 /** Check each script file once. Never throws or rejects. */
 export async function warnAboutUnsupportedAuthoring(
   input: UnsupportedAuthoringInput,
@@ -98,11 +107,13 @@ export async function warnAboutUnsupportedAuthoring(
 ): Promise<void> {
   for (const file of input.files) {
     if (!/\.[jt]sx?$/.test(file.path)) continue;
-    const key = JSON.stringify([input.projectId, file.path, file.staysOnServer === true]);
-    if (checked.has(key) || checked.size >= MAX_CHECKED_FILES) continue;
-    checked.add(key);
+    const checks = {
+      metadata: isFirst("metadata", input.projectId, file.path),
+      provider: file.staysOnServer === true && isFirst("provider", input.projectId, file.path),
+    };
+    if (!checks.metadata && !checks.provider) continue;
     try {
-      await checkFile(file, input, warn);
+      await checkFile(file, checks, input, warn);
     } catch (error) {
       // The message can hold a full path, so only the kind of error is logged.
       logger.debug("Page authoring check failed", {

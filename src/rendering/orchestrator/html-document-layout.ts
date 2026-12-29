@@ -12,7 +12,7 @@ import {
   HEAD_SHELL_PROVENANCE_ATTRIBUTE,
   type ManagedHeadDescriptor,
 } from "#veryfront/html/managed-head-protocol.ts";
-import { decodeAttribute, describeAuthoredHead } from "./html-head.ts";
+import { decodeAttribute, describeAuthoredHead, headElementKeys } from "./html-head.ts";
 
 /** Server setting: merge a document that a layout renders into the framework's document. */
 export const LAYOUT_DOCUMENTS_ENV = "VERYFRONT_LAYOUT_DOCUMENTS";
@@ -87,14 +87,23 @@ export function readLayoutDocument(content: string): LayoutDocument | undefined 
   const headStart = headTag?.end ?? htmlTag.end;
   let headContent = "";
   let index = headStart;
+  // An inner layout replaces the tags of an outer one that a page has only once.
+  const isReplaced = (element: typeof headElements[number], position: number) =>
+    element.tagName !== "script" &&
+    headElementKeys(element).some((key) =>
+      headElements.slice(position + 1).some((later) => headElementKeys(later).includes(key))
+    );
+  const kept = headElements.filter((element, position) =>
+    !isCharset(element) && !isReplaced(element, position)
+  );
   // The framework declares the encoding itself, as the first element.
-  for (const { start, end } of headElements.filter(isCharset)) {
+  for (const { start, end } of headElements.filter((element) => !kept.includes(element))) {
     headContent += html.slice(index, start);
     index = end;
   }
   headContent += html.slice(index, headEnd);
 
-  const title = headElements.find(({ tagName }) => tagName === "title");
+  const title = kept.find(({ tagName }) => tagName === "title");
   const titleText = title && html.slice(title.start, title.end)
     .replace(/^<title(?:[^>"']|"[^"]*"|'[^']*')*>/i, "").replace(/<\/title[^>]*>$/i, "");
   return {
@@ -104,7 +113,7 @@ export function readLayoutDocument(content: string): LayoutDocument | undefined 
     bodyContent: islandTag + html.slice(bodyTag.end, bodyEnd) + (islandTag && "</div>"),
     title: titleText && decodeAttribute(titleText),
     isIsland: islandTag !== "",
-    head: describeAuthoredHead(headElements),
+    head: describeAuthoredHead(kept),
   };
 }
 

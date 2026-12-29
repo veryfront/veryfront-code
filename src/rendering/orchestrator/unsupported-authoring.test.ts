@@ -26,7 +26,7 @@ describe("page and layout code that has no effect", () => {
   it("warns about a metadata export once per file and project", async () => {
     const source = `export const metadata = { title: "A" };`;
     await check({ source });
-    await check({ source });
+    await check({ source, staysOnServer: true });
     assertEquals(messages.length, 1);
     assertStringIncludes(messages[0]!, `"metadata" export in app/layout.tsx`);
 

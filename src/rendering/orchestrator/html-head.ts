@@ -503,7 +503,7 @@ export function describeAuthoredHead(
 }
 
 /** Keys of an element that another element with the same key replaces. */
-function headElementKeys(element: DocumentHeadElement): readonly string[] {
+export function headElementKeys(element: DocumentHeadElement): readonly string[] {
   const { tagName } = element;
   if (tagName === "title") return ["title"];
   const record = headElementRecord(element);
@@ -595,13 +595,19 @@ export function applyHeadToDocument(
   }
   const replacedKeys = new Set(tags.flatMap(({ keys }) => keys));
 
+  const lastImportMapEnd = headElements.reduce(
+    (last, { tagName, attributes, end }) =>
+      tagName === "script" && attributes.type?.toLowerCase() === "importmap" ? end : last,
+    0,
+  );
+
   let result = "";
   let index = 0;
   for (const { element, keys } of authored) {
     const { tagName, start, end } = element;
     if (keys.some((key) => replacedKeys.has(key))) {
       const takesPosition = (tag: typeof tags[number]) =>
-        (!tag.isModule || options.followsFrameworkHead) &&
+        (!tag.isModule || (options.followsFrameworkHead && lastImportMapEnd <= start)) &&
         tag.keys.some((key) => keys.includes(key));
       result += html.slice(index, start) +
         tags.filter(takesPosition).map((tag) => tag.html).join("\n");

@@ -228,6 +228,31 @@ describe("a layout that renders its own document", () => {
     assertEquals(map! > 0 && map! < start! && start! < after!, true);
   });
 
+  it("runs a module after the layout's own import map", async () => {
+    const html = await render(
+      page(`<script id="start"></script><script type="importmap">{"imports":{}}</script>`),
+      {
+        collectedHead: {
+          metaByKey: new Map(),
+          linkByKey: new Map(),
+          entries: [],
+          scripts: [{ id: "start", type: "module", content: "start()" }],
+        } as never,
+      },
+    );
+    assertEquals(html.lastIndexOf('type="importmap"') < html.indexOf("start()"), true);
+  });
+
+  it("keeps the inner layout's tag when two layouts set it", async () => {
+    const viewport = (content: string) => `<meta name="viewport" content="${content}"/>`;
+    const html = await render(
+      page(`<title>Outer</title><title>Inner</title>${viewport("a")}${viewport("b")}`),
+    );
+    assertEquals([...html.matchAll(/<title[^>]*>([^<]*)/g)].map((match) => match[1]), ["Inner"]);
+    assertEquals(count(html, /name="viewport"/g), 1);
+    assertStringIncludes(html, `content="b"`);
+  });
+
   describe("whose layout also runs in the browser", () => {
     const layout = { kind: "tsx", path: "/project/app/layout.tsx" } as never;
     const overrides = {
