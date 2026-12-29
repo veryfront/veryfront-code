@@ -1486,7 +1486,10 @@ class BrowserModuleCollector {
       if (source === null) return;
       const use = await this.#readServerUse(path, source);
       if (use) roots[use].add(path);
-      if (use !== "server" && SERVER_ONLY_EXPORTS.some((name) => source.includes(name))) {
+      // A test can name data functions, but never runs for a page.
+      const hasDataFunction = use !== "server" && !NEVER_BROWSER_FILE.test(path) &&
+        SERVER_ONLY_EXPORTS.some((name) => source.includes(name));
+      if (hasDataFunction) {
         const targets = await this.#loadServerImports(path, names, files, "server", "data");
         for (const target of targets) roots.server.add(target);
       }

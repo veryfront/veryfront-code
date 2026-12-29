@@ -2829,6 +2829,10 @@ describe("browser modules", () => {
         { "widgets/size.ts": `// import fs from "node:fs";\nexport const size = 1;` },
         { "tools/find.ts": `export default (db, name) => new db.Worker({ name });` },
         {
+          "widgets/Chart.test.tsx":
+            `import Chart from "./Chart"; import { size } from "./size"; Deno.test("getServerData", () => { Chart(size); });`,
+        },
+        {
           "pages/work.tsx":
             `const files = ["../widgets/size.ts"]; export default () => <i onClick={() => new Worker("/w.js")}>{files}</i>;`,
         },
