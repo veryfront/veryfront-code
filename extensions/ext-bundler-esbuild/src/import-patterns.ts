@@ -105,6 +105,17 @@ function missingFolder(depth: number): string {
   return `${NO_FOLDER}${"/none".repeat(depth + 1)}`;
 }
 
+/** The path that a message says is missing. The message has it with escapes. */
+function missingPath(text: string): string | undefined {
+  const path = MISSING.exec(text)?.[1];
+  if (path === undefined) return undefined;
+  try {
+    return JSON.parse(`"${path}"`);
+  } catch {
+    return path;
+  }
+}
+
 function isAnswer(error: unknown): error is Answer {
   return Array.isArray((error as Answer | null)?.errors);
 }
@@ -306,7 +317,7 @@ export class ImportPatterns {
     const patterns = [...errors, ...warnings]
       .map(({ text }) => UNRESOLVED.exec(text)?.[1] ?? "")
       .filter((it) => it.includes("*"));
-    const required = errors.flatMap(({ text }) => MISSING.exec(text)?.[1] ?? []);
+    const required = errors.flatMap(({ text }) => missingPath(text) ?? []);
     return { patterns, required: new Set(required) };
   }
 

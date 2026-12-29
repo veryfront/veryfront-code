@@ -387,6 +387,51 @@ describe("imports that are only known when they run", () => {
     }
   });
 
+  it("leave out no other import that is missing", async () => {
+    const load = "export const it = (name) => import(`./${name}.js`);";
+    for (const by of WAYS) {
+      for (
+        const path of ["./gone.js", "gone", './go"ne.js', "./go\\ne.js", "./go\nne.js", "./gö.js"]
+      ) {
+        const name = JSON.stringify(path);
+        for (const call of [`require(${name})`, `import(${name})`]) {
+          const { errors } = await build(`export const own = () => ${call}; ${load}`, { by });
+          assertEquals(errors, [`Could not resolve ${name}`], `${by}: ${call}`);
+          const handled = await build(
+            call.startsWith("import")
+              ? `export const own = () => ${call}.catch(() => null); ${load}`
+              : `try { ${call}; } catch {} ${load}`,
+            { by },
+          );
+          assertEquals(handled.errors, [], `${by}: ${call}`);
+        }
+      }
+    }
+  });
+
+  it("report the errors of other plugins", async () => {
+    const failure = await bundler.bundle({
+      bundle: true,
+      write: false,
+      logLevel: "silent",
+      stdin: {
+        contents: `try { require("own"); } catch {}
+          export const it = (name) => import(\`./\${name}.js\`);`,
+        resolveDir: project,
+      },
+      plugins: [{
+        name: "strict",
+        setup(it) {
+          it.onResolve({ filter: /^own$/ }, () => ({ errors: [{ text: "Not allowed here" }] }));
+        },
+      }],
+    }).then(() => null, (error) => error);
+    assertEquals(
+      failure?.errors.map((it: { text: string; pluginName: string }) => [it.text, it.pluginName]),
+      [["Not allowed here", "strict"]],
+    );
+  });
+
   it("find no files for any name of a script", async () => {
     const contents = "export const it = (name) => import(`../other/${name}.js`);";
     for (
