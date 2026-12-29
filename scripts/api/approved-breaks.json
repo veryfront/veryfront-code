@@ -449,6 +449,24 @@
     }
   },
   {
+    "reason": "listApiKeys now requires the nullable requests_30d field returned by the API. Both key listings accept optional search, permission and expires filters and expires_at sorting. Four client factories reference the shared operations type.",
+    "migration": "Set requests_30d on each typed listApiKeys fixture to the 30-day count, or null when usage is hidden. Existing calls and listAccountApiKeys fixtures need no changes.",
+    "breaks": [
+      "./api/agents#createAgentsApi changed",
+      "./api/execution#createExecutionApi changed",
+      "./api/identity-access#createIdentityAccessApi changed",
+      "./api/runtime#createRuntimeApi changed",
+      "src/api/contract/api.generated#operations changed"
+    ],
+    "digests": {
+      "./api/agents#createAgentsApi changed": "d54bc81e8527",
+      "./api/execution#createExecutionApi changed": "5117de4cc4b0",
+      "./api/identity-access#createIdentityAccessApi changed": "1fe60db68200",
+      "./api/runtime#createRuntimeApi changed": "9d38c2766db7",
+      "src/api/contract/api.generated#operations changed": "77d8ea71b30f"
+    }
+  },
+  {
     "reason": "Re-pin the shared Runs declarations to the maintained API source, including runtime completion, approval authority, redacted and alternate event representations, and current operation parameters. The existing native SDK and canonical-v1 facade retain their behavior.",
     "migration": "Include the public run_id in typed Run fixtures. Handle string array input values and defaults for multiple-choice fields, and allow type-only redacted event payloads and omitted fields in history. Existing SDK operation IDs are unchanged; use RunsContractOperations for the complete current API contract.",
     "breaks": [
@@ -486,6 +504,36 @@
     ],
     "digests": {
       "./errors#ERROR_REGISTRY changed": "3b0417c6357e"
+    }
+  },
+  {
+    "reason": "Worker lease renewals and session updates accept an optional execution_id, and worker claims, renewals and heartbeat declare 429 responses.",
+    "migration": "None.",
+    "compatible": true,
+    "breaks": [
+      "./api/agents#createAgentsApi changed",
+      "./api/execution#createExecutionApi changed",
+      "./api/identity-access#createIdentityAccessApi changed",
+      "./api/runtime#createRuntimeApi changed",
+      "src/api/contract/api.generated#operations changed"
+    ],
+    "digests": {
+      "./api/agents#createAgentsApi changed": "95fa1fbce8f8",
+      "./api/execution#createExecutionApi changed": "5856d88f3b71",
+      "./api/identity-access#createIdentityAccessApi changed": "0fee591c7a49",
+      "./api/runtime#createRuntimeApi changed": "67fa692d4005",
+      "src/api/contract/api.generated#operations changed": "d09f3e0aeb2a"
+    }
+  },
+  {
+    "reason": "IntegrationClient accepts optional category and connection status filters. Existing calls keep their parameters and return types.",
+    "migration": "None. Both filter fields are optional and omitted queries are unchanged.",
+    "compatible": true,
+    "breaks": [
+      "./integrations#IntegrationClient changed"
+    ],
+    "digests": {
+      "./integrations#IntegrationClient changed": "76d02d99bba5"
     }
   }
 ]

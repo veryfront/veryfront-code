@@ -4,6 +4,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { afterEach, beforeEach } from "#veryfront/testing/bdd.ts";
 import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { getHostEnv, setEnv } from "#veryfront/platform/compat/process.ts";
+import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { generateHTMLShellParts } from "./html-shell-generator.ts";
 import type { RenderMetadata } from "#veryfront/types";
 import type { HTMLGenerationOptions } from "./types.ts";
@@ -29,7 +30,11 @@ function meta(): RenderMetadata {
 }
 
 function prodOptions(overrides: Partial<HTMLGenerationOptions> = {}): HTMLGenerationOptions {
+  const adapter = createMockAdapter();
+  adapter.fs.files.set("/proj/pages/index.tsx", "export default () => null;");
   return {
+    adapter,
+    projectId: "p",
     mode: "production",
     config: { dev: { components: [] } },
     environment: "production",
@@ -63,7 +68,7 @@ function manifest(): ReleaseAssetManifest {
     releaseId: "rel-1",
     releaseVersion: 1,
     manifestVersion: 1,
-    builderVersion: "0.1.765",
+    builderVersion: "0.1.1300",
     sourceContentHash: "a".repeat(64),
     createdAt: "2026-06-12T00:00:00.000Z",
     assetBasePath: "/_vf/assets",

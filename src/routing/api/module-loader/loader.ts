@@ -1525,11 +1525,11 @@ function createImportMapPlugin(options: {
             }) -> ${projectModuleLabel(absolutePath, projectDir)}`,
           );
 
-          return {
+          return importedFile(sourceSnapshot, {
             path: absolutePath,
             namespace: "import-map",
             suffix: moduleSuffixOfSpecifier(args.path),
-          };
+          });
         }
 
         if (!resolvedPath) return undefined;
@@ -1589,11 +1589,11 @@ function createImportMapPlugin(options: {
           `Import map resolved: ${args.path} -> ${projectModuleLabel(absolutePath, projectDir)}`,
         );
 
-        return {
+        return importedFile(sourceSnapshot, {
           path: absolutePath,
           namespace: "import-map",
           suffix: moduleSuffixOfSpecifier(resolvedPath),
-        };
+        });
       });
 
       build.onLoad(
@@ -2227,11 +2227,11 @@ function createProjectAliasPlugin(
           return { errors: [{ text: `Project alias escapes project: ${args.path}` }] };
         }
 
-        return {
+        return importedFile(sourceSnapshot, {
           path: absolutePath,
           namespace: "vf-project-alias",
           suffix: moduleSuffixOfSpecifier(aliasedPath),
-        };
+        });
       });
 
       build.onLoad(
@@ -2287,11 +2287,11 @@ function createAdapterResolvePlugin(
             args.importer ? projectModuleLabel(args.importer, projectDir) : "stdin"
           }) -> ${projectModuleLabel(absolutePath, projectDir)}`,
         );
-        return {
+        return importedFile(sourceSnapshot, {
           path: absolutePath,
           namespace: "vf-adapter",
           suffix: moduleSuffixOfSpecifier(args.path),
-        };
+        });
       });
 
       // Wrap the onLoad callback with wrapWithCurrentContext to preserve the
@@ -2825,24 +2825,21 @@ function buildTranspiledModuleSourceUncached(options: {
           ),
           // Before the remote import plugin, which would otherwise fetch an
           // esm.sh package and run the capability analysis on third-party code.
-          ...(linkStoredDependencies
-            ? [
-              createDependencyStorePlugin({
-                store: getDependencyStore(),
-                projectDir,
-                sourceSnapshot,
-                declaredDependencies: allDeps,
-                allowedHosts,
-                lockfile: createLockfileManager(projectDir),
-                ...(workerRender
-                  ? {
-                    selectSource: selectRenderPackageSource,
-                    renderTargets: { react: SERVER_ESM_TARGET, other: ESM_SH_REMOTE_TARGET },
-                  }
-                  : {}),
-              }),
-            ]
-            : []),
+          createDependencyStorePlugin({
+            store: getDependencyStore(),
+            projectDir,
+            sourceSnapshot,
+            declaredDependencies: allDeps,
+            ...(!linkStoredDependencies ? { packages: new Set(["react", "react-dom"]) } : {}),
+            allowedHosts,
+            lockfile: createLockfileManager(projectDir),
+            ...(workerRender
+              ? {
+                selectSource: selectRenderPackageSource,
+                renderTargets: { react: SERVER_ESM_TARGET, other: ESM_SH_REMOTE_TARGET },
+              }
+              : {}),
+          }),
           createHTTPPlugin({
             allowedHosts,
             analyze,
@@ -3200,6 +3197,23 @@ async function buildFromSnapshot(
   }
 }
 
+/**
+ * Points an import at the file it names, so the module is known under its own
+ * path: a folder's index file resolves its imports from that folder. A path
+ * that names no readable file stays as it is, and loading it reports why.
+ */
+async function importedFile<T extends { path: string }>(
+  sourceSnapshot: ProjectSourceSnapshot,
+  imported: T,
+): Promise<T> {
+  try {
+    return { ...imported, path: await sourceSnapshot.locate(imported.path) ?? imported.path };
+  } catch {
+    /* expected: loading this path fails with the same error */
+    return imported;
+  }
+}
+
 async function readFileWithExtensions(
   sourceSnapshot: ProjectSourceSnapshot,
   basePath: string,
@@ -3207,6 +3221,13 @@ async function readFileWithExtensions(
   projectDir?: string,
 ): Promise<{ filePath: string; contents: string }> {
   const resolvedProjectDir = projectDir ? pathHelper.resolve(projectDir) : undefined;
+
+  if (!resolvedProjectDir || isWithinDirectory(resolvedProjectDir, pathHelper.resolve(basePath))) {
+    const located = await sourceSnapshot.locate(basePath);
+    if (located !== null) {
+      return { filePath: located, contents: await sourceSnapshot.readTextFile(located) };
+    }
+  }
 
   for (const ext of extensions) {
     const filePath = ext ? basePath + ext : basePath;
@@ -3236,7 +3257,9 @@ async function readFileWithExtensions(
   throw toError(
     createError({
       type: "file",
-      message: `File not found: ${basePath}`,
+      message: `File not found: ${
+        projectDir ? projectModuleLabel(basePath, projectDir) : basePath
+      }`,
     }),
   );
 }

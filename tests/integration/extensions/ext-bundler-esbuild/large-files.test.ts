@@ -561,6 +561,31 @@ describe("large generated files", () => {
       [message, { reason: "other" }],
     ]);
     assertEquals(await run(() => build({ ...small, "b.js": "export {};" })), []);
+
+    // A rebuild logs where its build context was created, whoever asks for it.
+    const context = await runWithRequestContextAsync(
+      { logger, requestId: "test" },
+      () =>
+        bundler.context({
+          entryPoints: ["a.js"],
+          bundle: true,
+          write: false,
+          logLevel: "silent",
+          plugins: [files({ "a.js": ERRORS })],
+        }),
+    );
+    try {
+      logged.length = 0;
+      const elsewhere: unknown[][] = [];
+      const other = { warn: (...args: unknown[]) => elsewhere.push(args) } as unknown as Logger;
+      await runWithRequestContextAsync(
+        { logger: other, requestId: "other" },
+        () => assertRejects(() => context.rebuild()),
+      );
+      assertEquals([logged, elsewhere], [[[message, { reason: "other" }]], []]);
+    } finally {
+      await context.dispose();
+    }
   });
 
   it("prints a file whatever its name is", async () => {

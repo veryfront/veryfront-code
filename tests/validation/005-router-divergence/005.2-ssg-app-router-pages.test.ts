@@ -65,7 +65,7 @@ describe("005.2 SSG App Router Pages Discovery", () => {
         "Should detect parallel routes (@)",
       );
       assert(
-        content.includes('dirName.startsWith("_")'),
+        content.includes("isPrivateRouteFolder(dirName)"),
         "Should detect private folders (_)",
       );
     });

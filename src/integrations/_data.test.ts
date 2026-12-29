@@ -2148,7 +2148,7 @@ describe("integration endpoint specs", () => {
       ["drive", 9],
       ["docs-google", 6],
       ["sheets", 19],
-      ["onedrive", 7],
+      ["onedrive", 23],
       ["sharepoint", 30],
     ]);
 
@@ -2172,7 +2172,7 @@ describe("integration endpoint specs", () => {
       ["gitlab", 10],
       ["jira", 12],
       ["confluence", 14],
-      ["outlook", 67],
+      ["outlook", 71],
       ["teams", 12],
     ]);
 
@@ -3981,6 +3981,10 @@ describe("integration endpoint specs", () => {
       "find_free_time",
       "get_schedule",
       "find_meeting_times",
+      "list_child_folders",
+      "create_child_folder",
+      "copy_folder",
+      "cancel_event",
     ]);
 
     assertEquals(

@@ -473,9 +473,15 @@ function matchReportedMissingSpecifier(message: string): string | undefined {
   ) as RegExpExecArray | null;
   if (denoFilesystemLoad) return denoFilesystemLoad[1];
 
+  // Bun 1.4 reports an unquoted importer after "imported from". Both forms
+  // need the importer to resolve relative paths before matching the source.
   const bunResolveMessage = ReflectApply(
     RegExpPrototypeExec,
     /^(?:ResolveMessage:\s+)?Cannot find module\s+["']([^"']+)["']\s+from\s+["']([^"']+)["']$/,
+    [message],
+  ) as RegExpExecArray | null ?? ReflectApply(
+    RegExpPrototypeExec,
+    /^(?:ResolveMessage:\s+)?Cannot find module\s+["']([^"']+)["']\s+imported from\s+(\/.+)$/,
     [message],
   ) as RegExpExecArray | null;
   if (bunResolveMessage) {

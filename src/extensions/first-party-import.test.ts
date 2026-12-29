@@ -535,18 +535,26 @@ describe("first-party extension imports", () => {
     });
 
     it("parses Bun relative, package, and object-shaped missing-module errors", () => {
-      const relativeError = Object.assign(
-        new Error(
-          `ResolveMessage: Cannot find module './index.ts' from '/app/extensions/ext-auth-jwt/src/loader.ts'`,
-        ),
-        { code: "ERR_MODULE_NOT_FOUND" },
-      );
-      assertEquals(
-        isMissingFirstPartyExtensionModule(relativeError, [
-          "file:///app/extensions/ext-auth-jwt/src/index.ts",
-        ]),
-        true,
-      );
+      for (
+        const message of [
+          "ResolveMessage: Cannot find module './index.ts' from '/app/extensions/ext-auth-jwt/src/loader.ts'",
+          "Cannot find module './index.ts' imported from /app/extensions/ext-auth-jwt/src/loader.ts",
+        ]
+      ) {
+        const relativeError = Object.assign(new Error(message), { code: "ERR_MODULE_NOT_FOUND" });
+        assertEquals(
+          isMissingFirstPartyExtensionModule(relativeError, [
+            "file:///app/extensions/ext-auth-jwt/src/index.ts",
+          ]),
+          true,
+        );
+        assertEquals(
+          isMissingFirstPartyExtensionModule(relativeError, [
+            "file:///app/extensions/ext-other/src/index.ts",
+          ]),
+          false,
+        );
+      }
 
       const packageError = new Error(
         `Cannot find module '@veryfront/ext-auth-jwt' from '/app/index.ts'`,

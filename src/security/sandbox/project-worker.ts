@@ -8,7 +8,11 @@
  * @module security/sandbox/project-worker
  */
 
-import { getRequestContext, getRequestLogger } from "#veryfront/utils/logger/request-context.ts";
+import {
+  captureRequestContext,
+  getRequestContext,
+  getRequestLogger,
+} from "#veryfront/utils/logger/request-context.ts";
 import { validateDataResult } from "#veryfront/data/data-result-validation.ts";
 import { notFound, redirect } from "#veryfront/data/helpers.ts";
 import type { Logger } from "#veryfront/utils/logger/logger.ts";
@@ -620,6 +624,8 @@ export class ProjectWorker {
   readonly projectId: string;
 
   private worker: Worker | ProjectRunnerProcess | null = null;
+  /** Runs work in the context of the request that created the worker. */
+  private readonly runInContext = captureRequestContext();
   private controlPort: MessagePort | null = null;
   private workerGeneration: string | null = null;
   private readonly pending = new PendingRequests();
@@ -846,7 +852,7 @@ export class ProjectWorker {
       startedWorker.onerror = (event: Event) => {
         apply(eventPreventDefault, event, []);
         if (this.worker !== startedWorker) return;
-        logger.error("Worker error");
+        this.runInContext(() => logger.error("Worker error"));
         this.failWorker("crashed", "Worker crashed");
       };
     } catch (error) {
@@ -1243,7 +1249,7 @@ export class ProjectWorker {
    */
   terminate(): void {
     void this.shutdown();
-    logger.debug("Worker terminated");
+    this.runInContext(() => logger.debug("Worker terminated"));
   }
 
   /**
@@ -1375,7 +1381,7 @@ export class ProjectWorker {
       try {
         worker.terminate();
       } catch (error) {
-        logger.debug("Worker terminate failed", { error });
+        this.runInContext(() => logger.debug("Worker terminate failed", { error }));
       }
     }
 
@@ -1384,7 +1390,7 @@ export class ProjectWorker {
       try {
         egressBroker.close();
       } catch (error) {
-        logger.debug("Worker egress broker close failed", { error });
+        this.runInContext(() => logger.debug("Worker egress broker close failed", { error }));
       }
     }
     if (hadActiveWork) this.notifyIdleListeners();
@@ -1399,7 +1405,7 @@ export class ProjectWorker {
     void egressBroker.closed.then(
       () => runnerClosed,
       (error) => {
-        logger.debug("Worker egress broker shutdown failed", { error });
+        this.runInContext(() => logger.debug("Worker egress broker shutdown failed", { error }));
         return runnerClosed;
       },
     ).then(() => completion.resolve());
@@ -1508,9 +1514,11 @@ export class ProjectWorker {
         this.failWorker("crashed", "Worker sent a response stream message for no open request");
         return;
       }
-      logger.warn("Received response for unknown request", {
-        responseType: type,
-      });
+      this.runInContext(() =>
+        logger.warn("Received response for unknown request", {
+          responseType: type,
+        })
+      );
       return;
     }
     if (pending.ssr) {
@@ -1594,7 +1602,7 @@ export class ProjectWorker {
         reply(true, value);
       } catch {
         pending.activeHostCalls--;
-        logger.warn("Host service call failed", { service });
+        this.runInContext(() => logger.warn("Host service call failed", { service }));
         reply(false);
       }
     })();

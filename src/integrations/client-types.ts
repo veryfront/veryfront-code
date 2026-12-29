@@ -196,7 +196,7 @@ export interface IntegrationClient {
   ): Promise<IntegrationSelectedReadiness>;
   /** Traverse the integration catalog. */
   listIntegrations(
-    options?: { search?: string; sortOrder?: "asc" | "desc" },
+    options?: { search?: string; category?: string; sortOrder?: "asc" | "desc" },
   ): AsyncIterable<IntegrationCatalogEntry>;
   /** Read native connector setup requirements; this does not start consent. */
   getIntegration(integration: string): Promise<IntegrationDetails>;
@@ -208,7 +208,11 @@ export interface IntegrationClient {
   /** Traverse visible connection metadata without selecting a different identity. */
   listConnections(
     integration: string,
-    options?: { signal?: AbortSignal },
+    options?: {
+      signal?: AbortSignal;
+      /** Comma-separated connection states: connected, expired or disconnected. */
+      status?: string;
+    },
   ): AsyncIterable<IntegrationClientConnection>;
   /** Start an API OAuth handoff or return catalog credential setup requirements. */
   connect(

@@ -331,6 +331,14 @@ export function isOrganizingDirectory(name: string): boolean {
   return name.startsWith("(") || name.startsWith("@");
 }
 
+/** Whether a file stem, from the app directory, can hold a page of `getAppPageStems`. */
+export function isAppPageStem(stem: string): boolean {
+  const segments = stem.split("/");
+  const name = segments.at(-1)!;
+  return !segments.some(isOrganizingDirectory) &&
+    (name === "page" || name === "index" || !APP_ROLE_FILE_NAMES.has(name));
+}
+
 /** File stems, from the app directory, that hold the App Router page of an address. */
 export function getAppPageStems(slug: string): string[] {
   if (slug === "") return ["page", "", "index"];

@@ -14,12 +14,13 @@ Deno.test("module admission returns a public MDX size diagnostic", async () => {
   await ensureDefaultParserContracts();
   const projectDir = await makeTempDirWithOptions({ prefix: "vf-module-admission-" });
   try {
+    await Deno.mkdir(`${projectDir}/pages`);
     await Deno.writeTextFile(
-      `${projectDir}/reference.mdx`,
+      `${projectDir}/pages/reference.mdx`,
       "Ordinary reference prose. ".repeat(11000),
     );
     const response = await serveModule(
-      new Request("http://localhost/_vf_modules/reference.mdx"),
+      new Request("http://localhost/_vf_modules/pages/reference.mdx"),
       { projectId: "module-admission-diagnostic", projectDir, adapter: denoAdapter, dev: false },
     );
     assertEquals(response.status, 500);

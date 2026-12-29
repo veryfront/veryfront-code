@@ -1633,7 +1633,7 @@ async function runBunInstaller(
     await Deno.mkdir(bin);
     await Deno.writeTextFile(
       `${root}/package/bin/bun`,
-      `#!/usr/bin/env bash\necho '${mode === "version" ? "9.9.9" : "1.3.6"}'\n`,
+      `#!/usr/bin/env bash\necho '${mode === "version" ? "9.9.9" : "1.4.0"}'\n`,
       { mode: 0o755 },
     );
     const packed = await new Deno.Command("bash", {
@@ -1651,7 +1651,7 @@ async function runBunInstaller(
     const digest = Array.from(hash).map((v) => v.toString(16).padStart(2, "0"))
       .join("");
     const script = (await bunInstallerScript()).replace(
-      "1f5df33674ab591d4fa96cb6cd6f94ada36bb4e5ba8090958b8e63a8d8e997bb",
+      "1e812bd440362ae0a7f99f340a4d1202a1ed6c8e97553c820ffbb6445e576a65",
       digest,
     );
     await Deno.writeTextFile(`${root}/install.sh`, script);
@@ -1664,7 +1664,7 @@ async function runBunInstaller(
       `${bin}/curl`,
       `#!/usr/bin/env bash
 set -eu
-case "$*" in *https://registry.npmjs.org/@oven/bun-linux-x64/-/bun-linux-x64-1.3.6.tgz*) ;; *) exit 99 ;; esac
+case "$*" in *https://registry.npmjs.org/@oven/bun-linux-x64/-/bun-linux-x64-1.4.0.tgz*) ;; *) exit 99 ;; esac
 ${mode === "transport" ? "exit 22" : ""}
 while [ "$1" != --output ]; do shift; done
 ${
@@ -1692,7 +1692,7 @@ exec bash '${root}/install.sh'
     let exposed = false;
     try {
       exposed = (await Deno.readTextFile(`${root}/github-path`)).includes(
-        "veryfront-bun-1.3.6",
+        "veryfront-bun-1.4.0",
       );
     } catch (error) {
       if (!(error instanceof Deno.errors.NotFound)) throw error;
@@ -1733,7 +1733,7 @@ describe("official Bun npm bootstrap", () => {
     assertStringIncludes(action, "--retry 2");
     assertStringIncludes(
       action,
-      "1f5df33674ab591d4fa96cb6cd6f94ada36bb4e5ba8090958b8e63a8d8e997bb",
+      "1e812bd440362ae0a7f99f340a4d1202a1ed6c8e97553c820ffbb6445e576a65",
     );
     assertEquals(action.includes("npm install"), false);
   });

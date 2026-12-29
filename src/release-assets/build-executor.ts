@@ -58,15 +58,9 @@ import {
   findStaticImportFromSpans,
   findStaticSideEffectImportSpans,
 } from "#veryfront/transforms/mdx/esm-module-loader/utils/source-spans.ts";
-import {
-  parseEsmShSpecifier,
-  resolveEsmShThroughImportMap,
-} from "#veryfront/transforms/shared/esm-sh-import-map.ts";
+import { parseEsmShSpecifier } from "#veryfront/transforms/shared/esm-sh-import-map.ts";
 import { isRuntimeImportMapSpecifier } from "#veryfront/transforms/import-rewriter/strategies/import-map-strategy.ts";
-import {
-  extractDependencyPinningPathKey,
-  isEsmShUrl,
-} from "#veryfront/transforms/import-rewriter/url-builder.ts";
+import { isEsmShUrl } from "#veryfront/transforms/import-rewriter/url-builder.ts";
 import { tryResolve } from "#veryfront/extensions/contracts.ts";
 import type { CodeParser } from "#veryfront/extensions/parser/code-parser.ts";
 import { ensureDefaultParserContracts } from "#veryfront/extensions/parser/defaults.ts";
@@ -110,6 +104,22 @@ import {
   routeForPage,
 } from "./route-path.ts";
 export { routeForPage } from "./route-path.ts";
+import {
+  BROWSER_MODULE_DIRS,
+  BROWSER_MODULE_EXTENSIONS,
+  canonicalizeExternalProjectImportAliasTarget,
+  isTraversableServerModule,
+  normalizeLogicalPath,
+  normalizeProjectSpecifier,
+  normalizeReleaseModuleSpecifier,
+  type ProjectImportAliasResolution,
+  readReleaseProjectImportAliases,
+  resolveKnownModulePath,
+  resolveKnownModulePathWithExtensions,
+  resolveKnownServerModulePath,
+  resolveProjectImportAlias,
+  SERVER_MODULE_EXTENSIONS,
+} from "./project-imports.ts";
 import { hasControlCharacters } from "./string-validation.ts";
 import {
   parseReleaseAssetManifest,
@@ -122,12 +132,8 @@ import type { CompileProjectCssResult } from "./css-compile.ts";
 import { materializeReleaseDependencyGraph } from "./dependency-artifact-graph.ts";
 import { createProjectDiscoveryConfig } from "#veryfront/discovery/project-discovery-config.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
-import { mergeImportMaps } from "#veryfront/modules/import-map/index.ts";
-import {
-  isFrameworkOwnedImportMapSpecifier,
-  normalizeImportMapForRuntime,
-} from "#veryfront/modules/import-map/loader.ts";
 import { classifyBrowserModuleSourcePath } from "#veryfront/modules/server/browser-module-admission.ts";
+import { collectBrowserModules } from "#veryfront/modules/server/browser-modules.ts";
 import {
   describeBrowserModuleBoundaryViolation,
   inspectBrowserModuleBoundary,
@@ -140,30 +146,13 @@ import {
   isParserSourceDiagnostic,
 } from "#veryfront/transforms/shared/source-diagnostics.ts";
 import { splitSpecifierSuffix } from "#veryfront/transforms/shared/specifier-suffix.ts";
-import { snapshotImportMap } from "#veryfront/transforms/pipeline/cache-identity.ts";
 import { parseBarePackageSpecifier } from "#veryfront/transforms/shared/package-specifier.ts";
 import { isServerOnlyPackage } from "#veryfront/transforms/shared/server-only-packages.ts";
 import { PLATFORM_SCRIPT_ORIGINS } from "#veryfront/security/http/platform-asset-origins.ts";
 
 const logger = serverLogger.component("release-asset-build");
 
-/** Browser module source extensions eligible for transform. */
-const BROWSER_MODULE_EXTENSIONS = [".tsx", ".ts", ".jsx", ".js", ".mdx"];
-/** Runtime-loadable extensions eligible for server-only import traversal. */
-const SERVER_MODULE_EXTENSIONS = [
-  ".json",
-  ".tsx",
-  ".ts",
-  ".jsx",
-  ".js",
-  ".mjs",
-  ".mdx",
-  ".md",
-];
 const TOOL_MODULE_EXTENSIONS = [...SERVER_MODULE_EXTENSIONS, ".mts", ".cts", ".cjs"];
-/** Directories used as browser graph entry seeds. Imports may reach any project directory. */
-const BROWSER_MODULE_DIRS = ["components/", "layouts/", "lib/", "src/"];
-const PROJECT_IMPORT_ROOTS = ["app/", "pages/", ...BROWSER_MODULE_DIRS];
 const FRAMEWORK_MODULE_URL_PREFIX = "/_vf_modules/_veryfront/";
 const REACT_IMPORT_MAP_DEPENDENCIES = [
   "react",
@@ -573,20 +562,16 @@ function isTransformableBrowserModule(path: string): boolean {
   return true;
 }
 
-/** True when authored source can be traversed without publishing it to the browser. */
-function isTraversableServerModule(
-  path: string,
-  extensions: readonly string[] = SERVER_MODULE_EXTENSIONS,
-): boolean {
-  if (!extensions.some((ext) => path.endsWith(ext))) return false;
-  return !/\.d\.(?:ts|mts|cts)$/.test(path);
-}
-
 /** True when a logical path should seed the browser module graph. */
-function isBrowserModule(path: string, directories: ReleaseRouterDirectories): boolean {
+function isBrowserModule(
+  path: string,
+  directories: ReleaseRouterDirectories,
+  rscEnabled: boolean,
+): boolean {
   if (!isTransformableBrowserModule(path)) return false;
   if (routeForConfiguredPage(path, directories) !== null) return true;
   return isConfiguredAppRouterLayout(path, directories) ||
+    isConfiguredAppRouterReservedComponent(path, directories, rscEnabled) ||
     BROWSER_MODULE_DIRS.some((dir) => path.startsWith(dir));
 }
 
@@ -598,6 +583,22 @@ function isConfiguredAppRouterLayout(path: string, directories: ReleaseRouterDir
   const fileName = segments.pop();
   if (!fileName || !/^layout\.(tsx|ts|jsx|mdx|js)$/.test(fileName)) return false;
   return !segments.some((segment) => segment.startsWith("@") || segment.startsWith("_"));
+}
+
+/** Components the renderer loads by convention rather than a page import. */
+function isConfiguredAppRouterReservedComponent(
+  path: string,
+  directories: ReleaseRouterDirectories,
+  rscEnabled = true,
+): boolean {
+  const appPath = configuredRoutePath(path, directories, "app");
+  if (!appPath?.startsWith("app/")) return false;
+  const segments = appPath.slice("app/".length).split("/");
+  const fileName = segments.pop();
+  // Non-RSC hydration loads only the error fallback by convention.
+  const convention = rscEnabled ? /^(error|loading|not-found)\.(tsx|jsx)$/ : /^error\.(tsx|jsx)$/;
+  return !!fileName && convention.test(fileName) &&
+    !segments.some((segment) => segment.startsWith("@") || segment.startsWith("_"));
 }
 
 function isConfiguredAppRouterModule(
@@ -658,128 +659,9 @@ function releaseRouterDirectories(config: VeryfrontConfig): ReleaseRouterDirecto
   };
 }
 
-function resolveKnownModulePathWithExtensions(
-  path: string,
-  knownPaths: Set<string>,
-  extensions: readonly string[],
-): string | null {
-  const normalized = normalizeLogicalPath(
-    path
-      .replace(/^\/?_vf_modules\//, "")
-      .replace(/^\/+/, "")
-      .replace(/[?#].*$/s, ""),
-  );
-  if (!normalized) return null;
-
-  if (normalized.startsWith("_veryfront/")) return null;
-  if (knownPaths.has(normalized)) return normalized;
-
-  const existingExtension = extensions.find((ext) => normalized.endsWith(ext));
-  const withoutExt = existingExtension
-    ? normalized.slice(0, -existingExtension.length)
-    : normalized;
-  const fallbackExtensions = existingExtension !== undefined && existingExtension !== ".json"
-    ? extensions.filter((ext) => ext !== ".json")
-    : extensions;
-  for (const ext of fallbackExtensions) {
-    const candidate = `${withoutExt}${ext}`;
-    if (knownPaths.has(candidate)) return candidate;
-  }
-  for (const ext of fallbackExtensions) {
-    const candidate = `${withoutExt}/index${ext}`;
-    if (knownPaths.has(candidate)) return candidate;
-  }
-
-  return null;
-}
-
-function resolveKnownModulePath(path: string, knownPaths: Set<string>): string | null {
-  return resolveKnownModulePathWithExtensions(path, knownPaths, BROWSER_MODULE_EXTENSIONS);
-}
-
-function resolveKnownServerModulePath(
-  path: string,
-  knownPaths: Set<string>,
-  extensions: readonly string[] = SERVER_MODULE_EXTENSIONS,
-): string | null {
-  const resolved = resolveKnownModulePathWithExtensions(path, knownPaths, extensions);
-  return resolved && isTraversableServerModule(resolved, extensions) ? resolved : null;
-}
-
 function resolveKnownStylesheetPath(path: string, knownPaths: Set<string>): string | null {
   const resolved = resolveKnownModulePathWithExtensions(path, knownPaths, [".css"]);
   return resolved?.endsWith(".css") ? resolved : null;
-}
-
-function normalizeLogicalPath(path: string): string | null {
-  if (path.includes("\\") || hasControlCharacters(path)) return null;
-  const parts: string[] = [];
-  for (const part of path.split("/")) {
-    if (!part || part === ".") continue;
-    if (part === "..") {
-      if (parts.length === 0) return null;
-      parts.pop();
-      continue;
-    }
-    parts.push(part);
-  }
-  return parts.length > 0 ? parts.join("/") : null;
-}
-
-function normalizeReleaseModuleSpecifier(specifier: string): string | null {
-  const { path } = splitSpecifierSuffix(specifier);
-  let pathname = path;
-  if (/^https?:\/\//i.test(path) || path.startsWith("//")) {
-    try {
-      const absolute = new URL(path, "https://veryfront.invalid");
-      if (
-        (absolute.protocol !== "http:" && absolute.protocol !== "https:") ||
-        absolute.username !== "" ||
-        absolute.password !== ""
-      ) {
-        return specifier;
-      }
-      pathname = absolute.pathname;
-    } catch {
-      return specifier;
-    }
-  }
-
-  const extracted = extractDependencyPinningPathKey(pathname);
-  if (extracted.malformed) return null;
-  return extracted.found ? extracted.pathname : specifier;
-}
-
-function normalizeProjectSpecifier(specifier: string, logicalPath: string): string | null {
-  const normalizedSpecifier = normalizeReleaseModuleSpecifier(specifier);
-  if (normalizedSpecifier === null) return null;
-  if (
-    normalizedSpecifier.startsWith("//") ||
-    /^[A-Za-z][A-Za-z0-9+.-]*:/.test(normalizedSpecifier) ||
-    normalizedSpecifier.startsWith("#")
-  ) {
-    return null;
-  }
-
-  if (normalizedSpecifier.startsWith("/_vf_modules/_veryfront/")) return null;
-  if (normalizedSpecifier.startsWith("/_vf_modules/")) return normalizedSpecifier;
-  if (normalizedSpecifier.startsWith("_veryfront/")) return null;
-  if (normalizedSpecifier.startsWith("@/")) return normalizedSpecifier.slice(2);
-
-  if (normalizedSpecifier.startsWith("./") || normalizedSpecifier.startsWith("../")) {
-    const dir = logicalPath.includes("/")
-      ? logicalPath.slice(0, logicalPath.lastIndexOf("/"))
-      : ".";
-    return `${dir}/${normalizedSpecifier}`;
-  }
-
-  if (normalizedSpecifier.startsWith("/")) return normalizedSpecifier;
-
-  if (PROJECT_IMPORT_ROOTS.some((dir) => normalizedSpecifier.startsWith(dir))) {
-    return normalizedSpecifier;
-  }
-
-  return null;
 }
 
 function isJsonDataUrlSpecifier(specifier: string): boolean {
@@ -1294,27 +1176,6 @@ async function validateReleaseTools(
   }
 }
 
-interface ProjectImportAliasResolution {
-  readonly matched: boolean;
-  readonly path?: string | null;
-  readonly external?: string;
-}
-
-/**
- * External alias targets reach browser finalization verbatim, and
- * assertFinalModuleImports accepts only parseable absolute URLs. A
- * protocol-relative target such as `//cdn.example/sdk.js` is valid at
- * runtime because the canonical resolver upgrades it to an absolute URL
- * (canonicalizeHttpSpecifier in src/transforms/esm/specifier-resolver.ts).
- * A release asset has no plaintext dev module-server base to inherit a
- * scheme from, so remote executable code always canonicalizes to https --
- * the same scheme the runtime enforces for any host other than a local dev
- * origin.
- */
-function canonicalizeExternalProjectImportAliasTarget(mapped: string): string {
-  return mapped.startsWith("//") ? `https:${mapped}` : mapped;
-}
-
 function serverOnlyBrowserProjectImportAliasTarget(
   mapped: string,
   serverExternalPackages?: readonly string[],
@@ -1361,180 +1222,6 @@ function canonicalizeBrowserProjectImportAliasTarget(
     }
   }
   return resolved;
-}
-
-function isExternalProjectImportAliasTarget(mapped: string): boolean {
-  if (mapped.startsWith("//") || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(mapped)) return true;
-  if (
-    mapped.startsWith("./") || mapped.startsWith("../") ||
-    mapped.startsWith("/") || mapped.startsWith("@/") ||
-    PROJECT_IMPORT_ROOTS.some((directory) => mapped.startsWith(directory))
-  ) {
-    return false;
-  }
-  return true;
-}
-
-function selectProjectImportAliasKey(
-  specifier: string,
-  aliases: ReadonlyMap<string, string>,
-  key: string | undefined,
-): { key: string | undefined; suffix: string } {
-  let suffix = "";
-  if (
-    key === undefined &&
-    (specifier.endsWith(".js") || specifier.endsWith(".mjs") || specifier.endsWith(".cjs"))
-  ) {
-    const base = specifier.replace(/\.[mc]?js$/, "");
-    if (aliases.has(base)) key = base;
-  }
-  if (key === undefined) {
-    for (
-      let separator = specifier.indexOf("/");
-      separator >= 0;
-      separator = specifier.indexOf("/", separator + 1)
-    ) {
-      const candidate = specifier.slice(0, separator + 1);
-      if (aliases.has(candidate)) key = candidate;
-    }
-    if (key !== undefined) suffix = specifier.slice(key.length);
-  }
-  return { key, suffix };
-}
-
-function resolveProjectImportAlias(
-  specifier: string,
-  aliases: ReadonlyMap<string, string>,
-  knownPaths: Set<string>,
-  resolveKnownPath: (path: string, knownPaths: Set<string>) => string | null =
-    resolveKnownServerModulePath,
-  seenKeys: Set<string> = new Set(),
-): ProjectImportAliasResolution {
-  if (!isRuntimeImportMapSpecifier(specifier)) {
-    return { matched: false, path: null };
-  }
-  let key = aliases.has(specifier) ? specifier : undefined;
-  let suffix = "";
-  if (key === undefined && isEsmShUrl(specifier)) {
-    const esmShMapping = resolveEsmShThroughImportMap(
-      specifier,
-      undefined,
-      Object.fromEntries(aliases),
-    );
-    if (esmShMapping !== null) {
-      if (
-        !aliases.has(esmShMapping) && !esmShMapping.startsWith("#") &&
-        !/^file:/i.test(esmShMapping) &&
-        isExternalProjectImportAliasTarget(esmShMapping)
-      ) {
-        return {
-          matched: true,
-          external: canonicalizeExternalProjectImportAliasTarget(esmShMapping),
-        };
-      }
-      return resolveProjectImportAliasTarget(
-        specifier,
-        esmShMapping,
-        aliases,
-        knownPaths,
-        resolveKnownPath,
-        seenKeys,
-      );
-    }
-  }
-  const selected = selectProjectImportAliasKey(specifier, aliases, key);
-  key = selected.key;
-  suffix = selected.suffix;
-  if (key === undefined) return { matched: false, path: null };
-  if (seenKeys.has(key)) return { matched: true, path: null };
-  seenKeys.add(key);
-
-  const mapped = aliases.get(key)! + suffix;
-  return resolveProjectImportAliasTarget(
-    specifier,
-    mapped,
-    aliases,
-    knownPaths,
-    resolveKnownPath,
-    seenKeys,
-  );
-}
-
-function resolveProjectImportAliasTarget(
-  specifier: string,
-  mapped: string,
-  aliases: ReadonlyMap<string, string>,
-  knownPaths: Set<string>,
-  resolveKnownPath: (path: string, knownPaths: Set<string>) => string | null,
-  seenKeys: Set<string>,
-): ProjectImportAliasResolution {
-  const nested = resolveProjectImportAlias(
-    mapped,
-    aliases,
-    knownPaths,
-    resolveKnownPath,
-    seenKeys,
-  );
-  if (nested.matched) {
-    return specifier.startsWith("@/") && nested.external !== undefined
-      ? { matched: false, path: null }
-      : nested;
-  }
-  if (mapped.startsWith("#")) return { matched: true, path: null };
-  if (/^file:/i.test(mapped)) return { matched: true, path: null };
-  if (mapped.startsWith("/_vf_modules/") || mapped.startsWith("_vf_modules/")) {
-    return { matched: true, path: resolveKnownPath(mapped, knownPaths) };
-  }
-  if (mapped.startsWith("@/")) {
-    return { matched: true, path: resolveKnownPath(mapped.slice(2), knownPaths) };
-  }
-  if (isExternalProjectImportAliasTarget(mapped)) {
-    if (specifier.startsWith("@/")) return { matched: false, path: null };
-    return { matched: true, external: canonicalizeExternalProjectImportAliasTarget(mapped) };
-  }
-  return { matched: true, path: null };
-}
-
-function readReleaseProjectImportAliases(
-  sourceByPath: ReadonlyMap<string, string>,
-  config: VeryfrontConfig,
-): ReadonlyMap<string, string> {
-  const source = sourceByPath.get("deno.json");
-  const denoImports: Record<string, string> = {};
-  if (source !== undefined) {
-    try {
-      const parsed = JSON.parse(source) as unknown;
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        const imports = (parsed as { imports?: unknown }).imports;
-        const scopes = (parsed as { scopes?: unknown }).scopes;
-        if (imports !== undefined || scopes !== undefined) {
-          const snapshot = snapshotImportMap({
-            imports: imports ?? {},
-            scopes: scopes ?? {},
-          });
-          Object.assign(denoImports, snapshot.imports ?? {});
-        }
-      }
-    } catch {
-      // Optional malformed Deno maps do not override validated config aliases.
-    }
-  }
-  // A project can also declare aliases in veryfront.config.ts under
-  // resolve.importMap.imports. loadImportMap merges deno.json first and the
-  // config map last at serve time, so the release traversal mirrors that
-  // order: a config mapping overrides the deno.json one for the same key.
-  const merged = mergeImportMaps(
-    { imports: denoImports },
-    config.resolve?.importMap ?? {},
-  );
-  const normalized = normalizeImportMapForRuntime(merged);
-  const aliases = new Map<string, string>();
-  for (const [key, value] of Object.entries(normalized.imports ?? {})) {
-    if (typeof value === "string" && !isFrameworkOwnedImportMapSpecifier(key)) {
-      aliases.set(key, value);
-    }
-  }
-  return aliases;
 }
 
 async function rewriteExternalProjectImportAliases(
@@ -3572,6 +3259,19 @@ function validateReleaseSourceFiles(files: unknown[]): Map<string, string> {
   return sourceByPath;
 }
 
+/** Collect the start paths and everything that leads on from them. */
+function collectReachable(
+  start: readonly string[],
+  next: (path: string) => readonly string[],
+): Set<string> {
+  const reached = new Set(start);
+  // A set also visits what is added while it is read.
+  for (const path of reached) {
+    for (const target of next(path)) reached.add(target);
+  }
+  return reached;
+}
+
 async function runBuildInner(
   input: ReleaseAssetBuildInput,
   tempDir: string,
@@ -3716,7 +3416,8 @@ async function runBuildInner(
     const pagesRouterEntry = routeForConfiguredPage(logicalPath, routeDirectories) !== null &&
       !isConfiguredAppRouterModule(logicalPath, routeDirectories);
     const nonRscAppRouterEntry = !releaseRscEnabled &&
-      isConfiguredAppRouterBrowserEntry(logicalPath, routeDirectories);
+      (isConfiguredAppRouterBrowserEntry(logicalPath, routeDirectories) ||
+        isConfiguredAppRouterReservedComponent(logicalPath, routeDirectories, false));
     if ((pagesRouterEntry || nonRscAppRouterEntry) && hasServerDirective) {
       pushGap(moduleGaps, `module-boundary-failed:${logicalPath}`);
       logger.warn("Browser module boundary rejected during release asset build", {
@@ -3943,10 +3644,12 @@ async function runBuildInner(
     // Route assembly selects the graph per edge after finalization, so a failed
     // browser publication cannot break an otherwise valid server-only path.
     transformedModules.set(logicalPath, { logicalPath, code, unvendoredCode });
+    browserModuleImports.set(logicalPath, [...imports.values()]);
     return [...imports.values()];
   }
 
   const serverModuleImports = new Map<string, readonly string[]>();
+  const browserModuleImports = new Map<string, readonly string[]>();
   // Logical paths outside the seeded browser locations that a server-module
   // edge reached. They default to server modules wherever they live on disk,
   // unless a client boundary also imports them.
@@ -3957,8 +3660,16 @@ async function runBuildInner(
   const clientTrustedPaths = new Set<string>();
   const moduleQueue: string[] = [];
   const queuedModules = new Set<string>();
+  const browserModules = await collectBrowserModules({
+    sources: { paths: knownPaths, read: (path) => Promise.resolve(sourceByPath.get(path)!) },
+    config: releaseConfig,
+    rscEnabled: releaseRscEnabled,
+  });
+  if (!browserModules.complete || browserModules.provisional) {
+    throw new Error("Release browser modules could not be listed");
+  }
   const browserSeeds = [...sourceByPath.keys()].filter((logicalPath) =>
-    isBrowserModule(logicalPath, routeDirectories)
+    isBrowserModule(logicalPath, routeDirectories, releaseRscEnabled)
   );
   const seedRank = (logicalPath: string): number => {
     const source = sourceByPath.get(logicalPath) ?? "";
@@ -3982,7 +3693,8 @@ async function runBuildInner(
     const pagesRouterEntry = routeForConfiguredPage(logicalPath, routeDirectories) !== null &&
       !isConfiguredAppRouterModule(logicalPath, routeDirectories);
     const nonRscAppRouterEntry = !releaseRscEnabled &&
-      isConfiguredAppRouterBrowserEntry(logicalPath, routeDirectories);
+      (isConfiguredAppRouterBrowserEntry(logicalPath, routeDirectories) ||
+        isConfiguredAppRouterReservedComponent(logicalPath, routeDirectories, false));
     if (pagesRouterEntry || nonRscAppRouterEntry) {
       clientTrustedPaths.add(logicalPath);
     }
@@ -4013,6 +3725,23 @@ async function runBuildInner(
   await drainModuleQueue();
   for (const logicalPath of browserSeeds) enqueueModule(logicalPath);
   await drainModuleQueue();
+
+  // Every file takes part in telling server code from browser code. After that, only
+  // what pages load stays. App Router entries can stay on the server, but their
+  // imports lead to the client components that a page loads.
+  const reachedModules = collectReachable(
+    [...browserSeeds, ...transformedModules.keys()].filter((logicalPath) =>
+      browserModules.paths.has(logicalPath) ||
+      isConfiguredAppRouterBrowserEntry(logicalPath, routeDirectories)
+    ),
+    (logicalPath) => [
+      ...(serverModuleImports.get(logicalPath) ?? []),
+      ...(browserModuleImports.get(logicalPath) ?? []),
+    ],
+  );
+  for (const logicalPath of transformedModules.keys()) {
+    if (!reachedModules.has(logicalPath)) transformedModules.delete(logicalPath);
+  }
 
   if (typeof vendorHttpImports === "function") {
     try {

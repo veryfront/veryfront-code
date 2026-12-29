@@ -793,7 +793,10 @@ describe("integration discovery output", () => {
         const emptyMessage = subcommand === "list" ? "No integrations found." : "No tools found.";
         const textRows = empty ? [emptyMessage] : [
           `${first.name} - ${first.description}${subcommand === "tools" ? " [unknown]" : ""}`,
-          `another${subcommand === "tools" ? " [unknown]" : ""}`,
+          subcommand === "list"
+            ? "slack (communication) - Team chat"
+            : "slack - Team chat [unknown]",
+          subcommand === "list" ? "another (dev tools)" : "another [unknown]",
           `github__write - Change data${subcommand === "tools" ? " [write]" : ""}`,
           `github__write_empty${subcommand === "tools" ? " [write]" : ""}`,
           "github__read - Read data",
@@ -801,7 +804,17 @@ describe("integration discovery output", () => {
           `control [2Jname - A [2J description here${subcommand === "tools" ? " [unknown]" : ""}`,
         ];
         it(`renders ${subcommand} rows (json=${json}, empty=${empty})`, async () => {
-          const rows = empty ? [] : [first, { ...first, name: "another", description: "" }, {
+          const rows = empty ? [] : [{ ...first, category: null }, {
+            ...first,
+            name: "slack",
+            description: "Team chat",
+            category: "communication",
+          }, {
+            ...first,
+            name: "another",
+            description: "",
+            category: " dev\n\x07tools ",
+          }, {
             ...first,
             name: "github__write",
             description: "Change data",
@@ -817,6 +830,7 @@ describe("integration discovery output", () => {
             ...first,
             name: "multiline",
             description: " A short\n description\t here ",
+            category: " \t\n ",
           }, {
             ...first,
             name: "control\x1b[2Jname",
@@ -939,9 +953,26 @@ describe("integration discovery output", () => {
 });
 
 describe("integration get output", () => {
+  const cases = [
+    {
+      minimal: false,
+      slug: "my-app",
+      hint: "Tools: 2. Run veryfront integration tools github --project my-app to list tools.",
+    },
+    {
+      minimal: false,
+      slug: "../my-app",
+      hint: "Tools: 2. Run veryfront integration tools github to list tools.",
+    },
+    {
+      minimal: true,
+      slug: undefined,
+      hint: "Tools: 0. Run veryfront integration tools github to list tools.",
+    },
+  ];
   for (const json of [false, true]) {
-    for (const minimal of [false, true]) {
-      it(`summarizes catalog details (json=${json}, minimal=${minimal})`, async () => {
+    for (const { minimal, slug, hint } of cases) {
+      it(`summarizes catalog details (json=${json}, slug=${slug})`, async () => {
         const details = minimal ? { name: "github", auth: {}, credential_requirement: {} } : {
           name: "github",
           description: " Browse\nrepositories\x07 ",
@@ -971,6 +1002,7 @@ describe("integration get output", () => {
               }),
             createClient: () =>
               Promise.resolve({
+                project: slug ? { slug } : undefined,
                 getIntegration: (target: string) => {
                   assertEquals(target, "github");
                   calls++;
@@ -979,16 +1011,14 @@ describe("integration get output", () => {
               } as unknown as IntegrationClient),
             registerSignals: () => () => {},
           });
-          const text = minimal
-            ? ["github", "Tools: 0. Run veryfront integration tools github to list tools."]
-            : [
-              "github - Browse repositories",
-              "Setup:",
-              "1. Create a token",
-              "2. Configure [2J access",
-              "Environment variables: GITHUB_TOKEN",
-              "Tools: 2. Run veryfront integration tools github to list tools.",
-            ];
+          const text = minimal ? ["github", hint] : [
+            "github - Browse repositories",
+            "Setup:",
+            "1. Create a token",
+            "2. Configure [2J access",
+            "Environment variables: GITHUB_TOKEN",
+            hint,
+          ];
           const expected = json
             ? [JSON.stringify({ success: true, command: "integration", data: details }, null, 2)]
             : text;
@@ -1245,6 +1275,146 @@ describe("integration tools kind filter", () => {
         VeryfrontError,
         "--kind is not supported",
       );
+    });
+  }
+});
+
+describe("integration connection status filter", () => {
+  it("explains when no connections match the status filter", async () => {
+    const output: string[] = [];
+    const prior = console.log;
+    console.log = (value) => output.push(String(value));
+    try {
+      await handleIntegrationCommand(
+        parseCliArgs(["integration", "connections", "github", "--status", "expired"]),
+        {
+          resolveConfig: () =>
+            Promise.resolve({
+              apiUrl: "https://api.example.test",
+              apiToken: "synthetic-token",
+              projectSlug: "explicit",
+            }),
+          createClient: () =>
+            Promise.resolve({
+              project: { slug: "explicit" },
+              listConnections: async function* () {},
+            } as unknown as IntegrationClient),
+          registerSignals: () => () => {},
+        },
+      );
+      assertEquals(output, ["No connections match --status expired."]);
+    } finally {
+      console.log = prior;
+    }
+  });
+  for (const json of [false, true]) {
+    it(`forwards the status list and prints the returned rows (json=${json})`, async () => {
+      const output: string[] = [];
+      const prior = console.log;
+      const rows = [{
+        id: "expired-id",
+        connection_generation_id: "expired-generation",
+        scope: "user",
+        status: "expired",
+      }];
+      console.log = (value) => output.push(String(value));
+      setJsonMode(json);
+      try {
+        await handleIntegrationCommand(
+          parseCliArgs([
+            "integration",
+            "connections",
+            "github",
+            "--status",
+            "expired,disconnected",
+          ]),
+          {
+            resolveConfig: () =>
+              Promise.resolve({
+                apiUrl: "https://api.example.test",
+                apiToken: "synthetic-token",
+                projectSlug: "explicit",
+              }),
+            createClient: () =>
+              Promise.resolve({
+                project: { slug: "explicit" },
+                listConnections: async function* (target: string, options: unknown) {
+                  assertEquals(target, "github");
+                  assertEquals(options, { status: "expired,disconnected" });
+                  yield* rows;
+                },
+              } as unknown as IntegrationClient),
+            registerSignals: () => () => {},
+          },
+        );
+        assertEquals(
+          output,
+          json
+            ? [
+              JSON.stringify(
+                { success: true, command: "integration", data: { connections: rows } },
+                null,
+                2,
+              ),
+            ]
+            : ["expired-id  user  expired  expired-generation"],
+        );
+      } finally {
+        console.log = prior;
+        setJsonMode(false);
+      }
+    });
+  }
+  for (const status of ["unknown", "expired,unknown", "", "expired,", ",connected"]) {
+    it(`rejects invalid status ${JSON.stringify(status)} before resolving config`, async () => {
+      let calls = 0;
+      const error = await assertRejects(() =>
+        handleIntegrationCommand(
+          parseCliArgs([
+            "integration",
+            "connections",
+            "github",
+            "--status",
+            status,
+          ]),
+          {
+            resolveConfig: () => {
+              calls++;
+              throw new Error("unexpected request");
+            },
+          },
+        )
+      );
+      assertInstanceOf(error, VeryfrontError);
+      assertEquals(error.slug, "invalid-argument");
+      assertEquals(calls, 0);
+    });
+  }
+  for (const subcommand of ["list", "get", "tools", "status", "connect", "call", "disconnect"]) {
+    it(`rejects --status on ${subcommand} before resolving config`, async () => {
+      let calls = 0;
+      const target = subcommand === "call" ? "github__get_current_user" : "github";
+      const error = await assertRejects(() =>
+        handleIntegrationCommand(
+          parseCliArgs([
+            "integration",
+            subcommand,
+            ...(subcommand === "list" ? [] : [target]),
+            "--status",
+            "expired",
+          ]),
+          {
+            resolveConfig: () => {
+              calls++;
+              throw new Error("unexpected request");
+            },
+          },
+        )
+      );
+      assertInstanceOf(error, VeryfrontError);
+      assertEquals(error.slug, "invalid-argument");
+      assertEquals(error.message.includes("not supported by this integration operation"), true);
+      assertEquals(calls, 0);
     });
   }
 });

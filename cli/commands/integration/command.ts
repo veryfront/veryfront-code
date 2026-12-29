@@ -26,6 +26,14 @@ const schema = defineSchema((v) =>
     argumentsJson: v.string().optional(),
     argumentsFile: v.string().optional(),
     search: v.string().optional(),
+    status: v.string().regex(
+      /^(connected|expired|disconnected)(,(connected|expired|disconnected))*$/,
+      "--status must be a comma-separated list of connected, expired or disconnected.",
+    ).optional(),
+    category: v.string().regex(
+      /^[a-z0-9-]+$/,
+      "--category accepts only lowercase letters, digits and hyphens.",
+    ).optional(),
     kind: v.enum(["read", "write"]).optional(),
     toolName: v.string().min(1).optional(),
     noBrowser: v.boolean().default(false),
@@ -45,6 +53,8 @@ export const parseIntegrationArgs = createArgParser(lazySchema(schema), {
   argumentsJson: { keys: ["args"], type: "string" },
   argumentsFile: { keys: ["args-file"], type: "string" },
   search: { keys: ["search"], type: "string" },
+  status: { keys: ["status"], type: "string" },
+  category: { keys: ["category"], type: "string" },
   kind: { keys: ["kind"], type: "string" },
   toolName: { keys: ["tool"], type: "string" },
   noBrowser: { keys: ["no-browser"], type: "boolean" },
@@ -95,14 +105,17 @@ export function requireDisconnectConnectionId(options: IntegrationCommandOptions
   return options.connectionId;
 }
 
-/** The `connect` command for the project the client resolved, by slug, never by local path. */
+/** Only include a resolved project slug in copyable commands, never a local path. */
+export function projectFlag(slug: string | undefined): string {
+  return slug && /^[a-z0-9][a-z0-9-]*$/.test(slug) ? ` --project ${slug}` : "";
+}
+
 export function connectCommand(
   client: IntegrationClient,
   target: string,
   scope: "user" | "project" = "user",
 ): string {
-  const slug = client.project?.slug;
-  const selection = slug && /^[a-z0-9][a-z0-9-]*$/.test(slug) ? ` --project ${slug}` : "";
+  const selection = projectFlag(client.project?.slug);
   return `veryfront integration connect ${target}${selection}${
     scope === "project" ? " --scope project" : ""
   }`;
@@ -221,7 +234,7 @@ export async function runIntegrationOperation(
   if (options.subcommand === "list") {
     return {
       integrations: await collectIntegrationRows(
-        client.listIntegrations({ search: options.search }),
+        client.listIntegrations({ search: options.search, category: options.category }),
       ),
     };
   }
@@ -232,7 +245,12 @@ export async function runIntegrationOperation(
     case "disconnect":
       return client.deleteConnection(target, requireDisconnectConnectionId(options), options.scope);
     case "connections":
-      return { connections: await collectIntegrationRows(client.listConnections(target)) };
+      return {
+        connections: await collectIntegrationRows(client.listConnections(
+          target,
+          options.status !== undefined ? { status: options.status } : {},
+        )),
+      };
     case "tools": {
       const tools = await collectIntegrationRows(
         client.listTools(target, { name: options.search }),

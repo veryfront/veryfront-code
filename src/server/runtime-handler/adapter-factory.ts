@@ -30,6 +30,7 @@ import {
   isConfigOptionalControlPlaneRunRequest,
   isControlPlaneRuntimeCapabilitiesRequest,
 } from "#veryfront/channels/control-plane.ts";
+import { isProjectRunExecutionRoute } from "#veryfront/channels/control-plane-routes.ts";
 import { buildConfigCacheKey } from "#veryfront/cache/keys.ts";
 import { isWithinDirectory, joinPath } from "#veryfront/utils/path-utils.ts";
 import { timeAsync } from "./request-lifecycle.ts";
@@ -658,6 +659,12 @@ export async function resolveAdapter(
                   // config-bound marker.
                   environmentName: hosted.sourceContext.environmentName ??
                     opts.environmentName ?? null,
+                  ...(isProjectRunExecutionRoute(
+                      opts.req.method,
+                      opts.pathname ?? new URL(opts.req.url).pathname,
+                    )
+                    ? { singleUseCredential: true }
+                    : {}),
                 },
               );
             } finally {

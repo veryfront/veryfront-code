@@ -190,6 +190,49 @@ Veryfront temporarily supports legacy imports that add or remove the leading
 Veryfront logs a deprecation warning with the project-root-relative replacement.
 Update the import to the suggested specifier before the fallback is removed.
 
+When a page completes a module address in code, such as
+`"/_vf_modules/lib/widgets/" + name + ".js"`, the matching files in that folder are
+public. This also applies when a constant of the file holds the folder. A folder that
+is written in a module address makes every file in it public, whatever the folder is
+called. Do not put server code in it. The folders `server`, `middleware` and `_private`
+work only when they are written in the address itself. On published sites, `name` can
+contain a `/` only if the code of the page writes it as a whole string, such as
+`"tabs/main"`. Server components and data functions can use a whole address or a fixed
+folder.
+
+A folder that a call or a component passes works only for file names that the code
+writes out, as in `getUrl("lib/widgets", "chart")`. For any other name, write the folder
+in the address. A preview can still load such a file when the published site does not:
+
+```tsx
+// Only for names in the code, such as <Widget dir="lib/widgets" name="chart" />
+const Widget = ({ dir, name }) => <script type="module" src={`/_vf_modules/${dir}/${name}.js`} />;
+
+// For every name
+const Widget = ({ name }) => <script type="module" src={`/_vf_modules/lib/widgets/${name}.js`} />;
+```
+
+Keep files that only an address names in `components/`, `layouts/`, `lib/` or `src/`.
+Published sites include files from other folders only when a page imports them.
+
+When a data function chooses the file, write the folder in the address of the page
+and return only the name:
+
+```tsx
+export async function getServerData() {
+  return { props: { name: "chart" } };
+}
+
+export default function Page({ name }: { name: string }) {
+  return <script type="module" src={`/_vf_modules/lib/widgets/${name}.js`} />;
+}
+```
+
+An address that takes its folder from the data function, such as
+`"/_vf_modules/" + path + ".js"`, is not completed. Without a fixed folder, keep the
+list of paths in the browser code of the page and return the key. Every file that such
+a list names is public, also when the page shows only some of them.
+
 ## Generated directories
 
 These directories hold derived output only, so deleting them is safe: the next

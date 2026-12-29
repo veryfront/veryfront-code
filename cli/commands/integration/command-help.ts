@@ -40,7 +40,12 @@ export const integrationHelp: CommandHelp = {
       description:
         "Read a JSON object from a UTF-8 file or - for stdin. Use only with call, without --args.",
     },
+    {
+      flag: "--status <list>",
+      description: "Connections only: connected, expired or disconnected, comma-separated",
+    },
     { flag: "--search <text>", description: "Catalog search or tool-name filter" },
+    { flag: "--category <name>", description: "Filter list results by one catalog category" },
     {
       flag: "--kind <read|write>",
       description:
@@ -62,9 +67,11 @@ export const integrationHelp: CommandHelp = {
   ],
   examples: [
     "veryfront integration list --project my-app",
+    "veryfront integration list --category communication",
     "veryfront integration get github --project my-app --json",
     "veryfront integration connect github",
     "veryfront integration connections github --json",
+    "veryfront integration connections github --status expired,disconnected",
     "veryfront integration connections github --scope project",
     "veryfront integration disconnect github --connection 11111111-1111-4111-8111-111111111111",
     "veryfront integration tools github",
@@ -79,7 +86,8 @@ export const integrationHelp: CommandHelp = {
   notes: [
     "Connect prints the integration, scope, outcome and next command. OAuth --no-browser requires --json before a handoff is created.",
     "Get prints a summary with setup step titles, environment variable names and tool count. Use --json for full catalog details.",
-    "List and tools print one line per result. Tools marked [write] change data; [unknown] means classification is unavailable. Use --json for the complete structured response.",
+    "List and tools print one line per result. List shows each available category in parentheses after the integration name.",
+    "Tools marked [write] change data. [unknown] means classification is unavailable. Use --json for the complete structured response.",
     "Requires an existing platform login or trusted API credential; this command does not launch a second platform login.",
     "Calls run once. No automatic tool replay or execution after connect.",
     "Connections print one line per ID, scope, status and connection_generation_id. Use --json for the complete connection rows.",

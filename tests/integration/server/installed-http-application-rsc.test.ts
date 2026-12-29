@@ -52,6 +52,11 @@ describe("installed HTTP application RSC surfaces", () => {
       `${projectDir}/app/Button.client.tsx`,
       '"use client"; export default function Button() { return <button>Installed client button</button>; }',
     );
+    await mkdir(`${projectDir}/app/moved`, { recursive: true });
+    await writeTextFile(
+      `${projectDir}/app/moved/page.tsx`,
+      'import { redirect } from "veryfront"; export default function Page() { throw redirect("/?from=moved"); }',
+    );
     runtime = await withEnv({ PROXY_MODE: "0" }, () =>
       createExecutorHttpApplicationRuntime({
         installation,
@@ -83,6 +88,18 @@ describe("installed HTTP application RSC surfaces", () => {
     const html = await response.text();
     assertStringIncludes(html, "Installed RSC page");
     assertStringIncludes(html, "Installed client button");
+  });
+
+  it("serves an empty redirect response when an App Router page redirects during render", async () => {
+    const response = await runtime.handle(
+      new Request(`${origin}/moved`, {
+        headers: { accept: "text/html" },
+        redirect: "manual",
+      }),
+    );
+    assertEquals(response.status, 302);
+    assertEquals(response.headers.get("location"), "/?from=moved");
+    assertEquals(await response.text(), "");
   });
 
   it("serves the RSC page bootstrap pointing to its render payload", async () => {

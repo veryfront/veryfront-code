@@ -120,6 +120,40 @@ describe("esm-module-loader/loader loadModuleESM", () => {
     );
   });
 
+  it("loads a project file imported without bindings by its alias", async () => {
+    const cacheDir = await makeTempDir({ prefix: "vf-mdx-side-effect-cache-" });
+    const projectDir = await makeTempDir({ prefix: "vf-mdx-side-effect-" });
+    const flag = `__vfSideEffect_${crypto.randomUUID().replaceAll("-", "")}`;
+    const globals = globalThis as Record<string, unknown>;
+    try {
+      await writeTextFile(
+        join(projectDir, "side.ts"),
+        `(globalThis as Record<string, unknown>).${flag} = true;\nexport {};\n`,
+      );
+      const mod = await runWithCacheDir(
+        cacheDir,
+        async () =>
+          loadModuleESM(`import "@/side.ts";\nexport default "SIDE_EFFECT_OK";`, {
+            moduleCache: new LRUCache({ maxEntries: 10 }),
+            adapter: await getLocalAdapter(),
+            projectId: `mdx-side-effect-${crypto.randomUUID()}`,
+            projectDir,
+            projectSlug: "side-effect",
+            contentSourceId: "release-1",
+            reactVersion: "19.1.1",
+            isLocalProject: true,
+          } as ESMLoaderContext),
+      );
+
+      assertEquals(mod.default as unknown, "SIDE_EFFECT_OK");
+      assertEquals(globals[flag], true, "the imported file must run");
+    } finally {
+      delete globals[flag];
+      await remove(cacheDir, { recursive: true }).catch(() => undefined);
+      await remove(projectDir, { recursive: true }).catch(() => undefined);
+    }
+  });
+
   it("reports a missing MDX import once and stops before evaluating the page", async () => {
     const errors: string[] = [];
     const unsubscribe = getErrorCollector().subscribe((error) => errors.push(error.message));

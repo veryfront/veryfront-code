@@ -11,7 +11,9 @@ import {
   createIntegrationClient,
   createIntegrationErrorContext,
   IntegrationApiError,
+  type IntegrationCatalogEntry,
   type IntegrationClientConnection,
+  type IntegrationClientTool,
   type IntegrationDetails,
   type IntegrationSelectedReadiness,
   MAX_REMOTE_INTEGRATION_TOOL_NAME_LENGTH,
@@ -30,6 +32,7 @@ import {
   connectCommand,
   INTEGRATION_SUBCOMMANDS,
   parseIntegrationArgs,
+  projectFlag,
   readIntegrationCallArguments,
   requireDisconnectConnectionId,
   requireIntegrationTarget,
@@ -77,7 +80,15 @@ async function toolListingMarkers(
   return markers;
 }
 
-function outputConnections(connections: IntegrationClientConnection[], command?: string): void {
+function outputConnections(
+  connections: IntegrationClientConnection[],
+  command?: string,
+  status?: string,
+): void {
+  if (connections.length === 0 && status !== undefined) {
+    console.log(`No connections match --status ${status}.`);
+    return;
+  }
   if (connections.length === 0 && command) {
     console.log(`No connections found. Run ${command} to connect.`);
     return;
@@ -106,7 +117,7 @@ function outputSetupSteps(guide: IntegrationDetails["setup_guide"] | undefined):
   }
 }
 
-function outputIntegrationDetails(details: IntegrationDetails): void {
+function outputIntegrationDetails(details: IntegrationDetails, slug: string | undefined): void {
   const name = line(details.name);
   const description = typeof details.description === "string" ? line(details.description) : "";
   console.log(description ? `${name} - ${description}` : name);
@@ -121,7 +132,8 @@ function outputIntegrationDetails(details: IntegrationDetails): void {
     if (names.length) console.log(`Environment variables: ${names.join(", ")}`);
   }
   const count = Array.isArray(details.tools) ? details.tools.length : 0;
-  console.log(`Tools: ${count}. Run veryfront integration tools ${name} to list tools.`);
+  const project = projectFlag(slug);
+  console.log(`Tools: ${count}. Run veryfront integration tools ${name}${project} to list tools.`);
 }
 
 interface StatusOutput {
@@ -228,6 +240,8 @@ export async function handleIntegrationCommand(
   allowed(options.argumentsJson !== undefined, ["call"], "--args");
   allowed(options.argumentsFile !== undefined, ["call"], "--args-file");
   allowed(options.search !== undefined, ["list", "tools"], "--search");
+  allowed(options.status !== undefined, ["connections"], "--status");
+  allowed(options.category !== undefined, ["list"], "--category");
   allowed(options.kind !== undefined, ["tools"], "--kind");
   allowed(options.noBrowser || options.redirectUri !== undefined || args.timeout !== undefined, [
     "connect",
@@ -299,6 +313,7 @@ export async function handleIntegrationCommand(
         outputConnections(
           rows,
           connectCommand(client, requireIntegrationTarget(options), options.scope),
+          options.status,
         );
       }
       return;
@@ -338,8 +353,7 @@ export async function handleIntegrationCommand(
       console.log(
         `${target} (${options.scope}): ${messages[status] ?? "connection not confirmed"}`,
       );
-      const slug = client.project?.slug;
-      const project = slug && /^[a-z0-9][a-z0-9-]*$/.test(slug) ? ` --project ${slug}` : "";
+      const project = projectFlag(client.project?.slug);
       const next = status === "setup_required" || status === "unsupported_auth"
         ? `get ${target}${project}`
         : `status ${target}${project} --scope ${options.scope}`;
@@ -351,8 +365,8 @@ export async function handleIntegrationCommand(
       outputStatus(result as StatusOutput);
     } else if (options.subcommand === "list" || options.subcommand === "tools") {
       const listing = result as {
-        integrations?: { name: string; description: string }[];
-        tools?: { name: string; description: string }[];
+        integrations?: IntegrationCatalogEntry[];
+        tools?: IntegrationClientTool[];
         next_step?: string;
         connected?: boolean;
         catalog_tools?: unknown[];
@@ -365,7 +379,10 @@ export async function handleIntegrationCommand(
         ? filteredMarkers ?? await toolListingMarkers(client, requireIntegrationTarget(options))
         : new Map<string, string>();
       for (const row of rows) {
-        const name = line(row.name);
+        const category = options.subcommand === "list" && typeof row.category === "string"
+          ? line(row.category)
+          : "";
+        const name = line(row.name) + (category ? ` (${category})` : "");
         const description = line(row.description);
         const marker = options.subcommand === "tools" ? markers.get(row.name) ?? " [unknown]" : "";
         const text = description ? `${name} - ${description}` : name;
@@ -384,7 +401,7 @@ export async function handleIntegrationCommand(
       }
       if (listing.next_step) console.log(listing.next_step);
     } else if (options.subcommand === "get") {
-      outputIntegrationDetails(result as IntegrationDetails);
+      outputIntegrationDetails(result as IntegrationDetails, client.project?.slug);
     } else if (options.subcommand === "call") console.log(formatIntegrationCallOutput(result));
     else console.log(JSON.stringify(result, null, 2));
   } catch (error) {

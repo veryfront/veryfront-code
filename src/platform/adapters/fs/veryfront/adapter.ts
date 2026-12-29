@@ -78,7 +78,7 @@ import {
 import { createNotFoundLikeError, isNotFoundLikeError } from "./read-operations-helpers.ts";
 import { DEFAULT_VERYFRONT_API_SUCCESS_BODY_BYTES } from "../../veryfront-api-transport.ts";
 import { requireBoundedFileReadLimit } from "../../bounded-file-read.ts";
-import { getCurrentRequestContext } from "./request-context.ts";
+import { getCurrentRequestContext, hasSingleUseCredential } from "./request-context.ts";
 import { formatSourceSnapshotHeaderValue } from "./source-snapshot-header.ts";
 import {
   scopeFileListCacheKeyToRequestAuthority,
@@ -1175,6 +1175,8 @@ export class VeryfrontFSAdapter implements FSAdapter {
   /** Read sequence of the newest listing applied to the snapshot. */
   #appliedListingReadSequence = 0;
   #appliedListingRecoveryScope: string | undefined;
+  /** Credential-scoped listing key that only this adapter can ever read. */
+  #singleUseFileListKey: string | undefined;
   /**
    * Forced published-listing reads that may become their credential's
    * listing, keyed by the ticket handed to the reader. Each is used once.
@@ -1295,12 +1297,23 @@ export class VeryfrontFSAdapter implements FSAdapter {
    * another adapter can assemble it just as cheaply, and uploading a complete
    * project on every fresh credential costs more than it saves. The retained
    * listing answers this adapter's reads instead.
+   *
+   * A published listing read with a single-use credential stays in memory too:
+   * the key names that credential, so no other request could read the copy.
+   * The key is remembered because later phases of the run may refresh the
+   * listing from a context that does not carry the marker.
    */
   async #storeFileList(
     cacheKey: string,
     listing: { files: Array<{ path: string; content?: string }>; contentReused: boolean },
   ): Promise<void> {
-    if (listing.contentReused && this.cache.isDistributed()) return;
+    if (
+      hasSingleUseCredential() && this.getEffectiveContentContext()?.sourceType !== "branch"
+    ) {
+      this.#singleUseFileListKey = cacheKey;
+    }
+    const memoryOnly = listing.contentReused || this.#singleUseFileListKey === cacheKey;
+    if (memoryOnly && this.cache.isDistributed()) return;
     await this.cache.setAsync(cacheKey, listing.files);
   }
 
@@ -3465,9 +3478,12 @@ export class VeryfrontFSAdapter implements FSAdapter {
    * list and must not pay for the fetch, but a caller that has no other way to
    * obtain it -- CSP derivation on a release-backed context, where nothing else
    * populates the cache -- would otherwise read empty on every request forever.
+   * @param options.omitStaleContent leave out the content of files that are
+   * being invalidated. The cached list can still hold the source from before
+   * an edit until the invalidation finishes.
    */
   async getAllSourceFiles(
-    options: { waitForWarmup?: boolean } = {},
+    options: { waitForWarmup?: boolean; omitStaleContent?: boolean } = {},
   ): Promise<Array<{ path: string; content?: string }>> {
     if (!this.contentContext) {
       logger.debug("getAllSourceFiles called without contentContext", {
@@ -3512,7 +3528,14 @@ export class VeryfrontFSAdapter implements FSAdapter {
       sourceFilesWithContent: fileSummary.sourceFilesWithContent,
     });
 
-    return files;
+    if (!options.omitStaleContent) return files;
+    const isSourceStale = this.#isPersistentCacheInvalidated(
+      buildFileCacheKeyPrefix(contentContext),
+    );
+    const stalePaths = new Set(this.#getInvalidatedPaths(contentContext));
+    return files.map((file) =>
+      isSourceStale || stalePaths.has(file.path) ? { path: file.path } : file
+    );
   }
 
   getEntityIdForPath(path: string): string | undefined {
