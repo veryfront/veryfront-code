@@ -49,7 +49,9 @@ if (args.json || args.j || ndjsonRuns) {
 
 // Extract the esbuild binary before importing feature modules that may load esbuild.
 await import("veryfront/platform/esbuild-init");
-await import("veryfront/discovery/runtime-modules-bootstrap");
+// Compiled-binary discovery loads its runtime module registry on first use
+// (src/discovery/runtime-modules.ts), so commands that never discover project
+// code do not import every public entry point.
 
 // All imports below must be dynamic to ensure esbuild init completes first
 const { hasEnvLoaded, loadEnv, markEnvLoaded, supportsEnvFiles } = await import(
