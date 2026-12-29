@@ -252,7 +252,8 @@ function applyExplicitThemeToDocument(
     if (/color-scheme\s*:/i.test(style)) {
       return style.replace(/color-scheme\s*:\s*[^;]+/i, `color-scheme: ${colorScheme}`);
     }
-    return `${style && style.replace(/;?$/, "; ")}color-scheme: ${colorScheme};`;
+    const before = style === "" ? "" : style.replace(/;?$/, "; ");
+    return `${before}color-scheme: ${colorScheme};`;
   });
 
   return html.slice(0, tag.tagStart) + `<html${nextAttrs}>` + html.slice(tag.tagEnd);
