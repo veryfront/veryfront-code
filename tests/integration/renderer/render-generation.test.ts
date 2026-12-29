@@ -22,6 +22,7 @@ import {
   prepareModuleGraphESM,
 } from "#veryfront/transforms/mdx/esm-module-loader/module-writer.ts";
 import { build, stop as stopBundler } from "veryfront/extensions/bundler";
+import { projectFolders } from "#veryfront/extensions/bundler/project-folders.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { runWithCacheDir } from "#veryfront/utils/cache-dir.ts";
 import { __setDistributedCacheAccessorForTests } from "#veryfront/transforms/esm/http-cache-wrapper.ts";
@@ -111,6 +112,7 @@ describe("render generation process lifetime", () => {
           const require = createRequire(import.meta.url);
           const reactPath = require.resolve("react");
           const reactBundle = await build({
+            readableFolders: await projectFolders(process.cwd()),
             stdin: {
               resolveDir: cache,
               contents: `import * as React from ${jsonForInlineScript(require.resolve("react"))};
@@ -295,6 +297,7 @@ export async function createPage() {
           const output = join(cache, "output");
           const bundled = await build({
             entryPoints: { entry: join(cache, "entry.mjs") },
+            readableFolders: [cache],
             outdir: output,
             bundle: true,
             splitting: true,

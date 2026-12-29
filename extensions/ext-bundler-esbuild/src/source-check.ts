@@ -12,7 +12,7 @@ import { createHash } from "node:crypto";
 import { CheckRetries } from "./check-retries.ts";
 import { type ChildProcess, spawn } from "node:child_process";
 import process from "node:process";
-import { resolve } from "node:path";
+import { resolve as resolvePath } from "node:path";
 import { runCheckSupervisor } from "./check-supervisor.mjs";
 import { isDeno, isDenoCompiled } from "./runtime.ts";
 
@@ -68,6 +68,8 @@ export class SourceCheckError extends Error {
     notes: [];
   }[];
   readonly warnings: [] = [];
+  /** The settings file, such as a tsconfig.json, that the error is about. */
+  settingsFile?: string;
 
   constructor(text: string, file = "<stdin>", place?: { line: number; column: number }) {
     const position = place ? `${place.line}:${place.column}:` : "";
@@ -261,7 +263,7 @@ function supervisorCommand(command: readonly string[], inputBytes: number): stri
   // Keep their existing direct execution until a standalone supervisor is packaged.
   if (isDenoCompiled) return [...command];
   const source = `import process from "node:process";
-import { resolve } from "node:path"; await (${runCheckSupervisor.toString()})(typeof Deno !== "undefined" ? Deno.args : process.argv.slice(1), ${inputBytes}, ${process.pid});`;
+import { resolve as resolvePath } from "node:path"; await (${runCheckSupervisor.toString()})(typeof Deno !== "undefined" ? Deno.args : process.argv.slice(1), ${inputBytes}, ${process.pid});`;
   return isDeno
     ? [
       process.execPath,
@@ -282,7 +284,7 @@ function retryKey(run: CheckRun): string | undefined {
   if (run.code === undefined) return;
   return createHash("sha256")
     .update(
-      JSON.stringify([run.command, run.args, resolve(run.cwd ?? process.cwd()), !!run.output]),
+      JSON.stringify([run.command, run.args, resolvePath(run.cwd ?? process.cwd()), !!run.output]),
     )
     .update("\0")
     .update(run.code)
@@ -443,15 +445,20 @@ export async function runCheck(run: CheckRun): Promise<string> {
         if (key && signalName && !cleaningUp && !signal?.aborted) checkRetries.record(key);
         // The command line adds the id of the message, such as "[assign-to-constant]".
         const text = /\[ERROR\] ([^\n]{1,300})/.exec(message)?.[1]?.replace(/ \[[\w@.-]+\]$/, "");
-        const place = /\n {4}[^\n]*:(\d+):(\d+):\n/.exec(message);
+        const place = /\n {4}([^\n]*):(\d+):(\d+):\n/.exec(message);
         if (!text) {
           reject(
             new Error(`[ext-bundler-esbuild] Source check ended with ${exitCode ?? signalName}`),
           );
           return;
         }
-        const position = place && { line: Number(place[1]), column: Number(place[2]) };
-        reject(new SourceCheckError(text, file, position ?? undefined));
+        const position = place && { line: Number(place[2]), column: Number(place[3]) };
+        const error = new SourceCheckError(text, file, position ?? undefined);
+        const inFolder = (path: string) => resolvePath(run.cwd ?? process.cwd(), path);
+        const named = place && inFolder(place[1]!);
+        const sources = [file ?? "<stdin>", run.args[0] ?? "", "<stdin>"].map(inFolder);
+        if (named && !sources.includes(named)) error.settingsFile = named;
+        reject(error);
       });
       if (isDenoCompiled) child.stdin?.end(run.code ?? "");
       else child.stdin?.write(run.code ?? "");
