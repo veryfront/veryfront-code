@@ -342,12 +342,12 @@ async function generateFullHtml(
     moduleServerOrigin: options.url?.origin,
     nestedLayouts: [],
     appPath: appComponentPath,
+    projectDir: options.projectDir,
     nonce: options.nonce,
     releaseId: options.releaseId,
     prodHydrationModulePath,
     ...(hasEnabledDependencySnapshot
       ? {
-        projectDir: options.projectDir,
         dependencyPinningCacheKey: options.dependencyPinningCacheKey,
         dependencyPinningDependencies: options.dependencyPinningDependencies,
         dependencyPinningConfiguredVersions: options.dependencyPinningConfiguredVersions,
