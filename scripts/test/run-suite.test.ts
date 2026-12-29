@@ -16,10 +16,12 @@ import {
 import {
   buildDenoSuiteCommandArgs,
   buildDenoSuiteProcessEnv,
+  createDenoFailureDetector,
   DENO_SUITE_PROFILES,
   handleDenoSuiteStatus,
   LOOPBACK_ALLOW_NET,
   parseDenoSuiteArgs,
+  waitForIntegrationBatch,
 } from "./run-deno-suite.ts";
 import {
   LEAF_TEST_SUITES,
@@ -651,6 +653,84 @@ describe("suite planning parity", () => {
     });
 
     assertEquals(JSON.parse(formatSuitePlan(plan)), plan);
+  });
+});
+
+describe("integration batch shutdown", () => {
+  it("recognizes split ANSI results without treating logged failures as verdicts", () => {
+    const failed = createDenoFailureDetector();
+    const chunk = (text: string) => failed(new TextEncoder().encode(text));
+    assert(!chunk("------- output -------\nrender ... FAILED (1ms)\n"));
+    assert(!chunk("----- output end -----\nrender ... ok (1ms)\n"));
+    assert(
+      !chunk(
+        "./render.test.ts => Concurrent Renders ... different pages ... \x1b[31mFAI",
+      ),
+    );
+    assert(chunk("LED\x1b[0m \x1b[38;5;245m(21s)\x1b[0m\n"));
+  });
+
+  it("reports a failed render even when the next step never completes", async () => {
+    const root = await Deno.makeTempDir();
+    try {
+      await Deno.writeTextFile(
+        root + "/render.test.ts",
+        `
+        Deno.test("Parallel Request Handling", async (t) => {
+          await t.step("Concurrent Renders", async (t) => {
+            await t.step("different pages", () => {
+              throw new Error("SSR rendering for page1 timed out");
+            });
+          });
+          await t.step("blocked render", async () => {
+            using listener = Deno.listen({ hostname: "127.0.0.1", port: 0 });
+            await listener.accept();
+          });
+        });
+      `,
+      );
+      const child = new Deno.Command("deno", {
+        args: [
+          "test",
+          "--no-config",
+          "--no-check",
+          "--parallel",
+          "--allow-net=127.0.0.1:0",
+          "render.test.ts",
+        ],
+        cwd: root,
+        stdout: "piped",
+        stderr: "null",
+      }).spawn();
+      let expired = false;
+      const guard = setTimeout(() => {
+        expired = true;
+        child.kill("SIGKILL");
+      }, 5000);
+      try {
+        let log = "";
+        const decoder = new TextDecoder();
+        const status = await waitForIntegrationBatch(child, {
+          graceMs: 100,
+          output: new WritableStream<Uint8Array>({
+            write(chunk) {
+              log += decoder.decode(chunk, { stream: true });
+            },
+          }),
+        });
+        assert(log.includes("different pages") && log.includes("FAILED"), log);
+        assert(
+          !expired,
+          "batch waited for the job deadline after reporting a failed step",
+        );
+        assert(!status.success);
+        assert(log.includes("SIGINT") && log.includes("blocked render"), log);
+      } finally {
+        clearTimeout(guard);
+      }
+    } finally {
+      await Deno.remove(root, { recursive: true });
+    }
   });
 });
 

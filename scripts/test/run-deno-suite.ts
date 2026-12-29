@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from "node:util";
 import { parseArgs } from "#std/flags";
 import { planSuiteFiles, type SuitePlanId } from "./run-suite.ts";
 import {
@@ -289,6 +290,86 @@ export function buildDenoSuiteCommandArgs(
     ...passthroughArgs,
     ...files,
   ];
+}
+
+/** Match the pretty reporter's result lines, excluding captured test output. */
+export function createDenoFailureDetector() {
+  const decoder = new TextDecoder();
+  let pending = "";
+  let inOutput = false;
+  return (chunk: Uint8Array): boolean => {
+    const lines = (pending + decoder.decode(chunk, { stream: true })).split(
+      "\n",
+    );
+    // Only the result suffix matters. Do not retain arbitrarily long log lines.
+    pending = lines.pop()!.slice(-512);
+    for (const raw of lines) {
+      const line = stripVTControlCharacters(raw).trimEnd();
+      const marker = /^-+ (?:pre-test |post-test )?output( end)? -+$/.exec(
+        line,
+      );
+      if (marker) inOutput = !marker[1];
+      if (
+        !inOutput &&
+        / \.\.\. FAILED (?:\(due to \d+ failed steps?\) )?\(\d[^)]*\)$/.test(
+          line,
+        )
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+}
+
+/**
+ * Deno reports nested failures before the enclosing suite finishes. Even
+ * --fail-fast waits for running suites, so a blocked sibling can prevent the
+ * shard from ever receiving a status. Give normal failures time to print
+ * their stacks, then ask Deno to list pending tests and exit.
+ */
+export async function waitForIntegrationBatch(
+  child: Deno.ChildProcess,
+  { output = Deno.stdout.writable, graceMs = 30_000 }: {
+    output?: WritableStream<Uint8Array>;
+    graceMs?: number;
+  } = {},
+): Promise<Deno.CommandStatus> {
+  const failed = createDenoFailureDetector();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let exited = false;
+  let interrupted = false;
+
+  function interrupt() {
+    interrupted = true;
+    console.error(
+      "[integration] Batch did not exit after a failed test. Interrupting Deno.",
+    );
+    child.kill("SIGINT");
+    // A worker can install its own signal handler.
+    timer = setTimeout(() => child.kill("SIGKILL"), 5_000);
+  }
+
+  const monitor = new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      controller.enqueue(chunk);
+      if (!exited && timer === undefined && failed(chunk)) {
+        timer = setTimeout(interrupt, graceMs);
+      }
+    },
+  });
+  const [status] = await Promise.all([
+    child.status.then((status) => {
+      exited = true;
+      clearTimeout(timer);
+      return status;
+    }),
+    child.stdout.pipeThrough(monitor).pipeTo(output, { preventClose: true }),
+  ]);
+  if (interrupted && status.success) {
+    throw new Error("Integration batch reported a failure before interruption");
+  }
+  return status;
 }
 
 /** Report the raw child termination before preserving its failure exit code. */
