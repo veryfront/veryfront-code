@@ -35,7 +35,7 @@ describe("veryfront env list", () => {
     );
   });
 
-  it("keeps a following positional out of the flag value", () => {
+  it("combines a visibility flag with --search", () => {
     const parsed = parseCliArgs(["env", "list", "--public", "--search", "prev"]);
     const result = parseEnvironmentListArgs(parsed);
     assertEquals(result.success && result.data, { public: true, search: "prev" });
