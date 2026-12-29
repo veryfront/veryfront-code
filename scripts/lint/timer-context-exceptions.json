@@ -601,6 +601,11 @@
   },
   {
     "file": "src/release-assets/manifest-cache.ts",
+    "source": "setTimeout(() => resolve(null), remainingMs)",
+    "reason": "Request-owned manifest-read deadline shares the original caller budget across fetcher handoffs; it only resolves that awaited read and is cleared in finally."
+  },
+  {
+    "file": "src/release-assets/manifest-cache.ts",
     "source": "setTimeout(() => {\n      controller.abort(\n        new Error(`Release manifest fetch exceeded ${MANIFEST_FETCH_TIMEOUT_MS}ms`),\n      );\n    }, MANIFEST_FETCH_TIMEOUT_MS)",
     "reason": "Bounded operation deadline, cancellation, retry delay or awaited yield; it ends with its caller and does not start shared maintenance."
   },
