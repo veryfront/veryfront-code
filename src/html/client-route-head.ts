@@ -138,7 +138,14 @@ export function updateRouteTitle(
     element.getAttribute(HEAD_ROUTE_MANAGED_ATTRIBUTE) === "true"
   );
   for (const element of titles) {
-    if (element !== titleElement) element.remove();
+    // React hoists direct <title> elements into the head and removes them
+    // when the page unmounts. Only retire nodes with framework provenance;
+    // deleting an unmarked title leaves React holding a detached DOM node.
+    if (
+      element !== titleElement &&
+      (element.getAttribute(HEAD_ROUTE_MANAGED_ATTRIBUTE) === "true" ||
+        element.getAttribute(HEAD_SHELL_PROVENANCE_ATTRIBUTE) === "true")
+    ) element.remove();
   }
   if (!titleElement) {
     titleElement = targetDocument.createElement("title");
