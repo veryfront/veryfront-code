@@ -256,7 +256,8 @@ export function normalizePageRoutePath(relPath: string): string {
 
 /** @internal — exported for testing */
 export function isPageFile(name: string): boolean {
-  return (name.endsWith(".mdx") || name.endsWith(".md")) && !name.startsWith("_");
+  return (name.endsWith(".mdx") || name.endsWith(".md")) && !name.startsWith("_") &&
+    !/\.(?:test|spec)\.[^/]+$/i.test(name);
 }
 
 async function findOrCreateEntryPath(
@@ -372,6 +373,7 @@ async function discoverAppRoutes(
       const relNext = rel ? `${rel}/${ent.name}` : ent.name;
 
       if (ent.isDirectory) {
+        if (ent.name.startsWith("_")) continue;
         await walk(abs, relNext);
         continue;
       }
@@ -419,6 +421,7 @@ async function discoverPagesRoutes(
       const relNext = rel ? `${rel}/${ent.name}` : ent.name;
 
       if (ent.isDirectory) {
+        if (ent.name.startsWith("_")) continue;
         await walk(abs, relNext);
         continue;
       }

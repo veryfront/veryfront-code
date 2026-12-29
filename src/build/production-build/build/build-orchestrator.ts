@@ -182,6 +182,7 @@ export function buildProduction(options: BuildOptions): Promise<BuildStats> {
               routes.pages,
               enableSplitting,
               dryRun,
+              { adapter: context.adapter, config: context.config },
             ),
           {},
         );

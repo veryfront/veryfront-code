@@ -74,6 +74,17 @@ async function makeProject(prefix: string): Promise<string> {
   const projectDir = await Deno.makeTempDir({ prefix });
   await Deno.mkdir(join(projectDir, "app"), { recursive: true });
   await Deno.writeTextFile(join(projectDir, "app/page.mdx"), "# Home\n");
+  for (
+    const file of [
+      "app/_parts/page.mdx",
+      "pages/_parts/note.md",
+      "pages/x.test.mdx",
+      "pages/x.spec.md",
+    ]
+  ) {
+    await Deno.mkdir(join(projectDir, file, ".."), { recursive: true });
+    await Deno.writeTextFile(join(projectDir, file), "# EXCLUDED_PAGE_OUTPUT");
+  }
   return projectDir;
 }
 
@@ -96,6 +107,20 @@ describe("commands/build embedded preset --json", () => {
     let result: CliResult;
     try {
       result = await runCli(projectDir, ["build", "--preset", "embedded", "--json"]);
+      if (result.code === 0) {
+        async function checkOutput(dir: string): Promise<void> {
+          for await (const entry of Deno.readDir(dir)) {
+            const path = join(dir, entry.name);
+            if (entry.isDirectory) await checkOutput(path);
+            else {assertEquals(
+                (await Deno.readTextFile(path)).includes("EXCLUDED_PAGE_OUTPUT"),
+                false,
+                entry.name,
+              );}
+          }
+        }
+        await checkOutput(join(projectDir, "dist/embedded"));
+      }
     } finally {
       await Deno.remove(projectDir, { recursive: true });
     }

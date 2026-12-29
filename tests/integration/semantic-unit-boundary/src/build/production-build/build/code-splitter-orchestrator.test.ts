@@ -13,10 +13,122 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { join } from "#veryfront/compat/path/index.ts";
 import { makeTempDir, mkdir, remove, stat, writeTextFile } from "#veryfront/testing/deno-compat.ts";
 import { stop } from "veryfront/extensions/bundler";
+import { generateManifest } from "#veryfront/build/production-build/manifest.ts";
+import { generateServiceWorker } from "#veryfront/server/build-service-worker.ts";
+import { runtime } from "#veryfront/platform/adapters/registry.ts";
+import { generatePreloadLinks } from "#veryfront/build/bundler/code-splitter/index.ts";
 import { runCodeSplitting } from "#veryfront/build/production-build/build/code-splitter-orchestrator.ts";
 
 describe("build/production-build/build/code-splitter-orchestrator", () => {
   describe("runCodeSplitting", () => {
+    it("writes chunks only for browser pages", async () => {
+      const projectDir = await makeTempDir({ prefix: "vf-page-output-" });
+      const outputDir = join(projectDir, "dist");
+      try {
+        const files = [
+          "index.tsx",
+          "sample.test.tsx",
+          "sample.spec.tsx",
+          "_app.tsx",
+          "_parts/note.tsx",
+        ];
+        await mkdir(join(projectDir, "pages/_parts"), { recursive: true });
+        for (const [i, file] of files.entries()) {
+          await writeTextFile(
+            join(projectDir, "pages", file),
+            `export default function Page() { return "PAGE_OUTPUT_${i}"; }`,
+          );
+        }
+        const routes = files.map((file) => ({
+          path: "/" + file.replace(/\.tsx$/, ""),
+          slug: file.replace(/\.tsx$/, ""),
+          file: join(projectDir, "pages", file),
+        }));
+        const result = await runCodeSplitting(projectDir, outputDir, routes, true, false);
+        assertEquals(Object.keys(result.manifest!.routes), ["/index"]);
+        for await (const entry of Deno.readDir(join(outputDir, "_veryfront/chunks"))) {
+          if (!entry.isFile) continue;
+          const code = await Deno.readTextFile(join(outputDir, "_veryfront/chunks", entry.name));
+          for (let i = 1; i < files.length; i++) {
+            assertEquals(code.includes(`PAGE_OUTPUT_${i}`), false);
+          }
+        }
+        const manifest = generateManifest({
+          routes,
+          appRoutes: [],
+          stats: {
+            pages: 1,
+            chunks: result.chunks,
+            components: 0,
+            assets: 0,
+            totalSize: 0,
+            duration: 0,
+            ssgPaths: ["/index"],
+          },
+          enableSplitting: true,
+          enablePrefetch: true,
+          enableCompression: false,
+          chunkManifest: result.manifest,
+        });
+        const published = JSON.stringify(manifest) + generateServiceWorker(manifest);
+        for (const route of routes.slice(1)) {
+          assertEquals(published.includes(route.slug), false);
+          assertEquals(generatePreloadLinks(result.manifest!, route.path), "");
+        }
+      } finally {
+        await stop();
+        await remove(projectDir, { recursive: true });
+      }
+    });
+
+    it("omits server components when pages use the app directory", async () => {
+      const projectDir = await makeTempDir({ prefix: "vf-app-output-" });
+      try {
+        await mkdir(join(projectDir, "app"), { recursive: true });
+        await writeTextFile(
+          join(projectDir, "app/mail.tsx"),
+          'export default function Mail() { return "APP_SERVER_OUTPUT"; }',
+        );
+        const result = await runCodeSplitting(
+          projectDir,
+          join(projectDir, "dist"),
+          [{
+            path: "/mail",
+            slug: "mail",
+            file: join(projectDir, "app/mail.tsx"),
+          }],
+          true,
+          false,
+          { adapter: await runtime.get(), config: { directories: { pages: "app" } } },
+        );
+        assertEquals(result, { manifest: null, chunks: 0 });
+      } finally {
+        await stop();
+        await remove(projectDir, { recursive: true });
+      }
+    });
+
+    it("leaves missing pages for the rendering stage", async () => {
+      const projectDir = await makeTempDir({ prefix: "vf-missing-page-" });
+      try {
+        const result = await runCodeSplitting(
+          projectDir,
+          join(projectDir, "dist"),
+          [{
+            path: "/missing",
+            slug: "missing",
+            file: join(projectDir, "pages/missing.tsx"),
+          }],
+          true,
+          false,
+        );
+        assertEquals(result, { manifest: null, chunks: 0 });
+      } finally {
+        await stop();
+        await remove(projectDir, { recursive: true });
+      }
+    });
+
     it("splits routes into the chunk output tree", async () => {
       const projectDir = await makeTempDir({ prefix: "vf-split-orchestrator-project-" });
       const outputDir = await makeTempDir({ prefix: "vf-split-orchestrator-out-" });
@@ -31,6 +143,7 @@ describe("build/production-build/build/code-splitter-orchestrator", () => {
         await writeTextFile(
           postFile,
           [
+            `"use client";`,
             `import { shared } from "../shared.ts";`,
             `export default function Post() { return shared + " post"; }`,
           ].join("\n"),
@@ -39,6 +152,7 @@ describe("build/production-build/build/code-splitter-orchestrator", () => {
         await writeTextFile(
           aboutFile,
           [
+            `"use client";`,
             `import { shared } from "./shared.ts";`,
             `export default function About() { return shared + " about"; }`,
           ].join("\n"),
