@@ -15,6 +15,7 @@ import { VeryfrontError } from "veryfront/errors";
 import type { CreateScheduleRunFromSourceResult, VeryfrontRunsClient } from "veryfront/runs";
 import type { ScheduleDefinition } from "veryfront/schedule";
 import { cliLogger } from "#cli/utils";
+import { parseCliArgs } from "../../shared/args.ts";
 import { setJsonMode } from "../../shared/json-output.ts";
 import type { ParsedArgs } from "../../shared/types.ts";
 import { scheduleHelp } from "./command-help.ts";
@@ -449,8 +450,13 @@ describe("schedule command", () => {
   async function statusCommand(
     action: string,
     responses: unknown[],
-    { id = "weekday-digest", json = false, yes = false, cursor = undefined as string | undefined } =
-      {},
+    {
+      id = "weekday-digest",
+      json = false,
+      yes = false,
+      cursor = undefined as string | undefined,
+      flags = [] as string[],
+    } = {},
   ) {
     const dir = await makeTempDirWithOptions({ prefix: "vf-schedule-status-" });
     const requests: string[] = [];
@@ -481,7 +487,7 @@ describe("schedule command", () => {
         }) as typeof fetch,
       );
       await handleScheduleCommand({
-        _: ["schedule", action, id],
+        ...parseCliArgs(["schedule", action, id, ...flags]),
         "project-dir": dir,
         json,
         yes,
@@ -706,6 +712,81 @@ describe("schedule command", () => {
       }
     });
   }
+
+  it("filters by run status without changing the schedule lookup or trigger filters", async () => {
+    const result = await statusCommand("runs", [
+      { data: [stored], page_info: { next: null } },
+      { data: [], page_info: { next: null } },
+    ], { flags: ["--status", "failed"] });
+    assertEquals(result.requests, [lookup, `GET ${runsUrl}&status=failed`]);
+    assertEquals(result.output, [
+      'No recent runs found for schedule "weekday-digest" with --status failed.',
+    ]);
+  });
+
+  for (
+    const flags of [
+      ["--status", "failed,cancelled"],
+      ["--status", "failed", "--status=cancelled"],
+      ["--status", "failed, cancelled", "--status", "failed"],
+    ]
+  ) {
+    it(`combines ${flags.join(" ")} with a cursor and preserves the JSON page`, async () => {
+      const page = {
+        data: [{ run_id: runId, status: "failed", target: { type: "task" } }],
+        page_info: { next: "another-page" },
+      };
+      const result = await statusCommand("runs", [
+        { data: [stored], page_info: { next: null } },
+        page,
+      ], { json: true, cursor: "a+b", flags });
+      assertEquals(result.requests, [
+        lookup,
+        `GET ${runsUrl}&cursor=a%2Bb&status=failed&status=cancelled`,
+      ]);
+      assertEquals(result.output.map((line) => JSON.parse(line)), [{
+        success: true,
+        command: "schedule",
+        data: page,
+      }]);
+    });
+  }
+
+  it("rejects unknown and missing status values before looking up the schedule", async () => {
+    for (
+      const flags of [
+        ["--status", "failed,unknown"],
+        ["--status", "unknown", "--status", "failed"],
+        ["--status", "failed,"],
+        ["--status"],
+        ["--status="],
+      ]
+    ) {
+      await assertRejects(
+        () => statusCommand("runs", [], { flags }),
+        Error,
+        "pending, running, waiting, completed, failed, cancelled",
+      );
+    }
+  });
+
+  it("refuses --status outside the runs action", async () => {
+    for (const action of ["list", "get", "run", "activate", "pause", "resume", "delete"]) {
+      await assertRejects(
+        () => statusCommand(action, [], { flags: ["--status", "failed"] }),
+        Error,
+        "--status is only supported by schedule runs",
+      );
+    }
+  });
+
+  it("documents the runs status filter", () => {
+    assertEquals(scheduleHelp.options?.some((option) => option.flag.startsWith("--status ")), true);
+    assertEquals(
+      scheduleHelp.examples?.includes("veryfront schedule runs daily-triage --status failed"),
+      true,
+    );
+  });
 
   it("refuses an empty or whitespace-only runs cursor before making requests", async () => {
     for (const cursor of ["", "   "]) {

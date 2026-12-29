@@ -440,6 +440,7 @@ function encodeCustomPluginIdentities(
 }
 
 export interface PipelineConfigIdentityInput {
+  experimentalDecorators?: boolean;
   reactPeers?: LocalReactPeerSnapshot;
   ssrImports?: PipelineConfig["ssrImports"];
   reactVersion: string;
@@ -507,6 +508,11 @@ export async function computePipelineConfigIdentity(
   });
   // v6 resolves MDX project imports through the shared browser resolver.
   let identity = "veryfront:transform-pipeline:v6;";
+  if (
+    readOwnDataProperty(input, "experimentalDecorators", "Transform pipeline identity") === true
+  ) {
+    identity += "experimental-decorators=true;";
+  }
   if (ssrImports === "references") identity += "ssr-imports=references-v1;";
   identity += `base=${encodeIdentityPrimitive(baseIdentity)};`;
   identity += `ssr=${encodeIdentityPrimitive(ssr)};`;

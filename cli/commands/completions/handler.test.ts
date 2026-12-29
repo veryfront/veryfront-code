@@ -103,7 +103,9 @@ describe("Completions Command", () => {
         'if [[ "${COMP_WORDS[COMP_CWORD-1]}" == --status ]]; then\n' +
           '        COMPREPLY=( $(compgen -W "connected expired disconnected" -- "${cur}") )\n',
       );
-      assertEquals(script.split("== --status ]]; then").length, 2);
+      const branch = /integration\)(.*?) ;;/s.exec(script)?.[1] ?? "";
+      assertEquals(branch.split("== --status ]]; then").length, 2);
+      assertEquals(script.split("== --status ]]; then").length, 3);
     });
 
     it("declares a status value action in zsh", () => {
@@ -361,6 +363,11 @@ describe("Completions Command", () => {
       assertStringIncludes(branch, 'subcommands="list get run runs activate pause resume delete"');
       assertStringIncludes(branch, 'compgen -W "$subcommands --input');
       assertStringIncludes(branch, "--cursor");
+      assertStringIncludes(branch, '== runs && "${COMP_WORDS[COMP_CWORD-1]}" == --status ]]');
+      assertStringIncludes(
+        branch,
+        'compgen -W "pending running waiting completed failed cancelled"',
+      );
     });
 
     it("adds integration subcommands only at the second argument", () => {
@@ -427,6 +434,11 @@ describe("Completions Command", () => {
       assertStringIncludes(branch, `_arguments "1:subcommand:($subcommands)" '*:arg:()'`);
       assertStringIncludes(branch, "--input[");
       assertStringIncludes(branch, "--cursor[");
+      assertStringIncludes(branch, "--status[");
+      assertStringIncludes(
+        branch,
+        'scoped_status="pending running waiting completed failed cancelled"',
+      );
     });
 
     it("completes the first integration argument alongside its flags", () => {
@@ -493,6 +505,10 @@ describe("Completions Command", () => {
       );
       assertStringIncludes(script, "-n '__fish_seen_subcommand_from schedule' -l 'input'");
       assertStringIncludes(script, "-n '__fish_seen_subcommand_from schedule' -l 'cursor'");
+      assertStringIncludes(
+        script,
+        "-n '__fish_seen_subcommand_from schedule; and contains -- (commandline -opc)[3] runs' -l 'status' -r -f -a 'pending running waiting completed failed cancelled'",
+      );
     });
 
     it("offers integration subcommands only immediately after integration", () => {

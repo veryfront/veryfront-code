@@ -406,6 +406,7 @@ const COMMAND_VALUE_ARG_KEYS: Readonly<Record<string, readonly string[]>> = {
     "id",
     "input",
     "cursor",
+    "status",
   ],
   schema: ["category", "c"],
   serve: ["mode", "m", "port", "p", "hostname", "host", "binary-path"],
@@ -657,6 +658,8 @@ function parse(
   const result: Record<string, unknown> = { _: [] as string[], ...options.default };
   const aliasMap = new Map(Object.entries(options.alias ?? {}));
   const explicit: Record<string, true> = {};
+  // Flags can precede the command. Only schedule accepts repeated --status values.
+  const statusValues: unknown[] = [];
 
   function setValue(key: string, value: unknown): void {
     explicit[key] = true;
@@ -664,6 +667,7 @@ function parse(
       ? parseBooleanValue(value) ?? value
       : value;
 
+    if (key === "status") statusValues.push(converted);
     if (!ARRAY_FLAGS.has(key)) {
       result[key] = converted;
       return;
@@ -734,6 +738,9 @@ function parse(
     (result._ as string[]).push(arg);
   }
 
+  if ((result._ as string[])[0] === "schedule" && statusValues.length > 1) {
+    result.status = statusValues;
+  }
   result.__explicit = explicit;
   return result;
 }
