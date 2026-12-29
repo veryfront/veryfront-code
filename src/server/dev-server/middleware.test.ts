@@ -532,14 +532,35 @@ describe("dev-server/middleware: actionable rejection", () => {
       assertEquals(isExpectedApplicationError(error), true);
     });
 
+    it("keeps failed import lookups reportable when exists hides the storage error", async () => {
+      const adapter = createVirtualAdapter(
+        'import "./policy.ts"; export default [];',
+        { "/app/policy.ts": passThrough },
+      );
+      const exists = adapter.fs.exists.bind(adapter.fs);
+      adapter.fs.exists = (path) =>
+        path === "/app/policy.ts" ? Promise.resolve(false) : exists(path);
+      const stat = adapter.fs.stat.bind(adapter.fs);
+      adapter.fs.stat = (path) => {
+        if (path === "/app/policy.ts") return Promise.reject(new Error("storage unavailable"));
+        return stat(path);
+      };
+
+      const error = await assertRejects(() => load(adapter));
+      assertEquals(isExpectedApplicationError(error), false);
+      assertStringIncludes(String(error), "storage unavailable");
+    });
+
     it("keeps a middleware filesystem failure reportable alongside a missing import", async () => {
       const adapter = createVirtualAdapter(
         'import "./missing"; import "./policy.ts"; export default [];',
         { "/app/policy.ts": passThrough },
-        (operation) => {
-          if (operation === "stat") throw new Error("storage unavailable");
-        },
       );
+      const stat = adapter.fs.stat.bind(adapter.fs);
+      adapter.fs.stat = (path) => {
+        if (path === "/app/policy.ts") return Promise.reject(new Error("storage unavailable"));
+        return stat(path);
+      };
       const error = await assertRejects(() => load(adapter), Error, "storage unavailable");
       assertInstanceOf(error, Error);
       assertStringIncludes(error.message, "Could not resolve middleware import");

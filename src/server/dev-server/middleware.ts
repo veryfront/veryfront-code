@@ -241,8 +241,12 @@ const HAS_EXTENSION_RE = /\.(?:tsx?|jsx?|mjs|cjs|mts|cts|mdx?|css|json)$/;
 const SOURCE_SPECIFIER_EXTENSION_RE = /\.(?:tsx?|jsx?|mjs)$/;
 
 async function isVirtualFile(path: string, adapter: RuntimeAdapter): Promise<boolean> {
-  if (!(await adapter.fs.exists(path))) return false;
-  return (await adapter.fs.stat(path)).isFile;
+  try {
+    return (await adapter.fs.stat(path)).isFile;
+  } catch (error) {
+    if (isNotFoundError(error)) return false;
+    throw error;
+  }
 }
 
 async function resolveVirtualModulePath(
