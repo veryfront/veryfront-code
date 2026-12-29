@@ -16,7 +16,7 @@ describe("browser import patterns", () => {
         ["Text.txt", "not a script"],
         ["Map.test.ts", 'export const fixture = "PRIVATE_FIXTURE";'],
         ["route.config.ts", 'export const config = "PRIVATE_CONFIG";'],
-      ]
+      ] as const
     ) adapter.fs.files.set("/project/widgets/" + path, source);
     const resolve = createBrowserImportPatternResolver(
       "/project/app/page.ts",
@@ -42,7 +42,7 @@ describe("browser import patterns", () => {
         ["Action.ts", 'export async function action() { "use server"; }'],
         ["Secrets.ts", 'import "server-only"; export default 1;'],
         ["Map.test.ts", "export const fixture = 1;"],
-      ]
+      ] as const
     ) adapter.fs.files.set("/project/app/widgets/" + path, source);
     const resolve = createBrowserImportPatternResolver(
       "/project/app/page.ts",
