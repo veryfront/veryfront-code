@@ -267,6 +267,7 @@ export async function rewriteDenoNpmDependencyImportsForRoute(
   projectDir: string,
   fs: Pick<FileSystem, "readTextFile">,
   userDeps: Map<string, string>,
+  packagesToCache?: Set<string>,
 ): Promise<string> {
   const importedSpecifiers = new Set(
     (await parseImports(code))
@@ -294,7 +295,9 @@ export async function rewriteDenoNpmDependencyImportsForRoute(
     }
 
     const subpath = specifier.slice(name.length);
-    replacements.set(specifier, `npm:${name}@${resolvedVersion}${subpath}`);
+    const dependency = `npm:${name}@${resolvedVersion}`;
+    packagesToCache?.add(dependency);
+    replacements.set(specifier, dependency + subpath);
   }
 
   if (replacements.size === 0) return code;

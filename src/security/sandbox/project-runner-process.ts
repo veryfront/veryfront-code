@@ -125,6 +125,7 @@ function sourceRunnerCommand(
     Deno.execPath(),
     "run",
     "--no-prompt",
+    "--cached-only",
     "--unstable-worker-options",
     ...permissionList("read", read),
     ...permissionList("write", widenScope(permissions.write, [socketPath])),
@@ -170,6 +171,42 @@ function runnerEnvironment(): Record<string, string> {
     if (value) env[key] = value;
   }
   return env;
+}
+
+// Deno's import permission does not prevent npm downloads. Resolve dependencies
+// without executing them before the source runner starts in cache-only mode.
+async function cacheSourceModules(modules: string[]): Promise<void> {
+  const result = await new Deno.Command(Deno.execPath(), {
+    args: ["cache", "--no-check", ...modules],
+    clearEnv: true,
+    env: runnerEnvironment(),
+    signal: AbortSignal.timeout(30_000),
+    stdout: "null",
+    stderr: "null",
+  }).output();
+  if (!result.success) throw new RunnerStartError("could not cache source dependencies");
+}
+
+/** Only the packages selected by the host's declared dependency rewrite. */
+export async function cacheSourceRunnerPackages(packages: string[]): Promise<void> {
+  if (packages.some((specifier) => !specifier.startsWith("npm:"))) {
+    throw new RunnerStartError("expected an npm dependency");
+  }
+  await cacheSourceModules(packages);
+}
+
+// Concurrent runners share the framework graph. A failed preparation can be
+// retried on the next launch.
+let frameworkCache: Promise<void> | undefined;
+function cacheRunnerFramework(): Promise<void> {
+  frameworkCache ??= cacheSourceModules([
+    import.meta.resolve("./project-runner-main.ts"),
+    import.meta.resolve("./worker-script.ts"),
+  ]).catch((error) => {
+    frameworkCache = undefined;
+    throw error;
+  });
+  return frameworkCache;
 }
 
 /**
@@ -495,6 +532,7 @@ export class ProjectRunnerProcess {
       throw new RunnerStartError("this runtime cannot start processes");
     }
     const launcher = configuredRunnerLauncher();
+    if (!this.command && !isCompiledBinaryRuntime()) await cacheRunnerFramework();
     if (this.ended) throw new RunnerStartError("was stopped while starting");
     const directory = this.reserveSocketDirectory();
     const socketPath = `${directory}/control.sock`;
