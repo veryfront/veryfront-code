@@ -225,6 +225,72 @@ describe("GitHubFSAdapter", () => {
     });
   });
 
+  describe("a nested directory named like the project", () => {
+    const tree = {
+      ...mockTreeResponse,
+      tree: [
+        { path: "mail.tsx", type: "blob", sha: "root", size: 4 },
+        { path: "pages/mail.tsx", type: "blob", sha: "nested", size: 6 },
+        { path: "pages/drafts/new.tsx", type: "blob", sha: "draft", size: 3 },
+      ],
+    };
+
+    it("reads the same nested blob that stat and resolve select", async () => {
+      const fetchTree = createTreeFetch(tree);
+      installMockFetch((url) => {
+        if (String(url).endsWith("/git/blobs/root")) return Promise.resolve(new Response("root"));
+        if (String(url).endsWith("/git/blobs/nested")) {
+          return Promise.resolve(new Response("nested"));
+        }
+        return fetchTree(url);
+      });
+      const adapter = createAdapter("pages");
+      const path = "pages/pages/mail.tsx";
+      assertEquals(await adapter.resolveFile("pages/pages/mail"), "pages/mail.tsx");
+      assertEquals((await adapter.stat(path)).size, 6);
+      const bytes = await adapter.readFileBytesWithinLimit(path, 6);
+      assertEquals(new TextDecoder().decode(bytes), "nested");
+      await assertRejects(() => adapter.readFileBytesWithinLimit(path, 5), RangeError);
+    });
+
+    it("uses the nested blob for large text and byte reads", async () => {
+      const content = "x".repeat(1024 * 1024 + 1);
+      const size = content.length;
+      const fetchTree = createTreeFetch({
+        ...tree,
+        tree: [{ path: "pages/large.txt", type: "blob", sha: "large", size }],
+      });
+      installMockFetch((url) => {
+        if (!String(url).endsWith("/git/blobs/large")) return fetchTree(url);
+        return Promise.resolve(
+          Response.json({ sha: "large", size, content: btoa(content), encoding: "base64" }),
+        );
+      });
+      const adapter = createAdapter("pages");
+      assertEquals((await adapter.readTextFile("pages/pages/large.txt")).length, size);
+      assertEquals((await adapter.readFile("pages/pages/large.txt")).length, size);
+    });
+
+    it("recognizes a nested directory when a bounded read requires a file", async () => {
+      installMockFetch(createTreeFetch(tree));
+      const adapter = createAdapter("pages");
+      await assertRejects(
+        () => adapter.readFileBytesWithinLimit("pages/pages/drafts", 10),
+        TypeError,
+        "not a readable file",
+      );
+    });
+
+    it("lists only the nested files and subdirectories", async () => {
+      installMockFetch(createTreeFetch(tree));
+      const adapter = createAdapter("pages");
+      const entries = await adapter.readdir("pages/pages");
+      assertEquals(entries.map((entry) => entry.path), ["pages/drafts", "pages/mail.tsx"]);
+      const drafts = await adapter.readdir("pages/pages/drafts");
+      assertEquals(drafts.map((entry) => entry.path), ["pages/drafts/new.tsx"]);
+    });
+  });
+
   describe("file operations", () => {
     let adapter: GitHubFSAdapter;
 

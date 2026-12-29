@@ -49,7 +49,7 @@ export class GitHubReadOperations {
 
     logger.debug(`${LOG_PREFIX} Reading file`, { path: normalizedPath });
 
-    const fileEntry = this.statOps.getFileEntry(normalizedPath);
+    const fileEntry = this.statOps.getFileEntry(path);
     const content = fileEntry?.size && fileEntry.size > MAX_CONTENTS_SIZE
       ? await this.readLargeFile(fileEntry.sha, options)
       : await this.readContentsFile(normalizedPath, options);
@@ -69,7 +69,7 @@ export class GitHubReadOperations {
 
     logger.debug(`${LOG_PREFIX} Reading file as bytes`, { path: normalizedPath });
 
-    const fileEntry = this.statOps.getFileEntry(normalizedPath);
+    const fileEntry = this.statOps.getFileEntry(path);
     const bytes = fileEntry?.size && fileEntry.size > MAX_CONTENTS_SIZE
       ? await this.readLargeFileBytes(fileEntry.sha)
       : await this.readContentsFileBytes(normalizedPath);
@@ -81,10 +81,10 @@ export class GitHubReadOperations {
   async readFileBytesWithinLimit(path: string, byteLimit: number): Promise<Uint8Array> {
     const admittedLimit = requireBoundedFileReadLimit(byteLimit);
     const normalizedPath = normalizeGitHubPath(path, this.projectDir);
-    const fileEntry = this.statOps.getFileEntry(normalizedPath);
+    const fileEntry = this.statOps.getFileEntry(path);
     if (fileEntry === undefined) {
       // Preserve the adapter's established not-found/directory classification.
-      await this.statOps.stat(normalizedPath);
+      await this.statOps.stat(path);
       throw new TypeError(`GitHub path is not a readable file: ${normalizedPath}`);
     }
     if (

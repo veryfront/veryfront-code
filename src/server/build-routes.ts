@@ -14,6 +14,7 @@ import {
   isDynamicSegment,
   isRouteGroup,
 } from "#veryfront/utils/route-path-utils.ts";
+import { isPrivateRouteFolder, isTestPageFile } from "#veryfront/release-assets/route-path.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 
 const PAGE_EXTENSIONS = [".mdx", ".md", ".tsx", ".jsx", ".ts", ".js"];
@@ -86,6 +87,9 @@ export async function collectPagesRoutes(
     const file of discoverFiles({ baseDir: pagesDir, extensions: PAGE_EXTENSIONS, adapter })
   ) {
     const relativePath = relative(pagesDir, file.path);
+    if (isTestPageFile(relativePath) || relativePath.split(/[\\/]/).some(isPrivateRouteFolder)) {
+      continue;
+    }
     if (isPagesApiDirectoryDescendant(relativePath) || isPagesLayoutFile(relativePath)) continue;
 
     const slug = convertToSlug(relativePath);
@@ -191,7 +195,7 @@ async function walkAppSSG(
   }
 
   for await (const entry of adapter.fs.readDir(dir)) {
-    if (!entry.isDirectory) continue;
+    if (!entry.isDirectory || isPrivateRouteFolder(entry.name)) continue;
 
     const nextDir = join(dir, entry.name);
     const nextSegments = isRouteGroup(entry.name) ? segs : [...segs, entry.name];

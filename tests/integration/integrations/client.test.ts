@@ -1443,7 +1443,31 @@ describe("native response resource budgets", () => {
   }
 });
 
-describe("connection inventory status query", () => {
+describe("connection inventory filters", () => {
+  it("preserves search and status on every connection page", async () => {
+    const search = "R&D + ops";
+    const queries: URLSearchParams[] = [];
+    await withClientFetch((input) => {
+      const url = new URL(String(input));
+      if (url.pathname === `/v1/projects/${project.slug}`) {
+        return Promise.resolve(Response.json(project));
+      }
+      assertEquals(url.pathname, `/v1/projects/${project.id}/connections`);
+      queries.push(url.searchParams);
+      const next = queries.length === 1 ? "second" : null;
+      return Promise.resolve(Response.json({ data: [], page_info: { next } }));
+    }, async () => {
+      const client = await createIntegrationClient(context);
+      await collect(client.listConnections("github", { search, status: "expired" }));
+    });
+    assertEquals(queries.map((q) => q.get("cursor")), [null, "second"]);
+    for (const query of queries) {
+      assertEquals(query.getAll("integration"), ["github"]);
+      assertEquals(query.getAll("search"), [search]);
+      assertEquals(query.getAll("status"), ["expired"]);
+    }
+  });
+
   for (const status of [undefined, "connected", "expired,disconnected"] as const) {
     it(`sends the existing query with optional status ${status}`, async () => {
       const queries: Record<string, string>[] = [];

@@ -75,7 +75,7 @@ function isRuntimeLoadSkillArray(value: unknown): boolean {
 
 /** Shared runtime load skill description value. */
 export const RUNTIME_LOAD_SKILL_DESCRIPTION =
-  `Load skill instructions; loading does not perform the task. ${LOAD_SKILL_POLICY_CLAUSES} ${LOAD_SKILL_OVERRIDE_FORWARDING} To discover authorized skill IDs, use the inventory object. Use a cursor listed in context when present, then follow each nextCursor value. To load a skill, use the load object with only skillId. Wait for the body result before choosing a reference; never batch the first body load with a reference read. To read a file from the loaded skill's references list, use the reference object with the same skillId. Reference filenames are not tool names or skill IDs.`;
+  `Loading skill instructions does not perform the task. ${LOAD_SKILL_POLICY_CLAUSES} ${LOAD_SKILL_OVERRIDE_FORWARDING} Find authorized skill IDs via the inventory object. Use the context cursor if given, then follow nextCursor. Send load with skillId alone. Wait for the body. If needed, send reference with the same skillId and a listed file. Never batch load and reference. Filenames are neither tools nor skill IDs.`;
 
 function rememberBoundedRecordValue<T>(
   record: Record<string, T>,
@@ -1281,7 +1281,7 @@ function buildRuntimeLoadSkillDescription(options: RuntimeLoadSkillToolOptions):
   // generated skill context, not in the tool definition. Keeping skill IDs out
   // of the description (and the advertised input schema) lets the tools array
   // join the shared cache prefix. See RFC 0001 (layered context).
-  return `${RUNTIME_LOAD_SKILL_DESCRIPTION} Skill IDs may be listed in the <available_skills> or <authorized_skill_ids> context block. You must not invent IDs.`;
+  return `${RUNTIME_LOAD_SKILL_DESCRIPTION} Check <available_skills> or <authorized_skill_ids>. You must not invent IDs.`;
 }
 
 function snapshotRuntimeSkillIdInventory(

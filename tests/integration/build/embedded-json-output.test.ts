@@ -1,4 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { walk } from "#std/fs/walk";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { join } from "#veryfront/compat/path/index.ts";
@@ -74,6 +75,17 @@ async function makeProject(prefix: string): Promise<string> {
   const projectDir = await Deno.makeTempDir({ prefix });
   await Deno.mkdir(join(projectDir, "app"), { recursive: true });
   await Deno.writeTextFile(join(projectDir, "app/page.mdx"), "# Home\n");
+  for (
+    const file of [
+      "app/_parts/page.mdx",
+      "pages/_parts/note.md",
+      "pages/x.test.mdx",
+      "pages/x.spec.md",
+    ]
+  ) {
+    await Deno.mkdir(join(projectDir, file, ".."), { recursive: true });
+    await Deno.writeTextFile(join(projectDir, file), "# EXCLUDED_PAGE_OUTPUT");
+  }
   return projectDir;
 }
 
@@ -96,11 +108,15 @@ describe("commands/build embedded preset --json", () => {
     let result: CliResult;
     try {
       result = await runCli(projectDir, ["build", "--preset", "embedded", "--json"]);
+      assertEquals(result.code, 0, `build failed:\n${result.stdout}\n${result.stderr}`);
+      const embedded = join(projectDir, "dist/embedded");
+      for await (const entry of walk(embedded, { includeDirs: false })) {
+        const content = await Deno.readTextFile(entry.path);
+        assertEquals(content.includes("EXCLUDED_PAGE_OUTPUT"), false, entry.name);
+      }
     } finally {
       await Deno.remove(projectDir, { recursive: true });
     }
-
-    assertEquals(result.code, 0, `build failed:\n${result.stdout}\n${result.stderr}`);
 
     const lines = result.stdout.split("\n").filter((line) => line.trim() !== "");
     const prose = lines.filter((line) => parseJsonLine(line) === undefined);

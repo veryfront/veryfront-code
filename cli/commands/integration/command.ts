@@ -247,10 +247,10 @@ export async function runIntegrationOperation(
       return client.deleteConnection(target, requireDisconnectConnectionId(options), options.scope);
     case "connections":
       return {
-        connections: await collectIntegrationRows(client.listConnections(
-          target,
-          options.status !== undefined ? { status: options.status } : {},
-        )),
+        connections: await collectIntegrationRows(client.listConnections(target, {
+          ...(options.status !== undefined ? { status: options.status } : {}),
+          ...(options.search !== undefined ? { search: options.search } : {}),
+        })),
       };
     case "tools": {
       const tools = await collectIntegrationRows(

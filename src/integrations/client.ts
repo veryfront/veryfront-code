@@ -719,6 +719,7 @@ export async function createIntegrationClient(
           sort_by: "created_at",
           sort_order: "asc",
           ...(options.status !== undefined ? { status: options.status } : {}),
+          ...(options.search !== undefined ? { search: options.search } : {}),
         },
         (item) =>
           uuid(item.id) && uuid(item.connection_generation_id) &&
