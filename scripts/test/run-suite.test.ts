@@ -1,3 +1,6 @@
+import integrationDurations from "./integration-durations.json" with {
+  type: "json",
+};
 import { walk } from "#std/fs/walk";
 import {
   assert,
@@ -29,6 +32,7 @@ import {
 } from "./suites.ts";
 import { classifyTestPath } from "./test-layout.ts";
 import {
+  estimateIntegrationProfileSeconds,
   formatSuitePlan,
   planIntegrationShard,
   planSuiteFiles,
@@ -571,6 +575,102 @@ describe("suite planning parity", () => {
       assertEquals(sorted(files), original[offset]!.files);
       assertEquals(new Set(files).size, files.length);
     }
+  });
+
+  it("predicts observed integration batches within thirty seconds", async () => {
+    const measurements = JSON.parse(
+      await Deno.readTextFile(
+        new URL("./integration-batch-measurements.json", import.meta.url),
+      ),
+    );
+    for (const batches of measurements.shards) {
+      let estimate = 0;
+      let observed = 0;
+      for (const batch of batches) {
+        // Recreate the measured work and critical path without coupling this
+        // historical fixture to the current file inventory or timing table.
+        const files = Array.from(
+          { length: batch.count },
+          (_, i) =>
+            batch.count === 1
+              ? "tests/integration/rendering/isolated-error-pages.test.ts"
+              : `file-${i}.test.ts`,
+        );
+        const durations = Object.fromEntries(files.map((file, i) => [
+          file,
+          i === 0
+            ? batch.longest
+            : (batch.work - batch.longest) / (batch.count - 1),
+        ]));
+        const predicted = estimateIntegrationProfileSeconds(
+          files,
+          durations,
+          50,
+        );
+        assert(
+          Math.abs(predicted - batch.wallSeconds) <= 30,
+          JSON.stringify({ predicted, batch }),
+        );
+        estimate += predicted;
+        observed += batch.wallSeconds;
+      }
+      assert(
+        Math.abs(estimate - observed) <= 40,
+        JSON.stringify({ estimate, observed }),
+      );
+    }
+  });
+
+  it("accounts for the longest parallel file and serial batch barriers", () => {
+    const isolated = "tests/integration/rendering/isolated-error-pages.test.ts";
+    assertEquals(
+      estimateIntegrationProfileSeconds(
+        [
+          "tests/integration/rendering/a.test.ts",
+          isolated,
+          "tests/integration/rendering/z.test.ts",
+        ],
+        {
+          "tests/integration/rendering/a.test.ts": 213,
+          [isolated]: 27,
+          "tests/integration/rendering/z.test.ts": 20,
+        },
+        50,
+      ),
+      263,
+    );
+    assertEquals(
+      estimateIntegrationProfileSeconds(
+        ["a.test.ts", "b.test.ts", "c.test.ts"],
+        { "a.test.ts": 10, "b.test.ts": 10, "c.test.ts": 10 },
+        2,
+      ),
+      22,
+    );
+  });
+
+  it("balances current integration measurements within one minute", async () => {
+    const plans = await Promise.all(
+      [1, 2, 3].map((index) => planIntegrationShard({ index, total: 3 })),
+    );
+    assertEquals(DENO_SUITE_PROFILES["integration:cli"].maxFilesPerProcess, 25);
+    assertEquals(
+      DENO_SUITE_PROFILES["integration:legacy-tests-root"].maxFilesPerProcess,
+      50,
+    );
+    const durations: Readonly<Record<string, number>> = integrationDurations;
+    const loads = plans.map((profiles) =>
+      profiles.reduce((sum, plan) =>
+        sum + estimateIntegrationProfileSeconds(
+          plan.files,
+          durations,
+          plan.suite === "integration:cli" ? 25 : 50,
+        ), 0)
+    );
+    assert(
+      Math.max(...loads) - Math.min(...loads) <= 60,
+      JSON.stringify(loads),
+    );
   });
 
   it("uses locale-independent ordinal ordering for shard membership", () => {

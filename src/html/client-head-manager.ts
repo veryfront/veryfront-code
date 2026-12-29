@@ -17,6 +17,26 @@ import {
   type ManagedHeadDescriptor,
 } from "./managed-head-protocol.ts";
 
+// React treats titles with itemprop as ordinary DOM rather than hoistable
+// resources. Keep imperative framework titles out of its adoption pool, so
+// retiring a route or Head owner cannot detach a node React also owns.
+export function protectFrameworkTitle(element: Element): void {
+  if (element.tagName.toLowerCase() === "title") element.setAttribute("itemprop", "");
+}
+
+export const FRAMEWORK_TITLE_SELECTOR = [
+  HEAD_SHELL_PROVENANCE_ATTRIBUTE,
+  HEAD_PROVENANCE_ATTRIBUTE,
+  HEAD_ROUTE_MANAGED_ATTRIBUTE,
+  HEAD_LEGACY_MANAGED_ATTRIBUTE,
+].map((attribute) => `title[${attribute}]`).join(",");
+
+export function prepareFrameworkTitlesForReact(targetDocument: Document): void {
+  for (const element of targetDocument.head.querySelectorAll(FRAMEWORK_TITLE_SELECTOR)) {
+    protectFrameworkTitle(element);
+  }
+}
+
 const HEAD_MANAGER_STATE_SYMBOL = Symbol.for(
   "veryfront.client-head-manager.v2",
 );
@@ -175,6 +195,7 @@ function elementScriptKeys(element: Element): readonly string[] {
 }
 
 function markHeadElementManaged(element: Element): void {
+  protectFrameworkTitle(element);
   element.removeAttribute(HEAD_SHELL_PROVENANCE_ATTRIBUTE);
   element.removeAttribute(HEAD_ROUTE_MANAGED_ATTRIBUTE);
   element.setAttribute(HEAD_PROVENANCE_ATTRIBUTE, "true");

@@ -1,3 +1,4 @@
+import { FRAMEWORK_TITLE_SELECTOR } from "../client-head-manager.ts";
 import type { ComponentProps } from "#veryfront/types";
 import { jsonForInlineScript } from "#veryfront/security/client/html-sanitizer.ts";
 import { buildNonceAttribute } from "../html-escape.ts";
@@ -31,6 +32,12 @@ export function generateProdHydrationScript(
           React.createElement(Page, ${pageProps})
         )
       );
+
+      for (const title of document.head.querySelectorAll(${
+    jsonForInlineScript(FRAMEWORK_TITLE_SELECTOR)
+  })) {
+        title.setAttribute('itemprop', '');
+      }
 
       // identifierPrefix must match SSR to prevent useId() mismatch
       // Suppress recoverable hydration errors - common with animation libraries

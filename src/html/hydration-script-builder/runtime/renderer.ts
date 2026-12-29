@@ -1,3 +1,4 @@
+import { prepareFrameworkTitlesForReact } from "#veryfront/html/client-head-manager.ts";
 /**
  * The initial hydration render: read the server-written hydration data, load
  * the page, its layouts, the app wrapper and the error boundary, then hydrate
@@ -460,6 +461,7 @@ export function createHydrationRenderer(deps: HydrationRendererDeps): HydrationR
         return;
       }
 
+      prepareFrameworkTitlesForReact(document as typeof document & Document);
       if (shouldRenderRscClientPage) {
         container.__reactRoot = env.createRoot(container);
         container.__reactRoot.render(tree);

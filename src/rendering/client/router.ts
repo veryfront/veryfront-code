@@ -1,3 +1,4 @@
+import { prepareFrameworkTitlesForReact } from "#veryfront/html/client-head-manager.ts";
 import { rendererLogger } from "#veryfront/utils";
 import { getNavigationStore, type HistoryMode, type NavigateOptions } from "./navigation-store.ts";
 import ReactDOM from "react-dom/client";
@@ -196,6 +197,7 @@ export class VeryfrontRouter {
 
     const ReactDOMToUse = (globalThis as typeof globalThis & GlobalWithReactDOM).ReactDOM ??
       ReactDOM;
+    prepareFrameworkTitlesForReact(document);
     this.root = ReactDOMToUse.createRoot(rootElement);
 
     document.addEventListener("click", this.handleClick);
