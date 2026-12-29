@@ -15,11 +15,16 @@ import {
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
 import { prepareProjectRunBrokerIngress } from "./project-run-broker-ingress.ts";
 
-// Dispatch and admission capture Date.now at module load. Capture FakeTime's
-// clock, which follows the active test clock and uses real time outside it.
+// Dispatch and admission capture Date.now at module load. Follow the active
+// Date instead of capturing a FakeTime instance, whose behavior varies by runtime.
 async function loadDispatch() {
-  using _time = new FakeTime();
-  return await import("./admitted-project-run-dispatch.ts");
+  const NativeDate = Date, nativeNow = Date.now;
+  try {
+    NativeDate.now = () => Date === NativeDate ? nativeNow() : Date.now();
+    return await import("./admitted-project-run-dispatch.ts");
+  } finally {
+    NativeDate.now = nativeNow;
+  }
 }
 const { dispatchAdmittedProjectRun } = await loadDispatch();
 
