@@ -23,6 +23,7 @@ import {
   clearSnippetCache,
   clearSnippetCacheForProject,
   getCompiledSnippet,
+  getCompiledSnippetAsync,
   renderSnippet,
   snippetCacheKey,
   snippetHash,
@@ -515,6 +516,29 @@ describe("rendering/snippet-renderer", () => {
   });
 
   describe("getCompiledSnippet", () => {
+    for (const local of [false, true]) {
+      it(`preserves two-argument lookups for ${local ? "local" : "remote"} snippets`, async () => {
+        const hash = await seedSnippet("# Compatible lookup", "compatible-project", local);
+        const projectId = local ? fixtureDir : fixtureId;
+        const code = getCompiledSnippet(hash, projectId, snippetScope({ isLocalProject: local }));
+        assertEquals(typeof code, "string");
+        assertEquals(getCompiledSnippet(hash, projectId), code);
+        assertEquals(await getCompiledSnippetAsync(hash, projectId), code);
+        assertEquals(getCompiledSnippet(hash, "another-project"), undefined);
+        assertEquals(await getCompiledSnippetAsync(hash, "another-project"), undefined);
+        assertEquals(
+          getCompiledSnippet(hash, projectId, snippetScope({ releaseId: "other" })),
+          undefined,
+        );
+        clearSnippetCacheForProject("compatible-project");
+        assertEquals(getCompiledSnippet(hash, projectId), undefined);
+        assertEquals(
+          getCompiledSnippet(hash, projectId, snippetScope({ isLocalProject: local })),
+          undefined,
+        );
+      });
+    }
+
     it("should return undefined for non-existent hash", () => {
       assertEquals(getCompiledSnippet("nonexistent-hash", fixtureId, snippetScope({})), undefined);
     });

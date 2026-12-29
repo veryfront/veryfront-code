@@ -43,6 +43,14 @@ describe("shared snippet cache", () => {
         projectSlug: ownerSlug,
         projectId: ownerId,
       });
+      const compatibilityHash = "compatibility-fixture";
+      await cache.set(snippetCacheKey(ownerId, compatibilityHash), entry, 600);
+      await cache.set(snippetCacheKey("another-project", compatibilityHash), entry, 600);
+      assertEquals(getCompiledSnippet(compatibilityHash, ownerId), undefined);
+      assertEquals(await getCompiledSnippetAsync(compatibilityHash, "another-project"), undefined);
+      assertEquals(await getCompiledSnippetAsync(compatibilityHash, ownerId), code);
+      assertEquals(getCompiledSnippet(compatibilityHash, ownerId), code);
+      assertEquals(getCompiledSnippet(compatibilityHash, ownerId, scope), code);
       await cache.set(key(ownerId), entry, 600);
       await cache.set(
         key(ownerId, snippetScope({ releaseId: "release-a", contentSourceId: "branch:main" })),
