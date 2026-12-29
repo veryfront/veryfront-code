@@ -2,9 +2,8 @@
  * ChatInput.Attach — the composer's `+` attachment control.
  *
  * Split out of `chat-composer.tsx` so the composer stays under its LOC ceiling.
- * When attaching files is the only action, `+` opens the file dialog directly;
- * when `onSelectAttachment` is also set it becomes a portalled `+` menu (Studio
- * `PromptForm`'s `PlusMenu`).
+ * `+` opens a portalled "More" menu, as Studio's `PromptForm` does, with
+ * "Attach files" first, even when that is its only item.
  *
  * @module react/components/chat/composition/chat-input-attach
  */
@@ -22,10 +21,8 @@ import { useChatInputContext } from "../contexts/composer-context.tsx";
 import type { ChatInputAttachProps } from "./chat-composer.types.ts";
 
 /**
- * Attachment `+` control. When attaching files is the only action, `+` opens
- * the file dialog directly. When `onSelectAttachment` is also set it becomes a
- * portalled `+` menu (Studio `PromptForm`'s `PlusMenu`) with "Add photos &
- * files" and "Select document".
+ * Attachment `+` control: a portalled "More" menu (Studio `PromptForm`'s `+`)
+ * with "Attach files" and, when `onSelectAttachment` is set, "Select document".
  */
 export function ChatInputAttach(
   { children, onClick, ref }: ChatInputAttachProps,
@@ -37,25 +34,6 @@ export function ChatInputAttach(
   const runUpload = (event: React.MouseEvent<HTMLButtonElement>) =>
     onClick ? onClick(event, openDialog) : openDialog();
 
-  // When attaching files is the only action, the `+` opens the file dialog
-  // directly — a single-item dropdown is needless chrome (matches ChatGPT).
-  if (c.onAttach && !c.onSelectAttachment) {
-    return (
-      <div ref={ref} className="relative flex shrink-0 items-center">
-        <Button
-          type="button"
-          variant="icon-tertiary"
-          size="icon-lg"
-          aria-label="Add photos & files"
-          className="shrink-0"
-          onClick={runUpload}
-        >
-          {children ?? <PlusIcon />}
-        </Button>
-      </div>
-    );
-  }
-
   return (
     <ChatInputAttachMenu runUpload={runUpload} ref={ref}>
       {children}
@@ -63,10 +41,7 @@ export function ChatInputAttach(
   );
 }
 
-/**
- * The two-or-more-action `+`: a portalled menu. Split from `ChatInputAttach` so
- * its open state belongs to the branch that uses it.
- */
+/** The `+` menu. Split from `ChatInputAttach` so its open state lives here. */
 function ChatInputAttachMenu(
   { children, runUpload, ref }: {
     children?: React.ReactNode;
@@ -84,8 +59,9 @@ function ChatInputAttachMenu(
           <Button
             type="button"
             variant="icon-tertiary"
-            size="icon-lg"
-            aria-label={c.onAttach ? "Add photos & files" : "Add document"}
+            on="card"
+            size="icon-default"
+            aria-label="More"
             className="shrink-0"
           >
             {children ?? <PlusIcon />}
@@ -95,7 +71,7 @@ function ChatInputAttachMenu(
           {c.onAttach && (
             <DropdownMenuItem onSelect={runUpload}>
               <PaperclipIcon />
-              Add photos &amp; files
+              Attach files
             </DropdownMenuItem>
           )}
           {c.onSelectAttachment && (
