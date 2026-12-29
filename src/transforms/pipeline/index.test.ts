@@ -266,15 +266,15 @@ describe(
           assertEquals(first.cached, false);
           assertEquals(second.cached, false);
           assertEquals(
-            first.code.includes(`${moduleServerUrl}/dep.js`),
+            first.code.includes(`${moduleServerUrl}/dep.ts.js`),
             firstBase !== undefined,
           );
           assertEquals(
-            second.code.includes(`${moduleServerUrl}/dep.js`),
+            second.code.includes(`${moduleServerUrl}/dep.ts.js`),
             secondBase !== undefined,
           );
-          assertEquals(first.code.includes("./dep.js"), firstBase === undefined);
-          assertEquals(second.code.includes("./dep.js"), secondBase === undefined);
+          assertEquals(first.code.includes("./dep.ts.js"), firstBase === undefined);
+          assertEquals(second.code.includes("./dep.ts.js"), secondBase === undefined);
         }
       } finally {
         setEnv(DEPENDENCY_PINNING_ENV_FLAG, originalFlag ?? "");
