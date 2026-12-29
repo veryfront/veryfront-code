@@ -720,7 +720,10 @@ export class HTMLGenerator {
       context.options?.props,
       reactContent,
       projectCSSPromise,
-      { managedHeadPayload: completeManagedHeadPayload },
+      {
+        managedHeadPayload: completeManagedHeadPayload,
+        requiresFullDocumentNavigation: layoutDocument?.hasHeadScripts,
+      },
     );
 
     if (layoutDocument) {

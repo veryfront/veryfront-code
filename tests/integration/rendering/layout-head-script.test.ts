@@ -36,6 +36,7 @@ describe("the head of a layout that also runs in the browser", () => {
         title: "Layout",
         isIsland: false,
         head: [],
+        hasHeadScripts: false,
       },
       undefined,
       overridden,

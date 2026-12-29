@@ -297,6 +297,16 @@ describe("a layout that renders its own document", () => {
     assertStringIncludes(html, `content="b"`);
   });
 
+  it("asks for a document navigation when its head has scripts", async () => {
+    const flag = (html: string) =>
+      JSON.parse(
+        /<script id="veryfront-hydration-data"[^>]*>([^<]*)<\/script>/.exec(html)?.[1] ?? "{}",
+      ).requiresFullDocumentNavigation;
+
+    assertEquals(flag(await render(page(`<script src="/layout.js"></script>`))), true);
+    assertEquals(flag(await render(page())), undefined);
+  });
+
   it("keeps the CSP nonce on metadata styles that it moves next to the layout's tags", async () => {
     const styles = [{ content: "main{color:red}" }, { href: "/theme.css" }];
     const html = await render(page(), {

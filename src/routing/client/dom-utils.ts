@@ -295,15 +295,19 @@ export function parsePageDataFromHTML(html: string): {
   }
 
   let dependencyPinningCacheKey: string | undefined;
+  let serverRequiresDocumentNavigation = false;
   const hydrationDataScript = findServerHydrationDataElement(doc);
   if (hydrationDataScript?.textContent) {
     try {
       const hydrationData = JSON.parse(hydrationDataScript.textContent) as {
         dependencyPinningCacheKey?: unknown;
+        requiresFullDocumentNavigation?: unknown;
       };
       if (typeof hydrationData.dependencyPinningCacheKey === "string") {
         dependencyPinningCacheKey = hydrationData.dependencyPinningCacheKey;
       }
+      // A layout's own head scripts sit outside the root and the managed head.
+      serverRequiresDocumentNavigation = hydrationData.requiresFullDocumentNavigation === true;
     } catch (error) {
       logger.error("Failed to parse hydration data from HTML:", error);
     }
@@ -316,6 +320,7 @@ export function parsePageDataFromHTML(html: string): {
     // would leave the previous route mounted under the destination's URL, so
     // the browser's document loader has to commit it.
     !root ||
+    serverRequiresDocumentNavigation ||
     managedHead.some((entry) => entry.tagName === "script") ||
     (typeof root.querySelector === "function" && root.querySelector("script"))
   ) {
