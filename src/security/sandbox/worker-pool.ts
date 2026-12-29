@@ -963,7 +963,7 @@ function admitModule(
 ): PreparedWorkerModule {
   if (runsIn !== undefined && !(runsIn === "project-process" && isProjectProcess)) {
     throw SECURITY_VIOLATION.create({
-      detail: "This module runs only in a process of its project, and this server started none",
+      detail: "This module runs only in a process of its project, and this worker is not one",
     });
   }
   return module;
