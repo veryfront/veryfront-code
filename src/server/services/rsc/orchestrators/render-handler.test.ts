@@ -571,7 +571,7 @@ for (const clientRoutes of [["a"], ["a", "b"]]) {
         );
       }
       const manifest = await buildClientManifest("/project", "app", adapter.fs);
-      const renderer = new RSCRenderer({ clientManifest: manifest, mode });
+      const renderer = new RSCRenderer({ clientManifest: manifest, projectDir: "/project", mode });
       const handler = new RenderHandler("/project", () => renderer, mode, "app", {
         adapter,
         moduleLoader: () =>
@@ -608,7 +608,7 @@ for (const mode of ["development", "production"] as const) {
       `'use client'; export const metadata = {}; export function Page() {}`,
     );
     const manifest = await buildClientManifest("/project", "app", adapter.fs);
-    const renderer = new RSCRenderer({ clientManifest: manifest, mode });
+    const renderer = new RSCRenderer({ clientManifest: manifest, projectDir: "/project", mode });
     const handler = new RenderHandler("/project", () => renderer, mode, "app", {
       adapter,
       moduleLoader: () => Promise.resolve({ metadata: {}, Page: () => null }),
