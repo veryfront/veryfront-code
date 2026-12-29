@@ -334,13 +334,13 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
       assertEquals(definition.status, 500);
       const projectDir = `/module-admission-${slug}`;
       const adapter = createMockAdapter();
-      adapter.fs.files.set(`${projectDir}/page.ts`, "export const page = true;");
+      adapter.fs.files.set(`${projectDir}/pages/index.ts`, "export const page = true;");
       const limit = defineError({ slug, category: "MODULE", status: 413, title: "private title" });
       adapter.fs.readFileBytesWithinLimit = () =>
         Promise.reject(limit.create({
           detail: "sensitive adapter detail",
         }));
-      const response = await serveModule(new Request("http://localhost:3000/_vf_modules/page.js"), {
+      const response = await serveModule(new Request("http://localhost:3000/_vf_modules/pages/index.js"), {
         projectId: `module-admission-${slug}`,
         projectDir,
         adapter,
