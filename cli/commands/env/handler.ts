@@ -25,8 +25,10 @@ import {
 } from "./command.ts";
 import {
   deleteEnvironment,
+  deleteEnvironmentVariable,
   type EnvironmentDeleteDependencies,
   parseEnvironmentDeleteArgs,
+  parseEnvironmentVariableDeleteArgs,
 } from "./delete.ts";
 import { ENV_SUBCOMMANDS } from "./subcommands.ts";
 
@@ -43,7 +45,7 @@ export async function handleEnvCommand(
   if (typeof subcommand !== "string" || subcommand.length === 0) {
     throw INVALID_ARGUMENT.create({
       detail:
-        "Environment subcommand is required. Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env vars get|set|rename ... | veryfront env delete <name> | veryfront env rename <name> <new-name>",
+        "Environment subcommand is required. Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env vars get|set|rename|delete ... | veryfront env delete <name> | veryfront env rename <name> <new-name>",
     });
   }
   if (!ENV_SUBCOMMANDS.some((command) => command === subcommand)) {
@@ -51,7 +53,7 @@ export async function handleEnvCommand(
     throw INVALID_ARGUMENT.create({
       detail: `Unknown env subcommand: ${subcommand}. ` +
         (suggestion ? `Did you mean ${suggestion}? ` : "") +
-        "Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env vars get|set|rename ... | veryfront env delete <name> | veryfront env rename <name> <new-name>",
+        "Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env vars get|set|rename|delete ... | veryfront env delete <name> | veryfront env rename <name> <new-name>",
     });
   }
 
@@ -117,6 +119,16 @@ export async function handleEnvCommand(
   }
 
   if (subcommand === "vars") {
+    if (args._[2] === "delete") {
+      if (args._.length !== 4) {
+        throw INVALID_ARGUMENT.create({
+          detail: "Usage: veryfront env vars delete <KEY> --env <name> [--yes]",
+        });
+      }
+      const options = parseArgsOrThrow(parseEnvironmentVariableDeleteArgs, "env vars delete", args);
+      await deleteEnvironmentVariable(options, dependencies);
+      return;
+    }
     if (args._[2] === "get") {
       if (args._.length !== 4) {
         throw INVALID_ARGUMENT.create({
