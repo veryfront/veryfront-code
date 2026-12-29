@@ -61869,7 +61869,8 @@ export const connectors: IntegrationConfig[] = [
     "name": "razorpay",
     "displayName": "Razorpay",
     "icon": "razorpay.svg",
-    "description": "Read payments, orders, refunds, and settlements from Razorpay",
+    "description":
+      "Manage Razorpay customers and look up payments, settlements, subscriptions, invoices, and disputes",
     "auth": {
       "type": "basic",
       "requiredApis": [{
@@ -61898,6 +61899,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Payments",
       "description": "List payments",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.razorpay.com/v1/payments",
@@ -61950,6 +61952,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Payment",
       "description": "Get payment",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.razorpay.com/v1/payments/{paymentId}",
@@ -61967,6 +61970,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Orders",
       "description": "List orders",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.razorpay.com/v1/orders",
@@ -62010,6 +62014,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Order",
       "description": "Get order",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.razorpay.com/v1/orders/{orderId}",
@@ -62027,6 +62032,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Refunds",
       "description": "List refunds",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.razorpay.com/v1/refunds",
@@ -62060,6 +62066,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Settlements",
       "description": "List settlements",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.razorpay.com/v1/settlements",
@@ -62085,6 +62092,507 @@ export const connectors: IntegrationConfig[] = [
             "in": "query",
             "description": "Number of settlements to skip",
             "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "razorpay__list_customers",
+      "name": "List Customers",
+      "description": "List customers",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.razorpay.com/v1/customers",
+        "params": {
+          "count": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of customers to return (max 100)",
+            "default": 25,
+          },
+          "skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of customers to skip",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "razorpay__get_customer",
+      "name": "Get Customer",
+      "description": "Get customer",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.razorpay.com/v1/customers/{customerId}",
+        "params": {
+          "customerId": {
+            "type": "string",
+            "in": "path",
+            "description": "Customer ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "razorpay__create_customer",
+      "name": "Create Customer",
+      "description": "Create customer",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.razorpay.com/v1/customers",
+        "body": {
+          "name": { "type": "string", "description": "Customer name" },
+          "email": { "type": "string", "description": "Customer email address" },
+          "contact": { "type": "string", "description": "Customer phone number with country code" },
+        },
+      },
+    }, {
+      "id": "razorpay__update_customer",
+      "name": "Update Customer",
+      "description": "Update customer",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://api.razorpay.com/v1/customers/{customerId}",
+        "params": {
+          "customerId": {
+            "type": "string",
+            "in": "path",
+            "description": "Customer ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "name": { "type": "string", "description": "Customer name" },
+          "email": { "type": "string", "description": "Customer email address" },
+          "contact": { "type": "string", "description": "Customer phone number with country code" },
+        },
+      },
+    }, {
+      "id": "razorpay__list_order_payments",
+      "name": "List Order Payments",
+      "description": "List order payments",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.razorpay.com/v1/orders/{orderId}/payments",
+        "params": {
+          "orderId": {
+            "type": "string",
+            "in": "path",
+            "description": "Order ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "razorpay__list_payment_refunds",
+      "name": "List Payment Refunds",
+      "description": "List payment refunds",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.razorpay.com/v1/payments/{paymentId}/refunds",
+        "params": {
+          "paymentId": {
+            "type": "string",
+            "in": "path",
+            "description": "Payment ID",
+            "required": true,
+          },
+          "from": {
+            "type": "number",
+            "in": "query",
+            "description": "Unix timestamp (seconds) for the start of the window",
+          },
+          "to": {
+            "type": "number",
+            "in": "query",
+            "description": "Unix timestamp (seconds) for the end of the window",
+          },
+          "count": {
+            "type": "number",
+            "in": "query",
+            "description": "Refunds to return (1 to 100, default 10)",
+          },
+          "skip": { "type": "number", "in": "query", "description": "Number of refunds to skip" },
+        },
+      },
+    }, {
+      "id": "razorpay__get_refund",
+      "name": "Get Refund",
+      "description": "Get refund",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.razorpay.com/v1/refunds/{refundId}",
+        "params": {
+          "refundId": {
+            "type": "string",
+            "in": "path",
+            "description": "Refund ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "razorpay__get_settlement",
+      "name": "Get Settlement",
+      "description": "Get settlement",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.razorpay.com/v1/settlements/{settlementId}",
+        "params": {
+          "settlementId": {
+            "type": "string",
+            "in": "path",
+            "description": "Settlement ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "razorpay__list_settlement_recon",
+      "name": "List Settlement Reconciliation Records",
+      "description": "List settlement reconciliation records",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.razorpay.com/v1/settlements/recon/combined",
+        "params": {
+          "year": {
+            "type": "number",
+            "in": "query",
+            "description": "Settlement year (YYYY)",
+            "required": true,
+          },
+          "month": {
+            "type": "string",
+            "in": "query",
+            "description": "Two-digit settlement month (01 to 12)",
+            "required": true,
+            "pattern": "^(0[1-9]|1[0-2])$",
+          },
+          "day": {
+            "type": "string",
+            "in": "query",
+            "description": "Two-digit settlement day (01 to 31)",
+            "pattern": "^(0[1-9]|[12][0-9]|3[01])$",
+          },
+          "count": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of records to return (max 1000)",
+            "default": 25,
+          },
+          "skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of records to skip",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "razorpay__list_subscriptions",
+      "name": "List Subscriptions",
+      "description": "List subscriptions",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.razorpay.com/v1/subscriptions",
+        "params": {
+          "plan_id": { "type": "string", "in": "query", "description": "Plan ID" },
+          "from": {
+            "type": "number",
+            "in": "query",
+            "description": "Start of the time range in Unix seconds",
+          },
+          "to": {
+            "type": "number",
+            "in": "query",
+            "description": "End of the time range in Unix seconds",
+          },
+          "count": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of subscriptions to return (max 100)",
+            "default": 25,
+          },
+          "skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of subscriptions to skip",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "razorpay__get_subscription",
+      "name": "Get Subscription",
+      "description": "Get subscription",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.razorpay.com/v1/subscriptions/{subscriptionId}",
+        "params": {
+          "subscriptionId": {
+            "type": "string",
+            "in": "path",
+            "description": "Subscription ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "razorpay__list_plans",
+      "name": "List Plans",
+      "description": "List plans",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.razorpay.com/v1/plans",
+        "params": {
+          "from": {
+            "type": "number",
+            "in": "query",
+            "description": "Start of the time range in Unix seconds",
+          },
+          "to": {
+            "type": "number",
+            "in": "query",
+            "description": "End of the time range in Unix seconds",
+          },
+          "count": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of plans to return (max 100)",
+            "default": 25,
+          },
+          "skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of plans to skip",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "razorpay__get_plan",
+      "name": "Get Plan",
+      "description": "Get plan",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.razorpay.com/v1/plans/{planId}",
+        "params": {
+          "planId": { "type": "string", "in": "path", "description": "Plan ID", "required": true },
+        },
+      },
+    }, {
+      "id": "razorpay__list_items",
+      "name": "List Items",
+      "description": "List items",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.razorpay.com/v1/items",
+        "params": {
+          "active": {
+            "type": "number",
+            "in": "query",
+            "description": "Use 1 for active items or 0 for inactive items",
+          },
+          "from": {
+            "type": "number",
+            "in": "query",
+            "description": "Start of the time range in Unix seconds",
+          },
+          "to": {
+            "type": "number",
+            "in": "query",
+            "description": "End of the time range in Unix seconds",
+          },
+          "count": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of items to return (max 100)",
+            "default": 25,
+          },
+          "skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of items to skip",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "razorpay__get_item",
+      "name": "Get Item",
+      "description": "Get item",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.razorpay.com/v1/items/{itemId}",
+        "params": {
+          "itemId": { "type": "string", "in": "path", "description": "Item ID", "required": true },
+        },
+      },
+    }, {
+      "id": "razorpay__list_invoices",
+      "name": "List Invoices",
+      "description": "List invoices",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.razorpay.com/v1/invoices",
+        "params": {
+          "customer_id": { "type": "string", "in": "query", "description": "Customer ID" },
+          "subscription_id": { "type": "string", "in": "query", "description": "Subscription ID" },
+          "payment_id": { "type": "string", "in": "query", "description": "Payment ID" },
+          "receipt": { "type": "string", "in": "query", "description": "Internal receipt number" },
+          "count": {
+            "type": "number",
+            "in": "query",
+            "description": "Invoices to return (1 to 100, default 10)",
+          },
+          "skip": { "type": "number", "in": "query", "description": "Number of invoices to skip" },
+        },
+      },
+    }, {
+      "id": "razorpay__get_invoice",
+      "name": "Get Invoice",
+      "description": "Get invoice",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.razorpay.com/v1/invoices/{invoiceId}",
+        "params": {
+          "invoiceId": {
+            "type": "string",
+            "in": "path",
+            "description": "Invoice ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "razorpay__list_payment_links",
+      "name": "List Payment Links",
+      "description": "List payment links",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.razorpay.com/v1/payment_links",
+        "params": {
+          "reference_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Payment link reference",
+          },
+          "payment_id": { "type": "string", "in": "query", "description": "Payment ID" },
+          "count": {
+            "type": "number",
+            "in": "query",
+            "description": "Payment links to return (1 to 100, default 10)",
+          },
+          "skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of payment links to skip",
+          },
+        },
+      },
+    }, {
+      "id": "razorpay__get_payment_link",
+      "name": "Get Payment Link",
+      "description": "Get payment link",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.razorpay.com/v1/payment_links/{paymentLinkId}",
+        "params": {
+          "paymentLinkId": {
+            "type": "string",
+            "in": "path",
+            "description": "Payment link ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "razorpay__list_disputes",
+      "name": "List Disputes",
+      "description": "List disputes",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.razorpay.com/v1/disputes",
+        "params": {
+          "from": {
+            "type": "number",
+            "in": "query",
+            "description": "Start of the time range in Unix seconds",
+          },
+          "to": {
+            "type": "number",
+            "in": "query",
+            "description": "End of the time range in Unix seconds",
+          },
+          "count": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of disputes to return (max 100)",
+            "default": 25,
+          },
+          "skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of disputes to skip",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "razorpay__get_dispute",
+      "name": "Get Dispute",
+      "description": "Get dispute",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.razorpay.com/v1/disputes/{disputeId}",
+        "params": {
+          "disputeId": {
+            "type": "string",
+            "in": "path",
+            "description": "Dispute ID",
+            "required": true,
           },
         },
       },
