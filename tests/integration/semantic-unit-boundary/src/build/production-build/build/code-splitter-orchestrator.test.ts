@@ -96,7 +96,9 @@ describe("build/production-build/build/code-splitter-orchestrator", () => {
           await writeTextFile(
             route.file,
             [
+              `import { useState } from "react";`,
               `import { shared } from "./shared.ts";`,
+              `export const hook = useState;`,
               `export default function Page() { return shared + " ${route.slug}"; }`,
             ].join("\n"),
           );
@@ -119,10 +121,16 @@ describe("build/production-build/build/code-splitter-orchestrator", () => {
           chunkManifest,
         }));
 
-        const match = serviceWorker.match(/STATIC_CACHE_URLS = (\[[\s\S]*?\]);/);
+        const match = /STATIC_CACHE_URLS = (\[[\s\S]*?\]);/.exec(serviceWorker);
+        const fixedUrls = [
+          "/",
+          "/sw.js",
+          "/_veryfront/manifest.json",
+          "/_veryfront/router.js",
+          "/_veryfront/prefetch.js",
+        ];
         const chunkUrls = (JSON.parse(match?.[1] ?? "[]") as string[])
-          .filter((url) => url.endsWith(".js") && url !== "/sw.js")
-          .filter((url) => !["/_veryfront/router.js", "/_veryfront/prefetch.js"].includes(url));
+          .filter((url) => !fixedUrls.includes(url));
         assertEquals(chunkUrls.length, 3, "both entries and the shared chunk are precached");
 
         const missing: string[] = [];

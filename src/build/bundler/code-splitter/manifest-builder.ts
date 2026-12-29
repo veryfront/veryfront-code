@@ -52,10 +52,14 @@ export function isCriticalImport(path: string): boolean {
   return path.includes("react") || path.includes("veryfront") || path.includes("router");
 }
 
+/** Imports that esbuild wrote to the output tree; externals such as `react` have no file there. */
+function bundledImports(output: MetafileOutput): MetafileOutput["imports"] {
+  return (output.imports ?? []).filter((imp) => !imp.external);
+}
+
 /** Gets preload hints for critical imports */
 export function getPreloadHints(output: MetafileOutput, outDir: string): string[] {
-  const imports = output.imports ?? [];
-  return imports.filter((imp) => isCriticalImport(imp.path)).map((imp) =>
+  return bundledImports(output).filter((imp) => isCriticalImport(imp.path)).map((imp) =>
     relative(outDir, imp.path)
   );
 }
@@ -72,7 +76,7 @@ export async function getChunkInfo(
   return {
     name: extractChunkName(file),
     file: relative(outDir, file),
-    imports: output.imports.map((imp) => relative(outDir, imp.path)),
+    imports: bundledImports(output).map((imp) => relative(outDir, imp.path)),
     css: output.cssBundle ? relative(outDir, output.cssBundle) : undefined,
     size: content.byteLength,
     hash,
@@ -110,7 +114,7 @@ function addRouteToManifest(
 
   manifest.routes[routePath] = {
     entry: relativePath,
-    chunks: output.imports.map((imp) => relative(outDir, imp.path)),
+    chunks: bundledImports(output).map((imp) => relative(outDir, imp.path)),
     css: output.cssBundle ? [relative(outDir, output.cssBundle)] : [],
     preload: getPreloadHints(output, outDir),
   };
