@@ -8,8 +8,11 @@
  */
 
 import { Buffer } from "node:buffer";
+import { createHash } from "node:crypto";
+import { CheckRetries } from "./check-retries.ts";
 import { type ChildProcess, spawn } from "node:child_process";
 import process from "node:process";
+import { resolve } from "node:path";
 import { runCheckSupervisor } from "./check-supervisor.mjs";
 import { isDeno, isDenoCompiled } from "./runtime.ts";
 
@@ -257,8 +260,8 @@ function supervisorCommand(command: readonly string[], inputBytes: number): stri
   // Compiled consumers have arbitrary entry points and cannot dispatch our protocol.
   // Keep their existing direct execution until a standalone supervisor is packaged.
   if (isDenoCompiled) return [...command];
-  const source =
-    `import process from "node:process"; await (${runCheckSupervisor.toString()})(typeof Deno !== "undefined" ? Deno.args : process.argv.slice(1), ${inputBytes}, ${process.pid});`;
+  const source = `import process from "node:process";
+import { resolve } from "node:path"; await (${runCheckSupervisor.toString()})(typeof Deno !== "undefined" ? Deno.args : process.argv.slice(1), ${inputBytes}, ${process.pid});`;
   return isDeno
     ? [
       process.execPath,
@@ -272,10 +275,25 @@ function supervisorCommand(command: readonly string[], inputBytes: number): stri
     : [process.execPath, "--input-type=module", "--eval", source, ...command];
 }
 
+const checkRetries = new CheckRetries();
+
+/** Disk files may change without their request changing, so only key in-memory work. */
+function retryKey(run: CheckRun): string | undefined {
+  if (run.code === undefined) return;
+  return createHash("sha256")
+    .update(
+      JSON.stringify([run.command, run.args, resolve(run.cwd ?? process.cwd()), !!run.output]),
+    )
+    .update("\0")
+    .update(run.code)
+    .digest("hex");
+}
+
 /** Run esbuild for one file in a process of its own. */
 export async function runCheck(run: CheckRun): Promise<string> {
   const { command: [executable, ...prefix], file, signal } = run;
   signal?.throwIfAborted();
+  const key = retryKey(run);
   const leavePlace = await takeCheckPlace(run.size, signal);
   let hasPlace = true;
   let isSlow = false;
@@ -286,6 +304,7 @@ export async function runCheck(run: CheckRun): Promise<string> {
   let closed: Promise<void> | undefined;
   let checkPid: number | undefined;
   let exited = false;
+  let cleaningUp = false;
   const stop = () => {
     if (!child?.pid) return;
     try {
@@ -296,6 +315,10 @@ export async function runCheck(run: CheckRun): Promise<string> {
   };
   try {
     signal?.throwIfAborted();
+    // Recheck after admission: earlier queued work may have failed while this waited.
+    if (key && checkRetries.has(key)) {
+      throw new SourceCheckError("Source check retry is cooling down. Try again later.", file);
+    }
     const printed = await new Promise<string | undefined>((resolve, reject) => {
       let output: Buffer | undefined;
       let outputBytes = 0;
@@ -417,6 +440,7 @@ export async function runCheck(run: CheckRun): Promise<string> {
       });
       child.once("close", (exitCode, signalName) => {
         if (exitCode === 0) return resolve(output?.toString("utf8", 0, outputBytes) ?? "");
+        if (key && signalName && !cleaningUp && !signal?.aborted) checkRetries.record(key);
         // The command line adds the id of the message, such as "[assign-to-constant]".
         const text = /\[ERROR\] ([^\n]{1,300})/.exec(message)?.[1]?.replace(/ \[[\w@.-]+\]$/, "");
         const place = /\n {4}[^\n]*:(\d+):(\d+):\n/.exec(message);
@@ -435,6 +459,7 @@ export async function runCheck(run: CheckRun): Promise<string> {
     if (printed === undefined) signal!.throwIfAborted();
     return printed!;
   } finally {
+    cleaningUp = true;
     clearTimeout(slowTimer);
     clearTimeout(timeout);
     if (abort) signal?.removeEventListener("abort", abort);

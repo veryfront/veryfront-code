@@ -34,6 +34,54 @@ function alive(pid: number): boolean {
 }
 
 describe("source check lifetime", () => {
+  it("holds repeated signaled checks while admitting changed input", async () => {
+    const dir = await makeTempDir();
+    const launches = `${dir}/launches`;
+    const fixture = `const fs = require("node:fs");
+      fs.appendFileSync(${JSON.stringify(launches)}, "start\\n");
+      let input = "";
+      process.stdin.on("data", chunk => input += chunk);
+      process.stdin.on("end", () => {
+        if (input === "first") process.kill(process.pid, "SIGKILL");
+        else process.stdout.write("done");
+      });`;
+    const command = ["node", "--eval", fixture, "--"];
+    try {
+      const run = { command, args: [], code: "first", size: 5, output: true };
+      await assertRejects(() => runCheck(run), Error, "Source check ended with");
+      await assertRejects(() => runCheck(run), Error, "Source check retry is cooling down");
+      assertEquals((await Deno.readTextFile(launches)).trim().split("\n").length, 1);
+      assertEquals(await runCheck({ ...run, code: "other" }), "done");
+      assertEquals((await Deno.readTextFile(launches)).trim().split("\n").length, 2);
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
+  });
+
+  it("does not hold ordinary diagnostic failures or caller cancellation", async () => {
+    const dir = await makeTempDir();
+    const launches = `${dir}/launches`;
+    const fixture = `require("node:fs").appendFileSync(${JSON.stringify(launches)}, "start\\n");
+      process.stderr.write("[ERROR] ordinary diagnostic\\n"); process.exit(1);`;
+    try {
+      const run = { command: ["node", "--eval", fixture, "--"], args: [], code: "first", size: 5 };
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await assertRejects(() => runCheck(run), Error, "ordinary diagnostic");
+      }
+      assertEquals((await Deno.readTextFile(launches)).trim().split("\n").length, 2);
+      const controller = new AbortController();
+      controller.abort(new Error("caller cancelled"));
+      await assertRejects(
+        () => runCheck({ ...run, signal: controller.signal }),
+        Error,
+        "caller cancelled",
+      );
+      await assertRejects(() => runCheck(run), Error, "ordinary diagnostic");
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
+  });
+
   it("reaps a check after its parent is killed", async () => {
     const dir = await makeTempDir();
     const file = `${dir}/pid`;
