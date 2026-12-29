@@ -56,6 +56,12 @@ export function resolveKnownModulePathWithExtensions(
   if (!normalized) return null;
 
   if (normalized.startsWith("_veryfront/")) return null;
+  // Generated addresses retain the source ending before the transport suffix.
+  // They must never fall back to another source with the same stem.
+  if (/\.(tsx?|jsx?|mjs|mdx)\.js$/.test(normalized)) {
+    const sourcePath = normalized.slice(0, -3);
+    return knownPaths.has(sourcePath) ? sourcePath : null;
+  }
   if (knownPaths.has(normalized)) return normalized;
 
   const existingExtension = extensions.find((ext) => normalized.endsWith(ext));

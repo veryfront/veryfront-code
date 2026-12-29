@@ -2731,7 +2731,7 @@ async function buildFrameworkDependencies(
     if (normalizedSpecifier === null) return null;
     if (normalizedSpecifier.startsWith("./") || normalizedSpecifier.startsWith("../")) {
       const resolvedPath = await resolveRelativeFrameworkSourceImport(
-        normalizedSpecifier,
+        normalizedSpecifier.replace(/(\.(?:tsx?|jsx?|mjs|mdx))\.js$/, "$1"),
         fromSourcePath,
       );
       if (!resolvedPath) return null;
