@@ -33,6 +33,8 @@ import { materializeDependencyArtifactGraph } from "#veryfront/release-assets/de
 
 const NOTE = "a note in another folder";
 const REFUSED = "The build may not read this file";
+/** The answer for an import that is only known when it runs, without files on this computer. */
+const NOT_FOUND = "Could not resolve ";
 
 let root = "";
 let project = "";
@@ -118,7 +120,8 @@ describe("folders that a build reads", () => {
       const stdin = { contents: source(), resolveDir: project, sourcefile: "entry.js" };
       for (const readableFolders of [undefined, [], [project]]) {
         const text = await outcome(() => bundle({ stdin, readableFolders }));
-        assert(text.includes(REFUSED), text);
+        const isFound = (readableFolders?.length ?? 0) > 0 || !name.startsWith("a computed");
+        assert(text.includes(isFound ? REFUSED : NOT_FOUND), text);
         assert(!text.includes(NOTE), text);
       }
       const text = await outcome(() => bundle({ stdin, readableFolders: [project, other] }));
@@ -478,7 +481,7 @@ describe("builds of project code", () => {
     });
     const request = { name: "left-pad", version: "1.3.0", subpath: "", query: "" };
     const result = await outcome(() => source.build(request));
-    assert(result.includes(REFUSED), result);
+    assert(result.includes(NOT_FOUND), result);
     assert(!result.includes(NOTE), result);
   });
 
@@ -523,7 +526,7 @@ describe("builds of project code", () => {
         config: {},
       } as never)
     );
-    assert(result.includes(REFUSED), result);
+    assert(result.includes(NOT_FOUND), result);
     assert(!result.includes(NOTE), result);
   });
 
@@ -547,7 +550,7 @@ describe("builds of project code", () => {
           allowHostProjectCodeExecution: true,
         }),
       Error,
-      REFUSED,
+      NOT_FOUND,
     );
   });
 
@@ -561,7 +564,7 @@ describe("builds of project code", () => {
     const result = await outcome(() =>
       importModule(`file://${file}`, { ...context, fsAdapter: adapter.fs } as never)
     );
-    assert(result.includes(REFUSED), result);
+    assert(result.includes(NOT_FOUND), result);
     assert(!result.includes(NOTE), result);
 
     // A project on this computer still reads its own files.

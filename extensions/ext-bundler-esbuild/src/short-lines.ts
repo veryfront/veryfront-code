@@ -55,7 +55,7 @@ const DATA_URL_LOADERS: Record<string, Loader> = {
 
 const LOADERS = new Map([["mjs", "js"], ["cjs", "js"], ["mts", "ts"], ["cts", "ts"]]);
 
-function loaderForPath(path: string, options: BundleOptions): string | undefined {
+export function loaderForPath(path: string, options: BundleOptions): string | undefined {
   const name = path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1);
   for (let dot = name.indexOf("."); dot !== -1; dot = name.indexOf(".", dot + 1)) {
     const configured = (options.loader as Record<string, string> | undefined)?.[name.slice(dot)];
@@ -114,7 +114,9 @@ export class ShortLines {
     const code = typeof contents === "string" ? contents : Buffer.from(contents).toString("utf8");
     const name = loader === "default" ? loaderForPath(args.path, this.#settings) : loader ?? "js";
     const origin = args.namespace === "file" ? "plugin" : "options";
-    return await this.#load({ code, loader: name, path: args.path, origin }, result) ?? result;
+    // An address has the whole source, which is too long for the command line of a check.
+    const path = args.namespace === "dataurl" ? "<data>" : args.path;
+    return await this.#load({ code, loader: name, path, origin }, result) ?? result;
   }
 
   onResolved(path: string): void {
@@ -123,7 +125,11 @@ export class ShortLines {
 
   /** Rewrites files that no plugin loaded. Has to be the last plugin of a build. */
   // deno-lint-ignore no-explicit-any
-  plugin(): any {
+  plugin(prepare: (result: OnLoadResult, args: OnLoadArgs) => Promise<OnLoadResult>): any {
+    const load = async (file: SourceFile, args: OnLoadArgs) => {
+      const result = await this.#load(file);
+      return result && await prepare(result, args);
+    };
     return {
       name: "veryfront-short-lines",
       // deno-lint-ignore no-explicit-any
@@ -142,7 +148,7 @@ export class ShortLines {
           } catch {
             return null; // esbuild reports a file that it cannot read.
           }
-          return await this.#load({ code, loader, path, origin: "disk" });
+          return await load({ code, loader, path, origin: "disk" }, args);
         });
         build.onLoad({ filter: /^data:/, namespace: "dataurl" }, (args: OnLoadArgs) => {
           const { path } = args;
@@ -159,7 +165,7 @@ export class ShortLines {
           } catch {
             return null; // esbuild reports an address that it cannot decode.
           }
-          return this.#load({ code, loader, path: "<data>", origin: "options" });
+          return load({ code, loader, path: "<data>", origin: "options" }, args);
         });
       },
     };
