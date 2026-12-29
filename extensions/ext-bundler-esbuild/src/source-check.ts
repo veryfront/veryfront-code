@@ -27,10 +27,8 @@ const CHARACTERS_PER_MS = 250;
 /** Lets a check that ended while this process was busy still report its result. */
 const LATE_RESULT_MS = 500;
 const MAX_CHECK_MESSAGE = 16 * 1024;
-/** Allow formatting and inline maps, with a fixed ceiling per admitted check. */
-const MIN_CHECK_OUTPUT = 1024 * 1024;
+/** Bound replies independently of source size: printing expands nested statements. */
 const MAX_CHECK_OUTPUT = 64 * 1024 * 1024;
-const OUTPUT_EXPANSION = 16;
 const MAX_READY_MESSAGE = 32;
 
 /** Every warning that esbuild 0.28 can report. */
@@ -300,10 +298,6 @@ export async function runCheck(run: CheckRun): Promise<string> {
     signal?.throwIfAborted();
     const printed = await new Promise<string | undefined>((resolve, reject) => {
       let output: Buffer | undefined;
-      const outputLimit = Math.min(
-        MAX_CHECK_OUTPUT,
-        Math.max(MIN_CHECK_OUTPUT, run.size * OUTPUT_EXPANSION),
-      );
       let outputBytes = 0;
       let refusedOutput = false;
       let message = "";
@@ -311,7 +305,6 @@ export async function runCheck(run: CheckRun): Promise<string> {
         if (refusedOutput) return;
         refusedOutput = true;
         output = undefined;
-        stop();
         reject(new SourceCheckError(text, file));
       };
       const tooSlow = () =>
@@ -388,13 +381,22 @@ export async function runCheck(run: CheckRun): Promise<string> {
           data = data.subarray(end + 1);
         }
         if (run.output) {
-          if (data.length > outputLimit - outputBytes) {
+          if (data.length > MAX_CHECK_OUTPUT - outputBytes) {
             refuseOutput("Source check output exceeds its limit.");
             return;
           }
           if (data.length > 0) {
-            // One allocation also bounds bookkeeping when output arrives in tiny chunks.
-            output ??= Buffer.alloc(outputLimit);
+            // Grow geometrically, keeping both capacity and bookkeeping bounded.
+            const needed = outputBytes + data.length;
+            if (!output || needed > output.length) {
+              const capacity = Math.min(
+                MAX_CHECK_OUTPUT,
+                Math.max(64 * 1024, needed, (output?.length ?? 0) * 2),
+              );
+              const grown = Buffer.alloc(capacity);
+              output?.copy(grown, 0, 0, outputBytes);
+              output = grown;
+            }
             data.copy(output, outputBytes);
             outputBytes += data.length;
           }

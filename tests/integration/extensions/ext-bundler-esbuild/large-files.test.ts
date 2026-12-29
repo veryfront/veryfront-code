@@ -251,6 +251,21 @@ describe("large generated files", () => {
     }
   });
 
+  it("keeps expanded nested statements with an inline source map", async () => {
+    const contents = "{".repeat(12) + "a;".repeat(100_000) + "}".repeat(12);
+    assert(needsSourceCheck(contents));
+    const { outputFiles } = await bundler.bundle({
+      stdin: { contents, sourcefile: "nested.js" },
+      write: false,
+      logLevel: "silent",
+      sourcemap: "inline",
+    });
+    const output = outputFiles[0]!.text;
+    assert(output.includes("a;"));
+    const map = JSON.parse(Buffer.from(output.split("base64,")[1]!, "base64").toString());
+    assertEquals(map.sourcesContent, [contents]);
+  });
+
   it("names the original in a source map", async () => {
     const contents = "\nexport const first = 1;" + "a = 1;".repeat(4_000);
     for (
