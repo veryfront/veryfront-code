@@ -1,6 +1,6 @@
-import { recordDefaultImports } from "#veryfront/config/import-map-provenance.ts";
 // @veryfront-test runtime-guarded-deno
 import "#veryfront/schemas/_test-setup.ts";
+import { recordDefaultImports } from "#veryfront/config/import-map-provenance.ts";
 import { validateHTTPImports } from "./http-validator.ts";
 import { prepareProjectWork } from "#veryfront/server/handlers/request/api/project-work-runner.ts";
 import type { HandlerContext } from "#veryfront/server/handlers/types.ts";
