@@ -15575,8 +15575,9 @@ export const connectors: IntegrationConfig[] = [
     "tools": [{
       "id": "close__list_leads",
       "name": "List Leads",
-      "description": "List leads",
+      "description": "List Leads",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.close.com/api/v1/lead/",
@@ -15621,8 +15622,9 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "close__get_lead",
       "name": "Get Lead",
-      "description": "Get lead",
+      "description": "Get Lead",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.close.com/api/v1/lead/{leadId}/",
@@ -15638,8 +15640,9 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "close__create_lead",
       "name": "Create Lead",
-      "description": "Create lead",
+      "description": "Create Lead",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://api.close.com/api/v1/lead/",
@@ -15655,14 +15658,49 @@ export const connectors: IntegrationConfig[] = [
             "type": "array",
             "description":
               'Contacts, e.g. [{ "name": "Jane Doe", "emails": [{ "email": "jane@acme.com", "type": "office" }] }]',
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": { "type": "string" },
+                  "title": { "type": "string" },
+                  "emails": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": { "email": { "type": "string" }, "type": { "type": "string" } },
+                      "required": ["email"],
+                    },
+                  },
+                  "phones": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": { "phone": { "type": "string" }, "type": { "type": "string" } },
+                      "required": ["phone"],
+                    },
+                  },
+                  "urls": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": { "url": { "type": "string" }, "type": { "type": "string" } },
+                      "required": ["url"],
+                    },
+                  },
+                },
+              },
+            },
           },
         },
       },
     }, {
       "id": "close__update_lead",
       "name": "Update Lead",
-      "description": "Update lead",
+      "description": "Update Lead",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PUT",
         "url": "https://api.close.com/api/v1/lead/{leadId}/",
@@ -15684,8 +15722,9 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "close__list_opportunities",
       "name": "List Opportunities",
-      "description": "List opportunities",
+      "description": "List Opportunities",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.close.com/api/v1/opportunity/",
@@ -15712,8 +15751,9 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "close__create_opportunity",
       "name": "Create Opportunity",
-      "description": "Create opportunity",
+      "description": "Create Opportunity",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://api.close.com/api/v1/opportunity/",
@@ -15740,8 +15780,9 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "close__list_contacts",
       "name": "List Contacts",
-      "description": "List contacts",
+      "description": "List Contacts",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.close.com/api/v1/contact/",
@@ -15761,6 +15802,527 @@ export const connectors: IntegrationConfig[] = [
             "type": "number",
             "in": "query",
             "description": "Number of contacts to skip for pagination",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "close__list_lead_statuses",
+      "name": "List Lead Statuses",
+      "description": "List Lead Statuses",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": { "method": "GET", "url": "https://api.close.com/api/v1/status/lead/" },
+    }, {
+      "id": "close__list_opportunity_statuses",
+      "name": "List Opportunity Statuses",
+      "description": "List Opportunity Statuses",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": { "method": "GET", "url": "https://api.close.com/api/v1/status/opportunity/" },
+    }, {
+      "id": "close__list_pipelines",
+      "name": "List Pipelines",
+      "description": "List Pipelines",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": { "method": "GET", "url": "https://api.close.com/api/v1/pipeline/" },
+    }, {
+      "id": "close__get_contact",
+      "name": "Get Contact",
+      "description": "Get Contact",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.close.com/api/v1/contact/{contactId}/",
+        "params": {
+          "contactId": {
+            "type": "string",
+            "in": "path",
+            "description": "Close contactId",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "close__create_contact",
+      "name": "Create Contact",
+      "description": "Create Contact",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.close.com/api/v1/contact/",
+        "body": {
+          "lead_id": {
+            "type": "string",
+            "description": "Lead ID for the contact",
+            "required": true,
+          },
+          "name": { "type": "string", "description": "Contact name" },
+          "title": { "type": "string", "description": "Job title" },
+          "emails": {
+            "type": "array",
+            "description": "Email entries, each with email and optional type",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": { "email": { "type": "string" }, "type": { "type": "string" } },
+                "required": ["email"],
+              },
+            },
+          },
+          "phones": {
+            "type": "array",
+            "description": "Phone entries, each with phone and optional type",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": { "phone": { "type": "string" }, "type": { "type": "string" } },
+                "required": ["phone"],
+              },
+            },
+          },
+          "urls": {
+            "type": "array",
+            "description": "URL entries, each with url and optional type",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": { "url": { "type": "string" }, "type": { "type": "string" } },
+                "required": ["url"],
+              },
+            },
+          },
+        },
+      },
+    }, {
+      "id": "close__update_contact",
+      "name": "Update Contact",
+      "description": "Update Contact",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://api.close.com/api/v1/contact/{contactId}/",
+        "params": {
+          "contactId": {
+            "type": "string",
+            "in": "path",
+            "description": "Close contactId",
+            "required": true,
+          },
+        },
+        "body": {
+          "name": { "type": "string", "description": "Contact name" },
+          "title": { "type": "string", "description": "Job title" },
+          "emails": {
+            "type": "array",
+            "description":
+              "Email entries, each with email and optional type; the supplied list replaces the current list. Call Get Contact first and send the full list to preserve existing entries.",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": { "email": { "type": "string" }, "type": { "type": "string" } },
+                "required": ["email"],
+              },
+            },
+          },
+          "phones": {
+            "type": "array",
+            "description":
+              "Phone entries, each with phone and optional type; the supplied list replaces the current list. Call Get Contact first and send the full list to preserve existing entries.",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": { "phone": { "type": "string" }, "type": { "type": "string" } },
+                "required": ["phone"],
+              },
+            },
+          },
+          "urls": {
+            "type": "array",
+            "description":
+              "URL entries, each with url and optional type; the supplied list replaces the current list. Call Get Contact first and send the full list to preserve existing entries.",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": { "url": { "type": "string" }, "type": { "type": "string" } },
+                "required": ["url"],
+              },
+            },
+          },
+        },
+      },
+    }, {
+      "id": "close__get_opportunity",
+      "name": "Get Opportunity",
+      "description": "Get Opportunity",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.close.com/api/v1/opportunity/{opportunityId}/",
+        "params": {
+          "opportunityId": {
+            "type": "string",
+            "in": "path",
+            "description": "Close opportunityId",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "close__update_opportunity",
+      "name": "Update Opportunity",
+      "description": "Update Opportunity",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://api.close.com/api/v1/opportunity/{opportunityId}/",
+        "params": {
+          "opportunityId": {
+            "type": "string",
+            "in": "path",
+            "description": "Close opportunityId",
+            "required": true,
+          },
+        },
+        "body": {
+          "status_id": { "type": "string", "description": "Opportunity status ID" },
+          "note": { "type": "string", "description": "Opportunity note" },
+          "value": { "type": "number", "description": "Value in cents" },
+          "value_period": { "type": "string", "description": "one_time, monthly or annual" },
+          "confidence": { "type": "number", "description": "Win confidence from 0 to 100" },
+          "user_id": { "type": "string", "description": "Owner user ID" },
+          "contact_id": { "type": "string", "description": "Contact ID" },
+        },
+      },
+    }, {
+      "id": "close__list_tasks",
+      "name": "List Tasks",
+      "description": "List Tasks",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.close.com/api/v1/task/",
+        "params": {
+          "_limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page",
+            "default": 25,
+          },
+          "_skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results to skip",
+            "default": 0,
+          },
+          "lead_id": { "type": "string", "in": "query", "description": "Filter by lead ID" },
+          "is_complete": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Filter by completion status",
+          },
+        },
+      },
+    }, {
+      "id": "close__get_task",
+      "name": "Get Task",
+      "description": "Get Task",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.close.com/api/v1/task/{taskId}/",
+        "params": {
+          "taskId": {
+            "type": "string",
+            "in": "path",
+            "description": "Close taskId",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "close__create_task",
+      "name": "Create Task",
+      "description": "Create Silent Follow-up Task",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.close.com/api/v1/task/",
+        "body": {
+          "_type": {
+            "type": "string",
+            "description": "Create a lead follow-up task",
+            "default": "lead",
+            "fixed": true,
+          },
+          "disable_notification": {
+            "type": "boolean",
+            "description": "Do not email the assignee",
+            "default": true,
+            "fixed": true,
+          },
+          "lead_id": { "type": "string", "description": "Lead ID", "required": true },
+          "text": { "type": "string", "description": "Task description", "required": true },
+          "date": { "type": "string", "description": "Due date or date and time in ISO 8601" },
+          "assigned_to": { "type": "string", "description": "Assignee user ID" },
+          "is_complete": { "type": "boolean", "description": "Whether the task is completed" },
+        },
+      },
+    }, {
+      "id": "close__update_task",
+      "name": "Update Task",
+      "description": "Update Task",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://api.close.com/api/v1/task/{taskId}/",
+        "params": {
+          "taskId": {
+            "type": "string",
+            "in": "path",
+            "description": "Close taskId",
+            "required": true,
+          },
+        },
+        "body": {
+          "text": { "type": "string", "description": "Task description" },
+          "date": { "type": "string", "description": "Due date or date and time in ISO 8601" },
+          "is_complete": { "type": "boolean", "description": "Whether the task is completed" },
+        },
+      },
+    }, {
+      "id": "close__list_activities",
+      "name": "List Activities",
+      "description": "List Activities",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.close.com/api/v1/activity/",
+        "params": {
+          "_limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page",
+            "default": 25,
+          },
+          "_skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results to skip",
+            "default": 0,
+          },
+          "lead_id": { "type": "string", "in": "query", "description": "Filter by lead ID" },
+        },
+      },
+    }, {
+      "id": "close__list_notes",
+      "name": "List Notes",
+      "description": "List Notes",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.close.com/api/v1/activity/note/",
+        "params": {
+          "_limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page",
+            "default": 25,
+          },
+          "_skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results to skip",
+            "default": 0,
+          },
+          "lead_id": { "type": "string", "in": "query", "description": "Filter by lead ID" },
+        },
+      },
+    }, {
+      "id": "close__list_calls",
+      "name": "List Calls",
+      "description": "List Calls",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.close.com/api/v1/activity/call/",
+        "params": {
+          "_limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page",
+            "default": 25,
+          },
+          "_skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results to skip",
+            "default": 0,
+          },
+          "lead_id": { "type": "string", "in": "query", "description": "Filter by lead ID" },
+        },
+      },
+    }, {
+      "id": "close__create_note",
+      "name": "Create Note",
+      "description": "Create Note",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.close.com/api/v1/activity/note/",
+        "body": {
+          "lead_id": { "type": "string", "description": "Lead ID", "required": true },
+          "note": { "type": "string", "description": "Plain-text note", "required": true },
+        },
+      },
+    }, {
+      "id": "close__log_call",
+      "name": "Log Call",
+      "description": "Log External Call",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.close.com/api/v1/activity/call/",
+        "body": {
+          "source": {
+            "type": "string",
+            "description": "Log an external call without placing a call",
+            "default": "External",
+            "fixed": true,
+          },
+          "lead_id": { "type": "string", "description": "Lead ID", "required": true },
+          "note": { "type": "string", "description": "Call note" },
+          "duration": { "type": "number", "description": "Call duration in seconds" },
+          "direction": { "type": "string", "description": "inbound or outbound" },
+          "phone": { "type": "string", "description": "Other party phone number in E.164 format" },
+        },
+      },
+    }, {
+      "id": "close__search",
+      "name": "Search",
+      "description": "Search Records",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.close.com/api/v1/data/search/",
+        "body": {
+          "query": {
+            "type": "object",
+            "description":
+              "Advanced filtering query, starting with an and query containing an object_type query",
+            "required": true,
+          },
+          "cursor": {
+            "type": "string",
+            "description": "Cursor from the previous response; expires after 30 seconds",
+          },
+          "_limit": {
+            "type": "number",
+            "description": "Results per page, from 1 to 200",
+            "default": 25,
+          },
+          "_fields": {
+            "type": "object",
+            "description": 'Fields per object type, for example {"lead": ["id", "display_name"]}',
+          },
+          "sort": {
+            "type": "array",
+            "description": "Sort directives",
+            "inputSchema": { "type": "array", "items": { "type": "object" } },
+          },
+          "include_counts": { "type": "boolean", "description": "Include the match count" },
+        },
+      },
+    }, {
+      "id": "close__list_lead_custom_fields",
+      "name": "List Lead Custom Fields",
+      "description": "List Lead Custom Fields",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.close.com/api/v1/custom_field/lead/",
+        "params": {
+          "_limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page",
+            "default": 25,
+          },
+          "_skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results to skip",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "close__list_contact_custom_fields",
+      "name": "List Contact Custom Fields",
+      "description": "List Contact Custom Fields",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.close.com/api/v1/custom_field/contact/",
+        "params": {
+          "_limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page",
+            "default": 25,
+          },
+          "_skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results to skip",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "close__list_opportunity_custom_fields",
+      "name": "List Opportunity Custom Fields",
+      "description": "List Opportunity Custom Fields",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.close.com/api/v1/custom_field/opportunity/",
+        "params": {
+          "_limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page",
+            "default": 25,
+          },
+          "_skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results to skip",
             "default": 0,
           },
         },
@@ -15807,6 +16369,10 @@ export const connectors: IntegrationConfig[] = [
         "Close recommends API keys (HTTP Basic, key as username, empty password) for server-side integrations; OAuth is reserved for user-facing public apps",
         "Lead, opportunity, and contact endpoints use trailing slashes (e.g. /api/v1/lead/)",
         "Monetary values like opportunity value are expressed in cents",
+        "Contact updates replace the emails, phones and URLs lists when supplied.",
+        "Log Call records an external call that already happened. Its source is fixed to External, so it cannot place a call.",
+        "Create Task creates a lead follow-up task with assignee email disabled. Update Task changes its description, due date or completion status.",
+        "Search uses advanced filtering. Pass the cursor from the response to continue within 30 seconds.",
       ],
       "documentation": "https://developer.close.com/",
     },
