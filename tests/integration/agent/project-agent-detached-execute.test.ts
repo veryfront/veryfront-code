@@ -34,13 +34,10 @@ it("normal project agent execute authenticates the exact native route before dis
   }
 });
 
-it("normal project execute ingress authenticates nested run identity before tenant configuration", async () => {
+async function signedExecuteIngress(body: string) {
   const { prepareControlPlaneExecuteIngress, consumeControlPlaneExecuteIngress } = await import(
     "#veryfront/internal-agents/control-plane-auth.ts"
   );
-  const body = createAgentStreamRequestBody({
-    project: { projectId: "proj-1", projectSlug: "demo-project" },
-  });
   const path = "/api/control-plane/runs/run_1/execute";
   const { publicKeyPem, jws } = await createControlPlaneSignature(body, {
     requestId: "run_1",
@@ -53,8 +50,34 @@ it("normal project execute ingress authenticates nested run identity before tena
     body,
   });
   await prepareControlPlaneExecuteIngress(request, context);
-  const receipt = consumeControlPlaneExecuteIngress(request, context, "run_1");
+  return {
+    request,
+    context,
+    consume: () => consumeControlPlaneExecuteIngress(request, context, "run_1"),
+  };
+}
+
+it("normal project execute ingress authenticates nested run identity before tenant configuration", async () => {
+  const body = createAgentStreamRequestBody({
+    project: { projectId: "proj-1", projectSlug: "demo-project" },
+  });
+  const receipt = (await signedExecuteIngress(body)).consume();
   assertEquals(receipt?.kind, "agent");
+  assertEquals(receipt?.rawBody, body);
+});
+
+it("leaves a signed project task receipt for the project execute handler", async () => {
+  const body = JSON.stringify({
+    runId: "run_1",
+    projectId: "proj-1",
+    kind: "task",
+    target: "task:echo",
+  });
+  const { request, context, consume } = await signedExecuteIngress(body);
+  const result = await new AgentStreamHandler().handle(request, context);
+  assertEquals(result.response, undefined);
+  const receipt = consume();
+  assertEquals(receipt?.kind, "project");
   assertEquals(receipt?.rawBody, body);
 });
 

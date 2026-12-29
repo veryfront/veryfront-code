@@ -50,7 +50,7 @@ const WAYS: Record<HandlerName, Way[]> = {
   PublicAgentMetadataHandler: [
     { prefixes: ["/api/agents/"], addresses: ["/api/agents/helper", "/api/agents/planner"] },
   ],
-  AgentStreamHandler: [{ addresses: [`${RUN}/stream`], method: "POST" }],
+  AgentStreamHandler: [{ addresses: [`${RUN}/stream`, `${RUN}/execute`], method: "POST" }],
   AgentRunResumeHandler: [{ addresses: [`${RUN}/resume`], method: "POST" }],
   AgentRunCancelHandler: [{ addresses: [RUN], method: "DELETE" }],
   ProjectRunExecuteHandler: [{ addresses: [`${RUN}/execute`], method: "POST" }],
@@ -429,17 +429,24 @@ describe("the files a browser receives", () => {
             const answered = new Set<string>();
             let by = "none";
             watchAnswers(handlers as Handler[], (name) => by = name);
-            const get = async (address: string, method = "GET") => {
+            const get = async (address: string, method = "GET", handler?: HandlerName) => {
               by = "none";
               const response = method === "POST" || method === "DELETE"
                 ? await request(
                   address,
                   method,
                   { authorization: "Bearer visitor", "content-type": "application/json" },
-                  JSON.stringify({ id: "lib/unused.ts", agentId: "helper", name: "lookup" }),
+                  JSON.stringify({
+                    id: "lib/unused.ts",
+                    agentId: "helper",
+                    name: "lookup",
+                    // The two execute handlers share a path. Only project runs declare a kind.
+                    kind: handler === "ProjectRunExecuteHandler" ? "task" : undefined,
+                  }),
                 )
                 : await request(address, method);
               const text = await response.text();
+              if (address === `${RUN}/execute`) assertEquals(by, handler, "execute handler");
               answered.add(by);
               check(
                 by,
@@ -454,7 +461,7 @@ describe("the files a browser receives", () => {
               const requests = listRequests(name, all);
               const { metadata } = handlers.find((handler) => handler.metadata.name === name)!;
               unasked.push(...findUnasked(name, metadata.patterns ?? [], requests));
-              for (const [method, address] of requests) await get(address, method);
+              for (const [method, address] of requests) await get(address, method, name);
             }
 
             const pages = [
