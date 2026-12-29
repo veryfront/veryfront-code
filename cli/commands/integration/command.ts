@@ -105,14 +105,17 @@ export function requireDisconnectConnectionId(options: IntegrationCommandOptions
   return options.connectionId;
 }
 
-/** The `connect` command for the project the client resolved, by slug, never by local path. */
+/** Only include a resolved project slug in copyable commands, never a local path. */
+export function projectFlag(slug: string | undefined): string {
+  return slug && /^[a-z0-9][a-z0-9-]*$/.test(slug) ? ` --project ${slug}` : "";
+}
+
 export function connectCommand(
   client: IntegrationClient,
   target: string,
   scope: "user" | "project" = "user",
 ): string {
-  const slug = client.project?.slug;
-  const selection = slug && /^[a-z0-9][a-z0-9-]*$/.test(slug) ? ` --project ${slug}` : "";
+  const selection = projectFlag(client.project?.slug);
   return `veryfront integration connect ${target}${selection}${
     scope === "project" ? " --scope project" : ""
   }`;
@@ -142,6 +145,7 @@ async function describeUnconnectedTools(
   const needle = search?.toLowerCase();
   const catalogTools = (Array.isArray(details.tools) ? details.tools : []).filter((tool) => {
     if (!tool || typeof tool !== "object" || Array.isArray(tool)) return false;
+    if (options.kind && tool.requires_write !== (options.kind === "write")) return false;
     if (!needle) return true;
     const { id, name } = tool as Record<string, unknown>;
     return [id, name].some((value) =>

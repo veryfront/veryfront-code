@@ -216,6 +216,30 @@ describe("large generated files", () => {
     });
   }
 
+  it("uses resolved decorator flags in large-source preprocessing and preserves raw settings", async () => {
+    const contents =
+      "function d(...a: unknown[]) {} class A { field = 1; m(@d x: number) {} } export { A };" +
+      "var a;".repeat(4_000);
+    assert(needsSourceCheck(contents));
+    for (
+      const tsconfigRaw of [
+        { compilerOptions: { experimentalDecorators: false, useDefineForClassFields: false } },
+        '{ /* project settings */ "compilerOptions": { "experimentalDecorators": false, "useDefineForClassFields": false } }',
+      ]
+    ) {
+      const { outputFiles } = await bundler.bundle({
+        stdin: { contents, loader: "ts" },
+        format: "esm",
+        write: false,
+        logLevel: "silent",
+        tsconfigRaw,
+        typescriptDecoratorOptions: { experimentalDecorators: true, emitDecoratorMetadata: false },
+      });
+      assert(outputFiles[0]!.text.includes("__decorateParam"));
+      assert(outputFiles[0]!.text.includes("this.field = 1"));
+    }
+  });
+
   it("compiles files with the settings of their project", async () => {
     const dir = await Deno.realPath(await makeTempDir());
     const contents = "function d(...a: unknown[]) {} class A { m(@d x: number) {} } export { A };" +
@@ -249,6 +273,21 @@ describe("large generated files", () => {
     } finally {
       await Deno.remove(dir, { recursive: true });
     }
+  });
+
+  it("keeps expanded nested statements with an inline source map", async () => {
+    const contents = "{".repeat(12) + "a;".repeat(100_000) + "}".repeat(12);
+    assert(needsSourceCheck(contents));
+    const { outputFiles } = await bundler.bundle({
+      stdin: { contents, sourcefile: "nested.js" },
+      write: false,
+      logLevel: "silent",
+      sourcemap: "inline",
+    });
+    const output = outputFiles[0]!.text;
+    assert(output.includes("a;"));
+    const map = JSON.parse(Buffer.from(output.split("base64,")[1]!, "base64").toString());
+    assertEquals(map.sourcesContent, [contents]);
   });
 
   it("names the original in a source map", async () => {

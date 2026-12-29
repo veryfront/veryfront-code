@@ -161,6 +161,163 @@ describe("veryfront env list", () => {
     return { calls, listDependencies };
   }
 
+  for (const sort of ["name", "updated"]) {
+    for (const json of [false, true]) {
+      it(`forwards ${sort} sort on every page and preserves served order (json=${json})`, async () => {
+        const records = [...environments].reverse();
+        const { calls, listDependencies } = mockList(records);
+        setJsonMode(json);
+        try {
+          const output = await captureConsole(() =>
+            handleEnvCommand(
+              parseCliArgs(["env", "list", "--sort", sort, "--search", "test"]),
+              listDependencies,
+            )
+          );
+          const params = {
+            limit: "100",
+            search: "test",
+            sort_by: sort === "updated" ? "updated_at" : "name",
+            sort_order: sort === "updated" ? "desc" : "asc",
+          };
+          assertEquals(calls.slice(2), [
+            { path: "/projects/linked-id/environments", params },
+            { path: "/projects/linked-id/environments", params: { ...params, cursor: "env-1" } },
+          ]);
+          assertEquals(output.stderr, []);
+          if (json) {
+            assertEquals(JSON.parse(output.stdout.join("\n")).data.environments, records);
+          } else {
+            assertEquals(output.stdout, [
+              "staging  env-2  no active deployment",
+              "production  env-1  app.example.test  release release-1",
+            ]);
+          }
+        } finally {
+          setJsonMode(false);
+        }
+      });
+    }
+  }
+
+  it("rejects unknown, missing and empty sort before config or HTTP", async () => {
+    for (const flags of [["--sort", "created"], ["--sort"], ["--sort", ""], ["--sort="]]) {
+      const { calls, listDependencies } = mockList(environments);
+      const error = await assertRejects(() =>
+        handleEnvCommand(parseCliArgs(["env", "list", ...flags]), listDependencies)
+      );
+      assertEquals((error as { exitCode?: number }).exitCode, 2);
+      assertEquals(calls, []);
+    }
+  });
+
+  for (const json of [false, true]) {
+    for (const name of [undefined, "preview"]) {
+      it(`forwards search on both pages (json=${json}, name=${name})`, async () => {
+        const matches = environments.map((environment) => ({ ...environment, name: "preview" }));
+        const { calls, listDependencies } = mockList(matches);
+        setJsonMode(json);
+        try {
+          const args = ["env", "list", "--search", "prev"];
+          if (name) args.push("--name", name);
+          if (json) args.push("--json");
+          const output = await captureConsole(() =>
+            handleEnvCommand(parseCliArgs(args), listDependencies)
+          );
+          const params = { limit: "100", search: "prev", ...(name ? { name } : {}) };
+          assertEquals(calls.slice(2), [
+            { path: "/projects/linked-id/environments", params },
+            { path: "/projects/linked-id/environments", params: { ...params, cursor: "env-1" } },
+          ]);
+          assertEquals(output.stderr, []);
+          if (json) {
+            assertEquals(JSON.parse(output.stdout.join("\n")), {
+              success: true,
+              command: "env",
+              data: { environments: matches },
+            });
+          } else {
+            assertEquals(output.stdout, [
+              "preview  env-1  app.example.test  release release-1",
+              "preview  env-2  no active deployment",
+            ]);
+          }
+        } finally {
+          setJsonMode(false);
+        }
+      });
+    }
+  }
+
+  it("preserves server domain matches when domains are absent from the response", async () => {
+    const matches = [environments[1]!];
+    const { calls, listDependencies } = mockList(matches);
+    const output = await captureConsole(() =>
+      handleEnvCommand(parseCliArgs(["env", "list", "--search", "example.test"]), listDependencies)
+    );
+    assertEquals(calls.at(-1), {
+      path: "/projects/linked-id/environments",
+      params: { limit: "100", search: "example.test" },
+    });
+    assertEquals(output.stdout, ["staging  env-2  no active deployment"]);
+  });
+
+  it("rejects missing and empty search as usage errors before config or HTTP", async () => {
+    for (const flags of [["--search"], ["--search", ""], ["--search="]]) {
+      const { calls, listDependencies } = mockList(environments);
+      const error = await assertRejects(() =>
+        handleEnvCommand(parseCliArgs(["env", "list", ...flags]), listDependencies)
+      );
+      assertEquals((error as { exitCode?: number }).exitCode, 2);
+      assertEquals(calls, []);
+    }
+  });
+
+  for (
+    const [flag, value, kept] of [
+      ["--private", "true", "env-2"],
+      ["--public", "false", "env-1"],
+    ] as const
+  ) {
+    it(`sends protected=${value} on both pages for ${flag} with --search`, async () => {
+      setJsonMode(false);
+      const { calls, listDependencies } = mockList(environments);
+      const output = await captureConsole(() =>
+        handleEnvCommand(
+          parseCliArgs(["env", "list", flag, "--search", "o"]),
+          listDependencies,
+        )
+      );
+      const params = { limit: "100", search: "o", protected: value };
+      assertEquals(calls.slice(2), [
+        { path: "/projects/linked-id/environments", params },
+        { path: "/projects/linked-id/environments", params: { ...params, cursor: "env-1" } },
+      ]);
+      // An API that ignores the filter still yields only the requested kind.
+      assertEquals(output.stdout.length, 1);
+      assertStringIncludes(output.stdout[0] ?? "", kept);
+    });
+  }
+
+  it("omits protected when neither --private nor --public is given", async () => {
+    const { calls, listDependencies } = mockList(environments);
+    await captureConsole(() => handleEnvCommand(parseCliArgs(["env", "list"]), listDependencies));
+    assertEquals(calls.at(-1), {
+      path: "/projects/linked-id/environments",
+      params: { limit: "100", cursor: "env-1" },
+    });
+  });
+
+  it("refuses --private with --public as a usage error before config or HTTP", async () => {
+    const { calls, listDependencies } = mockList(environments);
+    const error = await assertRejects(() =>
+      handleEnvCommand(parseCliArgs(["env", "list", "--private", "--public"]), listDependencies)
+    );
+    assertEquals((error as { exitCode?: number }).exitCode, 2);
+    assertStringIncludes(String(error), "Use either --private or --public, not both");
+    assertEquals(calls, []);
+  });
+
   it("prints each environment ID after its name across both pages", async () => {
     setJsonMode(false);
     const { calls, listDependencies } = mockList(environments);
@@ -542,6 +699,74 @@ describe("veryfront env vars", () => {
         params: { limit: "100", cursor: "c1" },
       },
     ]);
+  });
+
+  it("requests newest-first sorting on every variable page and preserves API order", async () => {
+    setJsonMode(false);
+    const { calls, deps } = mockVars([...variables].reverse());
+    const output = await captureConsole(() =>
+      handleEnvCommand(
+        parseCliArgs(["env", "vars", "--env", "preview", "--sort", "updated"]),
+        deps,
+      )
+    );
+    assertEquals(output, {
+      stdout: ["EMPTY  no value  2026-12-03T00:00:00Z", "API_URL  2026-12-02T00:00:00Z"],
+      stderr: [],
+    });
+    assertEquals(calls, [
+      { path: "/projects/my-project/environments", params: { limit: "100", name: "preview" } },
+      {
+        path: "/projects/my-project/environments/env-9/variables",
+        params: { limit: "100", sort_by: "updated_at", sort_order: "desc" },
+      },
+      {
+        path: "/projects/my-project/environments/env-9/variables",
+        params: { limit: "100", cursor: "c1", sort_by: "updated_at", sort_order: "desc" },
+      },
+    ]);
+  });
+
+  it("keeps the default request for explicit key sorting", async () => {
+    setJsonMode(false);
+    const { calls, deps } = mockVars(variables);
+    await captureConsole(() =>
+      handleEnvCommand(parseCliArgs(["env", "vars", "--env", "preview", "--sort", "key"]), deps)
+    );
+    assertEquals(calls.slice(1), [
+      { path: "/projects/my-project/environments/env-9/variables", params: { limit: "100" } },
+      {
+        path: "/projects/my-project/environments/env-9/variables",
+        params: { limit: "100", cursor: "c1" },
+      },
+    ]);
+  });
+
+  it("rejects invalid sorting and sorting with keys before resolving config or sending requests", async () => {
+    for (
+      const flags of [
+        ["--sort", "updated", "--keys", "A"],
+        ["--sort", "key", "--keys", "A"],
+        ["--sort", "other"],
+        ["--sort"],
+      ]
+    ) {
+      const { calls, deps } = mockVars(variables);
+      let resolved = false;
+      deps.resolveConfig = () => {
+        resolved = true;
+        throw new Error("Unexpected config resolution");
+      };
+      const error = await assertRejects(() =>
+        handleEnvCommand(parseCliArgs(["env", "vars", "--env", "preview", ...flags]), deps)
+      );
+      assertEquals((error as { exitCode?: number }).exitCode, 2);
+      if (flags.includes("--keys")) {
+        assertStringIncludes(String(error), "Choose either --sort or --keys");
+      }
+      assertEquals(resolved, false);
+      assertEquals(calls, []);
+    }
   });
 
   it("returns the masked rows in the JSON envelope", async () => {

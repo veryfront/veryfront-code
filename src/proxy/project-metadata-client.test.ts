@@ -60,6 +60,25 @@ describe("proxy project metadata client", () => {
     assertEquals(Object.isFrozen(result?.environments), true);
   });
 
+  it("retains a profile only with the active release and rejects malformed snapshots", async () => {
+    const digest = `sha256:${"a".repeat(64)}`;
+    const project = routingMetadata();
+    const env = project.environments[0]!;
+    let snapshot: unknown = { ...env, active_framework_profile_digest: digest };
+    const client = createProjectMetadataClient({
+      apiBaseUrl: "https://api.example.com",
+      fetchImpl: makeFetch(() => Response.json({ ...project, environments: [snapshot] })),
+    });
+    const result = await client.lookupRouting("storefront", "token");
+    assertEquals(result?.environments[0]?.active_framework_profile_digest, digest);
+    for (const invalid of [null, 1, "", digest.toUpperCase(), digest + "\n", digest.slice(1)]) {
+      snapshot = { ...env, active_framework_profile_digest: invalid };
+      await assertRejects(() => client.lookupRouting("storefront", "token"), ProxyLookupFailure);
+    }
+    snapshot = { ...env, active_release_id: null, active_framework_profile_digest: digest };
+    await assertRejects(() => client.lookupRouting("storefront", "token"), ProxyLookupFailure);
+  });
+
   it("distinguishes absence, authorization rejection, and upstream failure", async () => {
     const notFound = createProjectMetadataClient({
       apiBaseUrl: "https://api.example.com",

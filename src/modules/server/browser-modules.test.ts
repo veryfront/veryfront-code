@@ -182,6 +182,13 @@ describe("browser modules", () => {
         ["`T${name}`.trim()", false],
         ['name.replace(/\\[/g, "")', false],
         ['name.replace(/}/g, "")', false],
+        ["`${name.split('/')[0]}`", true],
+        ["`${name ? 'x/y' : ''}Tabs`", true],
+        ["`${index / 2}`", true],
+        ["`${(index + 1) / 2}`", true],
+        ["`${name /* ' */}`", true],
+        ["`${name.replace(/}/g, '')}`", false],
+        ["`${name.replace(/`/g, '')}`", false],
         [unread, false],
       ] as const
     ) {
@@ -194,6 +201,40 @@ describe("browser modules", () => {
         ? ["widgets/Tabs/main.ts"]
         : Object.keys(files).filter((path) => path.startsWith("widgets/"));
       assertEquals([value, [...paths].sort()], [value, ["pages/index.tsx", ...listed].sort()]);
+    }
+  });
+
+  it("reads slashes in the template of a module address", async () => {
+    const files = {
+      "widgets/a.view.ts": `export {};`,
+      "widgets/other.ts": `export {};`,
+      "widgets/deep/b.view.ts": `export {};`,
+    };
+    for (
+      const [value, isRead] of [
+        ['name.split("/")[0]', true],
+        ['name ? "x/y" : ""', true],
+        ["name ? `a/${name}` : name", true],
+        ["index / 2", true],
+        ["(index + 1) / 2 + list[0] / 2", true],
+        ['name.replace(/x/g, "")', true],
+        ['name.replace(/x{2}y{1,}z{1,3}/g, "")', true],
+        [String.raw`name.replace(/[^\p{L}\p{N}]+/gu, "-")`, true],
+        ['name.replace(/[{}]/g, "")', true],
+        [String.raw`name.replace(/\{x}/g, "")`, false],
+        [String.raw`name.replace(/[/\\]\}/g, "")`, true],
+        ['name.replace(/}/g, "")', false],
+        ["name.replace(/['/]/g, '')", false],
+        ["name /* ' */", true],
+      ] as const
+    ) {
+      const listed = isRead ? ["widgets/a.view.ts"] : Object.keys(files).sort();
+      const page = `export default ({ name, index, list }) =>
+        <script src={\`/_vf_modules/widgets/\${${value}}.view.js\`} />;`;
+      assertEquals(
+        [value, await collectPaths({ ...files, "pages/index.tsx": page })],
+        [value, ["pages/index.tsx", ...listed].sort()],
+      );
     }
   });
 
@@ -227,11 +268,42 @@ describe("browser modules", () => {
     }
   });
 
+  it("looks up addresses that name no file only a few times", async () => {
+    class CountedPaths extends Set<string> {
+      lookups = 0;
+      override has(path: string): boolean {
+        this.lookups++;
+        return super.has(path);
+      }
+    }
+    for (const folder of ["", "../"]) {
+      const text = Array.from({ length: 1_000 }, (_, index) =>
+        `/_vf_modules/a${index}/${folder}lib/chart${index}.js `).join("") +
+        "/_vf_modules/lib/chart.js /_vf_modules/widgets/map.js";
+      const page = `export default () => <p>{${JSON.stringify(text)}}</p>;`;
+      const paths = new CountedPaths(["lib/chart.ts", "widgets/map.tsx.src", "pages/index.tsx"]);
+      const modules = await collectBrowserModules({
+        sources: {
+          paths,
+          read: (path) =>
+            Promise.resolve(path === "pages/index.tsx" ? page : "export {};"),
+        },
+        config: {} as VeryfrontConfig,
+        rscEnabled: false,
+      });
+      assertEquals(
+        [...modules.paths].sort(),
+        ["lib/chart.ts", "pages/index.tsx", "widgets/map.tsx.src"],
+      );
+      assert(paths.lookups < 10_000, `${paths.lookups} lookups`);
+    }
+  });
+
   it("limits the work for many spellings of a computed import", async () => {
     const files: Record<string, string> = {};
     for (let index = 0; index < 1_000; index++) files[`data/f${index}.ts`] = "export {};";
     const imports = Array.from(
-      { length: 20_000 },
+      { length: 40_000 },
       (_, index) => `import("../data/x${index}/../" + n)`,
     );
     files["pages/index.tsx"] = `export default (n) => [${imports.join()}];`;
@@ -1866,6 +1938,37 @@ describe("browser modules", () => {
           rsc,
         );
         assertEquals([paths.has("lib/a.ts"), complete], [true, true], `${name}, ${rsc}`);
+      }
+    }
+  });
+
+  it("finds server helpers by the name that code imports", async () => {
+    for (const ext of ["mts", "cts", "cjs"]) {
+      for (
+        const [specifier, helper] of [
+          ["../server/shell", `server/shell.${ext}`],
+          ["../server/shell.js", `server/shell.${ext}`],
+          ["../server", `server/index.${ext}`],
+          ["../server/", `server/index.${ext}`],
+        ] as const
+      ) {
+        const code = ext === "cjs"
+          ? `exports.Shell = require("../ui/Counter").Counter;`
+          : `import { Counter } from "../ui/Counter"; export const Shell = Counter;`;
+        assertEquals(
+          await collectPaths(
+            {
+              "app/page.tsx":
+                `import { Shell } from "${specifier}"; export default () => <Shell />;`,
+              [helper]: code,
+              "ui/Counter.tsx": `"use client"; export const Counter = () => null;`,
+            },
+            {},
+            true,
+          ),
+          ["ui/Counter.tsx"],
+          `${specifier} -> ${helper}`,
+        );
       }
     }
   });

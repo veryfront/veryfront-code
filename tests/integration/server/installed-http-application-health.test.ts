@@ -3,6 +3,7 @@ import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/a
 import { afterAll, beforeAll, describe, it } from "#veryfront/testing/bdd.ts";
 import { makeTempDir, withEnv } from "#veryfront/testing";
 import { createExecutorHttpApplicationRuntime } from "#veryfront/server/isolated-http/application-runtime.ts";
+import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import type { ExecutorHttpInstall } from "#veryfront/agent/hosted/executor-runtime-install-schema.ts";
 import { setServerInitialized } from "#veryfront/server/handlers/monitoring/health.handler.ts";
 import { RUNTIME_VERSION } from "#veryfront/utils/version.ts";
@@ -90,6 +91,82 @@ describe("installed HTTP application health checks", () => {
   function get(path: string) {
     return runtime.handle(new Request(origin + path, { headers: { accept: "text/html" } }));
   }
+
+  function preflight(path: string) {
+    return new Request(origin + path, {
+      method: "OPTIONS",
+      headers: {
+        origin: "https://browser.example.test",
+        "access-control-request-method": "GET",
+      },
+    });
+  }
+
+  async function assertMonitoringPreflight(response: Response) {
+    assertEquals(response.status, 204);
+    assertEquals(response.headers.get("allow"), "GET, POST, PUT, PATCH, DELETE, OPTIONS");
+    // The fixture uses the default CORS policy: public preflight does not
+    // grant browser access to a cross-origin caller.
+    for (
+      const header of [
+        "access-control-allow-origin",
+        "access-control-allow-methods",
+        "access-control-allow-headers",
+        "access-control-allow-credentials",
+        "access-control-max-age",
+      ]
+    ) {
+      assertEquals(response.headers.get(header), null, header);
+    }
+    assertEquals(await response.text(), "");
+  }
+
+  it("serves public monitoring preflights through the installed application", async () => {
+    for (const path of ["/healthz", "/readyz", "/_health"]) {
+      await assertMonitoringPreflight(await runtime.handle(preflight(path)));
+    }
+  });
+
+  it("answers the readiness preflight while the managed broker is not ready", async () => {
+    // Managed brokers belong to proxy hosts, never to installed applications.
+    const { createVeryfrontHandler } = await import("#veryfront/server/runtime-handler/index.ts");
+    let readinessCalls = 0;
+    const unused = {
+      handle: () => {
+        throw new Error("Monitoring must not invoke a managed operation");
+      },
+    };
+    const handler = createVeryfrontHandler(projectDir, createMockAdapter(), {
+      projectDir,
+      config: { fs: { veryfront: { proxyMode: true } } },
+      managedAgents: {
+        handlers: {
+          signedStream: unused,
+          durableStart: unused,
+          agUi: unused,
+          cancel: unused,
+          resume: unused,
+        },
+        readiness: () => {
+          readinessCalls++;
+          return false;
+        },
+      },
+    });
+    setServerInitialized(true);
+    try {
+      const notReady = await handler(new Request(origin + "/readyz"));
+      assertEquals(notReady.status, 503);
+      assertEquals(await notReady.text(), "not-ready");
+      assertEquals(readinessCalls, 1);
+
+      await assertMonitoringPreflight(await handler(preflight("/readyz")));
+      assertEquals(readinessCalls, 1, "Preflight must not consult managed readiness");
+    } finally {
+      setServerInitialized(false);
+      await handler.close();
+    }
+  });
 
   it("renders a nearby project page that shares the liveness prefix", async () => {
     const response = await get("/healthz-info");

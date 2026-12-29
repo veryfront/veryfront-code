@@ -8,8 +8,11 @@
  */
 
 import { Buffer } from "node:buffer";
+import { createHash } from "node:crypto";
+import { CheckRetries } from "./check-retries.ts";
 import { type ChildProcess, spawn } from "node:child_process";
 import process from "node:process";
+import { resolve } from "node:path";
 import { runCheckSupervisor } from "./check-supervisor.mjs";
 import { isDeno, isDenoCompiled } from "./runtime.ts";
 
@@ -27,6 +30,9 @@ const CHARACTERS_PER_MS = 250;
 /** Lets a check that ended while this process was busy still report its result. */
 const LATE_RESULT_MS = 500;
 const MAX_CHECK_MESSAGE = 16 * 1024;
+/** Bound replies independently of source size: printing expands nested statements. */
+const MAX_CHECK_OUTPUT = 64 * 1024 * 1024;
+const MAX_READY_MESSAGE = 32;
 
 /** Every warning that esbuild 0.28 can report. */
 const WARNINGS =
@@ -254,8 +260,8 @@ function supervisorCommand(command: readonly string[], inputBytes: number): stri
   // Compiled consumers have arbitrary entry points and cannot dispatch our protocol.
   // Keep their existing direct execution until a standalone supervisor is packaged.
   if (isDenoCompiled) return [...command];
-  const source =
-    `import process from "node:process"; await (${runCheckSupervisor.toString()})(typeof Deno !== "undefined" ? Deno.args : process.argv.slice(1), ${inputBytes}, ${process.pid});`;
+  const source = `import process from "node:process";
+import { resolve } from "node:path"; await (${runCheckSupervisor.toString()})(typeof Deno !== "undefined" ? Deno.args : process.argv.slice(1), ${inputBytes}, ${process.pid});`;
   return isDeno
     ? [
       process.execPath,
@@ -269,10 +275,25 @@ function supervisorCommand(command: readonly string[], inputBytes: number): stri
     : [process.execPath, "--input-type=module", "--eval", source, ...command];
 }
 
+const checkRetries = new CheckRetries();
+
+/** Disk files may change without their request changing, so only key in-memory work. */
+function retryKey(run: CheckRun): string | undefined {
+  if (run.code === undefined) return;
+  return createHash("sha256")
+    .update(
+      JSON.stringify([run.command, run.args, resolve(run.cwd ?? process.cwd()), !!run.output]),
+    )
+    .update("\0")
+    .update(run.code)
+    .digest("hex");
+}
+
 /** Run esbuild for one file in a process of its own. */
 export async function runCheck(run: CheckRun): Promise<string> {
   const { command: [executable, ...prefix], file, signal } = run;
   signal?.throwIfAborted();
+  const key = retryKey(run);
   const leavePlace = await takeCheckPlace(run.size, signal);
   let hasPlace = true;
   let isSlow = false;
@@ -283,6 +304,7 @@ export async function runCheck(run: CheckRun): Promise<string> {
   let closed: Promise<void> | undefined;
   let checkPid: number | undefined;
   let exited = false;
+  let cleaningUp = false;
   const stop = () => {
     if (!child?.pid) return;
     try {
@@ -293,9 +315,21 @@ export async function runCheck(run: CheckRun): Promise<string> {
   };
   try {
     signal?.throwIfAborted();
+    // Recheck after admission: earlier queued work may have failed while this waited.
+    if (key && checkRetries.has(key)) {
+      throw new SourceCheckError("Source check retry is cooling down. Try again later.", file);
+    }
     const printed = await new Promise<string | undefined>((resolve, reject) => {
-      const output: Uint8Array[] = [];
+      let output: Buffer | undefined;
+      let outputBytes = 0;
+      let refusedOutput = false;
       let message = "";
+      const refuseOutput = (text: string) => {
+        if (refusedOutput) return;
+        refusedOutput = true;
+        output = undefined;
+        reject(new SourceCheckError(text, file));
+      };
       const tooSlow = () =>
         reject(new SourceCheckError("The file takes too long to compile.", file));
       const [supervisor, ...args] = supervisorCommand([
@@ -347,9 +381,14 @@ export async function runCheck(run: CheckRun): Promise<string> {
       startClock();
       let ready = "";
       child.stdout?.on("data", (chunk: Uint8Array) => {
+        if (refusedOutput) return;
         let data = Buffer.from(chunk);
         if (!isDenoCompiled && !checkPid) {
           const end = data.indexOf(10);
+          if (ready.length + (end < 0 ? data.length : end) > MAX_READY_MESSAGE) {
+            refuseOutput("Invalid source check readiness.");
+            return;
+          }
           if (end < 0) {
             ready += data.toString("utf8");
             return;
@@ -364,7 +403,27 @@ export async function runCheck(run: CheckRun): Promise<string> {
           startClock();
           data = data.subarray(end + 1);
         }
-        if (run.output) output.push(data);
+        if (run.output) {
+          if (data.length > MAX_CHECK_OUTPUT - outputBytes) {
+            refuseOutput("Source check output exceeds its limit.");
+            return;
+          }
+          if (data.length > 0) {
+            // Grow geometrically, keeping both capacity and bookkeeping bounded.
+            const needed = outputBytes + data.length;
+            if (!output || needed > output.length) {
+              const capacity = Math.min(
+                MAX_CHECK_OUTPUT,
+                Math.max(64 * 1024, needed, (output?.length ?? 0) * 2),
+              );
+              const grown = Buffer.alloc(capacity);
+              output?.copy(grown, 0, 0, outputBytes);
+              output = grown;
+            }
+            data.copy(output, outputBytes);
+            outputBytes += data.length;
+          }
+        }
       });
       abort = () => resolve(undefined);
       signal?.addEventListener("abort", abort, { once: true });
@@ -372,10 +431,16 @@ export async function runCheck(run: CheckRun): Promise<string> {
         // The process ended before it read everything. Its exit code tells why.
       });
       child.stderr?.on("data", (chunk: Uint8Array) => {
-        if (message.length < MAX_CHECK_MESSAGE) message += Buffer.from(chunk).toString("utf8");
+        if (message.length < MAX_CHECK_MESSAGE) {
+          message += Buffer.from(chunk).toString("utf8").slice(
+            0,
+            MAX_CHECK_MESSAGE - message.length,
+          );
+        }
       });
       child.once("close", (exitCode, signalName) => {
-        if (exitCode === 0) return resolve(Buffer.concat(output).toString("utf8"));
+        if (exitCode === 0) return resolve(output?.toString("utf8", 0, outputBytes) ?? "");
+        if (key && signalName && !cleaningUp && !signal?.aborted) checkRetries.record(key);
         // The command line adds the id of the message, such as "[assign-to-constant]".
         const text = /\[ERROR\] ([^\n]{1,300})/.exec(message)?.[1]?.replace(/ \[[\w@.-]+\]$/, "");
         const place = /\n {4}[^\n]*:(\d+):(\d+):\n/.exec(message);
@@ -394,6 +459,7 @@ export async function runCheck(run: CheckRun): Promise<string> {
     if (printed === undefined) signal!.throwIfAborted();
     return printed!;
   } finally {
+    cleaningUp = true;
     clearTimeout(slowTimer);
     clearTimeout(timeout);
     if (abort) signal?.removeEventListener("abort", abort);

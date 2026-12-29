@@ -40,15 +40,26 @@ export const parseEnvironmentTokenArgs = createArgParser(EnvironmentTokenArgsSch
 const getEnvironmentListArgsSchema = defineSchema((v) =>
   v.object({
     name: v.string().min(1).optional(),
+    search: v.string().min(1).optional(),
+    private: v.boolean().optional(),
+    public: v.boolean().optional(),
+    sort: v.enum(["name", "updated"]).optional(),
     projectReference: v.string().min(1).optional(),
     projectDir: v.string().optional(),
-  })
+  }).refine(
+    (value) => !(value.private && value.public),
+    "Use either --private or --public, not both",
+  )
 );
 
 export type EnvironmentListOptions = InferSchema<ReturnType<typeof getEnvironmentListArgsSchema>>;
 
 export const parseEnvironmentListArgs = createArgParser(lazySchema(getEnvironmentListArgsSchema), {
   name: { keys: ["name"], type: "string" },
+  search: { keys: ["search"], type: "string" },
+  private: { keys: ["private"], type: "boolean" },
+  public: { keys: ["public"], type: "boolean" },
+  sort: { keys: ["sort"], type: "string" },
   projectReference: CommonArgs.projectSlug,
   projectDir: CommonArgs.projectDir,
 }, { rejectUnknown: true });
@@ -62,7 +73,11 @@ const getEnvironmentVariablesArgsSchema = defineSchema((v) =>
       .refine((keys) => keys.split(",").length <= 100, "Provide at most 100 keys")
       .refine((keys) => keys.split(",").some((key) => key.trim()), "Provide at least one key")
       .optional(),
-  })
+    sort: v.enum(["key", "updated"]).optional(),
+  }).refine(
+    (args) => args.sort === undefined || args.keys === undefined,
+    "Choose either --sort or --keys",
+  )
 );
 
 export type EnvironmentVariablesOptions = InferSchema<
@@ -76,6 +91,7 @@ export const parseEnvironmentVariablesArgs = createArgParser(
     projectReference: CommonArgs.projectSlug,
     projectDir: CommonArgs.projectDir,
     keys: { keys: ["keys"], type: "string" },
+    sort: { keys: ["sort"], type: "string" },
   },
   { rejectUnknown: true },
 );
@@ -110,7 +126,7 @@ export interface EnvironmentListDependencies {
 }
 
 async function resolveEnvironmentTarget(
-  options: EnvironmentListOptions,
+  options: Pick<EnvironmentListOptions, "projectReference" | "projectDir">,
   dependencies: Pick<EnvironmentTokenDependencies, "resolveConfig">,
 ) {
   // --project names the target itself. Without it the project must be linked
@@ -133,10 +149,24 @@ export async function listEnvironments(
 ): Promise<WireEnvironment[]> {
   const { targetConfig, projectReference } = await resolveEnvironmentTarget(options, dependencies);
   const client = (dependencies.createListClient ?? createApiClient)(targetConfig);
+  let isProtected: boolean | undefined;
+  if (options.private) isProtected = true;
+  else if (options.public) isProtected = false;
   const environments: WireEnvironment[] = [];
-  for await (const environment of readEnvironments(client, projectReference, options.name)) {
+  for await (
+    const environment of readEnvironments(
+      client,
+      projectReference,
+      options.name,
+      undefined,
+      options.search,
+      isProtected,
+      options.sort,
+    )
+  ) {
     // Older APIs can ignore the name filter.
     if (options.name !== undefined && environment.name !== options.name) continue;
+    if (isProtected !== undefined && environment.protected !== isProtected) continue;
     environments.push(environment);
   }
   return environments;
@@ -180,6 +210,10 @@ export async function listEnvironmentVariables(
   do {
     const params: Record<string, string> = { limit: "100" };
     if (cursor) params.cursor = cursor;
+    if (options.sort === "updated") {
+      params.sort_by = "updated_at";
+      params.sort_order = "desc";
+    }
     const response = await client.get<ListEnvironmentVariablesResponse>(
       `/projects/${projectReference}/environments/${environment.id}/variables`,
       params,

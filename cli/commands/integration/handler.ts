@@ -12,6 +12,7 @@ import {
   createIntegrationErrorContext,
   IntegrationApiError,
   type IntegrationCatalogEntry,
+  type IntegrationClient,
   type IntegrationClientConnection,
   type IntegrationClientTool,
   type IntegrationDetails,
@@ -32,6 +33,7 @@ import {
   connectCommand,
   INTEGRATION_SUBCOMMANDS,
   parseIntegrationArgs,
+  projectFlag,
   readIntegrationCallArguments,
   requireDisconnectConnectionId,
   requireIntegrationTarget,
@@ -56,6 +58,16 @@ export interface IntegrationCommandDependencies extends IntegrationConnectDepend
   exit?: (code: number) => void;
 }
 
+function catalogToolName(target: string, id: string): string {
+  return id.startsWith(`${target}__`) ? id : `${target}__${id}`;
+}
+
+function toolListingMarker(requiresWrite: unknown): string | undefined {
+  if (requiresWrite === true) return " [write]";
+  if (requiresWrite === false) return "";
+  return undefined;
+}
+
 async function toolListingMarkers(
   client: Awaited<ReturnType<typeof createIntegrationClient>>,
   target: string,
@@ -72,9 +84,9 @@ async function toolListingMarkers(
   for (const tool of Array.isArray(catalog.tools) ? catalog.tools : []) {
     if (!tool || typeof tool !== "object" || Array.isArray(tool)) continue;
     if (typeof tool.id !== "string") continue;
-    const name = tool.id.startsWith(`${target}__`) ? tool.id : `${target}__${tool.id}`;
-    if (tool.requires_write === true) markers.set(name, " [write]");
-    else if (tool.requires_write === false) markers.set(name, "");
+    const name = catalogToolName(target, tool.id);
+    const marker = toolListingMarker(tool.requires_write);
+    if (marker !== undefined) markers.set(name, marker);
   }
   return markers;
 }
@@ -83,6 +95,7 @@ function outputConnections(
   connections: IntegrationClientConnection[],
   command?: string,
   status?: string,
+  commandForScope?: (scope: IntegrationClientConnection["scope"]) => string,
 ): void {
   if (connections.length === 0 && status !== undefined) {
     console.log(`No connections match --status ${status}.`);
@@ -93,14 +106,42 @@ function outputConnections(
     return;
   }
   for (const connection of connections) {
+    const name = typeof connection.display_name === "string"
+      ? `  ${line(connection.display_name)}`
+      : "";
     console.log(
-      `${connection.id}  ${connection.scope}  ${connection.status}  ${connection.connection_generation_id}`,
+      `${connection.id}  ${connection.scope}  ${connection.status}  ${connection.connection_generation_id}${name}`,
     );
+  }
+  if (commandForScope) {
+    const expiredScopes = new Set(
+      connections.filter((connection) => connection.status === "expired").map((row) => row.scope),
+    );
+    for (const scope of expiredScopes) {
+      console.log(`Run ${commandForScope(scope)} to reconnect expired connections.`);
+    }
   }
 }
 
 function line(value: string): string {
   return value.replace(/[\p{Cc}\s]+/gu, " ").trim();
+}
+
+function formatListingRow(name: string, description: string, marker: string): string {
+  const text = line(description);
+  return (text ? `${name} - ${text}` : name) + marker;
+}
+
+function catalogListingRows(target: string, tools: Record<string, unknown>[]): string[] {
+  return tools.flatMap((tool) => {
+    let name = typeof tool.name === "string" ? tool.name : "";
+    if (typeof tool.id === "string" && tool.id.trim()) name = catalogToolName(target, tool.id);
+    const displayName = line(name);
+    if (!displayName) return [];
+    const description = typeof tool.description === "string" ? tool.description : "";
+    const marker = toolListingMarker(tool.requires_write) ?? " [unknown]";
+    return [formatListingRow(displayName, description, marker)];
+  });
 }
 
 function outputSetupSteps(guide: IntegrationDetails["setup_guide"] | undefined): void {
@@ -116,7 +157,7 @@ function outputSetupSteps(guide: IntegrationDetails["setup_guide"] | undefined):
   }
 }
 
-function outputIntegrationDetails(details: IntegrationDetails): void {
+function outputIntegrationDetails(details: IntegrationDetails, client: IntegrationClient): void {
   const name = line(details.name);
   const description = typeof details.description === "string" ? line(details.description) : "";
   console.log(description ? `${name} - ${description}` : name);
@@ -131,7 +172,11 @@ function outputIntegrationDetails(details: IntegrationDetails): void {
     if (names.length) console.log(`Environment variables: ${names.join(", ")}`);
   }
   const count = Array.isArray(details.tools) ? details.tools.length : 0;
-  console.log(`Tools: ${count}. Run veryfront integration tools ${name} to list tools.`);
+  const project = projectFlag(client.project?.slug);
+  console.log(`Tools: ${count}. Run veryfront integration tools ${name}${project} to list tools.`);
+  if (details.credential_requirement?.mode === "oauth_connection") {
+    console.log(`Connect: ${connectCommand(client, name)}`);
+  }
 }
 
 interface StatusOutput {
@@ -205,7 +250,8 @@ export async function handleIntegrationCommand(
   const allowed = (present: boolean, commands: string[], flag: string) => {
     if (present && !commands.includes(options.subcommand)) {
       throw INVALID_ARGUMENT.create({
-        detail: `${flag} is not supported by this integration operation.`,
+        detail: `${flag} is not supported by this integration operation. ` +
+          `Supported subcommands: ${commands.join(", ")}.`,
       });
     }
   };
@@ -312,6 +358,7 @@ export async function handleIntegrationCommand(
           rows,
           connectCommand(client, requireIntegrationTarget(options), options.scope),
           options.status,
+          (scope) => connectCommand(client, requireIntegrationTarget(options), scope),
         );
       }
       return;
@@ -351,8 +398,7 @@ export async function handleIntegrationCommand(
       console.log(
         `${target} (${options.scope}): ${messages[status] ?? "connection not confirmed"}`,
       );
-      const slug = client.project?.slug;
-      const project = slug && /^[a-z0-9][a-z0-9-]*$/.test(slug) ? ` --project ${slug}` : "";
+      const project = projectFlag(client.project?.slug);
       const next = status === "setup_required" || status === "unsupported_auth"
         ? `get ${target}${project}`
         : `status ${target}${project} --scope ${options.scope}`;
@@ -368,11 +414,22 @@ export async function handleIntegrationCommand(
         tools?: IntegrationClientTool[];
         next_step?: string;
         connected?: boolean;
-        catalog_tools?: unknown[];
+        catalog_tools?: Record<string, unknown>[];
       };
       const rows = options.subcommand === "list" ? listing.integrations! : listing.tools!;
-      if (rows.length === 0) {
-        console.log(options.subcommand === "list" ? "No integrations found." : "No tools found.");
+      const catalogRows = options.subcommand === "tools" && listing.connected === false
+        ? catalogListingRows(requireIntegrationTarget(options), listing.catalog_tools ?? [])
+        : [];
+      if (rows.length === 0 && catalogRows.length === 0) {
+        const noun = options.subcommand === "list" ? "integrations" : "tools";
+        const filters = [
+          ["search", options.search],
+          ["category", options.category],
+          ["kind", options.kind],
+        ].flatMap(([flag, value]) => value === undefined ? [] : [`--${flag} ${line(value)}`]);
+        console.log(
+          filters.length ? `No ${noun} match ${filters.join(" ")}.` : `No ${noun} found.`,
+        );
       }
       const markers = options.subcommand === "tools" && rows.length > 0
         ? filteredMarkers ?? await toolListingMarkers(client, requireIntegrationTarget(options))
@@ -382,10 +439,8 @@ export async function handleIntegrationCommand(
           ? line(row.category)
           : "";
         const name = line(row.name) + (category ? ` (${category})` : "");
-        const description = line(row.description);
         const marker = options.subcommand === "tools" ? markers.get(row.name) ?? " [unknown]" : "";
-        const text = description ? `${name} - ${description}` : name;
-        console.log(text + marker);
+        console.log(formatListingRow(name, row.description, marker));
       }
       if (unclassifiedCount > 0) {
         const noun = unclassifiedCount === 1 ? "tool" : "tools";
@@ -393,14 +448,10 @@ export async function handleIntegrationCommand(
           `Excluded ${unclassifiedCount} ${noun} with unknown read/write classification.`,
         );
       }
-      if (listing.connected === false && listing.catalog_tools?.length) {
-        console.log(
-          "Catalog tools are available. Use --json to inspect catalog_tools before connecting.",
-        );
-      }
+      for (const row of catalogRows) console.log(row);
       if (listing.next_step) console.log(listing.next_step);
     } else if (options.subcommand === "get") {
-      outputIntegrationDetails(result as IntegrationDetails);
+      outputIntegrationDetails(result as IntegrationDetails, client);
     } else if (options.subcommand === "call") console.log(formatIntegrationCallOutput(result));
     else console.log(JSON.stringify(result, null, 2));
   } catch (error) {

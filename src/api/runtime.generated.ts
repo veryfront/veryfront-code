@@ -644,6 +644,8 @@ export function createRuntimeApi(config: ApiConfig) {
             { "name": "cursor", "in": "query", "required": false },
             { "name": "limit", "in": "query", "required": false },
             { "name": "name", "in": "query", "required": false },
+            { "name": "search", "in": "query", "required": false },
+            { "name": "protected", "in": "query", "required": false },
             { "name": "sort_by", "in": "query", "required": false },
             { "name": "sort_order", "in": "query", "required": false },
           ],

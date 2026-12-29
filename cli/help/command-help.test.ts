@@ -38,6 +38,12 @@ describe("command-help", () => {
       assertStringIncludes(output, "Workspace");
     });
 
+    it("renders environment variable sorting and its example", () => {
+      const output = captureConsoleLog(() => showCommandHelp("env"));
+      assertStringIncludes(output, "--sort <key|updated>");
+      assertStringIncludes(output, "veryfront env vars --env preview --sort updated");
+    });
+
     it("renders grouped uploads help", () => {
       const output = captureConsoleLog(() => showCommandHelp("uploads"));
       assertStringIncludes(output, "veryfront uploads <command>");

@@ -74,20 +74,20 @@ The CLI groups commands by category. Each command supports `--help` for its full
 
 ### AI & Automation
 
-| Command               | Description                                                                       |
-| --------------------- | --------------------------------------------------------------------------------- |
-| `veryfront chat`      | Ask a project agent one question and print its reply, without a browser           |
-| `veryfront eval`      | List, run, and export discovered eval definitions                                 |
-| `veryfront issues`    | File-based issue tracking (SDLC conventions)                                      |
-| `veryfront mcp`       | Start MCP server for coding agents                                                |
-| `veryfront schedule`  | List schedules and recent runs, run, activate, pause, resume, or delete schedules |
-| `veryfront schedules` | List source-defined schedules                                                     |
-| `veryfront skills`    | List and inspect available agent skills                                           |
-| `veryfront task`      | Run a task from the tasks/ directory                                              |
-| `veryfront webhook`   | List or run source-defined webhooks                                               |
-| `veryfront webhooks`  | List source-defined webhooks                                                      |
-| `veryfront worker`    | Start workflow run worker                                                         |
-| `veryfront workflow`  | Run a workflow from the workflows directory                                       |
+| Command               | Description                                                                              |
+| --------------------- | ---------------------------------------------------------------------------------------- |
+| `veryfront chat`      | Ask a project agent one question and print its reply, without a browser                  |
+| `veryfront eval`      | List, run, and export discovered eval definitions                                        |
+| `veryfront issues`    | File-based issue tracking (SDLC conventions)                                             |
+| `veryfront mcp`       | Start MCP server for coding agents                                                       |
+| `veryfront schedule`  | List and inspect schedules, view runs, run, activate, pause, resume, or delete schedules |
+| `veryfront schedules` | List source-defined schedules                                                            |
+| `veryfront skills`    | List and inspect available agent skills                                                  |
+| `veryfront task`      | Run a task from the tasks/ directory                                                     |
+| `veryfront webhook`   | List or run source-defined webhooks                                                      |
+| `veryfront webhooks`  | List source-defined webhooks                                                             |
+| `veryfront worker`    | Start workflow run worker                                                                |
+| `veryfront workflow`  | Run a workflow from the workflows directory                                              |
 
 ### Auth
 

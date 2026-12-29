@@ -1149,6 +1149,32 @@ describe("HTMLGenerator helpers", () => {
       );
     });
 
+    it("keeps the values on the html tag unchanged when a theme is set", async () => {
+      const theme = "color-scheme: dark;";
+      for (
+        const [authored, expected] of [
+          [`style="--a:$&amp;b"`, `style="--a:$&amp;b; ${theme}" data-theme="dark"`],
+          [`style="--a:$$b"`, `style="--a:$$b; ${theme}" data-theme="dark"`],
+          [`style='--a:"b"'`, `style="--a:&quot;b&quot;; ${theme}" data-theme="dark"`],
+          [`style=--a:b`, `style="--a:b; ${theme}" data-theme="dark"`],
+          [
+            `title="a style=" lang="b c"`,
+            `title="a style=" lang="b c" data-theme="dark" style="${theme}"`,
+          ],
+          [
+            `title="a data-theme=" lang="b c"`,
+            `title="a data-theme=" lang="b c" data-theme="dark" style="${theme}"`,
+          ],
+        ]
+      ) {
+        const html = await createHTMLGenerator().generateFullHTML(createHTMLContext({
+          html: `<!DOCTYPE html><html ${authored}><head></head><body>Hello</body></html>`,
+          options: { colorScheme: "dark", colorSchemeFromParam: true },
+        }));
+        assertStringIncludes(html, `<html ${expected}>`);
+      }
+    });
+
     it("replaces a layout's own data-theme and color-scheme declarations", async () => {
       const mockAdapter = createMockAdapter(async () => `'use client';`);
 

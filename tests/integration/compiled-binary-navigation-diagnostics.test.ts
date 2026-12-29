@@ -1,3 +1,4 @@
+import { withBrowserPageAgainstServer } from "./compiled-binary-e2e.test-helpers.ts";
 import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
@@ -42,6 +43,45 @@ describe("compiled binary browser navigation diagnostics", () => {
     } finally {
       releaseModule(new Response("export {};", { headers: { "content-type": "text/javascript" } }));
       await closeChromium(browser);
+      await server.shutdown();
+    }
+  });
+
+  it("retains console errors and pending requests after successful navigation", async () => {
+    let release: (response: Response) => void = () => {};
+    const pending = new Promise<Response>((resolve) => release = resolve);
+    const server = Deno.serve(
+      { hostname: "127.0.0.1", port: 0, onListen() {} },
+      (request) =>
+        new URL(request.url).pathname === "/pending.js" ? pending : new Response(
+          `<html><body><script>
+          console.error("fixture hydration error");
+          globalThis.pending = import("/pending.js");
+        </script></body></html>`,
+          { headers: { "content-type": "text/html" } },
+        ),
+    );
+    try {
+      const error = await assertRejects(() =>
+        withBrowserPageAgainstServer({
+          port: server.addr.port,
+          logs: [],
+        }, async ({ page }) => {
+          await page.waitForFunction(() => performance.getEntriesByType("navigation").length > 0);
+          await page.route("**/failed.js", (route) => route.abort("failed"));
+          await page.evaluate(() => fetch("/failed.js").catch(() => {}));
+          throw new Error("fixture assertion failed");
+        })
+      );
+      if (!(error instanceof Error)) throw error;
+      assertStringIncludes(error.message, "fixture assertion failed");
+      assertStringIncludes(error.message, "fixture hydration error");
+      assertStringIncludes(error.message, "/pending.js");
+      assertStringIncludes(error.message, "/failed.js");
+      assertStringIncludes(error.message, "net::ERR_FAILED");
+      assertStringIncludes(error.message, '"pending": [');
+    } finally {
+      release(new Response("export {};", { headers: { "content-type": "text/javascript" } }));
       await server.shutdown();
     }
   });

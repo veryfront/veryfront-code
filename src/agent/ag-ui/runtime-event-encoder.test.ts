@@ -64,6 +64,26 @@ describe("agent/ag-ui-runtime-event-encoder", () => {
     );
   });
 
+  it("summarizes repeated search results by call ID without changing other tools", () => {
+    const encoder = createAgUiRuntimeEventEncoder();
+    const search = { toolCallId: "s", toolName: "search_knowledge" };
+    encoder.encode({ type: "tool-input-start", ...search });
+    encoder.encode({ type: "tool-input-start", toolCallId: "t", toolName: "list_records" });
+    const output = JSON.stringify({ structured_content: { data: [{ path: "knowledge/a.md" }] } });
+    const result = (toolCallId: string) =>
+      encoder.encode({ type: "tool-output-available", toolCallId, output })[0]?.payload.content;
+    assertEquals(result("s"), { count: 1 });
+    assertEquals(result("t"), output);
+    assertEquals(result("s"), { count: 1 });
+    encoder.encode({
+      type: "tool-input-available",
+      toolCallId: "s",
+      toolName: "list_records",
+      input: {},
+    });
+    assertEquals(result("s"), output);
+  });
+
   it("seeds metadata into the shared encoder state", () => {
     const encoder = createAgUiRuntimeEventEncoder({
       timing: { nowMs: null, epochMs: null },

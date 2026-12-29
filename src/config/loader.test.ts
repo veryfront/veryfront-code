@@ -1,3 +1,4 @@
+import { authoredImports } from "./import-map-provenance.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import {
   assert,
@@ -8679,6 +8680,7 @@ export default config as const;
       const otherProject = await load("project-no-config-other");
 
       assertEquals(first.title, "Veryfront App");
+      assertEquals(authoredImports(first.resolve?.importMap?.imports), {});
       assert(first === second, "expected one defaults object per project");
       assert(first !== otherProject, "defaults must not be shared across projects");
       assert(Object.isFrozen(first));

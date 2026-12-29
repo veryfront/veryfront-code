@@ -22,7 +22,13 @@ export { Fragment } from "react/jsx-runtime";
 type ElementType = React.ReactElement["type"];
 type ComponentType = Exclude<ElementType, string>;
 
-const references = new WeakMap<object, Map<string, string>>();
+// Transformed page graphs and the host renderer load distinct runtime copies.
+// Keep their component registrations shared, with references keyed by scope.
+const REFERENCES = Symbol.for("veryfront.server-boundary.references");
+const registry = globalThis as typeof globalThis & {
+  [REFERENCES]?: WeakMap<object, Map<string, string>>;
+};
+const references = registry[REFERENCES] ??= new WeakMap<object, Map<string, string>>();
 const wrappers = new WeakMap<object, React.ComponentType<Record<string, unknown>>>();
 const wrappedComponents = new WeakMap<object, ElementType>();
 // Page modules can load their own copy of this runtime, so the authored type
@@ -123,8 +129,8 @@ export function unwrapServerBoundaryType(type: ElementType): ElementType {
   return wrapper[AUTHORED_TYPE] ?? type;
 }
 
-function clientReference(type: ComponentType, scope: string): string | undefined {
-  const original = wrappedComponents.get(type);
+export function clientReference(type: ComponentType, scope: string): string | undefined {
+  const original = unwrapServerBoundaryType(type);
   return references.get(isComponent(original) ? original : type)?.get(scope);
 }
 

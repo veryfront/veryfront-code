@@ -9,7 +9,7 @@ import {
   injectHTMLContent,
   isFullHTMLDocument,
 } from "#veryfront/html";
-import { insertAtHeadEnd } from "#veryfront/html/document-structure.ts";
+import { findTagAttribute, insertAtHeadEnd } from "#veryfront/html/document-structure.ts";
 import { buildNonceAttribute } from "#veryfront/html/html-escape.ts";
 import {
   DEFAULT_DOCUMENT_TITLE,
@@ -229,6 +229,21 @@ function findHtmlOpeningTag(
   return null; // unclosed tag
 }
 
+/** Set one attribute in the text between a tag's name and its `>`. The others stay as written. */
+function setTagAttribute(
+  attributes: string,
+  name: string,
+  getValue: (authored: string | undefined) => string,
+): string {
+  const authored = findTagAttribute(attributes, name);
+  const value = getValue(authored?.value).replaceAll('"', "&quot;");
+  const start = authored?.start ?? attributes.length;
+  const end = authored?.end ?? attributes.length;
+  return `${attributes.slice(0, start)}${authored ? "" : " "}${name}="${value}"${
+    attributes.slice(end)
+  }`;
+}
+
 function applyExplicitThemeToDocument(
   html: string,
   colorScheme: "light" | "dark" | undefined,
@@ -239,33 +254,15 @@ function applyExplicitThemeToDocument(
   const tag = findHtmlOpeningTag(html);
   if (!tag) return html;
 
-  let nextAttrs = tag.attrs;
-
-  if (/\sdata-theme\s*=/i.test(nextAttrs)) {
-    nextAttrs = nextAttrs.replace(/\sdata-theme\s*=\s*(["']).*?\1/i, "");
-  }
-  nextAttrs += ` data-theme="${colorScheme}"`;
-
-  const styleMatch = nextAttrs.match(/\sstyle\s*=\s*(["'])(.*?)\1/i);
-  if (styleMatch) {
-    let styleValue = (styleMatch[2] ?? "").trim();
-
-    if (/color-scheme\s*:/i.test(styleValue)) {
-      styleValue = styleValue.replace(
-        /color-scheme\s*:\s*[^;]+/i,
-        `color-scheme: ${colorScheme}`,
-      );
-    } else {
-      styleValue = styleValue
-        ? `${styleValue.trimEnd().replace(/;?$/, ";")} color-scheme: ${colorScheme};`
-        : `color-scheme: ${colorScheme};`;
+  const attributes = setTagAttribute(tag.attrs, "data-theme", () => colorScheme);
+  const nextAttrs = setTagAttribute(attributes, "style", (authored = "") => {
+    const style = authored.trim();
+    if (/color-scheme\s*:/i.test(style)) {
+      return style.replace(/color-scheme\s*:\s*[^;]+/i, `color-scheme: ${colorScheme}`);
     }
-
-    // A function keeps "$" patterns in the author's value as they are.
-    nextAttrs = nextAttrs.replace(styleMatch[0], () => ` style="${styleValue}"`);
-  } else {
-    nextAttrs += ` style="color-scheme: ${colorScheme};"`;
-  }
+    const before = style === "" ? "" : style.replace(/;?$/, "; ");
+    return `${before}color-scheme: ${colorScheme};`;
+  });
 
   return html.slice(0, tag.tagStart) + `<html${nextAttrs}>` + html.slice(tag.tagEnd);
 }

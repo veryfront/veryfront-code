@@ -158,6 +158,116 @@ describe("schedule and webhook listings skip the linked-login check", () => {
   }
 
   for (const [command, list] of SCHEDULE_LISTINGS) {
+    it(`${command} reports only failures newer than the last success and preserves JSON fields`, async () => {
+      const failureAt = "2026-12-28T08:00:00Z";
+      const cases = [
+        {
+          id: "failed",
+          fields: {
+            last_failure_at: failureAt,
+            last_failure_code: "timeout",
+            last_successful_at: "2026-12-27T08:00:00Z",
+          },
+          suffix: `, last failure: ${failureAt} (timeout)`,
+        },
+        {
+          id: "never-succeeded",
+          fields: {
+            last_failure_at: failureAt,
+            last_failure_code: "timeout",
+            last_successful_at: null,
+          },
+          suffix: `, last failure: ${failureAt} (timeout)`,
+        },
+        {
+          id: "recovered",
+          fields: {
+            last_failure_at: failureAt,
+            last_failure_code: "timeout",
+            last_successful_at: "2026-12-29T08:00:00Z",
+          },
+          suffix: "",
+        },
+        {
+          id: "equal",
+          fields: {
+            last_failure_at: failureAt,
+            last_failure_code: "timeout",
+            last_successful_at: failureAt,
+          },
+          suffix: "",
+        },
+        {
+          id: "no-failure",
+          fields: { last_failure_at: null, last_failure_code: null, last_successful_at: null },
+          suffix: "",
+        },
+        { id: "omitted", fields: {}, suffix: "" },
+        {
+          id: "invalid",
+          fields: { last_failure_at: 123, last_failure_code: {}, last_successful_at: [] },
+          suffix: "",
+        },
+        {
+          id: "invalid-time",
+          fields: { last_failure_at: "not-a-date", last_failure_code: "timeout" },
+          suffix: "",
+        },
+        {
+          id: "no-code",
+          fields: { last_failure_at: failureAt },
+          suffix: `, last failure: ${failureAt}`,
+        },
+        {
+          id: "sanitize",
+          fields: { last_failure_at: failureAt, last_failure_code: "upstream\nfailed" },
+          suffix: `, last failure: ${failureAt} (upstream failed)`,
+        },
+        {
+          id: "offset",
+          fields: {
+            last_failure_at: "2026-12-28T09:00:00+02:00",
+            last_failure_code: "timeout",
+            last_successful_at: failureAt,
+          },
+          suffix: "",
+        },
+      ].sort((a, b) => a.id.localeCompare(b.id));
+      const dir = await linkedProject(cases.map(({ id }) => id));
+      const rows = cases.map(({ id, fields }) => ({ ...stored(id, "active"), ...fields }));
+      installMockFetch(
+        (() =>
+          Promise.resolve(
+            Response.json({ data: rows, page_info: { next: null } }),
+          )) as typeof fetch,
+      );
+      const lines: string[] = [];
+      cliLogger.info = (line) => lines.push(String(line));
+      await list(dir);
+      assertEquals(
+        lines,
+        cases.map(({ id, suffix }) => `${id} -> task:digest (0 8 * * *) [stored: active${suffix}]`),
+      );
+
+      const output: string[] = [];
+      setJsonMode(true);
+      console.log = (line) => output.push(line);
+      await list(dir);
+      const { data } = JSON.parse(output[0]!);
+      assertEquals(
+        data.items.map((item: { storedSchedule: unknown }) => item.storedSchedule),
+        rows.map((row) => {
+          const fields = Object.fromEntries(
+            Object.entries(row).filter(([key, value]) =>
+              ["last_failure_at", "last_failure_code", "last_successful_at"].includes(key) &&
+              (value === null || typeof value === "string")
+            ),
+          );
+          return { id: row.id, status: row.status, ...fields };
+        }),
+      );
+    });
+
     it(`${command} shows the timezone beside the cron only when set`, async () => {
       const dir = await linkedProject(["default-zone", "weekday"]);
       await Deno.writeTextFile(
@@ -319,6 +429,54 @@ describe("schedule and webhook listings skip the linked-login check", () => {
       ]);
     });
 
+    it(`${command} shows timezone warnings and preserves nullable warnings in JSON`, async () => {
+      const dir = await linkedProject(["invalid", "missing", "supported", "unsupported"]);
+      const invalid = { ...stored("invalid", "active"), timezone_warning: 123 };
+      const missing = stored("missing", "active");
+      const supported = { ...stored("supported", "active"), timezone_warning: null };
+      const unsupported = {
+        ...stored("unsupported", "active"),
+        timezone_warning: "Unsupported timezone.\nUse an IANA timezone.",
+        health_status: { state: "healthy" },
+        next_run_at: null,
+      };
+      installMockFetch(
+        (() =>
+          Promise.resolve(Response.json({
+            data: [invalid, missing, supported, unsupported],
+            page_info: { next: null },
+          }))) as typeof fetch,
+      );
+
+      const lines: string[] = [];
+      cliLogger.info = (line) => lines.push(String(line));
+      await list(dir);
+      assertEquals(lines, [
+        "invalid -> task:digest (0 8 * * *) [stored: active]",
+        "missing -> task:digest (0 8 * * *) [stored: active]",
+        "supported -> task:digest (0 8 * * *) [stored: active]",
+        "unsupported -> task:digest (0 8 * * *) [stored: active, health: healthy, next run: none, timezone warning: Unsupported timezone. Use an IANA timezone.]",
+      ]);
+
+      const output: string[] = [];
+      setJsonMode(true);
+      console.log = (line) => output.push(line);
+      await list(dir);
+      const { data } = JSON.parse(output[0]!);
+      assertEquals(data.items.map((item: { storedSchedule: unknown }) => item.storedSchedule), [
+        { id: invalid.id, status: "active" },
+        { id: missing.id, status: "active" },
+        { id: supported.id, status: "active", timezone_warning: null },
+        {
+          id: unsupported.id,
+          status: "active",
+          health_status: unsupported.health_status,
+          next_run_at: null,
+          timezone_warning: unsupported.timezone_warning,
+        },
+      ]);
+    });
+
     for (const health_status of [null, { state: "degraded" }, "invalid", { last_run_at: 123 }]) {
       it(`${command} keeps stored status when optional health is ${JSON.stringify(health_status)}`, async () => {
         const dir = await linkedProject(["daily", "weekly"]);
@@ -406,8 +564,8 @@ describe("schedule and webhook listings skip the linked-login check", () => {
       );
       assertEquals(data.errors, []);
       assertEquals(requests, [
-        "GET /projects/linked-project/schedules",
-        `GET /projects/linked-project/schedules?cursor=${daily.id}`,
+        "GET /projects/linked-project/schedules?runtime_target_kind=main_branch&limit=200",
+        `GET /projects/linked-project/schedules?runtime_target_kind=main_branch&limit=200&cursor=${daily.id}`,
       ]);
 
       setJsonMode(false);

@@ -341,11 +341,24 @@ function passageCitationsOf(state: StreamTransformState): AgUiPassageCitations {
   return citations;
 }
 
+/** Preserve search input and hits for the authenticated run writer. */
 export function mapRuntimeEventToAgUi(
   state: StreamTransformState,
   event: RuntimeDataEvent,
 ): MappedAgUiEvent[] {
   return passageCitationsOf(state).cite(event, mapRuntimeStreamEventToAgUiEvents(state, event));
+}
+
+/** Apply before queueing a frame, while its call ID still names the same tool. */
+export function clientRunFrame(state: StreamTransformState, frame: MappedAgUiEvent) {
+  return passageCitationsOf(state).search.clientFrame(frame);
+}
+
+export function mapRuntimeEventToClient(
+  state: StreamTransformState,
+  event: RuntimeDataEvent,
+): MappedAgUiEvent[] {
+  return mapRuntimeEventToAgUi(state, event).flatMap((frame) => clientRunFrame(state, frame) ?? []);
 }
 
 export function finalizeRunEvents(

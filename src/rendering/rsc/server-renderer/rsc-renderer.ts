@@ -3,7 +3,7 @@ import { serverLogger } from "#veryfront/utils";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import type { ClientComponentMeta, RSCPayload, RSCRendererOptions } from "../types.ts";
 import { appendClientModuleVersion, buildClientModuleUrl } from "../client-module-strategy.ts";
-import type { RSCComponentProps } from "./component-detector.ts";
+import { type RSCComponentProps, setClientManifestScope } from "./component-detector.ts";
 import { treeToHTML } from "./html-generator.ts";
 import { renderTree } from "./tree-processor.ts";
 import type { ReactServerRuntime } from "#veryfront/react/compat/ssr-adapter/server-loader.ts";
@@ -16,7 +16,7 @@ export class RSCRenderer {
   private clientModuleStrategy: "fs" | "rsc-module";
   private reactVersion?: string;
 
-  constructor(options: RSCRendererOptions) {
+  constructor(options: RSCRendererOptions & { clientBoundaryScope?: string }) {
     // Defaults to production. An omitted mode used to select development,
     // which puts the whole rendered tree into the RSC payload (see
     // `renderToPayload`) and selects the filesystem client module strategy.
@@ -25,12 +25,20 @@ export class RSCRenderer {
       (this.mode === "development" ? "fs" : "rsc-module");
     this.reactVersion = options.reactVersion;
     this.clientManifest = this.resolveClientManifest(options.clientManifest);
+    if (options.clientBoundaryScope) {
+      setClientManifestScope(this.clientManifest, options.clientBoundaryScope);
+    }
   }
 
   renderToPayload<Props extends RSCComponentProps = RSCComponentProps>(
     Component: React.ComponentType<Props> | React.ReactElement,
     props: Props = {} as Props,
-    options: { reactVersion?: string; reactRuntime?: ReactServerRuntime } = {},
+    options: {
+      reactVersion?: string;
+      reactRuntime?: ReactServerRuntime;
+      /** Project-relative identity of a resolved root module. */
+      componentId?: string;
+    } = {},
   ): Promise<RSCPayload> {
     return withSpan(
       "rsc.renderToPayload",
@@ -38,8 +46,14 @@ export class RSCRenderer {
         const clientRefs = new Map<string, string>();
 
         try {
+          // Identify known client roots without mutating a cached module export.
+          // Server functions with the same name must keep rendering as server code.
+          const root = typeof Component === "function" && options.componentId &&
+              this.clientManifest.has(options.componentId)
+            ? Object.assign(() => null, { __rsc_id: options.componentId })
+            : Component;
           const tree = await renderTree(
-            Component,
+            root,
             props,
             this.clientManifest,
             clientRefs,

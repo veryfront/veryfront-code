@@ -13823,7 +13823,7 @@ export const connectors: IntegrationConfig[] = [
     "displayName": "Chargebee",
     "icon": "chargebee.svg",
     "description":
-      "Read Chargebee subscriptions, customers, and invoices and create customers for subscription billing",
+      "Read Chargebee customers, subscriptions, invoices, catalog, credit notes, comments, events and payment sources, and create customers",
     "auth": {
       "type": "basic",
       "requiredApis": [{ "name": "Chargebee API Keys", "enableUrl": "https://www.chargebee.com" }],
@@ -14199,6 +14199,407 @@ export const connectors: IntegrationConfig[] = [
           "phone": { "type": "string", "description": "Phone number (max 50 chars)" },
         },
         "contentType": "application/x-www-form-urlencoded",
+      },
+    }, {
+      "id": "chargebee__get_customer",
+      "name": "Get Customer",
+      "description": "Get a Chargebee customer",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{site}.chargebee.com/api/v2/customers/{customerId}",
+        "params": {
+          "site": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
+            "required": true,
+          },
+          "customerId": {
+            "type": "string",
+            "in": "path",
+            "description": "Chargebee customer ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "chargebee__get_item",
+      "name": "Get Item",
+      "description": "Get a Chargebee item",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{site}.chargebee.com/api/v2/items/{itemId}",
+        "params": {
+          "site": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
+            "required": true,
+          },
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "Chargebee item ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "chargebee__get_item_family",
+      "name": "Get Item Family",
+      "description": "Get a Chargebee item family",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{site}.chargebee.com/api/v2/item_families/{itemFamilyId}",
+        "params": {
+          "site": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
+            "required": true,
+          },
+          "itemFamilyId": {
+            "type": "string",
+            "in": "path",
+            "description": "Chargebee item family ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "chargebee__get_item_price",
+      "name": "Get Item Price",
+      "description": "Get a Chargebee item price",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{site}.chargebee.com/api/v2/item_prices/{itemPriceId}",
+        "params": {
+          "site": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
+            "required": true,
+          },
+          "itemPriceId": {
+            "type": "string",
+            "in": "path",
+            "description": "Chargebee item price ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "chargebee__get_coupon",
+      "name": "Get Coupon",
+      "description": "Get a Chargebee coupon",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{site}.chargebee.com/api/v2/coupons/{couponId}",
+        "params": {
+          "site": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
+            "required": true,
+          },
+          "couponId": {
+            "type": "string",
+            "in": "path",
+            "description": "Chargebee coupon ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "chargebee__get_credit_note",
+      "name": "Get Credit Note",
+      "description": "Get a Chargebee credit note",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{site}.chargebee.com/api/v2/credit_notes/{creditNoteId}",
+        "params": {
+          "site": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
+            "required": true,
+          },
+          "creditNoteId": {
+            "type": "string",
+            "in": "path",
+            "description": "Chargebee credit note ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "chargebee__get_event",
+      "name": "Get Event",
+      "description": "Get a Chargebee event",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{site}.chargebee.com/api/v2/events/{eventId}",
+        "params": {
+          "site": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
+            "required": true,
+          },
+          "eventId": {
+            "type": "string",
+            "in": "path",
+            "description": "Chargebee event ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "chargebee__list_items",
+      "name": "List Items",
+      "description": "List Chargebee items",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{site}.chargebee.com/api/v2/items",
+        "params": {
+          "site": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of resources to return (1-100)",
+            "default": 25,
+          },
+          "offset": {
+            "type": "string",
+            "in": "query",
+            "description": "Opaque next_offset from the previous response; keep filters unchanged",
+          },
+        },
+      },
+    }, {
+      "id": "chargebee__list_item_families",
+      "name": "List Item Families",
+      "description": "List Chargebee item families",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{site}.chargebee.com/api/v2/item_families",
+        "params": {
+          "site": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of resources to return (1-100)",
+            "default": 25,
+          },
+          "offset": {
+            "type": "string",
+            "in": "query",
+            "description": "Opaque next_offset from the previous response; keep filters unchanged",
+          },
+        },
+      },
+    }, {
+      "id": "chargebee__list_coupons",
+      "name": "List Coupons",
+      "description": "List Chargebee coupons",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{site}.chargebee.com/api/v2/coupons",
+        "params": {
+          "site": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of resources to return (1-100)",
+            "default": 25,
+          },
+          "offset": {
+            "type": "string",
+            "in": "query",
+            "description": "Opaque next_offset from the previous response; keep filters unchanged",
+          },
+        },
+      },
+    }, {
+      "id": "chargebee__list_credit_notes",
+      "name": "List Credit Notes",
+      "description": "List Chargebee credit notes",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{site}.chargebee.com/api/v2/credit_notes",
+        "params": {
+          "site": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of resources to return (1-100)",
+            "default": 25,
+          },
+          "offset": {
+            "type": "string",
+            "in": "query",
+            "description": "Opaque next_offset from the previous response; keep filters unchanged",
+          },
+        },
+      },
+    }, {
+      "id": "chargebee__list_comments",
+      "name": "List Comments",
+      "description": "List Chargebee comments",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{site}.chargebee.com/api/v2/comments",
+        "params": {
+          "site": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
+            "required": true,
+          },
+          "entity_type": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Entity type, such as customer, subscription, invoice, item or item_price",
+          },
+          "entity_id": {
+            "type": "string",
+            "in": "query",
+            "description": "ID of the entity whose comments to retrieve",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of resources to return (1-100)",
+            "default": 25,
+          },
+          "offset": {
+            "type": "string",
+            "in": "query",
+            "description": "Opaque next_offset from the previous response; keep filters unchanged",
+          },
+        },
+      },
+    }, {
+      "id": "chargebee__list_events",
+      "name": "List Events",
+      "description": "List Chargebee events",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{site}.chargebee.com/api/v2/events",
+        "params": {
+          "site": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of resources to return (1-100)",
+            "default": 25,
+          },
+          "offset": {
+            "type": "string",
+            "in": "query",
+            "description": "Opaque next_offset from the previous response; keep filters unchanged",
+          },
+        },
+      },
+    }, {
+      "id": "chargebee__list_payment_sources",
+      "name": "List Payment Sources",
+      "description": "List Chargebee payment sources",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{site}.chargebee.com/api/v2/payment_sources",
+        "params": {
+          "site": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
+            "required": true,
+          },
+          "customer_id[is]": {
+            "type": "string",
+            "in": "query",
+            "description": "Only return payment sources for this customer ID",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of resources to return (1-100)",
+            "default": 25,
+          },
+          "offset": {
+            "type": "string",
+            "in": "query",
+            "description": "Opaque next_offset from the previous response; keep filters unchanged",
+          },
+        },
       },
     }],
     "prompts": [{
@@ -50707,6 +51108,46 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "onedrive__copy_item",
+      "name": "Copy item",
+      "description": "Copy item asynchronously with monitor URL",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://graph.microsoft.com/v1.0/me/drive/items/{itemId}/copy",
+        "params": {
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "Source file or folder ID.",
+            "required": true,
+          },
+        },
+        "body": {
+          "parentReference": {
+            "type": "object",
+            "description":
+              "Destination folder reference with id and driveId. The copy inherits destination folder permissions.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "id": { "type": "string", "minLength": 1 },
+                "driveId": { "type": "string", "minLength": 1 },
+              },
+              "required": ["id", "driveId"],
+              "additionalProperties": false,
+            },
+            "required": true,
+          },
+          "name": {
+            "type": "string",
+            "description":
+              "Optional name for the copy. Existing destination conflicts fail instead of being overwritten.",
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "search_documents",
@@ -50775,6 +51216,7 @@ export const connectors: IntegrationConfig[] = [
         "The connection requests Files.Read, Files.ReadWrite, Files.Read.All, Files.ReadWrite.All and offline_access. offline_access lets the connection refresh its access token. The .All permissions reach files shared with the user, not only their own drive.",
         "Tools that create, update, send or delete data are marked as writes and need write authority; the other tools are read-only.",
         "Workbook tools require a delegated work or school connection and an .xlsx workbook. Application credentials and personal accounts do not support workbook sessions. Pass the session ID returned by Create workbook session to group operations; close it when finished.",
+        "Copy returns status accepted with monitor_url, not a completed file. Track progress with the returned provider URL. A null monitor means no usable URL was returned; do not repeat the copy solely for a missing monitor.",
       ],
       "documentation": "https://learn.microsoft.com/en-us/graph/auth-register-app-v2",
     },
@@ -62164,6 +62606,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Send Email",
       "description": "Send email",
       "requiresWrite": true,
+      "kind": "destructive",
       "endpoint": {
         "method": "POST",
         "url": "https://api.resend.com/emails",
@@ -62177,14 +62620,27 @@ export const connectors: IntegrationConfig[] = [
           "to": {
             "type": "array",
             "description": "Recipient email addresses (max 50)",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
             "required": true,
           },
           "subject": { "type": "string", "description": "Email subject line", "required": true },
           "html": { "type": "string", "description": "HTML body of the email" },
           "text": { "type": "string", "description": "Plain-text body of the email" },
-          "cc": { "type": "array", "description": "CC recipients" },
-          "bcc": { "type": "array", "description": "BCC recipients" },
-          "reply_to": { "type": "array", "description": "Reply-to addresses" },
+          "cc": {
+            "type": "array",
+            "description": "CC recipients",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
+          "bcc": {
+            "type": "array",
+            "description": "BCC recipients",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
+          "reply_to": {
+            "type": "array",
+            "description": "Reply-to addresses",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
         },
       },
     }, {
@@ -62192,6 +62648,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Email",
       "description": "Get email",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.resend.com/emails/{emailId}",
@@ -62209,6 +62666,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Domains",
       "description": "List domains",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.resend.com/domains",
@@ -62229,6 +62687,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Audiences",
       "description": "List audiences",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.resend.com/audiences",
@@ -62239,6 +62698,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Contacts",
       "description": "List contacts",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.resend.com/audiences/{audienceId}/contacts",
@@ -62257,6 +62717,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Contact",
       "description": "Create contact",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://api.resend.com/audiences/{audienceId}/contacts",
@@ -62276,6 +62737,374 @@ export const connectors: IntegrationConfig[] = [
             "type": "boolean",
             "description": "Whether the contact is unsubscribed",
             "default": false,
+          },
+        },
+      },
+    }, {
+      "id": "resend__list_sent_emails",
+      "name": "List Sent Emails",
+      "description": "List Sent Emails",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.resend.com/emails",
+        "params": {
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page, from 1 to 100",
+          },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Return results after this ID; do not combine with before",
+          },
+          "before": {
+            "type": "string",
+            "in": "query",
+            "description": "Return results before this ID; do not combine with after",
+          },
+        },
+      },
+    }, {
+      "id": "resend__list_received_emails",
+      "name": "List Received Emails",
+      "description": "List Received Emails",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.resend.com/emails/receiving",
+        "params": {
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page, from 1 to 100",
+          },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Return results after this ID; do not combine with before",
+          },
+          "before": {
+            "type": "string",
+            "in": "query",
+            "description": "Return results before this ID; do not combine with after",
+          },
+        },
+      },
+    }, {
+      "id": "resend__get_received_email",
+      "name": "Get Received Email",
+      "description": "Get Received Email",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.resend.com/emails/receiving/{emailId}",
+        "params": {
+          "emailId": {
+            "type": "string",
+            "in": "path",
+            "description": "Provider resource ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "resend__list_all_contacts",
+      "name": "List All Contacts",
+      "description": "List All Contacts",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.resend.com/contacts",
+        "params": {
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page, from 1 to 100",
+          },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Return results after this ID; do not combine with before",
+          },
+          "before": {
+            "type": "string",
+            "in": "query",
+            "description": "Return results before this ID; do not combine with after",
+          },
+        },
+      },
+    }, {
+      "id": "resend__get_contact",
+      "name": "Get Contact",
+      "description": "Get Contact",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.resend.com/contacts/{contactId}",
+        "params": {
+          "contactId": {
+            "type": "string",
+            "in": "path",
+            "description": "Provider resource ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "resend__update_contact",
+      "name": "Update Contact",
+      "description": "Update Contact",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://api.resend.com/contacts/{contactId}",
+        "params": {
+          "contactId": {
+            "type": "string",
+            "in": "path",
+            "description": "Provider resource ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "email": { "type": "string", "description": "Email address of the contact." },
+          "first_name": { "type": "string", "description": "First name of the contact." },
+          "last_name": { "type": "string", "description": "Last name of the contact." },
+        },
+      },
+    }, {
+      "id": "resend__delete_contact",
+      "name": "Delete Contact",
+      "description": "Delete Contact",
+      "requiresWrite": true,
+      "kind": "destructive",
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://api.resend.com/contacts/{contactId}",
+        "params": {
+          "contactId": {
+            "type": "string",
+            "in": "path",
+            "description": "Provider resource ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "resend__list_broadcasts",
+      "name": "List Broadcasts",
+      "description": "List Broadcasts",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.resend.com/broadcasts",
+        "params": {
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page, from 1 to 100",
+          },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Return results after this ID; do not combine with before",
+          },
+          "before": {
+            "type": "string",
+            "in": "query",
+            "description": "Return results before this ID; do not combine with after",
+          },
+        },
+      },
+    }, {
+      "id": "resend__get_broadcast",
+      "name": "Get Broadcast",
+      "description": "Get Broadcast",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.resend.com/broadcasts/{broadcastId}",
+        "params": {
+          "broadcastId": {
+            "type": "string",
+            "in": "path",
+            "description": "Provider resource ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "resend__create_broadcast",
+      "name": "Create Broadcast Draft",
+      "description": "Create Broadcast Draft",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.resend.com/broadcasts",
+        "body": {
+          "name": { "type": "string", "description": "Name of the broadcast." },
+          "segment_id": {
+            "type": "string",
+            "description": "Unique identifier of the segment this broadcast will be sent to.",
+            "required": true,
+          },
+          "from": {
+            "type": "string",
+            "description": "The email address of the sender.",
+            "required": true,
+          },
+          "subject": {
+            "type": "string",
+            "description": "The subject line of the email.",
+            "required": true,
+          },
+          "reply_to": {
+            "type": "array",
+            "description": "The email addresses to which replies should be sent.",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
+          "preview_text": { "type": "string", "description": "The preview text of the email." },
+          "html": { "type": "string", "description": "The HTML version of the message." },
+          "text": { "type": "string", "description": "The plain text version of the message." },
+          "topic_id": {
+            "type": "string",
+            "description": "The topic ID that the broadcast will be scoped to.",
+          },
+          "send": {
+            "type": "boolean",
+            "description": "Keep the broadcast as a draft",
+            "default": false,
+            "fixed": true,
+          },
+        },
+      },
+    }, {
+      "id": "resend__update_broadcast",
+      "name": "Update Broadcast Draft",
+      "description": "Update Broadcast Draft",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://api.resend.com/broadcasts/{broadcastId}",
+        "params": {
+          "broadcastId": {
+            "type": "string",
+            "in": "path",
+            "description": "Provider resource ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "name": { "type": "string", "description": "Name of the broadcast." },
+          "segment_id": {
+            "type": "string",
+            "description": "Unique identifier of the segment this broadcast will be sent to.",
+          },
+          "from": { "type": "string", "description": "The email address of the sender." },
+          "subject": { "type": "string", "description": "The subject line of the email." },
+          "reply_to": {
+            "type": "array",
+            "description": "The email addresses to which replies should be sent.",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
+          "preview_text": { "type": "string", "description": "The preview text of the email." },
+          "html": { "type": "string", "description": "The HTML version of the message." },
+          "text": { "type": "string", "description": "The plain text version of the message." },
+          "topic_id": {
+            "type": "string",
+            "description": "The topic ID that the broadcast will be scoped to.",
+          },
+        },
+      },
+    }, {
+      "id": "resend__list_templates",
+      "name": "List Templates",
+      "description": "List Templates",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.resend.com/templates",
+        "params": {
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page, from 1 to 100",
+          },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Return results after this ID; do not combine with before",
+          },
+          "before": {
+            "type": "string",
+            "in": "query",
+            "description": "Return results before this ID; do not combine with after",
+          },
+        },
+      },
+    }, {
+      "id": "resend__create_template",
+      "name": "Create Template",
+      "description": "Create Template",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.resend.com/templates",
+        "body": {
+          "name": {
+            "type": "string",
+            "description": "The name of the template.",
+            "required": true,
+          },
+          "alias": { "type": "string", "description": "The alias of the template." },
+          "from": {
+            "type": "string",
+            "description":
+              'Sender email address. To include a friendly name, use the format "Your Name <sender@domain.com>".',
+          },
+          "subject": { "type": "string", "description": "Email subject." },
+          "reply_to": {
+            "type": "array",
+            "description": "Reply-to email addresses.",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
+          "html": {
+            "type": "string",
+            "description": "The HTML version of the template.",
+            "required": true,
+          },
+          "text": { "type": "string", "description": "The plain text version of the template." },
+        },
+      },
+    }, {
+      "id": "resend__publish_template",
+      "name": "Publish Template",
+      "description": "Publish Template",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.resend.com/templates/{templateId}/publish",
+        "params": {
+          "templateId": {
+            "type": "string",
+            "in": "path",
+            "description": "Provider resource ID",
+            "required": true,
           },
         },
       },
@@ -62324,6 +63153,11 @@ export const connectors: IntegrationConfig[] = [
       "notes": [
         "Resend authenticates with 'Authorization: Bearer re_...'",
         "Audiences and contacts power Broadcasts; transactional sending only requires a verified domain",
+        "Account-wide contact tools use the current Contacts API; existing audience-scoped contact tools retain their inputs.",
+        "Create Broadcast Draft always keeps send false. Sending and scheduling are separate operations and are not exposed by draft tools.",
+        "Update Contact edits identity fields without changing subscription consent.",
+        "List operations preserve data and has_more for cursor pagination; use the last ID as after, or the first ID as before.",
+        "Reads and management tools require a full-access Resend API key; sending-only keys cannot use them.",
       ],
       "documentation": "https://resend.com/docs/api-reference/introduction",
     },

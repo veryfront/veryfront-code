@@ -317,12 +317,21 @@ export async function* readEnvironments(
   reference: string,
   name?: string,
   signal?: AbortSignal,
+  search?: string,
+  isProtected?: boolean,
+  sort?: "name" | "updated",
 ): AsyncIterable<WireEnvironment> {
   let cursor: string | null | undefined;
   do {
     signal?.throwIfAborted();
     const params: Record<string, string> = { limit: "100" };
     if (name !== undefined) params.name = name;
+    if (search !== undefined) params.search = search;
+    if (isProtected !== undefined) params.protected = String(isProtected);
+    if (sort !== undefined) {
+      params.sort_by = sort === "updated" ? "updated_at" : "name";
+      params.sort_order = sort === "updated" ? "desc" : "asc";
+    }
     if (cursor) params.cursor = cursor;
 
     const response = await client.get<ListEnvironmentsResponse>(
