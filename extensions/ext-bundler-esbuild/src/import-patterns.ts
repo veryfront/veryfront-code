@@ -117,6 +117,15 @@ function missingPath(text: string): string | undefined {
   }
 }
 
+/** The paths that messages say are missing. */
+function missingPaths(messages: readonly BundlerMessage[]): string[] {
+  return messages.flatMap(({ text }) => missingPath(text) ?? []);
+}
+
+function importKey(kind: string, path: string): string {
+  return `${kind} ${path}`;
+}
+
 /** The bundler treats an empty setting as one that is left out. */
 function isEmpty(setting: string | undefined): setting is "" | undefined {
   return setting === undefined || setting === "";
@@ -135,7 +144,7 @@ function failure(errors: BundlerMessage[]): Error {
 interface Imports {
   /** Paths with "*" for the parts that are not known. */
   patterns: string[];
-  /** Other imports that have to be found, because the script handles no failure. */
+  /** The keys of other imports that have to be found: the script handles no failure. */
   required: Set<string>;
 }
 
@@ -183,7 +192,8 @@ export class ImportPatterns {
           });
           if (errors.length === 0) return result;
           // A script can handle a missing file. The bundler then leaves the import as it is.
-          const isHandled = HANDLED_KINDS.has(args.kind) && !file.required.has(path) &&
+          const isHandled = HANDLED_KINDS.has(args.kind) &&
+            !file.required.has(importKey(args.kind, path)) &&
             errors.every((it: BundlerMessage) => !it.pluginName);
           return isHandled ? { path, external: true } : { errors };
         });
@@ -250,7 +260,7 @@ export class ImportPatterns {
     const { patterns, required } = await this.#find(code, kind, path);
     if (patterns.length === 0) return null;
     const depth = Math.max(...patterns.map(foldersUp));
-    const key = JSON.stringify([depth, folder, path]);
+    const key = JSON.stringify([depth, folder, path, [...required].toSorted()]);
     const start = this.#starts.get(key) ?? this.#nameStart(depth);
     this.#starts.set(key, start);
     const name = await start;
@@ -311,30 +321,40 @@ export class ImportPatterns {
       ? printed.outputFiles[0]?.text.match(STEP_UP)?.length ?? 0
       : code.match(/[.\\]/g)?.length ?? 0;
     if (stepsUp > MAX_STEPS_UP) throw failure([{ text: UNKNOWN_IMPORT }]);
-    const { errors = [], warnings = [] } = await this.#run({
-      ...options,
-      ...pick(OUTPUT_OPTIONS),
-      bundle: true,
-      stdin: { ...stdin, resolveDir: missingFolder(stepsUp) },
-      plugins: [{
-        name: IMPORT_PATTERNS,
-        // deno-lint-ignore no-explicit-any
-        setup: (build: any) => {
-          // Nothing is found for other imports either, which shows whether a script handles that.
-          build.onResolve(
-            { filter: /.*/ },
-            ({ path, kind }: OnResolveArgs) =>
-              HANDLED_KINDS.has(kind) ? undefined : { path, external: true },
-          );
-          build.onLoad({ filter: /.*/ }, () => ({ contents: "" }));
-        },
-      }],
-    });
+    const kinds = new Map<string, Set<string>>();
+    /** Nothing is found for imports of these kinds, which shows whether a script handles that. */
+    const look = async (missing: ReadonlySet<string>) =>
+      await this.#run({
+        ...options,
+        ...pick(OUTPUT_OPTIONS),
+        bundle: true,
+        stdin: { ...stdin, resolveDir: missingFolder(stepsUp) },
+        plugins: [{
+          name: IMPORT_PATTERNS,
+          // deno-lint-ignore no-explicit-any
+          setup: (build: any) => {
+            build.onResolve({ filter: /.*/ }, ({ path, kind }: OnResolveArgs) => {
+              kinds.set(path, (kinds.get(path) ?? new Set()).add(kind));
+              return missing.has(kind) ? undefined : { path, external: true };
+            });
+            build.onLoad({ filter: /.*/ }, () => ({ contents: "" }));
+          },
+        }],
+      });
+    const { errors = [], warnings = [] } = await look(HANDLED_KINDS);
     const patterns = [...errors, ...warnings]
       .map(({ text }) => UNRESOLVED.exec(text)?.[1] ?? "")
       .filter((it) => it.includes("*"));
-    const required = errors.flatMap(({ text }) => missingPath(text) ?? []);
-    return { patterns, required: new Set(required) };
+    const paths = missingPaths(errors);
+    const required = new Set<string>();
+    if (patterns.length === 0 || paths.length === 0) return { patterns, required };
+    // A message does not name the kind of the import.
+    const used = new Set(paths.flatMap((path) => [...kinds.get(path) ?? HANDLED_KINDS]));
+    for (const kind of used) {
+      const found = used.size === 1 ? errors : (await look(new Set([kind]))).errors ?? [];
+      for (const path of missingPaths(found)) required.add(importKey(kind, path));
+    }
+    return { patterns, required };
   }
 
   /** Whether each text in the code is used once at most, so its size limits every path. */

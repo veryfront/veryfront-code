@@ -444,6 +444,75 @@ describe("imports that are only known when they run", () => {
     );
   });
 
+  it("keep files with the same path apart", async () => {
+    const load = "export const it = (name) => import(`./${name}.js`);";
+    const contents: Record<string, string> = {
+      strict: `export const own = () => require("gone"); ${load}`,
+      careful: `try { require("gone"); } catch {} ${load}`,
+    };
+    for (const first of ["strict", "careful"]) {
+      const { promise: isOtherRead, resolve: otherRead } = Promise.withResolvers<void>();
+      const failure = await bundler.bundle({
+        bundle: true,
+        write: false,
+        logLevel: "silent",
+        stdin: { contents: 'import "strict"; import "careful";' },
+        plugins: [{
+          name: "files",
+          setup(it) {
+            it.onResolve({ filter: /^(strict|careful)$/ }, ({ path }) => ({
+              path: "/same.js",
+              namespace: path,
+            }));
+            // The first file goes on when the bundler has read the other one.
+            it.onResolve({ filter: /^wait$/ }, async ({ path }) => {
+              await isOtherRead;
+              return { path, external: true };
+            });
+            it.onResolve({ filter: /^go$/ }, ({ path }) => {
+              otherRead();
+              return { path, external: true };
+            });
+            it.onLoad({ filter: /./ }, ({ namespace }) => ({
+              contents: `import "${namespace === first ? "wait" : "go"}"; ${contents[namespace]}`,
+              resolveDir: project,
+            }));
+          },
+        }],
+      }).then(() => null, (error) => error);
+      assertEquals(
+        failure?.errors.map((it: { text: string }) => it.text),
+        ['Could not resolve "gone"'],
+        first,
+      );
+    }
+  });
+
+  it("keep the ways to import the same name apart", async () => {
+    const load = "export const it = (name) => import(`./${name}.js`);";
+    const contents = `try { require("own"); } catch {}
+      export const own = () => import("own"); ${load}`;
+    for (const found of ["dynamic-import", "require-call"]) {
+      const result = await bundler.bundle({
+        bundle: true,
+        write: false,
+        format: "esm",
+        logLevel: "silent",
+        stdin: { contents, resolveDir: project },
+        plugins: [{
+          name: "one way",
+          setup(it) {
+            it.onResolve(
+              { filter: /^own$/ },
+              ({ kind, path }) => kind === found ? { path, external: true } : null,
+            );
+          },
+        }],
+      }).then(() => [], (error) => error.errors.map((it: { text: string }) => it.text));
+      assertEquals(result, found === "dynamic-import" ? [] : ['Could not resolve "own"']);
+    }
+  });
+
   it("find no files for any name of a script", async () => {
     const contents = "export const it = (name) => import(`../other/${name}.js`);";
     for (
@@ -552,6 +621,31 @@ describe("imports that are only known when they run", () => {
     };
     assertEquals(await check(false), ["done", 2]);
     assertEquals(await check(true), ["cancelled", 1]);
+  });
+
+  it("can be cancelled while the bundler looks for them", async () => {
+    const stop = new AbortController();
+    const { signal } = stop;
+    const listen = signal.addEventListener.bind(signal) as (...args: unknown[]) => void;
+    signal.addEventListener = (...args: unknown[]) => {
+      listen(...args);
+      stop.abort(new Error("cancelled"));
+    };
+    let isStarted = false;
+    const result = await bundler.bundle({
+      bundle: true,
+      write: false,
+      logLevel: "silent",
+      signal,
+      stdin: { contents: "export const it = (name) => import(`./${name}.js`);" },
+      plugins: [{
+        name: "start",
+        setup() {
+          isStarted = true;
+        },
+      }],
+    }).then(() => "done", (error) => error.message);
+    assertEquals([result, isStarted], ["cancelled", false]);
   });
 
   it("work in incremental builds", async () => {

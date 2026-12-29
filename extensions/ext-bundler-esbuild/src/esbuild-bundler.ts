@@ -831,7 +831,7 @@ function mapOptions(
   );
   const importPatterns = new ImportPatterns(
     { ...mapped, signal: options.signal },
-    (request) => invokeEsbuild(() => esbuild.build(request)),
+    (request) => buildOnce(esbuild, request, options.signal),
     hasLocalFiles,
   );
   const prepare = async (result: OnLoadResult, args: OnLoadArgs) =>
