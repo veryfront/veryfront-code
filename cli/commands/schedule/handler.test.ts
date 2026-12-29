@@ -929,6 +929,7 @@ describe("schedule command", () => {
         VeryfrontError,
         "--limit must be a whole number from 1 to 100",
       );
+      assertInstanceOf(error, VeryfrontError);
       assertEquals(error.slug, "invalid-argument");
     }
   });
@@ -942,6 +943,7 @@ describe("schedule command", () => {
         VeryfrontError,
         "--limit is only supported by schedule runs",
       );
+      assertInstanceOf(error, VeryfrontError);
       assertEquals(error.slug, "invalid-argument");
     }
   });
