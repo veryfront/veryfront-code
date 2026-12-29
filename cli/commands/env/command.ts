@@ -98,12 +98,14 @@ export const parseEnvironmentVariablesArgs = createArgParser(
   { rejectUnknown: true },
 );
 
+const ENVIRONMENT_VARIABLE_KEY = /^[A-Za-z_]\w*$/;
+
 const getSetVariableArgsSchema = defineSchema((v) =>
   v.object({
     environment: v.string().min(1),
     projectReference: v.string().min(1).optional(),
     projectDir: v.string().optional(),
-    key: v.string().regex(/^[A-Za-z_]\w*$/, "Provide a valid environment variable key"),
+    key: v.string().regex(ENVIRONMENT_VARIABLE_KEY, "Provide a valid environment variable key"),
     value: v.string().optional(),
   })
 );
@@ -290,6 +292,53 @@ export async function setEnvironmentVariable(
     throw error;
   }
   return { key: options.key, environment_id: environment.id };
+}
+
+const getRenameVariableArgsSchema = defineSchema((v) =>
+  v.object({
+    environment: v.string().min(1),
+    projectReference: v.string().min(1).optional(),
+    projectDir: v.string().optional(),
+    // Stored keys can predate the identifier rule, so only the new key is checked strictly.
+    key: v.string().refine(
+      (key) => key.trim().length > 0 && key !== "." && key !== "..",
+      "Provide the existing variable key",
+    ),
+    newKey: v.string().regex(ENVIRONMENT_VARIABLE_KEY, "Provide a valid new variable key"),
+  })
+);
+
+type RenameVariableOptions = InferSchema<ReturnType<typeof getRenameVariableArgsSchema>>;
+
+export const parseRenameVariableArgs = createArgParser(lazySchema(getRenameVariableArgsSchema), {
+  environment: CommonArgs.env,
+  projectReference: CommonArgs.projectSlug,
+  projectDir: CommonArgs.projectDir,
+  key: { keys: [], type: "string", positional: 2 },
+  newKey: { keys: [], type: "string", positional: 3 },
+}, { rejectUnknown: true });
+
+/** Renames one variable. Sends only the new key: the stored value is never read or sent. */
+export async function renameEnvironmentVariable(
+  options: RenameVariableOptions,
+  dependencies: EnvironmentWriteDependencies = {},
+): Promise<{ key: string; new_key: string; environment_id: string }> {
+  const { targetConfig, projectReference } = await resolveEnvironmentTarget(options, dependencies);
+  const client = createApiClient(targetConfig, dependencies.transport);
+  const environment = await resolveVariableEnvironment(
+    client,
+    projectReference,
+    options.environment,
+  );
+  // No retry: a lost success would make a second attempt report the old key as unknown.
+  await client.patch(
+    `/projects/${projectReference}/environments/${environment.id}/variables/${
+      encodeURIComponent(options.key)
+    }`,
+    { new_key: options.newKey },
+    { retryPolicy: "none" },
+  );
+  return { key: options.key, new_key: options.newKey, environment_id: environment.id };
 }
 
 export async function listEnvironmentVariables(
