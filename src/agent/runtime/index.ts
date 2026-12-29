@@ -4811,10 +4811,9 @@ export class AgentRuntime {
       "run.current_date_utc": runRuntimeContext.currentDateUtc,
     });
     if (this.#modelResolverState.status === "absent") throwIfAborted(abortSignal);
-    const { transport, resolveModelRuntime } = await this.#resolveModelTransport(
-      context,
-      modelOverride,
-      "stream",
+    const { transport, resolveModelRuntime } = await withSpan(
+      "chat.resolveModelTransport",
+      () => this.#resolveModelTransport(context, modelOverride, "stream"),
     );
     const abortScope = createModelRuntimeResolverAbortScope(resolveModelRuntime, abortSignal);
     try {
@@ -4824,7 +4823,10 @@ export class AgentRuntime {
 
       const inputMessages = normalizeInput(messages);
 
-      const systemPrompt = await this.resolveSystemPrompt(transport.providerOptionKey);
+      const systemPrompt = await withSpan(
+        "chat.resolveSystemPrompt",
+        () => this.resolveSystemPrompt(transport.providerOptionKey),
+      );
 
       const encoder = new PrivateTextEncoder();
       const streamAbortSignal = abortScope.signal;
@@ -4862,7 +4864,10 @@ export class AgentRuntime {
       // to the route handler, which returns a 503 instead of swallowing it as an
       // in-band SSE error in a 200 response.
       try {
-        await ensureModelReady(languageModel, streamAbortSignal);
+        await withSpan(
+          "chat.ensureModelReady",
+          () => ensureModelReady(languageModel, streamAbortSignal),
+        );
       } catch (error) {
         revokeModelRuntimeResolver(resolveModelRuntime);
         throw error;
@@ -4871,7 +4876,10 @@ export class AgentRuntime {
       // The context carries the normalized clones, not the caller's raw array:
       // a middleware that mutates a message in place must be mutating the same
       // objects that are later persisted and dispatched to the provider.
-      await this.restoreInputReplayMetadata(inputMessages);
+      await withSpan(
+        "chat.restoreInputReplayMetadata",
+        () => this.restoreInputReplayMetadata(inputMessages),
+      );
       const agentContext: AgentContext = {
         agentId: this.id,
         model: resolvedModelString,
@@ -4906,7 +4914,7 @@ export class AgentRuntime {
       // a Redis outage) rejects this call instead of surfacing as an in-band
       // SSE error inside a committed 200 response. The write itself still
       // happens only after the middleware chain accepts the turn.
-      await this.memory.getMessages();
+      await withSpan("chat.probeMemory", () => this.memory.getMessages());
 
       // Hold the in-flight agent-loop promise so stream cancellation can detach a
       // no-op rejection handler. When the client cancels, we abort the shared
