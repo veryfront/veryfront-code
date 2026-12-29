@@ -1,11 +1,16 @@
+import { type ApiConfig, createApiConfig, readVeryfrontApiProblem } from "veryfront/api";
+import { createRuntimeApi } from "veryfront/api/runtime";
 import { INVALID_ARGUMENT } from "veryfront/errors";
 import { getStdinReader, isInteractive, type StdinReader } from "veryfront/internal/platform";
+
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import type { InferSchema } from "veryfront/extensions/schema";
 import { CommonArgs, createArgParser } from "#cli/shared/args";
 import {
+  addApiTokenSourceHint,
   type ApiClient,
   createApiClient,
+  formatApiError,
   resolveConfigWithAuth,
   type ResolvedConfig,
   resolveLinkedProjectConfigWithAuth,
@@ -519,4 +524,64 @@ export async function renameEnvironment(
     `/projects/${projectReference}/environments/${environment.id}`,
     { name: options.newName },
   );
+}
+
+const getEnvironmentCreateArgsSchema = defineSchema((v) =>
+  v.object({
+    name: v.string().min(1).refine((name) => name.trim().length > 0, "Provide an environment name"),
+    projectReference: v.string().min(1).optional(),
+    projectDir: v.string().optional(),
+  })
+);
+
+export const parseEnvironmentCreateArgs = createArgParser(
+  lazySchema(getEnvironmentCreateArgsSchema),
+  {
+    name: { keys: [], type: "string", positional: 1 },
+    projectReference: CommonArgs.projectSlug,
+    projectDir: CommonArgs.projectDir,
+  },
+  { rejectUnknown: true },
+);
+
+export interface EnvironmentCreateDependencies {
+  resolveConfig?: EnvironmentTokenDependencies["resolveConfig"];
+  createApiConfig?: (config: ResolvedConfig) => ApiConfig;
+}
+
+export async function createEnvironment(
+  options: InferSchema<ReturnType<typeof getEnvironmentCreateArgsSchema>>,
+  dependencies: EnvironmentCreateDependencies = {},
+) {
+  const { targetConfig, projectReference } = await resolveEnvironmentTarget(options, dependencies);
+  const config = dependencies.createApiConfig?.(targetConfig) ??
+    createApiConfig({ apiUrl: targetConfig.apiUrl, authToken: targetConfig.apiToken });
+  // Generate once per invocation so any replay of this request keeps the same key.
+  const idempotencyKey = `env-create:${crypto.randomUUID()}`;
+  const api = createRuntimeApi({
+    transport: {
+      request(path, init) {
+        const headers = new Headers(init?.headers);
+        headers.set("Idempotency-Key", idempotencyKey);
+        return config.transport.request(path, { ...init, headers });
+      },
+    },
+  });
+  try {
+    return await api.createEnvironment({
+      path: { project_reference: projectReference },
+      body: { name: options.name },
+    });
+  } catch (error) {
+    const problem = readVeryfrontApiProblem(error);
+    if (!problem) throw error;
+    throw new Error(
+      addApiTokenSourceHint(
+        formatApiError(problem, "Could not create environment"),
+        problem.status,
+        targetConfig.apiTokenSource,
+      ),
+      { cause: error },
+    );
+  }
 }

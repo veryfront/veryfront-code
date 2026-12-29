@@ -4,9 +4,10 @@ import { ENV_SUBCOMMANDS } from "./subcommands.ts";
 export const envHelp: CommandHelp = {
   name: "env",
   category: "deploy",
-  description: "List, rename or delete environments, manage variables, or mint a short-lived token",
+  description:
+    "Create, list, rename or delete environments, manage variables, or mint a short-lived token",
   usage:
-    "veryfront env <list|token|vars> [options] | veryfront env delete <name> [options] | veryfront env rename <name> <new-name> [options] | veryfront env vars get <KEY> --env <name> [options] | veryfront env vars delete <KEY> --env <name> [options] | veryfront env vars rename <KEY> <NEW_KEY> --env <name> [options]",
+    "veryfront env <create|list|token|vars> [options] | veryfront env delete <name> [options] | veryfront env rename <name> <new-name> [options] | veryfront env vars get <KEY> --env <name> [options] | veryfront env vars delete <KEY> --env <name> [options] | veryfront env vars rename <KEY> <NEW_KEY> --env <name> [options]",
   subcommands: ENV_SUBCOMMANDS,
   nestedSubcommands: { vars: ["get", "set", "rename", "delete"] },
   options: [
@@ -81,6 +82,7 @@ export const envHelp: CommandHelp = {
     },
   ],
   examples: [
+    "veryfront env create preview",
     "veryfront env vars delete LOG_LEVEL --env preview --yes",
     "veryfront env vars delete LOG_LEVEL --env preview --project my-app --yes --json",
     "veryfront env rename qa qa-2",
@@ -110,6 +112,8 @@ export const envHelp: CommandHelp = {
     "veryfront env token --env production --json",
   ],
   notes: [
+    "Create takes one nonempty name and prints the new environment name and ID. JSON includes the API environment object",
+    "Create sends an Idempotency-Key for the request; separate command invocations create separate requests",
     "Vars delete removes one key and asks for confirmation. Use --yes in a non-interactive terminal or with --json",
     "Deleting a key that is not set in the environment exits with an error",
     "Rename requires an exact, unique environment name",
