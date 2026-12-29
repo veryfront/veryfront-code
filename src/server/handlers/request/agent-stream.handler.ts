@@ -2174,14 +2174,16 @@ export class AgentStreamHandler extends BaseHandler {
       const nativeSourceSeal = verifiedClaims && detachedExecution
         ? getVerifiedNativeExecutionSource(verifiedClaims)
         : undefined;
-      const nativeSnapshot = nativeSourceSeal && verifiedClaims && nativeAuthority
-        ? await createNativeExecutionSourceReader(resolveVeryfrontApiBaseUrlFromHostEnv())({
+      const snapshotRead = nativeSourceSeal && verifiedClaims && nativeAuthority
+        ? createNativeExecutionSourceReader(resolveVeryfrontApiBaseUrlFromHostEnv())({
           claims: verifiedClaims,
           authToken: nativeAuthority.authToken,
           terminalToken: nativeAuthority.terminalToken,
           assertCurrent: assertRecoveryActive,
         })
         : undefined;
+      const nativeSnapshot = snapshotRead &&
+        await (deadlineGuard?.race(snapshotRead) ?? snapshotRead);
       const nativeSourceNamespace = nativeSnapshot && detachedExecution
         ? `native-source:${nativeSnapshot.source.projectId}:${nativeSnapshot.source.executionSnapshotId}:${nativeSnapshot.source.manifestHash}:${detachedExecution.receipt.dispatchAttemptId}`
         : undefined;
@@ -2697,11 +2699,11 @@ export class AgentStreamHandler extends BaseHandler {
       if (nativeSourceNamespace && nativeSnapshot) {
         // Explicit source cache identity is needed even when no mutable filesystem
         // context exists. This is a cache version, never a release or write target.
-        return await runWithCacheKeyContext({
+        return await raceDeadline(runWithCacheKeyContext({
           projectId: nativeSnapshot.source.projectId,
           mode: "preview",
           versionId: nativeSourceNamespace,
-        }, () => runWithRegistryScopeNamespace(nativeSourceNamespace, runWithInvocationCleanup));
+        }, () => runWithRegistryScopeNamespace(nativeSourceNamespace, runWithInvocationCleanup)));
       }
       if (!payload.sourceProject || !executionProject) {
         return await raceDeadline(

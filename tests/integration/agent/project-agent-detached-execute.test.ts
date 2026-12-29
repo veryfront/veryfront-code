@@ -58,8 +58,10 @@ it("normal project execute ingress authenticates nested run identity before tena
   assertEquals(receipt?.rawBody, body);
 });
 
-for (const sealedSource of [false, true]) {
-  it(`executes the signed normal branch handler with production terminal JWT verification (sealed=${sealedSource})`, async () => {
+for (const scenario of ["branch", "sealed", "interrupted publication"]) {
+  const sealedSource = scenario !== "branch";
+  const interruptPublication = scenario === "interrupted publication";
+  it(`verifies signed detached execution with production terminal JWT (${scenario})`, async () => {
     const projectId = "10000000-1000-4000-8000-100000000005";
     const canonicalRunId = "10000000-1000-4000-8000-100000000007";
     const base64url = (bytes: Uint8Array) =>
@@ -140,6 +142,11 @@ for (const sealedSource of [false, true]) {
     invocation.run.project.runtimeTargetKind = "preview_branch";
     invocation.run.project.runtimeTargetBranchId = "10000000-1000-4000-8000-100000000006";
     invocation.run.project.sourceTargetBranchId = "10000000-1000-4000-8000-100000000006";
+    if (interruptPublication) {
+      invocation.agentSource = { type: "release", releaseId: "release-1" };
+      invocation.agentEntrypoint = { path: "agents/owned.ts" };
+      invocation.effectiveDeadlineAt = new Date(Date.now() + 60_000).toISOString();
+    }
     const hash = base64url(
       new Uint8Array(
         await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(invocation))),
@@ -278,7 +285,14 @@ for (const sealedSource of [false, true]) {
       const writer = child.stdin.getWriter();
       await writer.write(
         new TextEncoder().encode(
-          JSON.stringify({ ...signed, body, terminalToken, projectId, sealedSource }),
+          JSON.stringify({
+            ...signed,
+            body,
+            terminalToken,
+            projectId,
+            sealedSource,
+            interruptPublication,
+          }),
         ),
       );
       await writer.close();
@@ -286,6 +300,11 @@ for (const sealedSource of [false, true]) {
       const stdout = new TextDecoder().decode(result.stdout),
         stderr = new TextDecoder().decode(result.stderr);
       assertEquals(result.code, 0, stderr + stdout);
+      if (interruptPublication) {
+        assertStringIncludes(stdout, "publication interrupted during sealed discovery");
+        assertEquals(callbacks, []);
+        return;
+      }
       assertStringIncludes(
         stdout,
         '"proof":"signed-native-handler","status":202,"accepted":true,"discoveryCalls":1,"modelCalls":2',

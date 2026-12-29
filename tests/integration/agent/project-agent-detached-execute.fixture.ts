@@ -53,7 +53,15 @@ const configuredAgent = agent({
   resolveModelTransport: () => ({ model }),
 });
 let discoveryCalls = 0;
+const discoveryCount = () => discoveryCalls;
+const cancellation = new AbortController();
+const resume = Promise.withResolvers<void>();
+let claims = 0;
 const handler = new AgentStreamHandler({
+  claimRunAdmission: () => {
+    claims++;
+    return Promise.resolve();
+  },
   ensureProjectDiscovery: async (executionContext) => {
     if (data.sealedSource) {
       const scope = tryGetRegistryScopeId();
@@ -81,6 +89,10 @@ const handler = new AgentStreamHandler({
       if (!denied) throw new Error("Source adapter allowed mutation");
     }
     discoveryCalls++;
+    if (data.interruptPublication) {
+      cancellation.abort();
+      await resume.promise;
+    }
     return createEmptyDiscoveryResult();
   },
   getAgent: () => configuredAgent,
@@ -93,6 +105,9 @@ const context = {
   ...createSourceCapableAgentStreamContext(data.publicKeyPem),
   projectId: data.projectId,
   projectSlug: "demo-project",
+  ...(data.interruptPublication
+    ? { allowHostProjectCodeExecution: true, dedicatedProjectId: data.projectId }
+    : {}),
 };
 let finalized!: () => void;
 const done = new Promise<void>((resolve) => {
@@ -111,7 +126,9 @@ const restore = __installOutboundFetchTransportForTests({
   resolveHost: () => Promise.resolve(["127.0.0.1"]),
 }, { allowedResolvedAddresses: ["127.0.0.1"] });
 const server = Deno.serve({ hostname: "127.0.0.1", port: 0, onListen() {} }, async (request) => {
-  const sealed = sealIngressCredentials(request);
+  const sealed = sealIngressCredentials(
+    data.interruptPublication ? new Request(request, { signal: cancellation.signal }) : request,
+  );
   const result = await runWithoutRequestContext(() => handler.handle(sealed, context));
   return result.response ?? new Response("Missing route", { status: 404 });
 });
@@ -130,7 +147,7 @@ try {
     },
   );
   await rejected.text();
-  if (rejected.status !== 401 || discoveryCalls !== 0) {
+  if (rejected.status !== 401 || discoveryCount() !== 0) {
     throw new Error("Invalid terminal authority reached normal discovery");
   }
   const response = await fetch(
@@ -147,21 +164,34 @@ try {
     },
   );
   const ack = await response.json();
-  if (response.status !== 202) {
-    throw new Error(`Native handler returned ${response.status}: ${JSON.stringify(ack)}`);
+  if (data.interruptPublication) {
+    resume.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    if (response.status !== 503 || claims !== 1 || discoveryCalls !== 1 || model.callCount !== 0) {
+      throw new Error(
+        `Unexpected cancellation ${response.status} ${claims} ${discoveryCalls} ${
+          JSON.stringify(ack)
+        }`,
+      );
+    }
+    console.log("publication interrupted during sealed discovery");
+  } else {
+    if (response.status !== 202) {
+      throw new Error(`Native handler returned ${response.status}: ${JSON.stringify(ack)}`);
+    }
+    await done;
+    // Wait for private lifecycle cleanup after the callback response has returned.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    console.log(
+      JSON.stringify({
+        proof: "signed-native-handler",
+        status: response.status,
+        accepted: ack.accepted,
+        discoveryCalls,
+        modelCalls: model.callCount,
+      }),
+    );
   }
-  await done;
-  // Wait for private lifecycle cleanup after the callback response has returned.
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  console.log(
-    JSON.stringify({
-      proof: "signed-native-handler",
-      status: response.status,
-      accepted: ack.accepted,
-      discoveryCalls,
-      modelCalls: model.callCount,
-    }),
-  );
 } finally {
   await server.shutdown();
   restore();
