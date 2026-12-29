@@ -496,14 +496,28 @@ describe("imports that are only known when they run", () => {
     const previous = process.env.TMPDIR;
     process.env.TMPDIR = temporary;
     try {
-      const text = 'Could not resolve import("./*")';
-      const answer = { outputFiles: [{ text: "" }], errors: [{ text }] };
-      const patterns = new ImportPatterns({ bundle: true }, () => Promise.resolve(answer), false);
-      const contents = "export const it = (name) => import(`./${name}`);";
-      await patterns.ofPlugin({ contents }, { path: "main", namespace: "own" });
-      assertEquals((await readdir(temporary)).length, 1);
-      await chmod(temporary, 0o500);
-      await patterns.dispose();
+      const { outputFiles } = await bundler.bundle({
+        bundle: true,
+        write: false,
+        format: "esm",
+        logLevel: "silent",
+        stdin: {
+          contents: 'import "lock"; export const it = (name) => import(`./${name}.js`);',
+          resolveDir: project,
+        },
+        plugins: [{
+          name: "lock",
+          setup(it) {
+            it.onResolve({ filter: /^lock$/ }, async ({ path }) => {
+              await chmod(temporary, 0o500);
+              return { path, external: true };
+            });
+          },
+        }],
+      });
+      assertStringIncludes(outputFiles[0]!.text, "Module not found in bundle");
+      // The administrator of a computer can remove it all the same.
+      if (process.getuid?.() !== 0) assertEquals((await readdir(temporary)).length, 1);
     } finally {
       await chmod(temporary, 0o700);
       if (previous === undefined) delete process.env.TMPDIR;

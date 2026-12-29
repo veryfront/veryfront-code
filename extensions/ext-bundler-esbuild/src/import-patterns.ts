@@ -201,7 +201,9 @@ export class ImportPatterns {
       await rm(empty, { recursive: true, force: true });
     } catch (error) {
       // The build has its result, or its own error, already.
-      logger.warn("[ext-bundler-esbuild] Could not remove a temporary folder", { error });
+      logger.warn("[ext-bundler-esbuild] Could not remove a temporary folder", {
+        code: (error as { code?: string }).code,
+      });
     }
   }
 
