@@ -3177,7 +3177,14 @@ function suppliedConfigKey(config: VeryfrontConfig | undefined): string {
   return frameKeyParts([
     Array.isArray(remoteHosts) ? "hosts" : "default-hosts",
     frameKeyParts(hosts),
-    JSON.stringify(config.resolve?.importMap ?? null),
+    JSON.stringify(
+      config.resolve?.importMap
+        ? {
+          ...config.resolve.importMap,
+          imports: authoredImports(config.resolve.importMap.imports),
+        }
+        : null,
+    ),
   ]);
 }
 
