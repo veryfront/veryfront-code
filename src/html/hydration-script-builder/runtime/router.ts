@@ -24,15 +24,26 @@ import {
 import type { RouteTimingRecorder } from "./route-timing.ts";
 import { routeTimingNow } from "./route-timing.ts";
 import type { ComponentLoader } from "./component-loader.ts";
-import type { SnapshotModuleImporter } from "./snapshot-modules.ts";
+import type { AllowDocumentReload, SnapshotModuleImporter } from "./snapshot-modules.ts";
 import { isDependencySnapshotConflict } from "./snapshot-modules.ts";
 import type { NavigationStore } from "./navigation-store.ts";
 import {
   assertPageDataMatchesDocumentSnapshot,
   buildPageDataEndpoint,
   buildPinnedRscModuleUrl,
+  getSlashRedirect,
   pageDataCacheIdentity as buildPageDataCacheIdentity,
 } from "./module-urls.ts";
+import {
+  buildPageAddressEndpoint,
+  CLIENT_PAGE_CONTAINER,
+  DOCUMENT_STATE_REQUEST_HEADER,
+  findBuildChange,
+  PAGE_ADDRESS,
+  PAGE_CONTAINER,
+  PAGE_DATA_HEADER,
+  PAGE_DATA_REQUEST_HEADER,
+} from "#veryfront/routing/page-data-address.ts";
 import { handoffClientRouteMetadata } from "#veryfront/html/client-route-head.ts";
 
 const FETCH_TIMEOUT_MS = 10000;
@@ -48,6 +59,15 @@ const VIEWPORT_PREFETCH_MAX_LINKS = 8;
 const PAGE_DATA_PREFETCH_CONCURRENCY = 2;
 const VIEWPORT_PREFETCH_ROOT_MARGIN = "200px";
 const MAX_SCROLL_POSITIONS = 100;
+
+class LeftToDocumentError extends Error {}
+class SentToPageAddressError extends Error {}
+
+/** What a navigation started with, as the router of `veryfront build` counts it. */
+interface NavigationOrigin {
+  event: unknown;
+  sequence: number;
+}
 
 export type HistoryMode = "push" | "replace" | "none";
 
@@ -169,30 +189,11 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
       return false;
     }
 
-    if (newVersion.serverStart !== clientBuildVersion.serverStart) {
-      log("Server restarted, reloading...", {
-        old: clientBuildVersion.serverStart,
-        new: newVersion.serverStart,
-      });
-      return true;
-    }
-
-    if (newVersion.framework !== clientBuildVersion.framework) {
-      log("Framework version changed, reloading...", {
-        old: clientBuildVersion.framework,
-        new: newVersion.framework,
-      });
-      return true;
-    }
-
-    if (
-      newVersion.projectUpdated &&
-      clientBuildVersion.projectUpdated &&
-      newVersion.projectUpdated !== clientBuildVersion.projectUpdated
-    ) {
-      log("Project content updated, reloading...", {
-        old: clientBuildVersion.projectUpdated,
-        new: newVersion.projectUpdated,
+    const change = findBuildChange(clientBuildVersion, newVersion);
+    if (change) {
+      log(`Build changed (${change}), reloading...`, {
+        old: clientBuildVersion[change],
+        new: newVersion[change],
       });
       return true;
     }
@@ -353,6 +354,53 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
   // ============================================
   // Page data fetching with caching
   // ============================================
+  // With root middleware in the project, page data is only served at the page's own
+  // address, and never before a click. The server says so on the first request. Other
+  // projects never get here, and nothing that asks for this changes for them.
+  let isPageAddressUsed = false;
+  /** Data of the shown page for in-page links that were clicked before the server said so. */
+  const anchorPageData = new Map<string, PageDataPayload>();
+
+  function buildEndpoint(path: string, origin: string): string {
+    return (isPageAddressUsed ? buildPageAddressEndpoint : buildPageDataEndpoint)(path, origin);
+  }
+
+  function isSentToPageAddress(response: RuntimeResponse): boolean {
+    return response.status === 403 && response.headers?.get(PAGE_DATA_HEADER) === PAGE_ADDRESS;
+  }
+
+  /**
+   * Headers for a request that asks middleware. It must only see one visit, so a click that
+   * ends in a document load anyway goes there at once, also while React isn't running yet.
+   * A built project has the router of `veryfront build` in its pages, too, which handles the
+   * same click with a document.
+   */
+  function preparePageAddressRequest(): Record<string, string> {
+    if (window.veryFrontRouter) throw new LeftToDocumentError();
+    const containers = [PAGE_CONTAINER, CLIENT_PAGE_CONTAINER]
+      .filter((id) => document.getElementById(id)?.__reactRoot);
+    if (containers.length === 0) throw new LeftToDocumentError();
+    return {
+      [PAGE_DATA_REQUEST_HEADER]: PAGE_ADDRESS,
+      [DOCUMENT_STATE_REQUEST_HEADER]: JSON.stringify({ containers, build: clientBuildVersion }),
+    };
+  }
+
+  async function openDocumentUnlessOpening(
+    href: string,
+    historyMode: HistoryMode,
+    signal: AbortSignal,
+    origin: NavigationOrigin,
+    isGoingBack: boolean,
+  ): Promise<void> {
+    // The other router can get the same click after this one.
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    if (signal.aborted || window.veryFrontRouter?.isOpening(href, origin)) return;
+    // The address bar already has the entry that a visitor went back to, with its hash.
+    if (isGoingBack) window.location.reload();
+    else navigateDocument(href, { replace: historyMode !== "push" });
+  }
+
   async function fetchPageDataFresh(
     path: string,
     signal: AbortSignal | null,
@@ -363,7 +411,8 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
       recordRouteTiming = false,
       timingSource = "network",
     } = options;
-    const endpoint = buildPageDataEndpoint(path, window.location.origin);
+    const usesPageAddress = isPageAddressUsed;
+    const endpoint = buildEndpoint(path, window.location.origin);
     const startedAt = recordRouteTiming ? routeTimingNow() : 0;
 
     log("Fetching page data:", path);
@@ -375,13 +424,22 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
     if (documentPinKey) {
       headers["X-Veryfront-Dependency-Pins"] = documentPinKey;
     }
+    if (usesPageAddress) Object.assign(headers, preparePageAddressRequest());
     const response = await fetchWithRetry(endpoint, {
       headers,
       signal,
     }, options.prefetch ? 0 : MAX_RETRIES);
+    if (!usesPageAddress && isSentToPageAddress(response)) {
+      isPageAddressUsed = true;
+      if (!options.prefetch) throw new SentToPageAddressError();
+    }
 
     if (!response.ok) {
       perfEnd("fetch:" + path);
+      // The visitor may no longer see the page, so the next click asks the server again.
+      if (isPageAddressUsed && response.status === 403) {
+        pageDataCache.delete(pageDataCacheIdentity(path));
+      }
       if (recordRouteTiming) {
         emitRouteTiming(
           "page-data",
@@ -414,12 +472,17 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
       );
     }
 
+    // A stopped navigation leaves nothing behind for the next one.
+    if (isPageAddressUsed && signal?.aborted) throw createAbortError();
+
     if (triggerReloadOnVersionMismatch) {
       const checkedData = handlePageDataVersionMismatch(path, data);
       if (checkedData !== data) return checkedData;
     }
 
-    setCachedPageData(path, data);
+    // The next click has to ask the server again where the page leads.
+    if (isPageAddressUsed && data.redirect) pageDataCache.delete(pageDataCacheIdentity(path));
+    else setCachedPageData(path, data);
     return data;
   }
 
@@ -442,16 +505,16 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
     options: PageDataFetchOptions = {},
   ): Promise<PageDataPayload> {
     const cacheIdentity = pageDataCacheIdentity(path);
-    const request = fetchPageDataFresh(path, signal, options).finally(() => {
-      if (
-        options.trackPending !== false &&
-        pendingPageDataFetches.get(cacheIdentity) === request
-      ) {
+    const forget = () => {
+      if (pendingPageDataFetches.get(cacheIdentity) === request) {
         pendingPageDataFetches.delete(cacheIdentity);
       }
-    });
+    };
+    const request = fetchPageDataFresh(path, signal, options).finally(forget);
     if (options.trackPending !== false) {
       pendingPageDataFetches.set(cacheIdentity, request);
+      // Nobody else may wait for a request that was stopped.
+      signal?.addEventListener("abort", () => isPageAddressUsed && forget(), { once: true });
     }
     return request;
   }
@@ -497,7 +560,9 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
       log("Reusing pending page data fetch for navigation:", path);
       const data = await pending;
       emitRouteTiming("page-data", path, startedAt, { source: "deduped" });
-      return handlePageDataVersionMismatch(path, data);
+      return isPageAddressUsed && signal?.aborted
+        ? data
+        : handlePageDataVersionMismatch(path, data);
     }
 
     return startPageDataFetch(path, signal, {
@@ -508,7 +573,7 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
   }
 
   function fetchPageDataForPrefetch(path: string, signal: AbortSignal | null): Promise<void> {
-    if (getCachedPageData(path)) return Promise.resolve();
+    if (isPageAddressUsed || getCachedPageData(path)) return Promise.resolve();
     return startPageDataFetch(path, signal, { prefetch: true, trackPending: false })
       .then((data) => preloadModulesForPageData(data, path))
       .catch((error) => {
@@ -524,23 +589,59 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
   // ============================================
   let currentPath = window.location.pathname;
   let isNavigating = false;
+  let pendingNavigation = "";
+  let navigationCount = 0;
+  /** The newest navigation that arrived while another one was still running. */
+  let startNextNavigation: (() => Promise<void>) | undefined;
+
+  function createAbortError(): Error {
+    const error = new Error("Navigation aborted");
+    error.name = "AbortError";
+    return error;
+  }
+
+  /** A response that never ends must not hold up the next navigation. */
+  function untilAborted<T>(result: Promise<T>, signal: AbortSignal): Promise<T> {
+    return new Promise((resolve, reject) => {
+      const stop = () => {
+        if (isPageAddressUsed) reject(createAbortError());
+      };
+      if (signal.aborted) stop();
+      signal.addEventListener("abort", stop, { once: true });
+      result.then(resolve, reject);
+    });
+  }
 
   // ============================================
   // SPA navigation handler
   // ============================================
   async function navigateSPA(
-    href: string,
+    requestedHref: string,
     historyMode: HistoryMode = "push",
     restoreScroll = false,
+    origin: NavigationOrigin = {
+      event: window.event,
+      sequence: window.veryFrontRouter?.navigationSequence ?? 0,
+    },
   ): Promise<void> {
+    let href = requestedHref;
     if (documentNavigation) {
       navigateDocument(href, { replace: historyMode !== "push" });
       return;
     }
+    // The second half of a double click asks for the page that is already on its way.
+    const navigation = `${historyMode} ${restoreScroll ? window.location.href : requestedHref}`;
+    const isOnItsWay = isNavigating && !currentAbortController?.signal.aborted;
+    if (isPageAddressUsed && isOnItsWay && navigation === pendingNavigation) return;
+    const navigationId = ++navigationCount;
     currentAbortController?.abort();
 
-    if (isNavigating) return;
+    if (isNavigating) {
+      startNextNavigation = () => navigateSPA(requestedHref, historyMode, restoreScroll, origin);
+      return;
+    }
     isNavigating = true;
+    pendingNavigation = navigation;
     const [navigationPath] = href.split("#");
     removeQueuedPrefetch(navigationPath || href);
     abortActiveSpeculativePrefetches();
@@ -558,13 +659,41 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
       saveScrollPosition(currentPath);
 
       const [path, hash] = href.split("#");
-      const targetPath = path || currentPath;
+      let targetPath = path || currentPath;
 
       perfStart("nav:fetchData:" + href);
-      const pageData = await fetchPageDataForNavigation(targetPath, signal);
+      const fetchTarget = (): Promise<PageDataPayload> => {
+        const kept = restoreScroll && anchorPageData.get(window.location.href);
+        if (isPageAddressUsed && kept) return Promise.resolve(kept);
+        // Middleware is asked about the whole address of the history entry.
+        if (isPageAddressUsed && restoreScroll) href = targetPath = path + window.location.search;
+        return untilAborted(fetchPageDataForNavigation(targetPath, signal), signal);
+      };
+      let pageData = await fetchTarget().catch((error: unknown) => {
+        if (!(error instanceof SentToPageAddressError)) throw error;
+        // The visitor may have gone on, or back, before this answer.
+        if (navigationId !== navigationCount) throw createAbortError();
+        return fetchTarget();
+      });
+      // Middleware may only want a slash. A new request gets the cookies of that address.
+      // Going back keeps the address of its history entry, so there the document loads.
+      const slashPath = isPageAddressUsed && historyMode !== "none"
+        ? getSlashRedirect(targetPath, pageData.redirect?.destination, window.location.origin)
+        : undefined;
+      if (slashPath !== undefined) {
+        targetPath = slashPath;
+        href = hash ? slashPath + "#" + hash : slashPath;
+        pageData = await untilAborted(fetchPageDataForNavigation(targetPath, signal), signal);
+      }
       perfEnd("nav:fetchData:" + href);
 
       if (signal.aborted) return;
+
+      // The browser is already at this address, and the server redirects from there.
+      if (isPageAddressUsed && restoreScroll && pageData.redirect) {
+        window.location.reload();
+        return;
+      }
 
       // getServerData redirect(): the page-data endpoint encodes it as a 200
       // { redirect: { destination } } payload. Follow it with a document
@@ -611,6 +740,9 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
         window.history.replaceState({ pageData, scrollY: 0 }, "", href);
       }
 
+      // The page and its scroll position are named without the query.
+      if (restoreScroll) targetPath = path || targetPath;
+
       // Update the shared router snapshot BEFORE rendering. RouterProvider
       // reads router.params during render, so mutating after renderPageFromData
       // would leave the new page's first render with the previous route's
@@ -621,7 +753,8 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
       router.params = normalizeRouteParams(pageData.params);
 
       perfStart("nav:render:" + href);
-      await renderPageFromData(pageData, targetPath);
+      const isCurrent = () => !isPageAddressUsed || !signal.aborted;
+      await untilAborted(renderPageFromData(pageData, targetPath, isCurrent), signal);
       perfEnd("nav:render:" + href);
 
       if (restoreScroll) {
@@ -650,8 +783,12 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
     } catch (error) {
       hideNavigationProgress();
 
-      if ((error as Error).name === "AbortError") {
+      if ((isPageAddressUsed && signal.aborted) || (error as Error).name === "AbortError") {
         log("Navigation aborted");
+        return;
+      }
+      if (error instanceof LeftToDocumentError) {
+        await openDocumentUnlessOpening(href, historyMode, signal, origin, restoreScroll);
         return;
       }
 
@@ -661,11 +798,15 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
         logError("Page not found:", href);
       }
 
-      navigateDocument(href);
+      if (isPageAddressUsed && restoreScroll) window.location.reload();
+      else navigateDocument(href);
     } finally {
       isNavigating = false;
       currentAbortController = null;
-      processPageDataPrefetchQueue();
+      const startNext = isPageAddressUsed ? startNextNavigation : undefined;
+      startNextNavigation = undefined;
+      if (startNext) void startNext();
+      else processPageDataPrefetchQueue();
     }
   }
 
@@ -675,14 +816,14 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
   async function loadPageDataComponent(
     pageData: PageDataPayload,
     path: string,
-    options: { allowDocumentReload?: boolean } = {},
+    options: { allowDocumentReload?: AllowDocumentReload } = {},
   ): Promise<unknown> {
     if (!pageData.isolatedClientPage) return loadComponent(path, pageData, options);
 
     const moduleUrl = buildPinnedRscModuleUrl(path, pageData);
     const module = await snapshotModules.importSnapshotBoundModule(
       moduleUrl,
-      options.allowDocumentReload !== false,
+      options.allowDocumentReload ?? true,
     );
     return module.MDXLayout || module.MainLayout || module.default || module;
   }
@@ -690,6 +831,7 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
   async function renderPageFromData(
     pageData: PageDataPayload,
     targetPath: string,
+    isCurrent: () => boolean = () => true,
   ): Promise<void> {
     if (pageData.requiresFullDocumentNavigation) {
       throw new Error("Server layout requires full document navigation");
@@ -706,10 +848,13 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
     const allPaths = getPageDataModulePaths(pageData);
     const modulesStartedAt = routeTimingNow();
     const components = await Promise.all(
-      allPaths.map((path) => loadPageDataComponent(pageData, path)),
+      allPaths.map((path) =>
+        loadPageDataComponent(pageData, path, { allowDocumentReload: isCurrent })
+      ),
     );
     emitRouteTiming("modules", targetPath, modulesStartedAt, { count: allPaths.length });
     perfEnd("render:loadAll");
+    if (!isCurrent()) throw createAbortError();
 
     const [PageComponent, ...rest] = components;
     // errorPath is pushed last in getPageDataModulePaths, so pop it first.
@@ -815,8 +960,8 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
     tree = React.createElement(RouterProvider, { router, children: tree });
 
     const container = pageData.isolatedClientPage
-      ? document.getElementById("veryfront-page-island")
-      : document.getElementById("root");
+      ? document.getElementById(CLIENT_PAGE_CONTAINER)
+      : document.getElementById(PAGE_CONTAINER);
 
     if (!hydrationCompleted && !hydrationFailed) {
       log("Waiting for hydration to complete before SPA render...");
@@ -831,6 +976,8 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
         log("Hydration wait failed:", (waitError as Error).message);
       }
     }
+
+    if (!isCurrent()) throw createAbortError();
 
     if (container?.__reactRoot) {
       perfStart("render:reactRender");
@@ -1162,6 +1309,11 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
       return;
     }
 
+    // This page is shown at once, so an unfinished navigation must not replace it.
+    const navigation = ++navigationCount;
+    const isCurrent = () => !isPageAddressUsed || navigation === navigationCount;
+    startNextNavigation = undefined;
+    if (isPageAddressUsed) currentAbortController?.abort();
     showNavigationProgress();
     try {
       // Update the router snapshot before rendering so RouterProvider reads
@@ -1171,11 +1323,12 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
       router.query = Object.fromEntries(new URLSearchParams(window.location.search));
       router.params = normalizeRouteParams(e.state.pageData.params);
 
-      await renderPageFromData(e.state.pageData, path);
+      await renderPageFromData(e.state.pageData, path, isCurrent);
 
       restoreScrollPosition(path);
       hideNavigationProgress();
     } catch (error) {
+      if (!isCurrent()) return;
       hideNavigationProgress();
       logError("Popstate render failed:", (error as Error).message);
       window.location.reload();
@@ -1196,7 +1349,10 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
 
       e.preventDefault();
       target.scrollIntoView({ behavior: "smooth" });
-      window.history.pushState(null, "", href);
+      const { state } = window.history;
+      window.history.pushState(isPageAddressUsed ? state : null, "", href);
+      const { pageData } = (state ?? {}) as { pageData?: PageDataPayload };
+      if (pageData) anchorPageData.set(window.location.href, pageData);
       return;
     }
 

@@ -191,6 +191,7 @@ import {
 } from "./project-runtime-context.ts";
 import { runWithRetainedPreviewDocumentSourceSnapshot } from "#veryfront/server/handlers/request/source-snapshot-freshness.ts";
 import { normalizeIdentityLabel, parseIdentityLabelHeader } from "./project-resolution.ts";
+import { keepOutOfCaches, readPageDataRequest } from "./page-data-request.ts";
 import { parseProxyEnvironment } from "./proxy-environment.ts";
 import { isSharedProjectRuntime } from "#veryfront/security/project-locality.ts";
 import {
@@ -875,11 +876,7 @@ export function createVeryfrontHandler(
       await configPromise;
     });
 
-  const handler = async (incoming: Request): Promise<Response> => {
-    // First, before any header read: project code sharing this isolate may
-    // have replaced Headers.prototype methods, and every later read on a
-    // request that still carries run credentials would expose them.
-    const req = sealIngressCredentials(incoming);
+  const handleRequest = async (req: Request): Promise<Response> => {
     // Read here when the server is limited to assigned projects: project code can
     // change the headers, and every value derived from them, from the next call on.
     const requested = projectAssignment && {
@@ -1564,6 +1561,17 @@ export function createVeryfrontHandler(
         endRequestLifecycle(lifecycle);
       }
     });
+  };
+
+  const handler = async (incoming: Request): Promise<Response> => {
+    // First, before any header read: project code sharing this isolate may
+    // have replaced Headers.prototype methods, and every later read on a
+    // request that still carries run credentials would expose them.
+    const sealed = sealIngressCredentials(incoming);
+    // A separate project server reads the address itself.
+    const request = opts.hostedHttp ? sealed : readPageDataRequest(sealed);
+    const response = await handleRequest(request);
+    return request === sealed ? response : keepOutOfCaches(response);
   };
 
   handler.ready = readyPromise;

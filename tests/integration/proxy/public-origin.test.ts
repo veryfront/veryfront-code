@@ -4,7 +4,7 @@
  */
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
-import { describe, it } from "#veryfront/testing/bdd.ts";
+import { afterAll, beforeAll, describe, it } from "#veryfront/testing/bdd.ts";
 import { withEnv } from "#veryfront/testing/deno-compat.ts";
 import type { MiddlewareHandler } from "#veryfront/middleware/core/types.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
@@ -50,12 +50,14 @@ function answerAsApi(request: Request): Response {
     : Response.json({ error: "Not found" }, { status: 404 });
 }
 
+let api: ReturnType<typeof createMockServer>;
+
 /** Sends requests as the edge does: over HTTP, with the scheme that the visitor used. */
 async function withSite(
   middleware: MiddlewareHandler,
   test: (open: (address: string, headers?: HeadersInit) => Promise<Response>) => Promise<void>,
+  files: Record<string, string> = {},
 ): Promise<void> {
-  const api = createMockServer(answerAsApi);
   const proxy = createProxyHandler({
     config: {
       apiBaseUrl: api.url,
@@ -66,7 +68,11 @@ async function withSite(
     },
   });
   const projectDir = "/public-origin";
-  const server = createVeryfrontHandler(projectDir, createMockAdapter(), {
+  const adapter = createMockAdapter();
+  for (const [path, content] of Object.entries(files)) {
+    adapter.fs.files.set(`${projectDir}/${path}`, content);
+  }
+  const server = createVeryfrontHandler(projectDir, adapter, {
     projectDir,
     config: { middleware: { custom: [middleware], normalizeUrl: true } },
     allowHostProjectCodeExecution: true,
@@ -94,11 +100,15 @@ async function withSite(
   } finally {
     await server.close();
     await proxy.close();
-    await api.server.shutdown();
   }
 }
 
 describe("public address of a hosted site", () => {
+  beforeAll(() => {
+    api = createMockServer(answerAsApi);
+  });
+  afterAll(() => api.server.shutdown());
+
   it("is what middleware sees and can write out in a redirect", async () => {
     const asked: string[] = [];
     const middleware: MiddlewareHandler = (c) => {
@@ -127,5 +137,30 @@ describe("public address of a hosted site", () => {
         assertEquals(asked, ["/guide", "/guide"]);
       }
     });
+  });
+
+  it("is what middleware sees for the data of a page, which no cache keeps", async () => {
+    const asked: string[] = [];
+    const middleware: MiddlewareHandler = (c, next) => {
+      asked.push(`${c.request.url} ${c.get("originalUrl")}`);
+      return /member=1/.test(c.request.headers.get("cookie") ?? "") ? next() : c.redirect("/login");
+    };
+    const files = {
+      "app/members/page.tsx": "export default function Page() { return <p>Members</p>; }",
+    };
+    await withSite(middleware, async (open) => {
+      // Middleware of a preview is read again for every request.
+      const page = "https://my-project.preview.veryfront.com/members?a=1";
+      const router = { "x-vf-page-data": "page-address" };
+      const refused = await open(new URL("/_veryfront/page-data/members.json", page).href);
+      assertEquals([refused.status, asked], [403, []]);
+
+      const response = await open(`${page}&__vf_page_data=1`, router);
+      assertEquals(await response.json(), {
+        redirect: { destination: "/login", permanent: false },
+      });
+      assertEquals(response.headers.get("cache-control"), "private, no-store");
+      assertEquals(asked, [`${page} ${page}`]);
+    }, files);
   });
 });

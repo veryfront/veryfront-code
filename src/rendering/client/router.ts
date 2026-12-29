@@ -91,16 +91,39 @@ function toHistoryMode(options?: boolean | NavigateOptions): HistoryMode {
   return options?.history ?? "push";
 }
 
+function scrollToHash(hash: string): void {
+  const id = hash.slice(1);
+  let decoded = id;
+  try {
+    decoded = decodeURIComponent(id);
+  } catch {
+    // A hash that isn't encoded correctly is used as it is.
+  }
+  const target = document.getElementById(id) ?? document.getElementById(decoded);
+  if (target) target.scrollIntoView();
+  else if (id === "" || id === "top") globalThis.scrollTo(0, 0);
+}
+
 export class VeryfrontRouter {
   private baseUrl: string;
   private currentPath: string;
   private root: Root | null = null;
   /** The current document can only be left through the browser's document loader. */
   private leavesByDocumentNavigation = false;
+  /** Path and query of the page on the screen. The address bar can already be ahead of it. */
+  private shownAddress = globalThis.location.pathname + globalThis.location.search;
+  private showsError = false;
+  /** Where the browser is loading a document, while the address bar has the shown page. */
+  private openingAddress: string | undefined;
+  private requestedAddress: string | undefined;
+  /** The click, or the step in the history, that asked for it. */
+  private requestEvent: Event | undefined;
+  /** It showed the page that it already had, without asking the server. */
+  private showedStoredPage = false;
   private options: RouterOptions;
   private spaMode: boolean;
   private spaNavigationHandler: SpaNavigationHandler | null = null;
-  private navigationSequence = 0;
+  navigationSequence = 0;
 
   private pageLoader: PageLoader;
   private navigationHandlers: NavigationHandlers;
@@ -242,9 +265,17 @@ export class VeryfrontRouter {
     const history = toHistoryMode(options);
     const sameRoute = this.pathnameOf(url) === this.pathnameOf(this.currentPath);
 
+    this.requestedAddress = this.addressOf(url);
+    this.requestEvent = globalThis.event;
+    this.showedStoredPage = false;
     this.navigationHandlers.saveScrollPosition(this.currentPath);
     this.options.onStart?.(url);
 
+    if (history === "push" && this.openingAddress && !this.isShown(url)) {
+      // The click before this one keeps its own entry, though its page never came.
+      globalThis.history.replaceState({}, "", this.openingAddress);
+    }
+    this.openingAddress = undefined;
     if (history === "replace") globalThis.history.replaceState({}, "", url);
     else if (history === "push") globalThis.history.pushState({}, "", url);
 
@@ -254,7 +285,7 @@ export class VeryfrontRouter {
       // and notify subscribers so `useRouter()` / `usePageContext()` re-render,
       // without reloading or refetching the page.
       if (!this.isCurrentNavigation(navigationId)) return;
-      this.currentPath = url;
+      this.showsPage(url);
       this.notify();
       this.options.onComplete?.(url);
       this.options.onNavigate?.(url);
@@ -270,6 +301,26 @@ export class VeryfrontRouter {
     if (!this.isCurrentNavigation(navigationId)) return;
     this.notify();
     this.options.onNavigate?.(url);
+  }
+
+  /**
+   * Whether another router has nothing to do for a navigation, because this one loads the
+   * page for the same click, or has taken a later click that the other one never saw.
+   */
+  isOpening(url: string, origin: { event: unknown; sequence: number }): boolean {
+    if (origin.event === undefined || origin.event !== this.requestEvent) {
+      return origin.sequence !== this.navigationSequence;
+    }
+    return !this.showedStoredPage && this.requestedAddress === this.addressOf(url);
+  }
+
+  private isShown(url: string): boolean {
+    return this.addressOf(url) === this.addressOf(this.shownAddress);
+  }
+
+  private addressOf(url: string): string {
+    const base = globalThis.location.href;
+    return (URL.canParse(url, base) ? new URL(url, base).href : url).split("#")[0] ?? "";
   }
 
   private isCurrentNavigation(navigationId: number): boolean {
@@ -296,14 +347,20 @@ export class VeryfrontRouter {
       await this.spaNavigationHandler?.(spaData);
       if (!this.isCurrentNavigation(navigationId)) return;
 
-      this.currentPath = path;
+      this.showsPage(path);
       this.handleScrollAfterNavigation();
       this.options.onComplete?.(path);
     } catch (error) {
       if (!this.isCurrentNavigation(navigationId)) return;
+      // Root middleware decides about the page itself.
+      if (this.pageLoader.opensDocuments) {
+        this.openDocument(path);
+        return;
+      }
       const normalizedError = error instanceof Error ? error : new Error(String(error));
       logger.error(`Failed to load SPA page ${path}`, normalizedError);
       this.options.onError?.(normalizedError);
+      this.showsError = true;
       this.pageTransition.showError(normalizedError);
     }
   }
@@ -321,6 +378,46 @@ export class VeryfrontRouter {
     this.navigationHandlers.clearPopStateFlag();
   }
 
+  private showsPage(path: string): void {
+    this.currentPath = path;
+    this.showsError = false;
+    this.shownAddress = globalThis.location.pathname + globalThis.location.search;
+  }
+
+  /**
+   * Hands the address, which is already in the address bar, to the browser. Returns false
+   * if the document shows that page, so that only the hash changed.
+   */
+  private openDocument(path: string): boolean {
+    const { history, location } = globalThis;
+    if (!this.pageLoader.opensDocuments) {
+      location.assign(path);
+      return true;
+    }
+    const target = location.href;
+    const isPopState = this.navigationHandlers.isPopState();
+    const isSameAddress = location.pathname + location.search === this.shownAddress;
+    if (isSameAddress && !this.showsError && (isPopState || target.includes("#"))) {
+      this.showsPage(path);
+      // The browser itself restores the position when a visitor goes back.
+      if (!isPopState) scrollToHash(location.hash);
+      this.navigationHandlers.clearPopStateFlag();
+      this.options.onComplete?.(path);
+      return false;
+    }
+    // This document stays when the visitor stops the load, or the answer has no content.
+    this.navigationHandlers.clearPopStateFlag();
+    if (!target.includes("#")) location.assign(target);
+    else if (isSameAddress) location.reload();
+    else {
+      // From the same address the browser would only look for the hash in this document.
+      this.openingAddress = target;
+      history.replaceState({}, "", this.shownAddress);
+      location.replace(target);
+    }
+    return true;
+  }
+
   /** Returns true when navigation was handed to the browser document loader. */
   private async loadPage(path: string, updateUI = true, navigationId: number): Promise<boolean> {
     if (this.pageLoader.isCached(path)) {
@@ -329,12 +426,12 @@ export class VeryfrontRouter {
 
       if (data) {
         if (!this.isCurrentNavigation(navigationId)) return false;
-        if (updateUI && (data.requiresFullDocumentNavigation || this.leavesByDocumentNavigation)) {
-          globalThis.location.assign(path);
-          return true;
-        }
+        const opensDocument = data.requiresFullDocumentNavigation ||
+          this.leavesByDocumentNavigation || this.pageLoader.opensDocuments;
+        if (updateUI && opensDocument) return this.openDocument(path);
+        this.showedStoredPage = true;
         if (updateUI) this.updatePage(data, path);
-        this.currentPath = path;
+        this.showsPage(path);
         this.pageTransition.setLoadingState(false);
         this.options.onComplete?.(path);
         return false;
@@ -350,12 +447,11 @@ export class VeryfrontRouter {
       if (!this.isCurrentNavigation(navigationId)) return false;
 
       if (updateUI && (data.requiresFullDocumentNavigation || this.leavesByDocumentNavigation)) {
-        globalThis.location.assign(path);
-        return true;
+        return this.openDocument(path);
       }
       if (updateUI) this.updatePage(data, path);
 
-      this.currentPath = path;
+      this.showsPage(path);
       this.options.onComplete?.(path);
       return false;
     } catch (error) {
@@ -363,6 +459,7 @@ export class VeryfrontRouter {
       const normalizedError = error instanceof Error ? error : new Error(String(error));
       logger.error(`Failed to load ${path}`, normalizedError);
       this.options.onError?.(normalizedError);
+      this.showsError = true;
       this.pageTransition.showError(normalizedError);
       return false;
     } finally {

@@ -23,13 +23,13 @@ export function shouldHideRoute(ctx: HandlerContext, slug: string): boolean {
  * Whether a requested page name is written as the page's own address. A name
  * with an empty, `.` or `..` segment is another spelling of a page, and
  * documents do not serve names that start with an underscore. One slash may
- * end the name.
+ * end the name. A URL can't hold an encoded dot segment, a tab or a line break.
  */
 export function isPageAddress(slug: string): boolean {
   const name = slug.replace(/\/$/, "");
   if (name === "") return slug === "";
-  return !name.startsWith("_") && !name.includes("\\") &&
-    name.split("/").every((segment) => segment !== "" && segment !== "." && segment !== "..");
+  return !name.startsWith("_") && !/[\\\t\n\r]/.test(name) &&
+    name.split("/").every((segment) => segment !== "" && !/^(?:\.|%2e){1,2}$/i.test(segment));
 }
 
 /**
