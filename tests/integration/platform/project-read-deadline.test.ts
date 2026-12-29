@@ -3,7 +3,7 @@ import { FakeTime } from "#std/testing/time";
 import { assertEquals, assertExists, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
-import { VeryfrontAPIOperations } from "./operations.ts";
+import { VeryfrontAPIOperations } from "#veryfront/platform/adapters/veryfront-api-client/operations.ts";
 
 function operations() {
   return new VeryfrontAPIOperations("https://api.example.com", "fixture-token", {
@@ -14,39 +14,45 @@ function operations() {
 }
 
 describe("project read deadline", () => {
-  it("bounds four stalled project reads to 27 seconds including backoff", async () => {
-    using time = new FakeTime(0);
-    const starts: number[] = [];
-    await withMockFetch((_input, init) => {
-      starts.push(Date.now());
-      const signal = init?.signal;
-      assertExists(signal);
-      return new Promise<Response>((_resolve, reject) => {
-        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-      });
-    }, async () => {
-      const caller = new AbortController();
-      let settled = false;
-      const result = assertRejects(() => operations().getProject("fixture", caller.signal))
-        .then(() => {
-          settled = true;
+  for (const lookup of ["ref", "domain"] as const) {
+    it(`bounds four stalled ${lookup} project reads to 27 seconds including backoff`, async () => {
+      using time = new FakeTime(0);
+      const starts: number[] = [];
+      await withMockFetch((_input, init) => {
+        starts.push(Date.now());
+        const signal = init?.signal;
+        assertExists(signal);
+        return new Promise<Response>((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
         });
-      try {
-        await time.runMicrotasks();
-        for (const delay of [1_000, 2_000, 4_000]) {
+      }, async () => {
+        const caller = new AbortController();
+        let settled = false;
+        const result = assertRejects(() =>
+          lookup === "ref"
+            ? operations().getProject("fixture", caller.signal)
+            : operations().lookupProjectByDomain("fixture.example.com", { signal: caller.signal })
+        )
+          .then(() => {
+            settled = true;
+          });
+        try {
+          await time.runMicrotasks();
+          for (const delay of [1_000, 2_000, 4_000]) {
+            await time.tickAsync(5_000);
+            await time.tickAsync(delay);
+          }
           await time.tickAsync(5_000);
-          await time.tickAsync(delay);
+          await time.runMicrotasks();
+          assertEquals(starts, [0, 6_000, 13_000, 22_000]);
+          assertEquals(settled, true);
+        } finally {
+          caller.abort(new Error("fixture cleanup"));
+          await result;
         }
-        await time.tickAsync(5_000);
-        await time.runMicrotasks();
-        assertEquals(starts, [0, 6_000, 13_000, 22_000]);
-        assertEquals(settled, true);
-      } finally {
-        caller.abort(new Error("fixture cleanup"));
-        await result;
-      }
+      });
     });
-  });
+  }
 
   it("keeps the existing deadline for other API operations", async () => {
     using time = new FakeTime(0);

@@ -1108,7 +1108,10 @@ export class VeryfrontAPIOperations {
         logger.debug("lookupProjectByDomain", { domain });
 
         try {
-          const raw = await this.request(url, { signal: options.signal });
+          const raw = await this.request(url, {
+            signal: options.signal,
+            timeoutMs: PROJECT_READ_TIMEOUT_MS,
+          });
           const project = getProjectWithEnvironmentsSchema().parse(raw);
 
           const matchingEnv = project.environments?.find((env) =>
