@@ -57,6 +57,21 @@ Affected exports
 - `src/config/schemas/config.schema#getVeryfrontConfigSchema changed`: the
   project config accepts one more optional field. Existing config needs no change.
 
+### Changed: Standalone production servers use their startup settings
+
+When you run `veryfront serve` in standalone mode, HTTP requests and WebSocket
+upgrades stay in production mode. The server ignores the `x-environment` header
+and query parameter. It also ignores routing headers such as `x-project-id`,
+`x-branch-id`, `x-environment-id`, `x-release-id` and `x-content-source-id`,
+even when you set `VERYFRONT_TRUST_FORWARDED_HEADERS=1`.
+The Veryfront proxy still selects the environment for hosted requests.
+
+Run `veryfront serve` from the directory of the project you want to serve.
+For local Preview with live reload, run `veryfront dev` separately. If you call
+`startProductionServer` for production, set `projectDir` and
+`defaultEnvironment: "production"` at startup. Set `defaultProjectId`,
+`defaultProjectSlug` and `defaultReleaseId` if you need explicit identifiers.
+
 ### Changed: Child runs and release manifests no longer need a setting
 
 Remove `VERYFRONT_ENABLE_DURABLE_INVOKE_AGENT`, `VERYFRONT_ENABLE_DURABLE_TASK`
