@@ -46,7 +46,7 @@ export function handleModuleServer(
             allowSSRModuleMode: ctx.isLocalProject === true,
             allowedImportDirs: ctx.config?.security?.allowedImportDirs,
             config: ctx.config,
-            mode: ctx.requestContext?.mode,
+            mode: ctx.resolvedEnvironment ?? ctx.requestContext?.mode,
             // AuthHandler has already admitted this request, but it runs inside
             // the runtime while shared caches sit in front of it. A gated
             // project's module source must not be marked `public`, or one

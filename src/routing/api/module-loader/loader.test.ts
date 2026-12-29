@@ -1,5 +1,6 @@
 // @veryfront-test runtime-guarded-deno
 import "#veryfront/schemas/_test-setup.ts";
+import { recordDefaultImports } from "#veryfront/config/import-map-provenance.ts";
 import { validateHTTPImports } from "./http-validator.ts";
 import { prepareProjectWork } from "#veryfront/server/handlers/request/api/project-work-runner.ts";
 import type { HandlerContext } from "#veryfront/server/handlers/types.ts";
@@ -1591,6 +1592,37 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       });
 
       assertEquals(reads(modulePath) > readsAfterFirst, true);
+    });
+
+    it("separates inherited and authored mappings with identical values in the source cache", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      await fs.writeTextFile(join(projectDir, "one.ts"), `export const value = "one";`);
+      await fs.writeTextFile(join(projectDir, "two.ts"), `export const value = "two";`);
+      await fs.writeTextFile(
+        join(projectDir, "deno.json"),
+        JSON.stringify({ imports: { mapped: "./two.ts" } }),
+      );
+      const modulePath = join(projectDir, "provenance-handler.ts");
+      await fs.writeTextFile(
+        modulePath,
+        `import { value } from "mapped"; export const GET = () => new Response(value);`,
+      );
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:provenance" };
+      const { adapter: counted } = snapshotAdapter(snapshot);
+      const inherited = { mapped: "./one.ts" };
+      recordDefaultImports(inherited, inherited);
+      const prepare = (imports: Record<string, string>) =>
+        prepareHandlerModule({
+          projectDir,
+          modulePath,
+          adapter: counted,
+          config: { resolve: { importMap: { imports } } } as VeryfrontConfig,
+        });
+      const first = await prepare(inherited);
+      const second = await prepare({ ...inherited });
+      assertMatch(first.source, /"two"/);
+      assertMatch(second.source, /"one"/);
     });
 
     it("keeps one supplied import map's build from another with the same snapshot", async () => {

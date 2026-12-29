@@ -1,6 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertMatch, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { envHelp } from "../env/command-help.ts";
 import { integrationHelp } from "../integration/command-help.ts";
 import { INTEGRATION_SUBCOMMANDS } from "../integration/command.ts";
 import {
@@ -173,6 +174,83 @@ describe("Completions Command", () => {
     });
   });
 
+  describe("env sort values", () => {
+    const envFishLine = (flag: string) =>
+      generateFishCompletions().split("\n").find((line) =>
+        line.includes("__fish_seen_subcommand_from env") && line.includes(`-l '${flag}'`)
+      ) ?? "";
+
+    it("offers only key and updated after --sort in bash", () => {
+      const branch = /\n {4}env\)(.*?) ;;/s.exec(generateBashCompletions())?.[1] ?? "";
+      assertStringIncludes(
+        branch,
+        'if [[ "${COMP_WORDS[COMP_CWORD-1]}" == --sort ]]; then\n' +
+          '        COMPREPLY=( $(compgen -W "key updated" -- "${cur}") )\n' +
+          "        return\n",
+      );
+    });
+
+    it("declares a sort value action in zsh", () => {
+      const branch = /\n {8}env\)(.*?) ;;/s.exec(generateZshCompletions())?.[1] ?? "";
+      assertMatch(branch, /--sort\[[^\]\n]*\]:sort:\(key updated\)/);
+    });
+
+    it("requires a sort argument and disables file candidates in fish", () => {
+      assertStringIncludes(envFishLine("sort"), " -r -f -a 'key updated'");
+    });
+
+    it("offers no declared values after free-form env flags", () => {
+      const bash = /\n {4}env\)(.*?) ;;/s.exec(generateBashCompletions())?.[1] ?? "";
+      const zsh = /\n {8}env\)(.*?) ;;/s.exec(generateZshCompletions())?.[1] ?? "";
+      for (const flag of ["env", "environment", "keys", "search", "name", "project", "dir"]) {
+        assertEquals(bash.includes(`== --${flag} ]]`), false, flag);
+        assertMatch(zsh, new RegExp(`\\$'--${flag}\\[[^\\]\\n]*\\]'`));
+        assertEquals(envFishLine(flag).includes(" -r"), false, flag);
+        assertEquals(envFishLine(flag).includes(" -a '"), false, flag);
+      }
+    });
+
+    it("keeps placeholder flags of other commands without values", () => {
+      assertEquals(generateBashCompletions().includes("== --account ]]"), false);
+      assertMatch(generateZshCompletions(), /\$'--account\[[^\]\n]*\]'/);
+      assertEquals(generateZshCompletions().includes(":account:("), false);
+      assertEquals(generateFishCompletions().includes("-l 'account' -r"), false);
+    });
+
+    it("reads sort candidates from the env help declaration in every shell", () => {
+      const option = envHelp.options!.find((option) => option.flag.startsWith("--sort "))!;
+      const original = option.flag;
+      try {
+        option.flag = "--sort <oldest|newest>";
+        for (
+          const generate of [
+            generateBashCompletions,
+            generateZshCompletions,
+            generateFishCompletions,
+          ]
+        ) {
+          const script = generate();
+          assertStringIncludes(script, "oldest newest");
+          assertEquals(script.includes("key updated"), false);
+        }
+      } finally {
+        option.flag = original;
+      }
+    });
+
+    it("merges the candidates of a flag declared twice", () => {
+      const options = envHelp.options!;
+      options.push({ flag: "--sort <name|updated>", description: "Sort the list" });
+      try {
+        assertStringIncludes(generateBashCompletions(), 'compgen -W "key updated name"');
+        assertMatch(generateZshCompletions(), /--sort\[[^\]\n]*\]:sort:\(key updated name\)/);
+        assertStringIncludes(envFishLine("sort"), " -r -f -a 'key updated name'");
+      } finally {
+        options.pop();
+      }
+    });
+  });
+
   describe("shellEscape", () => {
     it("escapes backslashes", () => {
       assertEquals(shellEscape("a\\b"), "a\\\\b");
@@ -275,7 +353,7 @@ describe("Completions Command", () => {
     it("offers schedule actions only at the second argument", () => {
       const branch = /schedule\)(.*?) ;;/s.exec(generateBashCompletions())?.[1] ?? "";
       assertStringIncludes(branch, "if [[ $COMP_CWORD -eq 2 ]]");
-      assertStringIncludes(branch, 'subcommands="list run runs activate pause resume delete"');
+      assertStringIncludes(branch, 'subcommands="list get run runs activate pause resume delete"');
       assertStringIncludes(branch, 'compgen -W "$subcommands --input');
       assertStringIncludes(branch, "--cursor");
     });
@@ -339,7 +417,7 @@ describe("Completions Command", () => {
     it("offers schedule actions only at the second argument", () => {
       const branch = /schedule\)(.*?) ;;/s.exec(generateZshCompletions())?.[1] ?? "";
       assertStringIncludes(branch, "if (( CURRENT == 2 ))");
-      assertStringIncludes(branch, 'subcommands="list run runs activate pause resume delete"');
+      assertStringIncludes(branch, 'subcommands="list get run runs activate pause resume delete"');
       assertStringIncludes(branch, `_arguments "1:subcommand:($subcommands)" '*:arg:()'`);
       assertStringIncludes(branch, "--input[");
       assertStringIncludes(branch, "--cursor[");
@@ -404,7 +482,7 @@ describe("Completions Command", () => {
       const script = generateFishCompletions();
       assertStringIncludes(
         script,
-        "-n '__fish_seen_subcommand_from schedule; and test (count (commandline -opc)) -eq 2' -f -a 'list run runs activate pause resume delete'",
+        "-n '__fish_seen_subcommand_from schedule; and test (count (commandline -opc)) -eq 2' -f -a 'list get run runs activate pause resume delete'",
       );
       assertStringIncludes(script, "-n '__fish_seen_subcommand_from schedule' -l 'input'");
       assertStringIncludes(script, "-n '__fish_seen_subcommand_from schedule' -l 'cursor'");

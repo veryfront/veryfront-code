@@ -19,6 +19,7 @@ import {
 import { findServerHydrationDataElement } from "#veryfront/html/hydration-data-element.ts";
 import {
   getManagedHeadNonce,
+  protectFrameworkTitle,
   retireClientHeadOwnership,
 } from "#veryfront/html/client-head-manager.ts";
 
@@ -144,6 +145,7 @@ function processHeadWrapper(
       clone.textContent = node.textContent;
     }
 
+    protectFrameworkTitle(clone);
     replaceExistingHeadSingleton(targetDocument, clone);
     clone.setAttribute(HEAD_LEGACY_MANAGED_ATTRIBUTE, "1");
     clone.setAttribute(HEAD_ROUTE_MANAGED_ATTRIBUTE, "true");

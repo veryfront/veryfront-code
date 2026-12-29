@@ -2,14 +2,17 @@ import type { MiddlewareHandler } from "#veryfront/middleware/core/types.ts";
 import { runtime } from "#veryfront/platform/adapters/detect.ts";
 import { createAdapter } from "#veryfront/platform/adapters/fs/veryfront/adapter.test-helpers.ts";
 import { wrapFSAdapter } from "#veryfront/platform/adapters/fs/wrapper.ts";
+import { registerManifestFetcherForRelease } from "#veryfront/release-assets/manifest-cache.ts";
+import type { ReleaseAssetManifest } from "#veryfront/release-assets/manifest-schema.ts";
 import { ApiHandlerWrapper } from "#veryfront/server/handlers/request/api/index.ts";
 import { ModuleHandler } from "#veryfront/server/handlers/request/module/index.ts";
 import { RSCHandler } from "#veryfront/server/handlers/request/rsc/index.ts";
 import { SnippetHandler } from "#veryfront/server/handlers/request/snippet.handler.ts";
 import { SSRHandler } from "#veryfront/server/handlers/request/ssr/ssr.handler.ts";
 import { StaticHandler } from "#veryfront/server/handlers/request/static.handler.ts";
+import { createHandlerRegistry } from "#veryfront/server/runtime-handler/index.ts";
 import { ProjectMiddlewareRuntime } from "#veryfront/server/runtime-handler/project-middleware.ts";
-import type { HandlerContext } from "#veryfront/types";
+import type { Handler, HandlerContext } from "#veryfront/types";
 
 /** Answers a pattern as the API does, where `*` matches any characters. */
 function search(paths: string[], pattern: string): string[] {
@@ -27,6 +30,10 @@ export interface StoredSite {
   /** Whether React Server Components are enabled. They are by default here. */
   rsc?: boolean;
   directories?: { app?: string; pages?: string };
+  /** The build whose files a published site uses. */
+  release?: { projectId: string; releaseId: string; manifest: ReleaseAssetManifest };
+  /** Whether all of the server's handlers answer, not only those that open pages. */
+  allHandlers?: boolean;
   /** Release ID or preview branch. */
   source?: string;
   /** Project that several sources belong to. */
@@ -41,9 +48,10 @@ export type SiteRequest = (
   address: string,
   method?: string,
   headers?: Record<string, string>,
+  body?: string,
 ) => Promise<Response>;
 
-/** Serve a project stored in the API through the request handlers that open pages. */
+/** Serve a project stored in the API through the server's request handlers. */
 export async function withStoredSite(
   {
     name,
@@ -52,16 +60,19 @@ export async function withStoredSite(
     files,
     rsc = true,
     directories,
+    release,
+    allHandlers = false,
     source,
     project,
     middleware,
     normalizeUrl,
   }: StoredSite,
-  run: (request: SiteRequest) => Promise<void>,
+  run: (request: SiteRequest, handlers: ReadonlyArray<Handler>) => Promise<void>,
 ): Promise<void> {
   const projectSlug = project ?? `${name}-${router}-${environment}`;
   const projectDir = `/${projectSlug}`;
-  const releaseId = source ?? "release-1";
+  const projectId = release?.projectId ?? projectSlug;
+  const releaseId = release?.releaseId ?? source ?? "release-1";
   const branch = source ?? "main";
   const adapter = createAdapter({
     projectDir,
@@ -89,7 +100,7 @@ export async function withStoredSite(
   Object.assign(adapter.getClient(), {
     initialize: () => Promise.resolve(),
     getProjectSlug: () => projectSlug,
-    getProjectId: () => projectSlug,
+    getProjectId: () => projectId,
     getCachedProject: () => ({ provider: "veryfront", layout: "default" }),
     listAllFiles: list,
     listPublishedFiles: list,
@@ -103,8 +114,15 @@ export async function withStoredSite(
     getPublishedFileContent: read,
     getFileContentBytesWithinLimit: readBytes,
     getPublishedFileContentBytesWithinLimit: readBytes,
-    // The release has no built assets.
+    // The API itself has no built assets. A site can bring its own as `release`.
     getReleaseAssetManifest: () => Promise.resolve(null),
+  });
+  // No stylesheet is stored for the project.
+  Object.defineProperty(adapter.getClient(), "styleArtifacts", {
+    value: {
+      get: () => Promise.resolve({ status: "building" }),
+      update: () => Promise.resolve(),
+    },
   });
   adapter.setContentContext(
     environment === "production"
@@ -112,10 +130,15 @@ export async function withStoredSite(
       : { sourceType: "branch", projectSlug, branch },
   );
   await adapter.initialize();
+  const manifest = release?.manifest;
+  const removeManifest = manifest && registerManifestFetcherForRelease(
+    releaseId,
+    () => Promise.resolve({ state: "ready", manifest_version: 1, manifest }),
+  );
   const ctx: HandlerContext = {
     projectDir,
     projectSlug,
-    projectId: projectSlug,
+    projectId,
     adapter: { ...await runtime.get(), fs: wrapFSAdapter(adapter) },
     securityConfig: null,
     config: { router, directories, experimental: { rsc }, middleware: { normalizeUrl } },
@@ -128,34 +151,40 @@ export async function withStoredSite(
   const projectMiddleware = new ProjectMiddlewareRuntime({
     loadMiddleware: () => Promise.resolve(middleware ? [middleware] : []),
   });
-  const openPage = async (request: Request): Promise<Response | undefined> => {
-    for (
-      const handler of [
-        new ModuleHandler(),
-        new RSCHandler(),
-        new ApiHandlerWrapper(projectDir, ctx.adapter),
-        new SnippetHandler(),
-        new StaticHandler(),
-        new SSRHandler(),
-      ]
-    ) {
+  const registry = allHandlers
+    ? createHandlerRegistry(projectDir, ctx.adapter).registry
+    : undefined;
+  const handlers = registry?.getHandlers() ?? [
+    new ModuleHandler(),
+    new RSCHandler(),
+    new ApiHandlerWrapper(projectDir, ctx.adapter),
+    new SnippetHandler(),
+    new StaticHandler(),
+    new SSRHandler(),
+  ];
+  const answer = async (request: Request): Promise<Response | undefined> => {
+    if (registry) return await registry.execute(request, ctx) ?? undefined;
+    for (const handler of handlers) {
       const { response } = await handler.handle(request, ctx);
       if (response) return response;
     }
     return undefined;
   };
   try {
-    await run(async (address, method = "GET", headers = {}) => {
-      const request = new Request(`http://localhost${address}`, { method, headers });
+    await run(async (address, method = "GET", headers = {}, body = "") => {
+      const init: RequestInit = { method, headers };
+      if (body) init.body = body;
+      const request = new Request(`http://localhost${address}`, init);
       const response = await projectMiddleware.execute({
         request,
         handlerContext: ctx,
         isSharedProxy: false,
-        next: () => openPage(request),
+        next: () => answer(request),
       });
       return response ?? new Response(null, { status: 404 });
-    });
+    }, handlers);
   } finally {
+    removeManifest?.();
     adapter.dispose();
   }
 }

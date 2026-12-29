@@ -171,9 +171,11 @@ filtered array does not prove that unclassified tools are read-only.
 List tools without `--kind` to see all discovery rows, or use
 `integration get <integration> --json` to inspect catalog write flags.
 
-For an unconnected integration, `--kind` filters `catalog_tools` and excludes tools
-without a classification. It leaves `connected` and `next_step` unchanged. Combine
-`--kind` with `--search` to search within the requested kind.
+Before you connect an integration, readable output lists the catalog tools with
+the same read/write markers, followed by the command to connect. The `--kind`
+filter excludes unclassified tools from `catalog_tools` and leaves `connected`
+and `next_step` unchanged. Combine `--kind` with `--search` to search within the
+requested kind.
 
 Before you connect Gmail, `integration tools gmail --json` returns `tools: []` under `data`
 because the project lists only tools from connected integrations. Look for
@@ -465,6 +467,8 @@ connect session is created. Use `--json` to receive the one-time URL. JSON outpu
 retains the complete envelope.
 
 `veryfront integration connections` lists all visible connections by default.
+Readable rows show the ID, scope, status and connection generation ID, followed by the display name
+when available. Use `--json` for the complete connection rows.
 Use `--status expired,disconnected` to list only those states. The server applies
 the filter before pagination. Accepted values are `connected`, `expired` and
 `disconnected`, separated by commas. The TypeScript client accepts the same list

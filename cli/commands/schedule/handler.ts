@@ -42,6 +42,7 @@ import {
 import { handleSchedulesCommand, listStoredSchedules } from "../schedules/handler.ts";
 import { outputTriggerRun, readJsonFile } from "../trigger-utils.ts";
 import { deleteStoredSchedule } from "./delete.ts";
+import { scheduleNotFound, showStoredSchedule } from "./get.ts";
 import { SCHEDULE_SUBCOMMANDS } from "./subcommands.ts";
 
 const REMOTE_SCHEDULE_POLL_INTERVAL_MS = 1_000;
@@ -551,17 +552,11 @@ async function showStoredScheduleRuns(
   }
 }
 
-async function manageStoredSchedule(
-  projectDir: string,
-  action: "pause" | "resume" | "runs" | "delete",
+async function resolveStoredSchedule(
+  client: ReturnType<typeof createApiClient>,
+  path: string,
   id: string,
-  yes: boolean,
-  cursor?: string,
-): Promise<void> {
-  const config = await resolveConfigWithAuthNoModule(projectDir);
-  const client = createApiClient(config, createVeryfrontApiOriginBoundOutboundFetch(config.apiUrl));
-  const projectPath = `/projects/${encodeURIComponent(config.projectSlug)}`;
-  const path = `${projectPath}/schedules`;
+) {
   const unreadable = () =>
     API_CLIENT_ERROR.create({ detail: `Could not read the stored schedules for "${id}".` });
   const schedules = await listStoredSchedules(client, path, id).catch((error: unknown) => {
@@ -572,23 +567,38 @@ async function manageStoredSchedule(
   });
   if (!schedules) throw unreadable();
   const stored = schedules.get(id);
-  if (!stored) {
-    throw RESOURCE_NOT_FOUND.create({
-      detail:
-        `Schedule "${id}" not found on the main branch. Run \`veryfront schedule list\` to check the ID and status.`,
-    });
+  if (!stored) throw scheduleNotFound(id);
+  const parsedId = getScheduleId().safeParse(stored.id);
+  if (!parsedId.success) throw unreadable();
+  return { scheduleId: parsedId.data, status: stored.status };
+}
+
+async function manageStoredSchedule(
+  projectDir: string,
+  action: "get" | "pause" | "resume" | "runs" | "delete",
+  target: { sourceId: string } | { scheduleId: string },
+  yes: boolean,
+  cursor?: string,
+): Promise<void> {
+  const config = await resolveConfigWithAuthNoModule(projectDir);
+  const client = createApiClient(config, createVeryfrontApiOriginBoundOutboundFetch(config.apiUrl));
+  const projectPath = `/projects/${encodeURIComponent(config.projectSlug)}`;
+  const path = `${projectPath}/schedules`;
+  if ("scheduleId" in target) {
+    return await showStoredSchedule(client, path, target.scheduleId);
   }
-  if (stored.status === "deleting" && action !== "runs") {
+  const id = target.sourceId;
+  const { scheduleId, status: storedStatus } = await resolveStoredSchedule(client, path, id);
+  if (action === "get") {
+    return await showStoredSchedule(client, path, scheduleId, id);
+  }
+  if (action === "runs") {
+    return await showStoredScheduleRuns(client, projectPath, scheduleId, id, cursor);
+  }
+  if (storedStatus === "deleting") {
     throw INVALID_ARGUMENT.create({
       detail: `Schedule "${id}" is being deleted. You cannot ${action} it.`,
     });
-  }
-
-  const parsedId = getScheduleId().safeParse(stored.id);
-  if (!parsedId.success) throw unreadable();
-  const scheduleId = parsedId.data;
-  if (action === "runs") {
-    return await showStoredScheduleRuns(client, projectPath, scheduleId, id, cursor);
   }
   const schedulePath = `${path}/${scheduleId}`;
   if (action === "delete") {
@@ -654,14 +664,15 @@ export async function handleScheduleCommand(args: ParsedArgs): Promise<void> {
     throw INVALID_ARGUMENT.create({ detail: `Usage: veryfront schedule ${opts.action} <id>` });
   }
 
-  if (!isTriggerId(opts.id)) {
+  const storedUuid = opts.action === "get" && getScheduleId().safeParse(opts.id).success;
+  if (!storedUuid && !isTriggerId(opts.id)) {
     throw INVALID_ARGUMENT.create({ detail: `Invalid schedule id: "${opts.id}".` });
   }
   if (opts.action !== "run") {
     return await manageStoredSchedule(
       projectDir,
       opts.action,
-      opts.id,
+      storedUuid ? { scheduleId: opts.id.toLowerCase() } : { sourceId: opts.id },
       args.yes === true || args.y === true,
       opts.cursor,
     );

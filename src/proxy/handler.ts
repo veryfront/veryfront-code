@@ -178,6 +178,7 @@ export interface ProxyContext {
   projectSlug?: string;
   projectId?: string;
   releaseId?: string;
+  frameworkProfileDigest?: string;
   branchId?: string;
   branchName?: string;
   defaultBranchName?: string;
@@ -219,6 +220,7 @@ type ResolvedProjectMetadata =
     projectId?: string;
     projectSlug?: string;
     releaseId?: string;
+    frameworkProfileDigest?: string;
     environmentId?: string;
     environmentName?: string;
     signedInternalControlPlaneRequest?: boolean;
@@ -258,6 +260,8 @@ export interface ProxyHandlerOptions {
   routingCacheMaxEntries?: number;
   metadataTimeoutMs?: number;
   metadataMaxInflight?: number;
+  /** A full project lookup cannot prove an active deployment is unversioned. */
+  requireProfileRouting?: boolean;
 }
 
 export interface ProxyRequestOptions {
@@ -315,7 +319,7 @@ async function awaitForRequest<T>(
 }
 
 export function createProxyHandler(options: ProxyHandlerOptions) {
-  const { config, cache, logger } = options;
+  const { config, cache, logger, requireProfileRouting } = options;
   if (
     config.denyLegacyManagedAgentRoutes !== undefined &&
     typeof config.denyLegacyManagedAgentRoutes !== "boolean"
@@ -856,6 +860,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
     logContext: Record<string, unknown>,
     signedInternalControlPlaneCandidate: boolean,
     verifySignedInternalControlPlaneBinding: VerifySignedInternalControlPlaneBinding,
+    requireActiveRelease: boolean,
   ): Promise<ResolvedProjectMetadata> {
     const lookupResult = await resolveProjectLookup(lookupKey, token, timing, req.signal);
     if (!lookupResult) return { projectId: undefined, releaseId: undefined };
@@ -889,11 +894,18 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
       isSignedInternalControlPlaneRequest: signedInternalControlPlaneRequest,
     });
     if (protectionError) return { error: protectionError, projectId: lookupResult.id };
+    if (
+      requireProfileRouting && requireActiveRelease && matchingEnv.active_release_id &&
+      !matchingEnv.active_framework_profile_digest
+    ) {
+      return { error: { status: 503, message: "Deployment routing unavailable" } };
+    }
 
     return {
       projectId: lookupResult.id,
       projectSlug: lookupResult.slug,
-      releaseId: matchingEnv?.active_release_id ?? undefined,
+      releaseId: matchingEnv.active_release_id ?? undefined,
+      frameworkProfileDigest: matchingEnv.active_framework_profile_digest,
       environmentId: matchingEnv?.id,
       environmentName: matchingEnv?.name,
       signedInternalControlPlaneRequest,
@@ -941,6 +953,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
             logContext,
             signedInternalControlPlaneCandidate,
             verifySignedInternalControlPlaneBinding,
+            requireActiveRelease,
           );
         }
 
@@ -967,30 +980,17 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
         if (
           !accessResult ||
           accessResult.id !== routingResult.id ||
-          accessResult.slug !== routingResult.slug
-        ) {
-          deleteCachedRoutingLookup(normalizeProjectLookupKey(lookupKey));
-          return await resolveFullProjectLookupAndProtection(
-            req,
-            url,
-            token,
-            userToken,
-            lookupKey,
-            envMatcher,
-            undefined,
-            logContext,
-            signedInternalControlPlaneCandidate,
-            verifySignedInternalControlPlaneBinding,
-          );
-        }
-
-        if (
+          accessResult.slug !== routingResult.slug ||
           !routingEnv ||
           !accessEnv ||
           routingEnv.id !== accessEnv.id ||
           routingEnv.name !== accessEnv.name
         ) {
           deleteCachedRoutingLookup(normalizeProjectLookupKey(lookupKey));
+          // The legacy project response cannot replace a known deployment profile.
+          if (requireActiveRelease && routingEnv?.active_framework_profile_digest) {
+            return { error: { status: 503, message: "Deployment routing unavailable" } };
+          }
           return await resolveFullProjectLookupAndProtection(
             req,
             url,
@@ -1002,6 +1002,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
             logContext,
             signedInternalControlPlaneCandidate,
             verifySignedInternalControlPlaneBinding,
+            requireActiveRelease,
           );
         }
 
@@ -1035,7 +1036,8 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
         return {
           projectId: routingResult.id,
           projectSlug: routingResult.slug,
-          releaseId: routingEnv?.active_release_id ?? undefined,
+          releaseId: routingEnv.active_release_id ?? undefined,
+          frameworkProfileDigest: routingEnv.active_framework_profile_digest,
           environmentId: routingEnv?.id,
           environmentName: routingEnv?.name,
           signedInternalControlPlaneRequest,
@@ -1076,6 +1078,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
     let projectSlug = previewIds?.projectId ?? parsedDomain.slug ?? undefined;
     let projectId: string | undefined;
     let releaseId: string | undefined;
+    let frameworkProfileDigest: string | undefined;
     let environmentId: string | undefined;
     let environmentName: string | undefined;
     let branchId: string | undefined;
@@ -1447,6 +1450,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
         projectSlug = resolved.projectSlug;
         projectId = resolved.projectId;
         releaseId = resolved.releaseId;
+        frameworkProfileDigest = resolved.frameworkProfileDigest;
         environmentId = resolved.environmentId;
         environmentName = resolved.environmentName;
         signedInternalControlPlaneRequest = resolved.signedInternalControlPlaneRequest ?? false;
@@ -1491,6 +1495,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
 
         projectId = resolved.projectId;
         releaseId = resolved.releaseId;
+        frameworkProfileDigest = resolved.frameworkProfileDigest;
         environmentId = resolved.environmentId;
         environmentName = resolved.environmentName;
         signedInternalControlPlaneRequest = resolved.signedInternalControlPlaneRequest ?? false;
@@ -1681,6 +1686,13 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
       return createReleaseNotFoundProxyContext(resolvedBase, token);
     }
 
+    if (frameworkProfileDigest && !requireProfileRouting) {
+      return createProxyErrorContext(resolvedBase, {
+        status: 503,
+        message: "Framework runtime unavailable",
+      });
+    }
+
     const contentSourceId = computeContentSourceId(
       isLocalProject,
       scope,
@@ -1697,6 +1709,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
       projectSlug,
       projectId,
       releaseId,
+      ...(frameworkProfileDigest && { frameworkProfileDigest }),
       branchId,
       branchName,
       defaultBranchName,

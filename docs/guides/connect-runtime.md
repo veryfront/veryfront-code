@@ -319,5 +319,10 @@ page at a time.
 `code: RUN_LEASE_LOST`. Import the error from `veryfront/agent/service` and use
 `instanceof ExternalAgentWorkerRunLeaseLostError` or check its stable `code`
 property to stop session updates after a lost lease. The success value remains
-the worker session. Older API responses without that code and other HTTP errors
-keep the existing `NETWORK_ERROR` behavior.
+the worker session.
+
+For all other HTTP errors, including refused claims and lease renewals, the
+worker client throws a `NETWORK_ERROR`. Read `context.httpStatus` for the
+numeric HTTP status and `context.code` for the API's problem code when it
+supplies a string. For example, use `context.httpStatus` to distinguish a
+disabled worker (400) from a rate limit (429) without parsing `detail`.

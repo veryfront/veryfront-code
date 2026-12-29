@@ -4,7 +4,8 @@ import { SCHEDULE_SUBCOMMANDS } from "./subcommands.ts";
 export const scheduleHelp: CommandHelp = {
   name: "schedule",
   category: "ai",
-  description: "List schedules and recent runs, run, activate, pause, resume, or delete schedules",
+  description:
+    "List and inspect schedules, view runs, run, activate, pause, resume, or delete schedules",
   usage: `veryfront schedule <${SCHEDULE_SUBCOMMANDS.join("|")}> [options]`,
   subcommands: SCHEDULE_SUBCOMMANDS,
   options: [
@@ -44,6 +45,7 @@ export const scheduleHelp: CommandHelp = {
   ],
   notes: [
     "Listings show the schedule timezone after the cron expression when the definition sets one.",
+    "Use get <id> with a stored schedule UUID or a main-branch source ID. JSON data contains the original schedule returned by the API.",
     "Use runs <source-id> to read one page of recent agent, task, and workflow runs (start time, status, run ID). JSON data contains the original REST page and its next cursor. Pass that cursor with --cursor <value> to read the next page.",
     "After runs, pause, resume, or delete, pass the source ID of a stored main-branch schedule as a positional argument.",
     "Deletion runs in the background. Pass --yes with --json or when no prompt is available.",
@@ -62,6 +64,8 @@ export const scheduleHelp: CommandHelp = {
   examples: [
     "veryfront schedule list",
     "veryfront schedule list --json",
+    "veryfront schedule get daily-triage",
+    "veryfront schedule get <SCHEDULE_ID> --json",
     "veryfront schedule runs daily-triage",
     "veryfront schedule runs daily-triage --json",
     "veryfront schedule runs daily-triage --cursor <CURSOR> --json",

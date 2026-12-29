@@ -121,6 +121,7 @@ export class SnippetHandler extends BaseHandler {
 
         const result = await this.deps.renderSnippet(content, {
           mode: isDev ? "development" : "production",
+          environment: ctx.resolvedEnvironment ?? ctx.requestContext?.mode,
           projectDir: ctx.projectDir,
           adapter: stableAdapter,
           isLocalProject: ctx.isLocalProject,
