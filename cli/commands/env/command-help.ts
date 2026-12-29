@@ -4,8 +4,8 @@ import { ENV_SUBCOMMANDS } from "./subcommands.ts";
 export const envHelp: CommandHelp = {
   name: "env",
   category: "deploy",
-  description: "List environments, check variable keys, or mint a short-lived token",
-  usage: "veryfront env <list|token|vars> [options]",
+  description: "List or rename environments, check variable keys, or mint a short-lived token",
+  usage: "veryfront env <list|token|vars|rename> [options]",
   subcommands: ENV_SUBCOMMANDS,
   options: [
     {
@@ -57,6 +57,7 @@ export const envHelp: CommandHelp = {
     },
   ],
   examples: [
+    "veryfront env rename preview staging-2",
     "veryfront env list",
     "veryfront env list --name preview",
     "veryfront env list --search prev",
