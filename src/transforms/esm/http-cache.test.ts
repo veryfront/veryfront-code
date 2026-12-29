@@ -16,6 +16,7 @@ import {
   readDir,
   readTextFile,
   remove,
+  waitFor,
   writeTextFile,
 } from "#veryfront/testing/deno-compat.ts";
 import {
@@ -30,7 +31,13 @@ import {
   HTTP_MODULE_FETCH_MAX_WAIT_MS,
   normalizeHttpUrl,
 } from "./http-cache.ts";
-import { __setDistributedCacheAccessorForTests } from "./http-cache-wrapper.ts";
+import {
+  __setDistributedCacheAccessorForTests,
+  flushHttpBundleCacheWrites,
+} from "./http-cache-wrapper.ts";
+import { runWithCacheKeyContext } from "#veryfront/cache/cache-key-builder.ts";
+import { resolveCacheRequestAuthority } from "#veryfront/cache/request-authority.ts";
+import { VERSION } from "#veryfront/utils/version.ts";
 import type { CacheBackend } from "#veryfront/cache/types.ts";
 import { buildHttpCacheIdentity } from "./http-cache-helpers.ts";
 import { simpleHash } from "#veryfront/utils/hash-utils.ts";
@@ -70,6 +77,78 @@ describe("borrowed HTTP module capture", () => {
     );
     assertThrows(() => capture.take(), Error, "incomplete");
   });
+});
+
+describe("project publication on warm HTTP paths", () => {
+  for (const concurrent of [false, true]) {
+    it(`publishes a shared ${concurrent ? "in-flight" : "warm"} bundle for each project in either order`, async () => {
+      for (const projects of [["alpha", "beta"], ["beta", "alpha"]]) {
+        const writes: string[] = [];
+        const releaseFetch = Promise.withResolvers<void>();
+        let fetchCount = 0;
+        await withIsolatedHttpCache(
+          "vf-project-publication-",
+          (async () => {
+            fetchCount++;
+            if (concurrent) await releaseFetch.promise;
+            return new Response("export const value = 1;", {
+              headers: { "content-type": "application/javascript" },
+            });
+          }) as typeof fetch,
+          async (cacheDir) => {
+            const backend = createMemoryBackend(new Map());
+            backend.cacheAuthority = resolveCacheRequestAuthority;
+            backend.set = (key) => {
+              if (key.startsWith(`${VERSION}:code:`)) {
+                writes.push(resolveCacheRequestAuthority().projectRef!);
+              }
+              return Promise.resolve();
+            };
+            __setDistributedCacheAccessorForTests(() => Promise.resolve(backend));
+            try {
+              const pending: Promise<void>[] = [];
+              for (const projectId of projects) {
+                const request = runWithCacheKeyContext(
+                  { projectId, mode: "preview", versionId: "main" },
+                  async () => {
+                    await cacheHttpImportsToLocal(
+                      'import "https://esm.sh/shared-project-module";',
+                      {
+                        cacheDir,
+                        importMap: { imports: {} },
+                      },
+                    );
+                    await waitFor(() => writes.includes(projectId), {
+                      timeout: 1000,
+                      interval: 10,
+                    });
+                    await flushHttpBundleCacheWrites();
+                  },
+                );
+                if (concurrent) pending.push(request);
+                else await request;
+              }
+              if (concurrent) {
+                try {
+                  await waitFor(() => __getMaxInFlightHttpFetchWaiterCountForTests() >= 2, {
+                    timeout: 3000,
+                    interval: 10,
+                  });
+                } finally {
+                  releaseFetch.resolve();
+                  await Promise.all(pending);
+                }
+              }
+              assertEquals([...new Set(writes)].sort(), [...projects].sort());
+              assertEquals(fetchCount, 1);
+            } finally {
+              await flushHttpBundleCacheWrites();
+            }
+          },
+        );
+      }
+    });
+  }
 });
 
 function extractBundleHashes(code: string): string[] {
