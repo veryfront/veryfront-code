@@ -255,7 +255,12 @@ describe("large generated files", () => {
       await Deno.writeTextFile(`${dir}/tsconfig.json`, '{ "extends": "./base.json" }');
       await Deno.writeTextFile(`${dir}/src/main.ts`, contents);
       await Deno.writeTextFile(`${dir}/src/broken-main.ts`, "let a, a;");
-      const options = { write: false, logLevel: "silent" as const, absWorkingDir: dir };
+      const options = {
+        write: false,
+        logLevel: "silent" as const,
+        absWorkingDir: dir,
+        readableFolders: [dir],
+      };
       const stdin = { contents, loader: "ts" as const };
       const main = { ...options, entryPoints: [`${dir}/src/main.ts`] };
       for (
@@ -319,7 +324,11 @@ describe("large generated files", () => {
       await Deno.writeTextFile(`${dir}/from/b.ts`, texts[1]!);
       const settings = { bundle: true, write: false, format: "esm", sourcemap: "inline" } as const;
       const run = async (options: BundleOptions) => {
-        const { outputFiles } = await bundler.bundle({ ...settings, ...options });
+        const { outputFiles } = await bundler.bundle({
+          ...settings,
+          ...options,
+          readableFolders: [dir],
+        });
         const text = outputFiles[0]!.text;
         const encoded = text.split("base64,")[1]!;
         return { text, map: JSON.parse(Buffer.from(encoded, "base64").toString()) };
@@ -473,6 +482,7 @@ describe("large generated files", () => {
       await Deno.writeTextFile(`${dir}/a.js`, entry);
       const { outputFiles } = await bundler.bundle({
         entryPoints: [`${dir}/a.js`],
+        readableFolders: [dir],
         bundle: true,
         write: false,
         format: "esm",
@@ -638,6 +648,7 @@ describe("large generated files", () => {
           const stdin = { contents: `export * from "./${name}.ts"`, resolveDir: dir };
           const { outputFiles } = await bundler.bundle({
             stdin,
+            readableFolders: [dir],
             bundle: true,
             format: "esm",
             write: false,
@@ -669,7 +680,12 @@ describe("large generated files", () => {
         [{ platform: "node" }, "process.env.NODE_ENV"],
       ];
       for (const [options, expected] of cases) {
-        const { outputFiles } = await build({}, { entryPoints: [file], plugins: [], ...options });
+        const { outputFiles } = await build({}, {
+          entryPoints: [file],
+          readableFolders: [dir],
+          plugins: [],
+          ...options,
+        });
         assert(outputFiles[0]!.text.includes(`console.log(${expected})`), JSON.stringify(options));
       }
     } finally {
@@ -706,7 +722,12 @@ describe("large generated files", () => {
         setup: ({ onResolve }) => onResolve({ filter: /.*/ }, () => ({ path: file })),
       };
       for (const plugins of [[], [resolver]]) {
-        const { outputFiles } = await build({}, { entryPoints: [file], format: "esm", plugins });
+        const { outputFiles } = await build({}, {
+          entryPoints: [file],
+          readableFolders: [dir],
+          format: "esm",
+          plugins,
+        });
         const { A } = await import(
           `data:text/javascript,${encodeURIComponent("var a;" + outputFiles[0]!.text)}`
         );

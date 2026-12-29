@@ -1,8 +1,11 @@
-import { pushPrivateArray, somePrivateArray } from "#veryfront/security/private-array.ts";
 import {
-  getVerifiedControlPlaneRecoveryAdmission,
-  type VerifiedControlPlaneRequestClaims,
-} from "./control-plane-auth.ts";
+  getVerifiedRecoveryExecutionAdmission as getVerifiedControlPlaneRecoveryAdmission,
+  matchesRecoveryExecutionSnapshotSource,
+} from "./recovery-execution-admission.ts";
+import { getNativeRecoverySourceSchema } from "./native-recovery-source.ts";
+import { getNativePhysicalBindingSchema } from "./native-installation-boot.ts";
+import { pushPrivateArray, somePrivateArray } from "#veryfront/security/private-array.ts";
+import { type VerifiedControlPlaneRequestClaims } from "./control-plane-auth.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import type { InferSchema } from "#veryfront/extensions/schema/index.ts";
@@ -91,16 +94,49 @@ export const getRecoverySuffixPageSchema = defineSchema((v) => {
     nextAfterEventId: eventId.nullable(),
   }).strict();
 });
-export type RecoverySuffixPage = InferSchema<ReturnType<typeof getRecoverySuffixPageSchema>>;
+export const getNativeRecoverySuffixPageSchema = defineSchema((v) => {
+  const eventId = v.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
+  return getRecoverySuffixPageSchema().omit({ version: true, source: true, continuations: true })
+    .extend({
+      version: v.literal(2),
+      source: getNativeRecoverySourceSchema(),
+      physicalBinding: getNativePhysicalBindingSchema(),
+      continuations: v.array(
+        v.object({
+          checkpointEventId: eventId,
+          payloadHash: v.string().regex(/^[0-9a-f]{64}$/),
+          fact: v.object({
+            type: v.literal("AGENT_RUN_MANAGED_RECOVERY_CONTINUATION_SEALED"),
+            version: v.literal(2),
+            dispatchFactEventId: eventId,
+            generation: getRecoveryGenerationSchema(),
+            source: getNativeRecoverySourceSchema(),
+            physicalBinding: getNativePhysicalBindingSchema(),
+            snapshotEventId: eventId,
+            snapshotExternalSequence: eventId,
+            snapshot: getNativeRecoverySnapshotSchema(),
+          }).strict(),
+        }).strict(),
+      ).max(100),
+    }).strict();
+});
+const getExecutionRecoverySuffixPageSchema = defineSchema((v) =>
+  v.union([getRecoverySuffixPageSchema(), getNativeRecoverySuffixPageSchema()])
+);
+export type RecoverySuffixPage = InferSchema<
+  ReturnType<typeof getExecutionRecoverySuffixPageSchema>
+>;
 
 import { privateSha256Hex } from "#veryfront/security/private-sha256.ts";
 import { privateJsonStringify } from "#veryfront/security/private-json.ts";
 import {
+  type ExecutionRecoverySnapshot as RecoverySnapshot,
+  getNativeRecoverySnapshotSchema,
   getRecoverySnapshotSchema,
-  parseRecoverySnapshot,
-  type RecoverySnapshot,
+  parseExecutionRecoverySnapshot as parseRecoverySnapshot,
 } from "./recovery-snapshot.ts";
-import type { RecoveryOwnershipReceipt } from "./recovery-admission-schema.ts";
+import type { RecoveryOwnershipReceipt as LegacyRecoveryOwnershipReceipt } from "./recovery-admission-schema.ts";
+type RecoveryOwnershipReceipt = Omit<LegacyRecoveryOwnershipReceipt, "version">;
 
 const monotonicNow = performance.now.bind(performance);
 const encoder = new TextEncoder();
@@ -165,7 +201,7 @@ function assertRecoverySuffixOwnershipBinding(
     !same(target.generation, admission.generation) ||
     (snapshot !== undefined && (
       !same(snapshot.binding.identity, admission.identity) ||
-      !same(snapshot.binding.sourceBinding, admission.sourceBinding) ||
+      !matchesRecoveryExecutionSnapshotSource(snapshot, admission) ||
       snapshot.acknowledgedEventId > target.acknowledgedEventId ||
       snapshot.acknowledgedExternalSequence > target.acknowledgedExternalSequence
     ))
@@ -188,8 +224,7 @@ function assertRecoverySuffixPageEnvelope(
   if (
     monotonicNow() >= Math.min(deadline, pageStarted + page.leaseRemainingMs) ||
     !same(page.identity, target.identity) || !same(page.generation, admission.generation) ||
-    !same(page.source.sourceBinding, admission.sourceBinding) ||
-    page.source.sourceHash !== admission.identity.sourceHash ||
+    !matchesRecoveryPageSource(page, admission, same) ||
     page.target.acknowledgedEventId !== target.acknowledgedEventId ||
     page.target.acknowledgedExternalSequence !== target.acknowledgedExternalSequence
   ) throw invalidSuffix();
@@ -207,8 +242,11 @@ function readRecoverySuffixSeed(
     snapshot = parseRecoverySnapshot(first.fact.snapshot);
     if (
       !same(snapshot.binding.identity, admission.identity) ||
-      !same(snapshot.binding.sourceBinding, admission.sourceBinding) ||
-      snapshot.acknowledgedExternalSequence !== 1 ||
+      !matchesRecoveryExecutionSnapshotSource(snapshot, admission) ||
+      // Context events can precede the first sealed transcript. The complete
+      // prefix still starts at 1 in appendRecoverySuffixEvents and every row
+      // must have exact sealed generation provenance before the suffix is trusted.
+      snapshot.acknowledgedExternalSequence > target.acknowledgedExternalSequence ||
       snapshot.acknowledgedEventId > target.acknowledgedEventId
     ) throw invalidSuffix();
   }
@@ -272,10 +310,13 @@ function assertRecoverySuffixContinuationIntegrity(
 ): void {
   if (
     continuation.payloadHash !== recoverySuffixPayloadHash(fact) ||
+    fact.version !== page.version || restored.version !== fact.version ||
     !same(fact.source, page.source) ||
+    (fact.version === 2 && (restored.version !== 2 ||
+      !same(restored.binding.physicalBinding, fact.physicalBinding))) ||
     !same(restored.binding.generation, fact.generation) ||
     !same(restored.binding.identity, admission.identity) ||
-    !same(restored.binding.sourceBinding, admission.sourceBinding) ||
+    !matchesRecoveryExecutionSnapshotSource(restored, admission) ||
     restored.acknowledgedEventId !== fact.snapshotEventId ||
     restored.acknowledgedExternalSequence !== fact.snapshotExternalSequence ||
     !restored.runtimeContinuation ||
@@ -308,7 +349,7 @@ function sealAuthenticatedRecoverySuffix(
       events,
       (event) =>
         !(anchorGeneration && same(event.appendGeneration, anchorGeneration)) &&
-        !somePrivateArray(continuations, ({ fact }) =>
+        !somePrivateArray<RecoverySuffixPage["continuations"][number]>(continuations, ({ fact }) =>
           same(event.appendGeneration, fact.generation) &&
           event.dispatchFactEventId === fact.dispatchFactEventId),
     )
@@ -443,7 +484,7 @@ export async function readAuthenticatedRecoverySuffix(input: {
     ) {
       throw invalidSuffix();
     }
-    const page = getRecoverySuffixPageSchema().parse(raw);
+    const page = getExecutionRecoverySuffixPageSchema().parse(raw);
     assertRecoverySuffixPageEnvelope(page, bytes, deadline, pageStarted, target, admission, same);
     // A large transcript and its sealed continuation may occupy separate
     // bounded pages. Buffer authenticated rows until the first sealed seed;
@@ -522,6 +563,9 @@ export function materializeAuthenticatedRecoverySuffix(input: {
   let snapshot = parseRecoverySnapshot(input.snapshot);
   if (!hasAuthenticatedRecoverySuffixProof(proof, snapshot, input)) throw invalidSuffix();
   const latest = input.suffix.continuations[input.suffix.continuations.length - 1];
+  // A local file cannot attest the terminal text. Its API continuation is
+  // committed after the snapshot event and is therefore in the bounded suffix.
+  if (snapshot.version === 2 && !latest) throw invalidSuffix();
   if (latest) snapshot = parseRecoverySnapshot(latest.fact.snapshot);
   if (!snapshot.runtimeContinuation) throw invalidSuffix();
   for (let eventIndex = 0; eventIndex < input.suffix.events.length; eventIndex++) {
@@ -544,4 +588,18 @@ export function materializeAuthenticatedRecoverySuffix(input: {
     acknowledgedEventId: input.suffix.target.acknowledgedEventId,
     acknowledgedExternalSequence: input.suffix.target.acknowledgedExternalSequence,
   });
+}
+
+function matchesRecoveryPageSource(
+  page: RecoverySuffixPage,
+  admission: RecoverySuffixAdmission,
+  same: RecoverySuffixEqual,
+): boolean {
+  if (admission.version === 1) {
+    return page.version === 1 &&
+      same(page.source.sourceBinding, admission.sourceBinding) &&
+      page.source.sourceHash === admission.identity.sourceHash;
+  }
+  return page.version === 2 && same(page.source, admission.source) &&
+    same(page.physicalBinding, admission.physicalBinding);
 }

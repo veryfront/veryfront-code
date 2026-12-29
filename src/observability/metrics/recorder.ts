@@ -229,10 +229,15 @@ export class MetricsRecorder {
       failureCode?: string;
     },
   ): void {
+    // A thrown error can carry an arbitrary slug. Keep only the documented labels.
+    const failureCode = input.failureCode === "release-dependency-vendor-missing" ||
+        input.failureCode === "release-asset-build-failed"
+      ? input.failureCode
+      : "release-asset-build-error";
     const attributes = sanitizeTelemetryAttributes({
       dependency_mode: input.dependencyMode,
       outcome: input.outcome,
-      ...(input.failureCode ? { failure_code: input.failureCode } : {}),
+      ...(input.outcome === "failure" ? { failure_code: failureCode } : {}),
     });
     safelyRecord(() => this.instruments.releaseAssetBuildCounter?.add(1, attributes));
     safelyRecord(() =>

@@ -1629,6 +1629,31 @@ describe("VeryfrontAPIOperations", () => {
       assertEquals(res.stored, true);
     });
 
+    it("looks up which asset hashes the project already has", async () => {
+      let requestedUrl = "";
+      let method = "";
+      let body: unknown;
+      stubJsonFetch((url, init) => {
+        requestedUrl = url;
+        method = init?.method ?? "GET";
+        body = JSON.parse(String(init?.body));
+        return { stored_content_hashes: ["a".repeat(64)] };
+      });
+
+      const res = await createOps().lookupReleaseAssets("project-slug", "rel-1", [
+        "a".repeat(64),
+        "b".repeat(64),
+      ]);
+
+      assertEquals(method, "POST");
+      assertStringIncludes(
+        requestedUrl,
+        "/projects/project-slug/releases/rel-1/asset-manifest/assets/lookup",
+      );
+      assertEquals(body, { content_hashes: ["a".repeat(64), "b".repeat(64)] });
+      assertEquals(res.stored_content_hashes, ["a".repeat(64)]);
+    });
+
     it("PUTs the full manifest body", async () => {
       let method = "";
       let requestedUrl = "";

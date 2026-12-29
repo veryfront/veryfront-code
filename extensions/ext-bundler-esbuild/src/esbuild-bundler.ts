@@ -28,8 +28,10 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { ChildProcess } from "node:child_process";
 import { createRequire } from "node:module";
 
+import { compilerCommand } from "./compiler-command.ts";
 import { ensureEsbuildBinary } from "./binary.ts";
 import { type AnswerLimits, guardAnswers } from "./answer-guard.ts";
+import { FileAccess } from "./file-access.ts";
 import { ShortLines } from "./short-lines.ts";
 import { toEsbuildPlugin } from "./plugin-adapter.ts";
 import { checkSource, needsSourceCheck, withoutWarnings } from "./source-check.ts";
@@ -96,6 +98,7 @@ interface OperationScope {
 }
 
 interface MappedBundleOptions {
+  fileAccess: FileAccess;
   options: Record<string, unknown>;
   activatePluginDisposals: () => void;
   disposePluginGeneration: () => Promise<void>;
@@ -301,6 +304,7 @@ function createPluginDisposalBarrier(scope: OperationScope): {
 } {
   const callbacks: Array<{
     callback: () => unknown;
+    scheduled: boolean;
     started: boolean;
     settled: boolean;
     settledPromise: Promise<void>;
@@ -373,6 +377,7 @@ function createPluginDisposalBarrier(scope: OperationScope): {
       });
       const state = {
         callback,
+        scheduled: false,
         started: false,
         settled: false,
         settledPromise,
@@ -381,7 +386,9 @@ function createPluginDisposalBarrier(scope: OperationScope): {
       callbacks.push(state);
 
       return () => {
-        start(state);
+        // The caller learns the result of the build first.
+        if (activated) start(state);
+        else state.scheduled = true;
       };
     },
     activate() {
@@ -399,7 +406,8 @@ function createPluginDisposalBarrier(scope: OperationScope): {
       // that started async cleanup retain the operation until they settle.
       setTimeout(() => {
         for (const callback of callbacks) {
-          if (!callback.started) settle(callback);
+          if (callback.scheduled) start(callback);
+          else if (!callback.started) settle(callback);
         }
         releaseIfSettled();
       }, 0);
@@ -660,8 +668,16 @@ function invokeEsbuild<T extends Promise<unknown>>(operation: () => T): T {
   // --ping, so keep interception to this operation and restore the shared
   // binding with compare-and-swap.
   const trackedSpawn = ((...spawnArgs: unknown[]) => {
-    const child = Reflect.apply(originalSpawn, childProcess, spawnArgs) as ChildProcess;
-    if (isEsbuildServiceSpawn(spawnArgs)) {
+    const isService = isEsbuildServiceSpawn(spawnArgs);
+    const boundedArgs = isService
+      ? (() => {
+        const [executable, args, options] = spawnArgs as [string, string[], unknown];
+        const [bounded, ...boundedArguments] = compilerCommand([executable, ...args]);
+        return [bounded, boundedArguments, options];
+      })()
+      : spawnArgs;
+    const child = Reflect.apply(originalSpawn, childProcess, boundedArgs) as ChildProcess;
+    if (isService) {
       const service = trackServiceChild(child);
       const [executable, args] = spawnArgs as [string, string[]];
       esbuildCommand = [
@@ -765,7 +781,7 @@ function toOutput(f: any): BundleOutput {
 async function getEsbuildCommand(esbuild: EsbuildModule): Promise<readonly string[]> {
   if (!esbuildCommand) await invokeEsbuild(() => esbuild.transform("", {}));
   if (!esbuildCommand) throw new Error("[ext-bundler-esbuild] esbuild did not start");
-  return esbuildCommand;
+  return compilerCommand(esbuildCommand, "check");
 }
 
 type RunInContext = ReturnType<typeof AsyncLocalStorage.snapshot>;
@@ -781,9 +797,11 @@ function mapOptions(
     plugins,
     signal: _signal,
     typescriptDecoratorOptions,
+    readableFolders: _readableFolders,
     ...rest
   } = options;
-  const mapped: Record<string, unknown> = { ...rest };
+  // Messages are checked before they are printed.
+  const mapped: Record<string, unknown> = { ...rest, logLevel: "silent" };
   if (typescriptDecoratorOptions !== undefined) {
     // Snapshot-backed projects cannot rely on esbuild reading a host tsconfig.
     // Preserve other raw settings while making the resolved project flag authoritative.
@@ -800,7 +818,12 @@ function mapOptions(
     };
   }
   const pluginDisposals = createPluginDisposalBarrier(scope);
-  const shortLines = new ShortLines({ ...options, ...mapped }, () => getEsbuildCommand(esbuild));
+  const fileAccess = new FileAccess(options);
+  const shortLines = new ShortLines(
+    { ...options, ...mapped },
+    () => getEsbuildCommand(esbuild),
+    (path) => fileAccess.allows(path),
+  );
   // esbuild answers every build from one long-lived process, whose messages
   // arrive in the context of the build that started it. Plugins run in the
   // context of their own build instead.
@@ -812,13 +835,17 @@ function mapOptions(
         plugin,
         runInOperationScope,
         pluginDisposals.wrap,
-        (result, args) => shortLines.ofPlugin(result, args),
+        async (result, args) =>
+          await shortLines.ofPlugin(await fileAccess.ofPlugin(result, args), args),
         (path) => shortLines.onResolved(path),
+        (messages) => fileAccess.messages(messages),
       )
     ),
+    fileAccess.plugin((result, args) => shortLines.ofPlugin(result, args)),
     shortLines.plugin(),
   ];
   return {
+    fileAccess,
     shortLines,
     options: mapped,
     activatePluginDisposals: pluginDisposals.activate,
@@ -827,8 +854,78 @@ function mapOptions(
 }
 
 /** esbuild calls no plugin for the source that is part of the options. */
-async function shortenStdin({ options, shortLines }: MappedBundleOptions): Promise<void> {
-  if (options.stdin) options.stdin = await shortLines.ofOptions();
+async function prepareStdin(
+  { options, fileAccess, shortLines }: MappedBundleOptions,
+): Promise<void> {
+  if (options.stdin) options.stdin = await shortLines.ofOptions(fileAccess.ofOptions());
+}
+
+/** Print the messages of a build, as esbuild does. */
+async function printMessages(
+  esbuild: EsbuildModule,
+  options: BundleOptions,
+  errors: BundlerMessage[],
+  warnings: BundlerMessage[],
+): Promise<void> {
+  const { logLevel = "warning", logLimit } = options as BundleOptions & { logLimit?: number };
+  const kinds = [["error", errors], ["warning", logLevel === "error" ? [] : warnings]] as const;
+  for (const [kind, messages] of kinds) {
+    if (logLevel === "silent" || messages.length === 0) continue;
+    const color = process.stderr.isTTY === true;
+    const lines = await esbuild.formatMessages(
+      messages.slice(0, logLimit === 0 ? undefined : logLimit),
+      {
+        kind,
+        color,
+      },
+    ) as string[];
+    process.stderr.write(lines.join(""));
+  }
+}
+
+async function buildOnce(
+  esbuild: EsbuildModule,
+  options: Record<string, unknown>,
+  signal: AbortSignal | undefined,
+) {
+  try {
+    if (!signal) return await invokeEsbuild(() => esbuild.build(options));
+    const buildContext = await invokeEsbuild(() => esbuild.context(options));
+    return await rebuildContextWithSignal(buildContext, signal);
+  } catch (error) {
+    signal?.throwIfAborted();
+    throw error;
+  }
+}
+
+/** Run a build. Its messages only quote files that it may read. */
+async function runBuild(
+  esbuild: EsbuildModule,
+  options: BundleOptions,
+  { fileAccess }: MappedBundleOptions,
+  // deno-lint-ignore no-explicit-any
+  build: () => Promise<any>,
+): Promise<BundleResult> {
+  try {
+    const result = await build();
+    const errors = await fileAccess.messages(toMessages(result.errors));
+    const warnings = await fileAccess.messages(toMessages(result.warnings));
+    await printMessages(esbuild, options, errors, warnings);
+    return {
+      outputFiles: (result.outputFiles ?? []).map(toOutput),
+      warnings,
+      errors,
+      metafile: result.metafile as Metafile | undefined,
+    };
+  } catch (error) {
+    await fileAccess.failure(error);
+    const { errors, warnings } = error as Partial<BundleResult>;
+    // A failure to print must not hide why the build failed.
+    if (errors && warnings) {
+      await printMessages(esbuild, options, errors, warnings).catch(() => {});
+    }
+    throw error;
+  }
 }
 
 /** Log a failure with a very large file. The text is fixed, and names no file or source. */
@@ -898,32 +995,12 @@ export class EsbuildBundler implements Bundler {
         const signal = options.signal;
         try {
           signal?.throwIfAborted();
-          await shortenStdin(mapped);
+          await prepareStdin(mapped);
 
-          let result: {
-            outputFiles?: unknown[];
-            warnings?: unknown[];
-            errors?: unknown[];
-            metafile?: unknown;
-          };
-          try {
-            if (signal) {
-              const buildContext = await invokeEsbuild(() => esbuild.context(mapped.options));
-              result = await rebuildContextWithSignal(buildContext, signal);
-            } else {
-              result = await invokeEsbuild(() => esbuild.build(mapped.options));
-            }
-          } catch (error) {
-            signal?.throwIfAborted();
-            throw error;
-          }
+          const build = () => buildOnce(esbuild, mapped.options, signal);
+          const result = await runBuild(esbuild, options, mapped, build);
           signal?.throwIfAborted();
-          return {
-            outputFiles: (result.outputFiles ?? []).map(toOutput),
-            warnings: toMessages(result.warnings),
-            errors: toMessages(result.errors),
-            metafile: result.metafile as Metafile | undefined,
-          };
+          return result;
         } catch (error) {
           if (mapped.shortLines.hasLargeFiles) logLargeFileFailure(error);
           throw error;
@@ -959,8 +1036,13 @@ export class EsbuildBundler implements Bundler {
       const mapContextOptions = () => mapOptions(options, contextScope, esbuild, runInBuildContext);
       let mapped = mapContextOptions();
       const start = async (current: EsbuildModule, next: MappedBundleOptions) => {
-        await shortenStdin(next);
-        return await invokeEsbuild(() => current.context(next.options));
+        await prepareStdin(next);
+        return await invokeEsbuild(() => current.context(next.options)).catch(
+          async (error: unknown) => {
+            await next.fileAccess.failure(error);
+            throw error;
+          },
+        );
       };
       let ctx = await start(esbuild, mapped).catch(
         async (error: unknown) => {
@@ -994,16 +1076,13 @@ export class EsbuildBundler implements Bundler {
       };
       const rebuild = async () => {
         const context = await currentContext();
-        const result = await context.rebuild().catch((error: unknown) => {
-          if (mapped.shortLines.hasLargeFiles) runInBuildContext(logLargeFileFailure, error);
-          throw error;
-        });
-        return {
-          outputFiles: (result.outputFiles ?? []).map(toOutput),
-          warnings: toMessages(result.warnings),
-          errors: toMessages(result.errors),
-          metafile: result.metafile as Metafile | undefined,
-        };
+        const current = await getEsbuild();
+        return await runBuild(current, options, mapped, () => context.rebuild()).catch(
+          (error: unknown) => {
+            if (mapped.shortLines.hasLargeFiles) runInBuildContext(logLargeFileFailure, error);
+            throw error;
+          },
+        );
       };
       return {
         rebuild: () => retryAfterRefusedAnswer(() => runBundlerOperation(rebuild, contextScope)),

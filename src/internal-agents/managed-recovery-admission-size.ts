@@ -3,7 +3,10 @@ import { INVALID_ARGUMENT } from "#veryfront/errors";
 import { mapPrivateArray } from "#veryfront/security/private-array.ts";
 import { privateJsonStringify } from "#veryfront/security/private-json.ts";
 import { utf8ByteLength } from "#veryfront/utils/utf8-byte-length.ts";
-import type { RecoveryAdmission } from "./recovery-admission-schema.ts";
+import {
+  type RecoveryExecutionAdmission,
+  recoveryExecutionSnapshotEnvelope,
+} from "./recovery-execution-admission.ts";
 import { MAX_RECOVERY_CHECKPOINT_BYTES } from "./recovery-checkpoint-contract.ts";
 import { type InternalAgentStreamRequest, toRuntimeRunAgentInput } from "./schema.ts";
 
@@ -15,18 +18,14 @@ const INITIAL_CHECKPOINT_RESERVE_BYTES = 32 * 1024;
 /** Reject unsupported managed history before source preparation or ownership acquisition. */
 export function assertManagedRecoveryAdmissionSize(
   input: InternalAgentStreamRequest,
-  admission: RecoveryAdmission,
+  admission: RecoveryExecutionAdmission,
 ): void {
   const runtimeInput = toRuntimeRunAgentInput(input);
   const normalized = normalizeAgUiRuntimeMessages(runtimeInput.messages);
   const messages = mapPrivateArray(normalized, ({ id, role, parts }) => ({ id, role, parts }));
   const ids = mapPrivateArray(messages, (message) => message.id);
   const historyBytes = utf8ByteLength(privateJsonStringify({
-    binding: {
-      identity: admission.identity,
-      generation: admission.generation,
-      sourceBinding: admission.sourceBinding,
-    },
+    binding: recoveryExecutionSnapshotEnvelope(admission).binding,
     messages,
     runtimeContinuation: { messages },
     initialHistoryMessageIds: ids,
