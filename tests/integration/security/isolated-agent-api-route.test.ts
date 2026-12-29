@@ -42,6 +42,7 @@ import { fromFileUrl } from "#veryfront/compat/path";
 import { exists } from "#veryfront/platform/compat/fs.ts";
 import { recordRequestPeerFromTransport } from "#veryfront/platform/adapters/runtime/shared/request-peer.ts";
 import { installDevApprovalGate } from "#veryfront/tool/approval-dev-gate.ts";
+import { __registerLogRecordEmitter, type LogEntry } from "#veryfront/utils/logger/logger.ts";
 
 function it(name: string, fn: () => void | Promise<void>): void {
   // Project workers are Deno Workers.
@@ -227,6 +228,7 @@ async function enableApiIsolation(): Promise<void> {
 }
 
 async function disableApiIsolation(): Promise<void> {
+  __registerLogRecordEmitter(null);
   deleteEnv("WORKER_ISOLATION_ENABLED");
   deleteEnv("WORKER_ISOLATION_API");
   deleteEnv("WORKER_ISOLATION_PROCESS");
@@ -399,6 +401,8 @@ describe("agent-backed API routes in project workers", () => {
         executionScopeId: `direct-${allowed}`,
         allowHostProjectCodeExecution: allowed,
       };
+      const entries: LogEntry[] = [];
+      __registerLogRecordEmitter((entry) => entries.push(entry));
       const adapter = createMockAdapter();
       const path = "/api/ag-ui";
       for (
@@ -416,6 +420,10 @@ describe("agent-backed API routes in project workers", () => {
             ),
         );
         assertEquals(response.status, allowed ? 200 : 503);
+        assertEquals(
+          entries.filter((entry) => entry.message === "API route answered with a server error"),
+          [],
+        );
         assertStringIncludes(
           await response.text(),
           allowed ? "hello from project a" : "project-execution-unavailable",
