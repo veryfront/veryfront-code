@@ -793,7 +793,10 @@ describe("integration discovery output", () => {
         const emptyMessage = subcommand === "list" ? "No integrations found." : "No tools found.";
         const textRows = empty ? [emptyMessage] : [
           `${first.name} - ${first.description}${subcommand === "tools" ? " [unknown]" : ""}`,
-          `another${subcommand === "tools" ? " [unknown]" : ""}`,
+          subcommand === "list"
+            ? "slack (communication) - Team chat"
+            : "slack - Team chat [unknown]",
+          subcommand === "list" ? "another (dev tools)" : "another [unknown]",
           `github__write - Change data${subcommand === "tools" ? " [write]" : ""}`,
           `github__write_empty${subcommand === "tools" ? " [write]" : ""}`,
           "github__read - Read data",
@@ -801,7 +804,17 @@ describe("integration discovery output", () => {
           `control [2Jname - A [2J description here${subcommand === "tools" ? " [unknown]" : ""}`,
         ];
         it(`renders ${subcommand} rows (json=${json}, empty=${empty})`, async () => {
-          const rows = empty ? [] : [first, { ...first, name: "another", description: "" }, {
+          const rows = empty ? [] : [{ ...first, category: null }, {
+            ...first,
+            name: "slack",
+            description: "Team chat",
+            category: "communication",
+          }, {
+            ...first,
+            name: "another",
+            description: "",
+            category: " dev\n\x07tools ",
+          }, {
             ...first,
             name: "github__write",
             description: "Change data",
@@ -817,6 +830,7 @@ describe("integration discovery output", () => {
             ...first,
             name: "multiline",
             description: " A short\n description\t here ",
+            category: " \t\n ",
           }, {
             ...first,
             name: "control\x1b[2Jname",
