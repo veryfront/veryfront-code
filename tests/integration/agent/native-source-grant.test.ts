@@ -193,6 +193,8 @@ it("retains disjoint native admission only on exact signed claims and rejects ex
     );
     assertEquals(ownershipReads, 0);
 
+    const { nativeExecutionSource: _source, ...missingSource } = body;
+    await assertRejects(() => verify(missingSource));
     await assertRejects(() => verify({ ...body, managedRecoveryAdmission: {} }));
     await assertRejects(() =>
       verify({ ...body, nativeRecoveryAdmission: { ...admission, expiresAt: Date.now() - 1 } })

@@ -454,13 +454,11 @@ export async function verifyControlPlaneRequest(
         admission.identity.publicRunId !== claims.sub ||
         admission.identity.projectId !== claims.project_id ||
         admission.expiresAt > claims.exp * 1000 || admission.expiresAt <= DateNow() ||
-        (source && (
-          source.executionSnapshotId !== admission.source.executionSnapshotId ||
-          source.manifestHash !== admission.source.manifestHash ||
-          source.manifestVersion !== admission.source.manifestVersion ||
-          source.fileCount !== admission.source.fileCount ||
-          source.totalBytes !== admission.source.totalBytes
-        ))
+        !source || source.executionSnapshotId !== admission.source.executionSnapshotId ||
+        source.manifestHash !== admission.source.manifestHash ||
+        source.manifestVersion !== admission.source.manifestVersion ||
+        source.fileCount !== admission.source.fileCount ||
+        source.totalBytes !== admission.source.totalBytes
       ) throw new Error("Native recovery admission scope is invalid");
       ObjectFreeze(admission.identity);
       ObjectFreeze(admission.generation);
