@@ -14,6 +14,7 @@ import { discoverTests } from "./test-layout.ts";
 import {
   isProcessIsolatedTestFile,
   LEAF_TEST_SUITES,
+  partitionDenoSuiteFiles,
   UNIT_CWD_EXCLUSION_FILES,
   UNIT_CWD_FILES,
   UNIT_SERIAL_FILES,
@@ -370,29 +371,56 @@ export function medianDuration(
     : (values[middle - 1]! + values[middle]!) / 2;
 }
 
+/** Estimate sequential batch time, retaining each parallel batch's critical path. */
+export function estimateIntegrationProfileSeconds(
+  files: readonly string[],
+  durations: Readonly<Record<string, number>>,
+  maxFilesPerProcess: number,
+): number {
+  return partitionDenoSuiteFiles(sortedUnique(files), maxFilesPerProcess)
+    .filter((batch) => batch.length > 0)
+    .reduce((sum, batch) => {
+      const times = batch.map((file) => durations[file] ?? 1);
+      const work = times.reduce((a, b) => a + b, 0);
+      const serial = batch.length === 1 && isProcessIsolatedTestFile(batch[0]!);
+      // Observed parallel throughput is 2.2 test seconds per wall second.
+      // Startup costs about one second, including for near-empty isolated files.
+      return sum + 1 +
+        (serial ? work : Math.max(Math.max(...times), work / 2.2));
+    }, 0);
+}
+
 /**
- * Allocate both integration profiles together, preserving their execution flags.
- * Estimates sum top-level test times per file in successful merge-queue run
- * 52425181388 (2026-12-29); sub-second/new files use one second. Refresh with
+ * Allocate both integration profiles using their actual batch boundaries.
+ * Measurements: successful CI run 52434453036 (2026-12-29). Refresh with
  * scripts/test/integration-durations.ts and all three successful shard logs.
- * Isolated files run serially. Parallel batches in that run processed about
- * 2.2 seconds of test work per wall second, so scale their cost accordingly.
  */
 export async function planIntegrationShard(
   shard: SuiteShard,
 ): Promise<SuiteFilePlan[]> {
+  assertValidShard(shard);
   const plans = await Promise.all(
     (["integration:legacy-tests-root", "integration:cli"] as const).map((
       suite,
     ) => planSuiteFiles({ suite })),
   );
-  const files = plans.flatMap((plan) => plan.files);
-  const wallDurations = Object.fromEntries(files.map((file) => [
-    file,
-    (integrationDurations[file as keyof typeof integrationDurations] ?? 1) /
-    (isProcessIsolatedTestFile(file) ? 1 : 2.2),
-  ]));
-  const selected = new Set(selectDurationShard(files, shard, wallDurations));
+  const durations: Readonly<Record<string, number>> = integrationDurations;
+  const files = sortedUnique(plans.flatMap((plan) => plan.files));
+  files.sort((a, b) => (durations[b] ?? 1) - (durations[a] ?? 1));
+  const profileFiles = plans.map((plan) => new Set(plan.files));
+  const shards = Array.from({ length: shard.total }, () => [] as string[]);
+  const cost = (paths: string[]) =>
+    plans.reduce((sum, plan, index) =>
+      sum + estimateIntegrationProfileSeconds(
+        paths.filter((path) => profileFiles[index]!.has(path)),
+        durations,
+        plan.suite === "integration:cli" ? 25 : 50,
+      ), 0);
+  for (const file of files) {
+    const costs = shards.map((paths) => cost([...paths, file]));
+    shards[costs.indexOf(Math.min(...costs))]!.push(file);
+  }
+  const selected = new Set(shards[shard.index - 1]!);
   return plans.map((plan) => ({
     ...plan,
     files: plan.files.filter((path) => selected.has(path)),

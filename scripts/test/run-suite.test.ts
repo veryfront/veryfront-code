@@ -25,7 +25,6 @@ import {
   parseDenoSuiteArgs,
 } from "./run-deno-suite.ts";
 import {
-  isProcessIsolatedTestFile,
   LEAF_TEST_SUITES,
   partitionDenoSuiteFiles,
   PROVIDER_EGRESS_DENY_NET,
@@ -33,6 +32,7 @@ import {
 } from "./suites.ts";
 import { classifyTestPath } from "./test-layout.ts";
 import {
+  estimateIntegrationProfileSeconds,
   formatSuitePlan,
   planIntegrationShard,
   planSuiteFiles,
@@ -577,20 +577,51 @@ describe("suite planning parity", () => {
     }
   });
 
+  it("accounts for the longest parallel file and serial batch barriers", () => {
+    const isolated = "tests/integration/rendering/isolated-error-pages.test.ts";
+    assertEquals(
+      estimateIntegrationProfileSeconds(
+        [
+          "tests/integration/rendering/a.test.ts",
+          isolated,
+          "tests/integration/rendering/z.test.ts",
+        ],
+        {
+          "tests/integration/rendering/a.test.ts": 213,
+          [isolated]: 27,
+          "tests/integration/rendering/z.test.ts": 20,
+        },
+        50,
+      ),
+      263,
+    );
+    assertEquals(
+      estimateIntegrationProfileSeconds(
+        ["a.test.ts", "b.test.ts", "c.test.ts"],
+        { "a.test.ts": 10, "b.test.ts": 10, "c.test.ts": 10 },
+        2,
+      ),
+      22,
+    );
+  });
+
   it("balances current integration measurements within one minute", async () => {
     const plans = await Promise.all(
       [1, 2, 3].map((index) => planIntegrationShard({ index, total: 3 })),
     );
-    const durations: Readonly<Record<string, number>> = integrationDurations;
-    const shards = plans.map((profiles) =>
-      profiles.flatMap((plan) => plan.files)
+    assertEquals(DENO_SUITE_PROFILES["integration:cli"].maxFilesPerProcess, 25);
+    assertEquals(
+      DENO_SUITE_PROFILES["integration:legacy-tests-root"].maxFilesPerProcess,
+      50,
     );
-    // Serial files consume full wall time; parallel batches measured about
-    // 2.2 seconds of test work per wall second in run 52425181388.
-    const loads = shards.map((paths) =>
-      paths.reduce((sum, path) =>
-        sum + (durations[path] ?? 1) /
-          (isProcessIsolatedTestFile(path) ? 1 : 2.2), 0)
+    const durations: Readonly<Record<string, number>> = integrationDurations;
+    const loads = plans.map((profiles) =>
+      profiles.reduce((sum, plan) =>
+        sum + estimateIntegrationProfileSeconds(
+          plan.files,
+          durations,
+          plan.suite === "integration:cli" ? 25 : 50,
+        ), 0)
     );
     assert(
       Math.max(...loads) - Math.min(...loads) <= 60,
