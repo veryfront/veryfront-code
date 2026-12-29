@@ -5,7 +5,12 @@ import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { wrapFSAdapter } from "#veryfront/platform/adapters/fs/wrapper.ts";
 import type { FSAdapter } from "#veryfront/platform/adapters/fs/veryfront/types.ts";
 import { snapshotVeryfrontError } from "#veryfront/errors/types.ts";
-import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import {
+  assertEquals,
+  assertInstanceOf,
+  assertRejects,
+  assertStringIncludes,
+} from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { register, tryResolve, unregister } from "#veryfront/extensions/contracts.ts";
 import type { Bundler } from "#veryfront/extensions/bundler/bundler.ts";
@@ -356,6 +361,7 @@ describe(
         Error,
         "server-only",
       );
+      assertInstanceOf(error, Error);
       assertStringIncludes(error.message, "app/page.tsx");
       assertEquals(error.message.includes(projectDir), false);
       assertEquals(error.message.includes("fixture-value"), false);

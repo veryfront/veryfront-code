@@ -114,9 +114,10 @@ export function loadDashboard({ query }: DataContext) {
 }
 ```
 
-Veryfront resolves the marker to an empty module on the server. You do not
-need to install a package. `npm:server-only` and versioned imports such as
-`server-only@0.0.1` and `npm:server-only@0.0.1` work the same way.
+When building pages, server components, data functions and API routes,
+Veryfront resolves the marker to an empty module. You do not need to install
+a package. `npm:server-only` and versioned imports such as `server-only@0.0.1`
+and `npm:server-only@0.0.1` work the same way.
 
 If a client component imports the helper, even through another module,
 Veryfront refuses to bundle it for the browser. Move the call into a server
