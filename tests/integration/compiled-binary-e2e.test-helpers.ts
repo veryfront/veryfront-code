@@ -10,6 +10,7 @@ import {
   launchChromium,
   navigateBrowserPage,
 } from "../_helpers/playwright.ts";
+import { installBrowserReactModules } from "../_helpers/browser-react.ts";
 import { withoutHostBinaryInfraEnv, withProxyModeControlPlaneKey } from "../_helpers/proxy-mode.ts";
 import { computeSourceHash, E2E_BINARY_DIR } from "../e2e/setup/binary.ts";
 
@@ -592,7 +593,7 @@ export function assertHtmlDoesNotInclude(html: string, snippets: string[], messa
 }
 
 export async function withBrowserPageAgainstServer(
-  server: TestServer,
+  server: Pick<TestServer, "port" | "logs">,
   run: (session: BrowserPageSession) => Promise<void>,
 ): Promise<void> {
   const browser = await launchChromium();
@@ -601,7 +602,16 @@ export async function withBrowserPageAgainstServer(
   try {
     const browserContext = await browser.newContext();
     const page = await browserContext.newPage();
+    await installBrowserReactModules(page);
     const diagnostics = captureBrowserDiagnostics(page);
+    const pending = new Set<import("npm:playwright@1.61.1").Request>();
+    const failed: { url: string; error?: string }[] = [];
+    page.on("request", (request) => pending.add(request));
+    page.on("requestfinished", (request) => pending.delete(request));
+    page.on("requestfailed", (request) => {
+      pending.delete(request);
+      failed.push({ url: request.url(), error: request.failure()?.errorText });
+    });
 
     try {
       const response = await navigateBrowserPage(
@@ -611,7 +621,24 @@ export async function withBrowserPageAgainstServer(
         server.logs,
       );
       assertEquals(response?.status(), 200, "Should return 200");
-      await run({ page, response, diagnostics });
+      try {
+        await run({ page, response, diagnostics });
+      } catch (cause) {
+        throw new Error(
+          `${String(cause)}\nBrowser diagnostics:\n${
+            JSON.stringify(
+              {
+                ...diagnostics,
+                failed,
+                pending: [...pending].map((request) => request.url()),
+              },
+              null,
+              2,
+            )
+          }`,
+          { cause },
+        );
+      }
     } finally {
       await browserContext.close();
     }
