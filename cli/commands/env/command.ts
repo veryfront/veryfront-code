@@ -142,7 +142,9 @@ export async function listEnvironments(
 ): Promise<WireEnvironment[]> {
   const { targetConfig, projectReference } = await resolveEnvironmentTarget(options, dependencies);
   const client = (dependencies.createListClient ?? createApiClient)(targetConfig);
-  const isProtected = options.private ? true : options.public ? false : undefined;
+  let isProtected: boolean | undefined;
+  if (options.private) isProtected = true;
+  else if (options.public) isProtected = false;
   const environments: WireEnvironment[] = [];
   for await (
     const environment of readEnvironments(
