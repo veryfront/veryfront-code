@@ -658,9 +658,10 @@ describe("schedule command", () => {
     );
   });
 
-  it("reads a stored UUID directly and shows the runtime destination", async () => {
+  it("shows the runtime destination and omits a null timezone warning for a stored UUID", async () => {
     const result = await statusCommand("get", [{
       ...detail,
+      timezone_warning: null,
       definition_source: "manual",
       source_trigger_id: null,
       runtime_target_kind: "environment",
@@ -683,6 +684,7 @@ describe("schedule command", () => {
     ...detail,
     status: "paused",
     next_run_at: null,
+    timezone_warning: "\x1b[31mUnsupported timezone\x1b[0m",
     paused_reason: "\x1b[31mToo many failures\x1b[0m",
     last_failure_at: "2026-12-29T07:00:00.000Z",
     last_failure_code: "\x1b[31mRUN_TIMEOUT\x1b[0m",
@@ -690,11 +692,14 @@ describe("schedule command", () => {
   };
 
   for (const action of ["get", "update"]) {
-    it(`sanitizes the pause reason and latest failure in schedule ${action}`, async () => {
+    it(`sanitizes warnings, pause reasons and failures in schedule ${action}`, async () => {
       const result = await statusCommand(action, [pausedDetail], {
         id: scheduleId,
         flags: action === "update" ? ["--name", pausedDetail.name] : [],
       });
+      assertEquals(result.output.filter((line) => line.startsWith("Timezone warning:")), [
+        "Timezone warning: Unsupported timezone",
+      ]);
       assertEquals(result.output.slice(-2), [
         "Paused: Too many failures",
         "Last failure: 2026-12-29T07:00:00.000Z (RUN_TIMEOUT)",
@@ -1327,6 +1332,7 @@ describe("schedule command", () => {
 
   it("lists stored schedule commands in schedule help", () => {
     const notes = scheduleHelp.notes?.join(" ");
+    assertEquals(notes?.includes("Timezone warning:"), true);
     assertEquals(notes?.includes("Paused:"), true);
     assertEquals(notes?.includes("Last failure:"), true);
     assertEquals(
