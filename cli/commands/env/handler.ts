@@ -56,8 +56,11 @@ export async function handleEnvCommand(
           environment.id,
           environment.hostname,
           release,
+          environment.domains?.join(", "),
           environment.protected ? "private" : "",
-        ].filter(Boolean).join("  "),
+        ].filter(Boolean).join(
+          "  ",
+        ),
       );
     }
     return;
