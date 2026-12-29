@@ -6,23 +6,28 @@ import {
 } from "../../markdown.tsx";
 import { ChatMarkdown } from "../../chat-markdown.tsx";
 import { useMessageContextOptional } from "../contexts/message-context.tsx";
-import { extractSourcesFromParts } from "../utils/message-parts.ts";
+import { extractNativeSources } from "../utils/message-parts.ts";
 import { InlineCitation } from "../components/inline-citation.tsx";
 import type { Source } from "../components/sources.tsx";
 
-const CitationSources = React.createContext<Source[]>([]);
+const CitationContext = React.createContext<{
+  sources: Source[];
+  components?: MarkdownComponents;
+}>({ sources: [] });
 const TEXT_ELEMENTS = ["p", "li", "h1", "h2", "h3", "h4", "h5", "h6", "td", "th"] as const;
 const LITERAL_ELEMENTS = new Set(["a", "code", "pre", "button", "img"]);
 
 function citeText(text: string, sources: Source[]): React.ReactNode {
   const nodes: React.ReactNode[] = [];
   let cursor = 0;
-  for (const match of text.matchAll(/\[(\d+)\]/gu)) {
-    const sourceIndex = Number(match[1]) - 1;
-    const source = sources[sourceIndex];
-    if (!source) continue;
+  for (const match of text.matchAll(/\[(\d+(?:,\s*\d+)*)\]/gu)) {
+    const indices = match[1]!.split(",").map((number) => Number(number) - 1);
+    const cited = indices.map((index) => sources[index]);
+    // During streaming the group may still be incomplete. Never attribute a
+    // sentence to just a subset of its references.
+    if (!cited.every((source) => source !== undefined)) continue;
     nodes.push(text.slice(cursor, match.index));
-    nodes.push(<InlineCitation key={match.index} index={sourceIndex} source={source} />);
+    nodes.push(<InlineCitation key={match.index} index={indices[0]!} sources={cited} />);
     cursor = match.index + match[0].length;
   }
   if (cursor === 0) return text;
@@ -45,33 +50,38 @@ function citeChildren(children: React.ReactNode, sources: Source[]): React.React
   });
 }
 
-function citationComponents(components?: MarkdownComponents): MarkdownComponents {
-  const result = { ...components };
-  for (const tag of TEXT_ELEMENTS) {
+// Keep the component types stable even when the caller recreates its
+// override map. Remounting the paragraph would close an open passage.
+function citationElement(tag: typeof TEXT_ELEMENTS[number]) {
+  return function CitationElement({ children, ...props }: MarkdownElementRendererProps) {
+    const { sources, components } = React.useContext(CitationContext);
     const Element = components?.[tag] ?? tag;
-    result[tag] = function CitationElement({ children, ...props }: MarkdownElementRendererProps) {
-      const sources = React.useContext(CitationSources);
-      // HAST metadata belongs to the parser, not a native DOM element.
-      if (typeof Element === "string") delete props.node;
-      return <Element {...props}>{citeChildren(children, sources)}</Element>;
-    };
-  }
-  return result;
+    // HAST metadata belongs to the parser, not a native DOM element.
+    if (typeof Element === "string") delete props.node;
+    return <Element {...props}>{citeChildren(children, sources)}</Element>;
+  };
 }
+
+const citationElements = Object.fromEntries(
+  TEXT_ELEMENTS.map((tag) => [tag, citationElement(tag)]),
+);
 
 /** Attach the current message's sources to semantic answer text in either layout. */
 export function MessageCitationMarkdown(props: React.ComponentProps<typeof ChatMarkdown>) {
   const context = useMessageContextOptional();
-  const renderer = useInstalledMarkdownRenderer();
+  const installed = useInstalledMarkdownRenderer();
+  const renderer = props.renderer === undefined ? installed : props.renderer;
   const sources = React.useMemo(
-    () => context ? extractSourcesFromParts(context.message.parts) : [],
+    () => context ? extractNativeSources(context.message.parts) : [],
     [context?.message.parts],
   );
-  const components = React.useMemo(() => citationComponents(props.components), [props.components]);
+  const components = React.useMemo(() => ({ ...props.components, ...citationElements }), [
+    props.components,
+  ]);
   if (!renderer || sources.length === 0) return <ChatMarkdown {...props} />;
   return (
-    <CitationSources.Provider value={sources}>
+    <CitationContext.Provider value={{ sources, components: props.components }}>
       <ChatMarkdown {...props} components={components} />
-    </CitationSources.Provider>
+    </CitationContext.Provider>
   );
 }

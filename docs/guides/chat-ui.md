@@ -482,6 +482,7 @@ export function MarkdownRenderer({ source, components }: MarkdownRendererProps):
       remarkPlugins={[remarkGfm]}
       urlTransform={sanitizeUrl}
       components={{
+        ...components,
         a: ({ href, children }) => (
           <a href={href || undefined} target="_blank" rel={LINK_REL}>
             {children}
@@ -526,7 +527,9 @@ export default function ChatPage() {
 ```
 
 Forward `components` to the parser so chat can turn citation markers into page chips.
-The chip opens the cited passage on hover or tap; markers inside links and code stay literal.
+Hover over or tap a chip to read the cited passage. A marker such as `[1, 2]`
+opens one card with controls to page through both passages. Chat leaves the
+marker as text until all its sources arrive. Markers in links and code stay literal.
 
 The provider covers assistant answers and reasoning. Chat applies prose styles
 to the renderer's output so it matches the rest of the interface.
