@@ -11,7 +11,11 @@
  * Frames in, frames out: the step reads nothing from the encoder's state, which has
  * already moved on to the next message when the frames that close a span arrive.
  */
-import { KnowledgePassageCitations } from "#veryfront/chat/knowledge-passage-citations.ts";
+import {
+  isKnowledgeSearchTool,
+  KnowledgePassageCitations,
+  resolveSearchOutput,
+} from "#veryfront/chat/knowledge-passage-citations.ts";
 import type { ChatStreamEvent } from "#veryfront/chat/protocol.ts";
 import {
   AG_UI_EVENT_TIMING_STAMP_FIELDS as TIMING_FIELDS,
@@ -19,6 +23,42 @@ import {
   type AgUiRuntimeStreamEvent,
 } from "./encoder.ts";
 import { buildNativeRunEventFrame } from "./native-run-events.ts";
+
+function searchSummary(payload: AgUiEncodedEvent["payload"]) {
+  if (payload.isError) return { error: "Knowledge search failed" };
+  const hits = resolveSearchOutput(payload.content)?.data;
+  return Array.isArray(hits) ? { count: hits.length } : {};
+}
+
+/**
+ * Both chat and raw runtime streams expose tool progress. Keep the search
+ * itself server-side: arguments can name lookup targets, and results include
+ * paths, upload metadata and uncited hits. The matcher reads the original event.
+ */
+export class AgUiKnowledgeSearch {
+  readonly #names = new Map<string, string>();
+  readonly toolNameOf = (id: string) => this.#names.get(id);
+
+  clientFrames(event: AgUiRuntimeStreamEvent, frames: AgUiEncodedEvent[]): AgUiEncodedEvent[] {
+    const { toolCallId, toolName } = event;
+    if (typeof toolCallId !== "string") return frames;
+    // Keep the name through replayed results until another call reuses the id.
+    if (isKnowledgeSearchTool(toolName)) {
+      this.#names.set(toolCallId, toolName);
+    } else if (typeof toolName === "string" && event.type.startsWith("tool-input-")) {
+      this.#names.delete(toolCallId);
+    }
+    if (!this.#names.has(toolCallId)) return frames;
+
+    return frames.flatMap((frame) => {
+      if (frame.payload.toolCallId !== toolCallId) return [frame];
+      if (frame.event === "ToolCallArgs") return [];
+      if (frame.event !== "ToolCallResult") return [frame];
+      const { input: _input, ...payload } = frame.payload;
+      return [{ ...frame, payload: { ...payload, content: searchSummary(payload) } }];
+    });
+  }
+}
 
 /** The message and content a text span's `TextMessageStart` frame names. */
 interface SpanIdentity {
@@ -29,8 +69,7 @@ interface SpanIdentity {
 /** Cites the knowledge search passages an AG-UI run stream quotes. */
 export class AgUiPassageCitations {
   readonly #citations = new KnowledgePassageCitations();
-  readonly #toolNames = new Map<string, string>();
-  readonly #toolNameOf = (toolCallId: string) => this.#toolNames.get(toolCallId);
+  readonly #search = new AgUiKnowledgeSearch();
   /**
    * The encoder has one text span open at a time, from `TextMessageStart` to
    * `TextMessageEnd`: every text frame in between belongs to it, whatever ids it carries.
@@ -53,23 +92,23 @@ export class AgUiPassageCitations {
    * frames that close the run, which no runtime event produced.
    */
   cite(event: AgUiRuntimeStreamEvent | null, frames: AgUiEncodedEvent[]): AgUiEncodedEvent[] {
-    const cited = frames.flatMap((frame) => this.#citeFrame(frame));
+    const visible = event ? this.#search.clientFrames(event, frames) : frames;
+    const cited = visible.flatMap((frame) => this.#citeFrame(frame));
     // The search result is read after its frames: a text span the tool call closed
     // is cited from the passages known while it was written.
     return event ? [...cited, ...this.#recordToolEvent(event)] : cited;
   }
 
   #recordToolEvent(event: AgUiRuntimeStreamEvent): AgUiEncodedEvent[] {
-    const { toolCallId, toolName } = event;
+    const { toolCallId } = event;
     if (typeof toolCallId !== "string") return [];
-    if (typeof toolName === "string") this.#toolNames.set(toolCallId, toolName);
     if (event.type !== "tool-output-available") return [];
     const applied = this.#citations.apply({
       type: "tool-output-available",
       toolCallId,
       output: event.output,
       ...(event.preliminary === true ? { preliminary: true } : {}),
-    }, this.#toolNameOf);
+    }, this.#search.toolNameOf);
     return this.#sourceFrames(applied);
   }
 
@@ -88,7 +127,7 @@ export class AgUiPassageCitations {
         if (typeof payload.delta !== "string") return [frame];
         const applied = this.#citations.apply(
           { type: "text-delta", id: this.#spanId(), delta: payload.delta },
-          this.#toolNameOf,
+          this.#search.toolNameOf,
         );
         const delta = applied.map((event) => event.type === "text-delta" ? event.delta : "")
           .join("");
@@ -97,7 +136,7 @@ export class AgUiPassageCitations {
       case "TextMessageEnd": {
         const applied = this.#citations.apply(
           { type: "text-end", id: this.#spanId() },
-          this.#toolNameOf,
+          this.#search.toolNameOf,
         );
         const marker = applied.map((event) => event.type === "text-delta" ? event.delta : "")
           .join("");
@@ -115,7 +154,7 @@ export class AgUiPassageCitations {
         // Counted under the id the client receives; passages cited earlier come first.
         const applied = this.#citations.apply(
           { type: "source-url", sourceId: payload.sourceId, url: "" },
-          this.#toolNameOf,
+          this.#search.toolNameOf,
         );
         return [...this.#sourceFrames(applied.slice(0, -1)), frame];
       }

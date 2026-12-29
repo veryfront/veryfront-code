@@ -233,6 +233,54 @@ describe("agent/ag-ui passage citations", () => {
     assertEquals(JSON.stringify(citation).includes("knowledge/"), false);
   });
 
+  it("keeps raw knowledge hits out of the entire client stream while citing the quote", async () => {
+    const output = {
+      data: [
+        SEARCH_RESULT.data[0],
+        {
+          path: "knowledge/other.md",
+          frontmatter: [{ key: "source_upload_id", value: "private-upload" }],
+          passages: [{ text: "An uncited passage" }],
+        },
+      ],
+    };
+    const run = QUOTING_RUN.map((event) =>
+      event.type === "tool-output-available" ? { ...event, output } : event
+    );
+    for (const frames of [...await runAllPaths(run), await runAgUiRuntimeHandler(run)]) {
+      assertEquals(readAnswer(frames).citations.map((item) => item.passage), [CITED_PASSAGE]);
+      const wire = JSON.stringify(frames);
+      assertEquals(wire.includes("knowledge/"), false);
+      assertEquals(wire.includes("private-upload"), false);
+      assertEquals(wire.includes("An uncited passage"), false);
+      const results = frames.filter((frame) => frame.event === "ToolCallResult");
+      assertEquals(results.map((frame) => frame.payload.content), [{ count: 2 }]);
+    }
+  });
+
+  it("keeps knowledge lookup targets and errors out of client frames", async () => {
+    const path = "knowledge/private.md";
+    const tool = { toolCallId: "lookup", toolName: "veryfront__search_knowledge" };
+    const run = [
+      SEARCH_EVENTS[0]!,
+      { type: "tool-input-start", ...tool },
+      { type: "tool-input-delta", toolCallId: "lookup", inputTextDelta: '{"lookup_target":' },
+      {
+        type: "tool-input-delta",
+        toolCallId: "lookup",
+        inputTextDelta: JSON.stringify({ path }) + "}",
+      },
+      { type: "tool-input-available", ...tool, input: { lookup_target: { path } } },
+      { type: "tool-output-error", toolCallId: "lookup", errorText: "No match for " + path },
+      { type: "message-finish" },
+    ];
+    for (const frames of await runAllPaths(run)) {
+      assertEquals(JSON.stringify(frames).includes(path), false);
+      const results = frames.filter((frame) => frame.event === "ToolCallResult");
+      assertEquals(results.map((frame) => frame.payload.isError), [true]);
+    }
+  });
+
   it("emits the citation the hosted path emits, once on each path", async () => {
     const hosted = readAnswer(await runHostedPath(QUOTING_RUN));
 

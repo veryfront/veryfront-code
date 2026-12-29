@@ -8,6 +8,7 @@ import {
   finalizeAgUiEvents,
   mapRuntimeStreamEventToAgUiEvents,
 } from "./encoder.ts";
+import { AgUiKnowledgeSearch } from "./passage-citation-frames.ts";
 import type { AgentResponse } from "../types.ts";
 
 /** Public API contract for AG-UI runtime event encoder. */
@@ -33,6 +34,7 @@ export function createAgUiRuntimeEventEncoder(
   options: CreateAgUiRuntimeEventEncoderOptions = {},
 ): AgUiRuntimeEventEncoder {
   const state = createAgUiEncoderState(options.timing ?? {});
+  const search = new AgUiKnowledgeSearch();
   const toolInputs = new Map<string, unknown>();
 
   Object.assign(state.metadata, options.initialMetadata ?? {});
@@ -74,7 +76,7 @@ export function createAgUiRuntimeEventEncoder(
         toolInputs.delete(event.toolCallId);
       }
 
-      return encodedEvents;
+      return search.clientFrames(event, encodedEvents);
     },
     finalize: (response) => finalizeAgUiEvents(state, response),
   };
