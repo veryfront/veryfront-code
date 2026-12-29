@@ -54,8 +54,8 @@ import {
   structuralPathLabel,
 } from "./path-redaction.ts";
 import {
+  type ComputedImportSite,
   rewriteImportMetaLocations,
-  type SourceParseOptions,
 } from "./source-capability-analyzer.ts";
 import {
   type LocalWorkerSpecifier,
@@ -1460,15 +1460,52 @@ function importMapTarget(
   return configured ?? lookupImportMapEntry(denoImports, args.path, referrer);
 }
 
+type PrepareProjectSource = (filePath: string, contents: string) => Promise<string>;
+
+/**
+ * Replace only computed import keywords, before esbuild can expand a template
+ * into a glob or fold a variable into a literal. Each unbound call disappears
+ * with the UI code that owns it. A retained call rejects the entire build.
+ */
+class DataImportChecks {
+  readonly #prefix = "__vf_import_" + crypto.randomUUID().replaceAll("-", "") + "_";
+  readonly #locations: string[] = [];
+
+  replace(source: string, path: string, sites: readonly ComputedImportSite[]): string {
+    let result = "";
+    let offset = 0;
+    for (const { start, line, column } of [...sites].sort((a, b) => a.start - b.start)) {
+      if (start < offset || !source.startsWith("import", start)) {
+        throw createApiImportRejection(
+          "[API] handler build failed: cannot locate computed import.",
+        );
+      }
+      result += source.slice(offset, start) + this.#prefix + this.#locations.length;
+      this.#locations.push(`${path}:${line}:${column}`);
+      offset = start + "import".length;
+    }
+    return result + source.slice(offset);
+  }
+
+  assertRemoved(bundle: string): void {
+    const index = bundle.indexOf(this.#prefix);
+    if (index < 0) return;
+    const id = Number.parseInt(bundle.slice(index + this.#prefix.length), 10);
+    throw createApiImportRejection(
+      `[API] handler build failed: ${
+        this.#locations[id]
+      }: unconstrained dynamic import cannot be allow-listed statically. ` +
+        "Use a string literal in server code or move the import() into a browser event handler.",
+    );
+  }
+}
+
 function createImportMapPlugin(options: {
   projectDir: string;
   sourceSnapshot: ProjectSourceSnapshot;
-  routeModulePath: string;
+  prepareSource: PrepareProjectSource;
   allowedHosts: string[];
   denoImports: DenoImportMap;
-  workerImportMap: DenoImportMap | null;
-  analyze: SourceAnalyzer;
-  acceptVariableKeys: boolean;
   config?: VeryfrontConfig;
   /** Resolve a mapping onto React as an import of its own, for the renderer's React. */
   linksReact?: boolean;
@@ -1476,12 +1513,9 @@ function createImportMapPlugin(options: {
   const {
     projectDir,
     sourceSnapshot,
-    routeModulePath,
+    prepareSource,
     allowedHosts,
     denoImports,
-    workerImportMap,
-    analyze,
-    acceptVariableKeys,
     config,
     linksReact = false,
   } = options;
@@ -1605,12 +1639,8 @@ function createImportMapPlugin(options: {
         createNamespaceOnLoadHandler({
           sourceSnapshot,
           projectDir,
-          routeModulePath,
+          prepareSource,
           errorLabel: "file via import map",
-          allowedHosts,
-          analyze,
-          workerImportMap,
-          acceptVariableKeys,
         }),
       );
     },
@@ -1620,22 +1650,14 @@ function createImportMapPlugin(options: {
 function createNamespaceOnLoadHandler(options: {
   sourceSnapshot: ProjectSourceSnapshot;
   projectDir: string;
-  routeModulePath: string;
+  prepareSource: PrepareProjectSource;
   errorLabel: string;
-  allowedHosts: string[];
-  analyze: SourceAnalyzer;
-  workerImportMap: DenoImportMap | null;
-  acceptVariableKeys: boolean;
 }) {
   const {
     sourceSnapshot,
     projectDir,
-    routeModulePath,
+    prepareSource,
     errorLabel,
-    allowedHosts,
-    analyze,
-    workerImportMap,
-    acceptVariableKeys,
   } = options;
 
   return wrapWithCurrentContext(async (args: { path: string }) => {
@@ -1646,39 +1668,8 @@ function createNamespaceOnLoadHandler(options: {
         FILE_EXTENSIONS,
         projectDir,
       );
-      const executableModule = !isJSONModulePath(filePath);
-      // A `.json` module is data the bundler parses as JSON, so it can neither
-      // execute nor name an import. Scanning it as JavaScript would reject an
-      // ordinary value such as `{ "label": "Function" }`.
-      if (executableModule) {
-        const scan = await validateHTTPImports(contents, allowedHosts, {
-          commonJS: mayBeCommonJSDependency(filePath),
-          path: projectModuleLabel(filePath, projectDir),
-          analyze,
-          acceptVariableKeys: acceptVariableKeys &&
-            await isProjectOwnFile(sourceSnapshot, filePath),
-        });
-        await validateBundledLocalWorkerEntries({
-          sourceSnapshot,
-          projectDir,
-          routeModulePath,
-          modulePath: filePath,
-          scan,
-          allowedHosts,
-          analyze,
-          importMap: workerImportMap,
-        });
-      }
-
       return {
-        contents: executableModule
-          ? await rewriteBundledImportMetaUrl(
-            contents,
-            pathHelper.toFileUrl(filePath).href,
-            workerImportMap,
-            analyze,
-          )
-          : contents,
+        contents: await prepareSource(filePath, contents),
         loader: getLoaderForFile(filePath),
         resolveDir: pathHelper.dirname(filePath),
       };
@@ -1874,42 +1865,6 @@ function createDataModuleEntrySource(moduleSpecifier: string): string {
     `import * as DataModule from ${JSON.stringify(moduleSpecifier)};`,
     ...DATA_FUNCTION_EXPORTS.map((name) => `export const ${name} = DataModule.${name};`),
   ].join("\n");
-}
-
-/**
- * An analyzer that does not refuse a computed `import()`, and records that it
- * saw one. Only a data build uses it, and only together with
- * {@linkcode assertKeptCodeHasNoComputedImport} on the bundle.
- */
-function deferComputedImports(
-  analyze: SourceAnalyzer,
-  seen: { computedImport: boolean },
-): SourceAnalyzer {
-  const deferring = async (source: string, options: SourceParseOptions) => {
-    const analysis = await analyze(source, options);
-    if (analysis === null || !analysis.hasUnconstrainedDynamicImport) return analysis;
-    seen.computedImport = true;
-    return { ...analysis, hasUnconstrainedDynamicImport: false };
-  };
-  return Object.assign(deferring, { locateImportMeta: analyze.locateImportMeta });
-}
-
-/**
- * The data module's bundle holds only what its data functions use. A computed
- * `import()` that survives into it runs on the server, and is refused exactly
- * as in an API route.
- */
-async function assertKeptCodeHasNoComputedImport(
-  bundle: string,
-  analyze: SourceAnalyzer,
-): Promise<void> {
-  if (!(await analyze(bundle, {}))?.hasUnconstrainedDynamicImport) return;
-  throw createApiImportRejection(
-    "[API] handler build failed: unconstrained dynamic import cannot be allow-listed statically. " +
-      "A computed import() that getServerData, getStaticData or code they call reach runs on " +
-      "the server. Write the path as a string literal there, or move the import() into code " +
-      "that only runs in the browser.",
-  );
 }
 
 const DATA_DEFERRED_NAMESPACE = "vf-data-deferred";
@@ -2250,11 +2205,7 @@ function rejectUnvalidatedWorkerImport(specifier: string): never {
 function createProjectAliasPlugin(
   sourceSnapshot: ProjectSourceSnapshot,
   projectDir: string,
-  routeModulePath: string,
-  allowedHosts: string[],
-  workerImportMap: DenoImportMap | null,
-  analyze: SourceAnalyzer,
-  acceptVariableKeys: boolean,
+  prepareSource: PrepareProjectSource,
 ): Plugin {
   const projectRoot = pathHelper.resolve(projectDir);
 
@@ -2285,12 +2236,8 @@ function createProjectAliasPlugin(
         createNamespaceOnLoadHandler({
           sourceSnapshot,
           projectDir,
-          routeModulePath,
+          prepareSource,
           errorLabel: "via project alias",
-          allowedHosts,
-          analyze,
-          workerImportMap,
-          acceptVariableKeys,
         }),
       );
     },
@@ -2301,11 +2248,7 @@ function createProjectAliasPlugin(
 function createAdapterResolvePlugin(
   sourceSnapshot: ProjectSourceSnapshot,
   projectDir: string,
-  routeModulePath: string,
-  allowedHosts: string[],
-  workerImportMap: DenoImportMap | null,
-  analyze: SourceAnalyzer,
-  acceptVariableKeys: boolean,
+  prepareSource: PrepareProjectSource,
 ): Plugin {
   return {
     name: "vf-adapter-resolve",
@@ -2352,12 +2295,8 @@ function createAdapterResolvePlugin(
         createNamespaceOnLoadHandler({
           sourceSnapshot,
           projectDir,
-          routeModulePath,
+          prepareSource,
           errorLabel: "via adapter",
-          allowedHosts,
-          analyze,
-          workerImportMap,
-          acceptVariableKeys,
         }),
       );
     },
@@ -2394,11 +2333,7 @@ function projectBoundaryError(
 function createProjectBoundaryPlugin(
   sourceSnapshot: ProjectSourceSnapshot,
   projectDir: string,
-  routeModulePath: string,
-  allowedHosts: string[],
-  workerImportMap: DenoImportMap | null,
-  analyze: SourceAnalyzer,
-  acceptVariableKeys: boolean,
+  prepareSource: PrepareProjectSource,
 ): Plugin {
   return {
     name: "vf-project-boundary",
@@ -2406,36 +2341,8 @@ function createProjectBoundaryPlugin(
       build.onLoad({ filter: /.*/ }, async (args) => {
         try {
           const source = await sourceSnapshot.read(args.path);
-          const executableModule = !isJSONModulePath(source.logicalPath);
-          // JSON is parsed as data, never executed; see the note above.
-          if (executableModule) {
-            const scan = await validateHTTPImports(source.contents, allowedHosts, {
-              commonJS: mayBeCommonJSDependency(source.logicalPath),
-              path: projectModuleLabel(source.logicalPath, projectDir),
-              analyze,
-              acceptVariableKeys: acceptVariableKeys &&
-                await isProjectOwnFile(sourceSnapshot, source.logicalPath),
-            });
-            await validateBundledLocalWorkerEntries({
-              sourceSnapshot,
-              projectDir,
-              routeModulePath,
-              modulePath: source.logicalPath,
-              scan,
-              allowedHosts,
-              analyze,
-              importMap: workerImportMap,
-            });
-          }
           return {
-            contents: executableModule
-              ? await rewriteBundledImportMetaUrl(
-                source.contents,
-                pathHelper.toFileUrl(source.logicalPath).href,
-                workerImportMap,
-                analyze,
-              )
-              : source.contents,
+            contents: await prepareSource(source.logicalPath, source.contents),
             loader: getLoaderForFile(source.logicalPath),
             resolveDir: pathHelper.dirname(source.logicalPath),
           };
@@ -2625,7 +2532,7 @@ function buildTranspiledModuleSourceUncached(options: {
   const {
     projectDir,
     adapter,
-    analyze: strictAnalyze,
+    analyze,
     config,
     resolvedDecoratorOptions,
     allowHostTypeScriptConfigReads,
@@ -2635,14 +2542,6 @@ function buildTranspiledModuleSourceUncached(options: {
     renderStylesheets = [],
     renderDependencies,
   } = options;
-  // A data build reads every file its entry reaches before the bundler drops
-  // the code the data functions do not use. A computed `import()` in a
-  // component that only runs in the browser is dropped with it, so it is
-  // judged on what the bundle keeps (below), not on the file.
-  const deferred = { computedImport: false };
-  const analyze = inertComponentImports
-    ? deferComputedImports(strictAnalyze, deferred)
-    : strictAnalyze;
   const acceptVariableKeys = options.acceptVariableKeys === true;
   if (acceptVariableKeys && frameworkLinkage !== "worker") {
     throw new TypeError("A module for a process of its project cannot be loaded by the server");
@@ -2736,6 +2635,44 @@ function buildTranspiledModuleSourceUncached(options: {
         analyze,
         importMap: workerImportMap,
       });
+
+      const dataImports = inertComponentImports ? new DataImportChecks() : undefined;
+      const prepareSource: PrepareProjectSource = async (filePath, contents) => {
+        // JSON is parsed as data and cannot execute imports.
+        if (isJSONModulePath(filePath)) return contents;
+        const path = projectModuleLabel(filePath, projectDir);
+        const own = (acceptVariableKeys || !!dataImports) &&
+          await isProjectOwnFile(sourceSnapshot, filePath);
+        const scan = await validateHTTPImports(contents, allowedHosts, {
+          commonJS: mayBeCommonJSDependency(filePath),
+          path,
+          acceptVariableKeys: acceptVariableKeys && own,
+          analyze: async (source, options) => {
+            const analysis = await analyze(source, options);
+            if (!own || !dataImports || !analysis?.computedImports) return analysis;
+            contents = dataImports.replace(source, path, analysis.computedImports);
+            // Validate exactly what the bundler will read. In particular a
+            // dynamic require in the same file must still fail.
+            return await analyze(contents, options);
+          },
+        });
+        await validateBundledLocalWorkerEntries({
+          sourceSnapshot,
+          projectDir,
+          routeModulePath: resolvedPath,
+          modulePath: filePath,
+          scan,
+          allowedHosts,
+          analyze,
+          importMap: workerImportMap,
+        });
+        return await rewriteBundledImportMetaUrl(
+          contents,
+          pathHelper.toFileUrl(filePath).href,
+          workerImportMap,
+          analyze,
+        );
+      };
 
       // Read through the project snapshot, so an adapter-backed project's own
       // config is visible: the host filesystem cannot see one. An undecidable
@@ -2908,32 +2845,21 @@ function buildTranspiledModuleSourceUncached(options: {
           createImportMapPlugin({
             projectDir,
             sourceSnapshot,
-            routeModulePath: resolvedPath,
+            prepareSource,
             allowedHosts,
             denoImports,
-            workerImportMap,
-            analyze,
-            acceptVariableKeys,
             config,
             linksReact: workerRender,
           }),
           createProjectAliasPlugin(
             sourceSnapshot,
             projectDir,
-            resolvedPath,
-            allowedHosts,
-            workerImportMap,
-            analyze,
-            acceptVariableKeys,
+            prepareSource,
           ),
           createAdapterResolvePlugin(
             sourceSnapshot,
             projectDir,
-            resolvedPath,
-            allowedHosts,
-            workerImportMap,
-            analyze,
-            acceptVariableKeys,
+            prepareSource,
           ),
           // Before the remote import plugin, which would otherwise fetch an
           // esm.sh package and run the capability analysis on third-party code.
@@ -2962,11 +2888,7 @@ function buildTranspiledModuleSourceUncached(options: {
           createProjectBoundaryPlugin(
             sourceSnapshot,
             projectDir,
-            resolvedPath,
-            allowedHosts,
-            workerImportMap,
-            analyze,
-            acceptVariableKeys,
+            prepareSource,
           ),
         ],
         // A data build reads which deferred imports its data functions use
@@ -3005,7 +2927,7 @@ function buildTranspiledModuleSourceUncached(options: {
       logger.debug(`built handler ${projectModuleLabel(resolvedPath, projectDir)}`);
       const js = result.outputFiles?.[0]?.text ?? "export {}";
       logger.debug(`transpiled size ${js.length} bytes`);
-      if (deferred.computedImport) await assertKeptCodeHasNoComputedImport(js, strictAnalyze);
+      dataImports?.assertRemoved(js);
       if (workerRender) assertRenderedExports(js);
       // A compiled binary loads the installed files of a package instead.
       if (workerRender && !compiledBinary) await assertRegistryPackages(js, userDeps);

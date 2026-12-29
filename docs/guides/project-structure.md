@@ -243,10 +243,10 @@ own `import(path)`, it loads only the files that pages use. The same happens aft
 restart while a file does not compile, until you fix that file. The server log names it.
 Release builds do not support these imports.
 
-On hosted servers, a computed `import()` in code that only runs in the browser, such as a
-click handler in a component, does not stop the page from opening. A computed `import()` in
-a data function (`getServerData`, `getStaticData`), an API route or other server code is
-refused with the file and line: write the path as a string literal there.
+In hosted previews, you can use a computed `import()` in a browser event handler that the
+page's data functions never call. In `getServerData`, `getStaticData`, API routes and other
+server code, write the path as a string literal. If a data function uses a computed import,
+the build error names the file and line.
 
 ## Generated directories
 
