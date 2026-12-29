@@ -146,6 +146,22 @@ describe("installed HTTP application surfaces", () => {
     assertStringIncludes(await response.text(), "Installed application home");
   });
 
+  it("answers page HEAD with GET's status and content type and no body", async () => {
+    const get = await runtime.handle(
+      new Request(`${origin}/`, { headers: { accept: "text/html" } }),
+    );
+    assertEquals(get.status, 200);
+    assertStringIncludes(get.headers.get("content-type") ?? "", "text/html");
+    assertStringIncludes(await get.text(), "Installed application home");
+
+    const head = await runtime.handle(
+      new Request(`${origin}/`, { method: "HEAD", headers: { accept: "text/html" } }),
+    );
+    assertEquals(head.status, get.status);
+    assertEquals(head.headers.get("content-type"), get.headers.get("content-type"));
+    assertEquals(await head.text(), "");
+  });
+
   it("serves the fixture API GET with its query and middleware header", async () => {
     const response = await runtime.handle(new Request(`${origin}/api/echo?q=installed`));
     assertEquals(response.status, 200);
