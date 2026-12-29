@@ -49462,6 +49462,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Files",
       "description": "List files",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://graph.microsoft.com/v1.0/me/drive/root/children",
@@ -49484,6 +49485,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Search Files",
       "description": "Search files",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://graph.microsoft.com/v1.0/me/drive/root/search(q='{query}')",
@@ -49507,6 +49509,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Upload File",
       "description": "Create or overwrite file",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PUT",
         "url":
@@ -49539,6 +49542,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Download File",
       "description": "Download file",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://graph.microsoft.com/v1.0/me/drive/items/{itemId}/content",
@@ -49556,6 +49560,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get File",
       "description": "Get file",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://graph.microsoft.com/v1.0/me/drive/items/{itemId}",
@@ -49578,6 +49583,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Folder",
       "description": "Create folder",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://graph.microsoft.com/v1.0/me/drive/items/{parentFolderId}/children",
@@ -49608,6 +49614,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Delete File",
       "description": "Move file to recycle bin",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "DELETE",
         "url": "https://graph.microsoft.com/v1.0/me/drive/items/{itemId}",
@@ -49618,6 +49625,519 @@ export const connectors: IntegrationConfig[] = [
             "description":
               "OneDrive item ID to delete. Deletion moves this file or folder to the recycle bin instead of permanently deleting it.",
             "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "onedrive__list_folder_children",
+      "name": "List folder children",
+      "description": "List folder children",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://graph.microsoft.com/v1.0/me/drive/items/{itemId}/children",
+        "params": {
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "OneDrive item ID.",
+            "required": true,
+          },
+          "$top": {
+            "type": "number",
+            "in": "query",
+            "description": "Page size. Follow @odata.nextLink using the returned skip token.",
+            "default": 100,
+          },
+          "$skiptoken": {
+            "type": "string",
+            "in": "query",
+            "description": "Opaque skip token from @odata.nextLink.",
+            "queryValueFormat": "microsoft-graph-skiptoken",
+          },
+          "$orderby": {
+            "type": "string",
+            "in": "query",
+            "description": "Sort expression, for example name asc.",
+          },
+        },
+      },
+    }, {
+      "id": "onedrive__move_item",
+      "name": "Move item",
+      "description": "Move item",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://graph.microsoft.com/v1.0/me/drive/items/{itemId}",
+        "params": {
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "OneDrive item ID.",
+            "required": true,
+          },
+        },
+        "body": {
+          "parentReference": {
+            "type": "object",
+            "description": "Destination folder reference {id: folderId} within this drive.",
+            "required": true,
+          },
+          "name": { "type": "string", "description": "Optional new name." },
+        },
+      },
+    }, {
+      "id": "onedrive__rename_item",
+      "name": "Rename item",
+      "description": "Rename item",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://graph.microsoft.com/v1.0/me/drive/items/{itemId}",
+        "params": {
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "OneDrive item ID.",
+            "required": true,
+          },
+        },
+        "body": {
+          "name": { "type": "string", "description": "New file or folder name.", "required": true },
+        },
+      },
+    }, {
+      "id": "onedrive__list_permissions",
+      "name": "List permissions",
+      "description": "List permissions",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://graph.microsoft.com/v1.0/me/drive/items/{itemId}/permissions",
+        "params": {
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "OneDrive item ID.",
+            "required": true,
+          },
+          "$top": {
+            "type": "number",
+            "in": "query",
+            "description": "Page size. Follow @odata.nextLink using the returned skip token.",
+            "default": 100,
+          },
+          "$skiptoken": {
+            "type": "string",
+            "in": "query",
+            "description": "Opaque skip token from @odata.nextLink.",
+            "queryValueFormat": "microsoft-graph-skiptoken",
+          },
+        },
+      },
+    }, {
+      "id": "onedrive__list_worksheets",
+      "name": "List worksheets",
+      "description": "List worksheets",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://graph.microsoft.com/v1.0/me/drive/items/{itemId}/workbook/worksheets",
+        "params": {
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "OneDrive item ID.",
+            "required": true,
+          },
+          "sessionId": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "Workbook session ID returned by create_workbook_session. Omit to persist each write directly.",
+            "headerName": "workbook-session-id",
+          },
+        },
+      },
+    }, {
+      "id": "onedrive__get_range",
+      "name": "Get range",
+      "description": "Get range",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://graph.microsoft.com/v1.0/me/drive/items/{itemId}/workbook/worksheets/{worksheetId}/range(address='{address}')",
+        "params": {
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "OneDrive item ID.",
+            "required": true,
+          },
+          "worksheetId": {
+            "type": "string",
+            "in": "path",
+            "description": "Worksheet ID or name.",
+            "required": true,
+          },
+          "address": {
+            "type": "string",
+            "in": "path",
+            "description": "Range address in A1 notation, for example A1:C10.",
+            "required": true,
+          },
+          "sessionId": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "Workbook session ID returned by create_workbook_session. Omit to persist each write directly.",
+            "headerName": "workbook-session-id",
+          },
+        },
+      },
+    }, {
+      "id": "onedrive__list_tables",
+      "name": "List tables",
+      "description": "List tables",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://graph.microsoft.com/v1.0/me/drive/items/{itemId}/workbook/tables",
+        "params": {
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "OneDrive item ID.",
+            "required": true,
+          },
+          "sessionId": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "Workbook session ID returned by create_workbook_session. Omit to persist each write directly.",
+            "headerName": "workbook-session-id",
+          },
+        },
+      },
+    }, {
+      "id": "onedrive__list_table_rows",
+      "name": "List table rows",
+      "description": "List table rows",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://graph.microsoft.com/v1.0/me/drive/items/{itemId}/workbook/tables/{tableId}/rows",
+        "params": {
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "OneDrive item ID.",
+            "required": true,
+          },
+          "tableId": {
+            "type": "string",
+            "in": "path",
+            "description": "Workbook table ID or name.",
+            "required": true,
+          },
+          "$top": { "type": "number", "in": "query", "description": "Page size.", "default": 100 },
+          "$skip": { "type": "number", "in": "query", "description": "Number of rows to skip." },
+          "sessionId": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "Workbook session ID returned by create_workbook_session. Omit to persist each write directly.",
+            "headerName": "workbook-session-id",
+          },
+        },
+      },
+    }, {
+      "id": "onedrive__update_range",
+      "name": "Update range",
+      "description": "Update range",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url":
+          "https://graph.microsoft.com/v1.0/me/drive/items/{itemId}/workbook/worksheets/{worksheetId}/range(address='{address}')",
+        "params": {
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "OneDrive item ID.",
+            "required": true,
+          },
+          "worksheetId": {
+            "type": "string",
+            "in": "path",
+            "description": "Worksheet ID or name.",
+            "required": true,
+          },
+          "address": {
+            "type": "string",
+            "in": "path",
+            "description": "Range address in A1 notation, for example A1:C10.",
+            "required": true,
+          },
+          "sessionId": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "Workbook session ID returned by create_workbook_session. Omit to persist each write directly.",
+            "headerName": "workbook-session-id",
+          },
+        },
+        "body": {
+          "values": {
+            "type": "array",
+            "description": "Two-dimensional matrix of cell values.",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "onedrive__create_table",
+      "name": "Create table",
+      "description": "Create table",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://graph.microsoft.com/v1.0/me/drive/items/{itemId}/workbook/tables/add",
+        "params": {
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "OneDrive item ID.",
+            "required": true,
+          },
+          "sessionId": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "Workbook session ID returned by create_workbook_session. Omit to persist each write directly.",
+            "headerName": "workbook-session-id",
+          },
+        },
+        "body": {
+          "address": {
+            "type": "string",
+            "description": "Range address, for example Sheet1!A1:C10.",
+            "required": true,
+          },
+          "hasHeaders": {
+            "type": "boolean",
+            "description": "Whether the range has column headers.",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "onedrive__add_table_rows",
+      "name": "Add table rows",
+      "description": "Add table rows",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url":
+          "https://graph.microsoft.com/v1.0/me/drive/items/{itemId}/workbook/tables/{tableId}/rows/add",
+        "params": {
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "OneDrive item ID.",
+            "required": true,
+          },
+          "tableId": {
+            "type": "string",
+            "in": "path",
+            "description": "Workbook table ID or name.",
+            "required": true,
+          },
+          "sessionId": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "Workbook session ID returned by create_workbook_session. Omit to persist each write directly.",
+            "headerName": "workbook-session-id",
+          },
+        },
+        "body": {
+          "values": {
+            "type": "array",
+            "description": "Two-dimensional matrix of row values.",
+            "required": true,
+          },
+          "index": { "type": "number", "description": "Zero-based insert index; omit to append." },
+        },
+      },
+    }, {
+      "id": "onedrive__update_table_row",
+      "name": "Update table row",
+      "description": "Update table row",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url":
+          "https://graph.microsoft.com/v1.0/me/drive/items/{itemId}/workbook/tables/{tableId}/rows/{rowIndex}",
+        "params": {
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "OneDrive item ID.",
+            "required": true,
+          },
+          "tableId": {
+            "type": "string",
+            "in": "path",
+            "description": "Workbook table ID or name.",
+            "required": true,
+          },
+          "rowIndex": {
+            "type": "string",
+            "in": "path",
+            "description": "Zero-based table row index.",
+            "required": true,
+          },
+          "sessionId": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "Workbook session ID returned by create_workbook_session. Omit to persist each write directly.",
+            "headerName": "workbook-session-id",
+          },
+        },
+        "body": {
+          "values": {
+            "type": "array",
+            "description": "Two-dimensional matrix containing the replacement row.",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "onedrive__get_permission",
+      "name": "Get permission",
+      "description": "Get permission",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://graph.microsoft.com/v1.0/me/drive/items/{itemId}/permissions/{permissionId}",
+        "params": {
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "OneDrive item ID.",
+            "required": true,
+          },
+          "permissionId": {
+            "type": "string",
+            "in": "path",
+            "description": "Permission ID returned by list_permissions.",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "onedrive__get_used_range",
+      "name": "Get used range",
+      "description": "Get used range",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://graph.microsoft.com/v1.0/me/drive/items/{itemId}/workbook/worksheets/{worksheetId}/usedRange(valuesOnly={valuesOnly})",
+        "params": {
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "OneDrive item ID.",
+            "required": true,
+          },
+          "worksheetId": {
+            "type": "string",
+            "in": "path",
+            "description": "Worksheet ID or name.",
+            "required": true,
+          },
+          "sessionId": {
+            "type": "string",
+            "in": "header",
+            "description": "Workbook session ID.",
+            "headerName": "workbook-session-id",
+          },
+          "valuesOnly": {
+            "type": "boolean",
+            "in": "path",
+            "description": "Consider only cells with values, ignoring formatting.",
+            "default": false,
+          },
+        },
+      },
+    }, {
+      "id": "onedrive__create_workbook_session",
+      "name": "Create workbook session",
+      "description": "Create workbook session",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://graph.microsoft.com/v1.0/me/drive/items/{itemId}/workbook/createSession",
+        "params": {
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "OneDrive item ID.",
+            "required": true,
+          },
+        },
+        "body": {
+          "persistChanges": {
+            "type": "boolean",
+            "description": "Whether changes in this session are saved to the workbook.",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "onedrive__close_workbook_session",
+      "name": "Close workbook session",
+      "description": "Close workbook session",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://graph.microsoft.com/v1.0/me/drive/items/{itemId}/workbook/closeSession",
+        "params": {
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "OneDrive item ID.",
+            "required": true,
+          },
+          "sessionId": {
+            "type": "string",
+            "in": "header",
+            "description": "Workbook session ID.",
+            "required": true,
+            "headerName": "workbook-session-id",
           },
         },
       },
@@ -49688,6 +50208,7 @@ export const connectors: IntegrationConfig[] = [
       "notes": [
         "The connection requests Files.Read, Files.ReadWrite, Files.Read.All, Files.ReadWrite.All and offline_access. offline_access lets the connection refresh its access token. The .All permissions reach files shared with the user, not only their own drive.",
         "Tools that create, update, send or delete data are marked as writes and need write authority; the other tools are read-only.",
+        "Workbook tools require a delegated work or school connection and an .xlsx workbook. Application credentials and personal accounts do not support workbook sessions. Pass the session ID returned by Create workbook session to group operations; close it when finished.",
       ],
       "documentation": "https://learn.microsoft.com/en-us/graph/auth-register-app-v2",
     },
