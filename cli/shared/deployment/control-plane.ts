@@ -321,6 +321,7 @@ export async function* readEnvironments(
   search?: string,
   isProtected?: boolean,
   sort?: "name" | "updated",
+  order?: "asc" | "desc",
 ): AsyncIterable<WireEnvironment> {
   let cursor: string | null | undefined;
   do {
@@ -329,9 +330,9 @@ export async function* readEnvironments(
     if (name !== undefined) params.name = name;
     if (search !== undefined) params.search = search;
     if (isProtected !== undefined) params.protected = String(isProtected);
-    if (sort !== undefined) {
+    if (sort !== undefined || order !== undefined) {
       params.sort_by = sort === "updated" ? "updated_at" : "name";
-      params.sort_order = sort === "updated" ? "desc" : "asc";
+      params.sort_order = order ?? (sort === "updated" ? "desc" : "asc");
     }
     if (cursor) params.cursor = cursor;
 

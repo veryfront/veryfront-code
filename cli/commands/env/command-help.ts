@@ -35,7 +35,13 @@ export const envHelp: CommandHelp = {
     {
       flag: "--sort <name|updated>",
       subcommands: ["list"],
-      description: "Sort the list by name ascending or most recently updated",
+      description:
+        "Sort by name or update time. Defaults to A to Z for name and newest first for updated",
+    },
+    {
+      flag: "--order <asc|desc>",
+      subcommands: ["list"],
+      description: "Set the sort direction. Without --sort, order by name",
     },
     {
       flag: "--name <name>",
@@ -76,6 +82,7 @@ export const envHelp: CommandHelp = {
     "veryfront env list --search prev",
     "veryfront env list --public",
     "veryfront env list --sort updated",
+    "veryfront env list --sort updated --order asc",
     "veryfront env list --project my-app --json",
     "veryfront env vars --env preview",
     "veryfront env vars --env preview --json",
@@ -99,7 +106,7 @@ export const envHelp: CommandHelp = {
     "Delete removes the environment and its deployments, domains and variables. Confirm the prompt or pass --yes; non-interactive and JSON use require --yes",
     "The API refuses deletion of the last environment or an environment whose assignment changed or dedicated server retirement is pending",
     "Search requires a server that supports the environment search parameter; matching domains can be omitted from the response",
-    "Sort requires a server that supports environment sort parameters; name sorts ascending and updated sorts newest first",
+    "Sorting requires a server that supports environment sort parameters",
     "Search is a nonempty literal substring of the name or an attached domain; --search and --name intersect",
     "--private and --public are mutually exclusive and intersect with --name and --search",
     'List shows the name, environment ID, hostname if assigned, active release ID, any attached domains, "private" for protected environments, and last update time in UTC when available',
