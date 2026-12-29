@@ -85,6 +85,7 @@ import { cwd } from "#veryfront/compat/process.ts";
 import { FILE_EXTENSIONS, getLoaderForFile, validateModulePath } from "./loader-helpers.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
+import { isVirtualFilesystem } from "#veryfront/platform/adapters/fs/wrapper.ts";
 import { wrapWithCurrentContext } from "#veryfront/platform/adapters/fs/veryfront/multi-project-adapter.ts";
 import { isWithinDirectory } from "#veryfront/security/path-validation.ts";
 import {
@@ -2820,6 +2821,7 @@ function buildTranspiledModuleSourceUncached(options: {
           "@opentelemetry/*",
           ...userExternals,
         ],
+        hasLocalFiles: !isVirtualFilesystem(adapter.fs),
         stdin: {
           contents: await rewriteBundledImportMetaUrl(source, routeSourceUrl, denoImports, analyze),
           loader,

@@ -15,7 +15,12 @@ import {
   registerManifestFetcherForRelease,
 } from "#veryfront/release-assets/manifest-cache.ts";
 import type { ReleaseAssetManifest } from "#veryfront/release-assets/manifest-schema.ts";
-import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import {
+  assert,
+  assertEquals,
+  assertRejects,
+  assertStringIncludes,
+} from "#veryfront/testing/assert.ts";
 import { afterAll, beforeAll, describe, it } from "#veryfront/testing/bdd.ts";
 import {
   appProject,
@@ -763,6 +768,48 @@ export default "import server-only";`,
       }
     } finally {
       await Deno.remove(projectDir, { recursive: true });
+    }
+  });
+
+  it("gives a stored project the same answer for any files on this computer", async () => {
+    const root = await Deno.realPath(await makeTempDir({ prefix: "vf-page-imports-" }));
+    try {
+      for (const folder of ["texts", "other"]) {
+        await Deno.mkdir(`${root}/full/${folder}`, { recursive: true });
+        await Deno.writeTextFile(`${root}/full/${folder}/intro.txt`, "LOCAL_TEXT");
+      }
+      for (
+        const code of [
+          "import(`./texts/${name}.txt`)",
+          "require(`../full/other/${name}.txt`)",
+          "import(`./${name}.txt`)",
+        ]
+      ) {
+        const answers: string[] = [];
+        for (const projectDir of [`${root}/full`, `${root}/none`]) {
+          const adapter = createMockAdapter();
+          Object.assign(adapter.fs, {
+            isVeryfrontAdapter: () => true,
+            isMultiProjectMode: () => true,
+            getUnderlyingAdapter: () => adapter.fs,
+            getAdapterType: () => "MultiProjectFSAdapter",
+          });
+          adapter.fs.files.set(
+            `${projectDir}/Entry.tsx`,
+            `"use client"; export const load = (name) => ${code};`,
+          );
+          adapter.fs.files.set(`${projectDir}/texts/intro.txt`, "PROJECT_TEXT");
+          const answer = await bundleBrowserModuleWithMetadata(`${projectDir}/Entry.tsx`, {
+            adapter,
+            projectDir,
+          }).then(({ source }) => source, (error) => String(error));
+          assert(!answer.includes("LOCAL_TEXT"), answer);
+          answers.push(answer.replaceAll(projectDir, "").replaceAll(/\S*(?=Entry\.tsx)/g, ""));
+        }
+        assertEquals(answers[0], answers[1], code);
+      }
+    } finally {
+      await Deno.remove(root, { recursive: true });
     }
   });
 

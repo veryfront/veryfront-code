@@ -30,6 +30,7 @@ export function toEsbuildPlugin(
   checkLoaded: (result: OnLoadResult, args: OnLoadArgs) => Promise<OnLoadResult>,
   onResolved: (path: string) => void,
   checkMessages: (messages: BundlerMessage[]) => Promise<BundlerMessage[]>,
+  wasAsked: (args: Pick<OnResolveArgs, "resolveDir">) => boolean,
 ): EsbuildPlugin {
   return {
     name: plugin.name,
@@ -48,8 +49,10 @@ export function toEsbuildPlugin(
         },
         onResolve(options, callback) {
           // deno-lint-ignore no-explicit-any
-          build.onResolve(options, (args: any) =>
-            runInContext(async () => {
+          build.onResolve(options, (args: any) => {
+            // This plugin has already had its say about the import.
+            if (wasAsked(args)) return null;
+            return runInContext(async () => {
               const resolveArgs: OnResolveArgs = {
                 path: args.path,
                 importer: args.importer,
@@ -62,7 +65,8 @@ export function toEsbuildPlugin(
               if (result == null) return result ?? null;
               if (result.path) onResolved(result.path);
               return result as OnResolveResult;
-            }));
+            });
+          });
         },
         onLoad(options, callback) {
           // deno-lint-ignore no-explicit-any

@@ -5,6 +5,7 @@ import {
 import { preserveBrowserComputedImports } from "./browser-module-computed-imports.ts";
 import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/dependency-snapshot.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
+import { isVirtualFilesystem } from "#veryfront/platform/adapters/fs/wrapper.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import { basename, relative } from "#veryfront/compat/path/index.ts";
 import type { OnLoadArgs, OnResolveArgs, Plugin, PluginBuild } from "veryfront/extensions/bundler";
@@ -1023,6 +1024,7 @@ export function bundleBrowserModuleWithMetadata(
             jsx: "automatic",
             jsxImportSource: "react",
             external: ["react", "react-dom", "react/jsx-runtime", "react/jsx-dev-runtime"],
+            hasLocalFiles: !isVirtualFilesystem(options.adapter.fs),
             stdin: {
               contents: await computedImports.transform(
                 await stripServerFunctions(src, absPath),

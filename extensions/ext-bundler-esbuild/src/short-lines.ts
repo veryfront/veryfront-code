@@ -55,7 +55,7 @@ const DATA_URL_LOADERS: Record<string, Loader> = {
 
 const LOADERS = new Map([["mjs", "js"], ["cjs", "js"], ["mts", "ts"], ["cts", "ts"]]);
 
-function loaderForPath(path: string, options: BundleOptions): string | undefined {
+export function loaderForPath(path: string, options: BundleOptions): string | undefined {
   const name = path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1);
   for (let dot = name.indexOf("."); dot !== -1; dot = name.indexOf(".", dot + 1)) {
     const configured = (options.loader as Record<string, string> | undefined)?.[name.slice(dot)];
@@ -123,7 +123,11 @@ export class ShortLines {
 
   /** Rewrites files that no plugin loaded. Has to be the last plugin of a build. */
   // deno-lint-ignore no-explicit-any
-  plugin(): any {
+  plugin(prepare: (result: OnLoadResult, args: OnLoadArgs) => Promise<OnLoadResult>): any {
+    const load = async (file: SourceFile, args: OnLoadArgs) => {
+      const result = await this.#load(file);
+      return result && await prepare(result, args);
+    };
     return {
       name: "veryfront-short-lines",
       // deno-lint-ignore no-explicit-any
@@ -142,7 +146,7 @@ export class ShortLines {
           } catch {
             return null; // esbuild reports a file that it cannot read.
           }
-          return await this.#load({ code, loader, path, origin: "disk" });
+          return await load({ code, loader, path, origin: "disk" }, args);
         });
         build.onLoad({ filter: /^data:/, namespace: "dataurl" }, (args: OnLoadArgs) => {
           const { path } = args;
@@ -159,7 +163,7 @@ export class ShortLines {
           } catch {
             return null; // esbuild reports an address that it cannot decode.
           }
-          return this.#load({ code, loader, path: "<data>", origin: "options" });
+          return load({ code, loader, path: "<data>", origin: "options" }, args);
         });
       },
     };

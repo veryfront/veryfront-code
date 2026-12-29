@@ -18,6 +18,7 @@ import { readFile, realpath, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, isAbsolute, parse, relative, resolve, sep } from "node:path";
 import process from "node:process";
+import { IMPORT_PATTERNS, mayComputeImports } from "./import-patterns.ts";
 
 const REFUSED_FILE =
   "The build may not read this file. It is not in a folder that was named for the build.";
@@ -190,9 +191,7 @@ export class FileAccess {
           return result?.contents === undefined ? result : await load(result, args);
         };
         build.onLoad({ filter: /.*/, namespace: "file" }, onLoad);
-        if (this.#options.sourcemap) {
-          build.onLoad({ filter: /.*/, namespace: "dataurl" }, onLoad);
-        }
+        build.onLoad({ filter: /.*/, namespace: "dataurl" }, onLoad);
       },
     };
   }
@@ -213,10 +212,12 @@ export class FileAccess {
 
   #readDataUrl({ path, with: attributes }: OnLoadArgs): OnLoadResult | null {
     const type = /^data:text\/(css|javascript)[;,]/i.exec(path)?.[1]?.toLowerCase();
-    if (!this.#options.sourcemap || attributes?.type || !type) return null;
+    if (attributes?.type || !type) return null;
     const loader = type === "css" ? "css" : "js";
     const code = textOfDataUrl(path);
-    return code === null ? null : { contents: withOwnMap(code, loader), loader };
+    if (code === null) return null;
+    if (this.#options.sourcemap) return { contents: withOwnMap(code, loader), loader };
+    return loader === "js" && mayComputeImports(code) ? { contents: code, loader } : null;
   }
 
   /** Prepare what a plugin loaded. */
@@ -258,7 +259,8 @@ export class FileAccess {
   async messages(messages: readonly BundlerMessage[]): Promise<BundlerMessage[]> {
     const checked: BundlerMessage[] = [];
     let isRefused = false;
-    for (const message of messages) {
+    for (const given of messages) {
+      const message = given.pluginName === IMPORT_PATTERNS ? { ...given, pluginName: "" } : given;
       // An import can match many files. One message is enough.
       if (message.text === REFUSED_FILE) {
         if (isRefused) continue;

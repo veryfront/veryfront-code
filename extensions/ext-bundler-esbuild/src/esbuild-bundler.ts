@@ -18,6 +18,8 @@ import type {
   BundleResult,
   BundlerMessage,
   Metafile,
+  OnLoadArgs,
+  OnLoadResult,
   TransformOptions,
   TransformResult,
 } from "veryfront/extensions/bundler";
@@ -32,6 +34,7 @@ import { compilerCommand } from "./compiler-command.ts";
 import { ensureEsbuildBinary } from "./binary.ts";
 import { type AnswerLimits, guardAnswers } from "./answer-guard.ts";
 import { FileAccess } from "./file-access.ts";
+import { ImportPatterns } from "./import-patterns.ts";
 import { ShortLines } from "./short-lines.ts";
 import { toEsbuildPlugin } from "./plugin-adapter.ts";
 import { checkSource, needsSourceCheck, withoutWarnings } from "./source-check.ts";
@@ -103,6 +106,7 @@ interface MappedBundleOptions {
   activatePluginDisposals: () => void;
   disposePluginGeneration: () => Promise<void>;
   shortLines: ShortLines;
+  importPatterns: ImportPatterns;
 }
 
 let esbuildModule: EsbuildModule | null = null;
@@ -798,6 +802,7 @@ function mapOptions(
     signal: _signal,
     typescriptDecoratorOptions,
     readableFolders: _readableFolders,
+    hasLocalFiles = (options.readableFolders?.length ?? 0) > 0,
     ...rest
   } = options;
   // Messages are checked before they are printed.
@@ -824,29 +829,38 @@ function mapOptions(
     () => getEsbuildCommand(esbuild),
     (path) => fileAccess.allows(path),
   );
+  const importPatterns = new ImportPatterns(
+    mapped,
+    (request) => invokeEsbuild(() => esbuild.build(request)),
+    hasLocalFiles,
+  );
+  const prepare = async (result: OnLoadResult, args: OnLoadArgs) =>
+    await importPatterns.ofPlugin(await shortLines.ofPlugin(result, args), args);
   // esbuild answers every build from one long-lived process, whose messages
   // arrive in the context of the build that started it. Plugins run in the
   // context of their own build instead.
   const runInOperationScope = <T>(callback: () => T): T =>
     runInBuildContext(() => operationScopes.run(scope, callback));
   mapped.plugins = [
+    ...(options.bundle && !hasLocalFiles ? [importPatterns.plugin()] : []),
     ...(plugins ?? []).map((plugin) =>
       toEsbuildPlugin(
         plugin,
         runInOperationScope,
         pluginDisposals.wrap,
-        async (result, args) =>
-          await shortLines.ofPlugin(await fileAccess.ofPlugin(result, args), args),
+        async (result, args) => await prepare(await fileAccess.ofPlugin(result, args), args),
         (path) => shortLines.onResolved(path),
         (messages) => fileAccess.messages(messages),
+        (args) => importPatterns.isMoved(args),
       )
     ),
-    fileAccess.plugin((result, args) => shortLines.ofPlugin(result, args)),
-    shortLines.plugin(),
+    fileAccess.plugin(prepare),
+    shortLines.plugin((result, args) => importPatterns.ofPlugin(result, args)),
   ];
   return {
     fileAccess,
     shortLines,
+    importPatterns,
     options: mapped,
     activatePluginDisposals: pluginDisposals.activate,
     disposePluginGeneration: pluginDisposals.dispose,
@@ -855,9 +869,12 @@ function mapOptions(
 
 /** esbuild calls no plugin for the source that is part of the options. */
 async function prepareStdin(
-  { options, fileAccess, shortLines }: MappedBundleOptions,
+  { options, fileAccess, shortLines, importPatterns }: MappedBundleOptions,
 ): Promise<void> {
-  if (options.stdin) options.stdin = await shortLines.ofOptions(fileAccess.ofOptions());
+  if (!options.stdin) return;
+  options.stdin = await importPatterns.ofOptions(
+    await shortLines.ofOptions(fileAccess.ofOptions()),
+  );
 }
 
 /** Print the messages of a build, as esbuild does. */
@@ -969,6 +986,7 @@ async function retryAfterRefusedAnswer<T>(work: () => Promise<T>): Promise<T> {
 }
 
 async function finalizePluginDisposals(mapped: MappedBundleOptions): Promise<void> {
+  await mapped.importPatterns.dispose();
   const service = esbuildService;
   if (
     esbuildServiceLost ||
@@ -1056,6 +1074,7 @@ export class EsbuildBundler implements Bundler {
         if (contextGeneration === esbuildServiceGeneration) return ctx;
         contextRefresh ??= (async () => {
           if (contextGeneration === esbuildServiceGeneration) return;
+          await mapped.importPatterns.dispose();
           await mapped.disposePluginGeneration();
           const nextMapped = mapContextOptions();
           const currentEsbuild = await getEsbuild();
@@ -1095,6 +1114,7 @@ export class EsbuildBundler implements Bundler {
             try {
               if (contextGeneration === esbuildServiceGeneration) await ctx.dispose();
             } finally {
+              await mapped.importPatterns.dispose();
               if (contextGeneration === esbuildServiceGeneration) {
                 mapped.activatePluginDisposals();
               } else {
