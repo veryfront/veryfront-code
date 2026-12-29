@@ -317,7 +317,7 @@ describe("transforms/esm/http-cache-helpers", () => {
       );
       const baselineUrl = "https://esm.sh/pkg@1?dup=one&dup=two&encoded=a%2Bb&q=a+b";
       const expectedNormalized =
-        "https://esm.sh/pkg@1?dup=one&dup=two&encoded=a%2Bb&external=react&q=a+b&target=es2022";
+        "https://esm.sh/pkg@1?dup=one&dup=two&encoded=a%2Bb&external=react,react-dom&q=a+b&target=es2022";
       const baselineIdentity = await buildHttpCacheIdentity(baselineUrl, { importMap });
       let iteratorCalls = 0;
       let appendCalls = 0;

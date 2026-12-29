@@ -2306,6 +2306,45 @@ describe("HTTP Bundle Cache", { sanitizeResources: false, sanitizeOps: false }, 
     });
   });
 
+  it("links a third-party DOM peer through the project's React pair", async () => {
+    const requestedUrls: string[] = [];
+    const mockFetch = ((input: string | URL | Request) => {
+      const url = new URL(String(input));
+      requestedUrls.push(url.href);
+      let code: string;
+      if (url.pathname.startsWith("/react-router-dom@")) {
+        // Rehearse the upstream build decision: an omitted external becomes
+        // a fatal stub, while an external remains an import SSR can resolve.
+        code = url.searchParams.get("external")?.split(",").includes("react-dom")
+          ? 'import * as DOM from "react-dom"; export const flushSync = DOM.flushSync;'
+          : `throw new Error("Cannot find module 'react-dom'");`;
+      } else if (url.pathname.startsWith("/react-dom@19.2.4")) {
+        code = 'import React from "react"; export const flushSync = React.flushSync;';
+      } else {
+        code = 'export default { flushSync: "project-peer" };';
+      }
+      return Promise.resolve(
+        new Response(code, {
+          headers: { "content-type": "application/javascript" },
+        }),
+      );
+    }) as typeof fetch;
+
+    await withIsolatedHttpCache("vf-router-dom-peer-", mockFetch, async (tempDir) => {
+      const cached = await cacheModuleToLocal(
+        "https://esm.sh/react-router-dom@7.1.0?target=node&external=react",
+        tempDir,
+        "19.2.4",
+      );
+      const code = await readTextFile(cached.replace(/^file:\/\//, ""));
+      assertEquals(code.includes("Cannot find module"), false);
+      assert(code.includes('from "./http-'));
+      assert(requestedUrls.some((url) => new URL(url).pathname === "/react-dom@19.2.4"));
+      assert(requestedUrls.some((url) => new URL(url).pathname === "/react@19.2.4"));
+      assertEquals(requestedUrls.some((url) => url.includes("react-dom@18")), false);
+    });
+  });
+
   it("rewrites react-dom dependencies with the requested React version", async () => {
     const requestedUrls: string[] = [];
     const mockFetch = ((input: string | URL | Request) => {
