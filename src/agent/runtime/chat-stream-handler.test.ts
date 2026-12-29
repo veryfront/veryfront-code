@@ -1189,6 +1189,8 @@ describe("chat-stream-handler", () => {
 
       const processing = processStream(result, state, controller, encoder, "t", {
         localToolInputIdleTimeoutMs: 10,
+        // The timer is driven manually below; keep its deadline clock manual too.
+        streamLifecyclePolicy: { clock: new ManualMonotonicClock() },
         setTimeoutFn: ((callback: () => void, timeoutMs?: number) => {
           const id = ++nextTimerId;
           pendingTimers.set(id, { callback, timeoutMs: timeoutMs ?? 0 });
