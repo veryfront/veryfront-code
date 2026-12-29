@@ -10,6 +10,7 @@
  * - Dynamic vs static route detection
  */
 
+import { walk } from "#std/fs";
 import { assert, assertEquals, assertExists, assertRejects } from "#veryfront/testing/assert";
 import { join } from "#veryfront/compat/path";
 import { afterAll, describe, it } from "#veryfront/testing/bdd";
@@ -339,6 +340,40 @@ describe("Build Production Tests", { sanitizeOps: false, sanitizeResources: fals
   });
 
   describe("buildProduction - SSG Filters and Router Detection", () => {
+    it("publishes only page routes in the static site", async () => {
+      await withTestContext("build-page-output", async ({ projectDir }) => {
+        await removeAppDir(projectDir);
+        const pages = join(projectDir, "pages");
+        await remove(pages, { recursive: true });
+        await mkdir(join(pages, "_parts"), { recursive: true });
+        await writeTextFile(join(pages, "index.tsx"), 'export default () => "Home";');
+        const excluded = ["sample.test", "sample.spec", "_app", "_parts/note"];
+        for (const slug of excluded) {
+          await writeTextFile(
+            join(pages, `${slug}.tsx`),
+            'export default () => "EXCLUDED_PAGE_OUTPUT";',
+          );
+        }
+
+        const outputDir = join(projectDir, "dist");
+        const stats = await buildProduction({ projectDir, outputDir, enableCompression: false });
+        assertEquals(stats.ssgPaths, ["/"]);
+        for await (const entry of walk(outputDir, { includeDirs: false })) {
+          const content = await readTextFile(entry.path);
+          assertEquals(content.includes("EXCLUDED_PAGE_OUTPUT"), false, entry.path);
+        }
+        const manifest = await readTextFile(join(outputDir, "_veryfront/manifest.json"));
+        const worker = await readTextFile(join(outputDir, "sw.js"));
+        const html = await readTextFile(join(outputDir, "index.html"));
+        assert(html.includes('rel="modulepreload" href="/_veryfront/chunks/index.js"'));
+        for (const slug of excluded) {
+          assertEquals(manifest.includes(slug), false, slug);
+          assertEquals(worker.includes(slug), false, slug);
+          assertEquals(html.includes(slug), false, slug);
+        }
+      });
+    });
+
     it("dry-run SSG includes/excludes and app router detection", async () => {
       await withTestContext("build-ssg-dryrun", async (context) => {
         await removeAppDir(context.projectDir);

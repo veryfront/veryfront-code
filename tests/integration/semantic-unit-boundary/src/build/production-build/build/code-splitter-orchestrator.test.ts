@@ -8,13 +8,19 @@
 // output tree are unavoidable host effects. Every hermetic assertion (the
 // disabled/dryRun/empty-routes early returns) stays in the unit file.
 import "#veryfront/schemas/_test-setup.ts";
-import { walk } from "#std/fs/walk";
+import { walk } from "#std/fs";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { join } from "#veryfront/compat/path/index.ts";
-import { makeTempDir, mkdir, remove, stat, writeTextFile } from "#veryfront/testing/deno-compat.ts";
+import {
+  makeTempDir,
+  mkdir,
+  readTextFile,
+  remove,
+  stat,
+  writeTextFile,
+} from "#veryfront/testing/deno-compat.ts";
 import { stop } from "veryfront/extensions/bundler";
-import { buildProduction } from "#veryfront/build/production-build/index.ts";
 import { runtime } from "#veryfront/platform/adapters/registry.ts";
 import { generatePreloadLinks } from "#veryfront/build/bundler/code-splitter/index.ts";
 import { runCodeSplitting } from "#veryfront/build/production-build/build/code-splitter-orchestrator.ts";
@@ -46,33 +52,14 @@ describe("build/production-build/build/code-splitter-orchestrator", () => {
         }));
         const result = await runCodeSplitting(projectDir, outputDir, routes, true, false);
         assertEquals(Object.keys(result.manifest!.routes), ["/index"]);
-        for await (const entry of Deno.readDir(join(outputDir, "_veryfront/chunks"))) {
-          if (!entry.isFile) continue;
-          const code = await Deno.readTextFile(join(outputDir, "_veryfront/chunks", entry.name));
+        const chunks = join(outputDir, "_veryfront/chunks");
+        for await (const entry of walk(chunks, { includeDirs: false })) {
+          const content = await readTextFile(entry.path);
           for (let i = 1; i < files.length; i++) {
-            assertEquals(code.includes(`PAGE_OUTPUT_${i}`), false);
+            assertEquals(content.includes(`PAGE_OUTPUT_${i}`), false, entry.path);
           }
         }
-        const dist = join(projectDir, "site");
-        const stats = await buildProduction({
-          projectDir,
-          outputDir: dist,
-          enableCompression: false,
-        });
-        assertEquals(stats.ssgPaths, ["/"]);
-        for await (const entry of walk(dist, { includeDirs: false })) {
-          const content = await Deno.readTextFile(entry.path);
-          for (let i = 1; i < files.length; i++) {
-            assertEquals(content.includes(`PAGE_OUTPUT_${i}`), false, entry.name);
-          }
-        }
-        const published = await Deno.readTextFile(join(dist, "_veryfront/manifest.json")) +
-          await Deno.readTextFile(join(dist, "sw.js"));
-        const html = await Deno.readTextFile(join(dist, "index.html"));
-        assertEquals(html.includes('rel="modulepreload" href="/_veryfront/chunks/index.js"'), true);
         for (const route of routes.slice(1)) {
-          assertEquals(published.includes(route.slug), false);
-          assertEquals(html.includes(route.slug), false);
           assertEquals(generatePreloadLinks(result.manifest!, route.path), "");
         }
       } finally {
