@@ -266,7 +266,7 @@ export class VeryfrontRouter {
     const sameRoute = this.pathnameOf(url) === this.pathnameOf(this.currentPath);
 
     this.requestedAddress = this.addressOf(url);
-    this.requestEvent = globalThis.event;
+    this.requestEvent = (globalThis as { event?: Event }).event;
     this.showedStoredPage = false;
     this.navigationHandlers.saveScrollPosition(this.currentPath);
     this.options.onStart?.(url);

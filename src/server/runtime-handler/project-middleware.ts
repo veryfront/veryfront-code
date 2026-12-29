@@ -282,6 +282,11 @@ export class ProjectMiddlewareRuntime {
     next: NextStep,
     ask: AskMiddleware,
   ): Promise<Response | undefined> {
+    // The browser loads the document anyway, and middleware should only run for that.
+    const name = new URL(pageUrl).pathname.slice(1);
+    if (isPageDataRequest(request.url) && await opensAsDocument(ctx, name, request)) {
+      return refusePageData(request.method);
+    }
     const isNormalized = isUrlNormalizationEnabled(ctx.config);
     const homeUrl = getIndexHomeUrl(request.url);
     const namesHome = isRscRequest(request.url) ? isHomeComponentIndex : isHomePageIndex;
@@ -300,7 +305,7 @@ export class ProjectMiddlewareRuntime {
     return findPage(ctx, new URL(pageUrl).pathname.slice(1), request.signal);
   }
 
-  /** Middleware runs for the requested address, or for the page's own if the project says so. */
+  /** Middleware runs for the requested address, or for the page whose data is requested. */
   async #askMiddleware(
     ctx: HandlerContext,
     request: Request,
@@ -309,30 +314,33 @@ export class ProjectMiddlewareRuntime {
   ): Promise<Response | undefined> {
     const pageUrl = getRequestedPageUrl(request.url);
     const isPageData = isPageDataRequest(request.url);
-    if (isPageData && !isAtPageAddress(request)) return sendToPageAddress(request.method);
-    if (isPageData || pageUrl !== undefined) {
-      // The visitor hasn't opened the page yet, and middleware may do more than answer.
-      if (request.headers.get("x-veryfront-prefetch") === "1") {
-        return refusePageData(request.method);
-      }
-      if (pageUrl !== undefined && await this.#hasPage(ctx, request, pageUrl)) {
-        // The browser loads the document anyway, and middleware should only run for that.
-        const name = new URL(pageUrl).pathname.slice(1);
-        if (isPageData && await opensAsDocument(ctx, name, request)) {
-          return refusePageData(request.method);
-        }
-        return await this.#askForPageData(ctx, request, pageUrl, next, ask);
-      }
-      // Without a page there is no data, and the browser loads the address instead.
-      if (isPageData) return refusePageData(request.method);
+    if (!isPageData && pageUrl === undefined) {
+      return await this.#askForAddress(ctx, request, next, ask);
     }
-    const openPage = pageUrl === undefined ? next : async () => {
+    if (isPageData && !isAtPageAddress(request)) return sendToPageAddress(request.method);
+    // The visitor hasn't opened the page yet, and middleware may do more than answer.
+    if (request.headers.get("x-veryfront-prefetch") === "1") return refusePageData(request.method);
+    if (pageUrl !== undefined && await this.#hasPage(ctx, request, pageUrl)) {
+      return await this.#askForPageData(ctx, request, pageUrl, next, ask);
+    }
+    // Without a page there is no data, and the browser loads the address instead.
+    if (isPageData) return refusePageData(request.method);
+    const openPage = async () => {
       const response = await next();
       return response === undefined || response.status >= 400
         ? response
         : refusePageData(request.method);
     };
+    return await this.#askForAddress(ctx, request, openPage, ask);
+  }
 
+  /** Middleware runs for the requested address, or for the page's own if the project says so. */
+  async #askForAddress(
+    ctx: HandlerContext,
+    request: Request,
+    openPage: NextStep,
+    ask: AskMiddleware,
+  ): Promise<Response | undefined> {
     const isNormalized = isUrlNormalizationEnabled(ctx.config);
     if (!isNormalized) return await ask(undefined, openPage);
     let pageLocation: string | null | undefined;

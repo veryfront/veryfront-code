@@ -876,7 +876,11 @@ export function createVeryfrontHandler(
       await configPromise;
     });
 
-  const handleRequest = async (req: Request): Promise<Response> => {
+  const handler = async (incoming: Request): Promise<Response> => {
+    // First, before any header read: project code sharing this isolate may
+    // have replaced Headers.prototype methods, and every later read on a
+    // request that still carries run credentials would expose them.
+    const req = sealIngressCredentials(incoming);
     // Read here when the server is limited to assigned projects: project code can
     // change the headers, and every value derived from them, from the next call on.
     const requested = projectAssignment && {
@@ -1563,20 +1567,18 @@ export function createVeryfrontHandler(
     });
   };
 
-  const handler = async (incoming: Request): Promise<Response> => {
-    // First, before any header read: project code sharing this isolate may
-    // have replaced Headers.prototype methods, and every later read on a
-    // request that still carries run credentials would expose them.
+  const pageDataHandler = async (incoming: Request): Promise<Response> => {
+    // Before any header read, as in the handler itself.
     const sealed = sealIngressCredentials(incoming);
     // A separate project server reads the address itself.
     const request = opts.hostedHttp ? sealed : readPageDataRequest(sealed);
-    const response = await handleRequest(request);
+    const response = await handler(request);
     return request === sealed ? response : keepOutOfCaches(response);
   };
 
-  handler.ready = readyPromise;
+  pageDataHandler.ready = readyPromise;
   let closing: Promise<void> | undefined;
-  handler.close = () =>
+  pageDataHandler.close = () =>
     closing ??= (async () => {
       const results = await Promise.allSettled([
         ...(managedAgents ? [Promise.resolve().then(() => managedAgents.close())] : []),
@@ -1588,7 +1590,7 @@ export function createVeryfrontHandler(
       if (failures.length) throw new AggregateError(failures, "Runtime broker retirement failed");
     })();
 
-  return handler;
+  return pageDataHandler;
 }
 
 // Re-export types and utilities for backward compatibility

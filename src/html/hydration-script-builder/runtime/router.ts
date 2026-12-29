@@ -361,6 +361,16 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
   /** Data of the shown page for in-page links that were clicked before the server said so. */
   const anchorPageData = new Map<string, PageDataPayload>();
 
+  function keepAnchorPageData(state: unknown): void {
+    const { pageData } = (state ?? {}) as { pageData?: PageDataPayload };
+    if (!pageData) return;
+    if (anchorPageData.size >= MAX_CACHE_SIZE) {
+      const oldest = anchorPageData.keys().next().value;
+      if (oldest) anchorPageData.delete(oldest);
+    }
+    anchorPageData.set(window.location.href, pageData);
+  }
+
   function buildEndpoint(path: string, origin: string): string {
     return (isPageAddressUsed ? buildPageAddressEndpoint : buildPageDataEndpoint)(path, origin);
   }
@@ -428,7 +438,8 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
     const response = await fetchWithRetry(endpoint, {
       headers,
       signal,
-    }, options.prefetch ? 0 : MAX_RETRIES);
+      // Every try would run middleware again, and the browser can still load the page.
+    }, options.prefetch || usesPageAddress ? 0 : MAX_RETRIES);
     if (!usesPageAddress && isSentToPageAddress(response)) {
       isPageAddressUsed = true;
       if (!options.prefetch) throw new SentToPageAddressError();
@@ -1351,8 +1362,7 @@ export function createRouterRuntime(deps: RouterRuntimeDeps): RouterRuntime {
       target.scrollIntoView({ behavior: "smooth" });
       const { state } = window.history;
       window.history.pushState(isPageAddressUsed ? state : null, "", href);
-      const { pageData } = (state ?? {}) as { pageData?: PageDataPayload };
-      if (pageData) anchorPageData.set(window.location.href, pageData);
+      keepAnchorPageData(state);
       return;
     }
 

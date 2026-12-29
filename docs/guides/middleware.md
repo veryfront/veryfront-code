@@ -272,6 +272,7 @@ When a visitor clicks a link, the browser can request the page's data instead of
 - In that case middleware runs twice for one click, so a link that works only once should end with a redirect.
 - If a page can only be loaded as a document, for example because its layout runs on the server or because a new version was released since the last click, the browser does that right away, and middleware runs once.
 - If a page's data can't be loaded, for example because `getServerData` throws or finds nothing, the browser loads the page instead, and middleware runs again. A link that works only once then shows the answer for a used link instead of the page's own error.
+- A link to a page that this tab opened in the last five minutes can show the data that the browser kept. The browser then asks the server for new data in the background, at most every 30 seconds, and the next click uses the answer.
 - Going back in the same tab opens a page with the data that the browser kept, without asking middleware. If the browser no longer has that data, middleware is asked again, so a link that works only once can then be used up.
 - In a project built with `veryfront build`, a link with a hash to the page already shown only scrolls, without asking middleware. A link with another path or query asks middleware as usual.
 - Middleware that changes the body of a response should check its `content-type` first, because page data is JSON.

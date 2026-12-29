@@ -339,6 +339,6 @@ describe("redirect that adds the slash", () => {
     const request = new Request(`${SITE}/_veryfront/page-data/old.json`, { headers });
     const redirect = Response.redirect(`${SITE}/new`);
     const answer = toPageDataAnswer(redirect, false, request, `${SITE}/old`);
-    assertEquals((await answer?.json()).dependencyPinningCacheKey, "on:abc");
+    assertEquals((await answer?.json())?.dependencyPinningCacheKey, "on:abc");
   });
 });

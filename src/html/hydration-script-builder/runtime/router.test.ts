@@ -80,6 +80,8 @@ interface HarnessOptions {
    * then appear in `fetchCalls` and `fetchImpl` as the address of their data.
    */
   hasMiddleware?: boolean;
+  /** Runs the pause before a request is repeated, which the harness leaves out otherwise. */
+  repeatsRequests?: boolean;
   routerRuntimeExportsNavigationStore?: boolean;
 }
 
@@ -358,7 +360,8 @@ function createRouterHarness(options: HarnessOptions = {}): RouterHarness {
     // Timers are stubbed out so no navigation leaves a live timer behind, the
     // same way the old `new Function` harness did. Only work for "right after this" runs.
     setTimeout: (callback: () => void, delay?: number) => {
-      if (delay === 0) queueMicrotask(callback);
+      const isPause = options.repeatsRequests === true && (delay === 500 || delay === 1000);
+      if (delay === 0 || isPause) queueMicrotask(callback);
       return 0;
     },
     clearTimeout: () => {},
@@ -765,6 +768,35 @@ describe("hydration-script-builder/runtime/router", () => {
     assertEquals(count, 2);
     assertEquals(harness.historyCalls, []);
   });
+
+  for (
+    const { hasMiddleware, tries } of [
+      { hasMiddleware: false, tries: 3 },
+      { hasMiddleware: true, tries: 1 },
+    ]
+  ) {
+    it(`sends ${tries} requests for data that fails, middleware: ${hasMiddleware}`, async () => {
+      const harness = createRouterHarness({
+        hasMiddleware,
+        repeatsRequests: true,
+        fetchImpl: () =>
+          Promise.resolve({
+            ok: false,
+            status: 500,
+            headers: { get: () => null },
+            json: () => Promise.resolve({}),
+          }),
+      });
+      harness.window.__veryfrontHydrationComplete?.();
+      if (hasMiddleware) await learnAboutMiddleware(harness);
+      void harness.runtime.navigateSPA("/guide");
+      for (let step = 0; step < 120; step++) await Promise.resolve();
+      const requests = Array(tries).fill("/_veryfront/page-data/guide.json");
+      assertEquals(harness.fetchCalls.map((call) => call.url), requests);
+      const { href } = harness.window.location;
+      assertEquals(new URL(href, "https://veryfront.test").pathname, "/guide");
+    });
+  }
 
   it("names a page without its query when going back", async () => {
     const harness = createRouterHarness({ hasMiddleware: true, pathname: "/list", search: "?q=1" });
@@ -1999,6 +2031,26 @@ describe("hydration-script-builder/runtime/router", () => {
         await learnAboutMiddleware(harness);
         await harness.listeners.popstate?.[0]?.({ state } as unknown as RuntimeEvent);
         assertEquals([harness.fetchCalls.length, harness.router.params.id], [0, "kept"]);
+      }
+    });
+
+    it("asks for the page when going back to one of many hash links without middleware", async () => {
+      for (const search of ["?n=0", "?n=59"]) {
+        const harness = createRouterHarness({ pathname: "/guide" });
+        harness.window.__veryfrontHydrationComplete?.();
+        const section = makeElement("section");
+        section.id = "details";
+        harness.document.head.appendChild(section);
+        for (let count = 0; count < 60; count++) {
+          Object.assign(harness.window.location, { search: `?n=${count}` });
+          harness.window.history.state = { pageData: { pagePath: "page", params: { id: "old" } } };
+          clickLink(harness, makeLink("#details"));
+          assertEquals(harness.window.history.state, null);
+        }
+        Object.assign(harness.window.location, { search: search });
+        await harness.listeners.popstate?.[0]?.({ state: null } as unknown as RuntimeEvent);
+        const requests = harness.fetchCalls.map((call) => call.url);
+        assertEquals([requests, harness.router.params], [["/_veryfront/page-data/guide.json"], {}]);
       }
     });
 
