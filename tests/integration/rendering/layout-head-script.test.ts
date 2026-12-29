@@ -85,10 +85,11 @@ describe("the head of a layout that also runs in the browser", () => {
     assertEquals(counts(), [2, 0]);
   });
 
-  async function hydrate(tree: React.ReactNode): Promise<void> {
+  async function hydrate(tree: React.ReactNode, html = ""): Promise<void> {
     root.unmount();
     const { hydrateRoot } = await import("react-dom/client");
     const container = dom.window.document.createElement("div");
+    container.innerHTML = html;
     root = hydrateRoot(container, tree);
     await new Promise((done) => dom.window.setTimeout(done, 50));
   }
@@ -104,6 +105,26 @@ describe("the head of a layout that also runs in the browser", () => {
   it("keeps a title that only the server wrote", async () => {
     await hydrate(TAGS);
     assertEquals(dom.window.document.title, "Page");
+    assertEquals(dom.window.document.querySelectorAll("[itemprop]").length, 0);
+  });
+
+  it("keeps the page's title when the layout's tags arrive late", async () => {
+    let show = () => {};
+    const ready = new Promise<void>((resolve) => show = resolve);
+    const Late = React.lazy(async () => {
+      await ready;
+      return { default: () => React.createElement(React.Fragment, null, TAGS) };
+    });
+    await hydrate([
+      React.createElement("meta", { key: "early", name: "early" }),
+      React.createElement(React.Suspense, { key: "late" }, React.createElement(Late)),
+    ], "<!--$--><!--/$-->");
+    assertEquals(dom.window.document.title, "Page");
+
+    show();
+    await new Promise((done) => dom.window.setTimeout(done, 50));
+    assertEquals(dom.window.document.title, "Page");
+    assertEquals(counts(), [2, 2]);
     assertEquals(dom.window.document.querySelectorAll("[itemprop]").length, 0);
   });
 

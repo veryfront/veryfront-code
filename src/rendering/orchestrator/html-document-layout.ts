@@ -261,8 +261,9 @@ export function findOverriddenLayoutTags(
  * A layout that also runs in the browser adds its head tags again there. This
  * removes the server's copy of each while React starts the page, and keeps the
  * page's title before the layout's. React would write the layout's title into
- * the first title it finds, except into one with an itemprop attribute. A tag
- * that React uses always stays. When React adds a layout tag whose value the
+ * the first title it finds, except into one with an itemprop attribute, so the
+ * page's title has one until React has rendered the layout's. A tag that React
+ * uses always stays. When React adds a layout tag whose value the
  * page replaced, React's tag takes the page's value and the server's copy
  * goes, so the page's value still wins and appears once. When an inner
  * layout's tag replaced it, React adds that one too, so React's copy of the
@@ -305,6 +306,7 @@ export function buildLayoutHeadScript(
     var started=false;
     records.forEach(function(r){r.addedNodes.forEach(function(node){started=isStart(node)||started;added(node)})});
     if(!started&&!own.some(usedByReact))return;
+    if(layoutTitle!==null&&![].some.call(head.querySelectorAll("title"),function(e){return usedByReact(e)&&e.text===layoutTitle}))return;
     if(title)title.removeAttribute("itemprop");
     observer.disconnect();
   }).observe(head,{childList:true});
