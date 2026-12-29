@@ -1,4 +1,5 @@
 // @veryfront-test runtime-guarded-deno
+import { denoAdapter } from "#veryfront/platform/adapters/deno.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { recordDefaultImports } from "#veryfront/config/import-map-provenance.ts";
 import { validateHTTPImports } from "./http-validator.ts";
@@ -704,6 +705,7 @@ const adapter: RuntimeAdapter = {
   },
   fs: {
     readFile: fs.readTextFile.bind(fs),
+    readFileBytesWithinLimit: denoAdapter.fs.readFileBytesWithinLimit!.bind(denoAdapter.fs),
     writeFile: fs.writeTextFile.bind(fs),
     exists: fs.exists.bind(fs),
     async *readDir(path: string) {

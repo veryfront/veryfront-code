@@ -19,6 +19,7 @@ import {
 import {
   buildDenoSuiteCommandArgs,
   buildDenoSuiteProcessEnv,
+  createDenoFailureDetector,
   DENO_SUITE_PROFILES,
   handleDenoSuiteStatus,
   LOOPBACK_ALLOW_NET,
@@ -751,6 +752,28 @@ describe("suite planning parity", () => {
     });
 
     assertEquals(JSON.parse(formatSuitePlan(plan)), plan);
+  });
+});
+
+describe("integration batch shutdown", () => {
+  it("recognizes split ANSI results without treating logged failures as verdicts", () => {
+    const failed = createDenoFailureDetector();
+    const chunk = (text: string) => failed(new TextEncoder().encode(text));
+    assert(!chunk("------- output -------\nrender ... FAILED (1ms)\n"));
+    assert(!chunk("----- output end -----\nrender ... ok (1ms)\n"));
+    assert(
+      !chunk(
+        "./render.test.ts => Concurrent Renders ... different pages ... \x1b[31mFAI",
+      ),
+    );
+    assert(chunk("LED\x1b[0m \x1b[38;5;245m(21s)\x1b[0m\n"));
+  });
+
+  it("recognizes failures after an output end marker joined to partial text", () => {
+    const failed = createDenoFailureDetector();
+    const chunk = (text: string) => failed(new TextEncoder().encode(text));
+    assert(!chunk("------- output -------\npartial----- output end -----\n"));
+    assert(chunk("render ... FAILED (1ms)\n"));
   });
 });
 

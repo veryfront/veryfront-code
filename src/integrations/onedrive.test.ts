@@ -57,6 +57,7 @@ describe("OneDrive folder and workbook coverage", () => {
     }
     for (
       const name of [
+        "copy_item",
         "move_item",
         "rename_item",
         "update_range",
@@ -168,6 +169,21 @@ describe("OneDrive folder and workbook coverage", () => {
         assertEquals(new Headers(init.headers).get("workbook-session-id"), "session");
       });
     }
+  });
+  it("copies to a destination folder without enabling conflict replacement", async () => {
+    await request("copy_item", {
+      itemId: "source/file",
+      parentReference: { id: "folder", driveId: "drive" },
+      name: "Copy.xlsx",
+    }, (url, init) => {
+      assertEquals(url.pathname, "/v1.0/me/drive/items/source%2Ffile/copy");
+      assertEquals(url.search, "");
+      assertEquals(init.method, "POST");
+      assertEquals(JSON.parse(String(init.body)), {
+        parentReference: { id: "folder", driveId: "drive" },
+        name: "Copy.xlsx",
+      });
+    }, 202);
   });
   it("moves and renames without changing unrelated metadata", async () => {
     await request(

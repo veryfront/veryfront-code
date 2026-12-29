@@ -496,6 +496,7 @@ describe("schedule command", () => {
 
   const detail = {
     ...stored,
+    next_run_at: "2026-12-29T08:00:00.000Z",
     name: "Weekday digest",
     cron: "0 9 * * 1-5",
     timezone: "Europe/Berlin",
@@ -520,8 +521,45 @@ describe("schedule command", () => {
       `Runtime target: environment ${projectId}`,
       "Concurrency: Forbid",
       "Health: healthy",
+      "Status: active",
+      "Next run: 2026-12-29T08:00:00.000Z",
     ]);
   });
+
+  it("shows a paused schedule with no next run", async () => {
+    const result = await statusCommand("get", [{
+      ...detail,
+      status: "paused",
+      next_run_at: null,
+    }], { id: scheduleId });
+    assertEquals(result.output, [
+      `Weekday digest (${scheduleId})`,
+      "Cron: 0 9 * * 1-5",
+      "Timezone: Europe/Berlin",
+      "Runtime target: main_branch",
+      "Concurrency: Forbid",
+      "Health: healthy",
+      "Status: paused",
+      "Next run: none",
+    ]);
+  });
+
+  for (const status of ["active", "paused"] as const) {
+    it(`preserves the original ${status} schedule in JSON output`, async () => {
+      const schedule = {
+        ...detail,
+        status,
+        next_run_at: status === "paused" ? null : detail.next_run_at,
+        extra: { retained: true },
+      };
+      const result = await statusCommand("get", [schedule], { id: scheduleId, json: true });
+      assertEquals(result.output.map((line) => JSON.parse(line)), [{
+        success: true,
+        command: "schedule",
+        data: schedule,
+      }]);
+    });
+  }
 
   it("shows a preview branch and sanitizes terminal output for a stored UUID", async () => {
     const id = "abcd1234-3333-4333-8333-333333333333";
@@ -581,10 +619,22 @@ describe("schedule command", () => {
 
   it("rejects malformed or mismatched schedule details", async () => {
     for (
-      const response of [null, new Response("{"), { ...detail, id: projectId }, {
-        ...detail,
-        health_status: null,
-      }]
+      const response of [
+        null,
+        new Response("{"),
+        { ...detail, id: projectId },
+        {
+          ...detail,
+          health_status: null,
+        },
+        { ...detail, status: undefined },
+        { ...detail, status: 42 },
+        {
+          ...detail,
+          next_run_at: undefined,
+        },
+        { ...detail, next_run_at: 42 },
+      ]
     ) {
       await assertRejects(
         () => statusCommand("get", [response], { id: scheduleId }),
