@@ -2,6 +2,7 @@ import { parseExecutorDataEvent } from "./streaming/executor-data-schema.ts";
 import { readStructuredAgentOutput } from "./output-schema.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import {
+  assert,
   assertEquals,
   assertExists,
   assertRejects,
@@ -24,6 +25,7 @@ import type { BaseAgentResponse } from "./types.ts";
 import { agentRegistry } from "./composition/index.ts";
 import { agent } from "./factory.ts";
 import { resolveAgentOutputSchema } from "./output-schema.ts";
+import { UncompilableOutputSchemaValidationError } from "#veryfront/schemas/validation-errors.ts";
 
 const getTemperatureSchema = defineSchema((v) => v.object({ city: v.string(), tempC: v.number() }));
 
@@ -138,22 +140,53 @@ describe("agent output schema", () => {
       );
     });
 
-    it("reports a raw JSON Schema that no validator can compile as unenforced (#2108)", async () => {
-      reset();
-      const { compileJsonSchema: _unsupported, ...legacyAdapter } = createZodAdapter();
-      register<SchemaValidator>("SchemaValidator", legacyAdapter);
-      try {
-        const resolved = resolveAgentOutputSchema(
-          { type: "object", properties: { headline: { type: "string" } }, required: ["headline"] },
-          "news",
-        );
-        assertEquals(resolved?.enforcement, "schema_uncompilable");
-        assertEquals(await resolved!.parseOutput('{"headline":42}'), { headline: 42 });
-      } finally {
+    for (const compiler of ["missing", "throws"] as const) {
+      it(`fails closed when the raw output schema compiler ${compiler} (#2112)`, () => {
         reset();
-        register<SchemaValidator>("SchemaValidator", createZodAdapter());
-      }
-    });
+        const { compileJsonSchema: _unsupported, ...legacyAdapter } = createZodAdapter();
+        register<SchemaValidator>("SchemaValidator", {
+          ...legacyAdapter,
+          ...(compiler === "throws"
+            ? {
+              compileJsonSchema() {
+                throw new Error("unsupported schema");
+              },
+            }
+            : {}),
+        });
+        try {
+          const error = assertThrows(() =>
+            resolveAgentOutputSchema(
+              {
+                type: "object",
+                properties: { headline: { type: "string" } },
+                required: ["headline"],
+              },
+              "news",
+            ), UncompilableOutputSchemaValidationError);
+          assert(error instanceof UncompilableOutputSchemaValidationError);
+          assertEquals(error.code, "OUTPUT_VALIDATION_FAILED");
+          assertEquals(error.detail, {
+            reason: "schema_uncompilable",
+            errors: [],
+          });
+          if (compiler === "throws") {
+            assert(error.cause instanceof Error);
+            assertEquals(
+              error.cause.message,
+              "The registered SchemaValidator failed to compile JSON Schema",
+            );
+            assert(error.cause.cause instanceof Error);
+            assertEquals(error.cause.cause.message, "unsupported schema");
+          } else {
+            assertStringIncludes(error.message, "no JSON Schema compiler");
+          }
+        } finally {
+          reset();
+          register<SchemaValidator>("SchemaValidator", createZodAdapter());
+        }
+      });
+    }
 
     it("reports compiled raw and contract schemas as enforced (#2108)", () => {
       assertEquals(
@@ -178,6 +211,35 @@ describe("agent output schema", () => {
       );
     });
   });
+
+  for (const method of ["generate", "stream"] as const) {
+    it(`rejects ${method} before calling a model without a raw schema compiler`, async () => {
+      reset();
+      const { compileJsonSchema: _unsupported, ...legacyAdapter } = createZodAdapter();
+      register<SchemaValidator>("SchemaValidator", legacyAdapter);
+      try {
+        const calls: ModelRuntimeCallOptions[] = [];
+        const model = createRecordingModel('{"headline":42}', calls);
+        const news = agent({
+          id: `uncompilable-${method}`,
+          system: "Report a headline.",
+          outputSchema: { type: "object", properties: { headline: { type: "string" } } },
+          resolveModelTransport: () => Promise.resolve({ model }),
+        });
+        const error = await assertRejects(() => news[method]({ input: "Headline?" }));
+        assert(error instanceof UncompilableOutputSchemaValidationError);
+        assertEquals(error.code, "OUTPUT_VALIDATION_FAILED");
+        assertEquals(error.detail, {
+          reason: "schema_uncompilable",
+          errors: [],
+        });
+        assertEquals(calls, []);
+      } finally {
+        reset();
+        register<SchemaValidator>("SchemaValidator", createZodAdapter());
+      }
+    });
+  }
 
   describe("generate", () => {
     it("should map the configured schema onto the model request", async () => {

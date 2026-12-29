@@ -3151,6 +3151,13 @@ testSuite("WorkerPool - log context", () => {
     return entries.filter((entry) => entry.message === message).map((entry) => entry.project_id);
   }
 
+  it("keeps aggregate lifecycle messages outside the initiating project", async () => {
+    const { pool } = inRequestOf("alpha", () => createControlledPool());
+    await inRequestOf("beta", () => pool.shutdown());
+    assertEquals(projectsOf("Worker pool sized"), [undefined]);
+    assertEquals(projectsOf("Worker pool shut down"), [undefined]);
+  });
+
   it("logs a worker's checks and end under the project it was started for", async () => {
     const { pool, workers } = inRequestOf("alpha", () => createControlledPool());
     inRequestOf("alpha", () => pool.getOrCreateWorker("worker-alpha", []));
@@ -3224,6 +3231,7 @@ testSuite("WorkerPool - log context", () => {
   });
 
   it("runs its timers outside every request", async () => {
+    using time = new FakeTime();
     const contexts: Record<string, unknown[]> = { memory: [], health: [] };
     const health = Promise.withResolvers<void>();
     const memory = Promise.withResolvers<void>();
@@ -3248,6 +3256,7 @@ testSuite("WorkerPool - log context", () => {
       return controlled;
     });
     try {
+      await time.tickAsync(10);
       await Promise.all([health.promise, memory.promise]);
     } finally {
       await pool.shutdown();

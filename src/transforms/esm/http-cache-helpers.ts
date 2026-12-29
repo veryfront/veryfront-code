@@ -812,8 +812,19 @@ function normalizeEsmShUrlWithSearchParams(
   const externals = existing ? stringSplit(existing, ",") : [];
   if (!arrayIncludesValue(externals, "react")) {
     arrayPush(externals, "react");
-    setURLSearchParam(searchParams, "external", arrayJoin(externals, ","));
   }
+  // React DOM is also a shared renderer peer. If esm.sh tries to bundle it
+  // inside a third-party package (notably react-router 7's DOM entry), it can
+  // emit a throwing MODULE_NOT_FOUND stub instead of an import we can link.
+  // Never externalize the peer from its own package graph.
+  const isReactPeer = testRegExp(
+    /^\/(?:stable\/|v\d+\/)?react(?:-dom)?(?:@[^/]+)?(?:\/|$)/,
+    getURLPathname(url),
+  );
+  if (!isReactPeer && !arrayIncludesValue(externals, "react-dom")) {
+    arrayPush(externals, "react-dom");
+  }
+  setURLSearchParam(searchParams, "external", arrayJoin(externals, ","));
 }
 
 export function normalizeEsmShUrl(url: URL): void {

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { assertEquals, assertExists } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
@@ -27,6 +28,28 @@ function watch(fetcher: typeof fetch, stopped: () => void, requestTimeoutMs = 50
 }
 
 describe("project run cancellation observer", () => {
+  it("keeps polling when project code replaces the ambient context lookup", async () => {
+    const pending = Promise.withResolvers<Response>();
+    const original = AsyncLocalStorage.prototype.getStore;
+    let calls = 0;
+    let stops = 0;
+    const dispose = watch(async () => {
+      calls++;
+      return calls === 1 ? await pending.promise : Response.json({ stop_requested: true });
+    }, () => stops++);
+    try {
+      AsyncLocalStorage.prototype.getStore = () => {
+        throw new Error("project replaced getStore");
+      };
+      pending.resolve(Response.json({ stop_requested: false }));
+      await until(() => stops === 1);
+      assertEquals(calls, 2);
+    } finally {
+      AsyncLocalStorage.prototype.getStore = original;
+      dispose();
+    }
+  });
+
   it("reads only a bounded expiry hint and rejects absent or malformed JWT expiry", () => {
     const token = (payload: unknown) => `header.${btoa(JSON.stringify(payload))}.signature`;
     assertEquals(readRunStopObserverExpiry(token({ exp: 123 })), 123_000);

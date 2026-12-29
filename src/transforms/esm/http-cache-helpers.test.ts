@@ -684,7 +684,7 @@ describe("transforms/esm/http-cache-helpers", () => {
       assertEquals(getEffectiveHttpCacheRequest(effective.url, options).url, effective.url);
       assertEquals(new URL(normalizeHttpUrl(raw)).searchParams.get("external"), "react,react-dom");
       const explicit = getEffectiveHttpCacheRequest(`${raw}&bundle=false`, options);
-      assertEquals(new URL(explicit.url).searchParams.get("external"), "react");
+      assertEquals(new URL(explicit.url).searchParams.get("external"), "react,react-dom");
     });
 
     it("preserves explicit build modes and resolved library artifacts", () => {

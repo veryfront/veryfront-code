@@ -8,6 +8,7 @@
  * confirmed one for use while lookups fail.
  */
 
+import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 import { getErrorMessage } from "#veryfront/errors";
 import { unrefTimer } from "#veryfront/platform/compat/process.ts";
 import { isErrorAcrossRealms } from "#veryfront/platform/compat/error-introspection.ts";
@@ -55,15 +56,19 @@ interface CacheEntry {
   readonly reusableUntil: number;
 }
 
-interface LookupResult {
+interface ServerTarget {
   readonly targetUrl: string | null;
+  readonly shortId?: string;
+}
+
+interface LookupResult extends ServerTarget {
   /** True when a server is assigned but is not running yet. */
   readonly assignedNotRunning: boolean;
 }
 
 interface PendingLookup {
   readonly controller: AbortController;
-  readonly promise: Promise<string | null>;
+  readonly promise: Promise<ServerTarget>;
 }
 
 export interface ServerResolverOptions {
@@ -260,7 +265,7 @@ function parseTargetUrl(value: unknown): LookupResult {
     throw new TypeError("Dedicated server API returned an invalid hostname");
   }
   return status.toLowerCase() === "running"
-    ? { targetUrl: target.origin, assignedNotRunning: false }
+    ? { targetUrl: target.origin, shortId, assignedNotRunning: false }
     : { targetUrl: null, assignedNotRunning: true };
 }
 
@@ -420,7 +425,9 @@ export class ServerResolver {
         60_000,
         Math.max(1_000, this.cacheTtlMs),
       );
-      this.cleanupTimer = setInterval(() => this.cleanup(), cleanupInterval);
+      this.cleanupTimer = runOutsideRequests(() =>
+        setInterval(() => this.cleanup(), cleanupInterval)
+      );
       unrefTimer(this.cleanupTimer);
     }
   }
@@ -428,25 +435,26 @@ export class ServerResolver {
   async resolve(environmentId: string | undefined): Promise<string | null> {
     this.assertOpen();
     if (environmentId === undefined) return null;
+    return (await this.lookup(environmentId)).targetUrl;
+  }
+
+  /** Keep the server identity and origin from the same strict assignment lookup. */
+  async resolveFrameworkAssignment(environmentId: string) {
+    this.assertOpen();
+    if (this.usesCache()) throw new DedicatedServerLookupUnavailable();
+    const { targetUrl, shortId } = await this.lookup(environmentId);
+    if (targetUrl === null) return null;
+    if (!shortId) throw new DedicatedServerLookupUnavailable();
+    return { targetUrl, shortId };
+  }
+
+  private async lookup(environmentId: string): Promise<ServerTarget> {
     if (!isCanonicalOpaqueProjectIdentifier(environmentId)) {
       throw new TypeError("Dedicated server environment ID is invalid");
     }
 
-    // Strict routing observes the current assignment on every new request.
-    // A cached positive target could outlive a server deletion or reassignment.
-    if (this.usesCache()) {
-      const cached = this.cache.get(environmentId);
-      if (cached) {
-        if (this.readClock() < cached.expiresAt) {
-          this.cache.delete(environmentId);
-          this.cache.set(environmentId, cached);
-          if (cached.refused) throw new DedicatedServerLookupUnavailable();
-          return cached.targetUrl;
-        }
-        // An expired assignment stays: a failed lookup may still need it.
-        if (!this.cacheAssignments) this.cache.delete(environmentId);
-      }
-    }
+    const cached = this.cachedTarget(environmentId);
+    if (cached) return cached;
 
     const existing = this.pending.get(environmentId);
     if (existing) return await existing.promise;
@@ -460,8 +468,8 @@ export class ServerResolver {
           { maxInflight: this.maxInflight },
         );
       }
-      if (this.requireAssignment) return this.lastConfirmedTarget(environmentId);
-      return null;
+      if (this.requireAssignment) return { targetUrl: this.lastConfirmedTarget(environmentId) };
+      return { targetUrl: null };
     }
 
     const controller = new AbortController();
@@ -521,18 +529,18 @@ export class ServerResolver {
     environmentId: string,
     controller: AbortController,
     generation: number,
-  ): Promise<string | null> {
+  ): Promise<ServerTarget> {
     try {
       const result = await this.fetchServer(environmentId, controller);
       if (this.closed || generation !== this.generation) {
         if (this.requireAssignment) throw new DedicatedServerLookupUnavailable();
-        return null;
+        return { targetUrl: null };
       }
       const current = this.isCurrentLookup(environmentId, controller);
       // "No server" read before an invalidation may be out of date: ask again.
       if (this.cacheAssignments && !current && result.targetUrl === null) {
         this.pendingControllers.delete(controller);
-        return await this.resolve(environmentId);
+        return await this.lookup(environmentId);
       }
       if (this.usesCache() && current) {
         this.remember(
@@ -541,11 +549,11 @@ export class ServerResolver {
           result.assignedNotRunning ? this.notRunningTtlMs() : this.cacheTtlMs,
         );
       }
-      return result.targetUrl;
+      return result;
     } catch (error) {
       if (this.closed || generation !== this.generation) {
         if (this.requireAssignment) throw new DedicatedServerLookupUnavailable();
-        return null;
+        return { targetUrl: null };
       }
       if (this.cacheAssignments) {
         const current = this.isCurrentLookup(environmentId, controller);
@@ -569,14 +577,14 @@ export class ServerResolver {
           error: getErrorMessage(error),
         });
         if (current) this.postponeLookup(environmentId);
-        return targetUrl;
+        return { targetUrl };
       }
       if (this.requireAssignment) throw new DedicatedServerLookupUnavailable();
       logger.warn("[ServerResolver] Transient error, using shared pool", {
         environmentId,
         error: getErrorMessage(error),
       });
-      return null;
+      return { targetUrl: null };
     }
   }
 
@@ -686,6 +694,22 @@ export class ServerResolver {
         { cause: error },
       );
     }
+  }
+
+  private cachedTarget(environmentId: string): ServerTarget | undefined {
+    // Strict routing rechecks assignments because a server can be reassigned.
+    if (!this.usesCache()) return undefined;
+    const cached = this.cache.get(environmentId);
+    if (!cached) return undefined;
+    if (this.readClock() >= cached.expiresAt) {
+      // Retain expired assignments for use if the next lookup fails.
+      if (!this.cacheAssignments) this.cache.delete(environmentId);
+      return undefined;
+    }
+    this.cache.delete(environmentId);
+    this.cache.set(environmentId, cached);
+    if (cached.refused) throw new DedicatedServerLookupUnavailable();
+    return { targetUrl: cached.targetUrl };
   }
 
   private usesCache(): boolean {

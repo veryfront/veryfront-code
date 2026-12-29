@@ -33,7 +33,27 @@ function parsePools(value: string): Map<string, string> {
   return pools;
 }
 
-/** Only the host supplies origins. A deployment selects one by its immutable profile. */
+interface DedicatedAssignment {
+  shortId: string;
+  targetUrl: string;
+}
+
+function dedicatedOrigin({ shortId, targetUrl }: DedicatedAssignment, digest: string): string {
+  // Ordinary allocations use ten-digit uint32 IDs. Reserved installations
+  // have a separate admission protocol and cannot use this endpoint.
+  const namespace = `veryfront-server-${shortId}`;
+  if (
+    !/^[1-9]\d{9}$/.test(shortId) || Number(shortId) > 4_294_967_295 ||
+    targetUrl !== `http://${namespace}.${namespace}.svc.cluster.local`
+  ) throw new FrameworkPoolUnavailable();
+
+  // Match the Operator's Service label, including all leading zeroes. Only
+  // replicas verified for this profile can receive traffic through it.
+  const name = BigInt("0x" + digest.slice(7)).toString(36).padStart(50, "0");
+  return `http://fw-${name}.${namespace}.svc.cluster.local`;
+}
+
+/** The host supplies the qualified profiles and their shared origins. */
 export function createFrameworkPools(
   value: string | undefined,
   mode: DedicatedRoutingMode,
@@ -49,19 +69,17 @@ export function createFrameworkPools(
     enabled: !!pools,
     async resolve(
       context: Pick<ProxyContext, "frameworkProfileDigest" | "releaseId" | "environmentId">,
-      lookupAssignment: (environmentId: string) => Promise<string | null>,
+      lookupAssignment: (environmentId: string) => Promise<DedicatedAssignment | null>,
     ): Promise<string | undefined> {
       const { frameworkProfileDigest, environmentId, releaseId } = context;
       if (frameworkProfileDigest === undefined) return undefined;
       const origin = pools?.get(frameworkProfileDigest);
       if (!origin || !environmentId || !releaseId) throw new FrameworkPoolUnavailable();
-      // The assignment API does not yet attest a dedicated server's profile.
       // Only a confirmed absence admits this release to a shared pool.
       const assigned = await lookupAssignment(environmentId).catch(() => {
         throw new FrameworkPoolUnavailable();
       });
-      if (assigned !== null) throw new FrameworkPoolUnavailable();
-      return origin;
+      return assigned === null ? origin : dedicatedOrigin(assigned, frameworkProfileDigest);
     },
   };
 }
