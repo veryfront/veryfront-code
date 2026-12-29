@@ -5,25 +5,31 @@ import { createSuccessEnvelope, isJsonMode, outputJson } from "../../shared/json
 import { suggestCommand } from "../../shared/suggest.ts";
 import {
   type EnvironmentListDependencies,
+  type EnvironmentRenameDependencies,
   type EnvironmentTokenDependencies,
   listEnvironments,
   listEnvironmentVariables,
   mintEnvironmentAccessToken,
   parseEnvironmentListArgs,
+  parseEnvironmentRenameArgs,
   parseEnvironmentTokenArgs,
   parseEnvironmentVariablesArgs,
+  renameEnvironment,
 } from "./command.ts";
 import { ENV_SUBCOMMANDS } from "./subcommands.ts";
 
 export async function handleEnvCommand(
   args: ParsedArgs,
-  dependencies: EnvironmentTokenDependencies & EnvironmentListDependencies = {},
+  dependencies:
+    & EnvironmentTokenDependencies
+    & EnvironmentListDependencies
+    & EnvironmentRenameDependencies = {},
 ): Promise<void> {
   const subcommand = args._[1];
   if (typeof subcommand !== "string" || subcommand.length === 0) {
     throw INVALID_ARGUMENT.create({
       detail:
-        "Environment subcommand is required. Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name>",
+        "Environment subcommand is required. Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env rename <name> <new-name>",
     });
   }
   if (!ENV_SUBCOMMANDS.some((command) => command === subcommand)) {
@@ -31,8 +37,26 @@ export async function handleEnvCommand(
     throw INVALID_ARGUMENT.create({
       detail: `Unknown env subcommand: ${subcommand}. ` +
         (suggestion ? `Did you mean ${suggestion}? ` : "") +
-        "Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name>",
+        "Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env rename <name> <new-name>",
     });
+  }
+
+  if (subcommand === "rename") {
+    if (args._.length !== 4) {
+      throw INVALID_ARGUMENT.create({ detail: "Usage: veryfront env rename <name> <new-name>" });
+    }
+    const options = parseArgsOrThrow(parseEnvironmentRenameArgs, "env rename", args);
+    const environment = await renameEnvironment(options, dependencies);
+    if (isJsonMode()) {
+      await outputJson(createSuccessEnvelope("env", { environment }));
+      return;
+    }
+    console.log(
+      `Renamed environment ${JSON.stringify(options.environment)} to ${
+        JSON.stringify(environment.name)
+      } (${environment.id}).`,
+    );
+    return;
   }
 
   if (subcommand === "list") {
