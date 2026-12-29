@@ -43,4 +43,17 @@ describe("snippetText", () => {
       "Day Bin\nTue Green",
     );
   });
+
+  it("keeps pipes outside a table, and code exactly as written", () => {
+    assertEquals(snippetText("Run `cat file | sort`."), "Run cat file | sort.");
+    assertEquals(snippetText("Use a || b when either will do"), "Use a || b when either will do");
+    assertEquals(snippetText("Call `__init__` and `a**b`"), "Call __init__ and a**b");
+  });
+
+  it("keeps a fenced block's lines as written, without its fences", () => {
+    assertEquals(
+      snippetText("Steps:\n```sh\n# stop the boiler\n- not a list\n```\nDone."),
+      "Steps:\n# stop the boiler\n- not a list\nDone.",
+    );
+  });
 });
