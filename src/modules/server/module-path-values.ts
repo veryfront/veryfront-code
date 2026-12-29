@@ -1235,15 +1235,21 @@ export class CodeValues {
     else if (CHANGING_METHODS.has(method) || /^__define[GS]etter__$/.test(method)) {
       this.#changeValue(object);
     } else if (method === "call" || method === "apply") {
-      // `Array.prototype.push.call(list, …)` and `Object.assign.apply(null, [target, …])`
-      if (isMember(object) && CHANGING_METHODS.has(readKey(object, "property"))) {
-        this.#changeValue(values[0]);
-      }
-      if (this.#isPatchingMethod(object)) {
-        const [target] = method === "call" ? [values[1]] : children(values[1], "elements");
-        this.#changeValue(target);
-      }
+      this.#findChangesOfBorrowed(object, method, values);
     } else if (method === ANY && this.#isList(object)) this.#changeValue(object);
+  }
+
+  /** `Array.prototype.push.call(list, …)` and `Object.assign.apply(null, [target, …])` */
+  #findChangesOfBorrowed(
+    borrowed: ASTNode | undefined,
+    method: "call" | "apply",
+    values: readonly (ASTNode | undefined)[],
+  ): void {
+    if (isMember(borrowed) && CHANGING_METHODS.has(readKey(borrowed, "property"))) {
+      this.#changeValue(values[0]);
+    }
+    if (!this.#isPatchingMethod(borrowed)) return;
+    this.#changeValue(method === "call" ? values[1] : children(values[1], "elements")[0]);
   }
 
   /** Whether an expression is a method such as `Object.defineProperty`, also under another name. */
