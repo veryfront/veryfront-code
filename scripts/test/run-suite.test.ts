@@ -1,3 +1,6 @@
+import integrationDurations from "./integration-durations.json" with {
+  type: "json",
+};
 import { walk } from "#std/fs/walk";
 import {
   assert,
@@ -571,6 +574,29 @@ describe("suite planning parity", () => {
       assertEquals(sorted(files), original[offset]!.files);
       assertEquals(new Set(files).size, files.length);
     }
+  });
+
+  it("balances current integration measurements within one minute", async () => {
+    const plans = await Promise.all(
+      [1, 2, 3].map((index) => planIntegrationShard({ index, total: 3 })),
+    );
+    const durations: Readonly<Record<string, number>> = integrationDurations;
+    const shards = plans.map((profiles) =>
+      profiles.flatMap((plan) => plan.files)
+    );
+    const files = shards.flat();
+    const measured = files.filter((file) => file in durations);
+    assert(
+      measured.length / files.length >= 0.95,
+      "Refresh integration timing coverage",
+    );
+    const loads = shards.map((paths) =>
+      paths.reduce((sum, path) => sum + (durations[path] ?? 1), 0)
+    );
+    assert(
+      Math.max(...loads) - Math.min(...loads) <= 60,
+      JSON.stringify(loads),
+    );
   });
 
   it("uses locale-independent ordinal ordering for shard membership", () => {

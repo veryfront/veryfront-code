@@ -371,8 +371,9 @@ export function medianDuration(
 
 /**
  * Allocate both integration profiles together, preserving their execution flags.
- * Estimates are the longest reported test group per file in merge-queue run
- * 37187330681 (2026-10-04), rounded to seconds; sub-second/new files use one.
+ * Estimates sum top-level test times per file in successful merge-queue run
+ * 52425181388 (2026-12-29); sub-second/new files use one second. Refresh with
+ * scripts/test/integration-durations.ts and all three successful shard logs.
  */
 export async function planIntegrationShard(
   shard: SuiteShard,
