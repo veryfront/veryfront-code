@@ -53,7 +53,10 @@ import {
   replaceMatches,
   structuralPathLabel,
 } from "./path-redaction.ts";
-import { rewriteImportMetaLocations } from "./source-capability-analyzer.ts";
+import {
+  rewriteImportMetaLocations,
+  type SourceParseOptions,
+} from "./source-capability-analyzer.ts";
 import {
   type LocalWorkerSpecifier,
   restrictedRuntimeModuleReason,
@@ -1873,6 +1876,42 @@ function createDataModuleEntrySource(moduleSpecifier: string): string {
   ].join("\n");
 }
 
+/**
+ * An analyzer that does not refuse a computed `import()`, and records that it
+ * saw one. Only a data build uses it, and only together with
+ * {@linkcode assertKeptCodeHasNoComputedImport} on the bundle.
+ */
+function deferComputedImports(
+  analyze: SourceAnalyzer,
+  seen: { computedImport: boolean },
+): SourceAnalyzer {
+  const deferring = async (source: string, options: SourceParseOptions) => {
+    const analysis = await analyze(source, options);
+    if (analysis === null || !analysis.hasUnconstrainedDynamicImport) return analysis;
+    seen.computedImport = true;
+    return { ...analysis, hasUnconstrainedDynamicImport: false };
+  };
+  return Object.assign(deferring, { locateImportMeta: analyze.locateImportMeta });
+}
+
+/**
+ * The data module's bundle holds only what its data functions use. A computed
+ * `import()` that survives into it runs on the server, and is refused exactly
+ * as in an API route.
+ */
+async function assertKeptCodeHasNoComputedImport(
+  bundle: string,
+  analyze: SourceAnalyzer,
+): Promise<void> {
+  if (!(await analyze(bundle, {}))?.hasUnconstrainedDynamicImport) return;
+  throw createApiImportRejection(
+    "[API] handler build failed: unconstrained dynamic import cannot be allow-listed statically. " +
+      "A computed import() that getServerData, getStaticData or code they call reach runs on " +
+      "the server. Write the path as a string literal there, or move the import() into code " +
+      "that only runs in the browser.",
+  );
+}
+
 const DATA_DEFERRED_NAMESPACE = "vf-data-deferred";
 
 /** Namespaces that hold project source, whose imports a data build may defer. */
@@ -2586,7 +2625,7 @@ function buildTranspiledModuleSourceUncached(options: {
   const {
     projectDir,
     adapter,
-    analyze,
+    analyze: strictAnalyze,
     config,
     resolvedDecoratorOptions,
     allowHostTypeScriptConfigReads,
@@ -2596,6 +2635,14 @@ function buildTranspiledModuleSourceUncached(options: {
     renderStylesheets = [],
     renderDependencies,
   } = options;
+  // A data build reads every file its entry reaches before the bundler drops
+  // the code the data functions do not use. A computed `import()` in a
+  // component that only runs in the browser is dropped with it, so it is
+  // judged on what the bundle keeps (below), not on the file.
+  const deferred = { computedImport: false };
+  const analyze = inertComponentImports
+    ? deferComputedImports(strictAnalyze, deferred)
+    : strictAnalyze;
   const acceptVariableKeys = options.acceptVariableKeys === true;
   if (acceptVariableKeys && frameworkLinkage !== "worker") {
     throw new TypeError("A module for a process of its project cannot be loaded by the server");
@@ -2958,6 +3005,7 @@ function buildTranspiledModuleSourceUncached(options: {
       logger.debug(`built handler ${projectModuleLabel(resolvedPath, projectDir)}`);
       const js = result.outputFiles?.[0]?.text ?? "export {}";
       logger.debug(`transpiled size ${js.length} bytes`);
+      if (deferred.computedImport) await assertKeptCodeHasNoComputedImport(js, strictAnalyze);
       if (workerRender) assertRenderedExports(js);
       // A compiled binary loads the installed files of a package instead.
       if (workerRender && !compiledBinary) await assertRegistryPackages(js, userDeps);
