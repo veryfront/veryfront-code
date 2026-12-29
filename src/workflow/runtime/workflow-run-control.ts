@@ -1,3 +1,4 @@
+import { captureRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import { logger as baseLogger } from "#veryfront/utils";
 import {
   ensureError,
@@ -905,7 +906,7 @@ export async function executeWorkflowRunControl(
       });
     }
 
-    heartbeatIntervalId = setInterval(() => {
+    heartbeatIntervalId = captureRequestContext()(setInterval.bind(undefined, () => {
       if (heartbeatPromise) return;
 
       heartbeatPromise = (async () => {
@@ -984,7 +985,7 @@ export async function executeWorkflowRunControl(
           heartbeatPromise = undefined;
         }
       })();
-    }, heartbeatInterval);
+    }, heartbeatInterval));
 
     const updatedRun = await backend.getRun(runId);
     if (updatedRun) await input.onStart?.(updatedRun);

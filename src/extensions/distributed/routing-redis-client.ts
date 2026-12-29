@@ -1,3 +1,4 @@
+import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 /** Single-owner Redis transport for routing invalidation, with bounded startup and offline refusal. */
 export interface RoutingRedisClient {
   readonly isReady?: boolean;
@@ -117,7 +118,7 @@ export function createRoutingRedisClient(
     }
     retiring.clear();
     restoring = true;
-    resetTimer = setTimeout(() => {
+    resetTimer = runOutsideRequests(setTimeout.bind(undefined, () => {
       resetTimer = undefined;
       if (stopped) return;
       try {
@@ -130,7 +131,7 @@ export function createRoutingRedisClient(
       } catch {
         stop();
       }
-    }, 1_000);
+    }, 1_000));
   };
   const boundedRetirement = async (owner: number, operation: Promise<unknown>) => {
     let timer: ReturnType<typeof setTimeout> | undefined;

@@ -1,3 +1,4 @@
+import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 /**
  * In-Memory Token Cache - single-instance deployments.
  */
@@ -78,7 +79,7 @@ export class MemoryCache implements TokenCache {
       MAX_CLEANUP_INTERVAL,
     );
     if (interval > 0) {
-      this.cleanupTimer = setInterval(() => this.cleanup(), interval);
+      this.cleanupTimer = runOutsideRequests(() => setInterval(() => this.cleanup(), interval));
     }
   }
 

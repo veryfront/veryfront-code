@@ -1,3 +1,4 @@
+import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 /**
  * Event-loop stall detector.
  *
@@ -59,7 +60,7 @@ export interface EventLoopStallDetector {
 }
 
 function defaultSchedule(tick: () => void, intervalMs: number): () => void {
-  const handle = setInterval(tick, intervalMs);
+  const handle = runOutsideRequests(() => setInterval(tick, intervalMs));
   unrefTimer(handle);
   return () => clearInterval(handle);
 }

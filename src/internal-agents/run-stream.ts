@@ -1,3 +1,4 @@
+import { captureRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import { createRecoveryStreamBarrier } from "#veryfront/runtime/recovery-stream-barrier.ts";
 import { decodeNativeText } from "./native-recovery-text.ts";
 import { captureHostedKnowledgeRevocation } from "#veryfront/knowledge/verified-hosted-knowledge-context.ts";
@@ -2458,9 +2459,11 @@ export async function createRuntimeAgentStreamResponse(
                 void cancelReaderOnce(error);
               });
             };
-            heartbeatTimer = setInterval(
-              enqueueHeartbeatIfAttached,
-              INTERNAL_AGENT_RUNTIME_HEARTBEAT_INTERVAL_MS,
+            heartbeatTimer = captureRequestContext()(() =>
+              setInterval(
+                enqueueHeartbeatIfAttached,
+                INTERNAL_AGENT_RUNTIME_HEARTBEAT_INTERVAL_MS,
+              )
             );
 
             while (true) {

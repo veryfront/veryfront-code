@@ -1,3 +1,4 @@
+import { captureRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import {
   agUiSseEventTypes,
   type AgUiSseProgressSnapshot as EvalProgressSnapshot,
@@ -333,15 +334,17 @@ function createLiveEvalProgressReporter(input: {
   log: (message: string) => void;
 }): LiveEvalProgressReporter {
   let latestProgress = createInitialProgressSnapshot();
-  const progressTimer = setInterval(() => {
-    input.log(
-      buildProgressLine({
-        caseId: input.caseId,
-        startedAt: input.startedAt,
-        progress: latestProgress,
-      }),
-    );
-  }, input.intervalMs);
+  const progressTimer = captureRequestContext()(() =>
+    setInterval(() => {
+      input.log(
+        buildProgressLine({
+          caseId: input.caseId,
+          startedAt: input.startedAt,
+          progress: latestProgress,
+        }),
+      );
+    }, input.intervalMs)
+  );
   maybeUnrefTimer(progressTimer);
 
   return {

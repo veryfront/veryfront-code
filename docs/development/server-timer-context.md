@@ -1,0 +1,30 @@
+# Server timer context
+
+A timer inherits the logger context active when it is scheduled. A shared timer
+started by a request can therefore attribute later work to that request's project.
+Choose an owner when adding `setInterval` or `setTimeout` in `src/` or `extensions/`.
+
+Use `runOutsideRequests(() => setInterval(...))` for shared maintenance. This
+includes worker pool maintenance and aggregate lifecycle messages, JSX artifact
+maintenance, process metrics, cache eviction, routing refresh, retention sweeps,
+and backend maintenance and polling loops. Their log lines belong to no request.
+
+Use `captureRequestContext()(() => setTimeout(...))` for a request or project
+operation. This includes slow-request diagnostics, project connections, stream
+heartbeats, render leases, trace exporter retirement, and run retries. Capture at
+the point that owns the operation, before handing it to shared scheduling code.
+
+The check parses server source, including bound timer aliases. Browser entrypoints,
+React components, generated bundles, test files and testing helpers are excluded.
+Timer text embedded in a browser script string is not a server timer.
+
+`scripts/lint/timer-context-exceptions.json` lists existing bounded waits explicitly.
+Each entry includes its file, exact call and reason: an awaited yield, deadline,
+cancellation or bounded retry belongs to its caller and does not start shared
+maintenance. Dedicated child process liveness timers have no host request context.
+Exceptions match call text and multiplicity, so a changed callback or another copy
+requires a new choice. Prefer an explicit context boundary for new timers.
+
+Run `deno task lint:timer-context`. CI's lint task runs both the repository audit
+and its negative fixtures. Keep the exception inventory narrow when retiring or
+changing a timer.

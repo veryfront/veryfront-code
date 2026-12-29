@@ -1,3 +1,4 @@
+import { captureRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import { dynamicImport } from "../dynamic-import.ts";
 import {
   addAbortSignalListenerOnce,
@@ -632,26 +633,28 @@ function createExitedCaptureRelease(
       if (cleared || intervalId !== undefined) return;
       seenChunks = budget.chunksReceived;
       if (!processGroupHasMembers(pid)) onGroupEmpty();
-      intervalId = setInterval(() => {
-        if (processGroupHasMembers(pid)) {
-          restartChecks();
-          return;
-        }
-        onGroupEmpty();
-        // A chain of immediates can keep Deno running even the confirmation
-        // timers without polling the pipes. Such a turn is not idle. Check
-        // before scheduling our own immediate so we don't count it as work.
-        if (
-          budget.chunksReceived !== seenChunks ||
-          getNodeCompatibilityProcess()?.getActiveResourcesInfo?.().includes("Immediate")
-        ) {
-          restartChecks();
-          return;
-        }
-        idleChecks += 1;
-        if (idleChecks < 2 || cancelDrainConfirmation !== undefined) return;
-        confirmDrainedThenRelease();
-      }, EXITED_CAPTURE_CHECK_MS);
+      intervalId = captureRequestContext()(() =>
+        setInterval(() => {
+          if (processGroupHasMembers(pid)) {
+            restartChecks();
+            return;
+          }
+          onGroupEmpty();
+          // A chain of immediates can keep Deno running even the confirmation
+          // timers without polling the pipes. Such a turn is not idle. Check
+          // before scheduling our own immediate so we don't count it as work.
+          if (
+            budget.chunksReceived !== seenChunks ||
+            getNodeCompatibilityProcess()?.getActiveResourcesInfo?.().includes("Immediate")
+          ) {
+            restartChecks();
+            return;
+          }
+          idleChecks += 1;
+          if (idleChecks < 2 || cancelDrainConfirmation !== undefined) return;
+          confirmDrainedThenRelease();
+        }, EXITED_CAPTURE_CHECK_MS)
+      );
     },
     clear,
   };

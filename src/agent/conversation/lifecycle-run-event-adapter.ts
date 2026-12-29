@@ -1,3 +1,4 @@
+import { captureRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import type { StreamLifecycleFrame } from "#veryfront/agent/streaming/lifecycle/index.ts";
 import {
   buildNativeRunEventFrame,
@@ -65,7 +66,7 @@ export function createLifecycleRunEventAdapter(input: {
       const handle = setTimer(callback, flushDelayMs);
       return () => clearTimer(handle);
     }
-    const handle = globalThis.setTimeout(callback, flushDelayMs);
+    const handle = captureRequestContext()(() => globalThis.setTimeout(callback, flushDelayMs));
     return () => globalThis.clearTimeout(handle);
   };
 

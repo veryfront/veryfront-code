@@ -1,3 +1,4 @@
+import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 import type { ProjectTraceConfigResult } from "#veryfront/server/project-env/telemetry-config.ts";
 import { runProjectHttpTracing } from "#veryfront/observability/tracing/project-http-tracing.ts";
 import { getProjectTraceProvider } from "#veryfront/observability/tracing/project-trace-scope.ts";
@@ -254,10 +255,12 @@ export function createHostedHttpBroker(options: HostedHttpBrokerOptions) {
     if (stopped || retries.has(key.generationId)) return;
     retries.set(
       key.generationId,
-      setTimeout(() => {
-        retries.delete(key.generationId);
-        retire(key, Math.min(retryDelayMs * 2, MAX_RETIREMENT_RETRY_MS));
-      }, retryDelayMs),
+      runOutsideRequests(() =>
+        setTimeout(() => {
+          retries.delete(key.generationId);
+          retire(key, Math.min(retryDelayMs * 2, MAX_RETIREMENT_RETRY_MS));
+        }, retryDelayMs)
+      ),
     );
   }
 

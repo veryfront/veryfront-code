@@ -1,3 +1,4 @@
+import { captureRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import { unrefTimer } from "#veryfront/compat/process.ts";
 
 export interface SingleflightOptions {
@@ -263,16 +264,18 @@ export class Singleflight<T> {
     void promise.then(cleanup, cleanup);
 
     if (options.staleAfterMs !== undefined) {
-      createdEntry.staleTimer = setTimeout(() => {
-        if (this.inflight.get(key) !== createdEntry) return;
-        this.inflight.delete(key);
-        try {
-          options.onStaleEvicted?.();
-        } catch {
-          // Observers are diagnostic only; an observer failure must not escape
-          // the timer task or interfere with singleflight state cleanup.
-        }
-      }, options.staleAfterMs);
+      createdEntry.staleTimer = captureRequestContext()(() =>
+        setTimeout(() => {
+          if (this.inflight.get(key) !== createdEntry) return;
+          this.inflight.delete(key);
+          try {
+            options.onStaleEvicted?.();
+          } catch {
+            // Observers are diagnostic only; an observer failure must not escape
+            // the timer task or interfere with singleflight state cleanup.
+          }
+        }, options.staleAfterMs)
+      );
       unrefTimer(createdEntry.staleTimer);
     }
 

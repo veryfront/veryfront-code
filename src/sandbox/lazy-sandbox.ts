@@ -1,3 +1,4 @@
+import { captureRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import {
   assertSandboxFilesWritten,
   assertSandboxRuntimeFilesWritten,
@@ -913,20 +914,22 @@ export class LazySandbox {
       return;
     }
 
-    this.heartbeatTimer = setInterval(() => {
-      void this.heartbeat().then(() => {
-        this.heartbeatFailureCount = 0;
-      }).catch((error) => {
-        this.heartbeatFailureCount++;
-        if (this.heartbeatFailureCount >= LazySandbox.HEARTBEAT_WARN_AFTER_FAILURES) {
-          logger.warn(
-            `[sandbox] Heartbeat has failed ${this.heartbeatFailureCount} consecutive time(s); ` +
-              "sandbox may have been reclaimed. Next operation will attempt to reprovision.",
-            error,
-          );
-        }
-      });
-    }, this.heartbeatIntervalMs);
+    this.heartbeatTimer = captureRequestContext()(() =>
+      setInterval(() => {
+        void this.heartbeat().then(() => {
+          this.heartbeatFailureCount = 0;
+        }).catch((error) => {
+          this.heartbeatFailureCount++;
+          if (this.heartbeatFailureCount >= LazySandbox.HEARTBEAT_WARN_AFTER_FAILURES) {
+            logger.warn(
+              `[sandbox] Heartbeat has failed ${this.heartbeatFailureCount} consecutive time(s); ` +
+                "sandbox may have been reclaimed. Next operation will attempt to reprovision.",
+              error,
+            );
+          }
+        });
+      }, this.heartbeatIntervalMs)
+    );
   }
 
   private canReplaceMissingSession(session: Partial<SandboxSessionRecord>): boolean {

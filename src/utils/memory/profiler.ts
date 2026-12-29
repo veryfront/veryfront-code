@@ -1,3 +1,4 @@
+import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 /**************************
  * Memory Profiler
  *
@@ -479,59 +480,61 @@ export function startMemoryMonitoring(
   pendingRapidHeapGrowth = rapidGrowthState.pending;
   let recycleState: MemoryRecycleState = { consecutiveSamples: 0, notified: false };
 
-  memoryCheckInterval = setInterval(() => {
-    const snapshot = getMemorySnapshot();
-    const { heap } = snapshot;
-    const monitoringContext = getMemoryMonitoringLogContext(snapshot);
+  memoryCheckInterval = runOutsideRequests(() =>
+    setInterval(() => {
+      const snapshot = getMemorySnapshot();
+      const { heap } = snapshot;
+      const monitoringContext = getMemoryMonitoringLogContext(snapshot);
 
-    if (options.recycle?.enabled && options.onRecycle && heap.rss !== undefined) {
-      const evaluation = getMemoryRecycleEvaluation(heap.rss, options.recycle, recycleState);
-      recycleState = evaluation.state;
-      if (evaluation.shouldNotify) {
-        const event: MemoryRecycleEvent = {
-          rssMB: heap.rss,
-          rssThresholdMB: options.recycle.rssThresholdMB,
-          consecutiveSamples: recycleState.consecutiveSamples,
-        };
-        logger.warn("RSS recycle threshold reached", event);
-        void Promise.resolve()
-          .then(() => options.onRecycle?.(event))
-          .catch((error) => logger.warn("Memory recycle callback failed", { error }));
+      if (options.recycle?.enabled && options.onRecycle && heap.rss !== undefined) {
+        const evaluation = getMemoryRecycleEvaluation(heap.rss, options.recycle, recycleState);
+        recycleState = evaluation.state;
+        if (evaluation.shouldNotify) {
+          const event: MemoryRecycleEvent = {
+            rssMB: heap.rss,
+            rssThresholdMB: options.recycle.rssThresholdMB,
+            consecutiveSamples: recycleState.consecutiveSamples,
+          };
+          logger.warn("RSS recycle threshold reached", event);
+          void Promise.resolve()
+            .then(() => options.onRecycle?.(event))
+            .catch((error) => logger.warn("Memory recycle callback failed", { error }));
+        }
       }
-    }
 
-    logger.info("Memory status", monitoringContext);
+      logger.info("Memory status", monitoringContext);
 
-    const thresholdPercent = heapGrowthWarningThreshold * 100;
-    if (heap.heapUsedPercent > thresholdPercent) {
-      logger.warn("HIGH MEMORY USAGE", {
-        heapUsedPercent: heap.heapUsedPercent,
-        threshold: thresholdPercent,
-        topCaches: monitoringContext.topCaches,
-        caches: snapshot.caches.map((c) => `${c.name}: ${c.entries}`).join(", "),
+      const thresholdPercent = heapGrowthWarningThreshold * 100;
+      if (heap.heapUsedPercent > thresholdPercent) {
+        logger.warn("HIGH MEMORY USAGE", {
+          heapUsedPercent: heap.heapUsedPercent,
+          threshold: thresholdPercent,
+          topCaches: monitoringContext.topCaches,
+          caches: snapshot.caches.map((c) => `${c.name}: ${c.entries}`).join(", "),
+        });
+      }
+
+      const rapidGrowthEvaluation = getRapidHeapGrowthEvaluation({
+        previousHeapUsedMB: lastHeapUsed,
+        currentHeapUsedMB: heap.usedHeapSizeMB,
+        currentHeapUsedPercent: heap.heapUsedPercent,
+        pending: pendingRapidHeapGrowth,
+        thresholdMB: HEAP_RAPID_GROWTH_THRESHOLD_MB,
+        memoryPressureWarningThresholdPercent: thresholdPercent,
       });
-    }
+      pendingRapidHeapGrowth = rapidGrowthEvaluation.pending;
+      if (rapidGrowthEvaluation.shouldWarn) {
+        logger.warn("Rapid heap growth detected", {
+          growthMB: rapidGrowthEvaluation.growthMB,
+          observedGrowthMB: rapidGrowthEvaluation.observedGrowthMB,
+          intervalMs,
+          topCaches: monitoringContext.topCaches,
+        });
+      }
 
-    const rapidGrowthEvaluation = getRapidHeapGrowthEvaluation({
-      previousHeapUsedMB: lastHeapUsed,
-      currentHeapUsedMB: heap.usedHeapSizeMB,
-      currentHeapUsedPercent: heap.heapUsedPercent,
-      pending: pendingRapidHeapGrowth,
-      thresholdMB: HEAP_RAPID_GROWTH_THRESHOLD_MB,
-      memoryPressureWarningThresholdPercent: thresholdPercent,
-    });
-    pendingRapidHeapGrowth = rapidGrowthEvaluation.pending;
-    if (rapidGrowthEvaluation.shouldWarn) {
-      logger.warn("Rapid heap growth detected", {
-        growthMB: rapidGrowthEvaluation.growthMB,
-        observedGrowthMB: rapidGrowthEvaluation.observedGrowthMB,
-        intervalMs,
-        topCaches: monitoringContext.topCaches,
-      });
-    }
-
-    lastHeapUsed = heap.usedHeapSizeMB;
-  }, intervalMs);
+      lastHeapUsed = heap.usedHeapSizeMB;
+    }, intervalMs)
+  );
 }
 
 export function startConfiguredMemoryMonitoring(

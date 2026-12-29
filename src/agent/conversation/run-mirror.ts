@@ -1,3 +1,4 @@
+import { captureRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import { type ConversationRunEventQueueController } from "./durable.ts";
 import type { ConversationRunToolCallAdmissionStart } from "./durable-contracts.ts";
 import type { ConversationRunRuntimeObservation } from "#veryfront/runtime/runtime-observation-carrier.ts";
@@ -108,7 +109,7 @@ function scheduleMirrorTimer(input: {
   delayMs: number;
   onFire: () => void;
 }): ReturnType<typeof setTimeout> {
-  return setTimeout(input.onFire, input.delayMs);
+  return captureRequestContext()(() => setTimeout(input.onFire, input.delayMs));
 }
 
 async function waitForSharedFlush(operation: Promise<void>, signal: AbortSignal): Promise<void> {
@@ -132,10 +133,12 @@ async function waitForRetry(delayMs: number, signal: AbortSignal): Promise<void>
       signal.removeEventListener("abort", onAbort);
       reject(signal.reason);
     };
-    const timer = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
-      resolve();
-    }, delayMs);
+    const timer = captureRequestContext()(() =>
+      setTimeout(() => {
+        signal.removeEventListener("abort", onAbort);
+        resolve();
+      }, delayMs)
+    );
     signal.addEventListener("abort", onAbort, { once: true });
   });
 }

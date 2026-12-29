@@ -1,3 +1,4 @@
+import { captureRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import {
   HOSTED_DELEGATED_USER_LONG_RUNNING_TOOL_NAMES,
   HOSTED_DELEGATED_USER_TOOL_RUNNING_TIMEOUT_MS_BY_TOOL_NAME,
@@ -339,9 +340,11 @@ function createStreamBootstrapWatchdogKeepalive(input: {
   const intervalMs = resolveStreamBootstrapKeepaliveIntervalMs(input.intervalMs);
   const timeoutMs = resolveStreamBootstrapTimeoutMs(input.timeoutMs);
   const timeoutController = new AbortController();
-  const interval = setInterval(() => {
-    input.rootStreamWatchdog.keepAlive();
-  }, intervalMs);
+  const interval = captureRequestContext()(() =>
+    setInterval(() => {
+      input.rootStreamWatchdog.keepAlive();
+    }, intervalMs)
+  );
   const timeout = setTimeout(() => {
     timeoutController.abort(
       new DOMException(`Chat stream bootstrap timeout after ${timeoutMs}ms`, "AbortError"),

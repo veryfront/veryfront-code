@@ -1,3 +1,4 @@
+import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 /**
  * Cached JSX artifact lifecycle.
  *
@@ -502,9 +503,11 @@ function runLazyJsxArtifactHeartbeat(): Promise<void> {
 
 function ensureLazyJsxArtifactHeartbeat(): void {
   if (lazyJsxArtifactHeartbeat !== undefined) return;
-  lazyJsxArtifactHeartbeat = hostSetInterval(() => {
-    void runLazyJsxArtifactHeartbeat();
-  }, JSX_CACHE_MTIME_REFRESH_INTERVAL_MS);
+  lazyJsxArtifactHeartbeat = runOutsideRequests(() =>
+    hostSetInterval(() => {
+      void runLazyJsxArtifactHeartbeat();
+    }, JSX_CACHE_MTIME_REFRESH_INTERVAL_MS)
+  );
   unrefTimer(lazyJsxArtifactHeartbeat);
 }
 
@@ -722,9 +725,11 @@ async function retainJsxArtifactPaths(
     releaseLazyReservation(false);
     throw error;
   }
-  const heartbeat = hostSetInterval(
-    () => void primordialPromiseCatch(refreshAll(), () => undefined),
-    JSX_CACHE_MTIME_REFRESH_INTERVAL_MS,
+  const heartbeat = runOutsideRequests(() =>
+    hostSetInterval(
+      () => void primordialPromiseCatch(refreshAll(), () => undefined),
+      JSX_CACHE_MTIME_REFRESH_INTERVAL_MS,
+    )
   );
   unrefTimer(heartbeat);
 
@@ -1113,11 +1118,13 @@ async function withFilesystemLease<T>(
   await acquireOwnedLease();
 
   const heartbeat = localFs.utime
-    ? hostSetInterval(() => {
-      const now = new IntrinsicDate();
-      const refresh = localFs.utime?.(lockPath, now, now);
-      if (refresh) void primordialPromiseCatch(refresh, () => undefined);
-    }, JSX_ARTIFACT_LEASE_HEARTBEAT_MS)
+    ? runOutsideRequests(() =>
+      hostSetInterval(() => {
+        const now = new IntrinsicDate();
+        const refresh = localFs.utime?.(lockPath, now, now);
+        if (refresh) void primordialPromiseCatch(refresh, () => undefined);
+      }, JSX_ARTIFACT_LEASE_HEARTBEAT_MS)
+    )
     : undefined;
   if (heartbeat !== undefined) unrefTimer(heartbeat);
 
@@ -1729,10 +1736,12 @@ function pumpPersistedJsxCachePrunePromotions(): void {
     persistedJsxCachePrunePromotion = undefined;
     if (generation === jsxCachePruneGeneration) {
       setAdd(pendingJsxCachePrunePromotionDirectories, requestDirectory);
-      persistedJsxCachePrunePromotionRetry = hostSetTimeout(() => {
-        persistedJsxCachePrunePromotionRetry = undefined;
-        pumpPersistedJsxCachePrunePromotions();
-      }, JSX_CACHE_PRUNE_RETRY_SLACK_MS);
+      persistedJsxCachePrunePromotionRetry = runOutsideRequests(() =>
+        hostSetTimeout(() => {
+          persistedJsxCachePrunePromotionRetry = undefined;
+          pumpPersistedJsxCachePrunePromotions();
+        }, JSX_CACHE_PRUNE_RETRY_SLACK_MS)
+      );
       unrefTimer(persistedJsxCachePrunePromotionRetry);
       return;
     }
@@ -1761,7 +1770,7 @@ function requestPersistedJsxCachePrunePromotion(
     (activeJsxCachePrunePromotionDirectory === undefined ? 0 : 1);
   if (retainedRoots >= MAX_PENDING_JSX_CACHE_PRUNE_DIRECTORIES) return false;
   setAdd(pendingJsxCachePrunePromotionDirectories, requestDirectory);
-  pumpPersistedJsxCachePrunePromotions();
+  runOutsideRequests(pumpPersistedJsxCachePrunePromotions);
   return true;
 }
 
@@ -1796,10 +1805,12 @@ function pumpJsxCachePersistence(): void {
   void primordialPromiseFinally(pump, () => {
     jsxCachePersistencePump = undefined;
     if (mapSize(pendingJsxCachePersistence) === 0) return;
-    jsxCachePersistenceRetry = hostSetTimeout(() => {
-      jsxCachePersistenceRetry = undefined;
-      pumpJsxCachePersistence();
-    }, JSX_CACHE_PRUNE_RETRY_SLACK_MS);
+    jsxCachePersistenceRetry = runOutsideRequests(() =>
+      hostSetTimeout(() => {
+        jsxCachePersistenceRetry = undefined;
+        pumpJsxCachePersistence();
+      }, JSX_CACHE_PRUNE_RETRY_SLACK_MS)
+    );
     unrefTimer(jsxCachePersistenceRetry);
   });
 }
@@ -1838,7 +1849,7 @@ function queueJsxCachePrune(
       fireAtMs: mathMin(fireAtMs, pending?.fireAtMs ?? fireAtMs),
       requestDirectory,
     });
-    pumpJsxCachePersistence();
+    runOutsideRequests(pumpJsxCachePersistence);
     return;
   }
   mapSet(queuedJsxCachePrunes, pruneKey, {
@@ -1941,57 +1952,59 @@ function scheduleJsxCachePruneRetry(
     hostClearTimeout(latest[1].timer!);
     mapDelete(scheduledJsxCachePrunes, latest[0]);
   }
-  const timer = hostSetTimeout(() => {
-    const fired = mapGet(scheduledJsxCachePrunes, pruneKey);
-    if (fired?.timer !== timer) return;
-    // Keep the map entry as this pass's reserved timer slot. A follow-up that
-    // the pass schedules can then replace it even when every other slot is
-    // occupied, without overflowing to persistence and racing completion.
-    fired.timer = undefined;
-    const generation = jsxCachePruneGeneration;
-    // Two passes for one directory can overlap: this one holds the map entry
-    // with no timer, so a follow-up is free to arm the next one before this
-    // pass settles. Identity has to be per pass, or whichever settles first
-    // retires the other's bookkeeping and hides it from teardown.
-    const passId = nextJsxCachePrunePassId++;
-    const pass = (async () => {
-      try {
-        await revisitJsxCacheDirectory(esmCacheDir, requestDirectory, generation);
-        const followUp = mapGet(scheduledJsxCachePrunes, pruneKey);
-        if (
-          followUp?.timer === undefined &&
-          !mapHas(queuedJsxCachePrunes, pruneKey) &&
-          fired.persistedGeneration !== undefined
-        ) {
-          await retirePersistedJsxCachePruneRequest(
-            esmCacheDir,
-            fired.persistedGeneration,
-            requestDirectory,
-          );
+  const timer = runOutsideRequests(() =>
+    hostSetTimeout(() => {
+      const fired = mapGet(scheduledJsxCachePrunes, pruneKey);
+      if (fired?.timer !== timer) return;
+      // Keep the map entry as this pass's reserved timer slot. A follow-up that
+      // the pass schedules can then replace it even when every other slot is
+      // occupied, without overflowing to persistence and racing completion.
+      fired.timer = undefined;
+      const generation = jsxCachePruneGeneration;
+      // Two passes for one directory can overlap: this one holds the map entry
+      // with no timer, so a follow-up is free to arm the next one before this
+      // pass settles. Identity has to be per pass, or whichever settles first
+      // retires the other's bookkeeping and hides it from teardown.
+      const passId = nextJsxCachePrunePassId++;
+      const pass = (async () => {
+        try {
+          await revisitJsxCacheDirectory(esmCacheDir, requestDirectory, generation);
+          const followUp = mapGet(scheduledJsxCachePrunes, pruneKey);
+          if (
+            followUp?.timer === undefined &&
+            !mapHas(queuedJsxCachePrunes, pruneKey) &&
+            fired.persistedGeneration !== undefined
+          ) {
+            await retirePersistedJsxCachePruneRequest(
+              esmCacheDir,
+              fired.persistedGeneration,
+              requestDirectory,
+            );
+          }
+        } finally {
+          mapDelete(inFlightJsxCachePrunes, passId);
+          releaseInFlightJsxCachePruneKey(pruneKey);
+          // Only retire the reserved slot when it is still this pass's. A newer
+          // pass for the same directory owns its own entry, and dropping that
+          // would strand the timer it just armed.
+          if (
+            mapGet(scheduledJsxCachePrunes, pruneKey) === fired &&
+            fired.timer === undefined
+          ) {
+            mapDelete(scheduledJsxCachePrunes, pruneKey);
+          }
+          // Requesting a promotion arms the next timer, so it belongs to the
+          // generation this pass started in. After a cancellation it would hand
+          // the following test a timer it never scheduled.
+          if (generation === jsxCachePruneGeneration) {
+            requestPersistedJsxCachePrunePromotion(requestDirectory);
+          }
         }
-      } finally {
-        mapDelete(inFlightJsxCachePrunes, passId);
-        releaseInFlightJsxCachePruneKey(pruneKey);
-        // Only retire the reserved slot when it is still this pass's. A newer
-        // pass for the same directory owns its own entry, and dropping that
-        // would strand the timer it just armed.
-        if (
-          mapGet(scheduledJsxCachePrunes, pruneKey) === fired &&
-          fired.timer === undefined
-        ) {
-          mapDelete(scheduledJsxCachePrunes, pruneKey);
-        }
-        // Requesting a promotion arms the next timer, so it belongs to the
-        // generation this pass started in. After a cancellation it would hand
-        // the following test a timer it never scheduled.
-        if (generation === jsxCachePruneGeneration) {
-          requestPersistedJsxCachePrunePromotion(requestDirectory);
-        }
-      }
-    })();
-    mapSet(inFlightJsxCachePrunes, passId, pass);
-    retainInFlightJsxCachePruneKey(pruneKey);
-  }, delayMs);
+      })();
+      mapSet(inFlightJsxCachePrunes, passId, pass);
+      retainInFlightJsxCachePruneKey(pruneKey);
+    }, delayMs)
+  );
   unrefTimer(timer);
   mapSet(scheduledJsxCachePrunes, pruneKey, {
     esmCacheDir,

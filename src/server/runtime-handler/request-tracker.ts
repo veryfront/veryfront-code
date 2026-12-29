@@ -1,3 +1,7 @@
+import {
+  captureRequestContext,
+  runOutsideRequests,
+} from "#veryfront/utils/logger/request-context.ts";
 /**
  * In-flight request tracker for debugging stuck requests.
  *
@@ -6,7 +10,6 @@
  */
 
 import { serverLogger } from "#veryfront/utils";
-import { requestContextStore } from "#veryfront/utils/logger/request-context.ts";
 import { unrefTimer } from "#veryfront/compat/process.ts";
 import { isLightweightPath, isWebSocketPath } from "./request-utils.ts";
 import type { RequestProfileRecord } from "#veryfront/observability";
@@ -128,8 +131,8 @@ class RequestTracker {
     if (this.statusInterval) return;
 
     // The line is about the whole server, not about the request that starts the timer.
-    this.statusInterval = requestContextStore.exit(() =>
-      setInterval(() => this.logStatus(), STATUS_LOG_INTERVAL_MS)
+    this.statusInterval = runOutsideRequests(
+      setInterval.bind(undefined, () => this.logStatus(), STATUS_LOG_INTERVAL_MS),
     );
 
     // Global singleton status logging should not keep short-lived CLI processes alive.
@@ -202,7 +205,7 @@ class RequestTracker {
       !isWebSocketPath(path) &&
       !isLightweightPath(path)
     ) {
-      tracked.slowTimer = setTimeout(() => {
+      tracked.slowTimer = captureRequestContext()(setTimeout.bind(undefined, () => {
         const elapsedMs = Math.round(performance.now() - startTime);
         logger.warn("Slow request detected", {
           requestId,
@@ -213,19 +216,21 @@ class RequestTracker {
           inFlightCount: this.inFlight.size,
         });
 
-        tracked.verySlowTimer = setTimeout(() => {
-          const verySlowElapsedMs = Math.round(performance.now() - startTime);
-          logger.error("Very slow request - likely stuck", {
-            requestId,
-            projectSlug,
-            path,
-            method,
-            elapsedMs: verySlowElapsedMs,
-            inFlightCount: this.inFlight.size,
-          });
-        }, VERY_SLOW_REQUEST_THRESHOLD_MS - SLOW_REQUEST_THRESHOLD_MS);
+        tracked.verySlowTimer = captureRequestContext()(() =>
+          setTimeout(() => {
+            const verySlowElapsedMs = Math.round(performance.now() - startTime);
+            logger.error("Very slow request - likely stuck", {
+              requestId,
+              projectSlug,
+              path,
+              method,
+              elapsedMs: verySlowElapsedMs,
+              inFlightCount: this.inFlight.size,
+            });
+          }, VERY_SLOW_REQUEST_THRESHOLD_MS - SLOW_REQUEST_THRESHOLD_MS)
+        );
         if (tracked.verySlowTimer) unrefTimer(tracked.verySlowTimer);
-      }, SLOW_REQUEST_THRESHOLD_MS);
+      }, SLOW_REQUEST_THRESHOLD_MS));
       if (tracked.slowTimer) unrefTimer(tracked.slowTimer);
     }
 
@@ -387,7 +392,9 @@ class RequestTracker {
 
       const remainingMs = Math.max(0, timeoutMs - (Date.now() - startTime));
       await new Promise<void>((resolve) =>
-        setTimeout(resolve, Math.min(pollIntervalMs, remainingMs))
+        captureRequestContext()(
+          setTimeout.bind(undefined, resolve, Math.min(pollIntervalMs, remainingMs)),
+        )
       );
     }
 

@@ -1,3 +1,4 @@
+import { captureRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import { serverLogger } from "#veryfront/utils";
 import type { FileWatcherMetrics } from "./types.ts";
 
@@ -33,9 +34,11 @@ export class OptimizedFileWatcher {
       clearTimeout(this.debounceTimer);
     }
 
-    this.debounceTimer = setTimeout(() => {
-      void this.processChanges();
-    }, this.debounceMs);
+    this.debounceTimer = captureRequestContext()(() =>
+      setTimeout(() => {
+        void this.processChanges();
+      }, this.debounceMs)
+    );
   }
 
   private async processChanges(): Promise<void> {

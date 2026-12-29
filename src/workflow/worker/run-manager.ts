@@ -1,3 +1,4 @@
+import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 /**
  * Workflow run manager
  *
@@ -243,18 +244,20 @@ export class WorkflowRunManager {
       return;
     }
 
-    this.pollTimeout = setTimeout(async () => {
-      // poll() guards itself, but reschedule from a finally so an unexpected
-      // rejection can never kill the loop (leaving the manager alive-but-idle).
-      try {
-        await this.poll();
-      } catch (error) {
-        this.recordError(error);
-        logger.error("Unhandled poll error:", error);
-      } finally {
-        this.scheduleNextPoll();
-      }
-    }, this.config.pollInterval);
+    this.pollTimeout = runOutsideRequests(() =>
+      setTimeout(async () => {
+        // poll() guards itself, but reschedule from a finally so an unexpected
+        // rejection can never kill the loop (leaving the manager alive-but-idle).
+        try {
+          await this.poll();
+        } catch (error) {
+          this.recordError(error);
+          logger.error("Unhandled poll error:", error);
+        } finally {
+          this.scheduleNextPoll();
+        }
+      }, this.config.pollInterval)
+    );
   }
 
   /**

@@ -1,3 +1,4 @@
+import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 /**
  * Runtime/application metric hooks for project code.
  *
@@ -1023,9 +1024,11 @@ function createDirectExportDeadline(): {
   }
   const controller = new NativeAbortController();
   const signal = apply(AbortControllerSignalGetter, controller, []) as AbortSignal;
-  const timeout = hostSetTimeout(() => {
-    apply(AbortControllerPrototypeAbort, controller, []);
-  }, directExportTimeoutMs);
+  const timeout = runOutsideRequests(() =>
+    hostSetTimeout(() => {
+      apply(AbortControllerPrototypeAbort, controller, []);
+    }, directExportTimeoutMs)
+  );
   return {
     signal,
     clear: () => hostClearTimeout(timeout),
@@ -1182,9 +1185,11 @@ async function flushDirectMetrics(): Promise<void> {
 
 function scheduleDirectFlush(): void {
   if (directFlushTimer) return;
-  directFlushTimer = setTimeout(() => {
-    void flushDirectMetrics();
-  }, DIRECT_FLUSH_DELAY_MS);
+  directFlushTimer = runOutsideRequests(() =>
+    setTimeout(() => {
+      void flushDirectMetrics();
+    }, DIRECT_FLUSH_DELAY_MS)
+  );
   try {
     if (typeof directFlushTimer === "number") {
       Deno.unrefTimer(directFlushTimer);

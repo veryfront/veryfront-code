@@ -1,3 +1,4 @@
+import { captureRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import * as api from "@opentelemetry/api";
 import { suppressTracing, W3CTraceContextPropagator } from "@opentelemetry/core";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
@@ -108,10 +109,12 @@ class ProjectSpanProcessor implements SpanProcessor {
       this.bytes += bytes;
       if (this.queue.length >= 32) void this.pump();
       else if (!this.timer) {
-        this.timer = setTimeout(() => {
-          this.timer = undefined;
-          void this.pump();
-        }, 500);
+        this.timer = captureRequestContext()(() =>
+          setTimeout(() => {
+            this.timer = undefined;
+            void this.pump();
+          }, 500)
+        );
         this.timer.unref();
       }
     } catch { /* Invalid telemetry must not fail application execution. */ }

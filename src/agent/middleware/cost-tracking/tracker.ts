@@ -1,3 +1,4 @@
+import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 import type { AgentMiddleware, AgentResponse } from "../../types.ts";
 import { agentLogger } from "#veryfront/utils";
 import { COST_LIMIT_EXCEEDED } from "#veryfront/errors";
@@ -239,20 +240,22 @@ class CostTracker {
   }
 
   private startPeriodicReset(): void {
-    this.resetInterval = setInterval(() => {
-      const now = Date.now();
+    this.resetInterval = runOutsideRequests(() =>
+      setInterval(() => {
+        const now = Date.now();
 
-      if (now - this.lastDayReset >= ONE_DAY_MS) {
-        this.dailyTotal = 0;
-        this.userDailyTotals.clear();
-        this.lastDayReset = now;
-      }
+        if (now - this.lastDayReset >= ONE_DAY_MS) {
+          this.dailyTotal = 0;
+          this.userDailyTotals.clear();
+          this.lastDayReset = now;
+        }
 
-      if (now - this.lastMonthReset >= THIRTY_DAYS_MS) {
-        this.monthlyTotal = 0;
-        this.lastMonthReset = now;
-      }
-    }, RESET_CHECK_INTERVAL_MS);
+        if (now - this.lastMonthReset >= THIRTY_DAYS_MS) {
+          this.monthlyTotal = 0;
+          this.lastMonthReset = now;
+        }
+      }, RESET_CHECK_INTERVAL_MS)
+    );
   }
 
   destroy(): void {

@@ -1,3 +1,4 @@
+import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 /**
  * Workflow Worker
  *
@@ -227,19 +228,21 @@ export class WorkflowWorker {
       return;
     }
 
-    this.pollTimeout = setTimeout(async () => {
-      // poll() has its own try/catch, but guard here too: if it ever rejects
-      // (or a future refactor removes that guard) the finally still reschedules
-      // so the loop can't silently die and leave the worker alive-but-idle.
-      try {
-        await this.poll();
-      } catch (error) {
-        this.recordError(error);
-        logger.error("Unhandled poll error:", error);
-      } finally {
-        this.scheduleNextPoll();
-      }
-    }, this.config.pollInterval);
+    this.pollTimeout = runOutsideRequests(() =>
+      setTimeout(async () => {
+        // poll() has its own try/catch, but guard here too: if it ever rejects
+        // (or a future refactor removes that guard) the finally still reschedules
+        // so the loop can't silently die and leave the worker alive-but-idle.
+        try {
+          await this.poll();
+        } catch (error) {
+          this.recordError(error);
+          logger.error("Unhandled poll error:", error);
+        } finally {
+          this.scheduleNextPoll();
+        }
+      }, this.config.pollInterval)
+    );
   }
 
   /**
