@@ -5,6 +5,9 @@ import { it } from "#veryfront/testing/bdd.ts";
 import { denoAdapter } from "#veryfront/platform/adapters/runtime/deno/index.ts";
 import { registerClientExports } from "#veryfront/rendering/rsc/server-jsx/source.ts";
 import { prepareRenderModule } from "#veryfront/routing/api/module-loader/loader.ts";
+import { createAdapter as createHostedAdapter } from "#veryfront/platform/adapters/fs/veryfront/adapter.test-helpers.ts";
+import { wrapFSAdapter } from "#veryfront/platform/adapters/fs/wrapper.ts";
+import { runWithRequestContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 import { buildRelease, registerBuildExtensions } from "./page-module-imports.test-helpers.ts";
 import { serveModule } from "#veryfront/modules/server/module-server.ts";
 
@@ -125,48 +128,128 @@ it("retains unambiguous older references and never substitutes for a missing exa
 });
 
 for (const [clientExt, siblingExt] of [["ts", "tsx"], ["js", "jsx"]]) {
-  it(`admits the exact ${clientExt} reference in hosted published and Preview projects`, async () => {
-    const source = '"use client"; export function Counter() { return "client-marker"; }';
-    await registerBuildExtensions();
-    const release = await buildRelease({
-      config: { experimental: { rsc: true } } as VeryfrontConfig,
-      files: {
-        "app/page.tsx":
-          `import { Counter } from "../components/counter.${clientExt}"; export default () => <Counter/>;`,
-        [`components/counter.${clientExt}`]: source,
-        [`components/counter.${siblingExt}`]:
-          'export function Counter() { return "sibling-marker"; }',
-      },
-    });
-    try {
-      const registered = await registerClientExports(
-        source,
-        `${release.dir}/components/counter.${clientExt}`,
-        release.dir,
-        "scope",
-      );
-      const address = registered.match(/\/_vf_modules\/[^"#]+/)![0];
-      for (const mode of ["production", "preview"] as const) {
-        const options = {
-          projectId: release.projectId,
-          projectDir: release.dir,
-          adapter: denoAdapter,
-          mode,
-          releaseId: mode === "production" ? release.releaseId : null,
-          isLocalProject: false,
-          isProxyMode: true,
-          config: release.project.config,
-        };
-        const response = await serveModule(new Request(`http://localhost${address}`), options);
-        assertEquals(response.status, 200);
-        const body = await response.text();
-        assertStringIncludes(body, "client-marker");
-        assertEquals(body.includes("sibling-marker"), false);
+  for (const collision of [false, true]) {
+    it(`admits the exact ${clientExt} reference in hosted projects (collision=${collision})`, async () => {
+      const source = '"use client"; export function Counter() { return "client-marker"; }';
+      await registerBuildExtensions();
+      const release = await buildRelease({
+        config: { experimental: { rsc: true } } as VeryfrontConfig,
+        files: {
+          "app/page.tsx":
+            `import { Counter } from "../components/counter.${clientExt}"; export default () => <Counter/>;`,
+          [`components/counter.${clientExt}`]: source,
+          ...(collision
+            ? {
+              [`components/counter.${siblingExt}`]:
+                'export function Counter() { return "sibling-marker"; }',
+            }
+            : {}),
+        },
+      });
+      try {
+        const registered = await registerClientExports(
+          source,
+          `${release.dir}/components/counter.${clientExt}`,
+          release.dir,
+          "scope",
+        );
+        const address = registered.match(/\/_vf_modules\/[^"#]+/)![0];
+        for (const mode of ["production", "preview"] as const) {
+          const hosted = createHostedAdapter({
+            projectDir: release.dir,
+            veryfront: {
+              apiBaseUrl: "https://api.example.test",
+              apiToken: "test-token",
+              projectSlug: release.projectId,
+              cache: { enabled: true },
+            },
+          });
+          const files = Object.entries(release.project.files).map(([path, content]) => ({
+            id: path,
+            path,
+            content,
+            size: content.length,
+            type: "file",
+            updated_at: "2026-01-01T00:00:00.000Z",
+          }));
+          const read = (path: string) => {
+            const content = release.project.files[path.replace(/^\/+/, "")];
+            return content === undefined
+              ? Promise.reject(new Error(`404 Not Found: ${path}`))
+              : Promise.resolve(content);
+          };
+          Object.assign((hosted as unknown as { client: object }).client, {
+            initialize: () => Promise.resolve(),
+            getProjectSlug: () => release.projectId,
+            getProjectId: () => release.projectId,
+            getCachedProject: () => ({ provider: "veryfront", layout: "default" }),
+            getReleaseAssetManifest: () =>
+              Promise.resolve({ state: "ready", manifest_version: 1, manifest: release.manifest }),
+            listAllFiles: () => Promise.resolve(files),
+            listPublishedFiles: () => Promise.resolve(files),
+            searchFiles: (path: string) =>
+              Promise.resolve(files.filter((file) => file.path === path)),
+            getFileContent: read,
+            getPublishedFileContent: read,
+            getFileContentBytesWithinLimit: async (path: string) =>
+              new TextEncoder().encode(await read(path)),
+            getPublishedFileContentBytesWithinLimit: async (path: string) =>
+              new TextEncoder().encode(await read(path)),
+          });
+          hosted.setContentContext(
+            mode === "preview"
+              ? { sourceType: "branch", projectSlug: release.projectId, branch: "main" }
+              : {
+                sourceType: "release",
+                projectSlug: release.projectId,
+                releaseId: release.releaseId,
+              },
+          );
+          try {
+            const options = {
+              projectId: release.projectId,
+              projectDir: release.dir,
+              adapter: { ...denoAdapter, fs: wrapFSAdapter(hosted) },
+              mode,
+              releaseId: mode === "production" ? release.releaseId : null,
+              isLocalProject: false,
+              isProxyMode: true,
+              config: release.project.config,
+            };
+            const context = {
+              projectSlug: release.projectId,
+              projectId: release.projectId,
+              token: "test-token",
+              productionMode: mode === "production",
+              branch: mode === "preview" ? "main" : null,
+            };
+            const response = await runWithRequestContext(context, async () => {
+              await hosted.initialize();
+              return await serveModule(new Request(`http://localhost${address}`), options);
+            });
+            assertEquals(response.status, 200);
+            const body = await response.text();
+            assertStringIncludes(body, "client-marker");
+            assertEquals(body.includes("sibling-marker"), false);
+            const legacy = await runWithRequestContext(
+              context,
+              () =>
+                serveModule(
+                  new Request("http://localhost/_vf_modules/components/counter.js"),
+                  options,
+                ),
+            );
+            assertEquals(legacy.status, collision ? 404 : 200);
+            assertEquals((await legacy.text()).includes("sibling-marker"), false);
+          } finally {
+            hosted.dispose();
+          }
+        }
+      } finally {
+        await release.dispose();
       }
-    } finally {
-      await release.dispose();
-    }
-  });
+    });
+  }
 }
 
 it("retains an extensionless hosted mjs import without a file listing", async () => {
