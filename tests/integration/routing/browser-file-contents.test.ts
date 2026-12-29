@@ -115,7 +115,7 @@ const WAYS: Record<HandlerName, Way[]> = {
   ],
   MarkdownPreviewHandler: [{ addresses: ["/AGENTS.md", "/.notes.md"] }],
   SSRHandler: [{
-    addresses: ["/", "/text", "/client", "/items/7", "/broken", "/missing"],
+    addresses: ["/", "/text", "/client", "/items/7", "/about", "/broken", "/missing"],
   }],
   NotFoundHandler: [{ addresses: ["/missing/file.js"] }],
 };
@@ -249,7 +249,8 @@ function isAlwaysChecked(file: string): boolean {
   if (name === undefined || folder!.startsWith(".") || SERVER_FOLDERS.includes(folder!)) {
     return true;
   }
-  if (folder === "app" || folder === "pages") return !name.startsWith("_parts");
+  if (folder === "app") return /^(?!app\/_).*\/(?:page|layout|route)\.\w+$/.test(file);
+  if (folder === "pages") return !name.startsWith("_parts");
   return file.startsWith("lib/data.test");
 }
 
@@ -444,7 +445,12 @@ describe("the files a browser receives", () => {
               for (const [method, address] of requests) await get(address, method);
             }
 
-            const pages = ["/", "/text", "/items/7", ...(router === "app" ? ["/client"] : [])];
+            const pages = [
+              "/",
+              "/text",
+              "/items/7",
+              ...(router === "app" ? ["/client", "/about"] : []),
+            ];
             for (const address of pages) {
               assertEquals((await get(address)).length > 0, true, `${address} opens`);
             }
