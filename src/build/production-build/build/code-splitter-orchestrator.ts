@@ -38,7 +38,7 @@ export async function runCodeSplitting(
   for (const route of routes) {
     try {
       if (
-        await hasBrowserPageCode(route.slug, pageProject) &&
+        await hasBrowserPageCode(route.slug, { ...pageProject, expectedFile: route.file }) &&
         !await isServerRenderedPage(route.slug, pageProject)
       ) browserRoutes.push(route);
     } catch (error) {

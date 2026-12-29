@@ -8,13 +8,13 @@
 // output tree are unavoidable host effects. Every hermetic assertion (the
 // disabled/dryRun/empty-routes early returns) stays in the unit file.
 import "#veryfront/schemas/_test-setup.ts";
+import { walk } from "#std/fs/walk";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { join } from "#veryfront/compat/path/index.ts";
 import { makeTempDir, mkdir, remove, stat, writeTextFile } from "#veryfront/testing/deno-compat.ts";
 import { stop } from "veryfront/extensions/bundler";
-import { generateManifest } from "#veryfront/build/production-build/manifest.ts";
-import { generateServiceWorker } from "#veryfront/server/build-service-worker.ts";
+import { buildProduction } from "#veryfront/build/production-build/index.ts";
 import { runtime } from "#veryfront/platform/adapters/registry.ts";
 import { generatePreloadLinks } from "#veryfront/build/bundler/code-splitter/index.ts";
 import { runCodeSplitting } from "#veryfront/build/production-build/build/code-splitter-orchestrator.ts";
@@ -53,27 +53,58 @@ describe("build/production-build/build/code-splitter-orchestrator", () => {
             assertEquals(code.includes(`PAGE_OUTPUT_${i}`), false);
           }
         }
-        const manifest = generateManifest({
-          routes,
-          appRoutes: [],
-          stats: {
-            pages: 1,
-            chunks: result.chunks,
-            components: 0,
-            assets: 0,
-            totalSize: 0,
-            duration: 0,
-            ssgPaths: ["/index"],
-          },
-          enableSplitting: true,
-          enablePrefetch: true,
+        const dist = join(projectDir, "site");
+        const stats = await buildProduction({
+          projectDir,
+          outputDir: dist,
           enableCompression: false,
-          chunkManifest: result.manifest,
         });
-        const published = JSON.stringify(manifest) + generateServiceWorker(manifest);
+        assertEquals(stats.ssgPaths, ["/"]);
+        for await (const entry of walk(dist, { includeDirs: false })) {
+          const content = await Deno.readTextFile(entry.path);
+          for (let i = 1; i < files.length; i++) {
+            assertEquals(content.includes(`PAGE_OUTPUT_${i}`), false, entry.name);
+          }
+        }
+        const published = await Deno.readTextFile(join(dist, "_veryfront/manifest.json")) +
+          await Deno.readTextFile(join(dist, "sw.js"));
+        const html = await Deno.readTextFile(join(dist, "index.html"));
+        assertEquals(html.includes('rel="modulepreload" href="/_veryfront/chunks/index.js"'), true);
         for (const route of routes.slice(1)) {
           assertEquals(published.includes(route.slug), false);
+          assertEquals(html.includes(route.slug), false);
           assertEquals(generatePreloadLinks(result.manifest!, route.path), "");
+        }
+      } finally {
+        await stop();
+        await remove(projectDir, { recursive: true });
+      }
+    });
+
+    it("only splits the source selected for a route", async () => {
+      const projectDir = await makeTempDir({ prefix: "vf-router-output-" });
+      try {
+        await mkdir(join(projectDir, "app/about"), { recursive: true });
+        await mkdir(join(projectDir, "pages"));
+        for (
+          const file of ["app/layout.tsx", "app/page.tsx", "app/about/page.tsx", "pages/about.tsx"]
+        ) {
+          await writeTextFile(
+            join(projectDir, file),
+            '"use client"; export default function Page() { return "About"; }',
+          );
+        }
+        const adapter = await runtime.get();
+        for (const router of ["app", undefined] as const) {
+          const result = await runCodeSplitting(
+            projectDir,
+            join(projectDir, "dist"),
+            [{ path: "/about", slug: "about", file: join(projectDir, "pages/about.tsx") }],
+            true,
+            false,
+            { adapter, config: { router } },
+          );
+          assertEquals(result, { manifest: null, chunks: 0 });
         }
       } finally {
         await stop();
