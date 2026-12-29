@@ -256,16 +256,23 @@ describe("veryfront env list", () => {
     });
   }
 
-  it("rejects unknown, missing and empty sort before config or HTTP", async () => {
-    for (const flags of [["--sort", "created"], ["--sort"], ["--sort", ""], ["--sort="]]) {
-      const { calls, listDependencies } = mockList(environments);
-      const error = await assertRejects(() =>
-        handleEnvCommand(parseCliArgs(["env", "list", ...flags]), listDependencies)
-      );
-      assertEquals((error as { exitCode?: number }).exitCode, 2);
-      assertEquals(calls, []);
-    }
+  it("documents --order for list only", () => {
+    const order = envHelp.options?.find((option) => option.flag === "--order <asc|desc>");
+    assertEquals(order?.subcommands, ["list"]);
   });
+
+  for (const flag of ["--sort", "--order"]) {
+    it(`rejects unknown, missing and empty ${flag} before config or HTTP`, async () => {
+      for (const flags of [[flag, "created"], [flag], [flag, ""], [`${flag}=`]]) {
+        const { calls, listDependencies } = mockList(environments);
+        const error = await assertRejects(() =>
+          handleEnvCommand(parseCliArgs(["env", "list", ...flags]), listDependencies)
+        );
+        assertEquals((error as { exitCode?: number }).exitCode, 2);
+        assertEquals(calls, []);
+      }
+    });
+  }
 
   for (const json of [false, true]) {
     for (const name of [undefined, "preview"]) {
