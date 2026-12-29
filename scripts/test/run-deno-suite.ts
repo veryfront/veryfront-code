@@ -1,6 +1,6 @@
 import { stripVTControlCharacters } from "node:util";
 import { parseArgs } from "#std/flags";
-import { planSuiteFiles, type SuitePlanId } from "./run-suite.ts";
+import type { SuitePlanId } from "./run-suite.ts";
 import {
   buildTestProcessEnv,
   DENO_TEST_ENV,
@@ -305,9 +305,11 @@ export function createDenoFailureDetector() {
     pending = lines.pop()!.slice(-512);
     for (const raw of lines) {
       const line = stripVTControlCharacters(raw).trimEnd();
-      const marker = /^-+ (?:pre-test |post-test )?output( end)? -+$/.exec(
-        line,
-      );
+      const marker =
+        /^-+ (?:pre-test |post-test )?output -+$|-{5} (?:pre-test |post-test )?output( end) -{5}$/
+          .exec(
+            line,
+          );
       if (marker) inOutput = !marker[1];
       if (
         !inOutput &&
@@ -404,6 +406,7 @@ if (import.meta.main) {
     );
     Deno.exit(2);
   }
+  const { planSuiteFiles } = await import("./run-suite.ts");
   const plan = await planSuiteFiles({ suite });
   const profile = DENO_SUITE_PROFILES[suite];
   const batches = partitionDenoSuiteFiles(
@@ -419,7 +422,7 @@ if (import.meta.main) {
         }/${batches.length} (${files.length} files)`,
       );
     }
-    const status = await new Deno.Command("deno", {
+    const child = new Deno.Command("deno", {
       args: buildDenoSuiteCommandArgs(suite, files, {
         ...(flags.coverageDir ? { coverageDir: flags.coverageDir } : {}),
         parallel: shouldRunDenoBatchInParallel(profile.parallel, files),
@@ -428,9 +431,10 @@ if (import.meta.main) {
       clearEnv: true,
       env: buildDenoSuiteProcessEnv(suite, Deno.env.toObject()),
       stdin: "inherit",
-      stdout: "inherit",
+      stdout: "piped",
       stderr: "inherit",
-    }).spawn().status;
+    }).spawn();
+    const status = await waitForIntegrationBatch(child);
     handleDenoSuiteStatus(status, suite, index + 1, batches.length);
   }
 }
