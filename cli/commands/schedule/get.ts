@@ -50,6 +50,16 @@ export async function showStoredSchedule(
     if (error instanceof SyntaxError) throw unreadable();
     throw error;
   });
+  await outputStoredSchedule(schedule, scheduleId, id);
+}
+
+/** Validate and print a schedule returned by a read or update. */
+export async function outputStoredSchedule(
+  schedule: Schedule,
+  scheduleId: string,
+  id = scheduleId,
+): Promise<void> {
+  const unreadable = () => API_CLIENT_ERROR.create({ detail: `Could not read schedule "${id}".` });
   if (
     !getScheduleDetail().safeParse(schedule).success ||
     schedule.id.toLowerCase() !== scheduleId.toLowerCase()
