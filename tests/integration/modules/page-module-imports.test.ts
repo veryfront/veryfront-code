@@ -789,7 +789,12 @@ export default "import server-only";`,
           .filter(({ path }) => path === font),
         [{ path: font, byteLength: 100_000, bytes: true }],
       );
-      assertEquals(await validateBrowserModuleBundle(bundle, options), true);
+      // Computed match sets are rebuilt so new files can join them.
+      assertEquals(bundle.computedPatterns, true);
+      assertEquals(await validateBrowserModuleBundle(bundle, options), false);
+      // Check the recorded byte dependencies independently of match-set invalidation.
+      const byteSnapshot = { ...bundle, computedPatterns: false };
+      assertEquals(await validateBrowserModuleBundle(byteSnapshot, options), true);
       // Each of the two files fits into the smaller limit, but not both.
       const withLimit = (maxAggregateInputBytes: number) =>
         bundleBrowserModuleWithMetadata(entryPath, {
@@ -814,6 +819,7 @@ export default "import server-only";`,
       content[2] = 254;
       await Deno.writeFile(font, content);
       assertEquals(await validateBrowserModuleBundle(bundle, options), false);
+      assertEquals(await validateBrowserModuleBundle(byteSnapshot, options), false);
     } finally {
       await Deno.remove(projectDir, { recursive: true });
     }
