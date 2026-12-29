@@ -5,6 +5,8 @@ import { withEnv } from "#veryfront/testing/deno-compat.ts";
 import { deserializeManagedHeadPayload } from "#veryfront/html/managed-head-protocol.ts";
 import { LAYOUT_DOCUMENTS_ENV } from "#veryfront/rendering/orchestrator/html-document-layout.ts";
 import type { HTMLGenerationContext } from "#veryfront/rendering/orchestrator/html.ts";
+import { createRenderContext } from "#veryfront/rendering/context/render-context.ts";
+import type { HandlerContext } from "#veryfront/server/handlers/types.ts";
 import {
   createHTMLContext,
   createHTMLGenerator,
@@ -39,6 +41,32 @@ async function render(
 const count = (html: string, pattern: RegExp) => html.match(pattern)?.length ?? 0;
 const openingTag = (html: string, name: string) =>
   html.match(new RegExp(`<${name}\\b[^>]*>`))?.[0] ?? "";
+
+describe("the render cache with layout documents", () => {
+  it("keeps the renders of servers with and without the setting apart", async () => {
+    const handler = {
+      projectId: "proj_1",
+      projectSlug: "project",
+      projectDir: "/projects/project",
+      adapter: {},
+      config: { directories: {}, cache: {} },
+      securityConfig: null,
+      releaseId: "rel_1",
+      requestContext: { mode: "production", slug: "project", branch: null, token: "" },
+    } as unknown as HandlerContext;
+    const prefix = (on: boolean) =>
+      withEnv(
+        { [LAYOUT_DOCUMENTS_ENV]: on ? "1" : "" },
+        () => Promise.resolve(createRenderContext(handler).cachePrefix),
+      );
+
+    const off = await prefix(false);
+    const on = await prefix(true);
+
+    assertEquals(off === on, false, "the two settings render different HTML");
+    assertEquals(on, `${off}:ld`);
+  });
+});
 
 describe("a layout that renders its own document", () => {
   it("becomes the page's only document", async () => {

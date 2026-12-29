@@ -7,15 +7,14 @@ import {
 import { buildNonceAttribute } from "#veryfront/html/html-escape.ts";
 import { CLIENT_PAGE_ISLAND_ID } from "#veryfront/rendering/rsc/page-island.ts";
 import { jsonForInlineScript } from "#veryfront/security/client/html-sanitizer.ts";
-import { getHostEnv } from "#veryfront/platform/compat/process.ts";
+import { isLayoutDocumentsEnabled } from "../layout-documents-setting.ts";
 import {
   HEAD_SHELL_PROVENANCE_ATTRIBUTE,
   type ManagedHeadDescriptor,
 } from "#veryfront/html/managed-head-protocol.ts";
 import { decodeAttribute, describeAuthoredHead, headElementKeys } from "./html-head.ts";
 
-/** Server setting: merge a document that a layout renders into the framework's document. */
-export const LAYOUT_DOCUMENTS_ENV = "VERYFRONT_LAYOUT_DOCUMENTS";
+export { LAYOUT_DOCUMENTS_ENV } from "../layout-documents-setting.ts";
 
 /** A layout's own `<html>`, taken apart. */
 export interface LayoutDocument {
@@ -74,7 +73,7 @@ function readIslandDocument(content: string): { html: string; islandTag: string 
  * when the setting is off, or when the content is not one complete document.
  */
 export function readLayoutDocument(content: string): LayoutDocument | undefined {
-  if (getHostEnv(LAYOUT_DOCUMENTS_ENV) !== "1") return undefined;
+  if (!isLayoutDocumentsEnabled()) return undefined;
   const { html: document, islandTag } = readIslandDocument(
     content.trim().replace(/^<!doctype html>\s*/i, ""),
   );

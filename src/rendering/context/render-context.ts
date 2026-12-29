@@ -1,3 +1,4 @@
+import { isLayoutDocumentsEnabled } from "../layout-documents-setting.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import type { HandlerContext } from "#veryfront/types";
@@ -108,6 +109,7 @@ export function createRenderContext(
     releaseKey,
     mode,
     readyManifest?.manifestVersion,
+    isLayoutDocumentsEnabled(),
   );
 
   return {
