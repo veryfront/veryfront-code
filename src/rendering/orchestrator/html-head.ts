@@ -466,7 +466,7 @@ const NAMED_ENTITIES: Readonly<Record<string, string>> = {
 };
 
 /** Decode numeric character references and the names that escape markup. */
-function decodeAttribute(value: string): string {
+export function decodeAttribute(value: string): string {
   return value.replace(
     /&(?:#(\d+)|#x([\da-f]+)|(amp|apos|gt|lt|quot));/gi,
     (reference, decimal?: string, hex?: string, name?: string) => {

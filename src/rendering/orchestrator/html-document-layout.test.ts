@@ -1,0 +1,133 @@
+import "#veryfront/schemas/_test-setup.ts";
+import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import { describe, it } from "#veryfront/testing/bdd.ts";
+import { withEnv } from "#veryfront/testing/deno-compat.ts";
+import { deserializeManagedHeadPayload } from "#veryfront/html/managed-head-protocol.ts";
+import { LAYOUT_DOCUMENTS_ENV } from "./html-document-layout.ts";
+import type { HTMLGenerationContext } from "./html.ts";
+import {
+  createHTMLContext,
+  createHTMLGenerator,
+  createSingleChunkStream,
+} from "./html.test-helpers.ts";
+
+const page = (head = "<title>Layout</title>", tags = { html: ` lang="de"`, body: "" }) =>
+  `<html${tags.html}><head>${head}</head><body${tags.body}><main>Page</main></body></html>`;
+
+/** What both ways of answering a request produce, which has to be the same. */
+async function render(
+  html: string,
+  overrides: Partial<HTMLGenerationContext> = {},
+  { on = true, environment = "production" as "production" | "preview" } = {},
+): Promise<string> {
+  return await withEnv({ [LAYOUT_DOCUMENTS_ENV]: on ? "1" : "" }, async () => {
+    const context = createHTMLContext({ html, ...overrides });
+    const generator = createHTMLGenerator({ environment });
+    const full = await generator.generateFullHTML(context);
+    const stream = await generator.generateHTMLStream(createSingleChunkStream(html), context);
+    // Only the first way marks elements for the editor.
+    const streamed = await new Response(stream).text();
+    if (!overrides.options?.studioEmbed) assertEquals(streamed, full);
+    return full;
+  });
+}
+
+const count = (html: string, pattern: RegExp) => html.match(pattern)?.length ?? 0;
+const openingTag = (html: string, name: string) =>
+  html.match(new RegExp(`<${name}\\b[^>]*>`))?.[0] ?? "";
+
+describe("a layout that renders its own document", () => {
+  it("becomes the page's only document", async () => {
+    const html = await render(page());
+    for (const tag of ["html", "head", "body", "title"]) {
+      assertEquals(count(html, new RegExp(`<${tag}[\\s>]`, "g")), 1, tag);
+      assertEquals(count(html, new RegExp(`</${tag}>`, "g")), 1, tag);
+    }
+    assertEquals(html.startsWith('<!DOCTYPE html>\n<html lang="de"'), true);
+    assertEquals(html.match(/<title[^>]*>([^<]*)/)?.[1], "Layout");
+    assertEquals(count(html, /charset=/gi), 1);
+    assertStringIncludes(html, `><main>Page</main></div>`);
+  });
+
+  it("stays inside the framework's document without the setting", async () => {
+    const html = await render(page(), {}, { on: false });
+    assertEquals(count(html, /<html[\s>]/g), 2);
+    assertStringIncludes(html, page());
+  });
+
+  it("keeps everything that the framework adds to a page", async () => {
+    for (const environment of ["production", "preview"] as const) {
+      const options = { studioEmbed: true, projectId: "p", nonce: "n" };
+      const own = await render(page(""), { options }, { environment });
+      const plain = await render("<main>Page</main>", { options }, { environment });
+      const added = (html: string) =>
+        [
+          ...html.matchAll(/<(?:script|link)\b[^>]*>/g),
+        ].map(([tag]) => tag);
+      assertEquals(added(own), added(plain), environment);
+    }
+  });
+
+  it("keeps the attributes of the layout and of the framework", async () => {
+    const html = await render(
+      page("", {
+        html: ` lang="de" class="a" style="margin:0"`,
+        body: ` class="b" data-x="1 &gt; 0"`,
+      }),
+      {
+        options: { colorScheme: "dark", colorSchemeFromParam: true },
+        pageBundle: { frontmatter: { bodyClass: "c", lang: "fr" } } as never,
+      },
+    );
+    const root = openingTag(html, "html");
+    assertStringIncludes(root, `lang="de"`);
+    assertStringIncludes(root, `class="a"`);
+    assertStringIncludes(root, `data-theme="dark"`);
+    assertStringIncludes(root, `margin:0; color-scheme: dark;`);
+    assertStringIncludes(openingTag(html, "body"), `class="b c" data-x="1 &gt; 0"`);
+  });
+
+  it("gives metadata and Head precedence over the layout, each once", async () => {
+    const head = `<meta charSet="utf-8"/><title>Layout</title>` +
+      `<meta name="description" content="layout"/><meta name="viewport" content="width=500"/>` +
+      `<link rel="icon" href="/own.svg"/><script>first()</script><script>second()</script>`;
+    const plain = await render(page(head));
+    assertStringIncludes(plain, `content="layout"`);
+    assertStringIncludes(plain, `content="width=500"`);
+    assertEquals(count(plain, /name="viewport"/g), 1);
+    assertEquals(plain.indexOf("first()") < plain.indexOf("second()"), true);
+    assertEquals(plain.indexOf(`type="importmap"`) < plain.indexOf("first()"), true);
+
+    const html = await render(page(head), {
+      pageBundle: {
+        frontmatter: { title: "Page", description: "page", links: [{ rel: "me", href: "/me" }] },
+      } as never,
+    });
+    assertEquals(html.match(/<title[^>]*>([^<]*)/)?.[1], "Page");
+    assertEquals(count(html, /<title/g), 1);
+    assertEquals(count(html, /name="description"/g), 1);
+    assertStringIncludes(html, `content="page"`);
+    assertEquals(count(html, /href="\/me"/g), 1);
+    assertStringIncludes(html, `href="/own.svg"`);
+  });
+
+  it("tells the browser the title that the page shows", async () => {
+    const html = await render(page("<title>Caf&#x27;s &amp; more</title>"));
+    const payload = html.match(/"managedHeadPayload":"([^"]+)"/)?.[1] ?? "";
+    const title = deserializeManagedHeadPayload(payload).find(({ tagName }) => tagName === "title");
+    assertEquals(title?.content, "Caf's & more");
+  });
+
+  it("is left as it is when it is not one complete document", async () => {
+    for (
+      const html of [
+        "<html><main>No body</main></html>",
+        "<html><body>One</body></html><p>After</p>",
+        "<html-viewer></html-viewer>",
+      ]
+    ) {
+      assertStringIncludes(await render(html), html);
+      assertEquals(await render(html), await render(html, {}, { on: false }));
+    }
+  });
+});

@@ -61,6 +61,12 @@ import {
   mergeFrontmatter as mergeCollectedFrontmatter,
   resolveCommittedHeadFromHTML,
 } from "./html-head.ts";
+import {
+  type LayoutDocument,
+  mergeLayoutDocument,
+  readLayoutDocument,
+  withoutHeadMetadata,
+} from "./html-document-layout.ts";
 import { mergeImportedCSS as mergeImportedProjectCss } from "./html-imported-css.ts";
 import type { CSSImportReference } from "#veryfront/modules/react-loader/css-import-collector.ts";
 import type { HTMLGenerationContext, HTMLGeneratorConfig } from "./html-types.ts";
@@ -399,20 +405,14 @@ export class HTMLGenerator {
     const projectCSSPromise = startProjectCSSPreparation(fullContext, htmlOptions);
     startPreparedCSSWarmup(this.config, fullContext, htmlOptions);
 
-    const { start, end } = await profilePhase(
-      "html.generate_shell_parts",
-      () =>
-        this.generateShellParts(
-          fullContext,
-          mergedFrontmatter,
-          htmlOptions,
-          reactContent,
-          projectCSSPromise,
-        ),
+    const fullHtml = await this.wrapInShell(
+      fullContext,
+      mergedFrontmatter,
+      htmlOptions,
+      reactContent,
+      projectCSSPromise,
     );
-
     const encoder = new TextEncoder();
-    const fullHtml = `${start}${reactContent}${end}`;
 
     return new ReadableStream({
       start(controller) {
@@ -595,6 +595,23 @@ export class HTMLGenerator {
     startPreparedCSSWarmup(this.config, context, htmlOptions);
     const reactContent = context.html.trim();
 
+    return this.wrapInShell(
+      context,
+      mergedFrontmatter,
+      htmlOptions,
+      reactContent,
+      projectCSSPromise,
+    );
+  }
+
+  private async wrapInShell(
+    context: HTMLGenerationContext,
+    mergedFrontmatter: MDXFrontmatter,
+    htmlOptions: HTMLGenerationOptions,
+    reactContent: string,
+    projectCSSPromise?: Promise<ProjectCSSResult>,
+  ): Promise<string> {
+    const layoutDocument = readLayoutDocument(reactContent);
     const { start, end } = await profilePhase(
       "html.generate_shell_parts",
       () =>
@@ -604,10 +621,10 @@ export class HTMLGenerator {
           htmlOptions,
           reactContent,
           projectCSSPromise,
+          layoutDocument,
         ),
     );
-
-    return `${start}${reactContent}${end}`;
+    return `${start}${layoutDocument?.bodyContent ?? reactContent}${end}`;
   }
 
   private async generateShellParts(
@@ -616,6 +633,7 @@ export class HTMLGenerator {
     htmlOptions: HTMLGenerationOptions,
     reactContent: string,
     projectCSSPromise?: Promise<ProjectCSSResult>,
+    layoutDocument?: LayoutDocument,
   ): Promise<{ start: string; end: string }> {
     const head = context.collectedHead;
     const layoutFrontmatter = (context.layoutBundle?.frontmatter ?? {}) as MDXFrontmatter;
@@ -629,19 +647,26 @@ export class HTMLGenerator {
       head,
     );
 
-    const completeManagedHeadPayload = buildManagedHeadPayload(
-      extractHTMLMetadata(enrichedFrontmatter, layoutFrontmatter),
-      resolveDocumentTitle(enrichedFrontmatter.title),
-      emissionHead,
-    );
+    const metadata = extractHTMLMetadata(enrichedFrontmatter, layoutFrontmatter);
+    const metadataTitle = layoutDocument
+      ? metadata.title ?? DEFAULT_DOCUMENT_TITLE
+      : resolveDocumentTitle(enrichedFrontmatter.title);
+    const title = metadataTitle === DEFAULT_DOCUMENT_TITLE
+      ? layoutDocument?.title || metadataTitle
+      : metadataTitle;
+    const completeManagedHeadPayload = buildManagedHeadPayload(metadata, title, emissionHead);
 
+    // The metadata of a layout's own document goes next to the layout's tags below.
+    const [shellFrontmatter, shellLayoutFrontmatter] = layoutDocument
+      ? [withoutHeadMetadata(enrichedFrontmatter), withoutHeadMetadata(layoutFrontmatter)]
+      : [enrichedFrontmatter, layoutFrontmatter];
     const { start, end } = await generateHTMLShellParts(
       {
-        title: resolveDocumentTitle(enrichedFrontmatter.title),
-        description: enrichedFrontmatter.description || "",
+        title,
+        description: shellFrontmatter.description || "",
         slug: context.slug,
-        frontmatter: toShellFrontmatter(enrichedFrontmatter),
-        layoutFrontmatter: toShellFrontmatter(layoutFrontmatter),
+        frontmatter: toShellFrontmatter(shellFrontmatter),
+        layoutFrontmatter: toShellFrontmatter(shellLayoutFrontmatter),
         ssrHash: context.ssrHash,
       },
       htmlOptions,
@@ -651,6 +676,25 @@ export class HTMLGenerator {
       projectCSSPromise,
       { managedHeadPayload: completeManagedHeadPayload },
     );
+
+    if (layoutDocument) {
+      const merged = mergeLayoutDocument({ start, end }, layoutDocument);
+      const document = applyHeadToDocument(merged.start, {
+        template: "",
+        metadata,
+        head: emissionHead,
+        nonce: context.options?.nonce,
+        adoptAuthoredTags: true,
+      });
+      return {
+        start: applyExplicitThemeToDocument(
+          document,
+          context.options?.colorScheme,
+          context.options?.colorSchemeFromParam,
+        ),
+        end,
+      };
+    }
 
     let modifiedStart = start;
 
