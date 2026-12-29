@@ -60,6 +60,10 @@ export async function preserveBrowserComputedImports(
     }
     return undefined;
   };
+  const trackPattern = (argument: ASTNode): void => {
+    const parts = patternParts(argument);
+    if (parts && parts.length > 1 && /^\.\.?\//.test(parts[0] ?? "")) onPattern?.();
+  };
   const collect = (argument: ASTNode, hasOptions: boolean): void => {
     argument = unwrap(argument);
     if (isStatic(argument)) return;
@@ -69,7 +73,11 @@ export async function preserveBrowserComputedImports(
       return;
     }
     const tail = literalTail(argument);
-    if (tail !== undefined && (hasOptions || !/\.(?:[cm]?[jt]sx?)(?:[?#].*)?$/i.test(tail))) return;
+    if (tail !== undefined && (hasOptions || !/\.(?:[cm]?[jt]sx?)(?:[?#].*)?$/i.test(tail))) {
+      // Only branches left for esbuild can acquire new bundled asset matches.
+      trackPattern(argument);
+      return;
+    }
     const { start, end } = argument;
     if (start === undefined || end === undefined) {
       throw new Error("Computed import positions unavailable");
@@ -110,12 +118,10 @@ export async function preserveBrowserComputedImports(
     const parts = argument
       ? branches(argument).map(patternParts).filter((part): part is string[] => !!part)
       : [];
-    // Asset patterns retain esbuild's loaders, but their match set can change
-    // without any existing dependency changing. Track them before rewriting.
-    if (parts.some((part) => part.length > 1 && /^\.\.?\//.test(part[0] ?? ""))) {
-      onPattern?.();
+    if (isRequire) {
+      if (argument) branches(argument).forEach(trackPattern);
+      return;
     }
-    if (isRequire) return;
     if (
       resolvePattern && !hasOptions && parts.every((part) =>
         part.length === 1 ||
@@ -125,6 +131,7 @@ export async function preserveBrowserComputedImports(
         /^\.\.?\//.test(part[0] ?? "") && /\.(?:[cm]?[jt]sx?)$/.test(part.at(-1)!)
       ) && node.start !== undefined
     ) {
+      onPattern?.();
       patterns.push({ start: node.start, parts });
     } else if (argument) collect(argument, hasOptions);
   };
