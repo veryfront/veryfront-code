@@ -53,11 +53,11 @@ export interface PublicApiPolicy {
 export interface ApprovedBreaks {
   /** Why the break is needed. */
   reason: string;
-  /** What a project has to change. Use "None" for a compatible change. */
+  /** What a project has to change. Use "None" when nothing changes, typed test fixtures included. */
   migration: string;
   /**
-   * `true` when callers do not have to change anything, for example a new
-   * required property on a type that only Veryfront creates.
+   * `true` when application code does not have to change, for example when a
+   * REST API response gains a required field. Typed test fixtures may need it.
    */
   compatible?: boolean;
   /** `<entry>#<export> <kind>`, as the check prints it. */

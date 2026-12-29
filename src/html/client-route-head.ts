@@ -1,4 +1,8 @@
-import { getManagedHeadNonce, retireClientHeadOwnership } from "./client-head-manager.ts";
+import {
+  getManagedHeadNonce,
+  protectFrameworkTitle,
+  retireClientHeadOwnership,
+} from "./client-head-manager.ts";
 import {
   aggregateManagedHeadDescriptors,
   assertManagedHeadDescriptorBudget,
@@ -43,6 +47,7 @@ function writeRouteDescriptor(element: Element, descriptor: ManagedHeadDescripto
   for (const attribute of [...element.attributes]) element.removeAttribute(attribute.name);
   for (const [name, value] of descriptor.attributes) element.setAttribute(name, value);
   element.textContent = descriptor.content ?? "";
+  protectFrameworkTitle(element);
   element.setAttribute(HEAD_LEGACY_MANAGED_ATTRIBUTE, "1");
   element.setAttribute(HEAD_ROUTE_MANAGED_ATTRIBUTE, "true");
 }
@@ -138,11 +143,19 @@ export function updateRouteTitle(
     element.getAttribute(HEAD_ROUTE_MANAGED_ATTRIBUTE) === "true"
   );
   for (const element of titles) {
-    if (element !== titleElement) element.remove();
+    // React hoists direct <title> elements into the head and removes them
+    // when the page unmounts. Only retire nodes with framework provenance;
+    // deleting an unmarked title leaves React holding a detached DOM node.
+    if (
+      element !== titleElement &&
+      (element.getAttribute(HEAD_ROUTE_MANAGED_ATTRIBUTE) === "true" ||
+        element.getAttribute(HEAD_SHELL_PROVENANCE_ATTRIBUTE) === "true")
+    ) element.remove();
   }
   if (!titleElement) {
     titleElement = targetDocument.createElement("title");
     titleElement.setAttribute(HEAD_ROUTE_MANAGED_ATTRIBUTE, "true");
+    protectFrameworkTitle(titleElement);
     targetDocument.head.appendChild(titleElement);
   }
   titleElement.textContent = title;

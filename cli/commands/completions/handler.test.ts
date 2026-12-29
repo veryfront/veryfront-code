@@ -180,23 +180,38 @@ describe("Completions Command", () => {
         line.includes("__fish_seen_subcommand_from env") && line.includes(`-l '${flag}'`)
       ) ?? "";
 
-    it("offers only key and updated after --sort in bash", () => {
-      const branch = /\n {4}env\)(.*?) ;;/s.exec(generateBashCompletions())?.[1] ?? "";
-      assertStringIncludes(
-        branch,
-        'if [[ "${COMP_WORDS[COMP_CWORD-1]}" == --sort ]]; then\n' +
-          '        COMPREPLY=( $(compgen -W "key updated" -- "${cur}") )\n' +
-          "        return\n",
-      );
+    it("offers sort candidates for the selected subcommand in bash", () => {
+      const script = generateBashCompletions();
+      for (const [subcommand, choices] of [["vars", "key updated"], ["list", "name updated"]]) {
+        assertStringIncludes(
+          script,
+          `if [[ "\${COMP_WORDS[2]}" == ${subcommand} && "\${COMP_WORDS[COMP_CWORD-1]}" == --sort ]]; then\n` +
+            `        COMPREPLY=( $(compgen -W "${choices}" -- "\${cur}") )\n` +
+            "        return\n",
+        );
+      }
+      assertEquals(script.includes('compgen -W "key updated name"'), false);
     });
 
-    it("declares a sort value action in zsh", () => {
-      const branch = /\n {8}env\)(.*?) ;;/s.exec(generateZshCompletions())?.[1] ?? "";
-      assertMatch(branch, /--sort\[[^\]\n]*\]:sort:\(key updated\)/);
+    it("selects a sort value action by subcommand in zsh", () => {
+      const script = generateZshCompletions();
+      assertStringIncludes(script, 'local scoped_sort=""');
+      assertStringIncludes(script, 'if [[ "${words[2]}" == vars ]]; then');
+      assertStringIncludes(script, 'if [[ "${words[2]}" == list ]]; then');
+      assertStringIncludes(script, 'scoped_sort="key updated"');
+      assertStringIncludes(script, 'scoped_sort="name updated"');
+      assertMatch(script, /\$\x27--sort\[[^\]\n]*\]\x27":sort:\(\$scoped_sort\)"/);
     });
 
-    it("requires a sort argument and disables file candidates in fish", () => {
-      assertStringIncludes(envFishLine("sort"), " -r -f -a 'key updated'");
+    it("requires a sort argument with subcommand candidates in fish", () => {
+      const script = generateFishCompletions();
+      for (const [subcommand, choices] of [["vars", "key updated"], ["list", "name updated"]]) {
+        assertStringIncludes(
+          script,
+          `-n '__fish_seen_subcommand_from env; and contains -- (commandline -opc)[3] ${subcommand}' -l 'sort' -r -f -a '${choices}'`,
+        );
+      }
+      assertEquals(script.includes("-n '__fish_seen_subcommand_from env' -l 'sort'"), false);
     });
 
     it("offers no declared values after free-form env flags", () => {
@@ -232,21 +247,10 @@ describe("Completions Command", () => {
           const script = generate();
           assertStringIncludes(script, "oldest newest");
           assertEquals(script.includes("key updated"), false);
+          assertStringIncludes(script, "name updated");
         }
       } finally {
         option.flag = original;
-      }
-    });
-
-    it("merges the candidates of a flag declared twice", () => {
-      const options = envHelp.options!;
-      options.push({ flag: "--sort <name|updated>", description: "Sort the list" });
-      try {
-        assertStringIncludes(generateBashCompletions(), 'compgen -W "key updated name"');
-        assertMatch(generateZshCompletions(), /--sort\[[^\]\n]*\]:sort:\(key updated name\)/);
-        assertStringIncludes(envFishLine("sort"), " -r -f -a 'key updated name'");
-      } finally {
-        options.pop();
       }
     });
   });
@@ -348,6 +352,7 @@ describe("Completions Command", () => {
       assertStringIncludes(branch, "--search");
       assertStringIncludes(branch, "--private");
       assertStringIncludes(branch, "--public");
+      assertStringIncludes(branch, "--sort");
     });
 
     it("offers schedule actions only at the second argument", () => {
@@ -412,6 +417,7 @@ describe("Completions Command", () => {
       assertStringIncludes(branch, "--search[");
       assertStringIncludes(branch, "--private[");
       assertStringIncludes(branch, "--public[");
+      assertStringIncludes(branch, "--sort[");
     });
 
     it("offers schedule actions only at the second argument", () => {
@@ -476,6 +482,7 @@ describe("Completions Command", () => {
       assertStringIncludes(script, "-n '__fish_seen_subcommand_from env' -l 'search'");
       assertStringIncludes(script, "-n '__fish_seen_subcommand_from env' -l 'private'");
       assertStringIncludes(script, "-n '__fish_seen_subcommand_from env' -l 'public'");
+      assertStringIncludes(script, "(commandline -opc)[3] list' -l 'sort'");
     });
 
     it("offers schedule actions only at the second argument", () => {

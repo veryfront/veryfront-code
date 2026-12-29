@@ -67,12 +67,12 @@ export async function treeToHTML(
       const propsJson = escapeHtml(stringifyProps(node.props ?? {}));
       const componentId = node.component ?? "";
       const moduleRef = clientRefs?.get(componentId) ?? componentId;
-      const exports = clientManifest?.get(componentId)?.exports ?? [];
-      const exportName = exports.includes(componentId)
-        ? componentId
-        : exports.includes("default")
-        ? "default"
-        : exports[0] ?? "default";
+      const meta = clientManifest?.get(componentId);
+      const exports = meta?.exports ?? [];
+      let exportName = meta?.exportName ?? componentId;
+      if (!exports.includes(exportName)) {
+        exportName = exports.includes("default") ? "default" : exports[0] ?? "default";
+      }
       const clientRef = moduleRef.includes("#") ? moduleRef : `${moduleRef}#${exportName}`;
       const children = node.children ?? [];
       const childrenHtml = await Promise.all(

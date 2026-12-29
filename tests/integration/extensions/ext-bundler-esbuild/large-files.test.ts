@@ -216,6 +216,30 @@ describe("large generated files", () => {
     });
   }
 
+  it("uses resolved decorator flags in large-source preprocessing and preserves raw settings", async () => {
+    const contents =
+      "function d(...a: unknown[]) {} class A { field = 1; m(@d x: number) {} } export { A };" +
+      "var a;".repeat(4_000);
+    assert(needsSourceCheck(contents));
+    for (
+      const tsconfigRaw of [
+        { compilerOptions: { experimentalDecorators: false, useDefineForClassFields: false } },
+        '{ /* project settings */ "compilerOptions": { "experimentalDecorators": false, "useDefineForClassFields": false } }',
+      ]
+    ) {
+      const { outputFiles } = await bundler.bundle({
+        stdin: { contents, loader: "ts" },
+        format: "esm",
+        write: false,
+        logLevel: "silent",
+        tsconfigRaw,
+        typescriptDecoratorOptions: { experimentalDecorators: true, emitDecoratorMetadata: false },
+      });
+      assert(outputFiles[0]!.text.includes("__decorateParam"));
+      assert(outputFiles[0]!.text.includes("this.field = 1"));
+    }
+  });
+
   it("compiles files with the settings of their project", async () => {
     const dir = await Deno.realPath(await makeTempDir());
     const contents = "function d(...a: unknown[]) {} class A { m(@d x: number) {} } export { A };" +

@@ -6,11 +6,23 @@ const HOSTNAMES: Record<string, string | null> = {
   // Reached through the HTTP forward proxy the test runs, because an assigned
   // server is always addressed on its default port.
   "running.example.test": "running.dedicated.test",
+  "assigned.example.test": "running.dedicated.test",
   "resetting.example.test": "resetting.dedicated.test",
   // Loopback bypasses the forward proxy, so this connection is refused.
   "refused.example.test": "127.0.0.1",
   "unavailable.example.test": null,
 };
+
+const PREVIOUS = `sha256:${"a".repeat(64)}`;
+const CURRENT = `sha256:${"b".repeat(64)}`;
+const RESETTING = `sha256:${"c".repeat(64)}`;
+const PROFILES = new Map([
+  ["previous.example.test", PREVIOUS],
+  ["current.example.test", CURRENT],
+  ["missing.example.test", `sha256:${"d".repeat(64)}`],
+  ["offline.example.test", RESETTING],
+  ["assigned.example.test", CURRENT],
+]);
 
 const PROJECT_ID = "project-1";
 /** Only the project claim is read; the proxy leaves verification to the API. */
@@ -64,6 +76,7 @@ function answerControlPlane(request: Request): Response {
       name: "production",
       domains: [domain],
       active_release_id: "release-1",
+      ...(lookup[1] === "routing" && { active_framework_profile_digest: PROFILES.get(domain) }),
       ...(lookup[1] === "access" ? { protected: false } : {}),
     }],
     ...(lookup[1] === "access" ? { users: [] } : {}),
@@ -106,7 +119,11 @@ interface RunningProxy {
   request(domain: string, init?: RequestInit & { path?: string }): Promise<Response>;
 }
 
-async function withProxy(mode: string, run: (proxy: RunningProxy) => Promise<void>) {
+async function withProxy(
+  mode: string,
+  run: (proxy: RunningProxy) => Promise<void>,
+  pools?: string,
+) {
   const sharedRequests: string[] = [];
   const api = serveLoopback(answerControlPlane);
   const shared = serveLoopback((request) => {
@@ -125,6 +142,7 @@ async function withProxy(mode: string, run: (proxy: RunningProxy) => Promise<voi
       VERYFRONT_PROXY_API_CLIENT_SECRET: "secret",
       VERYFRONT_SERVER_URL: `http://127.0.0.1:${shared.port}`,
       VERYFRONT_REQUIRE_DEDICATED_ROUTING: mode,
+      ...(pools && { VERYFRONT_FRAMEWORK_POOLS: pools }),
       HTTP_PROXY: `http://127.0.0.1:${forward.port}`,
       NO_PROXY: "127.0.0.1",
       NODE_ENV: "test",
@@ -206,6 +224,52 @@ const webSocketHeaders = {
 };
 
 describe("proxy dedicated routing", () => {
+  it("pins HTTP, retries and WebSocket upgrades to the deployment profile", async () => {
+    const seen: string[] = [];
+    const renderer = (major: string) =>
+      serveLoopback((req) => {
+        seen.push(major + new URL(req.url).pathname);
+        return new Response(major);
+      });
+    const previous = renderer("previous");
+    const current = renderer("current");
+    try {
+      const pools = JSON.stringify([
+        [PREVIOUS, `http://127.0.0.1:${previous.port}`],
+        [CURRENT, `http://127.0.0.1:${current.port}`],
+        [RESETTING, "http://resetting.pool.test"],
+      ]);
+      await withProxy("true", async ({ request, upgrade, sharedRequests, dedicatedRequests }) => {
+        const first = await request("previous.example.test", {
+          headers: { "x-framework-profile-digest": CURRENT },
+        });
+        assertEquals([first.status, await first.text()], [200, "previous"]);
+        const second = await request("current.example.test");
+        assertEquals([second.status, await second.text()], [200, "current"]);
+        // The fixture records the bridge handshake, then closes it with ordinary HTTP.
+        assertEquals(await upgrade("previous.example.test"), "HTTP/1.1 101 Switching Protocols");
+        assertEquals(seen, ["previous/", "current/", "previous/_ws"]);
+        for (const host of ["missing.example.test", "assigned.example.test"]) {
+          assertEquals((await request(host)).status, 503);
+          assertEquals(
+            (await request(host, { path: "/_ws", headers: webSocketHeaders })).status,
+            503,
+          );
+        }
+        assertEquals((await request("offline.example.test")).status, 502);
+        assertEquals(dedicatedRequests, [
+          "http://resetting.pool.test/",
+          "http://resetting.pool.test/",
+        ]);
+        assertEquals(sharedRequests, []);
+        assertEquals(await (await request("unassigned.example.test")).text(), "shared");
+      }, pools);
+    } finally {
+      await previous.server.shutdown();
+      await current.server.shutdown();
+    }
+  });
+
   it("serves an assigned project from its server or refuses it", async () => {
     await withProxy("assigned", async ({ request, upgrade, sharedRequests, dedicatedRequests }) => {
       const running = await request("running.example.test");

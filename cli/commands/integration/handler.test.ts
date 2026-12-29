@@ -216,7 +216,7 @@ describe("integration CLI envelopes", () => {
           },
         }),
       Error,
-      "--connection",
+      "--connection is not supported by this integration operation. Supported subcommands: call, status, disconnect.",
     );
     assertEquals(resolutions, 0);
   });
@@ -602,6 +602,7 @@ describe("integration connection inventory output", () => {
   const connections = [
     {
       id: "connection-a",
+      display_name: "Personal GitHub",
       integration: "github",
       connection_generation_id: "generation-a",
       scope: "user",
@@ -609,6 +610,7 @@ describe("integration connection inventory output", () => {
     },
     {
       id: "connection-b",
+      display_name: null,
       integration: "github",
       connection_generation_id: "generation-b",
       scope: "project",
@@ -616,6 +618,7 @@ describe("integration connection inventory output", () => {
     },
     {
       id: "connection-c",
+      display_name: "Team\nGitHub\taccount",
       integration: "github",
       connection_generation_id: "generation-c",
       scope: "user",
@@ -624,15 +627,39 @@ describe("integration connection inventory output", () => {
   ] as const satisfies readonly IntegrationClientConnection[];
   const [first, second, third] = connections;
   const lines = [
-    "connection-a  user  connected  generation-a",
+    "connection-a  user  connected  generation-a  Personal GitHub",
     "connection-b  project  expired  generation-b",
-    "connection-c  user  disconnected  generation-c",
+    "connection-c  user  disconnected  generation-c  Team GitHub account",
   ] as const;
   const empty = "No connections found. Run veryfront integration connect github --project explicit";
+  const reconnect =
+    "Run veryfront integration connect github --project explicit --scope project to reconnect expired connections.";
   for (const json of [false, true]) {
     for (
       const { scope, rows, visible, readable } of [
-        { scope: undefined, rows: connections, visible: connections, readable: lines },
+        {
+          scope: undefined,
+          rows: connections,
+          visible: connections,
+          readable: [...lines, reconnect],
+        },
+        {
+          scope: undefined,
+          rows: [second, { ...second, id: "connection-d" }],
+          visible: [second, { ...second, id: "connection-d" }],
+          readable: [lines[1], "connection-d  project  expired  generation-b", reconnect],
+        },
+        {
+          scope: undefined,
+          rows: [second, { ...first, status: "expired" }],
+          visible: [second, { ...first, status: "expired" }],
+          readable: [
+            lines[1],
+            "connection-a  user  expired  generation-a  Personal GitHub",
+            reconnect,
+            "Run veryfront integration connect github --project explicit to reconnect expired connections.",
+          ],
+        },
         { scope: undefined, rows: [], visible: [], readable: [`${empty} to connect.`] },
         {
           scope: "user",
@@ -640,7 +667,15 @@ describe("integration connection inventory output", () => {
           visible: [first, third],
           readable: [lines[0], lines[2]],
         },
-        { scope: "project", rows: connections, visible: [second], readable: [lines[1]] },
+        {
+          scope: "project",
+          rows: connections,
+          visible: [second],
+          readable: [
+            lines[1],
+            "Run veryfront integration connect github --project explicit --scope project to reconnect expired connections.",
+          ],
+        },
         {
           scope: "project",
           rows: [first],
@@ -931,7 +966,7 @@ describe("integration discovery output", () => {
         label: "no matching writes",
         flags: { kind: "write", search: "user" },
         expectedTools: [],
-        rows: ["No tools found."],
+        rows: ["No tools match --search user --kind write."],
       },
     ];
     for (const { label, flags, expectedTools, rows } of catalogCases) {
@@ -1279,7 +1314,10 @@ describe("integration tools kind filter", () => {
                   2,
                 ),
               ]
-              : ["No tools found.", "Excluded 1 tool with unknown read/write classification."],
+              : [
+                `No tools match --kind ${kind}.`,
+                "Excluded 1 tool with unknown read/write classification.",
+              ],
           );
         } finally {
           console.log = prior;
@@ -1413,7 +1451,10 @@ describe("integration connection status filter", () => {
                 2,
               ),
             ]
-            : ["expired-id  user  expired  expired-generation"],
+            : [
+              "expired-id  user  expired  expired-generation",
+              "Run veryfront integration connect github --project explicit to reconnect expired connections.",
+            ],
         );
       } finally {
         console.log = prior;
@@ -1457,7 +1498,7 @@ describe("integration connection status filter", () => {
             subcommand,
             ...(subcommand === "list" ? [] : [target]),
             "--status",
-            "expired",
+            "connected",
           ]),
           {
             resolveConfig: () => {
@@ -1469,7 +1510,12 @@ describe("integration connection status filter", () => {
       );
       assertInstanceOf(error, VeryfrontError);
       assertEquals(error.slug, "invalid-argument");
-      assertEquals(error.message.includes("not supported by this integration operation"), true);
+      assertEquals(
+        error.message.includes(
+          "--status is not supported by this integration operation. Supported subcommands: connections.",
+        ),
+        true,
+      );
       assertEquals(calls, 0);
     });
   }

@@ -61,12 +61,18 @@ import { MAX_SERVABLE_MODULE_SOURCE_BYTES } from "./module-limits.ts";
 import { inlineConstants, parseCode } from "./module-path-constants.ts";
 import { CodeValues, readJsonTexts, type TextSource, toScript } from "./module-path-values.ts";
 import { UnservableModuleSourceError } from "./module-source-reader.ts";
-import { listModuleSourceCandidates } from "./module-source-candidates.ts";
+import {
+  listModuleSourceCandidates,
+  listModuleSourceStems,
+  readModuleSourceStem,
+} from "./module-source-candidates.ts";
 
 const logger = serverLogger.component("browser-modules");
 
 /** Plain Markdown is not one: it compiles to a template without project imports. */
 const SCRIPT_FILE = /\.(?:tsx?|jsx?|mjs|mdx)$/;
+/** Only server code can import these without naming the extension. */
+const SERVER_ONLY_EXTENSIONS = [".mts", ".cts", ".cjs"];
 /** Server code can also import these, and reach client components through them. */
 const SERVER_SCRIPT_FILE = /\.(?:[cm]?[jt]s|[jt]sx|mdx)$/;
 const IMPORTABLE_FILE = /(?<!\.d)\.(?:tsx?|jsx?|mjs|mdx|json)$/;
@@ -381,6 +387,38 @@ function findValueEnd(code: string): number | null {
   return null;
 }
 
+const REG_EXP = /\/(?:[^/\\[\n]|\\.|\[(?:[^\]\\\n]|\\.)*\])+\//y;
+
+/** Read what a `/` starts. Null when it can hold a quote or brace that is plain text. */
+function readSlash(code: string, start: number): string | null {
+  // After a value, it divides.
+  if (/[\w$)\]]$/.test(code.slice(Math.max(0, start - 20), start).trimEnd())) {
+    return /^\/[/*]/.test(code.slice(start, start + 2)) ? null : "/";
+  }
+  REG_EXP.lastIndex = start;
+  const literal = REG_EXP.exec(code)?.[0] ?? null;
+  // Braces in pairs, as in `x{2}` and `\p{L}`, close themselves.
+  const text = literal?.replace(/\\./g, "").replace(/\{[^{}"'`]*\}/g, "") ?? "";
+  return /["'`{}]/.test(text) ? null : literal;
+}
+
+/** Whether a regular expression or a comment in code can hold a quote or brace. */
+function hasPlainQuotes(code: string): boolean {
+  const tokens = /\\.|["'`/]/gs;
+  let quote = "";
+  for (let match = tokens.exec(code); match; match = tokens.exec(code)) {
+    const { 0: token, index } = match;
+    if (quote) {
+      if (token === quote) quote = "";
+    } else if (token === "/") {
+      const text = readSlash(code, index);
+      if (text === null) return true;
+      tokens.lastIndex = index + text.length;
+    } else if (!token.startsWith("\\")) quote = token;
+  }
+  return false;
+}
+
 /**
  * Read what a template adds to an address, such as `${name}.js`. Null when a method
  * changes the template.
@@ -391,7 +429,7 @@ function readTemplateEnd(code: string): string | null {
   while (rest.startsWith("${")) {
     const name = TEMPLATE_NAME.exec(rest);
     const close = name ? name[0].length - 1 : findObjectEnd(rest, 1);
-    if (close === 1) return end + UNREAD_REST;
+    if (close === 1 || (!name && hasPlainQuotes(rest.slice(2, close)))) return end + UNREAD_REST;
     const text = TEMPLATE_TEXT.exec(rest.slice(close + 1))![0];
     end += COMPUTED_PART + text;
     rest = rest.slice(close + 1 + text.length);
@@ -875,7 +913,7 @@ function parentFolder(path: string): string {
  */
 function resolveAddress(
   address: string,
-  paths: ReadonlySet<string>,
+  project: ProjectFiles,
   audience: Audience,
 ): ResolvedAddress {
   const name = address.replace(/[?#].*$/s, "").replace(/^\/?_vf_modules\//, "")
@@ -883,17 +921,43 @@ function resolveAddress(
   const path = normalizeLogicalPath(name);
   if (!path || path.startsWith("_veryfront/") || path.startsWith("_cross/")) return NO_FILES;
   if (!/(?:^|\/)\.{0,2}$/.test(name)) {
-    return { files: findFiles(path, paths, audience), folder: parentFolder(path) };
+    return { files: findFiles(path, project, audience), folder: parentFolder(path) };
   }
 
-  const files = findFiles(`${path}/index`, paths, audience);
+  const files = findFiles(`${path}/index`, project, audience);
   return {
-    files: audience === "server" ? [...files, ...findFiles(path, paths, audience)] : files,
+    files: audience === "server" ? [...files, ...findFiles(path, project, audience)] : files,
     folder: path,
   };
 }
 
-function findFiles(path: string, paths: ReadonlySet<string>, audience: Audience): string[] {
+interface ProjectFiles {
+  paths: ReadonlySet<string>;
+  /** The paths without their extensions. */
+  stems: ReadonlySet<string>;
+  /** Files found so far, by the path that names them. */
+  found: Record<Audience, Map<string, string[]>>;
+}
+
+function readProjectFiles(paths: ReadonlySet<string>): ProjectFiles {
+  // Embedded sources have two extensions, such as `.tsx.src`.
+  const stems = [...paths].map((path) => path.replace(/\.[^./]+(?:\.src)?$/, ""));
+  return { paths, stems: new Set(stems), found: { browser: new Map(), server: new Map() } };
+}
+
+function findFiles(path: string, project: ProjectFiles, audience: Audience): string[] {
+  const cached = project.found[audience].get(path);
+  if (cached) return cached;
+  const files = searchFiles(path, project, audience);
+  if (files.length > 0) project.found[audience].set(path, files);
+  return files;
+}
+
+function listServerHelpers(basePath: string): string[] {
+  return SERVER_ONLY_EXTENSIONS.flatMap((ext) => [basePath + ext, `${basePath}/index${ext}`]);
+}
+
+function searchFiles(path: string, { paths, stems }: ProjectFiles, audience: Audience): string[] {
   const found = new Set<string>();
   if (paths.has(path)) found.add(path);
 
@@ -901,34 +965,38 @@ function findFiles(path: string, paths: ReadonlySet<string>, audience: Audience)
   const requested = /\.(?:json|mjs)$/.test(path)
     ? path
     : `${path.replace(/\.(?:tsx?|jsx?|mdx)$/, "")}.js`;
-  const { exactPath, groups } = listModuleSourceCandidates(
-    requested.replace(/\.m?js$/, ""),
-    requested,
-  );
+  const basePath = requested.replace(/\.m?js$/, "");
+  // Most addresses in text name no file. Listing every candidate for them is slow.
+  const canExist = paths.has(basePath) ||
+    listModuleSourceStems(readModuleSourceStem(basePath)).some((stem) => stems.has(stem));
+  if (!canExist) return [...found];
+  const { exactPath, groups } = listModuleSourceCandidates(basePath, requested);
   if (exactPath !== null && paths.has(exactPath)) return [...found.add(exactPath)];
   const matches = groups.map((group) => group.filter((candidate) => paths.has(candidate)))
     .find((group) => group.length > 0) ?? [];
   // Server loaders prefer other extensions than the module server, so each can be the one.
   for (const match of audience === "server" ? matches : matches.slice(0, 1)) found.add(match);
+  const helpers = audience === "server" ? listServerHelpers(basePath) : [];
+  for (const helper of helpers) if (paths.has(helper)) found.add(helper);
   return [...found];
 }
 
 function resolveImport(
   specifier: string,
   importer: string,
-  paths: ReadonlySet<string>,
+  project: ProjectFiles,
   aliases: ReadonlyMap<string, string>,
   audience: Audience,
 ): ResolvedAddress {
   if (specifier.length > MAX_SPECIFIER_LENGTH) return NO_FILES;
   let mapped = NO_FILES;
   const alias = resolveProjectImportAlias(specifier, aliases, new Set(), (address) => {
-    mapped = resolveAddress(address, paths, audience);
+    mapped = resolveAddress(address, project, audience);
     return mapped.files[0] ?? null;
   });
   if (alias.matched) return mapped;
   const address = normalizeProjectSpecifier(specifier, importer);
-  return address === null ? NO_FILES : resolveAddress(address, paths, audience);
+  return address === null ? NO_FILES : resolveAddress(address, project, audience);
 }
 
 const EXTERNAL_ADDRESS = /^(?:(?:https?|npm|node|jsr|data|bun):|\/\/)/i;
@@ -1157,6 +1225,7 @@ class BrowserModuleCollector {
   readonly #contents = new Map<string, Promise<string | null>>();
   readonly #input: BrowserModuleInput;
   readonly #paths: ReadonlySet<string>;
+  readonly #project: ProjectFiles;
   #aliases: ReadonlyMap<string, string> = new Map();
   readonly #sortedPaths: readonly string[];
   readonly #addressPatterns = new Set<string>();
@@ -1176,6 +1245,7 @@ class BrowserModuleCollector {
   constructor(input: BrowserModuleInput) {
     this.#input = input;
     this.#paths = input.sources.paths;
+    this.#project = readProjectFiles(this.#paths);
     this.#sortedPaths = [...this.#paths].sort(compareCodeUnits);
   }
 
@@ -1370,7 +1440,7 @@ class BrowserModuleCollector {
     for (const { specifier, path } of sources) {
       if (path.length > MAX_TEXT_PATH || ++this.#textSources > MAX_TEXT_SOURCES) continue;
       for (const lookup of this.#lookups(specifier)) {
-        const { files } = resolveImport(specifier, address, this.#paths, lookup, audience);
+        const { files } = resolveImport(specifier, address, this.#project, lookup, audience);
         for (const target of files) {
           const key = ["text", audience, target, ...path].join("\0");
           if (this.#followed.has(key)) continue;
@@ -1398,7 +1468,7 @@ class BrowserModuleCollector {
       if (path === null || ++this.#completed > MAX_COMPLETED_ADDRESSES) continue;
       // The module server also looks in other folders, which the code does not name.
       const names = [path, path.replace(LAST_EXTENSION, "")];
-      const { files, folder } = resolveAddress(completed, this.#paths, "browser");
+      const { files, folder } = resolveAddress(completed, this.#project, "browser");
       this.#addNamed(
         files.filter((file) => {
           const name = file.replace(LAST_EXTENSION, "");
@@ -1411,7 +1481,7 @@ class BrowserModuleCollector {
     for (const path of imports.importPaths) {
       if (!IMPORT_PATH.test(path) && !isAlias(path, this.#aliases)) continue;
       for (const lookup of this.#lookups(path)) {
-        const { files, folder } = resolveImport(path, address, this.#paths, lookup, "browser");
+        const { files, folder } = resolveImport(path, address, this.#project, lookup, "browser");
         this.#addNamed(files, folder);
       }
     }
@@ -1454,7 +1524,13 @@ class BrowserModuleCollector {
   #addImports(imports: FileImports, address: string, audience: Audience): void {
     for (const specifier of [...imports.specifiers, ...imports.named]) {
       for (const lookup of this.#lookups(specifier)) {
-        const { files, folder } = resolveImport(specifier, address, this.#paths, lookup, audience);
+        const { files, folder } = resolveImport(
+          specifier,
+          address,
+          this.#project,
+          lookup,
+          audience,
+        );
         for (const target of files) this.#add(target, audience, folder);
       }
     }
@@ -1502,7 +1578,7 @@ class BrowserModuleCollector {
   #addAddresses({ addresses, addressPatterns }: Addresses, accepts?: PathFilter): void {
     for (const pattern of new Set(addressPatterns)) this.#addAddressPattern(pattern, accepts);
     for (const address of new Set(addresses)) {
-      const { files, folder } = resolveAddress(address, this.#paths, "browser");
+      const { files, folder } = resolveAddress(address, this.#project, "browser");
       for (const target of files) {
         if (accepts?.(target) !== false) this.#add(target, "browser", folder);
       }

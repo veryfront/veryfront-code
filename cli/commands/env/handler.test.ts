@@ -161,6 +161,56 @@ describe("veryfront env list", () => {
     return { calls, listDependencies };
   }
 
+  for (const sort of ["name", "updated"]) {
+    for (const json of [false, true]) {
+      it(`forwards ${sort} sort on every page and preserves served order (json=${json})`, async () => {
+        const records = [...environments].reverse();
+        const { calls, listDependencies } = mockList(records);
+        setJsonMode(json);
+        try {
+          const output = await captureConsole(() =>
+            handleEnvCommand(
+              parseCliArgs(["env", "list", "--sort", sort, "--search", "test"]),
+              listDependencies,
+            )
+          );
+          const params = {
+            limit: "100",
+            search: "test",
+            sort_by: sort === "updated" ? "updated_at" : "name",
+            sort_order: sort === "updated" ? "desc" : "asc",
+          };
+          assertEquals(calls.slice(2), [
+            { path: "/projects/linked-id/environments", params },
+            { path: "/projects/linked-id/environments", params: { ...params, cursor: "env-1" } },
+          ]);
+          assertEquals(output.stderr, []);
+          if (json) {
+            assertEquals(JSON.parse(output.stdout.join("\n")).data.environments, records);
+          } else {
+            assertEquals(output.stdout, [
+              "staging  env-2  no active deployment",
+              "production  env-1  app.example.test  release release-1",
+            ]);
+          }
+        } finally {
+          setJsonMode(false);
+        }
+      });
+    }
+  }
+
+  it("rejects unknown, missing and empty sort before config or HTTP", async () => {
+    for (const flags of [["--sort", "created"], ["--sort"], ["--sort", ""], ["--sort="]]) {
+      const { calls, listDependencies } = mockList(environments);
+      const error = await assertRejects(() =>
+        handleEnvCommand(parseCliArgs(["env", "list", ...flags]), listDependencies)
+      );
+      assertEquals((error as { exitCode?: number }).exitCode, 2);
+      assertEquals(calls, []);
+    }
+  });
+
   for (const json of [false, true]) {
     for (const name of [undefined, "preview"]) {
       it(`forwards search on both pages (json=${json}, name=${name})`, async () => {

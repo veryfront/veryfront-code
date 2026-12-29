@@ -19,6 +19,7 @@ import {
 import {
   buildDenoSuiteCommandArgs,
   buildDenoSuiteProcessEnv,
+  createDenoFailureDetector,
   DENO_SUITE_PROFILES,
   handleDenoSuiteStatus,
   LOOPBACK_ALLOW_NET,
@@ -109,6 +110,22 @@ describe("native filesystem watcher measurement isolation", () => {
           parallel: shouldRunDenoBatchInParallel(true, [watcherTest]),
         }).includes("--parallel"),
         false,
+      );
+    }
+  });
+});
+
+describe("framework source preparation", () => {
+  it("keeps rebuilds apart from worker read audits and each other", () => {
+    const marker = "tests/integration/security/project-code-marker.test.ts";
+    const capture =
+      "tests/integration/transforms/framework-capture-binary.test.ts";
+    const proxy = "tests/integration/vfs-proxy-mode-e2e.test.ts";
+    const runner = "tests/integration/security/runner-api-route.test.ts";
+    for (const limit of [50, 100, null]) {
+      assertEquals(
+        partitionDenoSuiteFiles([marker, capture, proxy, runner], limit),
+        [[marker], [capture], [proxy], [runner]],
       );
     }
   });
@@ -751,6 +768,28 @@ describe("suite planning parity", () => {
     });
 
     assertEquals(JSON.parse(formatSuitePlan(plan)), plan);
+  });
+});
+
+describe("integration batch shutdown", () => {
+  it("recognizes split ANSI results without treating logged failures as verdicts", () => {
+    const failed = createDenoFailureDetector();
+    const chunk = (text: string) => failed(new TextEncoder().encode(text));
+    assert(!chunk("------- output -------\nrender ... FAILED (1ms)\n"));
+    assert(!chunk("----- output end -----\nrender ... ok (1ms)\n"));
+    assert(
+      !chunk(
+        "./render.test.ts => Concurrent Renders ... different pages ... \x1b[31mFAI",
+      ),
+    );
+    assert(chunk("LED\x1b[0m \x1b[38;5;245m(21s)\x1b[0m\n"));
+  });
+
+  it("recognizes failures after an output end marker joined to partial text", () => {
+    const failed = createDenoFailureDetector();
+    const chunk = (text: string) => failed(new TextEncoder().encode(text));
+    assert(!chunk("------- output -------\npartial----- output end -----\n"));
+    assert(chunk("render ... FAILED (1ms)\n"));
   });
 });
 

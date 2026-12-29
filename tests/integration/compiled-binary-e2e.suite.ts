@@ -35,6 +35,7 @@ import { afterAll, beforeAll, describe, it as registerTest } from "#veryfront/te
 import { join } from "#veryfront/compat/path/index.ts";
 import { load as loadEnv } from "#veryfront/platform/compat/std/dotenv.ts";
 import { PROVIDER_ENV_KEYS } from "../../scripts/test/suites.ts";
+import { REACT_DEFAULT_VERSION } from "#veryfront/utils/constants/cdn.ts";
 import { TEMPLATES } from "../../cli/commands/init/catalog.ts";
 import {
   assertCounterHydration,
@@ -105,6 +106,15 @@ async function configureBrowserEsmProject(
   projectDir: string,
   additionalConfig: Record<string, unknown> = {},
 ): Promise<void> {
+  // Match the pinned modules served by the browser's offline React transport.
+  const packagePath = join(projectDir, "package.json");
+  const pkg = JSON.parse(await Deno.readTextFile(packagePath));
+  pkg.dependencies = {
+    ...pkg.dependencies,
+    react: REACT_DEFAULT_VERSION,
+    "react-dom": REACT_DEFAULT_VERSION,
+  };
+  await Deno.writeTextFile(packagePath, JSON.stringify(pkg, null, 2));
   await Deno.writeTextFile(
     join(projectDir, "veryfront.config.ts"),
     `export default ${

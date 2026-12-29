@@ -30,6 +30,7 @@ export interface ProjectLookupEnvironment {
   name: string;
   domains?: string[];
   active_release_id?: string | null;
+  active_framework_profile_digest?: string;
   protected?: boolean;
 }
 
@@ -348,6 +349,10 @@ function parseUsers(value: unknown): Array<{ id: string }> | undefined {
   });
 }
 
+export function isFrameworkProfileDigest(value: unknown): value is string {
+  return typeof value === "string" && /^sha256:[0-9a-f]{64}$/.test(value);
+}
+
 function parseEnvironments(
   value: unknown,
   requireProtectionFlag: boolean,
@@ -424,6 +429,14 @@ function parseEnvironments(
       activeReleaseId = requireOpaqueId(record.active_release_id, "active release ID");
     }
 
+    const profile = record.active_framework_profile_digest;
+    if (profile !== undefined && (!activeReleaseId || !isFrameworkProfileDigest(profile))) {
+      throw new ProxyMetadataValidationError(
+        "active framework profile digest",
+        "Proxy metadata returned an invalid framework profile",
+      );
+    }
+
     let protectedEnvironment: boolean | undefined;
     if (record.protected !== undefined) {
       if (typeof record.protected !== "boolean") {
@@ -445,6 +458,7 @@ function parseEnvironments(
       name,
       ...(domains ? { domains } : {}),
       ...(activeReleaseId !== undefined ? { active_release_id: activeReleaseId } : {}),
+      ...(profile !== undefined ? { active_framework_profile_digest: profile } : {}),
       ...(protectedEnvironment !== undefined ? { protected: protectedEnvironment } : {}),
     });
   });

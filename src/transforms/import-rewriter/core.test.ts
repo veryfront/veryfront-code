@@ -268,6 +268,13 @@ describe("package resolution core", () => {
     assertEquals(pickPackageExportEntry({ browser: "./browser.js" }), null);
   });
 
+  it("preserves literal dollar sequences in wildcard package exports", () => {
+    assertEquals(
+      resolvePackageExportPath({ "./*": "./dist/*.js" }, "./$$/$&"),
+      "./dist/$$/$&.js",
+    );
+  });
+
   it("uses the longest matching glob export pattern", () => {
     const exportsMap = {
       "./*": "./root/*.js",

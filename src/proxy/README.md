@@ -23,3 +23,42 @@ the configured domain.
 
 If you omit the setting, the proxy retains its hosted sign-in behavior for
 `veryfront.com` and `veryfront.org`.
+
+## Hosted framework pools in split mode
+
+The split proxy can route active releases to separate shared renderer pools.
+Set `VERYFRONT_FRAMEWORK_POOLS` in the host process environment to a JSON array
+of pairs. Each pair contains the immutable execution profile digest from the
+qualified build and its HTTP or HTTPS origin. Use a distinct origin per profile.
+For example, a test deployment with two synthetic profiles could use
+
+```json
+[
+  [
+    "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "https://previous.example.test"
+  ],
+  [
+    "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "https://current.example.test"
+  ]
+]
+```
+
+Set `VERYFRONT_REQUIRE_DEDICATED_ROUTING=true` to check the assignment on each
+request. The proxy rejects pool configuration with cached or optional assignment
+checks or with in-process HTTP isolation. Configure only pools that already
+enforce the required execution isolation. The proxy does not build, qualify or
+deploy their images.
+
+Install the pool list on all proxy replicas before activating a versioned release.
+Keep old origins serving their original builds while rollback is supported.
+Activating a previous release restores its pool on the next routing invalidation.
+New HTTP requests and WebSocket upgrades use the same routing policy. Existing
+connections stay on their original renderer.
+
+A versioned release requires a matching pool and a confirmed absence of a
+dedicated server. A dedicated assignment cannot yet prove which profile it runs.
+Missing pools and unconfirmed assignments return 503. With pools configured, the
+legacy project lookup alone cannot establish the profile of an active release.
+Unversioned routing responses and branch previews retain their existing paths.
