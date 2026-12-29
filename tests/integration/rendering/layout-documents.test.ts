@@ -297,6 +297,21 @@ describe("a layout that renders its own document", () => {
     assertStringIncludes(html, `content="b"`);
   });
 
+  it("keeps the CSP nonce on metadata styles that it moves next to the layout's tags", async () => {
+    const styles = [{ content: "main{color:red}" }, { href: "/theme.css" }];
+    const html = await render(page(), {
+      options: { nonce: "n" },
+      pageBundle: { frontmatter: { styles } } as never,
+    });
+
+    assertEquals(count(html, /<style\b[^>]*>main\{color:red\}/g), 1);
+    assertStringIncludes(openingTag(html, "style"), `nonce="n"`);
+    assertStringIncludes(
+      /<link\b[^>]*href="\/theme\.css"[^>]*>/.exec(html)?.[0] ?? "",
+      `nonce="n"`,
+    );
+  });
+
   describe("whose layout also runs in the browser", () => {
     const layout = { kind: "tsx", path: "/project/app/layout.tsx" } as never;
     const overrides = {
