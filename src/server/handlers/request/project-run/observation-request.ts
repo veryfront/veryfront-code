@@ -172,9 +172,10 @@ const OPERATOR_ERROR_CODE_MAX_LENGTH = 64;
 /**
  * Whether an error code may go to operator logs and traces.
  *
- * It is a strict check: lower case, hyphens, dots, colons and slashes are refused, so API keys,
- * tokens, host:port values and connection strings never qualify. It only gates the server-side
- * record. Callers never see the code.
+ * It checks the shape of the value, not whether it is secret. Lower case, hyphens, dots, colons
+ * and slashes are refused, which keeps out host:port values, connection strings and the common
+ * API key and token formats, but an upper snake case secret would still pass. It only gates the
+ * server-side record. Callers never see the code.
  */
 function isOperatorErrorCode(value: unknown): value is string {
   return typeof value === "string" && value.length <= OPERATOR_ERROR_CODE_MAX_LENGTH &&

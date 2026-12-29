@@ -85,6 +85,7 @@ describe("recordGenericObservationFailureCode", () => {
       "ghp_AbC123",
       "AKIAIOSFODNN7EXAMPLE",
       "db.internal:5432",
+      "postgres:hunter2",
       "postgres://user:pw@db.internal/x",
       "Run failed: private detail",
       "lower_case_code",
