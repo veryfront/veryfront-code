@@ -88,6 +88,7 @@ const IMPORTABLE_FILE = /(?<!\.d)\.(?:tsx?|jsx?|mjs|mdx|json)$/;
 /** Tests, configuration, type declarations and plain Markdown are never browser code. */
 export const NEVER_BROWSER_FILE =
   /(?:^|\/)(?:tests?|__tests__|__mocks__)\/|\.(?:test|spec|config)\.[^/]+$|\.d\.ts$|\.md$/;
+const TEST_SCRIPT = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
 /** App Router files that only the server runs. */
 const APP_METADATA_FILE =
   /(?:^|\/)(?:sitemap|robots|manifest|icon|apple-icon|opengraph-image|twitter-image)\d*\.(?:tsx?|jsx?)$/;
@@ -180,6 +181,11 @@ export function getAppRouterRole(path: string, config?: VeryfrontConfig): AppRou
   }
   if (!isAppPageStem(appPath.slice("app/".length, -extension.length))) return null;
   return isInPagesDirectory(path, config) ? "shared" : "named";
+}
+
+/** Whether a file can be a page, whatever its name. Every page has a default export. */
+function canBePage(path: string, source: string): boolean {
+  return path.endsWith(".mdx") || /\b(?:default|exports)\b/.test(source);
 }
 
 /** Whether a script has no markup. In the app directory, such files are often helpers. */
@@ -1486,8 +1492,9 @@ class BrowserModuleCollector {
       if (source === null) return;
       const use = await this.#readServerUse(path, source);
       if (use) roots[use].add(path);
-      // A test can name data functions, but never runs for a page.
-      const hasDataFunction = use !== "server" && !NEVER_BROWSER_FILE.test(path) &&
+      // A test can name data functions without having any.
+      const isTest = TEST_SCRIPT.test(path) && !canBePage(path, source);
+      const hasDataFunction = use !== "server" && !isTest &&
         SERVER_ONLY_EXPORTS.some((name) => source.includes(name));
       if (hasDataFunction) {
         const targets = await this.#loadServerImports(path, names, files, "server", "data");
@@ -1503,15 +1510,8 @@ class BrowserModuleCollector {
 
   /** Tell which server code a file is by itself. Null when that depends on who imports it. */
   async #readServerUse(path: string, source: string): Promise<ServerUse | null> {
-    if (this.#serverOnly.has(path) || hasUseServerDirective(source)) return "server";
-    if (path.endsWith(".mdx")) return null;
-    if (this.#isProtected(path)) return "server";
-    if (NEVER_BROWSER_FILE.test(path)) return null;
-    if (!isOpenFolder(path)) return "server";
-    if (
-      APP_METADATA_FILE.test(path) &&
-      configuredRoutePath(path, this.#input.config?.directories, "app") !== null
-    ) return "server";
+    const use = this.#readPathUse(path, source);
+    if (use !== undefined) return use;
     if (this.#browser.has(path) || !/node:|server-only|use server/.test(source)) return null;
     const server = await this.#readImports(source, path, "server");
     if (server?.server?.hasAction) return "server";
@@ -1520,6 +1520,21 @@ class BrowserModuleCollector {
     if (specifiers.some((name) => SERVER_MARKER.test(name))) return "server";
     // Browsers cannot load these modules.
     return specifiers.some((name) => name.startsWith("node:")) ? "script" : null;
+  }
+
+  /** Tell it from the path alone, if possible. Undefined when the imports decide. */
+  #readPathUse(path: string, source: string): ServerUse | null | undefined {
+    if (this.#serverOnly.has(path) || hasUseServerDirective(source)) return "server";
+    const isMdx = path.endsWith(".mdx");
+    if (!isMdx && this.#isProtected(path)) return "server";
+    const appPath = configuredRoutePath(path, this.#input.config?.directories, "app");
+    if (NEVER_BROWSER_FILE.test(path)) {
+      // The App Router opens pages in any folder, also in one such as `app/test`.
+      return appPath !== null && canBePage(path, source) ? "component" : null;
+    }
+    if (isMdx) return null;
+    if (!isOpenFolder(path)) return "server";
+    return appPath !== null && APP_METADATA_FILE.test(path) ? "server" : undefined;
   }
 
   async #walkServerFiles(

@@ -2829,6 +2829,10 @@ describe("browser modules", () => {
         { "widgets/size.ts": `// import fs from "node:fs";\nexport const size = 1;` },
         { "tools/find.ts": `export default (db, name) => new db.Worker({ name });` },
         {
+          "app/ui/Chart.test.tsx":
+            `import Chart from "../../widgets/Chart"; Deno.test("getServerData", () => { Chart(1); });`,
+        },
+        {
           "widgets/Chart.test.tsx":
             `import Chart from "./Chart"; import { size } from "./size"; Deno.test("getServerData", () => { Chart(size); });`,
         },
@@ -2849,6 +2853,41 @@ describe("browser modules", () => {
         const paths = await listForPreview({ ...project, "tsconfig.json": aliases, ...files });
         assertEquals([files, paths.includes("widgets/Chart.tsx")], [files, true]);
         assertEquals([files, paths.includes("widgets/size.ts")], [files, true]);
+      }
+    });
+
+    it("leaves out what App Router pages in any folder import", async () => {
+      const load = `import { key } from "@/lib/key2";`;
+      const page = `${load} export default () => <p>{key.length}</p>;`;
+      const data = `${load} export const getServerData = () => key; export default () => <p />;`;
+      for (
+        const [path, source] of [
+          ["app/test/about.tsx", data],
+          ["app/test/about.tsx", page],
+          ["app/test/index.tsx", page],
+          ["app/x/site.config.tsx", data],
+          ["app/x/a.spec.tsx", data],
+          ["app/x/a.spec.tsx", page],
+          ["app/tests/text.mdx", `${load}\n\n# Text {key.length}`],
+        ] as const
+      ) {
+        for (const rscEnabled of [true, false]) {
+          const files: Record<string, string> = {
+            ...project,
+            "lib/key2.ts": `export const key = "1";`,
+            [path]: source,
+          };
+          const { loose } = await collectBrowserModules({
+            sources: {
+              paths: new Set(Object.keys(files)),
+              read: (name) => Promise.resolve(files[name]!),
+            },
+            rscEnabled,
+            looseFilesFor: "imports",
+          });
+          assertEquals([path, loose.has("lib/key2.ts")], [path, false]);
+          assertEquals([path, loose.has("widgets/Chart.tsx")], [path, true]);
+        }
       }
     });
 
