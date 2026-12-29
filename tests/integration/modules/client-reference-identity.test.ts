@@ -1,6 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import { it } from "#veryfront/testing/bdd.ts";
 import { denoAdapter } from "#veryfront/platform/adapters/runtime/deno/index.ts";
 import { registerClientExports } from "#veryfront/rendering/rsc/server-jsx/source.ts";
@@ -50,7 +51,7 @@ for (const [clientExt, siblingExt] of [["ts", "tsx"], ["js", "jsx"]]) {
     it({
       name: `serves the referenced ${clientExt} with a ${siblingExt} sibling in ${runtime.name}`,
     }, async () => {
-      const projectDir = await Deno.makeTempDir({ prefix: "vf-reference-identity-" });
+      const projectDir = await makeTempDir({ prefix: "vf-reference-identity-" });
       try {
         await Deno.mkdir(`${projectDir}/components`);
         await Deno.mkdir(`${projectDir}/pages`);
@@ -131,7 +132,7 @@ for (const [clientExt, siblingExt] of [["ts", "tsx"], ["js", "jsx"]]) {
 }
 
 it("retains unambiguous older references and never substitutes for a missing exact source", async () => {
-  const dir = await Deno.makeTempDir();
+  const dir = await makeTempDir();
   try {
     await Deno.mkdir(`${dir}/components`);
     await Deno.writeTextFile(`${dir}/components/only.tsx`, 'export const marker = "only-marker";');
@@ -163,8 +164,8 @@ it("retains unambiguous older references and never substitutes for a missing exa
 });
 
 for (const [clientExt, siblingExt] of [["ts", "tsx"], ["js", "jsx"]]) {
-  for (const collision of [false, true]) {
-    it(`admits the exact ${clientExt} reference in hosted projects (collision=${collision})`, async () => {
+  for (const [collision, missingExact] of [[false, false], [true, false], [true, true]]) {
+    it(`admits the exact ${clientExt} reference in hosted projects (collision=${collision}, missingExact=${missingExact})`, async () => {
       const source = '"use client"; export function Counter() { return "client-marker"; }';
       await registerBuildExtensions();
       const release = await buildRelease({
@@ -208,7 +209,10 @@ for (const [clientExt, siblingExt] of [["ts", "tsx"], ["js", "jsx"]]) {
             updated_at: "2026-01-01T00:00:00.000Z",
           }));
           const read = (path: string) => {
-            const content = release.project.files[path.replace(/^\/+/, "")];
+            const key = path.replace(/^\/+/, "");
+            const content = missingExact && key === `components/counter.${clientExt}`
+              ? undefined
+              : release.project.files[key];
             return content === undefined
               ? Promise.reject(new Error(`404 Not Found: ${path}`))
               : Promise.resolve(content);
@@ -262,9 +266,9 @@ for (const [clientExt, siblingExt] of [["ts", "tsx"], ["js", "jsx"]]) {
               await hosted.initialize();
               return await serveModule(new Request(`http://localhost${address}`), options);
             });
-            assertEquals(response.status, 200);
+            assertEquals(response.status, missingExact ? 404 : 200);
             const body = await response.text();
-            assertStringIncludes(body, "client-marker");
+            if (!missingExact) assertStringIncludes(body, "client-marker");
             assertEquals(body.includes("sibling-marker"), false);
             const legacy = await runWithRequestContext(
               context,
@@ -288,7 +292,7 @@ for (const [clientExt, siblingExt] of [["ts", "tsx"], ["js", "jsx"]]) {
 }
 
 it("retains an extensionless hosted mjs import without a file listing", async () => {
-  const dir = await Deno.realPath(await Deno.makeTempDir());
+  const dir = await Deno.realPath(await makeTempDir());
   try {
     await Deno.mkdir(`${dir}/app`);
     await Deno.mkdir(`${dir}/components`);
@@ -327,7 +331,7 @@ it("retains an extensionless hosted mjs import without a file listing", async ()
 });
 
 it("does not reuse responses cached under the older source lookup policy", async () => {
-  const dir = await Deno.makeTempDir();
+  const dir = await makeTempDir();
   const releaseId = `rel-policy-${crypto.randomUUID()}`;
   try {
     await Deno.mkdir(`${dir}/components`);

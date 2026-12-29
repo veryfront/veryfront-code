@@ -159,13 +159,6 @@ export class ReadOperations {
         const rethrowUnlessMissing = (error: unknown) => {
           if (!isNotFoundLikeError(error)) throw error;
         };
-        const publishedFallback = (error: unknown) => {
-          if (!isPublished || !isNotFoundLikeError(error)) throw error;
-          if (requiresExactPublishedPath(apiPath)) throw error;
-          const split = splitKnownFileExtension(apiPath);
-          if (!split) throw error;
-          return split;
-        };
         const failRead = (error: unknown): never => {
           if (isNotFoundLikeError(error)) {
             throw createNotFoundLikeError(normalizedPath);
@@ -192,31 +185,14 @@ export class ReadOperations {
             }
           }
 
-          try {
-            return await this.readExactApiPath(
-              apiPath,
-              admittedLimit,
-              isPublished,
-              effectiveContentContext,
-            );
-          } catch (error) {
-            const split = publishedFallback(error);
-            for (const extension of EXTENSION_PRIORITY) {
-              if (extension === split.originalExtension) continue;
-              try {
-                return await this.readExactApiPath(
-                  split.basePath + extension,
-                  admittedLimit,
-                  true,
-                  effectiveContentContext,
-                  true,
-                );
-              } catch (candidateError) {
-                rethrowUnlessMissing(candidateError);
-              }
-            }
-            throw error;
-          }
+          // Resolution belongs to the caller once it names a source file.
+          // A stale listing or missing content must not change its identity.
+          return await this.readExactApiPath(
+            apiPath,
+            admittedLimit,
+            isPublished,
+            effectiveContentContext,
+          );
         } catch (error) {
           return failRead(error);
         }

@@ -110,12 +110,12 @@ export function createComponentLoader(deps: ComponentLoaderDeps): ComponentLoade
     const key = normalizeReleaseAssetModulePath(path);
     if (releaseAssetModules[key]) return releaseAssetModules[key] as string;
 
-    const withoutExt = key.replace(/\.(tsx|ts|jsx|mdx|js|mjs)$/, "");
-    const extensions = [".tsx", ".ts", ".jsx", ".mdx", ".js"];
-    for (const ext of extensions) {
-      const candidate = withoutExt + ext;
-      if (releaseAssetModules[candidate]) return releaseAssetModules[candidate] as string;
-    }
+    // A named source must never fall back to another source ending.
+    if (/\.(tsx|ts|jsx|mdx|js|mjs)$/.test(key)) return null;
+    const candidates = [".tsx", ".ts", ".jsx", ".mdx", ".js", ".mjs"]
+      .map((extension) => releaseAssetModules![key + extension])
+      .filter((value): value is string => typeof value === "string");
+    if (candidates.length === 1) return candidates[0]!;
 
     return null;
   }
@@ -128,7 +128,8 @@ export function createComponentLoader(deps: ComponentLoaderDeps): ComponentLoade
     const releaseAssetUrl = resolveReleaseAssetModuleUrl(path);
     if (releaseAssetUrl) return releaseAssetUrl;
 
-    const pattern = /(pages|components|app|lib|layouts|shared|features)\/(.+)\.(tsx|ts|jsx|mdx)$/;
+    const pattern =
+      /(pages|components|app|lib|layouts|shared|features)\/(.+)\.(tsx|ts|jsx|mdx|js|mjs)$/;
 
     // Local island paths already start at the project root. A directory
     // named "app" further down is part of the path, not its starting point.
@@ -139,12 +140,9 @@ export function createComponentLoader(deps: ComponentLoaderDeps): ComponentLoade
 
     let url;
     if (match) {
-      url = moduleServerUrl + "/" + match[1] + "/" + match[2] + ".js";
+      url = moduleServerUrl + "/" + match[1] + "/" + match[2] + "." + match[3] + ".js";
     } else {
-      const hasKnownExt = /\.(tsx|ts|jsx|mdx|js|mjs)$/.test(path);
-      url = moduleServerUrl +
-        "/" +
-        (hasKnownExt ? path.replace(/\.(tsx|ts|jsx|mdx)$/, ".js") : path + ".js");
+      url = moduleServerUrl + "/" + path + ".js";
     }
 
     if (embedInStudio) url = appendQueryParam(url, "studio_embed", "true");

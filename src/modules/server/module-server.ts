@@ -14,6 +14,7 @@ import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/
 
 import { join } from "#veryfront/compat/path/index.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
+import { isCanonicalNotFoundError } from "#veryfront/platform/compat/not-found-error.ts";
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
 import type { TransformOptions } from "#veryfront/transforms/esm-transform.ts";
 import { serverLogger, VERSION } from "#veryfront/utils";
@@ -1382,6 +1383,10 @@ export function serveModule(req: Request, options: ModuleServerOptions): Promise
 
         return createModuleResponse(method, code, HTTP_OK, headers);
       } catch (error) {
+        if (
+          isCanonicalNotFoundError(error) ||
+          snapshotVeryfrontError(error)?.slug === "file-not-found"
+        ) return moduleNotFound(method, "Module source not found");
         if (snapshotVeryfrontError(error)?.slug === DEPENDENCY_SNAPSHOT_STORE_UNAVAILABLE.slug) {
           return moduleServiceUnavailable(method, "Dependency snapshot storage is unavailable");
         }

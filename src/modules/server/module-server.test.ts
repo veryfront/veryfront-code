@@ -18,7 +18,7 @@ import "#veryfront/schemas/_test-setup.ts";
 
 import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
-import { withTempDir } from "#veryfront/testing/deno-compat.ts";
+import { makeTempDir, withTempDir } from "#veryfront/testing/deno-compat.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import {
   buildServerTimingHeader,
@@ -2657,7 +2657,7 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
   });
 
   it("adds a default export for filename-matched browser modules", async () => {
-    const projectDir = await Deno.makeTempDir({ prefix: "vf-client-default-module-" });
+    const projectDir = await makeTempDir({ prefix: "vf-client-default-module-" });
 
     try {
       await Deno.mkdir(`${projectDir}/components`, { recursive: true });
@@ -2684,7 +2684,7 @@ describe({ name: "serveModule", sanitizeResources: false, sanitizeOps: false }, 
   });
 
   it("adds a default export for source-qualified browser modules", async () => {
-    const projectDir = await Deno.makeTempDir({ prefix: "vf-client-default-module-" });
+    const projectDir = await makeTempDir({ prefix: "vf-client-default-module-" });
 
     try {
       await Deno.mkdir(`${projectDir}/components`, { recursive: true });

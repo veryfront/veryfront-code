@@ -61,12 +61,36 @@ function createLoaderHarness(
 
 describe("hydration-script-builder/runtime/component-loader", () => {
   describe("pathToModuleUrl", () => {
+    it("retains exact source identity for hydration roots", () => {
+      const { loader } = createLoaderHarness();
+      for (const ext of ["ts", "tsx", "js", "jsx", "mjs", "mdx"]) {
+        assertEquals(
+          loader.pathToModuleUrl(`app/layout.${ext}`),
+          `/_vf_modules/app/layout.${ext}.js`,
+        );
+      }
+      loader.setReleaseAssetModules({ "app/layout.tsx": "/_vf/assets/sibling.js" });
+      assertEquals(loader.pathToModuleUrl("app/layout.ts"), "/_vf_modules/app/layout.ts.js");
+    });
+
+    it("uses legacy asset lookup only for one unambiguous source", () => {
+      const { loader } = createLoaderHarness();
+      loader.setReleaseAssetModules({ "app/layout.tsx": "/_vf/assets/layout.js" });
+      assertEquals(loader.pathToModuleUrl("app/layout"), "/_vf/assets/layout.js");
+      loader.setReleaseAssetModules({
+        "app/layout.tsx": "/_vf/assets/layout.js",
+        "app/layout.ts": "/_vf/assets/other.js",
+      });
+      assertEquals(loader.pathToModuleUrl("app/layout"), "/_vf_modules/app/layout.js");
+      assertEquals(loader.pathToModuleUrl("app/layout.tsx"), "/_vf/assets/layout.js");
+    });
+
     it("maps a recognised source directory to a module-server URL", () => {
       const { loader } = createLoaderHarness();
-      assertEquals(loader.pathToModuleUrl("pages/blog.mdx"), "/_vf_modules/pages/blog.js");
+      assertEquals(loader.pathToModuleUrl("pages/blog.mdx"), "/_vf_modules/pages/blog.mdx.js");
       assertEquals(
         loader.pathToModuleUrl("project/app/layout.tsx"),
-        "/_vf_modules/app/layout.js",
+        "/_vf_modules/app/layout.tsx.js",
       );
     });
 
@@ -75,16 +99,16 @@ describe("hydration-script-builder/runtime/component-loader", () => {
       const data = { clientModuleStrategy: "fs", isolatedClientPage: true } as const;
       assertEquals(
         loader.pathToModuleUrl("knowledge/app/page.tsx", false, data),
-        "/_vf_modules/knowledge/app/page.js",
+        "/_vf_modules/knowledge/app/page.tsx.js",
       );
       loader.setHMRRefreshTimestamp("123");
       await loader.loadComponent("knowledge/app/(team)/layout.tsx", data);
-      assertEquals(importedUrls, ["/_vf_modules/knowledge/app/(team)/layout.js?t=123"]);
+      assertEquals(importedUrls, ["/_vf_modules/knowledge/app/(team)/layout.tsx.js?t=123"]);
     });
 
     it("falls back to the raw path for unrecognised directories", () => {
       const { loader } = createLoaderHarness();
-      assertEquals(loader.pathToModuleUrl("custom/thing.tsx"), "/_vf_modules/custom/thing.js");
+      assertEquals(loader.pathToModuleUrl("custom/thing.tsx"), "/_vf_modules/custom/thing.tsx.js");
       assertEquals(loader.pathToModuleUrl("extensionless"), "/_vf_modules/extensionless.js");
     });
 
@@ -94,7 +118,7 @@ describe("hydration-script-builder/runtime/component-loader", () => {
 
       assertEquals(
         loader.pathToModuleUrl("pages/blog.mdx"),
-        `/_vf_modules/pages/blog.js?vf_release=rel-1&vf_runtime=${VERSION}`,
+        `/_vf_modules/pages/blog.mdx.js?vf_release=rel-1&vf_runtime=${VERSION}`,
       );
     });
 
@@ -104,7 +128,7 @@ describe("hydration-script-builder/runtime/component-loader", () => {
 
       assertEquals(
         loader.pathToModuleUrl("pages/blog.mdx", true),
-        "/_vf_modules/pages/blog.js?studio_embed=true",
+        "/_vf_modules/pages/blog.mdx.js?studio_embed=true",
       );
     });
 
@@ -113,7 +137,10 @@ describe("hydration-script-builder/runtime/component-loader", () => {
       loader.setReleaseId("rel-1");
       loader.setHMRRefreshTimestamp("123");
 
-      assertEquals(loader.pathToModuleUrl("pages/blog.mdx"), "/_vf_modules/pages/blog.js?t=123");
+      assertEquals(
+        loader.pathToModuleUrl("pages/blog.mdx"),
+        "/_vf_modules/pages/blog.mdx.js?t=123",
+      );
     });
 
     it("pins mutable Pages Router module URLs to the rendered dependency snapshot", () => {
@@ -123,7 +150,7 @@ describe("hydration-script-builder/runtime/component-loader", () => {
         loader.pathToModuleUrl("pages/blog.mdx", false, {
           dependencyPinningCacheKey: "on:sha-a",
         }),
-        "/_vf_modules/_pins/on%3Asha-a/pages/blog.js",
+        "/_vf_modules/_pins/on%3Asha-a/pages/blog.mdx.js",
       );
     });
 
@@ -145,7 +172,7 @@ describe("hydration-script-builder/runtime/component-loader", () => {
 
       assertEquals(
         loader.pathToModuleUrl("pages/blog.mdx", false, { dependencyPinningCacheKey: "off" }),
-        "/_vf_modules/pages/blog.js",
+        "/_vf_modules/pages/blog.mdx.js",
       );
     });
 
@@ -171,12 +198,12 @@ describe("hydration-script-builder/runtime/component-loader", () => {
       assertEquals(loader.pathToModuleUrl("pages/blog.mdx"), assetUrl);
     });
 
-    it("resolves a release asset recorded under a different source extension", () => {
+    it("rejects a release asset recorded under a different source extension", () => {
       const assetUrl = "/_vf/assets/" + "c".repeat(64) + ".js";
       const { loader } = createLoaderHarness();
       loader.setReleaseAssetModules({ "pages/blog.tsx": assetUrl });
 
-      assertEquals(loader.pathToModuleUrl("pages/blog.mdx"), assetUrl);
+      assertEquals(loader.pathToModuleUrl("pages/blog.mdx"), "/_vf_modules/pages/blog.mdx.js");
     });
 
     it("ignores release assets while HMR is serving fresh modules", () => {
@@ -185,7 +212,7 @@ describe("hydration-script-builder/runtime/component-loader", () => {
       loader.setReleaseAssetModules({ "pages/blog.mdx": assetUrl });
       loader.setHMRRefreshTimestamp("77");
 
-      assertEquals(loader.pathToModuleUrl("pages/blog.mdx"), "/_vf_modules/pages/blog.js?t=77");
+      assertEquals(loader.pathToModuleUrl("pages/blog.mdx"), "/_vf_modules/pages/blog.mdx.js?t=77");
     });
 
     it("ignores release assets while Studio embed is serving fresh modules", () => {
@@ -196,12 +223,12 @@ describe("hydration-script-builder/runtime/component-loader", () => {
 
       assertEquals(
         loader.pathToModuleUrl("pages/blog.mdx"),
-        "/_vf_modules/pages/blog.js",
+        "/_vf_modules/pages/blog.mdx.js",
         "studio embed must bypass immutable release assets so Studio edits appear",
       );
       assertEquals(
         loader.pathToModuleUrl("pages/blog.mdx", true),
-        "/_vf_modules/pages/blog.js?studio_embed=true",
+        "/_vf_modules/pages/blog.mdx.js?studio_embed=true",
         "an explicit studio-embed request must also bypass release assets",
       );
     });
@@ -251,7 +278,7 @@ describe("hydration-script-builder/runtime/component-loader", () => {
       });
 
       assertEquals(loaded, component);
-      assertEquals(importedUrls, ["/_vf_modules/_pins/on%3Asha-a/app/layout.js"]);
+      assertEquals(importedUrls, ["/_vf_modules/_pins/on%3Asha-a/app/layout.tsx.js"]);
     });
 
     it("prefers MDXLayout, then MainLayout, then the default export", async () => {
@@ -291,8 +318,8 @@ describe("hydration-script-builder/runtime/component-loader", () => {
       await loader.loadComponent("pages/a.tsx", { dependencyPinningCacheKey: "on:sha-a" });
 
       assertEquals(importedUrls, [
-        "/_vf_modules/_pins/on%3Asha-a/pages/a.js",
-        "/_vf_modules/_pins/on%3Asha-b/pages/a.js",
+        "/_vf_modules/_pins/on%3Asha-a/pages/a.tsx.js",
+        "/_vf_modules/_pins/on%3Asha-b/pages/a.tsx.js",
       ]);
     });
 
@@ -340,7 +367,7 @@ describe("hydration-script-builder/runtime/component-loader", () => {
       await loader.loadComponent("pages/default.tsx");
       assertEquals(
         reloadRequests,
-        ["/_vf_modules/pages/default.js"],
+        ["/_vf_modules/pages/default.tsx.js"],
         "a foreground load must permit document-reload recovery",
       );
 
@@ -349,7 +376,7 @@ describe("hydration-script-builder/runtime/component-loader", () => {
       assertEquals(importedUrls.length, 2);
       assertEquals(
         reloadRequests,
-        ["/_vf_modules/pages/default.js"],
+        ["/_vf_modules/pages/default.tsx.js"],
         "allowDocumentReload:false must not request a document reload",
       );
     });
