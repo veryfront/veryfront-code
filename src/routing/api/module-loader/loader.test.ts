@@ -6105,6 +6105,118 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       }
     });
 
+    it("captures plugin failures even when esbuild locates them at a project import", () => {
+      const captures: unknown[] = [];
+      setApplicationErrorReporter({
+        capture(error) {
+          captures.push(error);
+          return "event-id";
+        },
+        flush() {
+          return Promise.resolve(true);
+        },
+      });
+      try {
+        for (
+          const pluginName of [
+            "vf-adapter-resolve",
+            "vf-dependency-store",
+            "import-map",
+            "http-url",
+          ]
+        ) {
+          const fault = buildFailure(
+            [{
+              pluginName,
+              text: "storage unavailable",
+              location: { file: "route.ts", line: 1, column: 19 },
+            }],
+            "/project",
+            "/project",
+          );
+          captureApplicationError(fault, { boundary: "api.modulePath" });
+          assert(captures.includes(fault), `${pluginName} infrastructure failures stay captured`);
+        }
+        const fallback = buildFailure(
+          [{
+            text: 'Expected ")" but found ":"',
+            location: { file: "Counter.TSX", line: 1, column: 19 },
+          }],
+          "/project",
+          "/project",
+        );
+        captureApplicationError(fallback, { boundary: "api.modulePath" });
+        assert(captures.includes(fallback), "case-sensitive loader fallback stays captured");
+      } finally {
+        setApplicationErrorReporter(undefined);
+      }
+    });
+
+    for (const prepare of [prepareHandlerModule, prepareDataModule, prepareRenderModule]) {
+      for (
+        const failure of [
+          new Error("storage unavailable"),
+          new ProjectBuildLimitError("Source analysis exceeded its budget"),
+        ]
+      ) {
+        it(`${prepare.name} captures imported-file failures: ${failure.message}`, async () => {
+          const projectDir = await makeTempDir();
+          const modulePath = join(projectDir, "route.tsx");
+          await fs.writeTextFile(
+            modulePath,
+            [
+              'import counter from "./counter.json" with { type: "json" };',
+              "export const GET = () => Response.json(counter);",
+              "export const getServerData = () => counter;",
+              "export default function Page() { return null; }",
+            ].join("\n"),
+          );
+          await fs.writeTextFile(join(projectDir, "counter.json"), '{"start":1}');
+          const captures: unknown[] = [];
+          setApplicationErrorReporter({
+            capture(error) {
+              captures.push(error);
+              return "event-id";
+            },
+            flush() {
+              return Promise.resolve(true);
+            },
+          });
+          const brokenAdapter = {
+            ...adapter,
+            fs: {
+              ...adapter.fs,
+              readFile(path: string) {
+                if (basename(path) === "counter.json") throw failure;
+                return adapter.fs.readFile(path);
+              },
+            },
+          } as RuntimeAdapter;
+          try {
+            const fault = await assertRejects(
+              () =>
+                prepare({
+                  projectDir,
+                  modulePath,
+                  adapter: brokenAdapter,
+                  config: undefined,
+                }),
+              Error,
+              failure.message,
+            );
+            captureApplicationError(fault, { boundary: "api.modulePath" });
+            assert(
+              captures.includes(fault),
+              "valid imports with infrastructure failures stay captured",
+            );
+          } finally {
+            setApplicationErrorReporter(undefined);
+            await fs.remove(projectDir, { recursive: true });
+          }
+        });
+      }
+    }
+
     for (const prepare of [prepareHandlerModule, prepareDataModule, prepareRenderModule]) {
       it(`${prepare.name} keeps dynamic-key rejections out of application error capture`, async () => {
         const projectDir = await makeTempDir();

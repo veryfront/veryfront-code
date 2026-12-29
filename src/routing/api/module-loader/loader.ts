@@ -47,7 +47,6 @@ import {
 } from "./worker-render-plugin.ts";
 import {
   isSeparator,
-  lastPathSegment,
   redactedErrorMessage,
   redactFreeText,
   remoteOrigin,
@@ -2422,32 +2421,15 @@ function testPattern(pattern: RegExp, text: string): boolean {
 }
 
 interface BuildMessage {
+  pluginName?: string;
   detail?: unknown;
   text?: string;
   location?: { file?: string; line?: number; column?: number } | null;
 }
 
-/**
- * The file endings `getLoaderForFile` reads a module's language from. A path
- * that ends in one of these is parsed as the language it names. Any other
- * path, one with no ending at all above all, is parsed as plain JavaScript by
- * fallback, so a syntax error there can be the fallback rather than the file.
- */
-const SELF_DESCRIBED_MODULE_ENDINGS = new Set([
-  ".ts",
-  ".tsx",
-  ".js",
-  ".jsx",
-  ".mjs",
-  ".cjs",
-  ".json",
-]);
-
-/** Whether the file's own ending selected the parser that read it. */
+/** Whether the file ending agrees with the parser selected by the loader. */
 function namesItsOwnLanguage(file: string): boolean {
-  const name = lastPathSegment(file);
-  const dot = name.lastIndexOf(".");
-  return dot > 0 && SELF_DESCRIBED_MODULE_ENDINGS.has(name.slice(dot).toLowerCase());
+  return getLoaderForFile(file) !== "js" || testPattern(/\.(?:js|mjs|cjs)$/, file);
 }
 
 /**
@@ -2465,6 +2447,10 @@ function isProjectSourceDiagnostic(
   projectDir: string,
   workingDir: string,
 ): boolean {
+  // Plugin failures can point at a valid import in project source. Only the
+  // bundler's own diagnostics establish a source fault; marked plugin refusals
+  // are handled separately by buildFailure.
+  if (error.pluginName) return false;
   const location = error.location?.file;
   if (location === undefined || location.length === 0) return false;
   // Drop an esbuild namespace such as `vf-adapter:`, but not a URL's own scheme.
