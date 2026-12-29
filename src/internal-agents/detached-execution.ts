@@ -60,6 +60,7 @@ interface Outcome {
   finished: boolean;
   failed: boolean;
   finalText: string;
+  restoredTextComplete: boolean;
   textBlock: { messageId: unknown; contentId: unknown } | undefined;
   output: { present: false } | { present: true; value: unknown };
   assertCurrent: () => void;
@@ -99,6 +100,7 @@ export function assertDetachedExecutionCurrent(input: RuntimeRunAgentInput): voi
 export function restoreDetachedExecutionText(
   input: RuntimeRunAgentInput,
   text: string | undefined,
+  completed = false,
 ) {
   const outcome = outcomes.get(input);
   if (!outcome) return;
@@ -107,6 +109,7 @@ export function restoreDetachedExecutionText(
     throw new Error("Missing or repeated native text restore");
   }
   appendDetachedText(outcome, text, false);
+  outcome.restoredTextComplete = completed;
 }
 
 /** Observe only events emitted by the actual normal runtime, before presentation detaches. */
@@ -132,6 +135,7 @@ export function observeDetachedExecutionEvent(
     outcome.textBlock = undefined;
   }
   if (event !== "TextMessageContent" || typeof payload.delta !== "string" || !payload.delta) return;
+  if (outcome.restoredTextComplete) return;
   const { messageId, contentId, delta } = payload;
   const previous = outcome.textBlock;
   const newBlock = !previous || previous.messageId !== messageId ||
@@ -292,6 +296,7 @@ export async function startDetachedProjectAgent(input: {
     finished: false,
     failed: false,
     finalText: "",
+    restoredTextComplete: false,
     textBlock: undefined,
     output: { present: false },
     cancel: undefined,

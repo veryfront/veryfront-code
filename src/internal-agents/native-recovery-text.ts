@@ -14,7 +14,7 @@ export function recoverNativeText(events: readonly TextRow[], previousText = "")
   return state.checkpoint();
 }
 
-export function createNativeTextAccumulator(previousText: string) {
+export function createNativeTextAccumulator(previousText: string, completed = false) {
   if (typeof previousText !== "string" || previousText.length > maxText) throw invalid();
   let text = previousText;
   let block: { messageId: string; contentId: string; started: boolean } | undefined;
@@ -38,7 +38,8 @@ export function createNativeTextAccumulator(previousText: string) {
       return;
     }
     if (typeof payload.delta !== "string") throw invalid();
-    if (!payload.delta) return;
+    // A completed continuation only re-presents its already acknowledged response.
+    if (!payload.delta || completed) return;
     if (!block.started && text) text += "\n\n";
     text += payload.delta;
     block.started = true;

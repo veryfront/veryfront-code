@@ -10,7 +10,10 @@ import {
 } from "#veryfront/internal-agents/project-event-writer.ts";
 import { createRuntimeAgentStreamResponse } from "#veryfront/internal-agents/run-stream.ts";
 import { AgentRunSessionManager } from "#veryfront/internal-agents/session-manager.ts";
-import { recoverNativeText } from "#veryfront/internal-agents/native-recovery-text.ts";
+import {
+  createNativeTextAccumulator,
+  recoverNativeText,
+} from "#veryfront/internal-agents/native-recovery-text.ts";
 import { assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
@@ -91,6 +94,104 @@ function recoveredEvents() {
     row("TEXT_MESSAGE_END", "b", 9),
   ];
 }
+
+it("completed native continuation emits no new text while legacy recovery keeps its replay", async () => {
+  const { AgentRuntime } = await import("#veryfront/agent/runtime/index.ts");
+  const model = scriptedModel([{ text: "Done" }], { only: "stream" });
+  let checkpoint:
+    | import("#veryfront/agent/runtime/index.ts").AgentRuntimeRecoveryBoundary
+    | undefined;
+  const config = {
+    model: "veryfront-cloud/openai/gpt-5.4",
+    system: "Synthetic",
+    skills: false as const,
+  };
+  const first = new AgentRuntime("completed-replay", config, {
+    resolveModelRuntime: () => model,
+    persistRecoveryBoundary: (boundary) => {
+      checkpoint = boundary;
+      return Promise.resolve();
+    },
+  });
+  await new Response(
+    await first.stream([{ id: "user", role: "user", parts: [{ type: "text", text: "Finish" }] }]),
+  ).text();
+  assertEquals(checkpoint?.runtimeContinuation?.completed, true);
+  for (const acknowledged of [false, true]) {
+    const recovered = new AgentRuntime("completed-replay", config, {
+      resolveModelRuntime: () => model,
+      recoveryContinuation: checkpoint!.runtimeContinuation,
+      recoveryTextAlreadyAcknowledged: acknowledged,
+    });
+    const stream = await new Response(await recovered.stream(checkpoint!.messages)).text();
+    const { parseSseJsonEvents } = await import("#veryfront/internal-agents/ag-ui-sse.ts");
+    const deltas = parseSseJsonEvents(stream).events.filter((event) => event.type === "text-delta");
+    assertEquals(deltas.map((event) => event.delta), acknowledged ? [] : ["Done"]);
+  }
+  assertEquals(model.callCount, 1);
+});
+
+it("completed checkpoint replay does not extend native text", () => {
+  const state = createNativeTextAccumulator("Before\n\nrestart.", true);
+  for (const row of recoveredEvents()) state.observe(row);
+  assertEquals(state.checkpoint(), "Before\n\nrestart.");
+});
+
+it("finalizes a completed native checkpoint without appending its runtime replay", async () => {
+  const f = await fixture();
+  const execution = await parseDetachedExecution({ rawBody: f.rawBody, runId: f.runId, projectId });
+  let finalBody: unknown;
+  let cleaned!: () => void;
+  const done = new Promise<void>((resolve) => {
+    cleaned = resolve;
+  });
+  const restore = __installOutboundFetchTransportForTests({
+    fetch: async (input, init) => {
+      const request = new Request(input, init);
+      if (request.method === "GET") return Response.json({ after_event_id: 3 });
+      if (new URL(request.url).pathname.endsWith("/finalize")) {
+        finalBody = await request.json();
+        return Response.json({ id: canonicalRunId, status: "completed" });
+      }
+      return Response.json({
+        run_id: canonicalRunId,
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+      });
+    },
+    resolveHost: () => Promise.resolve(["127.0.0.1"]),
+  }, { allowedResolvedAddresses: ["127.0.0.1"] });
+  try {
+    const response = await startDetachedProjectAgent({
+      execution,
+      runtimeInput: f.runtimeInput,
+      apiUrl: "http://runtime-api.test",
+      canonicalRunId,
+      projectId,
+      authToken: "test-invocation-credential",
+      terminalToken: "test-terminal-credential",
+      createResponse: () => {
+        restoreDetachedExecutionText(f.runtimeInput, "Done", true);
+        observeDetachedExecutionEvent(f.runtimeInput, "TextMessageStart", { messageId: "replay" });
+        observeDetachedExecutionEvent(f.runtimeInput, "TextMessageContent", {
+          messageId: "replay",
+          delta: "Done",
+        });
+        observeDetachedExecutionEvent(f.runtimeInput, "TextMessageEnd", { messageId: "replay" });
+        observeDetachedExecutionEvent(f.runtimeInput, "RunFinished", {});
+        return Promise.resolve(new Response(""));
+      },
+      cleanup: () => {
+        cleaned();
+        return Promise.resolve();
+      },
+    });
+    assertEquals(response.status, 202);
+    await done;
+    assertEquals(finalBody, { status: "completed", final_text: "Done" });
+  } finally {
+    restore();
+  }
+});
 
 it("retains assistant blocks and refuses incomplete or foreign text spans", () => {
   const rows = recoveredEvents();

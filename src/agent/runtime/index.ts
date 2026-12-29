@@ -3752,6 +3752,8 @@ export type AgentRuntimeInternalOptions = {
   /** Original host callback only; never read from authored agent config or context. */
   persistRecoveryBoundary?: (boundary: AgentRuntimeRecoveryBoundary) => Promise<void>;
   recoveryContinuation?: unknown;
+  /** Native host already persisted the response of a completed continuation. */
+  recoveryTextAlreadyAcknowledged?: boolean;
   /** Framework-owned continuation and pause capability for this exact dispatch. */
   manualPause?: AgentManualPause;
   resolveModelRuntime?: AgentModelRuntimeResolver;
@@ -3911,6 +3913,7 @@ export class AgentRuntime {
   #onStreamCompletion: AgentRuntimeInternalOptions["onStreamCompletion"];
   #persistRecoveryBoundary: AgentRuntimeInternalOptions["persistRecoveryBoundary"];
   #recoveryContinuation: AgentPauseCheckpoint | undefined;
+  #recoveryTextAlreadyAcknowledged: boolean;
   #resumeToolCall: AgentRuntimeInternalOptions["resumeToolCall"];
   #runStepsUsed: number;
   #runStepsFinished: number;
@@ -3950,6 +3953,8 @@ export class AgentRuntime {
     this.#recoveryContinuation = internalOptions.recoveryContinuation === undefined
       ? undefined
       : parseAgentPauseCheckpoint(internalOptions.recoveryContinuation);
+    this.#recoveryTextAlreadyAcknowledged =
+      internalOptions.recoveryTextAlreadyAcknowledged === true;
     this.#resumeToolCall = internalOptions.resumeToolCall;
     this.#runStepsUsed = normalizeRunStepCount(internalOptions.runStepsUsed);
     this.#runStepsFinished = normalizeRunStepCount(internalOptions.runStepsFinished);
@@ -5003,7 +5008,9 @@ export class AgentRuntime {
             await turnPersistence.commit();
             throwIfAborted(terminalCompleted ? callerAbortSignal : streamAbortSignal);
             if (
-              response.text.length > 0 && (terminalCompleted || streamedResponseText.length === 0)
+              response.text.length > 0 &&
+              (terminalCompleted || streamedResponseText.length === 0) &&
+              !(this.#recoveryTextAlreadyAcknowledged && this.#recoveryContinuation?.completed)
             ) {
               const responseTextId = terminalCompleted ? generateId("text") : textPartId;
               sendSSE(controller, encoder, { type: "text-start", id: responseTextId });

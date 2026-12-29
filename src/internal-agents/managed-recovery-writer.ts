@@ -165,7 +165,10 @@ export async function createManagedRecoveryWriter(input: {
     ? decodeNativeText(input.restoredSnapshot)
     : "";
   const nativeText = admission.version === 2
-    ? createNativeTextAccumulator(previousText)
+    ? createNativeTextAccumulator(
+      previousText,
+      input.restoredSnapshot?.runtimeContinuation?.completed === true,
+    )
     : undefined;
   let initialBoundary = true;
   let externalSequence = admission.acknowledgedExternalSequence;

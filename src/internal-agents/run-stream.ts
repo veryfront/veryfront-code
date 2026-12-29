@@ -1627,7 +1627,11 @@ export async function createRuntimeAgentStreamResponse(
       recoveryLifetime = managedRecovery.lifetime;
       await recoveryLifetime.assertCurrent();
       if (managedRecovery.snapshot?.version === 2) {
-        restoreDetachedExecutionText(input, decodeNativeText(managedRecovery.snapshot));
+        restoreDetachedExecutionText(
+          input,
+          decodeNativeText(managedRecovery.snapshot),
+          managedRecovery.snapshot.runtimeContinuation?.completed === true,
+        );
       }
     }
   } catch (error) {
@@ -2030,6 +2034,7 @@ export async function createRuntimeAgentStreamResponse(
           ...(managedRecovery?.writer
             ? {
               persistRecoveryBoundary: managedRecovery.writer.persistBoundary,
+              recoveryTextAlreadyAcknowledged: managedRecovery.snapshot?.version === 2,
               ...(managedRecovery.snapshot?.runtimeContinuation
                 ? { recoveryContinuation: managedRecovery.snapshot.runtimeContinuation }
                 : {}),
