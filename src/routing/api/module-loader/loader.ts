@@ -26,7 +26,6 @@ import type {
   Plugin,
   TypeScriptDecoratorOptions,
 } from "veryfront/extensions/bundler";
-import { readTypeScriptDecoratorOptions } from "veryfront/extensions/bundler";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import { SERVER_ESM_TARGET } from "#veryfront/transforms/esm/http-cache-helpers.ts";
@@ -78,6 +77,7 @@ import { createFileSystem, realPath } from "#veryfront/platform/compat/fs.ts";
 import type { FileSystem } from "#veryfront/platform/compat/fs.ts";
 import { captureBoundedTextReader } from "#veryfront/platform/adapters/bounded-text-reader.ts";
 import * as pathHelper from "#veryfront/compat/path";
+import { readTypeScriptCompilerOptions } from "#veryfront/extensions/bundler/typescript-config.ts";
 import { cwd } from "#veryfront/compat/process.ts";
 import { FILE_EXTENSIONS, getLoaderForFile, validateModulePath } from "./loader-helpers.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
@@ -542,13 +542,95 @@ function selectedTypeScriptBundler():
   return bundler?.shouldBundleTypeScript ? bundler : undefined;
 }
 
+async function projectTypeScriptBuildOptions(
+  projectDir: string,
+  sourceSnapshot: ProjectSourceSnapshot,
+  allowHostConfigReads: boolean,
+  resolved?: TypeScriptDecoratorOptions,
+): Promise<
+  Pick<BundleOptions, "typescriptDecoratorOptions"> & {
+    absWorkingDir?: string;
+    tsconfigRaw?: { compilerOptions: Record<string, unknown> };
+  }
+> {
+  const bundler = selectedTypeScriptBundler();
+  if (bundler) {
+    // An explicit TypeScript bundler requires a definitive transform decision.
+    const options = resolved ?? await readProjectTypeScriptDecoratorOptions(
+      projectDir,
+      sourceSnapshot,
+      allowHostConfigReads,
+    );
+    return typeScriptBuildOptions(projectDir, options, bundlerForcesTypeScript(bundler, options));
+  }
+
+  // Snapshot discovery is optional for the default bundler. Leave native
+  // discovery intact unless the project explicitly enables decorators.
+  let compiler: Readonly<Record<string, unknown>>;
+  try {
+    compiler = await readProjectTypeScriptCompilerOptions(
+      projectDir,
+      sourceSnapshot,
+      allowHostConfigReads,
+    );
+  } catch (error) {
+    logger.debug("Could not read tsconfig.json for decorator settings. Using bundler defaults.", {
+      reason: redactedErrorMessage(error),
+    });
+    return {};
+  }
+  if (compiler.experimentalDecorators !== true) return {};
+
+  // tsconfigRaw replaces native discovery. Retain inherited class field and
+  // module resolution settings, but JSX belongs to the worker renderer.
+  const compilerOptions: Record<string, unknown> = {};
+  for (
+    const key of [
+      "target",
+      "useDefineForClassFields",
+      "baseUrl",
+      "paths",
+      "verbatimModuleSyntax",
+      "importsNotUsedAsValues",
+      "preserveValueImports",
+    ]
+  ) {
+    if (Object.hasOwn(compiler, key)) compilerOptions[key] = compiler[key];
+  }
+  return {
+    absWorkingDir: projectDir,
+    typescriptDecoratorOptions: decoratorOptions(compiler),
+    tsconfigRaw: { compilerOptions },
+  };
+}
+
+function decoratorOptions(options: Readonly<Record<string, unknown>>): TypeScriptDecoratorOptions {
+  return {
+    experimentalDecorators: options.experimentalDecorators === true,
+    emitDecoratorMetadata: options.emitDecoratorMetadata === true,
+  };
+}
+
 async function readProjectTypeScriptDecoratorOptions(
   projectDir: string,
   sourceSnapshot: ProjectSourceSnapshot,
   allowHostConfigReads: boolean,
 ): Promise<TypeScriptDecoratorOptions> {
+  const options = await readProjectTypeScriptCompilerOptions(
+    projectDir,
+    sourceSnapshot,
+    allowHostConfigReads,
+  );
+  return decoratorOptions(options);
+}
+
+async function readProjectTypeScriptCompilerOptions(
+  projectDir: string,
+  sourceSnapshot: ProjectSourceSnapshot,
+  allowHostConfigReads: boolean,
+): Promise<Readonly<Record<string, unknown>>> {
   const projectRoot = pathHelper.resolve(projectDir);
-  return await readTypeScriptDecoratorOptions({
+  return await readTypeScriptCompilerOptions({
     configPath: pathHelper.join(projectRoot, "tsconfig.json"),
     readTextFile: async (path) => {
       const resolvedPath = pathHelper.resolve(path);
@@ -2682,18 +2764,6 @@ function buildTranspiledModuleSourceUncached(options: {
       const allDeps = renderDependencies
         ? new Map(Object.entries(renderDependencies))
         : await readProjectDependencies(projectDir, sourceSnapshot);
-      const typeScriptBundler = selectedTypeScriptBundler();
-      const typescriptDecoratorOptions = resolvedDecoratorOptions ??
-        (typeScriptBundler
-          ? await readProjectTypeScriptDecoratorOptions(
-            projectDir,
-            sourceSnapshot,
-            allowHostTypeScriptConfigReads,
-          )
-          : undefined);
-      const bundleTypeScript = typescriptDecoratorOptions !== undefined &&
-        bundlerForcesTypeScript(typeScriptBundler, typescriptDecoratorOptions);
-
       // Filter out framework-managed packages from user deps. These are already
       // handled by the framework's own external/rewrite logic and should not be
       // treated as user npm packages.
@@ -2771,9 +2841,12 @@ function buildTranspiledModuleSourceUncached(options: {
           : "export { require, Worker };",
       ].join("\n");
 
-      const buildOptions = typescriptDecoratorOptions
-        ? typeScriptBuildOptions(projectDir, typescriptDecoratorOptions, bundleTypeScript)
-        : {};
+      const buildOptions = await projectTypeScriptBuildOptions(
+        projectDir,
+        sourceSnapshot,
+        allowHostTypeScriptConfigReads,
+        resolvedDecoratorOptions,
+      );
       const workingDir = buildOptions.absWorkingDir ?? cwd();
       // A data build resolves a non-relative import only once its data
       // functions are seen to use it (see createDataGraphPlugin).

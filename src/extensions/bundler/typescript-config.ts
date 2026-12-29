@@ -151,6 +151,34 @@ function localDecoratorOptions(config: ParsedTypeScriptConfig): PartialDecorator
   return options;
 }
 
+function localCompilerOptions(
+  config: ParsedTypeScriptConfig,
+  path: string,
+): Record<string, unknown> {
+  const local = config.compilerOptions !== null && typeof config.compilerOptions === "object"
+    ? { ...config.compilerOptions } as Record<string, unknown>
+    : {};
+  // Preserve the decorator reader's boolean-only override semantics.
+  delete local.experimentalDecorators;
+  delete local.emitDecoratorMetadata;
+  if (typeof local.baseUrl === "string") local.baseUrl = resolve(dirname(path), local.baseUrl);
+  return { ...local, ...localDecoratorOptions(config) };
+}
+
+function mergeCompilerOptions(
+  base: Record<string, unknown>,
+  override: Record<string, unknown>,
+  pathsOrigins: WeakMap<Record<string, unknown>, string>,
+  sourceDir?: string,
+): Record<string, unknown> {
+  const merged = { ...base, ...override };
+  const origin = Object.hasOwn(override, "paths")
+    ? sourceDir ?? pathsOrigins.get(override)
+    : pathsOrigins.get(base);
+  if (origin !== undefined) pathsOrigins.set(merged, origin);
+  return merged;
+}
+
 /**
  * Resolve the two legacy-decorator flags from a TypeScript configuration.
  *
@@ -161,18 +189,42 @@ function localDecoratorOptions(config: ParsedTypeScriptConfig): PartialDecorator
 export async function readTypeScriptDecoratorOptions(
   input: ReadTypeScriptDecoratorOptionsInput,
 ): Promise<TypeScriptDecoratorOptions> {
+  const options = await readTypeScriptCompilerOptions(input);
+  return Object.freeze({
+    experimentalDecorators: options.experimentalDecorators === true,
+    emitDecoratorMetadata: options.emitDecoratorMetadata === true,
+  });
+}
+
+/** @internal Resolve compiler settings through the same bounded configuration boundary. */
+export async function readTypeScriptCompilerOptions(
+  input: ReadTypeScriptDecoratorOptionsInput,
+): Promise<Readonly<Record<string, unknown>>> {
   const readTextFile = input.readTextFile ?? defaultReadTextFile;
   const callerOwnsReadBoundary = input.readTextFile !== undefined;
   const resolveExtends = input.resolveExtends ?? defaultResolveExtends;
   const callerOwnsResolveBoundary = input.resolveExtends !== undefined;
-  const cache = new Map<string, PartialDecoratorOptions>();
+  const cache = new Map<string, Record<string, unknown>>();
   const active = new Set<string>();
+  const pathsOrigins = new WeakMap<Record<string, unknown>, string>();
+
+  const resolveParent = async (specifier: string, path: string): Promise<string> => {
+    try {
+      return await resolveExtends(specifier, path);
+    } catch (error) {
+      if (callerOwnsResolveBoundary && !diagnosticIncludesPath(error, path)) throw error;
+      throw TSCONFIG_EXTENDS_RESOLUTION_ERROR.create({
+        detail: "TypeScript configuration inheritance target could not be resolved",
+        cause: new Error("TypeScript configuration inheritance resolution failed"),
+      });
+    }
+  };
 
   const read = async (
     path: string,
     depth: number,
     root: boolean,
-  ): Promise<PartialDecoratorOptions> => {
+  ): Promise<Record<string, unknown>> => {
     const cached = cache.get(path);
     if (cached) return cached;
     if (depth > MAX_TSCONFIG_EXTENDS_DEPTH) {
@@ -209,23 +261,18 @@ export async function readTypeScriptDecoratorOptions(
         "jsonc",
         TSCONFIG_DIAGNOSTIC_PATH,
       );
-      let merged: PartialDecoratorOptions = {};
+      let merged: Record<string, unknown> = {};
       for (const specifier of inheritedSpecifiers(config.extends)) {
-        let parentPath: string;
-        try {
-          parentPath = await resolveExtends(specifier, path);
-        } catch (error) {
-          if (callerOwnsResolveBoundary && !diagnosticIncludesPath(error, path)) {
-            throw error;
-          }
-          throw TSCONFIG_EXTENDS_RESOLUTION_ERROR.create({
-            detail: "TypeScript configuration inheritance target could not be resolved",
-            cause: new Error("TypeScript configuration inheritance resolution failed"),
-          });
-        }
-        merged = { ...merged, ...await read(parentPath, depth + 1, false) };
+        const parentPath = await resolveParent(specifier, path);
+        const parent = await read(parentPath, depth + 1, false);
+        merged = mergeCompilerOptions(merged, parent, pathsOrigins);
       }
-      merged = { ...merged, ...localDecoratorOptions(config) };
+      merged = mergeCompilerOptions(
+        merged,
+        localCompilerOptions(config, path),
+        pathsOrigins,
+        dirname(path),
+      );
       cache.set(path, merged);
       return merged;
     } finally {
@@ -234,8 +281,23 @@ export async function readTypeScriptDecoratorOptions(
   };
 
   const options = await read(input.configPath, 0, true);
-  return Object.freeze({
-    experimentalDecorators: options.experimentalDecorators === true,
-    emitDecoratorMetadata: options.emitDecoratorMetadata === true,
-  });
+  const pathsBase = typeof options.baseUrl === "string"
+    ? options.baseUrl
+    : pathsOrigins.get(options);
+  if (
+    pathsBase && options.paths !== null && typeof options.paths === "object" &&
+    !Array.isArray(options.paths)
+  ) {
+    options.paths = Object.fromEntries(
+      Object.entries(options.paths).map(([pattern, targets]) => [
+        pattern,
+        Array.isArray(targets)
+          ? targets.map((target) =>
+            typeof target === "string" ? resolve(pathsBase, target) : target
+          )
+          : targets,
+      ]),
+    );
+  }
+  return Object.freeze(options);
 }
