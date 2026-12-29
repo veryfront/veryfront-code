@@ -17,6 +17,11 @@ import { getEsbuildLoader } from "#veryfront/utils/path-utils.ts";
 import type { FileSystemAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { FileDiscoveryContext } from "./types.ts";
 import { rewriteDiscoveryImports, rewriteForDeno } from "./import-rewriter.ts";
+import { isNativeSnapshotFileSystem } from "#veryfront/internal-agents/native-snapshot-filesystem.ts";
+import {
+  assertNativeSnapshotModuleImports,
+  createNativeSnapshotImportPolicy,
+} from "#veryfront/internal-agents/native-snapshot-import-policy.ts";
 import {
   classifyProjectNpmImport,
   describeNpmImport,
@@ -112,7 +117,7 @@ async function ensureVeryfrontGlobals(): Promise<void> {
  */
 function createFsAdapterPlugin(
   fsAdapter: FileSystemAdapter,
-  onDependencyLoaded?: (path: string, content: string) => void,
+  onDependencyLoaded?: (path: string, content: string) => void | Promise<void>,
   projectDir = ".",
   relativeEntry = false,
 ): Plugin {
@@ -196,7 +201,7 @@ function createFsAdapterPlugin(
         wrapWithCurrentContext(async (args) => {
           try {
             const content = await fsAdapter.readFile(args.path);
-            onDependencyLoaded?.(args.path, content);
+            await onDependencyLoaded?.(args.path, content);
             return {
               contents: content,
               loader: getEsbuildLoader(args.path),
@@ -2795,6 +2800,8 @@ export async function importModule(
 
   // A compiled binary cannot resolve `npm:` specifiers for project code, so its
   // declared dependency pins decide what the bundler inlines below.
+  const nativeSnapshot = !!context.fsAdapter && isNativeSnapshotFileSystem(context.fsAdapter);
+  if (nativeSnapshot) await assertNativeSnapshotModuleImports(source, filePath);
   const compiled = context.compiledRuntime ?? isDenoCompiled;
   // Which registry the project itself installs from decides whether the CDN's
   // copy of a name is its dependency at all. Both are project-level metadata,
@@ -2827,6 +2834,7 @@ export async function importModule(
     file,
     await computeHash(source),
     compiled,
+    nativeSnapshot,
     dependencyPins,
     // Hashed, not embedded: `registrySources` holds the whole parsed lockfile,
     // and a key is retained for every discovered module, so copying a
@@ -2860,7 +2868,8 @@ export async function importModule(
     ? [
       createFsAdapterPlugin(
         context.fsAdapter!,
-        (path, content) => {
+        async (path, content) => {
+          if (nativeSnapshot) await assertNativeSnapshotModuleImports(content, path);
           bundledDeps.push({ path, content });
         },
         context.baseDir,
@@ -2868,6 +2877,8 @@ export async function importModule(
       ),
     ]
     : [];
+
+  if (nativeSnapshot) plugins.unshift(createNativeSnapshotImportPolicy());
 
   // Registered for every compiled run, pins or not: a specifier no runtime can
   // serve is reported from here even when the project declared nothing. Only a

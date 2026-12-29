@@ -332,6 +332,35 @@ describe("release-assets/hosted-dependency-vendoring", () => {
       }]);
     });
 
+    it("gate on: a stored-asset lookup reaches the client and still allows a source build", async () => {
+      const calls: string[] = [];
+      const client: ReleaseAssetBuildClient = {
+        ...makeClient(calls),
+        lookupReleaseAssets: (version, hashes) => {
+          calls.push(`lookup ${version} ${hashes.join()}`);
+          return Promise.resolve(["a"]);
+        },
+      };
+      const modes: string[] = [];
+      const result = await runHostedReleaseAssetBuild(hostedInput(client), TEMP_DIR, {
+        enabled: true,
+        resolveVendor: () => fakeVendor,
+        run: async (input) => {
+          modes.push(input.dependencyMode);
+          await input.client.beginReleaseAssetManifestBuild("v");
+          assertEquals(await input.client.lookupReleaseAssets?.("v", ["a", "b"]), ["a"]);
+          return input.dependencyMode === "source"
+            ? READY
+            : { ...READY, success: false, state: "failed", error: "graph_cycle" };
+        },
+        record: () => {},
+      });
+
+      assertEquals(result, READY);
+      assertEquals(modes, ["immutable", "source"]);
+      assertEquals(calls, ["begin", "lookup v a,b", "lookup v a,b"]);
+    });
+
     it("gate on: reports the failure when the source build fails too", async () => {
       const calls: string[] = [];
       const result = await runHostedReleaseAssetBuild(hostedInput(makeClient(calls)), TEMP_DIR, {

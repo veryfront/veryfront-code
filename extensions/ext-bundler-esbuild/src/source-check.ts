@@ -448,7 +448,7 @@ export async function runCheck(run: CheckRun): Promise<string> {
         const place = /\n {4}([^\n]*):(\d+):(\d+):\n/.exec(message);
         if (!text) {
           reject(
-            new Error(`[ext-bundler-esbuild] Source check ended with ${exitCode ?? signalName}`),
+            new SourceCheckError(`Source check ended with ${exitCode ?? signalName}`, file),
           );
           return;
         }

@@ -310,3 +310,63 @@ export async function mintEnvironmentAccessToken(
     environmentName: options.environment,
   });
 }
+
+const getEnvironmentRenameArgsSchema = defineSchema((v) =>
+  v.object({
+    environment: v.string().refine((name) => name.trim().length > 0, "Provide an environment name"),
+    newName: v.string().refine((name) => name.trim().length > 0, "Provide a nonempty new name"),
+    projectReference: v.string().min(1).optional(),
+    projectDir: v.string().optional(),
+  })
+);
+
+export type EnvironmentRenameOptions = InferSchema<
+  ReturnType<typeof getEnvironmentRenameArgsSchema>
+>;
+
+export const parseEnvironmentRenameArgs = createArgParser(
+  lazySchema(getEnvironmentRenameArgsSchema),
+  {
+    environment: { keys: [], type: "string", positional: 1 },
+    newName: { keys: [], type: "string", positional: 2 },
+    projectReference: CommonArgs.projectSlug,
+    projectDir: CommonArgs.projectDir,
+  },
+  { rejectUnknown: true },
+);
+
+export interface EnvironmentRenameDependencies {
+  resolveConfig?: (projectDir?: string) => Promise<ResolvedConfig>;
+  createRenameClient?: (config: ResolvedConfig) => Pick<ApiClient, "get" | "patch">;
+}
+
+export async function renameEnvironment(
+  options: EnvironmentRenameOptions,
+  dependencies: EnvironmentRenameDependencies = {},
+): Promise<WireEnvironment> {
+  // Validate before config resolution even for direct callers.
+  getEnvironmentRenameArgsSchema().parse(options);
+  const { targetConfig, projectReference } = await resolveEnvironmentTarget(options, dependencies);
+  const client = (dependencies.createRenameClient ?? createApiClient)(targetConfig);
+  const matches: WireEnvironment[] = [];
+  for await (const environment of readEnvironments(client, projectReference, options.environment)) {
+    // Older APIs can ignore the exact-name filter.
+    if (environment.name === options.environment) matches.push(environment);
+  }
+  const quotedName = JSON.stringify(options.environment);
+  const [environment] = matches;
+  if (!environment) {
+    throw new Error(`Environment ${quotedName} not found in project ${projectReference}.`);
+  }
+  if (matches.length > 1) {
+    throw new Error(
+      `Found ${matches.length} environments named ${quotedName} (IDs: ${
+        matches.map((match) => match.id).join(", ")
+      }). Choose a unique environment name.`,
+    );
+  }
+  return client.patch<WireEnvironment>(
+    `/projects/${projectReference}/environments/${environment.id}`,
+    { name: options.newName },
+  );
+}

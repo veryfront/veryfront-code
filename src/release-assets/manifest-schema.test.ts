@@ -205,6 +205,27 @@ describe("release asset manifest schema", () => {
     assertEquals(parsed, manifest);
   });
 
+  it("accepts JavaScript assets under JSON source keys before builders emit them", () => {
+    const manifest = validManifest();
+    manifest.modules["lib/table.json"] = {
+      contentHash: "c".repeat(64),
+      size: 10,
+      contentType: "text/javascript",
+    };
+    manifest.routes["/"]!.modules.push("lib/table.json");
+    assertEquals(getReleaseAssetManifestSchema().parse(manifest), manifest);
+    const parsed = parseReleaseAssetManifest(manifest);
+    assertExists(parsed);
+    assertEquals(parsed.modules["lib/table.json"]?.contentType, "text/javascript");
+    assertEquals(parsed.routes["/"]?.modules, ["pages/index.tsx", "lib/table.json"]);
+    const ready = parseReadyReleaseAssetManifestResponse({
+      state: "ready",
+      manifest_version: manifest.manifestVersion,
+      manifest,
+    }, manifest.releaseId);
+    assertExists(ready);
+  });
+
   it("accepts reserved dependencies entries shaped like modules", () => {
     const manifest = validManifest();
     manifest.dependencies = {

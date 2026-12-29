@@ -1,7 +1,7 @@
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { it } from "#veryfront/testing/bdd.ts";
-import { assertEquals } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import {
   createControlPlaneSignature,
   createCtx,
@@ -593,7 +593,10 @@ for (const failTool of [false, true]) {
         assertEquals(first!.resultEventId === second!.resultEventId, false);
       } else throw new Error("Both repeated occurrences must retain their own durable result");
       const { assertThrows } = await import("#veryfront/testing/assert.ts");
-      if (first!.kind !== "acknowledged-receipt" || second!.kind !== "acknowledged-receipt") {
+      if (
+        !first || !second || first.kind !== "acknowledged-receipt" ||
+        second.kind !== "acknowledged-receipt"
+      ) {
         throw new Error("Expected both durable results");
       }
       assertThrows(() =>
@@ -1846,7 +1849,8 @@ for (const invalidHistory of ["pending-tool-call", "duplicate-message-id"]) {
         },
       });
       const initial = await captureInitialNativeRecoveryBoundary();
-      if (!initial.runtimeContinuation) throw new Error("Expected native continuation");
+      const runtimeContinuation = initial.runtimeContinuation;
+      if (!runtimeContinuation) throw new Error("Expected native continuation");
       const messages: typeof initial.messages = invalidHistory === "pending-tool-call"
         ? [{
           id: "pending-history",
@@ -1863,7 +1867,7 @@ for (const invalidHistory of ["pending-tool-call", "duplicate-message-id"]) {
         writer.persistBoundary({
           ...initial,
           messages,
-          runtimeContinuation: { ...initial.runtimeContinuation, messages },
+          runtimeContinuation: { ...runtimeContinuation, messages },
         })
       );
       assertEquals(appends, 0, "Invalid history must not publish a durable successor cursor");
@@ -1901,9 +1905,7 @@ it("project Promise.then replacement cannot falsely acknowledge an unpersisted b
       },
     });
     const initial = await captureInitialNativeRecoveryBoundary();
-    Promise.prototype.then = function () {
-      return capturedResolve(undefined);
-    };
+    assertEquals(Reflect.set(Promise.prototype, "then", () => capturedResolve(undefined)), true);
     let error: unknown;
     try {
       await writer.persistBoundary(initial);
@@ -1915,6 +1917,54 @@ it("project Promise.then replacement cannot falsely acknowledge an unpersisted b
     assertEquals(error instanceof Error ? error.message : undefined, "Actual append failed");
   } finally {
     Promise.prototype.then = then;
+    await Deno.remove(directory, { recursive: true });
+    if (previous === undefined) Deno.env.delete(envKey);
+    else Deno.env.set(envKey, previous);
+  }
+});
+
+it("binds recovery model observation to the verified writer scope and abort lifetime", async () => {
+  const previous = Deno.env.get(envKey);
+  const directory = await makeTempDir();
+  try {
+    const value = admission();
+    const claims = await signed(value);
+    const owner = await RecoverySessionOwner.acquire({
+      claims,
+      directory: `${directory}/owner`,
+      validateCurrentOwnership: async () => receipt(value),
+      awaitRetiredPreviousOwner: async () => {},
+    });
+    const writer = await createManagedRecoveryWriter({
+      claims,
+      owner,
+      directory,
+      bindAdmissionWriter: () => {},
+      append: () => Promise.reject(new Error("Scope binding must not append an event")),
+    });
+    const controller = new AbortController();
+    writer.bindSignal(controller.signal);
+    const { getRuntimeObservationWriterBinding } = await import(
+      "#veryfront/runtime/runtime-observation-carrier.ts"
+    );
+    const sink = async () => undefined;
+    assertEquals(getRuntimeObservationWriterBinding(sink), undefined);
+    const bind = Reflect.get(writer, "bindObservationSink");
+    if (typeof bind !== "function") {
+      throw new Error("Recovery writer lacks model observation binding");
+    }
+    Reflect.apply(bind, writer, [sink]);
+    const binding = getRuntimeObservationWriterBinding(sink);
+    if (!binding) throw new Error("Actual recovery sink has no writer scope");
+    assertEquals(binding.scope, {
+      runId: value.identity.publicRunId,
+      canonicalRunId: value.identity.canonicalRunId,
+      projectId: value.identity.projectId,
+    });
+    binding.assertActive();
+    controller.abort(new Error("Owned recovery lifetime ended"));
+    assertThrows(() => binding.assertActive());
+  } finally {
     await Deno.remove(directory, { recursive: true });
     if (previous === undefined) Deno.env.delete(envKey);
     else Deno.env.set(envKey, previous);
