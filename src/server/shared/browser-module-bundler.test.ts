@@ -118,6 +118,43 @@ describe(
       });
     }
 
+    for (const nested of [false, true]) {
+      for (
+        const expression of [
+          "`../widgets/${name}.js`",
+          '"../widgets/" + name + ".js"',
+          'name ? `../widgets/${name}.js` : "../widgets/Map.tsx"',
+        ]
+      ) {
+        it(`shares state with a computed child in ${nested ? "dependencies" : "entries"}: ${expression}`, async () => {
+          const adapter = createMockAdapter();
+          const projectDir = "/computed-identity";
+          const loader = `export const load = name => import(${expression});`;
+          adapter.fs.files.set(
+            `${projectDir}/app/page.ts`,
+            'import {store} from "../lib/store.ts"; export {store}; ' +
+              (nested ? 'export {load} from "../lib/loader.ts";' : loader),
+          );
+          adapter.fs.files.set(`${projectDir}/lib/loader.ts`, loader);
+          adapter.fs.files.set(`${projectDir}/lib/store.ts`, "export const store = { value: 0 };");
+          adapter.fs.files.set(
+            `${projectDir}/widgets/Map.tsx`,
+            'import {store} from "../lib/store.ts"; export {store};',
+          );
+          const bundle = await bundleBrowserModuleWithMetadata(`${projectDir}/app/page.ts`, {
+            adapter,
+            projectDir,
+          });
+          const module = await import("data:text/javascript;base64," + btoa(bundle.source));
+          module.store.value = 42;
+          const child = await module.load("Map");
+          assertEquals(child.store, module.store);
+          assertEquals(child.store.value, 42);
+          assertEquals(await validateBrowserModuleBundle(bundle, { adapter, projectDir }), false);
+        });
+      }
+    }
+
     it("keeps statically resolvable imports in the bundler", async () => {
       const adapter = createMockAdapter();
       const projectDir = "/static-project";

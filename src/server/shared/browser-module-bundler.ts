@@ -1,3 +1,4 @@
+import { createBrowserImportPatternResolver } from "./browser-import-patterns.ts";
 import { preserveBrowserComputedImports } from "./browser-module-computed-imports.ts";
 import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/dependency-snapshot.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
@@ -187,6 +188,8 @@ export interface BrowserModuleBundleDependency {
 export interface BrowserModuleBundle {
   source: string;
   contentHash: string;
+  /** Pattern results also depend on directory membership, so rebuild instead of reusing. */
+  computedPatterns?: boolean;
   importMapHash: string;
   dependencyPinningCacheKey?: string;
   dependencyPinningDependencies?: Readonly<Record<string, string>>;
@@ -790,6 +793,44 @@ export function bundleBrowserModule(
   return bundleBrowserModuleWithMetadata(absPath, options).then((bundle) => bundle.source);
 }
 
+function createComputedImportTransformer(
+  options: BrowserModuleBundlerOptions,
+  tracked: TrackingAdapterResult,
+  limits: BrowserModuleBundleLimits,
+  signal: AbortSignal,
+) {
+  let patterns = false;
+  let probes = 0;
+  const chargeProbe = () => {
+    throwIfAborted(signal);
+    if (++probes > limits.maxResolutionProbes) {
+      throw new BrowserModuleBundleError(
+        "limit",
+        "Browser import pattern exceeds the resolution probe limit",
+      );
+    }
+  };
+  const transform = (source: string, path: string) =>
+    preserveBrowserComputedImports(
+      source,
+      path,
+      options.projectDir,
+      options.dependencyPinningCacheKey,
+      async (parts) => {
+        patterns = true;
+        return await createBrowserImportPatternResolver(
+          path,
+          options.projectDir,
+          tracked.adapter,
+          tracked.readSource,
+          chargeProbe,
+          options.config,
+        )(parts);
+      },
+    );
+  return { transform, hasPatterns: () => patterns };
+}
+
 export function bundleBrowserModuleWithMetadata(
   absPath: string,
   options: BrowserModuleBundlerOptions,
@@ -912,6 +953,13 @@ export function bundleBrowserModuleWithMetadata(
         if (options.importMapJson !== undefined) tracked.chargeText(importMapJson);
         const importMap = JSON.parse(importMapJson) as { imports?: Record<string, string> };
 
+        const computedImports = createComputedImportTransformer(
+          effectiveOptions,
+          tracked,
+          limits,
+          signal,
+        );
+
         let outputFiles;
         try {
           ({ outputFiles } = await build({
@@ -924,11 +972,9 @@ export function bundleBrowserModuleWithMetadata(
             jsxImportSource: "react",
             external: ["react", "react-dom", "react/jsx-runtime", "react/jsx-dev-runtime"],
             stdin: {
-              contents: await preserveBrowserComputedImports(
+              contents: await computedImports.transform(
                 await stripServerFunctions(src, absPath),
                 absPath,
-                options.projectDir,
-                dependencyPinningCacheKey,
               ),
               loader: getEsbuildLoader(absPath),
               resolveDir: getDirectory(absPath),
@@ -939,13 +985,7 @@ export function bundleBrowserModuleWithMetadata(
               createRelativeFsPlugin(options.projectDir, tracked.adapter, {
                 enforceBrowserBoundaries: true,
                 readBrowserModule: tracked.readSource,
-                transformBrowserModule: (source, path) =>
-                  preserveBrowserComputedImports(
-                    source,
-                    path,
-                    options.projectDir,
-                    dependencyPinningCacheKey,
-                  ),
+                transformBrowserModule: computedImports.transform,
                 readBrowserFile: tracked.readBytes,
                 serverExternalPackages: options.config?.build?.serverExternalPackages,
               }),
@@ -1021,6 +1061,7 @@ export function bundleBrowserModuleWithMetadata(
         return Object.freeze({
           source,
           contentHash,
+          computedPatterns: computedImports.hasPatterns(),
           importMapHash,
           dependencyPinningCacheKey,
           dependencyPinningDependencies,
@@ -1040,6 +1081,7 @@ export async function validateBrowserModuleBundle(
   bundle: BrowserModuleBundle,
   options: BrowserModuleBundleValidationOptions,
 ): Promise<boolean> {
+  if (bundle.computedPatterns) return false;
   const limits = resolveLimits(options.limits);
   if (
     bundle.dependencies.length > limits.maxDependencies ||

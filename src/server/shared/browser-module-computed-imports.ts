@@ -6,16 +6,22 @@ import {
   normalizeExtension,
 } from "#veryfront/transforms/import-rewriter/url-builder.ts";
 
+export type ResolveBrowserImportPattern = (
+  parts: string[],
+) => Promise<Array<{ specifier: string; path: string }>>;
+
 /** Keep computed imports out of esbuild's host-filesystem glob expansion. */
 export async function preserveBrowserComputedImports(
   source: string,
   filePath: string,
   projectDir: string,
   dependencyPinningCacheKey?: string,
+  resolvePattern?: ResolveBrowserImportPattern,
 ): Promise<string> {
   if (!source.includes("import")) return source;
   const parser = resolve<CodeParser>("CodeParser");
   const ast = await parser.parse({ code: source, filePath });
+  const patterns: Array<{ start: number; parts: string[][] }> = [];
   const positions: Array<{ start: number; end: number }> = [];
   const unwrap = (node: ASTNode): ASTNode => {
     while (
@@ -39,8 +45,8 @@ export async function preserveBrowserComputedImports(
         isStatic(node.left as ASTNode) && isStatic(node.right as ASTNode));
   };
   // Keep esbuild's asset glob loaders, import attributes and dependency tracking.
-  // Only script globs need runtime module-server resolution: .js addresses can
-  // represent virtual .tsx files that cannot be discovered on the host disk.
+  // Script globs resolve against virtual source files when a reader is supplied.
+  // Unmatched addresses retain module-server resolution instead of host globs.
   const literalTail = (node: ASTNode): string | undefined => {
     node = unwrap(node);
     if (node.type === "TemplateLiteral") {
@@ -69,6 +75,21 @@ export async function preserveBrowserComputedImports(
     }
     positions.push({ start, end });
   };
+  const patternParts = (node: ASTNode): string[] | undefined => {
+    node = unwrap(node);
+    if (node.type === "TemplateLiteral") {
+      return (node.quasis as Array<{ value: { cooked: string | null } }>).map((q) =>
+        q.value.cooked ?? ""
+      );
+    }
+    if (node.type === "StringLiteral") return [node.value as string];
+    if (node.type === "BinaryExpression" && node.operator === "+") {
+      const left = patternParts(node.left as ASTNode) ?? ["", ""];
+      const right = patternParts(node.right as ASTNode) ?? ["", ""];
+      return [...left.slice(0, -1), left.at(-1)! + right[0], ...right.slice(1)];
+    }
+    return undefined;
+  };
   const visit = ({ node }: NodePath): void => {
     const callee = node.callee as ASTNode | undefined;
     if (node.type === "CallExpression" && callee?.type !== "Import") return;
@@ -78,10 +99,29 @@ export async function preserveBrowserComputedImports(
     const hasOptions = node.type === "ImportExpression"
       ? node.options != null
       : (node.arguments as ASTNode[]).length > 1;
-    if (argument) collect(argument, hasOptions);
+    const branches = (node: ASTNode): ASTNode[] => {
+      node = unwrap(node);
+      return node.type === "ConditionalExpression"
+        ? [...branches(node.consequent as ASTNode), ...branches(node.alternate as ASTNode)]
+        : [node];
+    };
+    const parts = argument
+      ? branches(argument).map(patternParts).filter((part): part is string[] => !!part)
+      : [];
+    if (
+      resolvePattern && !hasOptions && parts.every((part) =>
+        part.length === 1 ||
+        (/^\.\.?\//.test(part[0]) && /\.(?:[cm]?[jt]sx?)$/.test(part.at(-1)!))
+      ) && parts.some((part) =>
+        part.length > 1 &&
+        /^\.\.?\//.test(part[0]) && /\.(?:[cm]?[jt]sx?)$/.test(part.at(-1)!)
+      ) && node.start !== undefined
+    ) {
+      patterns.push({ start: node.start, parts });
+    } else if (argument) collect(argument, hasOptions);
   };
   parser.traverse(ast, { CallExpression: visit, ImportExpression: visit });
-  if (positions.length === 0) return source;
+  if (positions.length === 0 && patterns.length === 0) return source;
   const modulePath = normalizeExtension(relative(projectDir, filePath).replaceAll("\\", "/"))
     .split("/").map(encodeURIComponent).join("/");
   const base = appendDependencyPinningPathKey(
@@ -94,18 +134,39 @@ export async function preserveBrowserComputedImports(
   // Avoid injecting a URL/globalThis reference into an authored lexical scope.
   const directory = base.slice(0, base.lastIndexOf("/") + 1);
   const loader =
-    `(specifier => { specifier = \`\${specifier}\`; return specifier.startsWith("./") || specifier.startsWith("../") ? ${
+    `(specifier => { if (typeof specifier !== "string") return specifier; return specifier.startsWith("./") || specifier.startsWith("../") ? ${
       JSON.stringify(directory)
     } + specifier : specifier; })`;
-  const edits = positions.flatMap(({ start, end }) => [
+  const edits: Array<{ position: number; text: string; remove?: number }> = positions.flatMap((
+    { start, end },
+  ) => [
     { position: start, text: `${loader}((` },
     { position: end, text: "))" },
   ]);
+  for (const { start, parts } of patterns) {
+    const resolvePart = (part: string[]) => {
+      if (part.length === 1) return [{ specifier: part[0], path: part[0] }];
+      if (/^\.\.?\//.test(part[0]) && /\.(?:[cm]?[jt]sx?)$/.test(part.at(-1)!)) {
+        return resolvePattern!(part);
+      }
+      return [];
+    };
+    const targets = (await Promise.all(parts.map(resolvePart))).flat();
+    const cases = targets.map(({ specifier, path }) =>
+      `case ${JSON.stringify(specifier)}: return import(${JSON.stringify(path)});`
+    ).join("\n");
+    edits.push({
+      position: start,
+      remove: 6,
+      text:
+        `(specifier => { switch (specifier) { ${cases} } return import(${loader}(specifier)); })`,
+    });
+  }
   const chunks: string[] = [];
   let cursor = 0;
-  for (const { position, text } of edits.toSorted((a, b) => a.position - b.position)) {
+  for (const { position, text, remove = 0 } of edits.toSorted((a, b) => a.position - b.position)) {
     chunks.push(source.slice(cursor, position), text);
-    cursor = position;
+    cursor = position + remove;
   }
   chunks.push(source.slice(cursor));
   return chunks.join("");

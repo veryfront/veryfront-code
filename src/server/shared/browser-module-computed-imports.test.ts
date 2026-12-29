@@ -1,5 +1,5 @@
 import "#veryfront/transforms/plugins/__tests__/code-parser-setup.ts";
-import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { preserveBrowserComputedImports } from "./browser-module-computed-imports.ts";
 
@@ -52,6 +52,30 @@ describe("browser computed imports", () => {
     assertEquals(await run((...args: unknown[]) => args), ["https://example.test/data.json", {
       with: { type: "json" },
     }]);
+  });
+
+  it("leaves non-string coercion and options evaluation to native import", async () => {
+    const source = "const load = (path, options) => import(path, options());";
+    const transformed = await preserveBrowserComputedImports(
+      source,
+      "/project/app/page.ts",
+      "/project",
+    );
+    const load = new Function(transformed + "; return load;")();
+    const events: string[] = [];
+    const bad = {
+      toString() {
+        events.push("coerce");
+        throw new Error("coercion rejected");
+      },
+    };
+    const result = load(bad, () => {
+      events.push("options");
+      return {};
+    });
+    await assertRejects(() => result, Error, "coercion rejected");
+    assertEquals(events, ["options", "coerce"]);
+    await assertRejects(() => load(Symbol("bad"), () => ({})), TypeError);
   });
 
   it("binds relative dynamic imports to the dependency snapshot", async () => {
