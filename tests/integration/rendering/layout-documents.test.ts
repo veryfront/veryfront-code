@@ -236,19 +236,27 @@ describe("a layout that renders its own document", () => {
     assertEquals(html.indexOf("<main>") < html.indexOf(">ready()<"), true);
   });
 
-  it("runs a module after the layout's own import map", async () => {
-    const html = await render(
-      page(`<script id="start"></script><script type="importmap">{"imports":{}}</script>`),
+  it("runs a module after every import map, of the layout and of Head", async () => {
+    const importMap = `<script type="importmap">{"imports":{}}</script>`;
+    const start = { id: "start", type: "module", content: "start()" };
+    const cases = [
+      { layout: `<script id="start"></script>${importMap}`, scripts: [start] },
       {
+        layout: `<script id="start"></script>`,
+        scripts: [{ type: "importmap", content: `{"imports":{"a":"/a.js"}}` }, start],
+      },
+    ];
+    for (const { layout, scripts } of cases) {
+      const html = await render(page(layout), {
         collectedHead: {
           metaByKey: new Map(),
           linkByKey: new Map(),
           entries: [],
-          scripts: [{ id: "start", type: "module", content: "start()" }],
+          scripts,
         } as never,
-      },
-    );
-    assertEquals(html.lastIndexOf('type="importmap"') < html.indexOf("start()"), true);
+      });
+      assertEquals(html.lastIndexOf('type="importmap"') < html.indexOf("start()"), true);
+    }
   });
 
   it("keeps the inner layout's tag when two layouts set it", async () => {

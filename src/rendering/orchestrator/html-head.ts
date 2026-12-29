@@ -595,6 +595,7 @@ export function applyHeadToDocument(
   }
   const replacedKeys = new Set(tags.flatMap(({ keys }) => keys));
 
+  const addsImportMap = head?.scripts.some(({ type }) => type?.toLowerCase() === "importmap");
   const lastImportMapEnd = headElements.reduce(
     (last, { tagName, attributes, end }) =>
       tagName === "script" && attributes.type?.toLowerCase() === "importmap" ? end : last,
@@ -607,7 +608,8 @@ export function applyHeadToDocument(
     const { tagName, start, end } = element;
     if (keys.some((key) => replacedKeys.has(key))) {
       const takesPosition = (tag: typeof tags[number]) =>
-        (!tag.isModule || (options.followsFrameworkHead && lastImportMapEnd <= start)) &&
+        (!tag.isModule ||
+          (options.followsFrameworkHead && !addsImportMap && lastImportMapEnd <= start)) &&
         tag.keys.some((key) => keys.includes(key));
       result += html.slice(index, start) +
         tags.filter(takesPosition).map((tag) => tag.html).join("\n");
