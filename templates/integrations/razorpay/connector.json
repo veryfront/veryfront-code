@@ -682,6 +682,16 @@
             "type": "string",
             "in": "query",
             "description": "Internal receipt number"
+          },
+          "count": {
+            "type": "number",
+            "in": "query",
+            "description": "Invoices to return (1 to 100, default 10)"
+          },
+          "skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of invoices to skip"
           }
         }
       }
@@ -724,6 +734,16 @@
             "type": "string",
             "in": "query",
             "description": "Payment ID"
+          },
+          "count": {
+            "type": "number",
+            "in": "query",
+            "description": "Payment links to return (1 to 100, default 10)"
+          },
+          "skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of payment links to skip"
           }
         }
       }

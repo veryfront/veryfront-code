@@ -62472,6 +62472,12 @@ export const connectors: IntegrationConfig[] = [
           "subscription_id": { "type": "string", "in": "query", "description": "Subscription ID" },
           "payment_id": { "type": "string", "in": "query", "description": "Payment ID" },
           "receipt": { "type": "string", "in": "query", "description": "Internal receipt number" },
+          "count": {
+            "type": "number",
+            "in": "query",
+            "description": "Invoices to return (1 to 100, default 10)",
+          },
+          "skip": { "type": "number", "in": "query", "description": "Number of invoices to skip" },
         },
       },
     }, {
@@ -62508,6 +62514,16 @@ export const connectors: IntegrationConfig[] = [
             "description": "Payment link reference",
           },
           "payment_id": { "type": "string", "in": "query", "description": "Payment ID" },
+          "count": {
+            "type": "number",
+            "in": "query",
+            "description": "Payment links to return (1 to 100, default 10)",
+          },
+          "skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of payment links to skip",
+          },
         },
       },
     }, {

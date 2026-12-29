@@ -180,6 +180,21 @@ describe("Razorpay support and catalog reads", () => {
     );
   });
 
+  it("pages invoices and payment links", async () => {
+    await request(
+      "list_invoices",
+      { customer_id: "cust_a", count: 5, skip: 10 },
+      "invoices?customer_id=cust_a&count=5&skip=10",
+      collection,
+    );
+    await request(
+      "list_payment_links",
+      { reference_id: "ref+a", count: 5, skip: 10 },
+      "payment_links?reference_id=ref%2Ba&count=5&skip=10",
+      { payment_links: [record] },
+    );
+  });
+
   it("preserves the payment links envelope and encodes references", async () => {
     await request(
       "list_payment_links",
