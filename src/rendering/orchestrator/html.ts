@@ -685,8 +685,11 @@ export class HTMLGenerator {
     const metadataTitle = layoutDocument
       ? resolveDocumentTitle(metadata.title)
       : resolveDocumentTitle(enrichedFrontmatter.title);
-    const title = metadataTitle === DEFAULT_DOCUMENT_TITLE
-      ? layoutDocument?.title || metadataTitle
+    // An empty layout <title> falls back to the metadata title too.
+    const layoutTitle = layoutDocument?.title;
+    const title = metadataTitle === DEFAULT_DOCUMENT_TITLE && layoutTitle !== undefined &&
+        layoutTitle !== ""
+      ? layoutTitle
       : metadataTitle;
     const authoredViewport = layoutDocument?.head
       .find(({ singletonKey }) => singletonKey === "meta:viewport")
@@ -705,7 +708,7 @@ export class HTMLGenerator {
     const { start, end } = await generateHTMLShellParts(
       {
         title,
-        description: shellFrontmatter.description || "",
+        description: shellFrontmatter.description ?? "",
         slug: context.slug,
         frontmatter: toShellFrontmatter(shellFrontmatter),
         layoutFrontmatter: toShellFrontmatter(shellLayoutFrontmatter),

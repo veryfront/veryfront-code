@@ -38,9 +38,9 @@ async function render(
   });
 }
 
-const count = (html: string, pattern: RegExp) => html.match(pattern)?.length ?? 0;
+const count = (html: string, pattern: RegExp) => [...html.matchAll(pattern)].length;
 const openingTag = (html: string, name: string) =>
-  html.match(new RegExp(`<${name}\\b[^>]*>`))?.[0] ?? "";
+  new RegExp(`<${name}\\b[^>]*>`).exec(html)?.[0] ?? "";
 
 describe("the render cache with layout documents", () => {
   it("keeps the renders of servers with and without the setting apart", async () => {
@@ -76,7 +76,7 @@ describe("a layout that renders its own document", () => {
       assertEquals(count(html, new RegExp(`</${tag}>`, "g")), 1, tag);
     }
     assertEquals(html.startsWith('<!DOCTYPE html>\n<html lang="de"'), true);
-    assertEquals(html.match(/<title[^>]*>([^<]*)/)?.[1], "Layout");
+    assertEquals(/<title[^>]*>([^<]*)/.exec(html)?.[1], "Layout");
     assertEquals(count(html, /charset=/gi), 1);
     assertStringIncludes(html, `><main>Page</main></div>`);
   });
@@ -135,7 +135,7 @@ describe("a layout that renders its own document", () => {
         frontmatter: { title: "Page", description: "page", links: [{ rel: "me", href: "/me" }] },
       } as never,
     });
-    assertEquals(html.match(/<title[^>]*>([^<]*)/)?.[1], "Page");
+    assertEquals(/<title[^>]*>([^<]*)/.exec(html)?.[1], "Page");
     assertEquals(count(html, /<title/g), 1);
     assertEquals(count(html, /name="description"/g), 1);
     assertStringIncludes(html, `content="page"`);
@@ -151,7 +151,7 @@ describe("a layout that renders its own document", () => {
       ),
       { pageBundle: { frontmatter: { description: "page" } } as never },
     );
-    const payload = html.match(/"managedHeadPayload":"([^"]+)"/)?.[1] ?? "";
+    const payload = /"managedHeadPayload":"([^"]+)"/.exec(html)?.[1] ?? "";
     const entries = Object.fromEntries(
       deserializeManagedHeadPayload(payload).map((entry) => [
         entry.singletonKey,
@@ -309,7 +309,7 @@ describe("a layout that renders its own document", () => {
       const head = `<title>&lt;/script&gt;</title>`;
       const html = await render(page(head), overrides);
       const script = html.slice(html.indexOf("layoutTitle"), html.indexOf("</head>"));
-      assertEquals(script.match(/<\/script>/g)?.length, 1);
+      assertEquals([...script.matchAll(/<\/script>/g)].length, 1);
       assertEquals(script.trimEnd().endsWith("</script>"), true);
     });
 
