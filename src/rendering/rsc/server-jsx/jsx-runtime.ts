@@ -123,7 +123,7 @@ export function unwrapServerBoundaryType(type: ElementType): ElementType {
   return wrapper[AUTHORED_TYPE] ?? type;
 }
 
-function clientReference(type: ComponentType, scope: string): string | undefined {
+export function clientReference(type: ComponentType, scope: string): string | undefined {
   const original = wrappedComponents.get(type);
   return references.get(isComponent(original) ? original : type)?.get(scope);
 }

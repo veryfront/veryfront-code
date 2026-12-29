@@ -208,10 +208,10 @@ describe(
           );
           const manifest = await manifestResponse.json();
           expect(manifest.dependencyPinningCacheKey).toBe(snapshotA.cacheKey);
-          expect(manifest.components.Counter).toContain(
+          expect(manifest.components["app/Counter.tsx"]).toContain(
             `pins=${encodeURIComponent(snapshotA.cacheKey)}`,
           );
-          expect(manifest.components.Counter).not.toContain(
+          expect(manifest.components["app/Counter.tsx"]).not.toContain(
             encodeURIComponent(snapshotB.cacheKey),
           );
         } finally {
@@ -243,7 +243,7 @@ describe(
           const manifest = await manifestResponse.json();
           const renderResponse = await customHandler.handleRender("/", new URLSearchParams());
 
-          expect(manifest.components.Counter).toBeDefined();
+          expect(manifest.components["frontend/Counter.tsx"]).toBeDefined();
           expect(renderResponse.status).toBe(200);
         } finally {
           await Deno.remove(projectDir, { recursive: true });
@@ -273,7 +273,7 @@ describe(
           const firstRenderer = (previewHandler as unknown as {
             renderer: { clientManifest: Map<string, { path: string }> };
           }).renderer;
-          const firstPath = firstRenderer.clientManifest.get("Counter")?.path;
+          const firstPath = firstRenderer.clientManifest.get("app/Counter.tsx")?.path;
 
           await Deno.writeTextFile(
             clientPath,
@@ -283,14 +283,14 @@ describe(
           const secondRenderer = (previewHandler as unknown as {
             renderer: { clientManifest: Map<string, { path: string }> };
           }).renderer;
-          const secondPath = secondRenderer.clientManifest.get("Counter")?.path;
+          const secondPath = secondRenderer.clientManifest.get("app/Counter.tsx")?.path;
 
           previewHandler.invalidate();
           await previewHandler.handleRender("/", new URLSearchParams());
           const refreshedRenderer = (previewHandler as unknown as {
             renderer: { clientManifest: Map<string, { path: string }> };
           }).renderer;
-          const refreshedPath = refreshedRenderer.clientManifest.get("Counter")?.path;
+          const refreshedPath = refreshedRenderer.clientManifest.get("app/Counter.tsx")?.path;
 
           expect(firstPath).toContain("/_veryfront/rsc/module?");
           expect(secondPath).toContain("/_veryfront/rsc/module?");
