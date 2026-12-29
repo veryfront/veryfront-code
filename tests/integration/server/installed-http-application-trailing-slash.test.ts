@@ -19,12 +19,14 @@ import {
 if (isDeno) await Promise.all([getProjectReact(), getReactDOMServer()]);
 
 const origin = "https://installed.example.test";
+// Different fixture sources must not share an immutable release's persistent cache.
+const releaseId = `trailing-slash-${crypto.randomUUID()}`;
 const installation: ExecutorHttpInstall = {
   version: 1,
   mode: "http",
   root: "project",
   owner: { scopeKind: "project", projectId: "project-one" },
-  source: { type: "release", releaseId: "release-one" },
+  source: { type: "release", releaseId },
   binding: {
     allocationId: "allocation-one",
     invocationId: "invocation-one",
@@ -36,7 +38,7 @@ const installation: ExecutorHttpInstall = {
 const configuration = {
   projectId: "project-one",
   projectSlug: "project-one",
-  releaseId: "release-one",
+  releaseId,
   environmentId: "environment-one",
   environmentName: "staging",
   configurationId: "configuration-one",
