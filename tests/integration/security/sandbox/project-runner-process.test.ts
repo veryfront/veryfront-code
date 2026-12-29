@@ -1,4 +1,11 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { serverLogger } from "#veryfront/utils";
+import {
+  __registerLogRecordEmitter,
+  __resetLogRecordEmitterForTests,
+  type LogEntry,
+} from "#veryfront/utils/logger/logger.ts";
+import { runWithRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import { assert, assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it as bddIt } from "#veryfront/testing/bdd.ts";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
@@ -169,6 +176,40 @@ describe("project runner process", () => {
       runner.terminate();
       await runner.closed;
       channel.port1.close();
+    }
+  });
+
+  runnerIt("logs the end of a runner under the project that adopted it", async () => {
+    const entries: LogEntry[] = [];
+    __registerLogRecordEmitter((entry) => entries.push(entry));
+    const inRequestOf = <T>(project: string, run: () => T): T =>
+      runWithRequestContext({
+        logger: serverLogger.child({ project_id: project }),
+        requestId: `request-${project}`,
+        projectId: project,
+      }, run);
+    const failed = Promise.withResolvers<void>();
+    const runner = inRequestOf("alpha", () => {
+      const spare = new ProjectRunnerProcess({
+        command: [Deno.execPath(), "eval", "await new Promise((r) => setTimeout(r, 60000))"],
+        startTimeoutMs: 300,
+      });
+      spare.onerror = () => failed.resolve();
+      spare.prestart();
+      return spare;
+    });
+    try {
+      inRequestOf("beta", () => runner.adopt(buildWorkerPermissions([])));
+      await failed.promise;
+      assertEquals(
+        entries.filter((entry) => entry.message.startsWith("Project runner"))
+          .map((entry) => entry.project_id),
+        ["beta"],
+      );
+    } finally {
+      __resetLogRecordEmitterForTests();
+      runner.terminate();
+      await runner.closed;
     }
   });
 
