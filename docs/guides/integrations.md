@@ -145,7 +145,9 @@ In the CLI, search the catalog by name, then use the integration name from
 `data.integrations` to list its tools. Without `--json`, `integration list` shows
 the category in parentheses after the name when available. To filter by one category, run
 `veryfront integration list --category communication`. You can combine
-`--category` with `--search`.
+`--category` with `--search`. If no integrations match `--category`, readable output
+lists the available categories from the full catalog in sorted order. JSON output
+remains unchanged.
 
 ```bash
 veryfront integration list --search gmail --project "$VERYFRONT_PROJECT" --json

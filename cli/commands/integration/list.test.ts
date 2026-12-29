@@ -121,3 +121,69 @@ describe("integration empty listing output", () => {
     }
   }
 });
+
+describe("integration category suggestions", () => {
+  for (const json of [false, true]) {
+    for (const search of [undefined, "zzz"]) {
+      it(`lists sorted distinct unfiltered categories on a miss (json=${json}, search=${search})`, async () => {
+        const output: string[] = [];
+        const calls: unknown[] = [];
+        const prior = console.log;
+        console.log = (value) => output.push(String(value));
+        setJsonMode(json);
+        try {
+          await handleIntegrationCommand(
+            parseCliArgs([
+              "integration",
+              "list",
+              "--category",
+              "unknown",
+              ...(search ? ["--search", search] : []),
+            ]),
+            {
+              resolveConfig: () =>
+                Promise.resolve({
+                  apiUrl: "https://api.example.test",
+                  apiToken: "synthetic-token",
+                  projectSlug: "example",
+                }),
+              createClient: () =>
+                Promise.resolve({
+                  listIntegrations: async function* (options = {}) {
+                    calls.push(options);
+                    if ("category" in options || "search" in options) return;
+                    for (const category of ["development", "communication", "development", ""]) {
+                      yield { name: "example", description: "Example", category };
+                    }
+                  },
+                } as unknown as IntegrationClient),
+              registerSignals: () => () => {},
+            },
+          );
+          assertEquals(
+            output,
+            json
+              ? [
+                JSON.stringify(
+                  { success: true, command: "integration", data: { integrations: [] } },
+                  null,
+                  2,
+                ),
+              ]
+              : [
+                `No integrations match ${search ? "--search zzz " : ""}--category unknown.`,
+                "Available categories: communication, development.",
+              ],
+          );
+          assertEquals(calls, [
+            { search, category: "unknown" },
+            ...(json ? [] : [{}]),
+          ]);
+        } finally {
+          console.log = prior;
+          setJsonMode(false);
+        }
+      });
+    }
+  }
+});

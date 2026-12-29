@@ -437,6 +437,22 @@ export async function handleIntegrationCommand(
         console.log(
           filters.length ? `No ${noun} match ${filters.join(" ")}.` : `No ${noun} found.`,
         );
+        if (options.subcommand === "list" && options.category !== undefined) {
+          const categories = new Set<string>();
+          for await (const integration of client.listIntegrations()) {
+            const category = typeof integration.category === "string"
+              ? line(integration.category)
+              : "";
+            if (category) categories.add(category);
+          }
+          if (categories.size) {
+            console.log(
+              `Available categories: ${
+                [...categories].sort((a, b) => a.localeCompare(b)).join(", ")
+              }.`,
+            );
+          }
+        }
       }
       const markers = options.subcommand === "tools" && rows.length > 0
         ? filteredMarkers ?? await toolListingMarkers(client, requireIntegrationTarget(options))
