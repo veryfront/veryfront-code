@@ -2,13 +2,14 @@ import { createArgParser, parseArgsOrThrow } from "#cli/shared/args";
 import {
   type ApiClient,
   createApiClient,
+  NO_LINKED_PROJECT_MESSAGE,
   type ResolvedConfig,
   resolveLinkedProjectConfigWithAuth,
 } from "#cli/shared/config";
 import { projectApiReference } from "#cli/shared/project-resolution";
 import type { ParsedArgs } from "#cli/shared/types";
 import type { ApiResult } from "veryfront/api";
-import { INVALID_ARGUMENT } from "veryfront/errors";
+import { INVALID_ARGUMENT, VeryfrontError } from "veryfront/errors";
 import { sanitizeLogText } from "veryfront/internal/utils/logger";
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import { createSuccessEnvelope, isJsonMode, outputJson } from "../../shared/json-output.ts";
@@ -72,7 +73,19 @@ export async function handleApiKeysCommand(
     throw INVALID_ARGUMENT.create({ detail: "Usage: veryfront api-keys list [--json]" });
   }
   parseArgsOrThrow(parseListArgs, "api-keys list", args);
-  const config = await (dependencies.resolveConfig ?? resolveLinkedProjectConfigWithAuth)();
+  const config = await (dependencies.resolveConfig ?? resolveLinkedProjectConfigWithAuth)().catch(
+    (error: unknown) => {
+      if (
+        error instanceof VeryfrontError && error.slug === "invalid-argument" &&
+        error.message.includes(NO_LINKED_PROJECT_MESSAGE)
+      ) {
+        throw INVALID_ARGUMENT.create({
+          detail: "No project is linked to this folder. Run `veryfront pull <slug>` to link one.",
+        });
+      }
+      throw error;
+    },
+  );
   const client = (dependencies.createClient ?? createApiClient)(config);
   const keys = await listKeys(client, projectApiReference(config));
   if (isJsonMode()) {

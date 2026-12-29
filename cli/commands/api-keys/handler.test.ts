@@ -1,9 +1,10 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertInstanceOf, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { NO_LINKED_PROJECT_MESSAGE } from "#cli/shared/config";
 import { parseCliArgs } from "#cli/shared/args";
 import { isJsonMode, setJsonMode } from "../../shared/json-output.ts";
-import { VeryfrontError } from "veryfront/errors";
+import { INVALID_ARGUMENT, VeryfrontError } from "veryfront/errors";
 import { handleApiKeysCommand } from "./handler.ts";
 
 const key = {
@@ -105,11 +106,25 @@ describe("api-keys list", () => {
     assertEquals(output, ["No API keys."]);
   });
 
+  it("tells unlinked projects to link before listing", async () => {
+    const error = await assertRejects(
+      () =>
+        handleApiKeysCommand(parseCliArgs(["api-keys", "list"]), {
+          resolveConfig: () =>
+            Promise.reject(INVALID_ARGUMENT.create({ detail: NO_LINKED_PROJECT_MESSAGE })),
+        }),
+    );
+    assertInstanceOf(error, Error);
+    assertEquals(error.message.includes("--project"), false);
+    assertEquals(error.message.includes("veryfront pull <slug>"), true);
+  });
+
   it("rejects write commands before resolving credentials", async () => {
     const error = await assertRejects(
       () => handleApiKeysCommand({ _: ["api-keys", "revoke"] }),
       VeryfrontError,
     );
+    assertInstanceOf(error, VeryfrontError);
     assertEquals(error.slug, "invalid-argument");
   });
 });
