@@ -212,7 +212,7 @@ export function SourcePill(
       {showPreview && source.snippet && (
         <div className="absolute bottom-full left-0 mb-2 z-50 w-64 pointer-events-none animate-in fade-in duration-150">
           <div className="rounded-sm bg-[var(--popover)] px-3 py-2.5 text-left shadow-[0_8px_24px_rgba(0,0,0,0.12),0_2px_6px_rgba(0,0,0,0.08)]">
-            <p className="text-sm text-[var(--foreground)] line-clamp-3 leading-relaxed">
+            <p className="whitespace-pre-line text-sm text-[var(--foreground)] line-clamp-3 leading-relaxed">
               {snippetText(source.snippet)}
             </p>
           </div>

@@ -343,7 +343,10 @@ function ChatReview({
           chat={chat}
           initializing={initializing}
           placeholder="Ask Veryfront"
-          agent={{ models: modelOptions }}
+          agent={{
+            name: agentOptions.find((option) => option.id === agent)?.name,
+            models: modelOptions,
+          }}
           onAttach={addFiles}
           onDrop={addFiles}
           attachments={files}

@@ -5,7 +5,7 @@
  * @module react/components/chat/components/snippet-text
  */
 
-/** A passage's markdown marks taken out, its words kept. */
+/** A passage's markdown marks taken out, its words and line breaks kept. */
 export function snippetText(markdown: string): string {
   return markdown
     // Images and links keep their text.
@@ -28,5 +28,7 @@ export function snippetText(markdown: string): string {
     .split("\n")
     .map((line) => line.trim())
     .join("\n")
+    // One line break between lines, however far apart they were stored.
+    .replace(/\n{2,}/g, "\n")
     .trim();
 }

@@ -30,10 +30,17 @@ describe("snippetText", () => {
     assertEquals(snippetText("Set max_retries to 2 * 3 today"), "Set max_retries to 2 * 3 today");
   });
 
+  it("keeps a heading on its own line, one break from its text", () => {
+    assertEquals(
+      snippetText("## Agents\n\n\nAgents accept messages."),
+      "Agents\nAgents accept messages.",
+    );
+  });
+
   it("reads a table row as its cells", () => {
     assertEquals(
       snippetText("| Day | Bin |\n| --- | --- |\n| Tue | Green |"),
-      "Day Bin\n\nTue Green",
+      "Day Bin\nTue Green",
     );
   });
 });
