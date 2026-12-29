@@ -199,7 +199,7 @@ it("application error reporter ignores client-class veryfront errors", () => {
   assertEquals(captures, [serverError, plainError]);
 });
 
-it("application error reporter downgrades mid-request source snapshot changes to tagged warnings", () => {
+it("application error reporter excludes expected source changes but reports freshness defects", () => {
   const captures: Array<{ error: unknown; context: SharedApplicationErrorContext }> = [];
   setApplicationErrorReporter({
     capture(error, context) {
@@ -225,7 +225,7 @@ it("application error reporter downgrades mid-request source snapshot changes to
   try {
     assertEquals(
       captureApplicationError(changed, { boundary: "agent.stream.request" }),
-      "event-id",
+      undefined,
     );
     assertEquals(
       captureApplicationError(unavailable, { boundary: "agent.stream.request" }),
@@ -234,23 +234,20 @@ it("application error reporter downgrades mid-request source snapshot changes to
     assertEquals(captureApplicationError(forged, { boundary: "renderer.request" }), "event-id");
     assertEquals(
       captureApplicationError(changed, { boundary: "renderer.request", level: "error" }),
-      "event-id",
+      undefined,
     );
   } finally {
     setApplicationErrorReporter(undefined);
   }
 
-  assertEquals(captures.length, 4);
+  assertEquals(captures.length, 2);
   assertEquals(changed.slug, SOURCE_SNAPSHOT_FRESHNESS_UNAVAILABLE.slug);
   assertEquals(changed.status, 503);
-  assertEquals(captures[0]?.context.errorClass, "source-snapshot-changed");
-  assertEquals(captures[0]?.context.level, "warning");
-  assertEquals(captures[1]?.context.errorClass, undefined);
-  assertEquals(captures[1]?.context.level, undefined);
-  assertEquals(captures[2]?.context.errorClass, undefined);
-  assertEquals(captures[2]?.context.level, undefined);
-  // An explicit caller level still wins.
-  assertEquals(captures[3]?.context.level, "error");
+  assertEquals(captures.map(({ error }) => error), [unavailable, forged]);
+  for (const { context } of captures) {
+    assertEquals(context.errorClass, undefined);
+    assertEquals(context.level, undefined);
+  }
 });
 
 it("application error reporter downgrades transient project environment failures to tagged warnings", () => {

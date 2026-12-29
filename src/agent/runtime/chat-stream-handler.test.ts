@@ -5931,6 +5931,20 @@ describe("operator codes for run failures without a public code", () => {
     assertEquals(JSON.stringify(capture).includes("private_tool"), false);
   });
 
+  it("labels an unrecognized provider error part as a provider failure", async () => {
+    capture = captureOperatorFailureCodes();
+    const { events, controller, encoder } = createSSECollector();
+    const result = createMockResult([
+      { type: "error", error: new Error("Provider timeout") },
+      { type: "finish", finishReason: "error", totalUsage: null },
+    ]);
+
+    await processStream(result, createStreamState(), controller, encoder, "t");
+
+    assertEquals(events, [{ type: "error", error: "Provider timeout" }]);
+    assertEquals(capture.codes(), ["PROVIDER_FAILURE_UNCLASSIFIED"]);
+  });
+
   it("records nothing for a failure that already carries a public code", () => {
     capture = captureOperatorFailureCodes();
     const event = resolveRuntimeExecutionErrorEvent(new RuntimeEmptyResponseError());

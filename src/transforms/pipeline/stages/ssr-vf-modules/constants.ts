@@ -142,6 +142,11 @@ export const transformingFiles = new Set<string>();
 export const MAX_RELATIVE_IMPORT_DEPTH = 64;
 
 export interface TransformContext {
+  /** Filesystem observations shared only by one recursive framework traversal. */
+  graphSources?: {
+    reads: Map<string, Promise<string>>;
+    probes: Map<string, Promise<boolean>>;
+  };
   /** Physical peers captured once for this SSR graph. */
   reactPeers?: LocalReactPeerSnapshot;
   /** One installed-peer scope captured by the root framework traversal. */
