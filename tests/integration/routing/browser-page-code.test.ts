@@ -108,6 +108,53 @@ describe("the code of a page for the browser", () => {
     });
   }
 
+  for (const environment of ["production", "preview"] as const) {
+    for (const rsc of [true, false]) {
+      it(`follows the names of page files, ${environment}, RSC ${rsc}`, async () => {
+        const page = `export default function Page() { return <p>Page text</p>; }`;
+        const files = {
+          "app/layout.tsx": LAYOUT,
+          "app/about/page.tsx": page,
+          "app/open.tsx": `"use client";\n${page}`,
+          "app/mail/Welcome.tsx": page,
+          "app/open.test.tsx": `"use client";\n${page}`,
+          "app/open.spec.tsx": `"use client";\n${page}`,
+          "app/team/_parts/index.tsx": `"use client";\n${page}`,
+          "pages/news.tsx": page,
+          "pages/news.test.tsx": page,
+          "pages/team/_shared/row.tsx": page,
+        };
+        const site = { name: `page-names-${rsc}`, router: "app", environment, files, rsc } as const;
+        await withStoredSite(site, async (request) => {
+          const status = async (name: string) => {
+            const response = await request(`/_veryfront/pages/${name}.js`);
+            await response.body?.cancel();
+            return response.status;
+          };
+          assertEquals(await status("about"), rsc ? 404 : 200);
+          assertEquals(await status("open"), 200);
+          for (const name of ["mail/Welcome", "open.test", "open.spec", "team/_parts"]) {
+            assertEquals([name, await status(name)], [name, 404]);
+          }
+          assertEquals((await request("/mail/Welcome")).status, 200);
+        });
+        await withStoredSite({ ...site, router: "pages" }, async (request) => {
+          for (
+            const [name, expected] of [
+              ["news", 200],
+              ["news.test", 404],
+              ["team/_shared/row", 404],
+            ] as const
+          ) {
+            const response = await request(`/_veryfront/pages/${name}.js`);
+            await response.body?.cancel();
+            assertEquals([name, response.status], [name, expected]);
+          }
+        });
+      });
+    }
+  }
+
   for (const router of ["app", "pages"] as const) {
     it(`opens a page that shares a value with its data function, ${router}`, async () => {
       const code = `import { make } from "@/lib/make.tsx";

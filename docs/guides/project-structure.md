@@ -194,7 +194,9 @@ When a page completes a module address in code, such as
 `"/_vf_modules/lib/widgets/" + name + ".js"`, the matching files in that folder are
 public. This also applies when a constant of the file holds the folder. A folder that
 is written in a module address makes every file in it public, whatever the folder is
-called. Do not put server code in it. The folders `server`, `middleware` and `_private`
+called. Do not put server code in it. The whole folder with its subfolders is public when
+Veryfront cannot read how the code completes the address, or when a project has more than
+200 different addresses of this kind. The folders `server`, `middleware` and `_private`
 work only when they are written in the address itself. On published sites, `name` can
 contain a `/` only if the code of the page writes it as a whole string, such as
 `"tabs/main"`. Server components and data functions can use a whole address or a fixed
@@ -227,6 +229,9 @@ export default function Page({ name }: { name: string }) {
   return <script type="module" src={`/_vf_modules/lib/widgets/${name}.js`} />;
 }
 ```
+
+A file that contains `import "server-only"` is never sent to the browser from a published
+site. The browser code of a page cannot import it.
 
 An address that takes its folder from the data function, such as
 `"/_vf_modules/" + path + ".js"`, is not completed. Without a fixed folder, keep the

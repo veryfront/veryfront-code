@@ -6,10 +6,29 @@ import { hasClientFileName, hasUseClientDirective } from "#veryfront/rendering/r
 import { stripServerOnlyExportsWhereSupported } from "#veryfront/transforms/pipeline/stages/browser-server-exports-strip.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { PageResolver } from "#veryfront/rendering/page-resolution/index.ts";
-import type { RenderResult } from "#veryfront/types";
+import { getAppRouterRole } from "#veryfront/modules/server/browser-modules.ts";
+import {
+  configuredRoutePath,
+  isPrivateRouteFolder,
+  normalizeLogicalPath,
+  pathBelowRoot,
+} from "#veryfront/release-assets/route-path.ts";
+import type { EntityInfo, RenderResult } from "#veryfront/types";
 import { isRSCEnabled } from "#veryfront/utils";
 
 const SCRIPT_PAGE = /\.[jt]sx?$/;
+const TEST_FILE = /\.(?:test|spec)\.[^/]+$/;
+
+interface PageProject {
+  projectDir: string;
+  projectId?: string;
+  config?: VeryfrontConfig;
+  adapter: RuntimeAdapter;
+}
+
+function hasClientBoundary({ content, path }: EntityInfo["entity"]): boolean {
+  return hasUseClientDirective(content, path) || hasClientFileName(path);
+}
 
 /**
  * Whether a page renders only on the server, so that no browser code belongs to
@@ -17,20 +36,37 @@ const SCRIPT_PAGE = /\.[jt]sx?$/;
  */
 export async function isServerRenderedPage(
   slug: string,
-  project: {
-    projectDir: string;
-    projectId?: string;
-    config?: VeryfrontConfig;
-    adapter: RuntimeAdapter;
-  },
+  project: PageProject,
   signal?: AbortSignal,
 ): Promise<boolean> {
   const { projectDir, projectId, config = {}, adapter } = project;
   if (!isRSCEnabled(config)) return false;
   const resolver = new PageResolver({ projectDir, projectId, config, adapter });
   const page = (await resolver.resolveAppPage(slug, { signal }))?.entity;
-  return page !== undefined && SCRIPT_PAGE.test(page.path) &&
-    !hasUseClientDirective(page.content, page.path) && !hasClientFileName(page.path);
+  return page !== undefined && SCRIPT_PAGE.test(page.path) && !hasClientBoundary(page);
+}
+
+/**
+ * Whether the browser may receive the code of a page from a server that isn't
+ * local development. Test files and private folders hold no pages for it. An App
+ * Router page with its own file name, such as `app/about.tsx`, needs a client boundary.
+ */
+export async function hasBrowserPageCode(
+  slug: string,
+  project: PageProject,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const { projectDir, projectId, config = {}, adapter } = project;
+  const resolver = new PageResolver({ projectDir, projectId, config, adapter });
+  const { entity } = await resolver.resolvePage(slug, { signal });
+  const path = pathBelowRoot(entity.path, projectDir) ?? normalizeLogicalPath(entity.path);
+  if (TEST_FILE.test(path)) return false;
+  const role = getAppRouterRole(path, config.directories);
+  if (role !== null) return role === "reserved" || hasClientBoundary(entity);
+  // Any other file that opens is a page of the Pages Router, or no page at all.
+  const pagePath = configuredRoutePath(path, config.directories, "pages");
+  if (pagePath !== null) return !pagePath.split("/").slice(0, -1).some(isPrivateRouteFolder);
+  return configuredRoutePath(path, config.directories, "app") === null;
 }
 
 /**

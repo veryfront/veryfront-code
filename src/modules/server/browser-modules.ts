@@ -21,8 +21,10 @@ import {
   resolveProjectImportAlias,
 } from "#veryfront/release-assets/project-imports.ts";
 import {
+  type ConfiguredRouteDirectories,
   configuredRoutePath,
   isPrivateRouteFolder,
+  pathBelowRoot,
   routeForConfiguredPage,
 } from "#veryfront/release-assets/route-path.ts";
 import {
@@ -138,20 +140,31 @@ const LAYOUT_FILE = /(?:^|\/)layout\.(?:mdx|md|tsx|jsx|ts|js)$/;
 const APP_ROUTER_FILE =
   /(?:^|\/)(?:page|layout|template|loading|error|global-error|not-found|default)\.(?:mdx|md|tsx|jsx|ts|js)$/;
 const MDX_PROJECT_DIR = "/project";
+/** Importing this package marks a file that only server code may use. */
+const SERVER_MARKER = "server-only";
 
-function isAppRouterFile(path: string): boolean {
-  return APP_ROUTER_FILE.test(path) && !path.split("/").slice(0, -1).some(isPrivateRouteFolder);
-}
-
-/** A page with another name, such as `app/about.tsx` or `app/about/index.tsx`. */
-function isNamedAppPage(path: string): boolean {
-  const extension = /\.(?:mdx?|[jt]sx?)$/.exec(path)?.[0];
-  if (extension === undefined || NEVER_BROWSER_FILE.test(path.replace(/\.md$/, ".mdx"))) {
-    return false;
+/**
+ * How the App Router uses a file: `reserved` for `page.tsx`, `layout.tsx` and the like,
+ * `named` for a page such as `app/about.tsx` or `app/about/index.tsx`. Null for files
+ * outside the app directory and for files that it doesn't open there.
+ */
+export function getAppRouterRole(
+  path: string,
+  directories?: ConfiguredRouteDirectories,
+): "reserved" | "named" | null {
+  const appPath = configuredRoutePath(path, directories, "app");
+  if (appPath === null || appPath.split("/").slice(0, -1).some(isPrivateRouteFolder)) return null;
+  if (APP_ROUTER_FILE.test(appPath)) return "reserved";
+  // The Pages Router owns a pages directory inside the app directory.
+  const { app = "app", pages = "pages" } = directories ?? {};
+  if (pathBelowRoot(pages, app) && pathBelowRoot(path, pages) !== null) return null;
+  const extension = /\.(?:mdx?|[jt]sx?)$/.exec(appPath)?.[0];
+  if (extension === undefined || NEVER_BROWSER_FILE.test(appPath.replace(/\.md$/, ".mdx"))) {
+    return null;
   }
-  return isAppPageStem(path.slice("app/".length, -extension.length)) &&
-    !path.split("/").slice(0, -1).some(isPrivateRouteFolder);
+  return isAppPageStem(appPath.slice("app/".length, -extension.length)) ? "named" : null;
 }
+
 const READ_CONCURRENCY = 16;
 const MAX_CACHED_FILES = 20_000;
 
@@ -1220,7 +1233,7 @@ export async function collectBrowserModules(input: BrowserModuleInput): Promise<
 
 class BrowserModuleCollector {
   readonly #browser = new Set<string>();
-  /** Files with `use server`, which the browser never loads. */
+  /** Files with `use server` or `import "server-only"`, which the browser never loads. */
   readonly #serverOnly = new Set<string>();
   readonly #contents = new Map<string, Promise<string | null>>();
   readonly #input: BrowserModuleInput;
@@ -1297,13 +1310,11 @@ class BrowserModuleCollector {
   #pageAudience(path: string): Audience | null {
     const { config, rscEnabled } = this.#input;
     const directories = config?.directories;
-    const appPath = configuredRoutePath(path, directories, "app");
-    if (appPath !== null && isAppRouterFile(appPath)) return rscEnabled ? "server" : "browser";
-    if (appPath !== null && isNamedAppPage(appPath)) {
-      // Any script in the folder can have such a name. Those without markup are often
-      // helpers, so only the client components behind them count.
-      return rscEnabled || /\.[jt]s$/.test(path) ? "server" : "browser";
-    }
+    const role = getAppRouterRole(path, directories);
+    if (role === "reserved") return rscEnabled ? "server" : "browser";
+    // The server renders these pages. Any script in the folder can have such a name, so
+    // only the client components behind them count.
+    if (role === "named") return "server";
     const page = routeForConfiguredPage(path.replace(/\.md$/, ".mdx"), directories);
     return page === null ? null : "browser";
   }
@@ -1510,15 +1521,23 @@ class BrowserModuleCollector {
       return;
     }
     if (audience === "browser" && hasUseServerDirective(source)) {
-      this.#serverOnly.add(path);
-      this.#browser.delete(path);
+      this.#keepOnServer(path);
       return;
     }
 
     const imports = await this.#readImports(source, path, audience);
     if (!imports) return;
+    if (audience === "browser" && imports.specifiers.includes(SERVER_MARKER)) {
+      this.#keepOnServer(path);
+      return;
+    }
     const name = path.slice(path.lastIndexOf("/") + 1);
     this.#addImports(imports, folder ? `${folder}/${name}` : name, audience);
+  }
+
+  #keepOnServer(path: string): void {
+    this.#serverOnly.add(path);
+    this.#browser.delete(path);
   }
 
   #addImports(imports: FileImports, address: string, audience: Audience): void {

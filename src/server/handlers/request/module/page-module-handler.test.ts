@@ -21,9 +21,13 @@ import { deleteEnv, getHostEnv, setEnv } from "#veryfront/platform/compat/proces
 import { handlePageModule } from "./page-module-handler.ts";
 
 function makeCtx(projectDir: string): HandlerContext {
+  const adapter = createMockAdapter();
+  for (const page of ["docs", "index"]) {
+    adapter.fs.files.set(`${projectDir}/pages/${page}.tsx`, "export default () => null;");
+  }
   return {
     projectDir,
-    adapter: createMockAdapter(),
+    adapter,
     securityConfig: null,
   };
 }

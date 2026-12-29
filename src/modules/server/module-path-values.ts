@@ -105,6 +105,14 @@ const CHANGING_METHODS = new Set([
   "splice",
   "unshift",
 ]);
+/** Methods of `Object` and `Reflect` that change the object they are given. */
+const PATCHING_METHODS = new Set([
+  "assign",
+  "defineProperties",
+  "defineProperty",
+  "set",
+  "setPrototypeOf",
+]);
 /** Methods that return the object they are given. */
 const SAME_OBJECT_METHODS = new Set(["assign", "freeze", "preventExtensions", "seal"]);
 /** The parts of an expression that it can stand for. */
@@ -1204,13 +1212,58 @@ export class CodeValues {
         this.#bind(node, [], {}, (target) => this.#changeValue(target));
       } else this.#changeValue(node);
     }
-    for (const call of this.#calls) {
-      const callee = child(call, "callee");
-      if (!isMember(callee)) continue;
-      const method = readKey(callee, "property");
-      if (CHANGING_METHODS.has(method)) this.#changeValue(child(callee, "object"));
-      if (method === "assign") this.#changeAssigned(children(call, "arguments"));
+    for (const call of this.#calls) this.#findChangesOfCall(call);
+  }
+
+  #findChangesOfCall(call: ASTNode): void {
+    const callee = child(call, "callee");
+    const values = children(call, "arguments");
+    // `const patch = Object.assign; patch(target, …)`
+    if (isType(callee, "Identifier")) {
+      if (this.#isPatchingMethod(callee)) this.#changeValue(values[0]);
+      return;
     }
+    if (!isMember(callee)) return;
+    const method = readKey(callee, "property");
+    const object = child(callee, "object");
+    if (method === "assign") this.#changeAssigned(values);
+    else if (this.#isPatchingMethod(callee)) this.#changeValue(values[0]);
+    else if (CHANGING_METHODS.has(method) || /^__define[GS]etter__$/.test(method)) {
+      this.#changeValue(object);
+    } else if (method === "call" || method === "apply") {
+      // `Array.prototype.push.call(list, …)` and `Object.assign.apply(null, [target, …])`
+      if (isMember(object) && CHANGING_METHODS.has(readKey(object, "property"))) {
+        this.#changeValue(values[0]);
+      }
+      if (this.#isPatchingMethod(object)) {
+        const [target] = method === "call" ? [values[1]] : children(values[1], "elements");
+        this.#changeValue(target);
+      }
+    } else if (method === ANY && this.#isList(object)) this.#changeValue(object);
+  }
+
+  /** Whether an expression is a method such as `Object.defineProperty`, also under another name. */
+  #isPatchingMethod(node: ASTNode | undefined): boolean {
+    if (isMember(node)) {
+      const owner = child(node, "object");
+      return isType(owner, "Identifier") && !this.#find(owner) &&
+        (owner.name === "Object" || owner.name === "Reflect") &&
+        PATCHING_METHODS.has(readKey(node, "property"));
+    }
+    if (!isType(node, "Identifier")) return false;
+    return this.#find(node)?.sources.some(({ value, path }) =>
+      path.length === 0
+        ? isMember(value) && this.#isPatchingMethod(value)
+        : path.length === 1 && isType(value, "Identifier") && !this.#find(value) &&
+          (value.name === "Object" || value.name === "Reflect") && PATCHING_METHODS.has(path[0]!)
+    ) ?? false;
+  }
+
+  #isList(node: ASTNode | undefined): boolean {
+    return isType(node, "Identifier") &&
+      (this.#find(node)?.sources.some(({ value, path }) =>
+        path.length === 0 && isType(value, "ArrayExpression")
+      ) ?? false);
   }
 
   /** Find the properties that an assignment changes, also in `[a.b] = list`. */
