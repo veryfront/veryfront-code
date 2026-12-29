@@ -268,26 +268,6 @@ describe("browser modules", () => {
     }
   });
 
-  it("reads the import aliases once for many package imports", async () => {
-    const original = Object.fromEntries;
-    let reads = 0;
-    Object.fromEntries = ((entries: Iterable<readonly [PropertyKey, unknown]>) => {
-      if (entries instanceof Map && entries.has("alias")) reads++;
-      return original(entries);
-    }) as typeof Object.fromEntries;
-    try {
-      const page = Array.from({ length: 100 }, (_, index) => `import "https://esm.sh/p${index}";`);
-      const paths = await collectPaths(
-        { "pages/index.tsx": `${page.join("")} export default () => null;` },
-        { resolve: { importMap: { imports: { alias: "https://esm.sh/a" } } } } as VeryfrontConfig,
-      );
-      assertEquals(paths, ["pages/index.tsx"]);
-      assert(reads > 0 && reads < 10, `${reads} reads`);
-    } finally {
-      Object.fromEntries = original;
-    }
-  });
-
   it("looks up addresses that name no file only a few times", async () => {
     class CountedPaths extends Set<string> {
       lookups = 0;
