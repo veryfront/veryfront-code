@@ -3983,6 +3983,39 @@ describe("release asset build executor", () => {
     assertEquals(manifest.routes["/ok"]?.modules, ["pages/ok.tsx"], "healthy routes still publish");
   });
 
+  for (const rsc of [false, true]) {
+    for (const appRoot of ["app", "site"]) {
+      for (const layoutDir of [appRoot, `${appRoot}/nested`]) {
+        it(`rejects named-page coverage with missing ${layoutDir} layout and RSC ${rsc}`, async () => {
+          const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
+          const layoutPath = `${layoutDir}/layout.tsx`;
+          const client = makeClient([
+            {
+              path: `${appRoot}/nested/open.tsx`,
+              content: '"use client"; export default () => null;',
+            },
+            {
+              path: layoutPath,
+              content: '"use client"; export default ({ children }) => children;',
+            },
+          ], rec);
+          const result = await runReleaseAssetBuild({
+            ...baseInput(client, (source, path) => {
+              if (path.endsWith(layoutPath)) return Promise.reject(new Error("compile error"));
+              return Promise.resolve(source);
+            }),
+            loadConfig: releaseConfigLoader({
+              directories: { app: appRoot, pages: "pages" },
+              experimental: { rsc },
+            }),
+          }, await tmp());
+
+          assertCoverageFailure(result, rec, `module-transform-failed:${layoutPath}`);
+        });
+      }
+    }
+  }
+
   it("still fails closed when every page fails to transform", async () => {
     const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
     const client = makeClient([

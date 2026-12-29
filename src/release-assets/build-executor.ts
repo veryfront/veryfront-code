@@ -101,7 +101,6 @@ import {
   configuredRoutePath,
   normalizeLogicalPath as normalizeRouteLogicalPath,
   routeForConfiguredPage,
-  routeForPage,
 } from "./route-path.ts";
 export { routeForPage } from "./route-path.ts";
 import {
@@ -635,7 +634,7 @@ function collectConfiguredAppRouterLayoutsForPage(
   knownPaths: Set<string>,
 ): string[] {
   const appPath = configuredRoutePath(logicalPath, directories, "app");
-  if (!appPath || routeForPage(appPath) === null) return [];
+  if (!appPath) return [];
 
   const segments = logicalPath.split("/");
   segments.pop();
@@ -3999,7 +3998,10 @@ async function runBuildInner(
       if (getAppRouterRole(logicalPath, releaseConfig) !== "named") continue;
       if (modules[logicalPath] === undefined) continue;
       const closure = await collectRouteClosure(
-        [logicalPath],
+        [
+          logicalPath,
+          ...collectConfiguredAppRouterLayoutsForPage(logicalPath, routeDirectories, knownPaths),
+        ],
         transformedModules,
         finalizedModulePaths,
         knownPaths,
