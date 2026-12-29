@@ -43,9 +43,9 @@ export interface ChatTheme {
 export const defaultChatTheme: ChatTheme = {
   container: "flex flex-col h-full overflow-hidden bg-[var(--background)] text-[var(--foreground)]",
   message: {
-    // Plain right-aligned user turn (no bubble) — the Root handles alignment +
-    // max-width. A consumer can opt into a bubble via `theme.message.user`.
-    user: "text-[15px] leading-relaxed text-[var(--foreground)]",
+    // Right-aligned user turn — the Root handles alignment + max-width; the
+    // text sits on Studio's tan background (`--accent`), set on the text itself.
+    user: "text-base leading-relaxed text-[var(--foreground)]",
     assistant: "max-w-none text-[var(--foreground)] [overflow-wrap:anywhere]",
     system: "text-[var(--faint)] text-sm mx-auto text-center py-2",
     tool:

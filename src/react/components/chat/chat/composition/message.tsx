@@ -303,7 +303,7 @@ function MessageContent({
           </div>
         )}
         {textContent && (
-          <p className="whitespace-pre-wrap text-[15px] leading-relaxed">
+          <p className="ml-auto w-fit whitespace-pre-wrap rounded-[var(--radius-md)] bg-[var(--accent)] px-3.5 py-2 text-base leading-relaxed">
             {textContent}
           </p>
         )}
@@ -362,7 +362,7 @@ MessageContent.displayName = "Message.Content";
 // ---------------------------------------------------------------------------
 
 const ACTION_BUTTON =
-  "inline-flex items-center justify-center size-7 rounded-full text-[var(--foreground)] transition-colors hover:bg-[var(--tertiary)] hover:text-[var(--foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--edge-medium)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--background)]";
+  "inline-flex items-center justify-center size-7 rounded-[var(--radius-md)] text-[var(--foreground)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--edge-medium)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--background)]";
 
 /** Shared props for the individual `Message.*Action` sub-parts. */
 export interface MessageActionProps

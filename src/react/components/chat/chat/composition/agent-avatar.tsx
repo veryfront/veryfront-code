@@ -25,8 +25,11 @@ export function AgentAvatar(
   { name, avatarUrl, model, className }: AgentAvatarProps,
 ): React.ReactElement {
   const [failed, setFailed] = React.useState(false);
+  // `cn` does not merge Tailwind classes, so a caller's size replaces the default
+  // rather than competing with it.
   const base = cn(
-    "shrink-0 size-8 rounded-full flex items-center justify-center overflow-hidden",
+    "shrink-0 rounded-full flex items-center justify-center overflow-hidden [container-type:size]",
+    /(^|\s)size-/.test(className ?? "") ? undefined : "size-8",
     className,
   );
 
@@ -45,7 +48,7 @@ export function AgentAvatar(
   if (name) {
     return (
       <div className={cn(base, "bg-[var(--muted)] text-[var(--foreground)]")}>
-        <span className="text-sm font-medium">{getInitial(name)}</span>
+        <span className="[font-size:47cqw] leading-none font-medium">{getInitial(name)}</span>
       </div>
     );
   }

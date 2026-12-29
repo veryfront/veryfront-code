@@ -226,29 +226,32 @@ describe("Message.Content — composability contract", () => {
 // The header's name + timestamp are addressable leaves a consumer can restyle,
 // reorder, or replace by composing — without re-implementing the header.
 describe("Message.Header — sub-parts", () => {
-  it("shows the assistant name without a clock unless the header includes Timestamp", () => {
-    const message = {
-      ...assistantMessage,
-      createdAt: "2026-06-29T09:00:04.000Z",
-      metadata: { agentName: "Ada" },
-    };
-    const time = new Date(message.createdAt).toLocaleTimeString([], {
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-    const preset = renderToString(<Message message={message} />);
-    assertStringIncludes(preset, "Ada");
-    assert(!preset.includes(time), "the default assistant header should omit the clock");
-
-    const composed = renderToString(
-      <Message.Root message={message}>
-        <Message.Header>
-          <Message.Header.Name />
-          <Message.Header.Timestamp />
-        </Message.Header>
-      </Message.Root>,
+  it("shows the time on hover in Studio's format, beside the name and over the user's own message", () => {
+    const createdAt = "2026-06-29T09:00:04.000Z";
+    const date = new Date(createdAt);
+    const time = `${date.toLocaleDateString("en-GB", { day: "numeric", month: "short" })} ${
+      date.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false })
+    }`;
+    const reply = renderToString(
+      <Message message={{ ...assistantMessage, createdAt, metadata: { agentName: "Ada" } }} />,
     );
-    assertStringIncludes(composed, time);
+    assertStringIncludes(reply, "Ada");
+    assertStringIncludes(reply, time);
+    assertStringIncludes(reply, "opacity-0");
+    assertStringIncludes(reply, "group-hover/msg:opacity-100");
+
+    const own = renderToString(
+      <Message
+        message={{
+          id: "m-user",
+          role: "user",
+          parts: [{ type: "text", text: "Question." }],
+          metadata: {},
+          createdAt,
+        }}
+      />,
+    );
+    assertStringIncludes(own, time);
   });
 
   it("exposes Name and Timestamp as functions", () => {
