@@ -298,6 +298,12 @@ function resolveRuntimeFallbackErrorMessage(error: unknown): string {
 /** Where an uncurated failure came from, when the caller knows it. */
 type RuntimeFailureOrigin = "runtime" | "provider";
 
+function resolveFallbackOperatorCode(error: unknown, origin: RuntimeFailureOrigin): string {
+  if (isUnknownConfiguredToolsError(error)) return AGENT_TOOLS_NOT_CONFIGURED_CODE;
+  if (origin === "provider") return PROVIDER_FAILURE_UNCLASSIFIED_CODE;
+  return RUNTIME_FAILURE_UNCLASSIFIED_CODE;
+}
+
 /**
  * The caller sees the fallback message with no code. Operators get a platform code, chosen from
  * the error's class and known origin only, never from its text.
@@ -307,11 +313,7 @@ function resolveRuntimeFallbackErrorEvent(
   origin: RuntimeFailureOrigin = "runtime",
 ): RuntimeStreamErrorEvent {
   recordOperatorFailureCode(
-    isUnknownConfiguredToolsError(error)
-      ? AGENT_TOOLS_NOT_CONFIGURED_CODE
-      : origin === "provider"
-      ? PROVIDER_FAILURE_UNCLASSIFIED_CODE
-      : RUNTIME_FAILURE_UNCLASSIFIED_CODE,
+    resolveFallbackOperatorCode(error, origin),
     RUNTIME_ERROR_EVENT_FAILURE_SITE,
   );
   return { type: "error", error: resolveRuntimeFallbackErrorMessage(error) };
