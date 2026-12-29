@@ -204,7 +204,7 @@ export function buildLayoutHeadScript(layout: LayoutDocument, nonce: string | un
   function added(node){
     if(!/^(TITLE|META|LINK|STYLE)$/.test(node.tagName)||node.rel==="stylesheet"||own.indexOf(node)>=0)return;
     own=own.filter(function(e){if(usedByReact(e)||e.tagName!==node.tagName||!plain(e).isEqualNode(plain(node)))return true;e.remove();return false});
-    if(node.tagName==="TITLE"&&node.text===layoutTitle&&title&&title.parentNode===head)head.insertBefore(title,head.querySelector("title"));
+    if(node.tagName==="TITLE"&&node.text===layoutTitle&&title&&title.parentNode===head&&!usedByReact(title))head.insertBefore(title,head.querySelector("title"));
   }
   function isStart(node){return usedByReact(node)&&!/^(stylesheet|preload|modulepreload|preconnect|dns-prefetch)$/.test(node.rel)}
   new MutationObserver(function(records,observer){

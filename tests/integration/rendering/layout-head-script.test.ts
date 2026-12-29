@@ -73,6 +73,20 @@ describe("the head of a layout that also runs in the browser", () => {
     assertEquals(counts(), [2, 0]);
   });
 
+  it("shows the inner layout's title when React reuses the server's tags", async () => {
+    await stop();
+    await start("<title>Layout</title><title>Outer</title>");
+    root.unmount();
+    const { hydrateRoot } = await import("react-dom/client");
+    const container = dom.window.document.createElement("div");
+    root = hydrateRoot(container, [
+      React.createElement("title", { key: "outer" }, "Outer"),
+      TAGS[0],
+    ]);
+    await new Promise((done) => dom.window.setTimeout(done, 50));
+    assertEquals(dom.window.document.title, "Layout");
+  });
+
   it("waits for the layout when React first adds a stylesheet", async () => {
     const { document } = dom.window;
     const link = document.head.appendChild(document.createElement("link"));
