@@ -54,3 +54,8 @@ an unverified shutdown as successful.
 
 The service-child tracking matches the esbuild `0.28.1` process contract. Revalidate spawn capture,
 plugin disposal ordering, and child-close tests before changing that version.
+
+Short-lived source checks defer identical in-memory requests briefly after an unexpected termination.
+You can retry after the cooldown or submit a changed request. Ordinary compiler diagnostics and caller
+cancellation do not start a cooldown. Disk-backed requests remain eligible because their files can
+change independently of the request.

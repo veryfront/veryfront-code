@@ -1,3 +1,4 @@
+import { recordDefaultImports } from "./import-map-provenance.ts";
 import type { VeryfrontConfig } from "./schemas/index.ts";
 import { validateVeryfrontConfig } from "./schemas/index.ts";
 import {
@@ -628,7 +629,9 @@ export type { VeryfrontConfig } from "./schemas/index.ts";
  * @see plans/architecture-audit/007.3-default-config-shared-reference.md
  */
 function getDefaultImportMapForConfig(): { imports: ReturnType<typeof getReactImportMap> } {
-  return { imports: getReactImportMap(REACT_DEFAULT_VERSION) };
+  const imports = getReactImportMap(REACT_DEFAULT_VERSION);
+  recordDefaultImports(imports, imports);
+  return { imports };
 }
 
 function requireProxyApiBaseUrl(value: string | undefined): string {
@@ -2052,6 +2055,13 @@ export function mergeConfigs(userConfig: Partial<VeryfrontConfig>): VeryfrontCon
     };
   }
 
+  if (merged.resolve?.importMap?.imports) {
+    recordDefaultImports(
+      merged.resolve.importMap.imports,
+      defaultMap?.imports ?? {},
+      userMap?.imports,
+    );
+  }
   return merged;
 }
 

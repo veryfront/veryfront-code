@@ -396,7 +396,7 @@ jobs:
           deno eval --config=scripts/test.deno.json '
             import { planIntegrationShard } from "./scripts/test/run-suite.ts";
             import {
-              buildDenoSuiteCommandArgs, DENO_SUITE_PROFILES,
+              buildDenoSuiteCommandArgs, DENO_SUITE_PROFILES, waitForIntegrationBatch,
             } from "./scripts/test/run-deno-suite.ts";
             import {
               buildTestProcessEnv, partitionDenoSuiteFiles,
@@ -411,15 +411,16 @@ jobs:
               console.log(`Integration shard ${index}/3 (${suite}): ${selected.length} files`);
               const batches = partitionDenoSuiteFiles(selected, profile.maxFilesPerProcess);
               for (const files of batches) {
-                const status = await new Deno.Command("deno", {
+                const child = new Deno.Command("deno", {
                   args: buildDenoSuiteCommandArgs(suite, files, {
                     parallel: shouldRunDenoBatchInParallel(profile.parallel, files),
                     passthroughArgs: ["--frozen"],
                   }),
                   clearEnv: true,
                   env: buildTestProcessEnv(Deno.env.toObject(), profile.env),
-                  stdin: "inherit", stdout: "inherit", stderr: "inherit",
-                }).spawn().status;
+                  stdin: "inherit", stdout: "piped", stderr: "inherit",
+                }).spawn();
+                const status = await waitForIntegrationBatch(child);
                 if (!status.success) Deno.exit(status.code);
               }
             }

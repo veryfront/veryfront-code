@@ -235,13 +235,15 @@ export async function validateHTTPImports(
   const analysis = await (options.analyze ?? analyzeSourceCapabilities)(source, parseOptions);
   if (analysis === null) {
     const failure = await describeSourceParseFailure();
-    throw toError(
-      createError({
+    if (failure === "parser-unavailable") {
+      throw toError(createError({
         type: "api",
-        message: failure === "parser-unavailable"
-          ? "[API] handler build failed: the capability parser is not installed. Install @veryfront/ext-parser-babel to validate API handlers."
-          : "[API] handler build failed: Veryfront could not parse this module as TypeScript or JavaScript, so it cannot validate its imports.",
-      }),
+        message:
+          "[API] handler build failed: the capability parser is not installed. Install @veryfront/ext-parser-babel to validate API handlers.",
+      }));
+    }
+    throw createApiImportRejection(
+      "[API] handler build failed: Veryfront could not parse this module as TypeScript or JavaScript, so it cannot validate its imports.",
     );
   }
 

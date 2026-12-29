@@ -1009,7 +1009,16 @@ async function readResponseJson(
   // Accepted actions, such as Microsoft Graph sendMail, return 202 with no body.
   // A long-running operation (Azure Document Intelligence analyze) names its
   // result only in Operation-Location, so its ID is returned for the poll call.
-  if (status === 202 && text === "") return acceptedOperation(response);
+  if (status === 202 && text === "") {
+    if (identity.connectorName === "onedrive" && identity.toolId === "onedrive__copy_item") {
+      const location = responseHeaderValue(response, "location");
+      // Return the provider monitor as data only. Never follow it with OAuth credentials.
+      const valid = location !== null && location.length <= 8192 &&
+        apply(regexpTest, /^https:\/\/[^/@?#\s]+\/[^#\s]*$/, [location]);
+      return freeze({ status: "accepted", monitor_url: valid ? location : null });
+    }
+    return acceptedOperation(response);
+  }
   let parsed: unknown;
   try {
     parsed = jsonParse(text);

@@ -401,4 +401,22 @@ describe("module path values", () => {
       assert(performance.now() - start < 5_000, code.slice(0, 40));
     }
   });
+
+  it("reads a variable once for all its uses", async () => {
+    const values = "if(k)d=['x'][0];".repeat(4_000);
+    const time = async (name: string) => {
+      const uses = Array.from(
+        { length: 4_000 },
+        (_, index) => `load("/_vf_modules/"+${name}+"/${index}");`,
+      );
+      const code = `let d=["x"][0],one=["x"][0];${values}${uses.join("")}use(${name})/*end*/`;
+      const start = performance.now();
+      await readUsed(code);
+      return performance.now() - start;
+    };
+    await time("one");
+    const one = await time("one");
+    const many = await time("d");
+    assert(many < 5 * one + 500, `${many} ms, ${one} ms for one value`);
+  });
 });
