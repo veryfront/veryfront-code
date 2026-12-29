@@ -65,16 +65,18 @@ function normalizeNewlines(output: string | undefined): string | undefined {
 function exitedParentWithForeignPipeHolderScript(
   holderLifetimeMs: number,
   holderWrites?: { untilEpochMs: number; readyPath: string },
+  useDeno = isDeno,
 ): string {
   const readyPath = holderWrites?.readyPath;
-  const writeHolderOutput = isDeno
+  const writeHolderOutput = useDeno
     ? 'console.log("holder-output");'
     : 'process.stdout.write("holder-output\\n");';
-  const signalReady = readyPath === undefined
-    ? ""
-    : isDeno
-    ? `globalThis["Deno"].writeTextFileSync(${JSON.stringify(readyPath)}, "");`
-    : `require("node:fs").writeFileSync(${JSON.stringify(readyPath)}, "");`;
+  let signalReady = "";
+  if (readyPath !== undefined) {
+    signalReady = useDeno
+      ? `globalThis["Deno"].writeTextFileSync(${JSON.stringify(readyPath)}, "");`
+      : `require("node:fs").writeFileSync(${JSON.stringify(readyPath)}, "");`;
+  }
   const holderSource = holderWrites === undefined ? `setTimeout(() => {}, ${holderLifetimeMs});` : `
     ${writeHolderOutput}
     ${signalReady}
@@ -84,8 +86,10 @@ function exitedParentWithForeignPipeHolderScript(
     }, 50);
     setTimeout(() => {}, ${holderLifetimeMs});
   `;
-  const waitForReady = readyPath === undefined ? "" : isDeno
-    ? `
+  let waitForReady = "";
+  if (readyPath !== undefined) {
+    waitForReady = useDeno
+      ? `
       while (true) {
         try {
           deno.statSync(${JSON.stringify(readyPath)});
@@ -95,13 +99,14 @@ function exitedParentWithForeignPipeHolderScript(
         }
       }
     `
-    : `
+      : `
       const { existsSync } = require("node:fs");
       while (!existsSync(${JSON.stringify(readyPath)})) {
         await new Promise((resolve) => setTimeout(resolve, 5));
       }
     `;
-  if (isDeno) {
+  }
+  if (useDeno) {
     return `
       const deno = globalThis["Deno"];
       console.log("parent-output");
@@ -584,11 +589,16 @@ describe("runCommand", () => {
     const dir = await makeTempDir({ prefix: "vf-command-drain-deadline-" });
     try {
       const startedAt = performance.now();
-      const result = await runCommand(execPath(), {
-        args: runtimeEvalArgs(exitedParentWithForeignPipeHolderScript(6_000, {
-          untilEpochMs: Date.now() + 2_500,
-          readyPath: `${dir}/holder-ready`,
-        })),
+      // Use the existing lightweight Node fixture while exercising Deno's adapter.
+      // Cold Deno eval startup belongs to neither the pipe drain nor its deadline.
+      const result = await runCommand("node", {
+        args: [
+          "-e",
+          exitedParentWithForeignPipeHolderScript(6_000, {
+            untilEpochMs: Date.now() + 2_500,
+            readyPath: `${dir}/holder-ready`,
+          }, false),
+        ],
         capture: true,
         timeoutMs: 1_500,
       });
