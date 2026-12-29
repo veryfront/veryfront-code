@@ -42,7 +42,7 @@ import {
 import { handleSchedulesCommand, listStoredSchedules } from "../schedules/handler.ts";
 import { outputTriggerRun, readJsonFile } from "../trigger-utils.ts";
 import { deleteStoredSchedule } from "./delete.ts";
-import { scheduleNotFound, showStoredSchedule } from "./get.ts";
+import { outputStoredSchedule, scheduleNotFound, showStoredSchedule } from "./get.ts";
 import { SCHEDULE_RUN_STATUSES, SCHEDULE_SUBCOMMANDS } from "./subcommands.ts";
 
 const REMOTE_SCHEDULE_POLL_INTERVAL_MS = 1_000;
@@ -61,6 +61,9 @@ const getScheduleArgsSchema = defineSchema((v) =>
     id: v.string().optional(),
     input: v.string().optional(),
     cursor: v.string().optional(),
+    name: v.string().optional(),
+    cron: v.string().optional(),
+    timezone: v.string().optional(),
     projectDir: v.string().optional(),
     remote: v.boolean().default(false),
     all: v.boolean().default(false),
@@ -77,6 +80,9 @@ const parseScheduleArgs = createArgParser(ScheduleArgsSchema, {
   id: { keys: ["id"], type: "string", positional: 1 },
   input: { keys: ["input"], type: "string" },
   cursor: { keys: ["cursor"], type: "string" },
+  name: { keys: ["name"], type: "string" },
+  cron: { keys: ["cron"], type: "string" },
+  timezone: { keys: ["timezone"], type: "string" },
   projectDir: CommonArgs.projectDir,
   remote: { keys: ["remote"], type: "boolean" },
   all: { keys: ["all"], type: "boolean" },
@@ -661,6 +667,22 @@ export async function handleScheduleCommand(args: ParsedArgs): Promise<void> {
     throw INVALID_ARGUMENT.create({ detail: "--status is only supported by schedule runs." });
   }
 
+  const update = {
+    ...(opts.name === undefined ? {} : { name: opts.name }),
+    ...(opts.cron === undefined ? {} : { schedule: opts.cron }),
+    ...(opts.timezone === undefined ? {} : { timezone: opts.timezone }),
+  };
+  if (opts.action === "update" && Object.keys(update).length === 0) {
+    throw INVALID_ARGUMENT.create({
+      detail: "Provide at least one of --name, --cron, or --timezone.",
+    });
+  }
+  if (opts.action !== "update" && Object.keys(update).length > 0) {
+    throw INVALID_ARGUMENT.create({
+      detail: "--name, --cron, and --timezone are only supported by schedule update.",
+    });
+  }
+
   // Dispatch "list" (also the default when no action is given)
   if (!opts.action || opts.action === "list") {
     await handleSchedulesCommand(args, projectDir);
@@ -680,9 +702,44 @@ export async function handleScheduleCommand(args: ParsedArgs): Promise<void> {
     throw INVALID_ARGUMENT.create({ detail: `Usage: veryfront schedule ${opts.action} <id>` });
   }
 
-  const storedUuid = opts.action === "get" && getScheduleId().safeParse(opts.id).success;
+  const storedUuid = (opts.action === "get" || opts.action === "update") &&
+    getScheduleId().safeParse(opts.id).success;
   if (!storedUuid && !isTriggerId(opts.id)) {
     throw INVALID_ARGUMENT.create({ detail: `Invalid schedule id: "${opts.id}".` });
+  }
+  if (opts.action === "update") {
+    const config = await resolveConfigWithAuthNoModule(projectDir);
+    const client = createApiClient(
+      config,
+      createVeryfrontApiOriginBoundOutboundFetch(config.apiUrl),
+    );
+    const path = `/projects/${encodeURIComponent(config.projectSlug)}/schedules`;
+    const stored = storedUuid
+      ? { scheduleId: opts.id.toLowerCase(), status: undefined }
+      : await resolveStoredSchedule(client, path, opts.id);
+    if (stored.status === "deleting") {
+      throw INVALID_ARGUMENT.create({
+        detail: `Schedule "${opts.id}" is being deleted. You cannot update it.`,
+      });
+    }
+    const { scheduleId } = stored;
+    const unconfirmed = () =>
+      API_CLIENT_ERROR.create({
+        detail:
+          `Could not confirm the update of schedule "${opts.id}". Run \`veryfront schedule get ${opts.id}\` to check it.`,
+      });
+    const updated = await client.patch<Parameters<typeof outputStoredSchedule>[0]>(
+      `${path}/${scheduleId}`,
+      update,
+      { retryPolicy: "none" },
+    ).catch((error: unknown) => {
+      if (error instanceof Error && "status" in error && error.status === 404) {
+        throw scheduleNotFound(opts.id!, storedUuid);
+      }
+      if (error instanceof SyntaxError) throw unconfirmed();
+      throw error;
+    });
+    return await outputStoredSchedule(updated, scheduleId, opts.id, unconfirmed);
   }
   if (opts.action !== "run") {
     return await manageStoredSchedule(
