@@ -119,7 +119,7 @@ export interface EnvironmentListDependencies {
 }
 
 async function resolveEnvironmentTarget(
-  options: EnvironmentListOptions,
+  options: Pick<EnvironmentListOptions, "projectReference" | "projectDir">,
   dependencies: Pick<EnvironmentTokenDependencies, "resolveConfig">,
 ) {
   // --project names the target itself. Without it the project must be linked
