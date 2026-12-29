@@ -539,3 +539,38 @@ describe("chat/knowledge-passage-citations", () => {
     assert(trimCitedPassage(long, [0]).length <= MAX_CITED_PASSAGE_LENGTH);
   });
 });
+
+describe("public knowledge citation titles", () => {
+  for (
+    const [title, source, expected] of [
+      ["moby-dick-100", "moby-dick-100.pdf", "moby-dick-100.pdf"],
+      [
+        "1797525008760-ef935a_moby-dick-100",
+        "1797525008760-ef935a_moby-dick-100.pdf",
+        "moby-dick-100.pdf",
+      ],
+      ["1797525008760-ef935a_moby-dick-100", "", "moby-dick-100"],
+      ["Moby-Dick", "moby-dick-100.pdf", "Moby-Dick"],
+      [BOOK_PATH, BOOK_PATH, "Document"],
+      ["https://veryfront.org/projects/book", "", "Document"],
+      ["source-" + UPLOAD_ID, "", "Document"],
+    ] as const
+  ) {
+    it("publishes " + expected + " for " + title, () => {
+      const item = {
+        ...SEARCH_RESULT.data[0],
+        frontmatter: [
+          { key: "title", value: title },
+          { key: "source", value: source },
+          { key: "source_upload_id", value: UPLOAD_ID },
+        ],
+      };
+      const events = run([
+        searchOutput({ data: [item] }),
+        ...answer("He used a perpendicular side ladder, like those used in mounting a ship."),
+      ]);
+      assertEquals(sourcesOf(events).map((part) => part.title), [expected]);
+      assertEquals(textOf(events).endsWith("[1]"), true);
+    });
+  }
+});

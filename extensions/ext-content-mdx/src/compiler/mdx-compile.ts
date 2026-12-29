@@ -1,3 +1,4 @@
+import { MDX_SOURCE_LIMIT } from "veryfront/errors";
 import { compile } from "@mdx-js/mdx";
 import type { Pluggable } from "unified";
 import type { ContentCompileOptions, ContentProcessingResult } from "veryfront/extensions/content";
@@ -34,9 +35,7 @@ export async function compileMdx(options: ContentCompileOptions): Promise<Conten
   } = options;
 
   if (content.length > MAX_MDX_SOURCE_CHARACTERS) {
-    throw new Error(
-      `MDX source exceeds ${MAX_MDX_SOURCE_CHARACTERS} characters. Split the content into smaller documents.`,
-    );
+    throw MDX_SOURCE_LIMIT.create();
   }
 
   const remarkPlugins = [

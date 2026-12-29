@@ -1,3 +1,5 @@
+import { IMPORT_SPECIFIER_LIMIT } from "#veryfront/errors/error-registry/module.ts";
+
 // Project code can modify built-ins before a later module is resolved.
 const ReflectApply = Reflect.apply;
 const RegExpExec = RegExp.prototype.exec;
@@ -18,7 +20,7 @@ export function resolveImportMapPrefix(
   // Prefix hashing copies a substring for every slash. Bound that work even
   // for a specifier made entirely of separators, without caching mutable maps.
   if (specifier.length > 8192) {
-    throw new Error("Import specifier exceeds 8192 characters");
+    throw IMPORT_SPECIFIER_LIMIT.create();
   }
   let end = specifier.length;
   while (end > 0) {

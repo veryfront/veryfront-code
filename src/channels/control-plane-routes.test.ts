@@ -1,7 +1,11 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert";
 import { describe, it } from "#veryfront/testing/bdd";
-import { controlPlaneRunIdFromPath, controlPlaneRunRouteTemplate } from "./control-plane-routes.ts";
+import {
+  controlPlaneRunIdFromPath,
+  controlPlaneRunRouteTemplate,
+  isProjectRunExecutionRoute,
+} from "./control-plane-routes.ts";
 
 describe("controlPlaneRunIdFromPath", () => {
   it("reads the run id from every signed run operation route", () => {
@@ -72,5 +76,17 @@ describe("controlPlaneRunRouteTemplate", () => {
       controlPlaneRunRouteTemplate("/api/control-plane/runs/:runId/execute"),
       "/api/control-plane/runs/:runId/execute",
     );
+  });
+});
+
+describe("isProjectRunExecutionRoute", () => {
+  it("matches only the request that executes one run", () => {
+    const run = "/api/control-plane/runs/run-1";
+    assertEquals(isProjectRunExecutionRoute("POST", `${run}/execute`), true);
+    assertEquals(isProjectRunExecutionRoute("GET", `${run}/execute`), false);
+    assertEquals(isProjectRunExecutionRoute("POST", `${run}/stream`), false);
+    assertEquals(isProjectRunExecutionRoute("POST", `${run}/resume`), false);
+    assertEquals(isProjectRunExecutionRoute("POST", `${run}/execute/more`), false);
+    assertEquals(isProjectRunExecutionRoute("POST", "/execute"), false);
   });
 });

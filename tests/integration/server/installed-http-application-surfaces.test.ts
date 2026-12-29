@@ -153,6 +153,41 @@ describe("installed HTTP application surfaces", () => {
     assertEquals(await response.json(), { method: "GET", query: "installed" });
   });
 
+  it("redirects doubled-slash page GET and HEAD paths but lets POST fall through", async () => {
+    const url = `${origin}//?x=1`;
+    for (const method of ["GET", "HEAD"]) {
+      const response = await runtime.handle(
+        new Request(url, { method, headers: { accept: "text/html" }, redirect: "manual" }),
+      );
+      assertEquals(response.status, 308, method);
+      assertEquals(response.headers.get("location"), "/?x=1", method);
+      assertEquals(
+        response.headers.get("cache-control"),
+        "no-cache, no-store, must-revalidate",
+        method,
+      );
+      assertEquals(response.headers.get("x-installed-middleware"), "applied", method);
+      await response.arrayBuffer();
+    }
+
+    const page = await runtime.handle(
+      new Request(`${origin}/`, { headers: { accept: "text/html" } }),
+    );
+    const cookie = page.headers.getSetCookie().map((value) => value.split(";", 1)[0]).join("; ");
+    await page.text();
+    const headers = csrfMutationHeadersFor(url, {
+      cookie,
+      baseURI: `${origin}/`,
+      origin,
+    }, { headers: { cookie, origin, accept: "text/html" } });
+    assert(headers.has("x-csrf-token"), "Page must issue a CSRF token for the mutation");
+    const response = await runtime.handle(new Request(url, { method: "POST", headers }));
+    assertEquals(response.status, 404);
+    assertEquals(response.headers.get("location"), null);
+    assertEquals(response.headers.get("x-installed-middleware"), "applied");
+    await response.arrayBuffer();
+  });
+
   it("echoes a POST body using the CSRF cookies issued by the page", async () => {
     const page = await runtime.handle(
       new Request(`${origin}/`, { headers: { accept: "text/html" } }),

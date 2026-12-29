@@ -448,7 +448,7 @@ describe("schedule command", () => {
   async function statusCommand(
     action: string,
     responses: unknown[],
-    { json = false, yes = false } = {},
+    { json = false, yes = false, cursor = undefined as string | undefined } = {},
   ) {
     const dir = await makeTempDirWithOptions({ prefix: "vf-schedule-status-" });
     const requests: string[] = [];
@@ -483,6 +483,7 @@ describe("schedule command", () => {
         "project-dir": dir,
         json,
         yes,
+        ...(cursor === undefined ? {} : { cursor }),
       });
       return { requests, output };
     } finally {
@@ -490,6 +491,163 @@ describe("schedule command", () => {
       await Deno.remove(dir, { recursive: true });
     }
   }
+
+  it("prints one line per recent scheduled run without following the next page", async () => {
+    const result = await statusCommand("runs", [
+      { data: [stored], page_info: { next: null } },
+      {
+        data: [
+          { run_id: runId, status: "completed", started_at: "2026-12-28T10:00:00Z" },
+          { run_id: "run_pending", status: "pending", started_at: null },
+        ],
+        page_info: { next: "another-page" },
+      },
+    ]);
+    assertEquals(result.requests, [
+      lookup,
+      `GET ${schedulesUrl}/${scheduleId}/agent-run-summaries`,
+    ]);
+    assertEquals(result.output, [
+      `2026-12-28T10:00:00Z  completed  ${runId}`,
+      "not started  pending  run_pending",
+      "More agent runs are available. Use --json to read the next cursor, then pass it with --cursor <value>.",
+    ]);
+  });
+
+  for (const json of [false, true]) {
+    it(`passes the run-summary cursor in ${json ? "JSON" : "readable"} output`, async () => {
+      const page = {
+        data: [{ run_id: runId, status: "completed", started_at: null }],
+        page_info: { next: null },
+      };
+      const result = await statusCommand("runs", [
+        { data: [stored], page_info: { next: null } },
+        page,
+      ], { json, cursor: "page+/=?&" });
+      assertEquals(result.requests, [
+        lookup,
+        `GET ${schedulesUrl}/${scheduleId}/agent-run-summaries?cursor=page%2B%2F%3D%3F%26`,
+      ]);
+      if (json) {
+        assertEquals(result.output.map((line) => JSON.parse(line)), [{
+          success: true,
+          command: "schedule",
+          data: page,
+        }]);
+      } else {
+        assertEquals(result.output, [`not started  completed  ${runId}`]);
+      }
+    });
+  }
+
+  it("refuses an empty or whitespace-only run-summary cursor before making requests", async () => {
+    for (const cursor of ["", "   "]) {
+      await assertRejects(
+        () => statusCommand("runs", [], { cursor }),
+        Error,
+        "Option --cursor requires a value.",
+      );
+    }
+  });
+
+  it("refuses a cursor outside the runs action", async () => {
+    for (const action of ["list", "run", "activate", "pause", "resume", "delete"]) {
+      await assertRejects(
+        () => statusCommand(action, [], { cursor: "next-page" }),
+        Error,
+        "--cursor is only supported by schedule runs",
+      );
+    }
+  });
+
+  it("reports no recent agent runs", async () => {
+    const result = await statusCommand("runs", [
+      { data: [stored], page_info: { next: null } },
+      { data: [], page_info: { next: null } },
+    ]);
+    assertEquals(result.output, ['No recent agent runs found for schedule "weekday-digest".']);
+  });
+
+  it("does not infer never ran from an empty agent summary page", async () => {
+    for (const next of [null, "next-page"]) {
+      const result = await statusCommand("runs", [
+        {
+          data: [{ ...stored, health_status: { last_run_at: "2026-12-28T10:00:00Z" } }],
+          page_info: { next: null },
+        },
+        { data: [], page_info: { next } },
+      ]);
+      assertEquals(result.output, [
+        'No recent agent runs found for schedule "weekday-digest".',
+        ...(next
+          ? [
+            "More agent runs are available. Use --json to read the next cursor, then pass it with --cursor <value>.",
+          ]
+          : []),
+      ]);
+    }
+  });
+
+  it("returns the original summary page in the JSON envelope", async () => {
+    const page = {
+      data: [{ run_id: runId, status: "completed", started_at: null, extra: "retained" }],
+      page_info: { next: "next-page" },
+    };
+    const result = await statusCommand("runs", [
+      { data: [stored], page_info: { next: null } },
+      page,
+    ], { json: true });
+    assertEquals(result.output.map((line) => JSON.parse(line)), [{
+      success: true,
+      command: "schedule",
+      data: page,
+    }]);
+  });
+
+  it("rejects malformed run history with a readable error", async () => {
+    for (const page of [null, {}, { data: [{}], page_info: { next: null } }]) {
+      await assertRejects(
+        () =>
+          statusCommand("runs", [
+            { data: [stored], page_info: { next: null } },
+            page,
+          ]),
+        VeryfrontError,
+        'Could not read the run history for "weekday-digest".',
+      );
+    }
+  });
+
+  it("preserves a refusal from the run history endpoint", async () => {
+    await assertRejects(
+      () =>
+        statusCommand("runs", [
+          { data: [stored], page_info: { next: null } },
+          jsonResponse({ detail: "Access denied" }, 403),
+        ]),
+      Error,
+      "Access denied",
+    );
+  });
+
+  it("neutralizes terminal controls in human run history", async () => {
+    const result = await statusCommand("runs", [
+      { data: [stored], page_info: { next: null } },
+      {
+        data: [{ run_id: "run_1\u001b[31m", status: "completed", started_at: null }],
+        page_info: { next: null },
+      },
+    ]);
+    assertEquals(result.output, ["not started  completed  run_1"]);
+  });
+
+  it("reports an unknown source schedule before requesting runs", async () => {
+    await assertRejects(
+      () => statusCommand("runs", [{ data: [], page_info: { next: null } }]),
+      VeryfrontError,
+      'Schedule "weekday-digest" not found on the main branch.',
+    );
+  });
 
   it("pauses only the stored main-branch source schedule and prints its status", async () => {
     const result = await statusCommand("pause", [
@@ -640,8 +798,8 @@ describe("schedule command", () => {
     );
   });
 
-  it("requires a single schedule id to pause, resume, or delete", async () => {
-    for (const action of ["pause", "resume", "delete"]) {
+  it("requires a single schedule id for stored schedule commands", async () => {
+    for (const action of ["pause", "resume", "runs", "delete"]) {
       for (
         const args of [
           { _: ["schedule", action] },
@@ -662,10 +820,10 @@ describe("schedule command", () => {
     }
   });
 
-  it("lists pause, resume, and delete in schedule help", () => {
+  it("lists stored schedule commands in schedule help", () => {
     assertEquals(
       scheduleHelp.usage,
-      "veryfront schedule <list|run|activate|pause|resume|delete> [options]",
+      "veryfront schedule <list|run|runs|activate|pause|resume|delete> [options]",
     );
   });
 

@@ -88,6 +88,9 @@ writeFileSync(
       ["RunWait", { reason: "timer", resume_at: "2099-01-01T00:00:00Z" }, { reason: "invalid" }],
       ["InputRequest", fixtures.getInputRequest.response.body, { fields: false }],
       ["ListRunEventsResponse", fixtures.listRunEvents.response.body, { data: {} }],
+      ["RunEventSnapshot", fixtures.getRunSnapshot.response.body, { after_event_id: -1 }],
+      ["RunEventSummary", fixtures.getRunEventsSummary.response.body, { total: "0" }],
+      ["ListRunEventTypesResponse", fixtures.listRunEventTypes.response.body, { data: [{}] }],
     ];
     for (const [schema, body, invalidFields] of cases) {
       const valid = validateRunsResponse(schema, body);

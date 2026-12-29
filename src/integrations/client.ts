@@ -586,7 +586,7 @@ export async function createIntegrationClient(
 
   const client: IntegrationClient = Object.freeze({
     project: selectedProject,
-    listIntegrations(options: { search?: string; sortOrder?: "asc" | "desc" } = {}) {
+    listIntegrations(options: Parameters<IntegrationClient["listIntegrations"]>[0] = {}) {
       return pages<IntegrationCatalogEntry>(
         "/integrations",
         "data",
@@ -594,6 +594,7 @@ export async function createIntegrationClient(
           sort_by: "name",
           sort_order: options.sortOrder ?? "asc",
           ...(options.search ? { search: options.search } : {}),
+          ...(options.category ? { category: options.category } : {}),
         },
         (item) =>
           identifier(item.name) && typeof item.display_name === "string" &&

@@ -73,6 +73,7 @@ export const TOOL_SEARCH_TOOL_NAME = "veryfront__tool_search";
 const DEFAULT_BOOTSTRAP_TOOL_NAMES = createPrivateSet(["veryfront__load_skill"]);
 const LEGACY_BOOTSTRAP_TOOL_NAMES = createPrivateSet(["load_skill"]);
 const TOOL_SEARCH_RESULT_LIMIT = 5;
+const TOOL_PREVIEW_RESULT_LIMIT = 10;
 const TOOL_GROUP_RESULT_LIMIT = 10;
 /** The platform's own namespace, which models also use as an alias for local platform tools. */
 const PLATFORM_TOOL_NAMESPACE = "veryfront";
@@ -764,6 +765,7 @@ export type ToolMetadataSearchResult = {
   resultCount: number;
   loadedCount: 0;
   miss: boolean;
+  /** Distinct matches beyond the preview. Groups also report zero. */
   remaining?: number;
 };
 
@@ -1633,7 +1635,7 @@ export function createToolSearchDefinition(): ToolDefinition {
           type: "string",
           minLength: 1,
           description:
-            `Preview up to ${TOOL_SEARCH_RESULT_LIMIT} phrase or ${TOOL_GROUP_RESULT_LIMIT} group matches with available signatures. Max ${TOOL_SEARCH_QUERY_MAX_BYTES} UTF-8 bytes. Loads no tools.`,
+            `Preview up to ${TOOL_PREVIEW_RESULT_LIMIT} phrase or group matches with available signatures. Max ${TOOL_SEARCH_QUERY_MAX_BYTES} UTF-8 bytes. Loads no tools.`,
         },
         inventory: {
           type: "string",
@@ -2232,26 +2234,24 @@ export function searchToolExposureMetadata(input: {
     available: input.available ?? [],
     authorized: input.authorized,
   });
-  const resultLimit = group === undefined ? TOOL_SEARCH_RESULT_LIMIT : TOOL_GROUP_RESULT_LIMIT;
-  const seen = createPrivateSet<string>([]);
+  const seen = createPrivateSet<string>();
   const matches: ToolMetadataMatch[] = [];
   for (let index = 0; index < ranked.length; index++) {
-    if (matches.length === resultLimit) break;
     const match = ranked[index]!;
     if (setHas(seen, match.name)) continue;
     ReflectApply(SetAdd, seen, [match.name]);
-    pushPrivateArray(matches, toMetadataMatch(match));
+    if (matches.length < TOOL_PREVIEW_RESULT_LIMIT) {
+      pushPrivateArray(matches, toMetadataMatch(match));
+    }
   }
+  const remaining = seen.size - matches.length;
   return {
     matches,
     resultCount: matches.length,
     loadedCount: 0,
     miss: matches.length === 0,
     ...hint,
-    ...(group === undefined ? {} : {
-      remaining: createPrivateSet(mapPrivateArray(ranked, (match) => match.name)).size -
-        matches.length,
-    }),
+    ...(group || remaining > 0 ? { remaining } : {}),
   };
 }
 

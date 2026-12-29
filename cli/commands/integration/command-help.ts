@@ -18,7 +18,8 @@ export const integrationHelp: CommandHelp = {
     },
     {
       flag: "--scope <user|project>",
-      description: "Connect/disconnect/status ownership scope (default: user)",
+      description:
+        "Filter connections by scope (default: both). Connect, disconnect and status default to user.",
     },
     {
       flag: "--tool <integration__tool_id>",
@@ -40,6 +41,12 @@ export const integrationHelp: CommandHelp = {
         "Read a JSON object from a UTF-8 file or - for stdin. Use only with call, without --args.",
     },
     { flag: "--search <text>", description: "Catalog search or tool-name filter" },
+    { flag: "--category <name>", description: "Filter list results by one catalog category" },
+    {
+      flag: "--kind <read|write>",
+      description:
+        "Filter tools by catalog classification; exclude unclassified tools (tools only)",
+    },
     {
       flag: "--no-browser",
       description: "Return a headless OAuth handoff with --json; requires --redirect-uri",
@@ -56,14 +63,19 @@ export const integrationHelp: CommandHelp = {
   ],
   examples: [
     "veryfront integration list --project my-app",
+    "veryfront integration list --category communication",
     "veryfront integration get github --project my-app --json",
     "veryfront integration connect github",
     "veryfront integration connections github --json",
+    "veryfront integration connections github --scope project",
     "veryfront integration disconnect github --connection 11111111-1111-4111-8111-111111111111",
     "veryfront integration tools github",
+    "veryfront integration tools github --kind write",
+    "veryfront integration tools github --search issue",
     "veryfront integration status github",
     "veryfront integration status github --project my-app --tool github__get_current_user --json",
     "veryfront integration call github__get_current_user --args '{}' --json",
+    "veryfront integration call github__get_current_user --args-file args.json --json",
     "veryfront integration connect github --no-browser --redirect-uri veryfront:callback --json",
   ],
   notes: [
@@ -72,7 +84,7 @@ export const integrationHelp: CommandHelp = {
     "List and tools print one line per result. Tools marked [write] change data; [unknown] means classification is unavailable. Use --json for the complete structured response.",
     "Requires an existing platform login or trusted API credential; this command does not launch a second platform login.",
     "Calls run once. No automatic tool replay or execution after connect.",
-    "Connections print one line per ID, scope and status. Use --json for the complete connection rows.",
+    "Connections print one line per ID, scope, status and connection_generation_id. Use --json for the complete connection rows.",
     "Disconnect requires an explicit --connection ID from connections and removes that connection in the selected scope. Use --json for the result envelope.",
     "Successful call results use readable text by default. Use --json for the full result envelope.",
     "Status without --tool shows connectivity for the requested scope and one line per connection. Use --json for the full result.",

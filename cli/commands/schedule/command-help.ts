@@ -4,13 +4,17 @@ import { SCHEDULE_SUBCOMMANDS } from "./subcommands.ts";
 export const scheduleHelp: CommandHelp = {
   name: "schedule",
   category: "ai",
-  description: "List, run, activate, pause, resume, or delete source-defined schedules",
+  description: "List schedules and recent runs, run, activate, pause, resume, or delete schedules",
   usage: `veryfront schedule <${SCHEDULE_SUBCOMMANDS.join("|")}> [options]`,
   subcommands: SCHEDULE_SUBCOMMANDS,
   options: [
     {
       flag: "--input <file>",
       description: "JSON object file to override the schedule input (run only)",
+    },
+    {
+      flag: "--cursor <value>",
+      description: "Read the next page of agent runs using the previous page cursor (runs only)",
     },
     {
       flag: "--remote",
@@ -39,7 +43,9 @@ export const scheduleHelp: CommandHelp = {
     },
   ],
   notes: [
-    "After pause, resume, or delete, pass the source ID of a stored main-branch schedule as a positional argument.",
+    "Listings show the schedule timezone after the cron expression when the definition sets one.",
+    "Use runs <source-id> to read one page of recent agent runs (start time, status, run ID). Workflow and task runs may not appear. JSON data contains the original REST page and its next cursor. Pass that cursor with --cursor <value> to read the next page.",
+    "After runs, pause, resume, or delete, pass the source ID of a stored main-branch schedule as a positional argument.",
     "Deletion runs in the background. Pass --yes with --json or when no prompt is available.",
     "Listings show the stored schedule status and health on the main branch when available.",
     'Each line shows the last run start time when available, or "never" if no start was recorded.',
@@ -47,11 +53,15 @@ export const scheduleHelp: CommandHelp = {
     "The last_run_at field is null if no run start was recorded.",
     'Each line also shows the next fire time in UTC when available, or "none" if Cloud reports none.',
     "In JSON, storedSchedule includes next_run_at when available; it is null for a paused, deleting or completed schedule, when the run limit is reached, or when no next fire can be calculated.",
+    "Listings show the system pause reason when Veryfront reports one. In JSON, storedSchedule.paused_reason is null or omitted when no reason is available.",
     "The CLI returns null for storedSchedule if no match exists and omits it if the lookup is unavailable.",
   ],
   examples: [
     "veryfront schedule list",
     "veryfront schedule list --json",
+    "veryfront schedule runs daily-triage",
+    "veryfront schedule runs daily-triage --json",
+    "veryfront schedule runs daily-triage --cursor <CURSOR> --json",
     "veryfront schedule run daily-triage",
     "veryfront schedule run daily-triage --input fixtures/priority-queue.json --json",
     "veryfront schedule run daily-triage --remote --json",

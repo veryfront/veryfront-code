@@ -6,6 +6,31 @@ versions are listed at
 
 ## Unreleased
 
+### Added: Filter the integration catalog by category
+
+Run `veryfront integration list --category communication` or call
+`client.listIntegrations({ category: "communication" })` to list integrations
+in one category. You can combine the category with a name search.
+
+Affected exports
+
+- `./integrations#IntegrationClient changed` accepts an optional `category`
+  field on `listIntegrations`. Existing calls need no changes.
+
+### Added: Worker execution fences and rate limit responses
+
+Worker lease renewals and session updates accept an optional `execution_id`.
+Worker claims, renewals and keep-alive declare typed `429` problem responses.
+Existing requests remain valid and require no migration.
+
+Affected exports
+
+- `./api/agents#createAgentsApi changed`
+- `./api/execution#createExecutionApi changed`
+- `./api/identity-access#createIdentityAccessApi changed`
+- `./api/runtime#createRuntimeApi changed`
+- `src/api/contract/api.generated#operations changed`
+
 ### Added: One address for each page in root middleware
 
 Set `middleware.normalizeUrl` to `true` in `veryfront.config.ts` to give root
@@ -62,6 +87,24 @@ Affected exports
 - `src/runs/contract/runs-api.generated#operations changed`
 - `src/runs/target/client#RunsOperationId changed`
 - `src/runs/target/client#RunsOutput changed`
+
+### Breaking: Include request counts in API key list fixtures
+
+Set `requests_30d` on each item in a typed `listApiKeys` response fixture.
+Use the number of requests in the past 30 days, including `0` for an unused
+key, or `null` when the caller cannot see usage. Fixtures for
+`listAccountApiKeys` stay the same.
+
+Both listings now accept `search`, `permission` and `expires` filters and
+`sort_by: "expires_at"`. Existing calls need no changes.
+
+Affected exports
+
+- `src/api/contract/api.generated#operations changed`
+- `./api/agents#createAgentsApi changed`
+- `./api/execution#createExecutionApi changed`
+- `./api/identity-access#createIdentityAccessApi changed`
+- `./api/runtime#createRuntimeApi changed`
 
 ### Breaking: Type exact worker claim and lease outcomes
 

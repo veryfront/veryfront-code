@@ -22,6 +22,30 @@ include recipients when creating the draft, for example
 `"toRecipients": [{"emailAddress":{"address":"review@example.com"}}]`.
 Creating a draft does not send it.
 
+## Folder trees and meeting cancellation
+
+The packaged connector exposes these additional Microsoft Graph tools using the existing
+`Mail.Read`, `Mail.ReadWrite`, and `Calendars.ReadWrite` permissions:
+
+| Tool | Kind | Inputs | Result |
+| --- | --- | --- | --- |
+| `outlook__list_child_folders` | read | `folderId`, optional `includeHiddenFolders`, `$top`, `$skip` | `value` folder array and pagination metadata |
+| `outlook__create_child_folder` | write | `folderId`, `displayName`, optional `isHidden` | Created folder |
+| `outlook__copy_folder` | write | `folderId`, `destinationId` | Copied folder |
+| `outlook__cancel_event` | destructive | `eventId`, optional `comment` | No content on success |
+
+Use a folder ID or a well-known name such as `inbox`. Listing covers one level at a time;
+use `$skip` and `$top` to page through larger collections. Creating a hidden folder sets
+an immutable property. Copying includes the folder contents. Cancellation sends the
+comment to attendees and moves the event to Deleted Items. Only the organizer can cancel;
+use an occurrence ID to cancel one occurrence of a recurring meeting. The destructive
+kind uses the existing tool policy controls.
+
+Provider contracts: [list children](https://learn.microsoft.com/en-us/graph/api/mailfolder-list-childfolders?view=graph-rest-1.0),
+[create child](https://learn.microsoft.com/en-us/graph/api/mailfolder-post-childfolders?view=graph-rest-1.0),
+[copy folder](https://learn.microsoft.com/en-us/graph/api/mailfolder-copy?view=graph-rest-1.0),
+[cancel meeting](https://learn.microsoft.com/en-us/graph/api/event-cancel?view=graph-rest-1.0).
+
 ## Setup Instructions
 
 ### 1. Create Azure App Registration

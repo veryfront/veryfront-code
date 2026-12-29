@@ -158,6 +158,35 @@ describe("schedule and webhook listings skip the linked-login check", () => {
   }
 
   for (const [command, list] of SCHEDULE_LISTINGS) {
+    it(`${command} shows the timezone beside the cron only when set`, async () => {
+      const dir = await linkedProject(["default-zone", "weekday"]);
+      await Deno.writeTextFile(
+        `${dir}/schedules/weekday.ts`,
+        `export default ${
+          JSON.stringify({
+            id: "weekday",
+            schedule: "30 8 * * 1-5",
+            timezone: "Europe/Berlin",
+            target: { kind: "task", id: "digest" },
+          })
+        };`,
+      );
+      installMockFetch(
+        (() =>
+          Promise.resolve(Response.json({
+            data: [stored("default-zone", "active"), stored("weekday", "active")],
+            page_info: { next: null },
+          }))) as typeof fetch,
+      );
+      const lines: string[] = [];
+      cliLogger.info = (line) => lines.push(String(line));
+      await list(dir);
+      assertEquals(lines, [
+        "default-zone -> task:digest (0 8 * * *) [stored: active]",
+        "weekday -> task:digest (30 8 * * 1-5 Europe/Berlin) [stored: active]",
+      ]);
+    });
+
     it(`${command} shows the recorded last run or never and preserves null in JSON`, async () => {
       const dir = await linkedProject(["daily", "monthly", "weekly", "yearly"]);
       const daily = stored("daily", "active");
@@ -239,6 +268,54 @@ describe("schedule and webhook listings skip the linked-login check", () => {
         { id: invalid.id, status: "active" },
         { id: weekly.id, status: "paused", next_run_at: null },
         { id: yearly.id, status: "active", next_run_at: yearly.next_run_at },
+      ]);
+    });
+
+    it(`${command} shows the system pause reason and preserves nullable reasons in JSON`, async () => {
+      const dir = await linkedProject(["invalid", "manual", "missing", "system"]);
+      const invalid = { ...stored("invalid", "paused"), paused_reason: 123 };
+      const manual = { ...stored("manual", "paused"), paused_reason: null };
+      const missing = stored("missing", "paused");
+      const system = {
+        ...stored("system", "paused"),
+        paused_reason: "consecutive\nfailures",
+        health_status: { state: "failed" },
+        next_run_at: null,
+      };
+      installMockFetch(
+        (() =>
+          Promise.resolve(Response.json({
+            data: [invalid, manual, missing, system],
+            page_info: { next: null },
+          }))) as typeof fetch,
+      );
+
+      const lines: string[] = [];
+      cliLogger.info = (line) => lines.push(String(line));
+      await list(dir);
+      assertEquals(lines, [
+        "invalid -> task:digest (0 8 * * *) [stored: paused]",
+        "manual -> task:digest (0 8 * * *) [stored: paused]",
+        "missing -> task:digest (0 8 * * *) [stored: paused]",
+        "system -> task:digest (0 8 * * *) [stored: paused, health: failed, next run: none, paused: consecutive failures]",
+      ]);
+
+      const output: string[] = [];
+      setJsonMode(true);
+      console.log = (line) => output.push(line);
+      await list(dir);
+      const { data } = JSON.parse(output[0]!);
+      assertEquals(data.items.map((item: { storedSchedule: unknown }) => item.storedSchedule), [
+        { id: invalid.id, status: "paused" },
+        { id: manual.id, status: "paused", paused_reason: null },
+        { id: missing.id, status: "paused" },
+        {
+          id: system.id,
+          status: "paused",
+          health_status: system.health_status,
+          next_run_at: null,
+          paused_reason: system.paused_reason,
+        },
       ]);
     });
 

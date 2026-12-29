@@ -17,4 +17,16 @@ describe("Runs browser contract entry", () => {
     assertEquals(validateRunsResponse("Run", { ...run, status: 42 }).ok, false);
     assertEquals(RUNS_OPERATIONS.getRun, { method: "GET", path: "/runs/{run_id}" });
   });
+  it("validates event snapshot, summary and event-type reads", () => {
+    const snapshot: RunsContractComponents["schemas"]["RunEventSnapshot"] =
+      RUNS_OPERATION_FIXTURES.getRunSnapshot.response.body;
+    assertEquals(validateRunsResponse("RunEventSnapshot", snapshot).ok, true);
+    assertEquals(validateRunsResponse("RunEventSnapshot", { events: [] }).ok, false);
+    const summary = RUNS_OPERATION_FIXTURES.getRunEventsSummary.response.body;
+    assertEquals(validateRunsResponse("RunEventSummary", summary).ok, true);
+    assertEquals(validateRunsResponse("RunEventSummary", { ...summary, total: "0" }).ok, false);
+    const catalog = RUNS_OPERATION_FIXTURES.listRunEventTypes.response.body;
+    assertEquals(validateRunsResponse("ListRunEventTypesResponse", catalog).ok, true);
+    assertEquals(validateRunsResponse("ListRunEventTypesResponse", { data: [{}] }).ok, false);
+  });
 });

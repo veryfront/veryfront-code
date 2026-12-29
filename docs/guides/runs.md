@@ -355,6 +355,9 @@ schedules belong to the platform scheduling API, not to task or workflow
 definitions. Scheduler and runtime-adapter details stay behind the platform API.
 
 Run `veryfront schedule list` or `veryfront schedules` to list local definitions.
+When a definition sets a timezone, the line shows it after the cron expression,
+for example `(30 8 * * 1-5 Europe/Berlin)`. Without a timezone, the line shows
+only the cron expression.
 For a linked project, each line shows the stored schedule status on the main
 branch (`active`, `paused`, or `deleting`) or `[not stored on main]` when no match exists.
 When Cloud reports health and the last run start time, the same line shows
@@ -362,6 +365,8 @@ When Cloud reports health and the last run start time, the same line shows
 If Cloud reports a null start time, the line shows `last run: never`.
 When Cloud reports the next fire time in UTC, the line adds
 `next run: 2026-12-29T08:00:00.000Z`, or `next run: none` if Cloud reports none.
+When Veryfront reports a system pause reason, the line adds `paused: <reason>`
+inside the stored status bracket.
 The CLI matches by source trigger ID, so a match does not confirm that you
 pushed your latest edits.
 
@@ -371,6 +376,8 @@ With `--json`, each item includes `storedSchedule` with `id` and `status`, or
 When available, `storedSchedule.next_run_at` holds the next fire time. It is `null`
 for a paused, deleting or completed schedule, when the run limit is reached, or
 when no next fire can be calculated.
+`storedSchedule.paused_reason` holds the system pause reason when available. It
+is `null` or omitted when Cloud reports no reason.
 If Cloud is unavailable or your login has expired, the CLI
 still lists local definitions and omits the status and `storedSchedule`.
 

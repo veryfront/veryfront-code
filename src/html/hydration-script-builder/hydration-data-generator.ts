@@ -88,6 +88,7 @@ export function generateHydrationData(
       options.projectDir,
     ).replace(/^\/+|(?<!\/)\/+$/g, ""),
     isolatedClientPage: options.isolatedClientPage,
+    ...(options.clientBoundaries ? { clientBoundaries: true } : {}),
     pagePath: options.pagePath
       ? toProjectRelativePath(options.pagePath, options.projectDir) || undefined
       : undefined,
