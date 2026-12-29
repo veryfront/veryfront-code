@@ -722,7 +722,10 @@ export class HTMLGenerator {
       projectCSSPromise,
       {
         managedHeadPayload: completeManagedHeadPayload,
-        requiresFullDocumentNavigation: layoutDocument?.hasHeadScripts,
+        // The layout's <html> and <body> attributes, scripts, stylesheets and
+        // icons sit outside the root, which a soft navigation does not carry
+        // over, so the browser loads such a page as a whole document.
+        requiresFullDocumentNavigation: layoutDocument !== undefined,
       },
     );
 

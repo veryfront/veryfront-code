@@ -306,7 +306,7 @@ export function parsePageDataFromHTML(html: string): {
       if (typeof hydrationData.dependencyPinningCacheKey === "string") {
         dependencyPinningCacheKey = hydrationData.dependencyPinningCacheKey;
       }
-      // A layout's own head scripts sit outside the root and the managed head.
+      // A layout's own document (attributes, head scripts and styles) sits outside the root.
       serverRequiresDocumentNavigation = hydrationData.requiresFullDocumentNavigation === true;
     } catch (error) {
       logger.error("Failed to parse hydration data from HTML:", error);

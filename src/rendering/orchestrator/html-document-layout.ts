@@ -30,11 +30,6 @@ export interface LayoutDocument {
   readonly isIsland: boolean;
   /** Tags that the browser keeps when it navigates between pages. */
   readonly head: readonly ManagedHeadDescriptor[];
-  /**
-   * The layout's head has scripts. They end up outside the page's root, where
-   * a navigation that swaps only the root would never run them.
-   */
-  readonly hasHeadScripts: boolean;
 }
 
 /**
@@ -129,7 +124,6 @@ export function readLayoutDocument(content: string): LayoutDocument | undefined 
     title: title && decodeAttribute(titleText),
     isIsland: islandTag !== "",
     head: describeAuthoredHead(kept),
-    hasHeadScripts: kept.some(({ tagName }) => tagName === "script"),
   };
 }
 

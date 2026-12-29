@@ -298,14 +298,17 @@ describe("a layout that renders its own document", () => {
     assertStringIncludes(html, `content="b"`);
   });
 
-  it("asks for a document navigation when its head has scripts", async () => {
+  it("asks for a document navigation, which carries over what is outside the root", async () => {
     const flag = (html: string) =>
       JSON.parse(
         /<script id="veryfront-hydration-data"[^>]*>([^<]*)<\/script>/.exec(html)?.[1] ?? "{}",
       ).requiresFullDocumentNavigation;
 
+    // Attributes, scripts and stylesheets: none of them reach the browser through a soft one.
+    assertEquals(flag(await render(page())), true);
     assertEquals(flag(await render(page(`<script src="/layout.js"></script>`))), true);
-    assertEquals(flag(await render(page())), undefined);
+    assertEquals(flag(await render(page(`<link rel="stylesheet" href="/layout.css"/>`))), true);
+    assertEquals(flag(await render(page(), {}, { on: false })), undefined);
   });
 
   it("keeps the CSP nonce on metadata styles that it moves next to the layout's tags", async () => {
