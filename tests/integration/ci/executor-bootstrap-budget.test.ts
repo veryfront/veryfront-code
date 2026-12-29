@@ -153,7 +153,7 @@ it("transforms executor TypeScript without starting esbuild and retains the JSX 
     await writeFile(tsx, "export default <div />;");
     await writeFile(
       disposable,
-      "const log: string[] = [];\nexport async function run(): Promise<string[]> {\n  await using _res = { async [Symbol.asyncDispose]() { log.push(\"disposed\"); } };\n  return log;\n}\nexport const after = () => log.slice();",
+      'const log: string[] = [];\nexport async function run(): Promise<string[]> {\n  await using _res = { async [Symbol.asyncDispose]() { log.push("disposed"); } };\n  return log;\n}\nexport const after = () => log.slice();',
     );
     const resolver = fileURLToPath(new URL("../../node/resolver-sync.mjs", import.meta.url));
     const hooks = new URL("../../node/resolver-hooks.mjs", import.meta.url).href;
