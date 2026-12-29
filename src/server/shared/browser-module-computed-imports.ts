@@ -17,8 +17,9 @@ export async function preserveBrowserComputedImports(
   projectDir: string,
   dependencyPinningCacheKey?: string,
   resolvePattern?: ResolveBrowserImportPattern,
+  onPattern?: () => void,
 ): Promise<string> {
-  if (!source.includes("import")) return source;
+  if (!source.includes("import") && !source.includes("require")) return source;
   const parser = resolve<CodeParser>("CodeParser");
   const ast = await parser.parse({ code: source, filePath });
   const patterns: Array<{ start: number; parts: string[][] }> = [];
@@ -59,6 +60,10 @@ export async function preserveBrowserComputedImports(
     }
     return undefined;
   };
+  const trackPattern = (argument: ASTNode): void => {
+    const parts = patternParts(argument);
+    if (parts && parts.length > 1 && /^\.\.?\//.test(parts[0] ?? "")) onPattern?.();
+  };
   const collect = (argument: ASTNode, hasOptions: boolean): void => {
     argument = unwrap(argument);
     if (isStatic(argument)) return;
@@ -68,7 +73,11 @@ export async function preserveBrowserComputedImports(
       return;
     }
     const tail = literalTail(argument);
-    if (tail !== undefined && (hasOptions || !/\.(?:[cm]?[jt]sx?)(?:[?#].*)?$/i.test(tail))) return;
+    if (tail !== undefined && (hasOptions || !/\.(?:[cm]?[jt]sx?)(?:[?#].*)?$/i.test(tail))) {
+      // Only branches left for esbuild can acquire new bundled asset matches.
+      trackPattern(argument);
+      return;
+    }
     const { start, end } = argument;
     if (start === undefined || end === undefined) {
       throw new Error("Computed import positions unavailable");
@@ -92,7 +101,8 @@ export async function preserveBrowserComputedImports(
   };
   const visit = ({ node }: NodePath): void => {
     const callee = node.callee as ASTNode | undefined;
-    if (node.type === "CallExpression" && callee?.type !== "Import") return;
+    const isRequire = callee?.type === "Identifier" && callee.name === "require";
+    if (node.type === "CallExpression" && callee?.type !== "Import" && !isRequire) return;
     const argument = node.type === "ImportExpression"
       ? node.source as ASTNode
       : (node.arguments as ASTNode[])[0];
@@ -108,6 +118,10 @@ export async function preserveBrowserComputedImports(
     const parts = argument
       ? branches(argument).map(patternParts).filter((part): part is string[] => !!part)
       : [];
+    if (isRequire) {
+      if (argument) branches(argument).forEach(trackPattern);
+      return;
+    }
     if (
       resolvePattern && !hasOptions && parts.every((part) =>
         part.length === 1 ||
@@ -117,6 +131,7 @@ export async function preserveBrowserComputedImports(
         /^\.\.?\//.test(part[0] ?? "") && /\.(?:[cm]?[jt]sx?)$/.test(part.at(-1)!)
       ) && node.start !== undefined
     ) {
+      onPattern?.();
       patterns.push({ start: node.start, parts });
     } else if (argument) collect(argument, hasOptions);
   };
