@@ -64,7 +64,7 @@ describe("server/handlers/request/openapi-docs.handler", () => {
     // Local projects do not emit CSP, but generated assets still share one nonce.
     assertEquals(response.headers.get("content-security-policy"), null);
     assertEquals(response.headers.get("content-security-policy-report-only"), null);
-    const nonceMatch = body.match(/<style nonce="([^"]+)"/);
+    const nonceMatch = /<style nonce="([^"]+)"/.exec(body);
 
     assertEquals(Boolean(nonceMatch), true);
     const nonce = nonceMatch![1]!;
