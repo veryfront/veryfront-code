@@ -99,6 +99,9 @@ function outputConnections(
       `${connection.id}  ${connection.scope}  ${connection.status}  ${connection.connection_generation_id}`,
     );
   }
+  if (command && connections.some((connection) => connection.status === "expired")) {
+    console.log(`Run ${command} to reconnect expired connections.`);
+  }
 }
 
 function line(value: string): string {
