@@ -5939,7 +5939,7 @@ describe("operator codes for run failures without a public code", () => {
       { type: "finish", finishReason: "error", totalUsage: null },
     ]);
 
-    await processStream(result, createStreamState(), controller, encoder, "t", undefined);
+    await processStream(result, createStreamState(), controller, encoder, "t");
 
     assertEquals(events, [{ type: "error", error: "Provider timeout" }]);
     assertEquals(capture.codes(), ["PROVIDER_FAILURE_UNCLASSIFIED"]);
