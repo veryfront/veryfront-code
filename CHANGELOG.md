@@ -23,11 +23,164 @@ Affected exports
 
 - `./task#TaskRunResult changed`
 
-## 0.1.1296 - 2026-12-29
+### Fixed: Use 0.1.1297 instead of 0.1.1296
 
-### Breaking
+Version 0.1.1296 is incomplete: its `@veryfront/ext-*` packages are on npm, but
+the matching `veryfront` package is not. If you installed an extension package
+at 0.1.1296, install `veryfront` and the extension at 0.1.1297.
 
-#### Include the total in environment list fixtures
+### Added: Look up stored release assets
+
+`VeryfrontApiClient` has a `lookupReleaseAssets()` method that returns which
+content hashes the project's latest published release already uses. Release
+builds use it to upload only changed files. Existing code needs no changes.
+
+Affected exports
+
+- `src/platform/adapters/veryfront-api-client/client#VeryfrontApiClient changed`
+- `src/platform/adapters/veryfront-api-client/operations#VeryfrontAPIOperations changed`
+
+### Changed: Chat matches Veryfront Studio
+
+`<Chat>` now looks like the chat in Veryfront Studio: smaller headers and
+actions, a tan bubble around your own messages, the time on hover, a white
+source preview, and the + button opening a menu with "Attach files". An agent
+without a picture shows its dot face instead of an initial.
+
+Affected exports
+
+- `./chat#MessageProps changed`, `./chat#Message changed` and
+  `src/react/components/chat/chat/composition/message#MessageComponent changed`
+  accept an optional `status` node, shown under the reply's header while it
+  streams. Existing calls need no changes.
+- `./chat#MessageTokensProps changed` and `./chat#TokenRowProps changed` moved
+  to their own module unchanged. Existing imports need no changes.
+
+### Added: Search integration connections
+
+Run `veryfront integration connections github --search "Platform team"` to find
+matching connections. You can combine the search with `--status` and `--scope`.
+
+Affected exports
+
+- `./integrations#IntegrationClient changed` accepts an optional `search` string
+  on `listConnections`. Existing calls need no changes.
+
+### Fixed: Integration flag guidance
+
+When you use an integration flag on an unsupported subcommand, the error now names
+the subcommands that accept it. For example, `integration tools github --status
+connected` points you to `connections`.
+
+### Added: Filter integration connections by status
+
+Use `veryfront integration connections github --status expired,disconnected` to
+list connections in those states. The client also accepts an optional `status`
+string on `listConnections`. Existing calls need no changes.
+
+Affected exports
+
+- `./integrations#IntegrationClient changed`: `listConnections` accepts an optional
+  status filter. Existing parameters and return types are unchanged.
+
+### Added: Filter the integration catalog by category
+
+Run `veryfront integration list --category communication` or call
+`client.listIntegrations({ category: "communication" })` to list integrations
+in one category. You can combine the category with a name search.
+
+Affected exports
+
+- `./integrations#IntegrationClient changed` accepts an optional `category`
+  field on `listIntegrations`. Existing calls need no changes.
+
+### Added: Worker execution fences and rate limit responses
+
+Worker lease renewals and session updates accept an optional `execution_id`.
+Worker claims, renewals and keep-alive declare typed `429` problem responses.
+Existing requests remain valid and require no migration.
+
+Affected exports
+
+- `./api/agents#createAgentsApi changed`
+- `./api/execution#createExecutionApi changed`
+- `./api/identity-access#createIdentityAccessApi changed`
+- `./api/runtime#createRuntimeApi changed`
+- `src/api/contract/api.generated#operations changed`
+
+### Added: One address for each page in root middleware
+
+Set `middleware.normalizeUrl` to `true` in `veryfront.config.ts` to give root
+middleware the normal form of an address. `/docs/guide/`, `/docs//guide` and
+`/docs/%67uide` are then all `/docs/guide` in `c.request.url`, and the requested
+address is in `c.get("originalUrl")`. The setting is off by default, and
+middleware then gets the address as before. Don't turn it on if your middleware
+adds a slash to addresses: the redirect would repeat without end. The middleware
+guide lists what else to check.
+
+Affected exports
+
+- `src/config/schemas/config.schema#getVeryfrontConfigSchema changed`: the
+  project config accepts one more optional field. Existing config needs no change.
+
+### Changed: Standalone production servers use their startup settings
+
+When you run `veryfront serve` in standalone mode, HTTP requests and WebSocket
+upgrades stay in production mode. The server ignores the `x-environment` header
+and query parameter. It also ignores routing headers such as `x-project-id`,
+`x-branch-id`, `x-environment-id`, `x-release-id` and `x-content-source-id`,
+even when you set `VERYFRONT_TRUST_FORWARDED_HEADERS=1`.
+The Veryfront proxy still selects the environment for hosted requests.
+
+Run `veryfront serve` from the directory of the project you want to serve.
+For local Preview with live reload, run `veryfront dev` separately. If you call
+`startProductionServer` for production, set `projectDir` and
+`defaultEnvironment: "production"` at startup. Set `defaultProjectId`,
+`defaultProjectSlug` and `defaultReleaseId` if you need explicit identifiers.
+
+### Changed: Child runs and release manifests no longer need a setting
+
+Remove `VERYFRONT_ENABLE_DURABLE_INVOKE_AGENT`, `VERYFRONT_ENABLE_DURABLE_TASK`
+and `VERYFRONT_RELEASE_ASSET_MANIFEST` from your environment. They have no
+effect any more.
+
+- `invoke_agent` records a child run through the API when the parent run has a
+  conversation. Without a conversation it runs the child locally, as before. If
+  you run your own agent service and send it conversation runs, child runs are
+  now stored through the API. A child that the API refuses fails, it does not
+  run locally.
+- A server uses a release's asset manifest whenever there is one. If you had
+  `VERYFRONT_RELEASE_ASSET_MANIFEST` off, a production page can now wait up to
+  10 seconds for the manifest when your API is slow or unreachable. The server
+  then renders without it and asks again after a short time.
+- A page of a release without a manifest now loads its modules with
+  `vf_release` and `vf_runtime` in the URL. This includes a standalone
+  production server. Pages without a release keep their normal module URLs.
+- `VERYFRONT_ENABLE_DURABLE_TASK` never changed any behaviour.
+
+If you call `createDefaultHostedInvokeAgentTool` yourself, remove
+`enableDurableInvokeAgent` from its config.
+
+### Changed: Runs responses expose runtime timing and approval authority
+
+The shared Runs contract now follows the maintained API source. Runs expose
+runtime completion time, runtime instance details, redaction metadata, and the
+server's input-request approval authority. Include the public `run_id` in typed
+Run fixtures. Handle string arrays alongside scalar input response values and
+choice-field defaults for multiple selections. History can contain type-only
+redacted events and events with omitted payload fields. Existing native SDK
+methods and canonical-v1 parsers continue to work. Use `RunsContractOperations`
+for the complete API declaration.
+
+Affected exports
+
+- `./runs#VeryfrontRunsClient changed`
+- `src/runs/contract/runs-api.generated#components changed`
+- `src/runs/contract/runs-api.generated#operations changed`
+- `src/runs/target/client#RunsOperationId changed`
+- `src/runs/target/client#RunsOutput changed`
+
+### Breaking: Include the total in environment list fixtures
 
 Set `page_info.total` on a typed `listEnvironments` response fixture to the
 number of environments that match the filters across every page.
@@ -45,7 +198,7 @@ Affected exports
 - `./api/identity-access#createIdentityAccessApi changed`
 - `./api/runtime#createRuntimeApi changed`
 
-#### Include request counts in API key list fixtures
+### Breaking: Include request counts in API key list fixtures
 
 Set `requests_30d` on each item in a typed `listApiKeys` response fixture.
 Use the number of requests in the past 30 days, including `0` for an unused
@@ -63,7 +216,7 @@ Affected exports
 - `./api/identity-access#createIdentityAccessApi changed`
 - `./api/runtime#createRuntimeApi changed`
 
-#### Type exact worker claim and lease outcomes
+### Breaking: Type exact worker claim and lease outcomes
 
 Exact worker claim and lease renewal responses now require `outcome`, matching
 the API and the numeric operations. When constructing typed response fixtures,
@@ -78,7 +231,7 @@ Affected exports
 - `./api/identity-access#createIdentityAccessApi changed`
 - `./api/runtime#createRuntimeApi changed`
 
-#### Environment variable response fixtures require `secret: true`
+### Breaking: Environment variable response fixtures require `secret: true`
 
 Set `secret: true` on typed variable fixtures for create, get, update, write
 and list responses. Keep `value` masked as `"********"`. Older variables can
@@ -96,7 +249,23 @@ Affected exports
 - `./api/agents#createAgentsApi changed` (follow the removed-name migration below)
 - `./api/execution#createExecutionApi changed` (follow the removed-name migration below)
 
-#### One name for each setting
+### Added: Schedule health and next-run fields in REST responses
+
+Schedule list, get, update and create responses expose `health_status`,
+`next_run_at`, `cron`, `runtime_target` and `concurrency`. Read the evaluated
+health separately from the configured `health.max_staleness_seconds` budget.
+Existing flat schedule, runtime target and concurrency fields remain available.
+When constructing typed schedule response fixtures, include the new fields.
+
+Affected exports
+
+- `./api/agents#createAgentsApi changed`
+- `./api/execution#createExecutionApi changed`
+- `./api/identity-access#createIdentityAccessApi changed`
+- `./api/runtime#createRuntimeApi changed`
+- `src/api/contract/api.generated#operations changed`
+
+### Breaking: One name for each setting
 
 Some settings had two names, and some modules named the same thing differently.
 The types now declare one name for each. **Deployed projects keep working**: the
@@ -172,7 +341,7 @@ Affected exports
 - `src/config/schemas/config.schema#getVeryfrontConfigSchema changed`
 - `src/data/schemas/data.schema#getDataContextSchema changed`
 
-#### ChatContextProvider is a typed component
+### Breaking: ChatContextProvider is a typed component
 
 `ChatContextProvider` from `veryfront/chat` is now a component that takes
 `value` (a `ChatContextValue`) and `children`. Before, it was typed `any`. It
@@ -184,7 +353,7 @@ Affected exports
 
 - `./chat#ChatContextProvider changed`
 
-#### Environment response types require deployment and domain fields
+### Breaking: Environment response types require deployment and domain fields
 
 If you construct environment responses in tests or adapters, add
 `active_deployment`, `hostname` and `domain_metadata`. For an environment
@@ -203,7 +372,7 @@ Affected exports
 These declarations share the Environment type graph with contract changes already
 on main. This update adds no request or response behavior outside Environment.
 
-#### The REST SDK drops the names the API removed
+### Breaking: The REST SDK drops the names the API removed
 
 The Veryfront API no longer accepts or returns its old second names, so
 `veryfront/api` no longer describes them. Each value keeps one name.
@@ -243,270 +412,7 @@ Affected exports
 - `src/api/contract/api.generated#components changed`
 - `src/api/contract/api.generated#operations changed`
 
-#### API key creation can return metadata without a secret
-
-`createApiKey` now describes both the HTTP 201 first issuance and the HTTP 200
-idempotent replay. Narrow the result with `"key" in result` before reading the
-secret. A replay returns metadata only. Pass
-`headers: { "idempotency-key": "<REQUEST_ID>" }` to identify a creation request.
-A 409 can mean different input reused the same request ID or the first request
-is still in progress. `getApiKeySelf` returns the calling key's metadata.
-
-Affected exports
-
-- `./api/identity-access#createIdentityAccessApi changed`
-- `src/api/contract/api.generated#operations changed`
-
-#### Shared servers with worker isolation need the project process
-
-A server in proxy mode that does not run project code itself and has a
-`WORKER_ISOLATION_*` surface on now needs `WORKER_ISOLATION_PROCESS=1`, and does
-not start without it. Set it on the Deno or compiled server, or turn worker
-isolation off. Dedicated servers and servers without worker isolation are not
-affected.
-
-#### Source schedule response fixtures require cron
-
-When constructing a typed `listSourceSchedules` response, set `cron` to the same
-expression as `schedule`. The optional `materialized_schedule_id` is the stored
-schedule ID or null if no schedule exists. Older responses can omit this field
-and `health.max_staleness_seconds`.
-
-`createSchedule` returns the schedule for both HTTP 200 (reused) and HTTP 201
-(created).
-
-Affected exports
-
-- `src/api/contract/api.generated#operations changed`
-
-#### Worker claim and lease renewal timestamps
-
-The run returned by `claimAgentWorkerRun`, `claimExactAgentWorkerRun`,
-`renewAgentWorkerRunLease` and `renewExactAgentWorkerRunLease` now includes the
-stored timestamps returned by the API. When constructing typed response fixtures,
-include `created_at`, `claimed_at`, `last_heartbeat_at` and `finished_at` on each
-run. `created_at` is a string; the other three fields accept a string or null.
-
-Affected exports
-
-- `src/api/contract/api.generated#operations changed`
-
-### Added
-
-#### Look up stored release assets
-
-`VeryfrontApiClient` has a `lookupReleaseAssets()` method that returns which
-content hashes the project's latest published release already uses. Release
-builds use it to upload only changed files. Existing code needs no changes.
-
-Affected exports
-
-- `src/platform/adapters/veryfront-api-client/client#VeryfrontApiClient changed`
-- `src/platform/adapters/veryfront-api-client/operations#VeryfrontAPIOperations changed`
-
-#### Search integration connections
-
-Run `veryfront integration connections github --search "Platform team"` to find
-matching connections. You can combine the search with `--status` and `--scope`.
-
-Affected exports
-
-- `./integrations#IntegrationClient changed` accepts an optional `search` string
-  on `listConnections`. Existing calls need no changes.
-
-#### Filter integration connections by status
-
-Use `veryfront integration connections github --status expired,disconnected` to
-list connections in those states. The client also accepts an optional `status`
-string on `listConnections`. Existing calls need no changes.
-
-Affected exports
-
-- `./integrations#IntegrationClient changed`: `listConnections` accepts an optional
-  status filter. Existing parameters and return types are unchanged.
-
-#### Filter the integration catalog by category
-
-Run `veryfront integration list --category communication` or call
-`client.listIntegrations({ category: "communication" })` to list integrations
-in one category. You can combine the category with a name search.
-
-Affected exports
-
-- `./integrations#IntegrationClient changed` accepts an optional `category`
-  field on `listIntegrations`. Existing calls need no changes.
-
-#### Worker execution fences and rate limit responses
-
-Worker lease renewals and session updates accept an optional `execution_id`.
-Worker claims, renewals and keep-alive declare typed `429` problem responses.
-Existing requests remain valid and require no migration.
-
-Affected exports
-
-- `./api/agents#createAgentsApi changed`
-- `./api/execution#createExecutionApi changed`
-- `./api/identity-access#createIdentityAccessApi changed`
-- `./api/runtime#createRuntimeApi changed`
-- `src/api/contract/api.generated#operations changed`
-
-#### One address for each page in root middleware
-
-Set `middleware.normalizeUrl` to `true` in `veryfront.config.ts` to give root
-middleware the normal form of an address. `/docs/guide/`, `/docs//guide` and
-`/docs/%67uide` are then all `/docs/guide` in `c.request.url`, and the requested
-address is in `c.get("originalUrl")`. The setting is off by default, and
-middleware then gets the address as before. Don't turn it on if your middleware
-adds a slash to addresses: the redirect would repeat without end. The middleware
-guide lists what else to check.
-
-Affected exports
-
-- `src/config/schemas/config.schema#getVeryfrontConfigSchema changed`: the
-  project config accepts one more optional field. Existing config needs no change.
-
-#### Schedule health and next-run fields in REST responses
-
-Schedule list, get, update and create responses expose `health_status`,
-`next_run_at`, `cron`, `runtime_target` and `concurrency`. Read the evaluated
-health separately from the configured `health.max_staleness_seconds` budget.
-Existing flat schedule, runtime target and concurrency fields remain available.
-When constructing typed schedule response fixtures, include the new fields.
-
-Affected exports
-
-- `./api/agents#createAgentsApi changed`
-- `./api/execution#createExecutionApi changed`
-- `./api/identity-access#createIdentityAccessApi changed`
-- `./api/runtime#createRuntimeApi changed`
-- `src/api/contract/api.generated#operations changed`
-
-#### Module load guard for the compiled server
-
-`VERYFRONT_MODULE_LOAD_GUARD` reports (`report`) or refuses (`block`) modules
-that are not part of the compiled server. It is off by default and applies only
-to a server that does not run project code itself.
-
-#### Worker request snapshot aliases
-
-Numeric and exact worker claims and lease renewals now type the optional
-snake_case fields in `request_snapshot`. Existing code can keep using camelCase.
-When reading older leases, use `snapshot.agent_source ?? snapshot.agentSource`.
-Keys inside messages, tools and context keep their original spelling.
-Read approval rules from `snapshot.agent_config?.toolApproval`. The older
-`agentConfig` type does not declare this field.
-
-Four clients reference the shared operations type. The guidance above for
-removed REST names and API key replay still applies. No additional migration
-is needed.
-
-Affected exports
-
-- `./api/agents#createAgentsApi changed`
-- `./api/execution#createExecutionApi changed`
-- `./api/identity-access#createIdentityAccessApi changed`
-- `./api/runtime#createRuntimeApi changed`
-- `src/api/contract/api.generated#operations changed`
-
-#### Schedule activation reports whether a schedule already existed
-
-Each result from `activateSourceSchedules` can now include `created`. It is
-`true` if the source list showed no stored schedule and `false` if it showed
-one. Older APIs may omit that information, in which case the result omits
-`created`. Existing callers need no changes.
-
-Affected exports
-
-- `./runs#ActivatedSourceSchedule changed`
-
-#### Conditional branch source checks
-
-Branch agent startup revalidates unchanged source snapshots instead of listing
-all files at every setup boundary. Each credential still obtains its own listing,
-and source changes still trigger the existing consistency checks.
-
-`ListFilesOptions.sourceRevision` is optional. Existing callers need no changes.
-
-Affected exports
-
-- `src/platform/adapters/veryfront-api-client/operations#ListFilesOptions changed`
-
-### Changed
-
-#### Chat matches Veryfront Studio
-
-`<Chat>` now looks like the chat in Veryfront Studio: smaller headers and
-actions, a tan bubble around your own messages, the time on hover, a white
-source preview, and the + button opening a menu with "Attach files". An agent
-without a picture shows its dot face instead of an initial.
-
-Affected exports
-
-- `./chat#MessageProps changed`, `./chat#Message changed` and
-  `src/react/components/chat/chat/composition/message#MessageComponent changed`
-  accept an optional `status` node, shown under the reply's header while it
-  streams. Existing calls need no changes.
-- `./chat#MessageTokensProps changed` and `./chat#TokenRowProps changed` moved
-  to their own module unchanged. Existing imports need no changes.
-
-#### Standalone production servers use their startup settings
-
-When you run `veryfront serve` in standalone mode, HTTP requests and WebSocket
-upgrades stay in production mode. The server ignores the `x-environment` header
-and query parameter. It also ignores routing headers such as `x-project-id`,
-`x-branch-id`, `x-environment-id`, `x-release-id` and `x-content-source-id`,
-even when you set `VERYFRONT_TRUST_FORWARDED_HEADERS=1`.
-The Veryfront proxy still selects the environment for hosted requests.
-
-Run `veryfront serve` from the directory of the project you want to serve.
-For local Preview with live reload, run `veryfront dev` separately. If you call
-`startProductionServer` for production, set `projectDir` and
-`defaultEnvironment: "production"` at startup. Set `defaultProjectId`,
-`defaultProjectSlug` and `defaultReleaseId` if you need explicit identifiers.
-
-#### Child runs and release manifests no longer need a setting
-
-Remove `VERYFRONT_ENABLE_DURABLE_INVOKE_AGENT`, `VERYFRONT_ENABLE_DURABLE_TASK`
-and `VERYFRONT_RELEASE_ASSET_MANIFEST` from your environment. They have no
-effect any more.
-
-- `invoke_agent` records a child run through the API when the parent run has a
-  conversation. Without a conversation it runs the child locally, as before. If
-  you run your own agent service and send it conversation runs, child runs are
-  now stored through the API. A child that the API refuses fails, it does not
-  run locally.
-- A server uses a release's asset manifest whenever there is one. If you had
-  `VERYFRONT_RELEASE_ASSET_MANIFEST` off, a production page can now wait up to
-  10 seconds for the manifest when your API is slow or unreachable. The server
-  then renders without it and asks again after a short time.
-- A page of a release without a manifest now loads its modules with
-  `vf_release` and `vf_runtime` in the URL. This includes a standalone
-  production server. Pages without a release keep their normal module URLs.
-- `VERYFRONT_ENABLE_DURABLE_TASK` never changed any behaviour.
-
-If you call `createDefaultHostedInvokeAgentTool` yourself, remove
-`enableDurableInvokeAgent` from its config.
-
-#### Runs responses expose runtime timing and approval authority
-
-The shared Runs contract now follows the maintained API source. Runs expose
-runtime completion time, runtime instance details, redaction metadata, and the
-server's input-request approval authority. Include the public `run_id` in typed
-Run fixtures. Handle string arrays alongside scalar input response values and
-choice-field defaults for multiple selections. History can contain type-only
-redacted events and events with omitted payload fields. Existing native SDK
-methods and canonical-v1 parsers continue to work. Use `RunsContractOperations`
-for the complete API declaration.
-
-Affected exports
-
-- `./runs#VeryfrontRunsClient changed`
-- `src/runs/contract/runs-api.generated#components changed`
-- `src/runs/contract/runs-api.generated#operations changed`
-- `src/runs/target/client#RunsOperationId changed`
-- `src/runs/target/client#RunsOutput changed`
-
-#### Fewer exports are covered by the stability promise
+### Changed: Fewer exports are covered by the stability promise
 
 Your imports keep working. These entry points now list the exports that follow
 semantic versioning. Every other name on them can change or move in a minor
@@ -603,13 +509,103 @@ Affected exports
 - `./webhook#prepareWebhookInvocation no-longer-stable`
 - `./workflow no-longer-stable`
 
-### Fixed
+### Breaking: API key creation can return metadata without a secret
 
-#### Integration flag guidance
+`createApiKey` now describes both the HTTP 201 first issuance and the HTTP 200
+idempotent replay. Narrow the result with `"key" in result` before reading the
+secret. A replay returns metadata only. Pass
+`headers: { "idempotency-key": "<REQUEST_ID>" }` to identify a creation request.
+A 409 can mean different input reused the same request ID or the first request
+is still in progress. `getApiKeySelf` returns the calling key's metadata.
 
-When you use an integration flag on an unsupported subcommand, the error now names
-the subcommands that accept it. For example, `integration tools github --status
-connected` points you to `connections`.
+Affected exports
+
+- `./api/identity-access#createIdentityAccessApi changed`
+- `src/api/contract/api.generated#operations changed`
+
+### Breaking: Shared servers with worker isolation need the project process
+
+A server in proxy mode that does not run project code itself and has a
+`WORKER_ISOLATION_*` surface on now needs `WORKER_ISOLATION_PROCESS=1`, and does
+not start without it. Set it on the Deno or compiled server, or turn worker
+isolation off. Dedicated servers and servers without worker isolation are not
+affected.
+
+### Added: Module load guard for the compiled server
+
+`VERYFRONT_MODULE_LOAD_GUARD` reports (`report`) or refuses (`block`) modules
+that are not part of the compiled server. It is off by default and applies only
+to a server that does not run project code itself.
+
+### Breaking: Source schedule response fixtures require cron
+
+When constructing a typed `listSourceSchedules` response, set `cron` to the same
+expression as `schedule`. The optional `materialized_schedule_id` is the stored
+schedule ID or null if no schedule exists. Older responses can omit this field
+and `health.max_staleness_seconds`.
+
+`createSchedule` returns the schedule for both HTTP 200 (reused) and HTTP 201
+(created).
+
+Affected exports
+
+- `src/api/contract/api.generated#operations changed`
+
+### Added: Worker request snapshot aliases
+
+Numeric and exact worker claims and lease renewals now type the optional
+snake_case fields in `request_snapshot`. Existing code can keep using camelCase.
+When reading older leases, use `snapshot.agent_source ?? snapshot.agentSource`.
+Keys inside messages, tools and context keep their original spelling.
+Read approval rules from `snapshot.agent_config?.toolApproval`. The older
+`agentConfig` type does not declare this field.
+
+Four clients reference the shared operations type. The guidance above for
+removed REST names and API key replay still applies. No additional migration
+is needed.
+
+Affected exports
+
+- `./api/agents#createAgentsApi changed`
+- `./api/execution#createExecutionApi changed`
+- `./api/identity-access#createIdentityAccessApi changed`
+- `./api/runtime#createRuntimeApi changed`
+- `src/api/contract/api.generated#operations changed`
+
+### Breaking: Worker claim and lease renewal timestamps
+
+The run returned by `claimAgentWorkerRun`, `claimExactAgentWorkerRun`,
+`renewAgentWorkerRunLease` and `renewExactAgentWorkerRunLease` now includes the
+stored timestamps returned by the API. When constructing typed response fixtures,
+include `created_at`, `claimed_at`, `last_heartbeat_at` and `finished_at` on each
+run. `created_at` is a string; the other three fields accept a string or null.
+
+Affected exports
+
+- `src/api/contract/api.generated#operations changed`
+
+### Added: Schedule activation reports whether a schedule already existed
+
+Each result from `activateSourceSchedules` can now include `created`. It is
+`true` if the source list showed no stored schedule and `false` if it showed
+one. Older APIs may omit that information, in which case the result omits
+`created`. Existing callers need no changes.
+
+Affected exports
+
+- `./runs#ActivatedSourceSchedule changed`
+
+### Added: Conditional branch source checks
+
+Branch agent startup revalidates unchanged source snapshots instead of listing
+all files at every setup boundary. Each credential still obtains its own listing,
+and source changes still trigger the existing consistency checks.
+
+`ListFilesOptions.sourceRevision` is optional. Existing callers need no changes.
+
+Affected exports
+
+- `src/platform/adapters/veryfront-api-client/operations#ListFilesOptions changed`
 
 ## 0.1.1295 - 2026-12-27
 
