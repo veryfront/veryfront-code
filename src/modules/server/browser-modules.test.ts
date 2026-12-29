@@ -2678,6 +2678,42 @@ describe("browser modules", () => {
       assertEquals(paths, [...listed, "widgets/icon.tsx"].sort());
     });
 
+    it("finds names of a fixed folder in the other folders that a lookup searches", async () => {
+      const files = {
+        "pages/index.tsx":
+          "export default ({ n }) => <i onClick={() => import(`../widgets/${n}.js`)} />;",
+        "widgets/A.ts": `export {};`,
+        "components/widgets/B.ts": `import "../../ui/dep";`,
+        "components/widgets/db.ts": `export {};`,
+        "ui/dep.ts": `export {};`,
+        "ui/other.ts": `export {};`,
+        "tools/find.ts": `import "../components/widgets/db"; export default 1;`,
+      };
+      assertEquals(await collectPaths(files), ["pages/index.tsx", "widgets/A.ts"]);
+      assertEquals(
+        await listForPreview(files),
+        ["components/widgets/B.ts", "pages/index.tsx", "ui/dep.ts", "widgets/A.ts"],
+      );
+      const opened = { ...files, "pages/any.tsx": `export default ({ p }) => import(p);` };
+      assertEquals((await listForPreview(opened)).includes("components/widgets/B.ts"), true);
+    });
+
+    it("leaves out what the project configuration imports", async () => {
+      const paths = await listForPreview({
+        ...project,
+        "veryfront.config.ts": `import { key } from "./lib/key2"; export default { key };`,
+        "lib/key2.ts": `export const key = 1;`,
+      });
+      assertEquals(paths, listed);
+    });
+
+    it("lists loose files when a tool only logs its address", async () => {
+      const tool =
+        `console.log("a", import.meta.url); console.log(import.meta.url); export default 1;`;
+      const paths = await listForPreview({ ...project, "tools/find.ts": tool });
+      assertEquals(paths.includes("widgets/Chart.tsx"), true);
+    });
+
     it("opens loose files for an address without a folder on standalone servers", async () => {
       const element = '<script type="module" src={`/_vf_modules/${dir}/${name}.js`} />';
       for (const folder of ["pages", "app"]) {

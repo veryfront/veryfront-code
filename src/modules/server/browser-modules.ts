@@ -724,6 +724,13 @@ function readMetaUrlPath(code: string, start: number, end: number): string | nul
   return NEW_URL_START.exec(before)?.[2] ?? (/,\s*$/.test(before) ? null : undefined);
 }
 
+/** Whether code can build a path with an `import.meta`. */
+function canNamePath(code: string, start: number, end: number): boolean {
+  const property = /^\s*\.\s*(\w+)/.exec(code.slice(end, end + 100))?.[1] ?? "";
+  if (property === "main" || property === "env") return false;
+  return !LOG_CALL.test(code.slice(Math.max(0, start - 1100), start));
+}
+
 /** The fixed start of a computed path. Empty unless it names a folder. */
 function readComputedStart(code: string, unmask: (text: string) => string): string {
   const match = COMPUTED_IMPORT_START.exec(code);
@@ -775,7 +782,7 @@ async function parseFileImports(source: string, audience: Audience): Promise<Fil
       const meta = readMetaImport(code, entry.ss, entry.se, unmask);
       if (meta?.path) named.push(meta.path);
       else if (meta) addComputed(meta.computedStart ?? "");
-      else if (!/^\s*\.\s*(?:main|env)\b/.test(code.slice(entry.se, entry.se + 100))) metaPaths++;
+      else if (canNamePath(code, entry.ss, entry.se)) metaPaths++;
       continue;
     }
     if (entry.n !== undefined) {
@@ -1306,6 +1313,10 @@ class BrowserModuleCollector {
   #hasUnservableFile = false;
   /** Computed imports that no fixed folder limits, by browser file. */
   readonly #computed = new Map<string, number>();
+  /** What computed imports with a fixed folder start with, by browser file. */
+  readonly #starts = new Map<string, ReadonlySet<string>>();
+  /** Files that such an import can find in another folder. */
+  readonly #otherFolders = new Set<string>();
   /** Imports that name no known file, by browser file. */
   readonly #unresolved = new Map<string, Set<string>>();
   /** True when code completes an address without a fixed folder. */
@@ -1335,7 +1346,14 @@ class BrowserModuleCollector {
     const { looseFilesFor } = this.#input;
     const isOpen = this.#computed.size > 0 ||
       (looseFilesFor === "addresses" && this.#hasOpenAddress);
-    if (looseFilesFor && isOpen) await this.#addLooseFiles(entries);
+    if (looseFilesFor && isOpen) {
+      await this.#addLooseFiles(entries, [
+        ...[...this.#paths].filter((path) => SCRIPT_FILE.test(path) && !path.endsWith(".mdx")),
+        ...this.#otherFolders,
+      ]);
+    } else if ([...this.#otherFolders].some((path) => !linked.has(path))) {
+      await this.#addLooseFiles(entries, [...this.#otherFolders]);
+    }
     return {
       paths: this.#browser,
       loose: new Set([...this.#browser].filter((path) => !linked.has(path))),
@@ -1359,11 +1377,10 @@ class BrowserModuleCollector {
   }
 
   /** Add the scripts that code can name in ways this module can't read, except server code. */
-  async #addLooseFiles(entries: readonly string[]): Promise<void> {
+  async #addLooseFiles(entries: readonly string[], scripts: readonly string[]): Promise<void> {
     const server = await this.#collectServerFiles(entries);
-    let files = [...this.#paths].filter((path) =>
-      SCRIPT_FILE.test(path) && !path.endsWith(".mdx") && !NEVER_BROWSER_FILE.test(path) &&
-      isOpenFolder(path) && !server.paths.has(path)
+    let files = scripts.filter((path) =>
+      !NEVER_BROWSER_FILE.test(path) && isOpenFolder(path) && !server.paths.has(path)
     );
     if (server.unread.length > 0) {
       const previous = this.#input.previous?.loose;
@@ -1419,8 +1436,10 @@ class BrowserModuleCollector {
 
   #isServerFile(path: string, source: string): boolean {
     if (this.#serverOnly.has(path) || hasUseServerDirective(source)) return true;
-    if (path.endsWith(".mdx") || NEVER_BROWSER_FILE.test(path)) return false;
-    if (this.#isProtected(path) || !isOpenFolder(path)) return true;
+    if (path.endsWith(".mdx")) return false;
+    if (this.#isProtected(path)) return true;
+    if (NEVER_BROWSER_FILE.test(path)) return false;
+    if (!isOpenFolder(path)) return true;
     const isMetadata = APP_METADATA_FILE.test(path) &&
       configuredRoutePath(path, this.#input.config?.directories, "app") !== null;
     return isMetadata || (NODE_IMPORT.test(source) && !this.#browser.has(path) &&
@@ -1459,7 +1478,7 @@ class BrowserModuleCollector {
     const source = await this.#read(path);
     const imports = source === null ? null : await this.#readImports(source, path, "server");
     if (source === null || !imports) return new Set();
-    const targets = this.#resolveImports(imports, path, "server");
+    const targets = this.#resolveImports(imports, path, "server", this.#starts.get(path));
     if (imports.unread) {
       files.unread.push(source);
       // Any string in a file that does not compile may be an import.
@@ -1494,14 +1513,23 @@ class BrowserModuleCollector {
   }
 
   /** Find the files that imports name, without what script elements load. */
-  #resolveImports(imports: FileImports, address: string, audience: Audience): Set<string> {
+  #resolveImports(
+    imports: FileImports,
+    address: string,
+    audience: Audience,
+    browserStarts?: ReadonlySet<string>,
+  ): Set<string> {
     const files = [...imports.specifiers, ...imports.named].flatMap((specifier) =>
       this.#findImport(specifier, address, audience)
     );
     for (const start of this.#findStarts(imports.prefixes, address)) {
       if (start === "") continue;
-      for (const stem of listModuleSourceStems(start)) {
-        files.push(...findByStart(this.#sortedPaths, stem));
+      files.push(...findByStart(this.#sortedPaths, start));
+      // The browser loads the files in the other folders itself.
+      if (browserStarts?.has(start)) continue;
+      for (const stem of listModuleSourceStems(start).slice(1)) {
+        const found = findByStart(this.#sortedPaths, stem);
+        files.push(...(stem === "" ? found.filter((path) => !path.includes("/")) : found));
       }
     }
     return new Set(files);
@@ -1795,9 +1823,11 @@ class BrowserModuleCollector {
       }
       if (isBrowser && !isFound) this.#addUnresolved(path, specifier);
     }
-    for (const start of this.#findStarts(imports.prefixes, address)) {
-      this.#addComputedStart(start, audience);
+    const starts = new Set(this.#findStarts(imports.prefixes, address));
+    if (isBrowser && starts.size > 0) {
+      this.#starts.set(path, new Set([...this.#starts.get(path) ?? [], ...starts]));
     }
+    for (const start of starts) this.#addComputedStart(start, audience);
     const openImports = this.#countOpenImports(imports, address);
     if (isBrowser && openImports > 0) this.#computed.set(path, openImports);
     this.#addAddresses(imports);
@@ -1820,13 +1850,13 @@ class BrowserModuleCollector {
     const key = `${audience}\0${start}`;
     if (start === "" || this.#computedStarts.has(key)) return;
     this.#computedStarts.add(key);
-    let files = findImportable(this.#sortedPaths, start);
-    // A preview also finds the files in the other folders that a lookup searches.
-    if (files.length === 0 && this.#input.looseFilesFor) {
-      files = listModuleSourceStems(start).map((stem) => findImportable(this.#sortedPaths, stem))
-        .find((found) => found.length > 0) ?? [];
+    for (const target of findImportable(this.#sortedPaths, start)) this.#add(target, audience);
+    if (audience === "server" || !this.#input.looseFilesFor) return;
+    // A lookup finds a name that is missing in this folder in some other folders.
+    for (const stem of listModuleSourceStems(start).slice(1)) {
+      if (stem === "") continue;
+      for (const path of findImportable(this.#sortedPaths, stem)) this.#otherFolders.add(path);
     }
-    for (const target of files) this.#add(target, audience);
   }
 
   /** Add what strings and script elements name. */
