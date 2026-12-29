@@ -6,6 +6,26 @@ versions are listed at
 
 ## Unreleased
 
+### Breaking: Handle proxy tool loading in exhaustive mode checks
+
+`AgentConfig.toolLoading` accepts `"proxy"` alongside `"eager"` and `"deferred"`.
+If you exhaustively match the loading mode, add a `"proxy"` case. Existing eager
+and deferred configurations keep their behavior.
+
+The workflow backend declaration graph also reaches this setting through agent
+nodes. Existing backend implementations need no new method or behavior; update
+exhaustive loading-mode checks that read an agent node's configuration.
+
+Select `toolLoading: "proxy"` to discover ordinary functions by compact signature
+and call them through `veryfront__tool_call` without adding their full schemas to
+later model requests. Bootstrap tools, provider-native tools, framework form and
+skill controls, and agent delegates retain direct schemas.
+
+Affected exports
+
+- `./agent#AgentConfig changed`
+- `./workflow#WorkflowBackend changed`
+
 ## 0.1.1297 - 2026-12-29
 
 ### Breaking

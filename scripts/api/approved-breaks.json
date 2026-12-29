@@ -617,5 +617,25 @@
     "digests": {
       "./task#TaskRunResult changed": "f074897b1689"
     }
+  },
+  {
+    "reason": "Add opt-in proxy loading to AgentConfig.toolLoading; the separately built main baseline passes and its only changed declaration root is this union addition.",
+    "migration": "Handle proxy in exhaustive toolLoading checks. Existing eager/deferred configurations retain their behavior. Existing canonical-name migrations remain required as documented in the changelog.",
+    "breaks": [
+      "./agent#AgentConfig changed"
+    ],
+    "digests": {
+      "./agent#AgentConfig changed": "d55026c458ca"
+    }
+  },
+  {
+    "reason": "Refresh the WorkflowBackend declaration graph for the AgentConfig proxy loading union reached through workflow agent nodes. Workflow declarations are identical to the separately built passing main baseline.",
+    "migration": "Handle proxy when exhaustively reading an agent node toolLoading mode. Existing workflow backend implementations and eager/deferred configurations need no new method or behavior. Existing canonical-name migrations remain required.",
+    "breaks": [
+      "./workflow#WorkflowBackend changed"
+    ],
+    "digests": {
+      "./workflow#WorkflowBackend changed": "ccbabe6514dd"
+    }
   }
 ]
