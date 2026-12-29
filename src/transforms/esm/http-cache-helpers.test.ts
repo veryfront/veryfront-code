@@ -641,6 +641,39 @@ describe("transforms/esm/http-cache-helpers", () => {
   });
 
   describe("normalizeHttpUrl", () => {
+    it("requests compact bundles for high-fan-out UI libraries", () => {
+      for (
+        const specifier of [
+          "antd@5.22.0",
+          "react-syntax-highlighter@15.6.1",
+          "@ant-design/icons@5.5.0",
+          "lucide-react@0.468.0",
+        ]
+      ) {
+        const normalized = normalizeHttpUrl(`https://esm.sh/${specifier}?target=node`);
+        const url = new URL(normalized);
+        assertEquals(url.searchParams.get("bundle"), "", specifier);
+        assertEquals(url.searchParams.get("external"), "react,react-dom", specifier);
+        assertEquals(url.searchParams.get("target"), "node", specifier);
+        assertEquals(normalizeHttpUrl(normalized), normalized);
+      }
+    });
+
+    it("preserves explicit build modes and resolved library artifacts", () => {
+      for (const suffix of ["?bundle=false", "?raw", "?standalone"]) {
+        const url = new URL(normalizeHttpUrl(`https://esm.sh/antd@5.22.0${suffix}`));
+        assertEquals(url.searchParams.has("bundle"), suffix === "?bundle=false");
+      }
+      const artifact = new URL(normalizeHttpUrl(
+        "https://esm.sh/antd@5.22.0/X-ZXJlYWN0/node/antd.bundle.mjs",
+      ));
+      assertEquals(artifact.searchParams.has("bundle"), false);
+      assertEquals(
+        new URL(normalizeHttpUrl("https://esm.sh/react@19.2.4")).searchParams.has("bundle"),
+        false,
+      );
+    });
+
     it("normalizes esm.sh URLs with target param", () => {
       const result = normalizeHttpUrl("https://esm.sh/lodash@4");
       assertEquals(result.includes("target=es2022"), true);

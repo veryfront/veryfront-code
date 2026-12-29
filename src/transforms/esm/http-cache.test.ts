@@ -129,6 +129,49 @@ async function withIsolatedHttpCache<T>(
   }
 }
 
+describe("compact library HTTP graphs", () => {
+  for (
+    const specifier of [
+      "antd@5.22.0",
+      "react-syntax-highlighter@15.6.1",
+      "@ant-design/icons@5.5.0",
+    ]
+  ) {
+    it(`materializes and reuses a complete bundled graph for ${specifier}`, async () => {
+      const requests: string[] = [];
+      const artifactPath = `/${specifier}/X-ZXJlYWN0LHJlYWN0LWRvbQ/node/library.bundle.mjs`;
+      const mockFetch = ((input: Parameters<typeof fetch>[0]) => {
+        const url = new URL(String(input));
+        requests.push(url.toString());
+        if (url.pathname === `/${specifier}`) {
+          assertEquals(url.searchParams.get("bundle"), "");
+          assertEquals(url.searchParams.get("external"), "react,react-dom");
+          return Promise.resolve(new Response(`export * from "${artifactPath}";`));
+        }
+        assertEquals(url.pathname, artifactPath);
+        assertEquals(url.searchParams.has("bundle"), false);
+        return Promise.resolve(new Response("export const fixture = true;"));
+      }) as typeof fetch;
+
+      await withIsolatedHttpCache("vf-compact-library-", mockFetch, async (tempDir) => {
+        const cacheDir = join(tempDir, "veryfront-http-bundle");
+        const source = `import { fixture } from "https://esm.sh/${specifier}?target=node";`;
+        const options = { cacheDir, importMap: { imports: {} } };
+        const first = await cacheHttpImportsToLocal(source, options);
+        assert(first.bundleManifestId, "the full compact graph has a reusable manifest");
+        assertEquals(requests.length, 2);
+        const roots = __test_extractBundleDeps(first.code);
+        assertEquals(roots.length, 1);
+        assertEquals(await ensureHttpBundlesExist(roots, cacheDir), []);
+        const second = await cacheHttpImportsToLocal(source, options);
+        assertEquals(second.code, first.code);
+        assertEquals(second.bundleManifestId, first.bundleManifestId);
+        assertEquals(requests.length, 2, "warm graph reuse performs no downloads");
+      });
+    });
+  }
+});
+
 async function runNextFakeTimer(time: FakeTime, tempDir: string): Promise<void> {
   for (let attempt = 0; attempt < 20; attempt++) {
     await Deno.stat(tempDir);

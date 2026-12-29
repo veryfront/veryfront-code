@@ -758,6 +758,30 @@ function normalizeEsmShUrlWithSearchParams(url: URL, searchParams: URLSearchPara
     setURLSearchParam(searchParams, "target", "es2022");
   }
 
+  // These entry points otherwise expand into hundreds of individual downloads,
+  // exceeding the bounded SSR cache graph. Bundle at the CDN boundary instead
+  // of weakening graph limits. Leave resolved artifacts and authored build modes
+  // alone; changing them can change side effects or raw-source semantics.
+  const packagePath = getURLPathname(url);
+  const compactLibrary = testRegExp(
+    /^\/(?:antd|react-syntax-highlighter|@ant-design\/icons|lucide-react)(?:@[^/]+)?(?:\/|$)/,
+    packagePath,
+  );
+  if (
+    compactLibrary && !testRegExp(/\.mjs$/, packagePath) &&
+    !hasURLSearchParam(searchParams, "bundle") &&
+    !hasURLSearchParam(searchParams, "standalone") &&
+    !hasURLSearchParam(searchParams, "raw")
+  ) {
+    setURLSearchParam(searchParams, "bundle", "");
+    const existing = getURLSearchParam(searchParams, "external");
+    const externals = existing ? stringSplit(existing, ",") : [];
+    for (const peer of ["react", "react-dom"]) {
+      if (!arrayIncludesValue(externals, peer)) arrayPush(externals, peer);
+    }
+    setURLSearchParam(searchParams, "external", arrayJoin(externals, ","));
+  }
+
   const canonicalReact = parseCanonicalReactEsmPackage(stringifyURL(url));
   const isBaseReact = canonicalReact?.packageName === "react" &&
     canonicalReact.pathSegments.length === canonicalReact.packageIndex + 1;
