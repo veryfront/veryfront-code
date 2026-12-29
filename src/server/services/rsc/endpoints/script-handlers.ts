@@ -4,6 +4,8 @@ import { CLIENT_BOOT_BUNDLE, CLIENT_DOM_BUNDLE } from "./rsc-bundles.generated.t
 
 const logger = serverLogger.component("script-handlers");
 
+const FRAMEWORK_DIR = new URL("../../../../", import.meta.url).pathname;
+
 function jsResponse(body: string): Response {
   return new Response(body, {
     headers: {
@@ -31,6 +33,7 @@ async function buildOrServeScript(
     esbuild = await import("veryfront/extensions/bundler");
     const result = await esbuild.build({
       ...esbuildOptions,
+      readableFolders: [FRAMEWORK_DIR],
       stdin: { ...esbuildOptions.stdin, contents: src },
     });
     const out = result.outputFiles?.[0]?.text ?? src;

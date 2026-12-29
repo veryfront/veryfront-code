@@ -63,6 +63,12 @@ export function createBuildInstruments(
         unit: "imports",
       },
     ),
+    ...createReleaseAssetBuildInstruments(meter, config),
+  };
+}
+
+export function createReleaseAssetBuildInstruments(meter: Meter, { prefix }: MetricsConfig) {
+  return {
     releaseAssetBuildCounter: meter.createCounter(`${prefix}.release_asset.builds`, {
       description: "Hosted release asset build outcomes by dependency mode",
       unit: "builds",

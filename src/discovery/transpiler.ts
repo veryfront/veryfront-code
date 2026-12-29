@@ -7,6 +7,8 @@
 
 import type { Plugin, PluginBuild } from "veryfront/extensions/bundler";
 import { ensureDefaultBundlerContracts } from "#veryfront/extensions/bundler/defaults.ts";
+import { projectFolders } from "#veryfront/extensions/bundler/project-folders.ts";
+import { isVirtualFilesystem } from "#veryfront/platform/adapters/fs/wrapper.ts";
 import { isDeno, isDenoCompiled } from "#veryfront/platform/compat/runtime.ts";
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
 import * as pathHelper from "#veryfront/compat/path";
@@ -2729,6 +2731,25 @@ function classifyBundleFailure(
   return COMPILATION_ERROR.create({ detail, cause });
 }
 
+const foldersOfContext = new WeakMap<FileDiscoveryContext, Promise<string[]>>();
+
+/** The folders to read from disk. None when the project itself is not on disk. */
+async function localProjectFolders(
+  filePath: string,
+  context: FileDiscoveryContext,
+): Promise<string[]> {
+  if (context.fsAdapter && isVirtualFilesystem(context.fsAdapter)) return [];
+  if (!await createFileSystem().exists(filePath)) return [];
+  let folders = foldersOfContext.get(context);
+  if (!folders) {
+    folders = projectFolders(
+      context.baseDir ? context.baseDir : pathHelper.dirname(filePath),
+    );
+    foldersOfContext.set(context, folders);
+  }
+  return await folders;
+}
+
 /**
  * Import and transpile a module for discovery
  */
@@ -2898,6 +2919,7 @@ export async function importModule(
       banner: compiled ? { js: requireResolveHelperSource() } : undefined,
       resolveExtensions: [".ts", ".tsx", ".js", ".jsx", ".mjs"],
       plugins,
+      readableFolders: await localProjectFolders(filePath, context),
       // Externalize all bare-specifier imports so npm packages a tool/agent file
       // depends on (e.g. `pdf-parse`, `mammoth`) are not pulled into the
       // discovery bundle. Discovery only needs the module's exports; the

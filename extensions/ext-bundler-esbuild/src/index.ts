@@ -8,6 +8,7 @@
 import type { ExtensionFactory } from "veryfront/extensions";
 
 import { EsbuildBundler } from "./esbuild-bundler.ts";
+import { FileAccess } from "./file-access.ts";
 import { EsModuleLexer } from "./es-module-lexer.ts";
 
 /**
@@ -43,4 +44,4 @@ const extEsbuild: ExtensionFactory = () => {
 };
 
 export default extEsbuild;
-export { EsbuildBundler, EsModuleLexer };
+export { EsbuildBundler, EsModuleLexer, FileAccess };

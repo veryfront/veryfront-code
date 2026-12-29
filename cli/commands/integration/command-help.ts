@@ -90,6 +90,7 @@ export const integrationHelp: CommandHelp = {
     "List and tools print one line per result. List shows each available category in parentheses after the integration name.",
     "For connected integrations, each tool row lists the required argument names for call --args. Use --json for the full input schema.",
     "When list, tools or connections has no matching rows, the readable line names every active filter and its value (--search, --category, --kind, --status or --scope). JSON output is unchanged.",
+    "When --category matches no integrations, readable output also lists the available categories from the full catalog.",
     "Tools marked [write] change data. [unknown] means classification is unavailable. Use --json for the complete structured response.",
     "Requires an existing platform login or trusted API credential; this command does not launch a second platform login.",
     "Calls run once. No automatic tool replay or execution after connect.",

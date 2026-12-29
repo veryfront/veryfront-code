@@ -83,6 +83,28 @@ describe("observability/metrics/manager", () => {
       ]);
     });
 
+    it("keeps explicit host metrics independent of the server lifecycle", async () => {
+      const calls: string[] = [];
+      installGlobalTelemetryAPI({ metricsApi: createMetricsApi("host", calls) });
+      manager.setServerMetricsEnabled(true);
+      const recorder = manager.getRecorder();
+      recorder?.recordHttpRequest();
+      recorder?.recordReleaseAssetBuild({
+        dependencyMode: "source",
+        outcome: "success",
+        durationMs: 1,
+      });
+      await manager.initialize({ enabled: true, prefix: "explicit" });
+      manager.setServerMetricsEnabled(false);
+      recorder?.recordHttpRequest();
+      assertEquals(calls, [
+        "host:veryfront.release_asset.builds",
+        "host:veryfront.release_asset.build.duration",
+        "host:explicit.http.requests",
+        "host:explicit.http.requests.active",
+      ]);
+    });
+
     it("should initialize with disabled config", async () => {
       await manager.initialize({ enabled: false });
 
