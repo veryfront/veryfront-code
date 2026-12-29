@@ -64,12 +64,14 @@ function readIslandDocument(content: string): { html: string; islandTag: string 
 }
 
 /**
- * Read the document that a layout rendered without a doctype. Returns nothing
+ * Read the document that a layout rendered. Returns nothing
  * when the setting is off, or when the content is not one complete document.
  */
 export function readLayoutDocument(content: string): LayoutDocument | undefined {
   if (getHostEnv(LAYOUT_DOCUMENTS_ENV) !== "1") return undefined;
-  const { html: document, islandTag } = readIslandDocument(content.trim());
+  const { html: document, islandTag } = readIslandDocument(
+    content.trim().replace(/^<!doctype html>\s*/i, ""),
+  );
   if (!/^<html[\s>]/i.test(document)) return undefined;
 
   // A marker within the head would end it there.
@@ -165,8 +167,9 @@ export function mergeLayoutDocument(
 
 /**
  * A layout that also runs in the browser adds its head tags again there. This
- * removes the server's copy of each, and keeps the page's title before the
- * layout's. It has to be the last element of the head.
+ * removes the server's copy of each while React starts the page, and keeps the
+ * page's title before the layout's. A tag that React uses always stays. The
+ * script has to be the last element of the head.
  */
 export function buildLayoutHeadScript(layout: LayoutDocument, nonce: string | undefined): string {
   return `<script${buildNonceAttribute(nonce)}>
@@ -175,12 +178,17 @@ export function buildLayoutHeadScript(layout: LayoutDocument, nonce: string | un
     jsonForInlineScript(layout.title ?? null)
   };
   function plain(e){var c=e.cloneNode(true);c.removeAttribute("${HEAD_SHELL_PROVENANCE_ATTRIBUTE}");c.removeAttribute("nonce");return c}
+  function usedByReact(e){return Object.keys(e).some(function(key){return key.indexOf("__react")===0})}
   function added(node){
     if(!/^(TITLE|META|LINK|STYLE)$/.test(node.tagName)||node.rel==="stylesheet"||own.indexOf(node)>=0)return;
-    own=own.filter(function(e){if(e.tagName!==node.tagName||!plain(e).isEqualNode(plain(node)))return true;e.remove();return false});
+    own=own.filter(function(e){if(usedByReact(e)||e.tagName!==node.tagName||!plain(e).isEqualNode(plain(node)))return true;e.remove();return false});
     if(node.tagName==="TITLE"&&node.text===layoutTitle&&title&&title.parentNode===head)head.insertBefore(title,head.querySelector("title"));
   }
-  new MutationObserver(function(records){records.forEach(function(r){r.addedNodes.forEach(added)})}).observe(head,{childList:true});
+  new MutationObserver(function(records,observer){
+    var started=false;
+    records.forEach(function(r){r.addedNodes.forEach(function(node){started=usedByReact(node)||started;added(node)})});
+    if(started)observer.disconnect();
+  }).observe(head,{childList:true});
 })();
 </script>`;
 }

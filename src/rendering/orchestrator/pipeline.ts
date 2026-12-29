@@ -1434,6 +1434,7 @@ export class RenderPipeline {
           this.planClientPageIsland(pageInfo, layoutResult.nestedLayouts, mergedOptions),
           options?.abortSignal,
         );
+        this.checkAuthoring(pageInfo, layoutResult.nestedLayouts, clientBoundaries, clientPage);
         const { ssrResult, pageBundle } = await profilePhase(
           "render.ssr_isolated",
           () =>

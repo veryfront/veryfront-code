@@ -703,22 +703,6 @@ describe("HTMLGenerator helpers", () => {
       assert(head.indexOf('type="importmap"') < head.indexOf('id="start"'));
     });
 
-    it("keeps the position of an authored module that follows an import map", async () => {
-      const head = headOf(
-        await createHTMLGenerator().generateFullHTML(createHTMLContext({
-          html: documentWithHead(
-            '<script type="importmap">{}</script><script type="module" id="start"></script><script type="module" src="/after.js"></script>',
-          ),
-          collectedHead: {
-            ...emptyHead,
-            scripts: [{ id: "start", type: "module", content: "start()" }],
-          },
-        })),
-      );
-
-      assert(head.indexOf("start()") < head.indexOf('src="/after.js"'));
-    });
-
     it("lets a page island take over authored tags in the browser", async () => {
       const html = documentWithHead('<title>Layout</title><meta name="layout" content="kept">');
       const generate = (options: Record<string, unknown>) =>

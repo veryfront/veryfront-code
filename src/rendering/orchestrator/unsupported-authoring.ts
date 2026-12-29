@@ -17,6 +17,8 @@ import { rendererLogger as logger } from "#veryfront/utils";
 import { relative } from "#veryfront/compat/path/index.ts";
 
 const MAX_CHECKED_FILES = 5000;
+/** Parsing a larger file would hold up other requests. */
+const MAX_SOURCE_LENGTH = 100_000;
 const checked = new Set<string>();
 const METADATA_EXPORTS = ["metadata", "generateMetadata"];
 
@@ -60,7 +62,7 @@ async function checkFile(
   warn: Warn,
 ): Promise<void> {
   const source = file.source ?? await input.fs?.readFile(file.path);
-  if (!source) return;
+  if (!source || source.length > MAX_SOURCE_LENGTH) return;
 
   const mayExportMetadata = /\b(?:metadata|generateMetadata)\b/.test(source);
   const mayProvide = file.staysOnServer === true && source.includes("Provider") &&
@@ -102,10 +104,9 @@ export async function warnAboutUnsupportedAuthoring(
     try {
       await checkFile(file, input, warn);
     } catch (error) {
-      // Let a later render check a file that could not be read or parsed.
-      checked.delete(key);
+      // The message can hold a full path, so only the kind of error is logged.
       logger.debug("Page authoring check failed", {
-        error: error instanceof Error ? error.message : String(error),
+        error: error instanceof Error ? error.name : "unknown",
       });
     }
   }

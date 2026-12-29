@@ -555,7 +555,8 @@ export function applyHeadToDocument(
       return title === DEFAULT_DOCUMENT_TITLE || hasPlaceholder(options.template, "title");
     }
     if (key === "meta:description") return hasPlaceholder(options.template, "description");
-    return key === "meta:viewport" && typeof metadata.viewport !== "string";
+    return key === "meta:viewport" && typeof metadata.viewport !== "string" &&
+      !metadata.meta?.some(({ name }) => name === "viewport");
   };
 
   const metadataTags = generateSelectedHeadTags(metadata, title, (descriptor) => {
@@ -563,7 +564,15 @@ export function applyHeadToDocument(
     return !keys.some((key) => headKeys.has(key) || keepsAuthored(key));
   });
   const { scripts, other } = buildHeadElementTags(head, nonce);
-  let tags = [...metadataTags, ...scripts, ...other].map(({ descriptor, html }) => ({
+  const isReplaced = (key: string | undefined, index: number) =>
+    key !== undefined &&
+    metadataTags.slice(index + 1).some(({ descriptor }) => descriptor.singletonKey === key);
+  let tags = [
+    // The author's entry follows the framework's default with the same key.
+    ...metadataTags.filter(({ descriptor }, index) => !isReplaced(descriptor.singletonKey, index)),
+    ...scripts,
+    ...other,
+  ].map(({ descriptor, html }) => ({
     keys: descriptorKeys(descriptor),
     html,
     // A module runs after the document is read, and needs the import map before it.
@@ -582,9 +591,9 @@ export function applyHeadToDocument(
   const replacedKeys = new Set(tags.flatMap(({ keys }) => keys));
 
   const importMapEnd =
-    headElements.find(({ tagName, attributes }) =>
+    headElements.filter(({ tagName, attributes }) =>
       tagName === "script" && attributes.type?.toLowerCase() === "importmap"
-    )?.end ?? html.length;
+    ).at(-1)?.end ?? html.length;
 
   let result = "";
   let index = 0;

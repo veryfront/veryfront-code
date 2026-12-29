@@ -260,7 +260,8 @@ function applyExplicitThemeToDocument(
         : `color-scheme: ${colorScheme};`;
     }
 
-    nextAttrs = nextAttrs.replace(styleMatch[0], ` style="${styleValue}"`);
+    // A function keeps "$" patterns in the author's value as they are.
+    nextAttrs = nextAttrs.replace(styleMatch[0], () => ` style="${styleValue}"`);
   } else {
     nextAttrs += ` style="color-scheme: ${colorScheme};"`;
   }
@@ -319,6 +320,12 @@ export class HTMLGenerator {
     };
   }
 
+  /** Whether the author's document is the page, instead of a part of the framework's document. */
+  private keepsAuthoredDocument(html: string): boolean {
+    return isFullHTMLDocument(html) &&
+      (this.config.isLocalProject === true || readLayoutDocument(html) === undefined);
+  }
+
   async generateFullHTML(context: HTMLGenerationContext): Promise<string> {
     context = this.resolveLocalIsland(context);
     // Configured preview must reach every HTML path. Omitted production keeps
@@ -337,7 +344,7 @@ export class HTMLGenerator {
       ? { ...resolvedContext, collectedHead: committedHead }
       : resolvedContext;
     let html: string;
-    if (isFullHTMLDocument(effectiveContext.html)) {
+    if (this.keepsAuthoredDocument(effectiveContext.html)) {
       html = await this.handleFullHTMLDocument(effectiveContext);
     } else {
       html = await this.wrapHTMLFragment(effectiveContext);
@@ -384,7 +391,7 @@ export class HTMLGenerator {
     } as HTMLGenerationContext);
     reactContent = fullContext.html;
 
-    if (isFullHTMLDocument(reactContent)) {
+    if (this.keepsAuthoredDocument(reactContent)) {
       const encoder = new TextEncoder();
       const fullHtml = await this.handleFullHTMLDocument({
         ...fullContext,
@@ -628,6 +635,19 @@ export class HTMLGenerator {
     return `${start}${layoutDocument?.bodyContent ?? reactContent}${end}`;
   }
 
+  /** Whether the hydration runtime starts the page together with its layouts. */
+  private async startsLayoutsInBrowser(
+    context: HTMLGenerationContext,
+    htmlOptions: HTMLGenerationOptions,
+  ): Promise<boolean> {
+    if (!htmlOptions.nestedLayouts?.length) return false;
+    if (htmlOptions.isolatedClientPage) return true;
+    const pagePath = context.pageInfo.entity.path;
+    const appDir = this.config.config.directories?.app ?? "app";
+    return !isAppRouterPath(pagePath, this.config.projectDir, appDir) ||
+      await this.detectUseClientDirective(pagePath);
+  }
+
   private async generateShellParts(
     context: HTMLGenerationContext,
     mergedFrontmatter: MDXFrontmatter,
@@ -649,8 +669,9 @@ export class HTMLGenerator {
     );
 
     const metadata = extractHTMLMetadata(enrichedFrontmatter, layoutFrontmatter);
+    if (layoutDocument && enrichedFrontmatter.title) metadata.title = enrichedFrontmatter.title;
     const metadataTitle = layoutDocument
-      ? metadata.title ?? DEFAULT_DOCUMENT_TITLE
+      ? resolveDocumentTitle(metadata.title)
       : resolveDocumentTitle(enrichedFrontmatter.title);
     const title = metadataTitle === DEFAULT_DOCUMENT_TITLE
       ? layoutDocument?.title || metadataTitle
@@ -695,7 +716,7 @@ export class HTMLGenerator {
         nonce: context.options?.nonce,
         adoptAuthoredTags: true,
       });
-      const runsInBrowser = (htmlOptions.nestedLayouts?.length ?? 0) > 0;
+      const runsInBrowser = await this.startsLayoutsInBrowser(context, htmlOptions);
       return {
         start: applyExplicitThemeToDocument(
           runsInBrowser

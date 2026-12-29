@@ -60,11 +60,21 @@ describe("page and layout code that has no effect", () => {
     assertEquals(messages, []);
   });
 
-  it("checks a file again after it could not be read or parsed", async () => {
-    await check({});
-    await check({ source: `export const metadata = {` });
+  it("doesn't repeat the work for a file that it can't check", async () => {
+    let reads = 0;
+    const fs = createMockAdapter().fs;
+    fs.readFile = () => {
+      reads++;
+      return Promise.reject(new Error("unreadable"));
+    };
+    const files = [{ path: "/project/app/layout.tsx" }];
+    for (let render = 0; render < 3; render++) {
+      await warnAboutUnsupportedAuthoring({ projectId: "p", projectDir: "/project", fs, files });
+    }
+    assertEquals(reads, 1);
+    const source = `export const metadata = {};`;
+    await check({ path: "/project/app/a.tsx", source: `${source}{` });
+    await check({ path: "/project/app/b.tsx", source: source + " ".repeat(100_000) });
     assertEquals(messages, []);
-    await check({ source: `export const metadata = {};` });
-    assertEquals(messages.length, 1);
   });
 });

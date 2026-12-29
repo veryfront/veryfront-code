@@ -1,9 +1,10 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { JSDOM } from "npm:jsdom@28.0.0";
 import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { withEnv } from "#veryfront/testing/deno-compat.ts";
 import { deserializeManagedHeadPayload } from "#veryfront/html/managed-head-protocol.ts";
-import { LAYOUT_DOCUMENTS_ENV } from "./html-document-layout.ts";
+import { buildLayoutHeadScript, LAYOUT_DOCUMENTS_ENV } from "./html-document-layout.ts";
 import type { HTMLGenerationContext } from "./html.ts";
 import {
   createHTMLContext,
@@ -18,11 +19,15 @@ const page = (head = "<title>Layout</title>", tags = { html: ` lang="de"`, body:
 async function render(
   html: string,
   overrides: Partial<HTMLGenerationContext> = {},
-  { on = true, environment = "production" as "production" | "preview" } = {},
+  {
+    on = true,
+    environment = "production" as "production" | "preview",
+    readFile = undefined as (() => Promise<string>) | undefined,
+  } = {},
 ): Promise<string> {
   return await withEnv({ [LAYOUT_DOCUMENTS_ENV]: on ? "1" : "" }, async () => {
     const context = createHTMLContext({ html, ...overrides });
-    const generator = createHTMLGenerator({ environment });
+    const generator = createHTMLGenerator({ environment, readFile });
     const full = await generator.generateFullHTML(context);
     const stream = await generator.generateHTMLStream(createSingleChunkStream(html), context);
     // Only the first way marks elements for the editor.
@@ -153,14 +158,118 @@ describe("a layout that renders its own document", () => {
     assertStringIncludes(html, `>${island}<main>Page</main></div></div>`);
   });
 
-  it("removes its own copy of a tag only if the layout runs in the browser", async () => {
+  it("is merged with or without a doctype", async () => {
+    assertEquals(await render(`<!DOCTYPE html>${page()}`), await render(page()));
+  });
+
+  it("stays the page's document in local development", async () => {
+    const html = await withEnv(
+      { [LAYOUT_DOCUMENTS_ENV]: "1" },
+      () =>
+        createHTMLGenerator({ mode: "development", isLocalProject: true })
+          .generateFullHTML(createHTMLContext({ html: `<!DOCTYPE html>${page()}` })),
+    );
+    assertEquals(html.includes('id="root"'), false);
+  });
+
+  it("gives way to the page's own title and viewport", async () => {
+    const html = await render(page(`<title>Layout</title><meta name="viewport" content="a"/>`), {
+      collectedMetadata: { title: "Page", meta: [{ name: "viewport", content: "b" }] },
+      layoutBundle: { frontmatter: { metadata: { title: "Nested" } } } as never,
+    });
+    assertEquals([...html.matchAll(/<title[^>]*>([^<]*)/g)].map((match) => match[1]), ["Page"]);
+    assertEquals(
+      [...html.matchAll(/<meta[^>]*name="viewport"[^>]*>/g)].map(([tag]) =>
+        /content="([^"]*)"/.exec(tag)?.[1]
+      ),
+      ["b"],
+    );
+  });
+
+  it("keeps a style value as written when the address picks a theme", async () => {
+    const html = await render(page("", { html: ` style="--a:x$&amp;y"`, body: "" }), {
+      options: { colorScheme: "dark", colorSchemeFromParam: true },
+    });
+    assertStringIncludes(openingTag(html, "html"), `style="--a:x$&amp;y; color-scheme: dark;"`);
+  });
+
+  it("keeps the order of modules that follow the import map", async () => {
+    const html = await render(
+      page(`<script type="module" id="start"></script><script type="module" src="/b.js"></script>`),
+      {
+        collectedHead: {
+          metaByKey: new Map(),
+          linkByKey: new Map(),
+          entries: [],
+          scripts: [{ id: "start", type: "module", content: "start()" }],
+        } as never,
+      },
+    );
+    const [map, start, after] = ['type="importmap"', "start()", 'src="/b.js"']
+      .map((text) => html.indexOf(text));
+    assertEquals(map! > 0 && map! < start! && start! < after!, true);
+  });
+
+  describe("whose layout also runs in the browser", () => {
     const layout = { kind: "tsx", path: "/project/app/layout.tsx" } as never;
-    const head = `<title>&lt;/script&gt;</title>`;
-    const html = await render(page(head), { nestedLayouts: [layout], options: { nonce: "n" } });
-    const script = html.slice(html.indexOf("layoutTitle"), html.indexOf("</head>"));
-    assertEquals(script.match(/<\/script>/g)?.length, 1);
-    assertEquals(script.trimEnd().endsWith("</script>"), true);
-    assertEquals((await render(page(head))).includes("layoutTitle"), false);
+    const overrides = { nestedLayouts: [layout], options: { nonce: "n" } };
+    const readFile = () => Promise.resolve(`"use client";`);
+
+    it("gets a script that text in the title can't end", async () => {
+      const head = `<title>&lt;/script&gt;</title>`;
+      const html = await render(page(head), overrides, { readFile });
+      const script = html.slice(html.indexOf("layoutTitle"), html.indexOf("</head>"));
+      assertEquals(script.match(/<\/script>/g)?.length, 1);
+      assertEquals(script.trimEnd().endsWith("</script>"), true);
+    });
+
+    it("gets no script when only the server renders it", async () => {
+      assertEquals((await render(page())).includes("layoutTitle"), false);
+      const serverPage = await render(page(), overrides, {
+        readFile: () => Promise.resolve("export {};"),
+      });
+      assertEquals(serverPage.includes("layoutTitle"), false);
+    });
+
+    /** Start a page whose layout has a title and a meta tag. */
+    async function start() {
+      const script = buildLayoutHeadScript({ title: "Layout" } as never, undefined);
+      const { window } = new JSDOM(
+        `<head><title>Page</title><meta name="a" content="b">${script}</head>`,
+        { runScripts: "dangerously" },
+      );
+      const { head } = window.document;
+      const settle = () => new Promise((done) => window.setTimeout(done, 0));
+      const add = (tagName: string, properties: Record<string, string>) => {
+        const node = head.appendChild(window.document.createElement(tagName));
+        // React marks its elements this way.
+        return Object.assign(node, { ...properties, __reactFiber$a: {} });
+      };
+      await settle();
+      const counts = () => ["title", "meta"].map((name) => head.querySelectorAll(name).length);
+      return { head, title: () => window.document.title, add, settle, counts };
+    }
+
+    it("replaces the server's tags once, and keeps the page's title first", async () => {
+      const { title, add, settle, counts } = await start();
+      add("title", { text: "Layout" });
+      add("meta", { name: "a", content: "b" });
+      await settle();
+      assertEquals(title(), "Page");
+      assertEquals(counts(), [2, 1]);
+
+      add("meta", { name: "a", content: "b" });
+      await settle();
+      assertEquals(counts(), [2, 2]);
+    });
+
+    it("keeps a tag that React already uses", async () => {
+      const { head, add, settle, counts } = await start();
+      Object.assign(head.querySelector("meta")!, { __reactFiber$a: {} });
+      add("meta", { name: "a", content: "b" });
+      await settle();
+      assertEquals(counts(), [1, 2]);
+    });
   });
 
   it("is left as it is when it is not one complete document", async () => {
