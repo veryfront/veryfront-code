@@ -1,4 +1,7 @@
-import { createBrowserImportPatternResolver } from "./browser-import-patterns.ts";
+import {
+  BrowserModuleEncodingError,
+  createBrowserImportPatternResolver,
+} from "./browser-import-patterns.ts";
 import { preserveBrowserComputedImports } from "./browser-module-computed-imports.ts";
 import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/dependency-snapshot.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
@@ -7,8 +10,15 @@ import { basename, relative } from "#veryfront/compat/path/index.ts";
 import type { OnLoadArgs, OnResolveArgs, Plugin, PluginBuild } from "veryfront/extensions/bundler";
 import { buildImportMapJson } from "#veryfront/html";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
-import { getDirectory, getEsbuildLoader, isWithinDirectory } from "#veryfront/utils/path-utils.ts";
 import {
+  getDirectory,
+  getEsbuildLoader,
+  isWithinDirectory,
+  joinPath,
+  normalizePath,
+} from "#veryfront/utils/path-utils.ts";
+import {
+  BROWSER_COMPUTED_IMPORT_PREFIX,
   createBareExternalPlugin,
   createHttpExternalPlugin,
   createRelativeFsPlugin,
@@ -123,14 +133,20 @@ export class BrowserModuleDependencySnapshotError extends Error {
   }
 }
 
-function createIgnoreCSSImportsPlugin(): Plugin {
+function createIgnoreCSSImportsPlugin(
+  resolveComputedImport: (specifier: string) => string | undefined,
+): Plugin {
   return {
     name: "veryfront-ignore-css-imports",
     setup(build: PluginBuild) {
-      build.onResolve({ filter: /\.css(?:\?.*)?$/ }, (args: OnResolveArgs) => ({
-        path: args.path,
-        namespace: "veryfront-empty-css",
-      }));
+      build.onResolve(
+        { filter: /(?:\.css(?:\?.*)?$|^veryfront-computed:)/ },
+        (args: OnResolveArgs) => {
+          const path = resolveComputedImport(args.path) ?? args.path;
+          if (!/\.css(?:\?.*)?$/.test(path)) return undefined;
+          return { path, namespace: "veryfront-empty-css" };
+        },
+      );
       build.onLoad({ filter: /.*/, namespace: "veryfront-empty-css" }, (_args: OnLoadArgs) => ({
         contents: "",
         loader: "js",
@@ -185,11 +201,19 @@ export interface BrowserModuleBundleDependency {
   bytes?: true;
 }
 
+interface AssetPattern {
+  exact?: boolean;
+  filePath: string;
+  parts: string[];
+  matches: string[];
+}
+
 export interface BrowserModuleBundle {
   source: string;
   contentHash: string;
   /** Pattern results also depend on directory membership, so rebuild instead of reusing. */
   computedPatterns?: boolean;
+  assetPatterns?: readonly AssetPattern[];
   importMapHash: string;
   dependencyPinningCacheKey?: string;
   dependencyPinningDependencies?: Readonly<Record<string, string>>;
@@ -254,7 +278,9 @@ function decodeBrowserModuleSource(bytes: Uint8Array): string {
   try {
     return apply(decodeUtf8, strictUtf8Decoder, [bytes]) as string;
   } catch (cause) {
-    throw new TypeError("Browser module source must contain valid UTF-8", { cause });
+    throw new BrowserModuleEncodingError("Browser module source must contain valid UTF-8", {
+      cause,
+    });
   }
 }
 
@@ -424,9 +450,11 @@ function createTrackingAdapter(
         }
         throw error;
       }
+      // Every successful read consumes the budget, even when decoding rejects
+      // a candidate that discovery can ignore as a non-script.
+      aggregateInputBytes += admitted.byteLength;
       const content = decode(admitted.bytes);
       throwIfAborted(signal);
-      aggregateInputBytes += admitted.byteLength;
       contentsByPath?.set(path, content);
       return content;
     });
@@ -800,6 +828,8 @@ function createComputedImportTransformer(
   signal: AbortSignal,
 ) {
   let patterns = false;
+  const assetPatterns: AssetPattern[] = [];
+  const computedTargets = new Map<string, string>();
   let probes = 0;
   const chargeProbe = () => {
     throwIfAborted(signal);
@@ -816,8 +846,8 @@ function createComputedImportTransformer(
       path,
       options.projectDir,
       options.dependencyPinningCacheKey,
-      async (parts) => {
-        return await createBrowserImportPatternResolver(
+      async (parts, exact) => {
+        const targets = await createBrowserImportPatternResolver(
           path,
           options.projectDir,
           tracked.adapter,
@@ -826,13 +856,31 @@ function createComputedImportTransformer(
           tracked.readMetadataSource,
           chargeProbe,
           options.config,
-        )(parts);
+          true,
+        )(parts, exact);
+        if (exact || (parts.at(-1) === "" && parts.at(-2)?.endsWith("/"))) {
+          const matches = targets.map((target) => target.path);
+          assetPatterns.push({ filePath: path, parts, matches, exact });
+        } else patterns = true;
+        return targets.map((target) => {
+          const address = BROWSER_COMPUTED_IMPORT_PREFIX + computedTargets.size;
+          computedTargets.set(address, normalizePath(joinPath(getDirectory(path), target.path)));
+          return { ...target, path: address };
+        });
       },
       () => {
         patterns = true;
       },
     );
-  return { transform, hasPatterns: () => patterns };
+  return {
+    transform,
+    assetPatterns,
+    hasPatterns: () => patterns,
+    markDeferred: () => {
+      patterns = true;
+    },
+    resolveComputedImport: (specifier: string) => computedTargets.get(specifier),
+  };
 }
 
 export function bundleBrowserModuleWithMetadata(
@@ -981,16 +1029,19 @@ export function bundleBrowserModuleWithMetadata(
                 absPath,
               ),
               loader: getEsbuildLoader(absPath),
-              resolveDir: getDirectory(absPath),
+              // No physical resolveDir: native pattern expansion precedes plugin resolution.
               sourcefile: getSafeBrowserModuleIdentity(absPath, options.projectDir),
             },
             plugins: [
-              createIgnoreCSSImportsPlugin(),
+              createIgnoreCSSImportsPlugin(computedImports.resolveComputedImport),
               createRelativeFsPlugin(options.projectDir, tracked.adapter, {
                 enforceBrowserBoundaries: true,
                 readBrowserModule: tracked.readSource,
+                readBrowserMetadata: tracked.readMetadataSource,
+                onDeferredBrowserModule: computedImports.markDeferred,
                 transformBrowserModule: computedImports.transform,
                 readBrowserFile: tracked.readBytes,
+                resolveComputedImport: computedImports.resolveComputedImport,
                 serverExternalPackages: options.config?.build?.serverExternalPackages,
               }),
               createBareExternalPlugin({
@@ -1066,6 +1117,7 @@ export function bundleBrowserModuleWithMetadata(
           source,
           contentHash,
           computedPatterns: computedImports.hasPatterns(),
+          assetPatterns: computedImports.assetPatterns,
           importMapHash,
           dependencyPinningCacheKey,
           dependencyPinningDependencies,
@@ -1104,6 +1156,24 @@ export async function validateBrowserModuleBundle(
   try {
     throwIfAborted(signal);
     tracked = createTrackingAdapter(options.adapter, options.projectDir, limits, signal);
+    let probes = 0;
+    for (const { filePath, parts, matches, exact = true } of bundle.assetPatterns ?? []) {
+      const current = await createBrowserImportPatternResolver(
+        filePath,
+        options.projectDir,
+        tracked.adapter,
+        tracked.readMetadataSource,
+        () => {
+          throwIfAborted(signal);
+          if (++probes > limits.maxResolutionProbes) throw new RangeError("Asset probe limit");
+        },
+        options.importMap?.config,
+        true,
+      )(parts, exact);
+      if (current.length !== matches.length || current.some(({ path }, i) => path !== matches[i])) {
+        return false;
+      }
+    }
     if (options.importMap) {
       const importMapJson = await buildTrackedImportMapJson(
         { adapter: options.adapter, projectDir: options.projectDir, ...options.importMap },
