@@ -317,12 +317,14 @@ export async function* readEnvironments(
   reference: string,
   name?: string,
   signal?: AbortSignal,
+  search?: string,
 ): AsyncIterable<WireEnvironment> {
   let cursor: string | null | undefined;
   do {
     signal?.throwIfAborted();
     const params: Record<string, string> = { limit: "100" };
     if (name !== undefined) params.name = name;
+    if (search !== undefined) params.search = search;
     if (cursor) params.cursor = cursor;
 
     const response = await client.get<ListEnvironmentsResponse>(

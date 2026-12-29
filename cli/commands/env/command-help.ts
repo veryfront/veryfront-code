@@ -17,6 +17,10 @@ export const envHelp: CommandHelp = {
       description: "Check up to 100 variable keys and report missing keys (vars only)",
     },
     {
+      flag: "--search <text>",
+      description: "Filter the list by a name or domain substring (case-insensitive)",
+    },
+    {
       flag: "--name <name>",
       description: "Filter the list by exact environment name",
     },
@@ -36,6 +40,7 @@ export const envHelp: CommandHelp = {
   examples: [
     "veryfront env list",
     "veryfront env list --name preview",
+    "veryfront env list --search prev",
     "veryfront env list --project my-app --json",
     "veryfront env vars --env preview",
     "veryfront env vars --env preview --json",
@@ -47,6 +52,8 @@ export const envHelp: CommandHelp = {
   ],
   notes: [
     "Requires VERYFRONT_API_KEY or an authenticated Veryfront login",
+    "Search requires a server that supports the environment search parameter; matching domains can be omitted from the response",
+    "Search is a nonempty literal substring of the name or an attached domain; --search and --name intersect",
     "List shows the name, environment ID, hostname if assigned, and active release ID",
     'Vars shows each variable key, "no value" when it has none, and its last update time. Values are never printed',
     'With --keys, vars reads only the named keys and prints each absent key as "missing". JSON includes variables and missing arrays. More than 100 keys are refused before any request',
