@@ -42,15 +42,13 @@ export async function assertNativeSnapshotModuleImports(source: string, filePath
       pending.push(...node);
       continue;
     }
-    assertStaticDependency(node);
+    if ("type" in node) assertStaticDependency(node);
     pending.push(...Object.values(node));
   }
 }
 
-function assertStaticDependency(node: object) {
-  if ("type" in node) {
-    if (node.type === "Import" || node.type === "ImportExpression") throw missing();
-    // CommonJS/global loading cannot be proven part of this captured graph.
-    if (node.type === "Identifier" && "name" in node && node.name === "require") throw missing();
-  }
+function assertStaticDependency(node: { type: unknown }) {
+  if (node.type === "Import" || node.type === "ImportExpression") throw missing();
+  // CommonJS/global loading cannot be proven part of this captured graph.
+  if (node.type === "Identifier" && "name" in node && node.name === "require") throw missing();
 }

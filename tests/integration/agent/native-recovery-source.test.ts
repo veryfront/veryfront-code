@@ -1,6 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import { join } from "node:path";
 import {
   captureNativeRecoveryBootCustody,
@@ -38,7 +39,7 @@ describe("private native recovery source custody", () => {
   });
 
   it("captures fixed boot identity and rejects path or project substitution", async () => {
-    const root = await Deno.realPath(await Deno.makeTempDir());
+    const root = await Deno.realPath(await makeTempDir());
     try {
       const boot = { projectId, installationId, durableDirectory: root };
       const custody = captureNativeRecoveryBootCustody(boot);
@@ -64,7 +65,7 @@ describe("private native recovery source custody", () => {
   });
 
   it("rejects symlink roots and a replaced mounted directory", async () => {
-    const root = await Deno.realPath(await Deno.makeTempDir());
+    const root = await Deno.realPath(await makeTempDir());
     const original = `${root}-original`;
     const link = `${root}-link`;
     try {
