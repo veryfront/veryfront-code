@@ -5,13 +5,28 @@ export const scheduleHelp: CommandHelp = {
   name: "schedule",
   category: "ai",
   description:
-    "List and inspect schedules, view runs, run, activate, pause, resume, or delete schedules",
+    "List and inspect schedules, view runs, run, activate, update, pause, resume, or delete schedules",
   usage: `veryfront schedule <${SCHEDULE_SUBCOMMANDS.join("|")}> [options]`,
   subcommands: SCHEDULE_SUBCOMMANDS,
   options: [
     {
       flag: "--input <file>",
       description: "JSON object file to override the schedule input (run only)",
+    },
+    {
+      flag: "--name <name>",
+      description: "Updated schedule name (update only)",
+      subcommands: ["update"],
+    },
+    {
+      flag: "--cron <expr>",
+      description: "Updated cron expression (update only)",
+      subcommands: ["update"],
+    },
+    {
+      flag: "--timezone <zone>",
+      description: "Updated IANA timezone (update only)",
+      subcommands: ["update"],
     },
     {
       flag: "--cursor <value>",
@@ -50,6 +65,7 @@ export const scheduleHelp: CommandHelp = {
     },
   ],
   notes: [
+    "Use update <id> with a stored schedule UUID or main-branch source ID and at least one of --name, --cron, or --timezone. Only supplied fields change. The updated schedule uses the same output as get.",
     "Listings show the schedule timezone after the cron expression when the definition sets one.",
     "Use get <id> with a stored schedule UUID or a main-branch source ID. Details show status and the next run time in UTC, or none when unavailable. JSON data contains the original schedule returned by the API.",
     "Use runs <source-id> to read one page of recent agent, task, and workflow runs (start time, status, run ID). JSON data contains the original REST page and its next cursor. Pass that cursor with --cursor <value> to read the next page.",
@@ -71,6 +87,7 @@ export const scheduleHelp: CommandHelp = {
     "veryfront schedule list",
     "veryfront schedule list --json",
     "veryfront schedule get daily-triage",
+    'veryfront schedule update daily-triage --cron "0 8 * * *" --timezone UTC',
     "veryfront schedule get <SCHEDULE_ID> --json",
     "veryfront schedule runs daily-triage",
     "veryfront schedule runs daily-triage --status failed",

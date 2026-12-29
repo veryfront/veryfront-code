@@ -241,6 +241,25 @@ export function snapshotClientRouteHead(
 }
 
 /**
+ * Whether the server marked this document as one that only a document
+ * navigation can enter or leave: a merged layout document has attributes,
+ * scripts and styles outside the root that a soft transition can neither
+ * install nor remove.
+ */
+export function documentRequiresFullNavigation(targetDocument: Document = document): boolean {
+  const hydrationDataScript = findServerHydrationDataElement(targetDocument);
+  if (!hydrationDataScript?.textContent) return false;
+  try {
+    const hydrationData = JSON.parse(hydrationDataScript.textContent) as {
+      requiresFullDocumentNavigation?: unknown;
+    };
+    return hydrationData.requiresFullDocumentNavigation === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Whether a destination has to be committed by the browser's document loader.
  *
  * Inline scripts never execute through an `innerHTML` transition and a soft
@@ -295,15 +314,19 @@ export function parsePageDataFromHTML(html: string): {
   }
 
   let dependencyPinningCacheKey: string | undefined;
+  let serverRequiresDocumentNavigation = false;
   const hydrationDataScript = findServerHydrationDataElement(doc);
   if (hydrationDataScript?.textContent) {
     try {
       const hydrationData = JSON.parse(hydrationDataScript.textContent) as {
         dependencyPinningCacheKey?: unknown;
+        requiresFullDocumentNavigation?: unknown;
       };
       if (typeof hydrationData.dependencyPinningCacheKey === "string") {
         dependencyPinningCacheKey = hydrationData.dependencyPinningCacheKey;
       }
+      // A layout's own document (attributes, head scripts and styles) sits outside the root.
+      serverRequiresDocumentNavigation = hydrationData.requiresFullDocumentNavigation === true;
     } catch (error) {
       logger.error("Failed to parse hydration data from HTML:", error);
     }
@@ -316,6 +339,7 @@ export function parsePageDataFromHTML(html: string): {
     // would leave the previous route mounted under the destination's URL, so
     // the browser's document loader has to commit it.
     !root ||
+    serverRequiresDocumentNavigation ||
     managedHead.some((entry) => entry.tagName === "script") ||
     (typeof root.querySelector === "function" && root.querySelector("script"))
   ) {

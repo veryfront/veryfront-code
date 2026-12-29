@@ -264,6 +264,52 @@ describe("rendering/client/VeryfrontRouter — soft same-route navigation", () =
     }
   });
 
+  it("leaves a merged layout document through the document loader", async () => {
+    const restore = installDom("https://example.com/current");
+    const originalLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
+    try {
+      const data = document.createElement("script");
+      data.id = "veryfront-hydration-data";
+      data.type = "application/json";
+      data.textContent = JSON.stringify({ requiresFullDocumentNavigation: true });
+      document.body.prepend(data);
+      const navigated: string[] = [];
+      const router = new VeryfrontRouter({
+        baseUrl: "https://example.com",
+        onNavigate: (url) => navigated.push(url),
+      });
+      router.init();
+      // The destination itself is an ordinary page that a soft transition could render.
+      // deno-lint-ignore no-explicit-any
+      (router as any).pageLoader.setCache("/plain", { html: "<main>Plain</main>" });
+      const assigned: string[] = [];
+      Object.defineProperty(globalThis, "location", {
+        configurable: true,
+        value: {
+          origin: "https://example.com",
+          pathname: "/current",
+          search: "",
+          hash: "",
+          assign: (url: string) => assigned.push(url),
+        },
+      });
+
+      await router.navigate("/plain");
+
+      assertEquals(
+        assigned,
+        ["/plain"],
+        "a soft transition would keep the layout's document state",
+      );
+      assertEquals(navigated, []);
+      router.destroy();
+    } finally {
+      if (originalLocation) Object.defineProperty(globalThis, "location", originalLocation);
+      else delete (globalThis as Record<string, unknown>).location;
+      restore();
+    }
+  });
+
   it("hands scripted JSON routes to the document loader instead of the error page", async () => {
     const restore = installDom("https://example.com/current");
     const originalLocation = Object.getOwnPropertyDescriptor(globalThis, "location");

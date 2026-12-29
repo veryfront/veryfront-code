@@ -46,6 +46,7 @@ import {
   withSnapshotResponseHeaders,
 } from "#veryfront/server/handlers/utils/dependency-snapshot-protocol.ts";
 import { createApplicationRequestHeaders } from "#veryfront/security/http/application-request.ts";
+import { isLayoutDocumentsEnabled } from "#veryfront/rendering/layout-documents-setting.ts";
 
 const PAGE_DATA_TIMEOUT_MS = 25_000;
 const PAGE_DATA_CACHE_TTL_MS = readPositiveIntegerEnv("VERYFRONT_PAGE_DATA_CACHE_TTL_MS", 60_000);
@@ -661,6 +662,8 @@ function buildPageDataCacheKey(
     encodeURIComponent(url.origin),
     getPageCacheName(slug),
     query,
+    // Page data from a server with layout documents on asks for document navigations.
+    ...(isLayoutDocumentsEnabled() ? ["ld"] : []),
   ].join("|");
   return dependencyPinningCacheKey.startsWith("on:")
     ? `${baseKey}|pins:${dependencyPinningCacheKey}`

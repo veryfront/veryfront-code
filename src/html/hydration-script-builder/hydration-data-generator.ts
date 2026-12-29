@@ -54,7 +54,11 @@ export function generateHydrationData(
   params: Record<string, string | string[]>,
   props: ComponentProps,
   options: HydrationOptions,
-  serializeOptions?: { pretty?: boolean; managedHeadPayload?: string },
+  serializeOptions?: {
+    pretty?: boolean;
+    managedHeadPayload?: string;
+    requiresFullDocumentNavigation?: boolean;
+  },
 ): string {
   const layouts = (options.nestedLayouts ?? [])
     .map((layout) => {
@@ -109,6 +113,9 @@ export function generateHydrationData(
     releaseAssetModules: buildReleaseAssetModules(options.releaseAssetManifest),
     frontmatter: options.frontmatter,
     managedHeadPayload: serializeOptions?.managedHeadPayload,
+    ...(serializeOptions?.requiresFullDocumentNavigation
+      ? { requiresFullDocumentNavigation: true }
+      : {}),
     layoutProps: options.layoutProps,
     // In dev mode, client uses createRoot instead of hydrateRoot to avoid
     // hydration mismatches from compilation differences between SSR and client

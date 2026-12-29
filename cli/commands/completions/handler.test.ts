@@ -345,6 +345,27 @@ describe("Completions Command", () => {
     });
   });
 
+  it("offers set after env vars and includes --value in each shell", () => {
+    const bash = /env\)(.*?) ;;/s.exec(generateBashCompletions())?.[1] ?? "";
+    assertStringIncludes(
+      bash,
+      'if [[ $COMP_CWORD -eq 3 && "${COMP_WORDS[2]}" == vars ]]; then\n        subcommands="set"',
+    );
+    assertStringIncludes(bash, "--value");
+    const zsh = /env\)(.*?) ;;/s.exec(generateZshCompletions())?.[1] ?? "";
+    assertStringIncludes(
+      zsh,
+      'if [[ $CURRENT -eq 3 && "${words[2]}" == vars && $PREFIX != -* ]]; then\n            compadd -- set',
+    );
+    assertStringIncludes(zsh, "--value[");
+    const fish = generateFishCompletions();
+    assertStringIncludes(
+      fish,
+      "test (count (commandline -opc)) -eq 3; and test (commandline -opc)[2] = env; and test (commandline -opc)[3] = vars' -f -a 'set'",
+    );
+    assertStringIncludes(fish, "__fish_seen_subcommand_from env' -l 'value'");
+  });
+
   describe("generateBashCompletions", () => {
     it("offers list, delete, token, vars and rename only immediately after env alongside its flags", () => {
       const branch = /env\)(.*?) ;;/s.exec(generateBashCompletions())?.[1] ?? "";
@@ -360,13 +381,19 @@ describe("Completions Command", () => {
     it("offers schedule actions only at the second argument and completes --input files", () => {
       const branch = /schedule\)(.*?) ;;/s.exec(generateBashCompletions())?.[1] ?? "";
       assertStringIncludes(branch, "if [[ $COMP_CWORD -eq 2 ]]");
-      assertStringIncludes(branch, 'subcommands="list get run runs activate pause resume delete"');
+      assertStringIncludes(
+        branch,
+        'subcommands="list get update run runs activate pause resume delete"',
+      );
       const afterFlag =
         branch.split('if [[ "${COMP_WORDS[COMP_CWORD-1]}" == --input ]]; then')[1] ?? "";
       const action = afterFlag.split("fi\n")[0]!;
       assertStringIncludes(action, 'compgen -f -- "${cur}"');
       assertStringIncludes(action, "return");
       assertStringIncludes(afterFlag, 'compgen -W "$subcommands --input');
+      for (const flag of ["--name", "--cron", "--timezone"]) {
+        assertStringIncludes(branch, flag);
+      }
       assertStringIncludes(branch, "--cursor");
       assertStringIncludes(branch, '== runs && "${COMP_WORDS[COMP_CWORD-1]}" == --status ]]');
       assertStringIncludes(
@@ -435,9 +462,15 @@ describe("Completions Command", () => {
     it("offers schedule actions only at the second argument and completes --input files", () => {
       const branch = /schedule\)(.*?) ;;/s.exec(generateZshCompletions())?.[1] ?? "";
       assertStringIncludes(branch, "if (( CURRENT == 2 ))");
-      assertStringIncludes(branch, 'subcommands="list get run runs activate pause resume delete"');
+      assertStringIncludes(
+        branch,
+        'subcommands="list get update run runs activate pause resume delete"',
+      );
       assertStringIncludes(branch, `_arguments "1:subcommand:($subcommands)" '*:arg:()'`);
       assertMatch(branch, /--input\[[^\]\n]*\]:input:_files/);
+      for (const flag of ["--name[", "--cron[", "--timezone["]) {
+        assertStringIncludes(branch, flag);
+      }
       assertStringIncludes(branch, "--cursor[");
       assertStringIncludes(branch, "--status[");
       assertStringIncludes(
@@ -506,9 +539,12 @@ describe("Completions Command", () => {
       const script = generateFishCompletions();
       assertStringIncludes(
         script,
-        "-n '__fish_seen_subcommand_from schedule; and test (count (commandline -opc)) -eq 2' -f -a 'list get run runs activate pause resume delete'",
+        "-n '__fish_seen_subcommand_from schedule; and test (count (commandline -opc)) -eq 2' -f -a 'list get update run runs activate pause resume delete'",
       );
       assertStringIncludes(script, "-n '__fish_seen_subcommand_from schedule' -l 'input' -r -F");
+      for (const flag of ["name", "cron", "timezone"]) {
+        assertStringIncludes(script, `-l '${flag}'`);
+      }
       assertStringIncludes(script, "-n '__fish_seen_subcommand_from schedule' -l 'cursor'");
       assertStringIncludes(
         script,

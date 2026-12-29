@@ -111,6 +111,19 @@ describe("cache/keys", () => {
       assertNotEquals(base, withManifest);
     });
 
+    it("separates renders of servers that merge layout documents and servers that don't", () => {
+      const off = buildRenderCachePrefix("proj_123", "production", "rel_456", "production", 1);
+      const on = buildRenderCachePrefix("proj_123", "production", "rel_456", "production", 1, true);
+
+      assertNotEquals(off, on);
+      assertMatch(on, /^proj_123:production:rel_456:.+:m1:ld$/);
+      assertEquals(
+        buildRenderCachePrefix("proj_123", "production", "rel_456", "production", 1, false),
+        off,
+        "the default must keep existing keys unchanged",
+      );
+    });
+
     it("separates the two compile modes for one project, environment and release", () => {
       const development = buildRenderCachePrefix("proj_123", "preview", "main", "development");
       const production = buildRenderCachePrefix("proj_123", "preview", "main", "production");

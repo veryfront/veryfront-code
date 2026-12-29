@@ -7,6 +7,7 @@ import {
   type EnvironmentListDependencies,
   type EnvironmentRenameDependencies,
   type EnvironmentTokenDependencies,
+  type EnvironmentWriteDependencies,
   listEnvironments,
   listEnvironmentVariables,
   mintEnvironmentAccessToken,
@@ -14,7 +15,9 @@ import {
   parseEnvironmentRenameArgs,
   parseEnvironmentTokenArgs,
   parseEnvironmentVariablesArgs,
+  parseSetVariableArgs,
   renameEnvironment,
+  setEnvironmentVariable,
 } from "./command.ts";
 import {
   deleteEnvironment,
@@ -28,6 +31,7 @@ export async function handleEnvCommand(
   dependencies:
     & EnvironmentTokenDependencies
     & EnvironmentListDependencies
+    & EnvironmentWriteDependencies
     & EnvironmentRenameDependencies
     & EnvironmentDeleteDependencies = {},
 ): Promise<void> {
@@ -109,6 +113,21 @@ export async function handleEnvCommand(
   }
 
   if (subcommand === "vars") {
+    if (args._[2] !== undefined) {
+      if (args._[2] !== "set" || args._.length !== 4) {
+        throw INVALID_ARGUMENT.create({
+          detail: "Usage: veryfront env vars set <KEY> --env <name> [--value <value>]",
+        });
+      }
+      const options = parseArgsOrThrow(parseSetVariableArgs, "env vars set", args);
+      const result = await setEnvironmentVariable(options, dependencies);
+      if (isJsonMode()) {
+        await outputJson(createSuccessEnvelope("env", result));
+        return;
+      }
+      console.log(`Set ${result.key} in ${options.environment}.`);
+      return;
+    }
     const options = parseArgsOrThrow(parseEnvironmentVariablesArgs, "env vars", args);
     const result = await listEnvironmentVariables(options, dependencies);
     const { variables, missing = [] } = result;
