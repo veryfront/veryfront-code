@@ -22,7 +22,7 @@ export interface ServerCode {
 
 type LoadedCode = Omit<ServerCode, "hasAction">;
 
-const LOADS_CODE = /\b(?:require|createRequire|Worker)\b/;
+const LOADS_CODE = /\b(?:require|createRequire|Worker|child_process|cluster|Bun|execa|piscina)\b/;
 const WORKER_NAME = /\bWorker(?: as |:\s*)([\w$]+)/g;
 const WORKER_MODULE = /\bworker_threads\b/;
 /** Code that can load a file by a path in any of its texts. */
@@ -82,6 +82,7 @@ class LoadedCodeReader {
   namesPaths = false;
   readonly #workers: ReadonlySet<string>;
   readonly #usesWorkerModule: boolean;
+  readonly #runners = new Map<string, string>();
 
   constructor(code: string) {
     // The compiler can rename the class, as in `import { Worker as t }` or `{ Worker: t }`.
@@ -93,6 +94,7 @@ class LoadedCodeReader {
   }
 
   read(program: ASTNode): LoadedCode {
+    this.#readBindings(program);
     const nodes: [node: ASTNode, parent: ASTNode | null][] = [[program, null]];
     for (let next = nodes.pop(); next; next = nodes.pop()) {
       const [node, parent] = next;
@@ -101,6 +103,37 @@ class LoadedCodeReader {
       for (const part of parts ?? listNodes(node)) nodes.push([part, node]);
     }
     return { specifiers: this.specifiers, unknown: this.unknown, paths: this.paths };
+  }
+
+  #readBindings(program: ASTNode): void {
+    const nodes = [program];
+    for (let node = nodes.pop(); node; node = nodes.pop()) {
+      const init = node.init as ASTNode | undefined;
+      const value = init?.type === "AwaitExpression" ? init.argument as ASTNode : init;
+      const call = value?.type === "CallExpression" &&
+        (isNamed(value.callee, "require") || (value.callee as ASTNode)?.type === "Import");
+      const source = readText(node.source) ?? readText(value?.source) ??
+        (call ? readText((value?.arguments as ASTNode[] | undefined)?.[0]) : null);
+      const module = source?.replace(/^npm:/, "").replace(/@[^/]*$/, "");
+      if (module && /^(?:node:)?(?:child_process|cluster)$|^(?:execa|piscina)$/.test(module)) {
+        this.#bindNames(node, module);
+      }
+      nodes.push(...listNodes(node));
+    }
+  }
+
+  #bindNames(node: ASTNode, module: string): void {
+    const pattern = node.id as ASTNode | undefined;
+    if (pattern?.type === "Identifier") this.#runners.set(readName(pattern)!, module);
+    for (const binding of node.specifiers as ASTNode[] ?? []) {
+      const local = readName(binding.local);
+      const name = readName(binding.imported);
+      if (local) this.#runners.set(local, name && name !== "default" ? name : module);
+    }
+    for (const property of pattern?.properties as ASTNode[] ?? []) {
+      const local = readName(property.value);
+      if (local) this.#runners.set(local, readName(property.key) ?? module);
+    }
   }
 
   /** Read a call or a worker that loads a file. Returns the nodes to read next. */
@@ -112,12 +145,64 @@ class LoadedCodeReader {
       else this.specifiers.push(text);
       return parts;
     }
+    if (/^(?:Call|New)Expression$/.test(node.type)) {
+      const callee = node.callee as ASTNode;
+      const member = isMember(callee);
+      const method = member ? readName(callee.property) ?? readText(callee.property) : null;
+      if (member && this.#isInlineProcessModule(callee.object as ASTNode)) {
+        this.unknown++;
+        return parts;
+      }
+      const runner = this.#runners.get(readName(member ? callee.object : callee) ?? "");
+      const kind = member ? method : runner;
+      if (
+        (runner &&
+          /^(?:fork|setupPrimary|setupMaster|spawn|spawnSync|execFile|execFileSync|execa|execaNode|piscina)$/
+            .test(kind ?? "")) ||
+        (member && isNamed(callee.object, "Bun") && /^(?:spawn|spawnSync)$/.test(method ?? ""))
+      ) {
+        this.#readProcess(kind!, parts);
+        return parts;
+      }
+    }
     if (node.type === "ObjectPattern") return this.#readPattern(node.properties as ASTNode[]);
     if (node.type !== "NewExpression") return null;
     const callee = node.callee as ASTNode;
     if (!this.#isWorker(isMember(callee) ? callee.property : callee)) return null;
     this.#readWorker(parts[0]);
     return isMember(callee) ? [callee.object as ASTNode, ...parts] : parts;
+  }
+
+  #readProcess(kind: string, parts: ASTNode[]): void {
+    let target: unknown = parts[0];
+    const properties = (parts[0]?.properties as ASTNode[] | undefined) ?? [];
+    if (properties.some((p) => p.computed === true || p.type === "SpreadElement")) {
+      this.unknown++;
+      return;
+    }
+    if (/^(?:setupPrimary|setupMaster|piscina)$/.test(kind)) {
+      const key = kind === "piscina" ? "filename" : "exec";
+      const property = properties.findLast((p) => (readName(p.key) ?? readText(p.key)) === key);
+      target = property?.value;
+      if (!property && kind !== "piscina" && parts[0]?.type === "ObjectExpression") return;
+    } else if (parts[0]?.type === "ObjectExpression" && /^(?:spawn|spawnSync)$/.test(kind)) {
+      const properties = parts[0].properties as ASTNode[];
+      target = properties.findLast((p) => (readName(p.key) ?? readText(p.key)) === "cmd")?.value;
+    } else if (kind !== "fork" && kind !== "execaNode") {
+      target = parts[0]?.type === "ArrayExpression" ? parts[0] : parts[1];
+    }
+    this.#readTargets(target, /^(?:fork|setupPrimary|setupMaster|piscina|execaNode)$/.test(kind));
+  }
+
+  #readTargets(target: unknown, direct: boolean): void {
+    const values = (target as ASTNode | undefined)?.type === "ArrayExpression"
+      ? (target as ASTNode).elements as unknown[]
+      : [target];
+    for (const value of values) {
+      const text = readText(value);
+      if (text === null) this.unknown++;
+      else if (direct || SCRIPT_NAME.test(text)) this.paths.push(text);
+    }
   }
 
   /** A class from `const { Worker } = await import("node:worker_threads")` has a known name. */
@@ -141,11 +226,38 @@ class LoadedCodeReader {
   #isLoader(node: ASTNode, parent: ASTNode | null): boolean {
     if (parent?.type === "UnaryExpression" && parent.operator === "typeof") return false;
     // Any object can hold it, as after `import * as anyName from "node:module"`.
+    if (!/^(?:Import|Export)/.test(parent?.type ?? "") && this.#isProcessReference(node)) {
+      return true;
+    }
     if (isNamed(node, "createRequire")) return true;
     if (isNamed(node, "require")) return !isPropertyName(node, parent);
     if (!this.#isWorker(node) || /^(?:Import|Export|Binary)/.test(parent?.type ?? "")) return false;
     this.namesPaths = true;
     return this.#usesWorkerModule;
+  }
+
+  #isInlineProcessModule(node: ASTNode): boolean {
+    const value = node.type === "AwaitExpression" ? node.argument as ASTNode : node;
+    const call = value.type === "CallExpression" &&
+      (isNamed(value.callee, "require") || (value.callee as ASTNode)?.type === "Import");
+    const source = readText(value.source) ??
+      (call ? readText((value.arguments as ASTNode[] | undefined)?.[0]) : null);
+    const module = source?.replace(/^npm:/, "").replace(/@[^/]*$/, "");
+    return !!module && /^(?:node:)?(?:child_process|cluster)$|^(?:execa|piscina)$/.test(module);
+  }
+
+  #isProcessReference(node: ASTNode): boolean {
+    const runner = this.#runners.get(readName(node) ?? "");
+    if (
+      runner &&
+      /^(?:fork|spawn|spawnSync|execFile|execFileSync|execa|execaNode|piscina)$/.test(runner)
+    ) return true;
+    if (!isMember(node)) return false;
+    const owner = readName(node.object);
+    const method = readName(node.property) ?? readText(node.property);
+    return (owner === "Bun" || this.#runners.has(owner ?? "")) &&
+      /^(?:fork|setupPrimary|setupMaster|spawn|spawnSync|execFile|execFileSync|execa|execaNode)$/
+        .test(method ?? "");
   }
 
   #isWorker(node: unknown): boolean {
