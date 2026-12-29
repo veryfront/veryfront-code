@@ -975,6 +975,7 @@ describe("schedule command", () => {
       const flags of [
         ["--limit", "0"],
         ["--limit", "101"],
+        ["--limit", "500"],
         ["--limit", "nope"],
         ["--limit", "1.5"],
         ["--limit", "-1"],
@@ -985,7 +986,9 @@ describe("schedule command", () => {
       const error = await assertRejects(
         () => statusCommand("runs", [], { flags }),
         VeryfrontError,
-        "--limit must be a whole number from 1 to 100",
+        `Invalid --limit ${
+          JSON.stringify(flags[1] ?? (flags[0] === "--limit=" ? "" : "true"))
+        }. Use a whole number from 1 to 100.`,
       );
       assertInstanceOf(error, VeryfrontError);
       assertEquals(error.slug, "invalid-argument");
@@ -1016,18 +1019,22 @@ describe("schedule command", () => {
 
   it("rejects unknown and missing status values before looking up the schedule", async () => {
     for (
-      const flags of [
-        ["--status", "failed,unknown"],
-        ["--status", "unknown", "--status", "failed"],
-        ["--status", "failed,"],
-        ["--status"],
-        ["--status="],
-      ]
+      const [flags, rejected] of [
+        [["--status", "failed,done"], "done"],
+        [["--status", "failed,unknown"], "unknown"],
+        [["--status", "unknown", "--status", "failed"], "unknown"],
+        [["--status", "failed", "--status", "done"], "done"],
+        [["--status", "failed,"], ""],
+        [["--status"], "true"],
+        [["--status="], ""],
+      ] as const
     ) {
       await assertRejects(
-        () => statusCommand("runs", [], { flags }),
-        Error,
-        "pending, running, waiting, completed, failed, cancelled",
+        () => statusCommand("runs", [], { flags: [...flags] }),
+        VeryfrontError,
+        `Invalid --status ${
+          JSON.stringify(rejected)
+        }. Choose from pending, running, waiting, completed, failed, cancelled.`,
       );
     }
   });
