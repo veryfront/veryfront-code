@@ -32,6 +32,7 @@ import {
   connectCommand,
   INTEGRATION_SUBCOMMANDS,
   parseIntegrationArgs,
+  projectFlag,
   readIntegrationCallArguments,
   requireDisconnectConnectionId,
   requireIntegrationTarget,
@@ -116,7 +117,7 @@ function outputSetupSteps(guide: IntegrationDetails["setup_guide"] | undefined):
   }
 }
 
-function outputIntegrationDetails(details: IntegrationDetails): void {
+function outputIntegrationDetails(details: IntegrationDetails, slug: string | undefined): void {
   const name = line(details.name);
   const description = typeof details.description === "string" ? line(details.description) : "";
   console.log(description ? `${name} - ${description}` : name);
@@ -131,7 +132,8 @@ function outputIntegrationDetails(details: IntegrationDetails): void {
     if (names.length) console.log(`Environment variables: ${names.join(", ")}`);
   }
   const count = Array.isArray(details.tools) ? details.tools.length : 0;
-  console.log(`Tools: ${count}. Run veryfront integration tools ${name} to list tools.`);
+  const project = projectFlag(slug);
+  console.log(`Tools: ${count}. Run veryfront integration tools ${name}${project} to list tools.`);
 }
 
 interface StatusOutput {
@@ -351,8 +353,7 @@ export async function handleIntegrationCommand(
       console.log(
         `${target} (${options.scope}): ${messages[status] ?? "connection not confirmed"}`,
       );
-      const slug = client.project?.slug;
-      const project = slug && /^[a-z0-9][a-z0-9-]*$/.test(slug) ? ` --project ${slug}` : "";
+      const project = projectFlag(client.project?.slug);
       const next = status === "setup_required" || status === "unsupported_auth"
         ? `get ${target}${project}`
         : `status ${target}${project} --scope ${options.scope}`;
@@ -400,7 +401,7 @@ export async function handleIntegrationCommand(
       }
       if (listing.next_step) console.log(listing.next_step);
     } else if (options.subcommand === "get") {
-      outputIntegrationDetails(result as IntegrationDetails);
+      outputIntegrationDetails(result as IntegrationDetails, client.project?.slug);
     } else if (options.subcommand === "call") console.log(formatIntegrationCallOutput(result));
     else console.log(JSON.stringify(result, null, 2));
   } catch (error) {

@@ -953,9 +953,26 @@ describe("integration discovery output", () => {
 });
 
 describe("integration get output", () => {
+  const cases = [
+    {
+      minimal: false,
+      slug: "my-app",
+      hint: "Tools: 2. Run veryfront integration tools github --project my-app to list tools.",
+    },
+    {
+      minimal: false,
+      slug: "../my-app",
+      hint: "Tools: 2. Run veryfront integration tools github to list tools.",
+    },
+    {
+      minimal: true,
+      slug: undefined,
+      hint: "Tools: 0. Run veryfront integration tools github to list tools.",
+    },
+  ];
   for (const json of [false, true]) {
-    for (const minimal of [false, true]) {
-      it(`summarizes catalog details (json=${json}, minimal=${minimal})`, async () => {
+    for (const { minimal, slug, hint } of cases) {
+      it(`summarizes catalog details (json=${json}, slug=${slug})`, async () => {
         const details = minimal ? { name: "github", auth: {}, credential_requirement: {} } : {
           name: "github",
           description: " Browse\nrepositories\x07 ",
@@ -985,6 +1002,7 @@ describe("integration get output", () => {
               }),
             createClient: () =>
               Promise.resolve({
+                project: slug ? { slug } : undefined,
                 getIntegration: (target: string) => {
                   assertEquals(target, "github");
                   calls++;
@@ -993,16 +1011,14 @@ describe("integration get output", () => {
               } as unknown as IntegrationClient),
             registerSignals: () => () => {},
           });
-          const text = minimal
-            ? ["github", "Tools: 0. Run veryfront integration tools github to list tools."]
-            : [
-              "github - Browse repositories",
-              "Setup:",
-              "1. Create a token",
-              "2. Configure [2J access",
-              "Environment variables: GITHUB_TOKEN",
-              "Tools: 2. Run veryfront integration tools github to list tools.",
-            ];
+          const text = minimal ? ["github", hint] : [
+            "github - Browse repositories",
+            "Setup:",
+            "1. Create a token",
+            "2. Configure [2J access",
+            "Environment variables: GITHUB_TOKEN",
+            hint,
+          ];
           const expected = json
             ? [JSON.stringify({ success: true, command: "integration", data: details }, null, 2)]
             : text;
