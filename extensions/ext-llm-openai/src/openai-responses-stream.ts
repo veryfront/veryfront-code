@@ -156,6 +156,13 @@ function isOpenAIResponsesTerminalEventType(type: string | undefined): boolean {
     type === "response.incomplete";
 }
 
+/** The statuses an output item reports once it has settled, by item type. */
+function isSettledOpenAIResponsesItemStatus(status: unknown, itemType: string): boolean {
+  return status === "completed" ||
+    status === "incomplete" ||
+    (itemType === "web_search_call" && status === "failed");
+}
+
 function mergeOpenAIResponsesUsage(
   current: RuntimeUsage | undefined,
   payload: unknown,
@@ -905,6 +912,16 @@ export async function* streamOpenAIResponsesParts(
         outputIndex,
         order: outputItemOrder++,
       });
+      // The status on an added item is a snapshot, not the lifecycle: an
+      // endpoint may introduce an item that already settled, and the terminal
+      // event still rejects any item `response.output_item.done` never closed.
+      // Only a status outside the protocol is a fault here.
+      if (
+        item.status !== undefined && item.status !== "in_progress" &&
+        !isSettledOpenAIResponsesItemStatus(item.status, itemType)
+      ) {
+        throw invalidOpenAIResponsesStream(context, "added output item status was malformed");
+      }
       if (itemType === "function_call") {
         const callId = isBoundedOpenAIStreamString(
             item.call_id,
@@ -927,10 +944,7 @@ export async function* streamOpenAIResponsesParts(
         if (seenFunctionCallIds.has(callId)) {
           throw invalidOpenAIResponsesStream(context, "function call id was reused");
         }
-        if (
-          (item.arguments !== undefined && item.arguments !== "") ||
-          (item.status !== undefined && item.status !== "in_progress")
-        ) {
+        if (item.arguments !== undefined && item.arguments !== "") {
           throw invalidOpenAIResponsesStream(
             context,
             "added function call was not in its initial state",
@@ -951,8 +965,7 @@ export async function* streamOpenAIResponsesParts(
           (item.summary !== undefined &&
             (!Array.isArray(item.summary) || item.summary.length > 0)) ||
           (item.content !== undefined &&
-            (!Array.isArray(item.content) || item.content.length > 0)) ||
-          (item.status !== undefined && item.status !== "in_progress")
+            (!Array.isArray(item.content) || item.content.length > 0))
         ) {
           throw invalidOpenAIResponsesStream(
             context,
@@ -971,9 +984,6 @@ export async function* streamOpenAIResponsesParts(
         }
         if (item.content !== undefined && !Array.isArray(item.content)) {
           throw invalidOpenAIResponsesStream(context, "added message content was not an array");
-        }
-        if (item.status !== undefined && item.status !== "in_progress") {
-          throw invalidOpenAIResponsesStream(context, "added message was not in its initial state");
         }
         const message: OpenAIResponsesStreamMessageState = { parts: new Map() };
         messageItems.set(itemId, message);
@@ -1016,10 +1026,7 @@ export async function* streamOpenAIResponsesParts(
             "provider emitted web search without a configured web-search tool",
           );
         }
-        if (
-          item.action !== undefined ||
-          (item.status !== undefined && item.status !== "in_progress")
-        ) {
+        if (item.action !== undefined) {
           throw invalidOpenAIResponsesStream(
             context,
             "added web-search call was not in its initial state",
@@ -1519,9 +1526,7 @@ export async function* streamOpenAIResponsesParts(
       }
       assertOutputIndex(itemId, record, "completed output item");
       const validStatus = item.status === undefined ||
-        item.status === "completed" ||
-        item.status === "incomplete" ||
-        (itemType === "web_search_call" && item.status === "failed");
+        isSettledOpenAIResponsesItemStatus(item.status, itemType);
       if (!validStatus) {
         throw invalidOpenAIResponsesStream(
           context,
