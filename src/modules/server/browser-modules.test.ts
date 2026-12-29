@@ -1111,6 +1111,8 @@ describe("browser modules", () => {
     for (
       const [rows, expected] of [
         [`[{ d: "widgets", f: query }, { d: query, f: "a" }]`, []],
+        [`[{ d: "widgets", f: null }, { d: query, f: "a" }]`, []],
+        [`[{ d: "widgets", f: query }, { f: "a" }]`, []],
         [`[{ d: "widgets", f: "a" }, { d: query, f: query }]`, ["widgets/a.ts"]],
         [`[{ d: "widgets", f: "a" }, { d: "", f: "" }]`, ["widgets/a.ts"]],
       ] as const
@@ -1120,6 +1122,18 @@ describe("browser modules", () => {
         export default ({ query }) => ${rows}.map((row) => <Load dir={row.d} file={row.f} />);`;
       const paths = await collectPaths({ ...files, "pages/index.tsx": page });
       assertEquals(paths.filter((path) => path.startsWith("widgets/")), [...expected], page);
+    }
+    // The name of a setter can also be the name of a property.
+    for (const setter of ["f", "d", "setValue"]) {
+      for (const start of ["", `{ d: "", f: "" }`]) {
+        const page = `import { useState } from "react";
+          const Load = ({ d, f }) => <script src={\`/_vf_modules/\${d}/\${f}.js\`} />;
+          export default () => { const [value, ${setter}] = useState(${start});
+            return <main onClick={() => ${setter}({ d: "widgets", f: "a" })}>
+              <Load d={value?.d} f={value?.f} /></main>; };`;
+        const paths = await collectPaths({ ...files, "pages/index.tsx": page });
+        assertEquals(paths.filter((path) => path.startsWith("widgets/")), ["widgets/a.ts"], page);
+      }
     }
     // A folder that a function only returns is passed to it, and no constant.
     for (

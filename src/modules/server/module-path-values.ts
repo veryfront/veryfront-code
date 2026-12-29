@@ -738,13 +738,15 @@ export class CodeValues {
     const single = names.filter((name, at): name is ASTNode =>
       name !== undefined && texts[at]!.length === 1
     );
+    const others = single.filter((name) => this.#canBeOther(name));
     // A name that some calls leave out does not belong to every folder.
-    if (choices === 1 && single.some((name) => this.#canBeOther(name))) return false;
-    // Two parts that can both be something else do not have to belong together.
-    const others = single.filter((name) =>
-      [...this.#read(name, []).texts].some((text) => text !== "" && !isWrittenName(text))
-    );
-    return others.length < 2;
+    if (choices === 1) return others.length === 0;
+    // Two parts that can both be something else do not have to belong together. Both are
+    // missing in a state that starts empty.
+    return others.length < 2 ||
+      !others.some((name) =>
+        [...this.#read(name, []).texts].some((text) => text !== "" && !isWrittenName(text))
+      );
   }
 
   /** Write an address for each of the fixed names that a call can choose. */
@@ -1145,7 +1147,9 @@ export class CodeValues {
         if (declaration) this.#declarations.set(next, declaration);
       }
     }
-    for (const node of identifiers) this.#find(node)?.references.push(node);
+    for (const node of identifiers) {
+      if (!this.#isPropertyName(node)) this.#find(node)?.references.push(node);
+    }
     if (this.#serverNodes.size > 0 || DATA_EXPORTS.some((name) => this.#exports.has(name))) {
       const declaredIn = this.#findDeclaredNames();
       this.#joinAssignments(declaredIn);
