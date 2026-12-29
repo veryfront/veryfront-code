@@ -10,6 +10,9 @@ import { ExtensionLoader } from "#veryfront/extensions/index.ts";
 import { createServerBuiltinExtensions } from "#veryfront/server/runtime-extensions.ts";
 import {
   RELEASE_ASSET_DEPENDENCY_VENDOR_CONTRACT,
+  RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING_ENV_FLAG,
+  RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING_PROJECTS_ENV,
+  RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING_ROLLOUT_PERCENT_ENV,
   RELEASE_ASSET_MAX_SIZE_BYTES,
 } from "#veryfront/release-assets/constants.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
@@ -22,6 +25,7 @@ import {
   assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
 import { afterAll, afterEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { deleteEnv, getHostEnv, setEnv } from "#veryfront/platform/compat/process.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { VeryfrontError } from "#veryfront/errors/types.ts";
 import type { recordReleaseAssetBuild } from "#veryfront/observability/metrics/index.ts";
@@ -398,12 +402,51 @@ describe("hosted release asset build (integration)", () => {
     assertEquals(rec.states, []);
     await assertPublishedLikeGateOff(rec);
     assertEquals(metrics.map((m) => [m.dependencyMode, m.outcome]), [
-      ["immutable", "failure"],
+      ["immutable", "fallback"],
       ["source", "success"],
     ]);
-    assertEquals(metrics[0]!.dependencyMode, "immutable");
-    assertEquals(metrics[0]!.outcome, "failure");
-    assertEquals(metrics[0]!.failureCode, "release-asset-build-failed");
+    assertEquals(metrics[0]!.failureCode, undefined);
     assertEquals(metrics[0]!.dependencyCount, undefined);
+  });
+
+  it("decides a build by its project", async () => {
+    const names = [
+      [RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING_ENV_FLAG, "1"],
+      [RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING_ROLLOUT_PERCENT_ENV, "0"],
+      [RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING_PROJECTS_ENV, "listed"],
+    ] as const;
+    const before = names.map(([name]) => getHostEnv(name));
+    const modes: (string | undefined)[] = [];
+    try {
+      for (const [name, value] of names) setEnv(name, value);
+      for (const projectId of ["listed", "other"]) {
+        await runHostedReleaseAssetBuild(
+          { ...hostedInput(makeClient([], newRecord())), projectId },
+          await tmp(),
+          {
+            resolveVendor: () => () => Promise.reject(new Error("not used")),
+            run: (input) => {
+              modes.push(input.dependencyMode);
+              return Promise.resolve({
+                success: true,
+                state: "ready",
+                moduleCount: 1,
+                cssCount: 0,
+                routeCount: 1,
+                coverageFailures: [],
+              });
+            },
+            record: () => {},
+          },
+        );
+      }
+    } finally {
+      names.forEach(([name], index) => {
+        const value = before[index];
+        if (value === undefined) deleteEnv(name);
+        else setEnv(name, value);
+      });
+    }
+    assertEquals(modes, ["immutable", "source"]);
   });
 });

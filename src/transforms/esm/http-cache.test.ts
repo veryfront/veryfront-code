@@ -16,6 +16,7 @@ import {
   readDir,
   readTextFile,
   remove,
+  waitFor,
   writeTextFile,
 } from "#veryfront/testing/deno-compat.ts";
 import {
@@ -30,7 +31,13 @@ import {
   HTTP_MODULE_FETCH_MAX_WAIT_MS,
   normalizeHttpUrl,
 } from "./http-cache.ts";
-import { __setDistributedCacheAccessorForTests } from "./http-cache-wrapper.ts";
+import {
+  __setDistributedCacheAccessorForTests,
+  flushHttpBundleCacheWrites,
+} from "./http-cache-wrapper.ts";
+import { runWithCacheKeyContext } from "#veryfront/cache/cache-key-builder.ts";
+import { resolveCacheRequestAuthority } from "#veryfront/cache/request-authority.ts";
+import { VERSION } from "#veryfront/utils/version.ts";
 import type { CacheBackend } from "#veryfront/cache/types.ts";
 import { buildHttpCacheIdentity } from "./http-cache-helpers.ts";
 import { simpleHash } from "#veryfront/utils/hash-utils.ts";
@@ -70,6 +77,78 @@ describe("borrowed HTTP module capture", () => {
     );
     assertThrows(() => capture.take(), Error, "incomplete");
   });
+});
+
+describe("project publication on warm HTTP paths", () => {
+  for (const concurrent of [false, true]) {
+    it(`publishes a shared ${concurrent ? "in-flight" : "warm"} bundle for each project in either order`, async () => {
+      for (const projects of [["alpha", "beta"], ["beta", "alpha"]]) {
+        const writes: string[] = [];
+        const releaseFetch = Promise.withResolvers<void>();
+        let fetchCount = 0;
+        await withIsolatedHttpCache(
+          "vf-project-publication-",
+          (async () => {
+            fetchCount++;
+            if (concurrent) await releaseFetch.promise;
+            return new Response("export const value = 1;", {
+              headers: { "content-type": "application/javascript" },
+            });
+          }) as typeof fetch,
+          async (cacheDir) => {
+            const backend = createMemoryBackend(new Map());
+            backend.cacheAuthority = resolveCacheRequestAuthority;
+            backend.set = (key) => {
+              if (key.startsWith(`${VERSION}:code:`)) {
+                writes.push(resolveCacheRequestAuthority().projectRef!);
+              }
+              return Promise.resolve();
+            };
+            __setDistributedCacheAccessorForTests(() => Promise.resolve(backend));
+            try {
+              const pending: Promise<void>[] = [];
+              for (const projectId of projects) {
+                const request = runWithCacheKeyContext(
+                  { projectId, mode: "preview", versionId: "main" },
+                  async () => {
+                    await cacheHttpImportsToLocal(
+                      'import "https://esm.sh/shared-project-module";',
+                      {
+                        cacheDir,
+                        importMap: { imports: {} },
+                      },
+                    );
+                    await waitFor(() => writes.includes(projectId), {
+                      timeout: 1000,
+                      interval: 10,
+                    });
+                    await flushHttpBundleCacheWrites();
+                  },
+                );
+                if (concurrent) pending.push(request);
+                else await request;
+              }
+              if (concurrent) {
+                try {
+                  await waitFor(() => __getMaxInFlightHttpFetchWaiterCountForTests() >= 2, {
+                    timeout: 3000,
+                    interval: 10,
+                  });
+                } finally {
+                  releaseFetch.resolve();
+                  await Promise.all(pending);
+                }
+              }
+              assertEquals([...new Set(writes)].sort(), [...projects].sort());
+              assertEquals(fetchCount, 1);
+            } finally {
+              await flushHttpBundleCacheWrites();
+            }
+          },
+        );
+      }
+    });
+  }
 });
 
 function extractBundleHashes(code: string): string[] {
@@ -2303,6 +2382,45 @@ describe("HTTP Bundle Cache", { sanitizeResources: false, sanitizeOps: false }, 
         Error,
         "Failed to fetch",
       );
+    });
+  });
+
+  it("links a third-party DOM peer through the project's React pair", async () => {
+    const requestedUrls: string[] = [];
+    const mockFetch = ((input: string | URL | Request) => {
+      const url = new URL(String(input));
+      requestedUrls.push(url.href);
+      let code: string;
+      if (url.pathname.startsWith("/react-router-dom@")) {
+        // Rehearse the upstream build decision: an omitted external becomes
+        // a fatal stub, while an external remains an import SSR can resolve.
+        code = url.searchParams.get("external")?.split(",").includes("react-dom")
+          ? 'import * as DOM from "react-dom"; export const flushSync = DOM.flushSync;'
+          : `throw new Error("Cannot find module 'react-dom'");`;
+      } else if (url.pathname.startsWith("/react-dom@19.2.4")) {
+        code = 'import React from "react"; export const flushSync = React.flushSync;';
+      } else {
+        code = 'export default { flushSync: "project-peer" };';
+      }
+      return Promise.resolve(
+        new Response(code, {
+          headers: { "content-type": "application/javascript" },
+        }),
+      );
+    }) as typeof fetch;
+
+    await withIsolatedHttpCache("vf-router-dom-peer-", mockFetch, async (tempDir) => {
+      const cached = await cacheModuleToLocal(
+        "https://esm.sh/react-router-dom@7.1.0?target=node&external=react",
+        tempDir,
+        "19.2.4",
+      );
+      const code = await readTextFile(cached.replace(/^file:\/\//, ""));
+      assertEquals(code.includes("Cannot find module"), false);
+      assert(code.includes('from "./http-'));
+      assert(requestedUrls.some((url) => new URL(url).pathname === "/react-dom@19.2.4"));
+      assert(requestedUrls.some((url) => new URL(url).pathname === "/react@19.2.4"));
+      assertEquals(requestedUrls.some((url) => url.includes("react-dom@18")), false);
     });
   });
 

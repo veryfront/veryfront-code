@@ -1,3 +1,4 @@
+import { runOutsideRequests } from "#veryfront/utils/logger/request-context.ts";
 import { serverLogger } from "#veryfront/utils";
 import { unrefTimer } from "#veryfront/compat/process.ts";
 import { getRegisteredRedisRuntimeProvider } from "#veryfront/extensions/distributed/defaults.ts";
@@ -223,7 +224,7 @@ export interface WorkflowRetentionTimerOptions {
 }
 
 function scheduleRetentionTicks(tick: () => void): () => void {
-  const interval = setInterval(tick, WORKFLOW_RETENTION_TIMER_TICK_MS);
+  const interval = runOutsideRequests(() => setInterval(tick, WORKFLOW_RETENTION_TIMER_TICK_MS));
   unrefTimer(interval);
   return () => clearInterval(interval);
 }

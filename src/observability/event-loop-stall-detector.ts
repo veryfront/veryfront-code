@@ -60,7 +60,7 @@ export interface EventLoopStallDetector {
 }
 
 function defaultSchedule(tick: () => void, intervalMs: number): () => void {
-  const handle = setInterval(tick, intervalMs);
+  const handle = runOutsideRequests(() => setInterval(tick, intervalMs));
   unrefTimer(handle);
   return () => clearInterval(handle);
 }

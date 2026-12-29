@@ -25,6 +25,7 @@ import {
   OutputSchemaValidationError,
   readSchemaValidationErrors,
   type SchemaValidationError,
+  UncompilableOutputSchemaValidationError,
 } from "#veryfront/schemas/validation-errors.ts";
 import { MAX_PROJECT_WORK_JSON_BYTES } from "#veryfront/security/sandbox/worker-types.ts";
 import { markWorkflowToolStepContext } from "#veryfront/tool/workflow-step-context.ts";
@@ -230,6 +231,8 @@ export interface ProjectErrorMessage {
   };
   /** Set for a failed output schema. */
   outputErrors?: SchemaValidationError[];
+  /** Preserve a fail-closed schema compilation failure across the worker boundary. */
+  outputSchemaUncompilable?: true;
 }
 
 /** Top-level context keys that a function changed. Apply them to the caller's context object. */
@@ -543,7 +546,14 @@ function encodeError(thrown: unknown, causes: number): ProjectErrorMessage {
       : {}),
   };
   if (error instanceof OutputSchemaValidationError) {
-    return { ...message, outputErrors: error.detail.errors };
+    return {
+      ...message,
+      ...encodeCause(error.cause, causes),
+      outputErrors: error.detail.errors,
+      ...(error instanceof UncompilableOutputSchemaValidationError
+        ? { outputSchemaUncompilable: true }
+        : {}),
+    };
   }
   const registered = snapshotVeryfrontError(error);
   if (!registered) {
@@ -584,7 +594,12 @@ function createError(message: ProjectErrorMessage): Error {
     return new VeryfrontError(message.message, { ...message.registered, cause });
   }
   const outputErrors = readSchemaValidationErrors(message.outputErrors);
-  if (outputErrors) return new OutputSchemaValidationError(message.message, outputErrors);
+  if (outputErrors) {
+    if (message.outputSchemaUncompilable === true) {
+      return new UncompilableOutputSchemaValidationError(message.message, { cause });
+    }
+    return new OutputSchemaValidationError(message.message, outputErrors);
+  }
   const error = new Error(message.message, cause === undefined ? undefined : { cause });
   error.name = message.name;
   for (const [key, value] of Object.entries(message.fields ?? {})) {

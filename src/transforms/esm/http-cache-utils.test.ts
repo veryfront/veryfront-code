@@ -394,6 +394,39 @@ describe("http-cache utilities", () => {
 
   // ── normalizeEsmShUrl ──
   describe("normalizeEsmShUrl", () => {
+    it("externalizes both renderer peers before esm.sh builds third-party libraries", () => {
+      for (const pkg of ["react-router-dom@7.1.0", "@headlessui/react@2.2.0"]) {
+        for (const query of ["", "?external=react", "?external=preact,react"]) {
+          const url = new URL(`https://esm.sh/${pkg}${query}`);
+          normalizeEsmShUrl(url);
+          const externals = url.searchParams.get("external")!.split(",");
+          assertEquals(externals.filter((name) => name === "react").length, 1);
+          assertEquals(externals.filter((name) => name === "react-dom").length, 1);
+          if (query.includes("preact")) assert(externals.includes("preact"));
+          const once = url.href;
+          normalizeEsmShUrl(url);
+          assertEquals(url.href, once);
+        }
+      }
+    });
+
+    it("does not externalize React DOM from its own package graph", () => {
+      for (
+        const path of [
+          "react-dom",
+          "react-dom@19.2.4",
+          "react-dom@next/server",
+          "react@19.2.4/jsx-runtime",
+          "stable/react-dom@18.3.1/server",
+          "v135/react-dom@18.3.1/server.js",
+        ]
+      ) {
+        const url = new URL(`https://esm.sh/${path}`);
+        normalizeEsmShUrl(url);
+        assertEquals(url.searchParams.get("external"), "react");
+      }
+    });
+
     it("removes /denonext/ from pathname", () => {
       const url = new URL("https://esm.sh/denonext/lodash@4.17.21");
       normalizeEsmShUrl(url);
@@ -451,8 +484,8 @@ describe("http-cache utilities", () => {
       normalizeEsmShUrl(url);
       assertEquals(
         url.searchParams.get("external"),
-        "react",
-        "React is not appended twice",
+        "react,react-dom",
+        "Each renderer peer is externalized once",
       );
     });
 
@@ -469,7 +502,7 @@ describe("http-cache utilities", () => {
     it("normalizes esm.sh URL", () => {
       assertEquals(
         normalizeHttpUrl("https://esm.sh/lodash@4.17.21"),
-        "https://esm.sh/lodash@4.17.21?external=react&target=es2022",
+        "https://esm.sh/lodash@4.17.21?external=react,react-dom&target=es2022",
         "an esm.sh URL is canonicalized to one pinned identity",
       );
     });

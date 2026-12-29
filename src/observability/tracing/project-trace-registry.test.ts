@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { assertEquals, assertExists } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { ProjectTraceRegistry } from "./project-trace-registry.ts";
@@ -17,6 +18,30 @@ function config(projectId: string, revision = "one"): ProjectTraceConfig {
 }
 
 describe("project trace registry", () => {
+  it("releases and shuts down after project code replaces the ambient context lookup", async () => {
+    const modes: boolean[] = [];
+    const registry = new ProjectTraceRegistry(async () => ({
+      shutdown: (discard: boolean) => {
+        modes.push(discard);
+        return Promise.resolve();
+      },
+    }));
+    const lease = await registry.acquire(config("a"));
+    assertExists(lease);
+    const original = AsyncLocalStorage.prototype.getStore;
+    try {
+      AsyncLocalStorage.prototype.getStore = () => {
+        throw new Error("project replaced getStore");
+      };
+      lease.release();
+      await registry.shutdown();
+      assertEquals(modes, [false]);
+    } finally {
+      AsyncLocalStorage.prototype.getStore = original;
+      await registry.shutdown();
+    }
+  });
+
   it("coalesces background startup and leases the ready provider without waiting", async () => {
     const creation = Promise.withResolvers<{ shutdown(): Promise<void> }>();
     let starts = 0;
