@@ -4982,6 +4982,13 @@ async function executeReleaseAssetBuildRun(input: {
             return { path: file.path, content: file.content };
           });
         },
+        lookupReleaseAssets: async (version, contentHashes) => {
+          const { stored_content_hashes } = await runWhileActive(
+            input.signal,
+            () => apiClient.lookupReleaseAssets(version, contentHashes, undefined, input.signal),
+          );
+          return stored_content_hashes;
+        },
         uploadReleaseAsset: (version, hash, contentType, bytes) =>
           runWhileActive(
             input.signal,
