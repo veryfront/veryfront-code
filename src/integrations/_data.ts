@@ -62209,6 +62209,22 @@ export const connectors: IntegrationConfig[] = [
             "description": "Payment ID",
             "required": true,
           },
+          "from": {
+            "type": "number",
+            "in": "query",
+            "description": "Unix timestamp (seconds) for the start of the window",
+          },
+          "to": {
+            "type": "number",
+            "in": "query",
+            "description": "Unix timestamp (seconds) for the end of the window",
+          },
+          "count": {
+            "type": "number",
+            "in": "query",
+            "description": "Refunds to return (1 to 100, default 10)",
+          },
+          "skip": { "type": "number", "in": "query", "description": "Number of refunds to skip" },
         },
       },
     }, {

@@ -96,6 +96,21 @@ describe("Razorpay reconciliation", () => {
     });
   }
 
+  it("pages past the latest ten refunds for a payment with or without a time range", async () => {
+    await request(
+      "list_payment_refunds",
+      { paymentId: "pay/a", count: 5, skip: 10 },
+      "payments/pay%2Fa/refunds?count=5&skip=10",
+      collection,
+    );
+    await request(
+      "list_payment_refunds",
+      { paymentId: "pay/a", from: 1700000000, to: 1700001000, count: 5, skip: 10 },
+      "payments/pay%2Fa/refunds?from=1700000000&to=1700001000&count=5&skip=10",
+      collection,
+    );
+  });
+
   it("requires a year and month and supports a day and page offset", async () => {
     const id = "list_settlement_recon";
     await assertRejects(() => request(id, { month: "06" }, ""), Error, '"year" is required');
