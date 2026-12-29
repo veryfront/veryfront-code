@@ -161,10 +161,10 @@ describe("veryfront env list", () => {
     return { calls, listDependencies };
   }
 
-  it("forwards search on every page, intersects name, and preserves output in both modes", async () => {
-    const matches = environments.map((environment) => ({ ...environment, name: "preview" }));
-    for (const json of [false, true]) {
-      for (const name of [undefined, "preview"]) {
+  for (const json of [false, true]) {
+    for (const name of [undefined, "preview"]) {
+      it(`forwards search on both pages (json=${json}, name=${name})`, async () => {
+        const matches = environments.map((environment) => ({ ...environment, name: "preview" }));
         const { calls, listDependencies } = mockList(matches);
         setJsonMode(json);
         try {
@@ -195,8 +195,21 @@ describe("veryfront env list", () => {
         } finally {
           setJsonMode(false);
         }
-      }
+      });
     }
+  }
+
+  it("preserves server domain matches when domains are absent from the response", async () => {
+    const matches = [environments[1]!];
+    const { calls, listDependencies } = mockList(matches);
+    const output = await captureConsole(() =>
+      handleEnvCommand(parseCliArgs(["env", "list", "--search", "example.test"]), listDependencies)
+    );
+    assertEquals(calls.at(-1), {
+      path: "/projects/linked-id/environments",
+      params: { limit: "100", search: "example.test" },
+    });
+    assertEquals(output.stdout, ["staging  env-2  no active deployment"]);
   });
 
   it("rejects missing and empty search as usage errors before config or HTTP", async () => {

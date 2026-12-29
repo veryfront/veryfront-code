@@ -52,6 +52,7 @@ export const envHelp: CommandHelp = {
   ],
   notes: [
     "Requires VERYFRONT_API_KEY or an authenticated Veryfront login",
+    "Search requires a server that supports the environment search parameter; matching domains can be omitted from the response",
     "Search is a nonempty literal substring of the name or an attached domain; --search and --name intersect",
     "List shows the name, environment ID, hostname if assigned, and active release ID",
     'Vars shows each variable key, "no value" when it has none, and its last update time. Values are never printed',
