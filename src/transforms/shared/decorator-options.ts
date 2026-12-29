@@ -22,17 +22,23 @@ async function readSetting(projectDir: string, adapter: RuntimeAdapter): Promise
 }
 
 async function sourceKey(projectDir: string, adapter: RuntimeAdapter): Promise<string | undefined> {
-  const fs = adapter.fs;
-  if (!fs.getSourceSnapshotIdentity || !fs.getSourceSnapshotVersion) return undefined;
-  await fs.ensureSourceSnapshotFresh?.("decorator-settings");
-  const identity = await fs.getSourceSnapshotIdentity();
-  const version = await fs.getSourceSnapshotVersion();
-  if (typeof identity !== "string" || typeof version !== "number") return undefined;
-  if (
-    await fs.getSourceSnapshotIdentity() !== identity ||
-    await fs.getSourceSnapshotVersion() !== version
-  ) return undefined;
-  return scopeToRequestAuthority(JSON.stringify([projectDir, identity, version]));
+  try {
+    const fs = adapter.fs;
+    if (!fs.getSourceSnapshotIdentity || !fs.getSourceSnapshotVersion) return undefined;
+    await fs.ensureSourceSnapshotFresh?.("decorator-settings");
+    const identity = await fs.getSourceSnapshotIdentity();
+    const version = await fs.getSourceSnapshotVersion();
+    if (typeof identity !== "string" || typeof version !== "number") return undefined;
+    if (
+      await fs.getSourceSnapshotIdentity() !== identity ||
+      await fs.getSourceSnapshotVersion() !== version
+    ) return undefined;
+    return scopeToRequestAuthority(JSON.stringify([projectDir, identity, version]));
+  } catch {
+    // Snapshot metadata is an optimization. A readable config must still decide
+    // the setting when a source listing or freshness check is unavailable.
+    return undefined;
+  }
 }
 
 function readHostedSetting(
@@ -81,13 +87,18 @@ export async function projectUsesExperimentalDecorators(
 ): Promise<boolean> {
   if (!adapter) return false;
   try {
-    const hostedKey = await sourceKey(projectDir, adapter);
-    const key = hostedKey ?? scopeToRequestAuthority(projectDir);
+    // Import discovery, dependency validation and compilation must agree for
+    // the life of a graph, even if a Preview edit advances the source generation.
+    const key = scopeToRequestAuthority(projectDir);
     const current = graph && settings.get(graph);
     if (current && current.adapter === adapter && current.key === key) {
       return await current.enabled;
     }
-    const enabled = readHostedSetting(projectDir, adapter, hostedKey);
+    // Store the promise before awaiting metadata so concurrent graph readers
+    // also use the same setting.
+    const enabled = sourceKey(projectDir, adapter).then((hostedKey) =>
+      readHostedSetting(projectDir, adapter, hostedKey)
+    );
     const entry = { adapter, key, enabled };
     if (graph) settings.set(graph, entry);
     try {

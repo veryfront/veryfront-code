@@ -15,12 +15,17 @@ function fixture() {
   let identity = "project:main";
   let reads = 0;
   let failure: Error | undefined;
+  let freshnessFailure: Error | undefined;
+  let freshnessChecks = 0;
   const adapter = {
     ...denoAdapter,
     fs: Object.assign(Object.create(denoAdapter.fs), {
       getSourceSnapshotIdentity: () => identity,
       getSourceSnapshotVersion: () => version,
-      ensureSourceSnapshotFresh: () => Promise.resolve(),
+      ensureSourceSnapshotFresh: () => {
+        freshnessChecks++;
+        return freshnessFailure ? Promise.reject(freshnessFailure) : Promise.resolve();
+      },
       readFileBytesWithinLimit: () => {
         reads++;
         if (failure) return Promise.reject(failure);
@@ -35,6 +40,10 @@ function fixture() {
     read: (dir = "/virtual-project", graph?: DependencyHashCache) =>
       projectUsesExperimentalDecorators(dir, adapter, graph),
     reads: () => reads,
+    freshnessChecks: () => freshnessChecks,
+    failFreshness: () => {
+      freshnessFailure = new Error("snapshot unavailable");
+    },
     edit: (enabled?: boolean) => {
       content = enabled === undefined ? undefined : JSON.stringify({
         compilerOptions: { experimentalDecorators: enabled },
@@ -85,6 +94,40 @@ describe("hosted decorator settings", () => {
     project.fail();
     assertEquals(await project.read(undefined, graph), true);
     assertEquals(project.reads(), 2);
+  });
+
+  it("keeps one setting per graph across Preview edits, while new graphs refresh", async () => {
+    const project = fixture();
+    const graph = createDependencyHashCache();
+    assertEquals(await project.read(undefined, graph), false);
+    project.edit(true);
+    assertEquals(await project.read(undefined, graph), false);
+    assertEquals(project.freshnessChecks(), 1);
+    assertEquals(await project.read(undefined, createDependencyHashCache()), true);
+    assertEquals(project.reads(), 2);
+  });
+
+  it("uses the graph setting without refreshing source metadata", async () => {
+    const project = fixture();
+    const graph = createDependencyHashCache();
+    project.edit(true);
+    assertEquals(await project.read(undefined, graph), true);
+    project.failFreshness();
+    assertEquals(await project.read(undefined, graph), true);
+    assertEquals(project.freshnessChecks(), 1);
+    assertEquals(project.reads(), 1);
+  });
+
+  it("reads directly when freshness metadata fails, with and without a graph", async () => {
+    for (const graph of [undefined, createDependencyHashCache()]) {
+      const project = fixture();
+      project.edit(true);
+      project.failFreshness();
+      assertEquals(await project.read(undefined, graph), true);
+      project.edit(false);
+      assertEquals(await project.read(undefined, graph), graph !== undefined);
+      assertEquals(project.reads(), graph ? 1 : 2);
+    }
   });
 
   it("observes Preview config additions, changes and deletions", async () => {
