@@ -33,6 +33,16 @@ describe("BabelParseOnlyParser", () => {
     assertEquals(decorated.type, "File");
   });
 
+  it("accepts CommonJS top-level returns in extensionless scripts", async () => {
+    for (const filePath of ["entry", "/project.v1/ui/entry"]) {
+      const ast = await parser.parse({
+        code: 'if (module.parent) return; module.exports = "VIEW";',
+        filePath,
+      });
+      assertEquals(ast.type, "File");
+    }
+  });
+
   it("parses compiled JSX under a Markdown or MDX path", async () => {
     // Markdown and MDX reach the parser as compiled JSX. Choosing the Babel
     // plugins from the authored extension would leave JSX off and the markup

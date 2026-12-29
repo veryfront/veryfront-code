@@ -103,8 +103,9 @@ export class BabelParseOnlyParser implements BabelParseOnlyParserContract {
     const filePath = parseablePath(options.filePath, syntax)?.toLowerCase() ?? "";
     const parseOptions: parser.ParserOptions = {
       sourceType: "unambiguous",
+      // Extensionless scripts use the JavaScript loader, including CommonJS returns.
       allowReturnOutsideFunction: options.allowReturnOutsideFunction === true ||
-        /\.(?:cjs|js)$/.test(filePath),
+        /\.(?:cjs|js)$/.test(filePath) || /(?:^|[/\\])[^/\\.]+$/.test(filePath),
       plugins: pickPlugins(filePath, syntax),
     };
     const ast = (() => {

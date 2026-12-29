@@ -591,6 +591,181 @@ describe("modules that pages import", () => {
     }
   });
 
+  it("removes data functions from every computed script match", async () => {
+    const projectDir = await Deno.realPath(await makeTempDir({ prefix: "vf-page-imports-" }));
+    try {
+      for (const folder of ["pages", "ui"]) {
+        await Deno.mkdir(`${projectDir}/${folder}`);
+        await Deno.writeTextFile(
+          `${projectDir}/${folder}/Card.tsx`,
+          `
+          const data = "SERVER_DATA_MARKER";
+          export function getServerData() { return data; }
+          export function getStaticData() { return "STATIC_DATA_MARKER"; }
+          export function getStaticPaths() { return ["STATIC_PATH_MARKER"]; }
+          export default () => "BROWSER_VIEW_MARKER";
+        `,
+        );
+      }
+      const entryPath = `${projectDir}/Entry.tsx`;
+      for (const folder of ["pages", "ui"]) {
+        for (const call of ["import", "require"]) {
+          await Deno.writeTextFile(
+            entryPath,
+            `"use client"; export const load = (name) => ${call}(\`./${folder}/\${name}.tsx\`);`,
+          );
+          const { source } = await bundleBrowserModuleWithMetadata(entryPath, {
+            adapter: denoAdapter,
+            projectDir,
+          });
+          assertStringIncludes(source, "BROWSER_VIEW_MARKER");
+          for (const marker of ["SERVER_DATA_MARKER", "STATIC_DATA_MARKER", "STATIC_PATH_MARKER"]) {
+            assertEquals(source.includes(marker), false, `${folder} ${call} ${marker}`);
+          }
+        }
+      }
+    } finally {
+      await Deno.remove(projectDir, { recursive: true });
+    }
+  });
+
+  it("defers server-only computed matches until they are loaded", async () => {
+    const projectDir = await Deno.realPath(await makeTempDir({ prefix: "vf-page-imports-" }));
+    try {
+      await Deno.mkdir(`${projectDir}/ui`);
+      const files = {
+        "Card.ts": `export default "BROWSER_VIEW_MARKER";`,
+        "Action.ts": `"use server"; export default "SERVER_ACTION_MARKER";`,
+        "Function.ts":
+          `export default function action() { "use server"; return "SERVER_FUNCTION_MARKER"; }`,
+        "Data.ts": `import "server-only"; export default "SERVER_MODULE_MARKER";`,
+        "Required.ts": `require("server-only"); export default "SERVER_REQUIRED_MARKER";`,
+        "Dynamic.ts":
+          `export const load = () => import("server-only"); export default "SERVER_DYNAMIC_MARKER";`,
+        "Template.ts":
+          'export const load = () => import(`server-only`); export default "SERVER_TEMPLATE_MARKER";',
+        "Joined.ts":
+          `export const load = () => import("server-" + "only"); export default "SERVER_JOINED_MARKER";`,
+        "Typed.ts":
+          `export const load = () => import("server-only" as string); export default "SERVER_TYPED_MARKER";`,
+        "Plain": `"use server"; export default "SERVER_PLAIN_MARKER";`,
+        "View":
+          `export const getServerData = () => "SERVER_PLAIN_DATA_MARKER"; export default "BROWSER_VIEW_MARKER";`,
+        "Example.ts": `// import "server-only"
+export default "import server-only";`,
+      };
+      for (const [name, source] of Object.entries(files)) {
+        await Deno.writeTextFile(`${projectDir}/ui/${name}`, source);
+      }
+      const entryPath = `${projectDir}/Entry.tsx`;
+      for (const call of ["import", "require"]) {
+        await Deno.writeTextFile(
+          entryPath,
+          `"use client"; export const load = (name) => ${call}(\`./ui/\${name}\`);`,
+        );
+        const { source } = await bundleBrowserModuleWithMetadata(entryPath, {
+          adapter: denoAdapter,
+          projectDir,
+        });
+        for (
+          const marker of [
+            "SERVER_ACTION_MARKER",
+            "SERVER_FUNCTION_MARKER",
+            "SERVER_MODULE_MARKER",
+            "SERVER_REQUIRED_MARKER",
+            "SERVER_JOINED_MARKER",
+            "SERVER_TYPED_MARKER",
+            "SERVER_TEMPLATE_MARKER",
+            "SERVER_DYNAMIC_MARKER",
+            "SERVER_PLAIN_MARKER",
+            "SERVER_PLAIN_DATA_MARKER",
+          ]
+        ) {
+          assertEquals(source.includes(marker), false, `${call} ${marker}`);
+        }
+        const module = await import(`data:text/javascript,${encodeURIComponent(source)}`);
+        assertEquals((await module.load("Card.ts")).default, "BROWSER_VIEW_MARKER");
+        assertEquals((await module.load("Example.ts")).default, "import server-only");
+        assertEquals((await module.load("View")).default, "BROWSER_VIEW_MARKER");
+        for (
+          const name of [
+            "Action.ts",
+            "Function.ts",
+            "Data.ts",
+            "Required.ts",
+            "Dynamic.ts",
+            "Template.ts",
+            "Joined.ts",
+            "Typed.ts",
+            "Plain",
+          ]
+        ) {
+          await assertRejects(
+            async () => await module.load(name),
+            Error,
+            call === "require" ? "server" : undefined,
+          );
+        }
+      }
+    } finally {
+      await Deno.remove(projectDir, { recursive: true });
+    }
+  });
+
+  it("distinguishes runtime markers from type-only declarations in script patterns", async () => {
+    const projectDir = await Deno.realPath(await makeTempDir({ prefix: "vf-page-imports-" }));
+    try {
+      await Deno.mkdir(`${projectDir}/ui`);
+      await Deno.writeTextFile(
+        `${projectDir}/ui/Types.ts`,
+        'import type {} from "server-only"; export type { T } from "server-only"; export default "VIEW";',
+      );
+      await Deno.writeTextFile(
+        `${projectDir}/ui/InlineImport.ts`,
+        'import { type T } from "server-only"; export default "INLINE_IMPORT";',
+      );
+      await Deno.writeTextFile(
+        `${projectDir}/ui/InlineExport.ts`,
+        'export { type T } from "server-only"; export default "INLINE_EXPORT";',
+      );
+      await Deno.writeTextFile(
+        `${projectDir}/ui/CommonJs`,
+        'if (module.parent) return; module.exports = "COMMONJS";',
+      );
+      await Deno.writeTextFile(
+        `${projectDir}/ui/ServerCommonJs`,
+        'if (module.parent) return; require("server-only"); module.exports = "SERVER_COMMONJS_MARKER";',
+      );
+      await Deno.writeTextFile(
+        `${projectDir}/ui/Data.ts`,
+        'require("server-only"); export default "SERVER_REQUIRED_MARKER";',
+      );
+      const entryPath = `${projectDir}/Entry.tsx`;
+      for (const call of ["import", "require"]) {
+        await Deno.writeTextFile(
+          entryPath,
+          `"use client"; export const load = (name) => ${call}(\`./ui/\${name}\`);`,
+        );
+        const { source } = await bundleBrowserModuleWithMetadata(entryPath, {
+          adapter: denoAdapter,
+          projectDir,
+        });
+        assertEquals(source.includes("SERVER_REQUIRED_MARKER"), false, call);
+        const module = await import(`data:text/javascript,${encodeURIComponent(source)}`);
+        assertEquals((await module.load("Types.ts")).default, "VIEW");
+        assertEquals((await module.load("InlineImport.ts")).default, "INLINE_IMPORT");
+        assertEquals((await module.load("InlineExport.ts")).default, "INLINE_EXPORT");
+        const commonJs = await module.load("CommonJs");
+        assertEquals(call === "require" ? commonJs : commonJs.default, "COMMONJS");
+        assertEquals(source.includes("SERVER_COMMONJS_MARKER"), false, call);
+        await assertRejects(async () => await module.load("ServerCommonJs"), Error);
+        await assertRejects(async () => await module.load("Data.ts"), Error);
+      }
+    } finally {
+      await Deno.remove(projectDir, { recursive: true });
+    }
+  });
+
   it("keeps the bytes of a file that isn't text", async () => {
     const projectDir = await Deno.realPath(await makeTempDir({ prefix: "vf-page-imports-" }));
     const options = { adapter: denoAdapter, projectDir };
@@ -614,10 +789,12 @@ describe("modules that pages import", () => {
           .filter(({ path }) => path === font),
         [{ path: font, byteLength: 100_000, bytes: true }],
       );
+      // Computed match sets are rebuilt so new files can join them.
+      assertEquals(bundle.computedPatterns, true);
       assertEquals(await validateBrowserModuleBundle(bundle, options), false);
-      // Exercise byte-content validation separately from pattern invalidation.
-      const contentOnlyBundle = { ...bundle, computedPatterns: false };
-      assertEquals(await validateBrowserModuleBundle(contentOnlyBundle, options), true);
+      // Check the recorded byte dependencies independently of match-set invalidation.
+      const byteSnapshot = { ...bundle, computedPatterns: false };
+      assertEquals(await validateBrowserModuleBundle(byteSnapshot, options), true);
       // Each of the two files fits into the smaller limit, but not both.
       const withLimit = (maxAggregateInputBytes: number) =>
         bundleBrowserModuleWithMetadata(entryPath, {
@@ -641,7 +818,8 @@ describe("modules that pages import", () => {
       );
       content[2] = 254;
       await Deno.writeFile(font, content);
-      assertEquals(await validateBrowserModuleBundle(contentOnlyBundle, options), false);
+      assertEquals(await validateBrowserModuleBundle(bundle, options), false);
+      assertEquals(await validateBrowserModuleBundle(byteSnapshot, options), false);
     } finally {
       await Deno.remove(projectDir, { recursive: true });
     }
