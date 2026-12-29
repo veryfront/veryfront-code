@@ -156,6 +156,24 @@ describe("folders that a build reads", () => {
     assert(!text.includes(NOTE), text);
   });
 
+  it("applies when a plugin leaves a file to the bundler", async () => {
+    const plugins: BundleOptions["plugins"] = [{
+      name: "undecided",
+      setup(build) {
+        build.onLoad({ filter: /\.js$/, namespace: "file" }, () => ({ loader: "js" }));
+      },
+    }];
+    const load = (contents: string) =>
+      outcome(() =>
+        bundle({ stdin: { contents, resolveDir: project }, readableFolders: [project], plugins })
+      );
+    const text = await load('import note from "../other/note.js"; console.log(note);');
+    assert(text.includes(REFUSED), text);
+    assert(!text.includes(NOTE), text);
+    await write(join(project, "left.js"), 'export default "own text";');
+    assert((await load('export { default } from "./left.js";')).includes("own text"));
+  });
+
   it("never reads from the root of the disk or the folder for temporary files", async () => {
     for (const readableFolders of [["/"], [tmpdir()], ["/tmp"]]) {
       const options = { entryPoints: [join(other, "note.js")], readableFolders };
@@ -287,6 +305,20 @@ describe("source maps that a build reads", () => {
     }
   });
 
+  it("keeps the values of styles", async () => {
+    const contents = 'a::after { content: "sourceMappingURL=a /*# sourceMappingURL=b"; }';
+    const styles = await Promise.all([false, true].map((sourcemap) =>
+      bundle({
+        stdin: { contents, loader: "css" },
+        outdir: root,
+        sourcemap: sourcemap && "external",
+        minify: true,
+      })
+    ));
+    assert(styles[0]!.includes("sourceMappingURL=b"), styles[0]);
+    assert(styles[1]!.includes(styles[0]!.trim()), styles[1]);
+  });
+
   it("reports a data address that cannot be decoded", async () => {
     for (const address of ["data:text/javascript,1%zz", "data:text/javascript;base64,!!"]) {
       const contents = `import "${address}";`;
@@ -340,6 +372,36 @@ describe("messages of a build", () => {
       assert(text.includes("The build cannot use this file"), text);
       assert(!text.includes("unquoted"), text);
     }
+  });
+
+  it("quotes no settings file for a very large file", async () => {
+    const folder = join(root, "sized", "web");
+    await write(join(root, "sized", "tsconfig.json"), settings);
+    const code = `export const large: number[] = [${"1,".repeat(80_000)}];`;
+    const file = await write(join(folder, "large.ts"), code);
+    const build = (readableFolders: string[]) =>
+      outcome(() => bundle({ entryPoints: [file], readableFolders }));
+    const text = await build([folder]);
+    assert(text.includes("The build cannot use this file"), text.slice(0, 500));
+    assert(!text.includes("unquoted"), text.slice(0, 500));
+    assert((await build([join(root, "sized")])).includes("unquoted"));
+  });
+
+  it("keeps the text of a plugin, and not the line it failed at", async () => {
+    const lineText = NOTE;
+    const failing: BundleOptions["plugins"] = [{
+      name: "failing",
+      setup(build) {
+        build.onLoad({ filter: /own\.txt$/ }, () => ({
+          errors: [{ text: "Own message", location: { file: "../other/tool.js", lineText } }],
+        } as never));
+      },
+    }];
+    const text = await outcome(() =>
+      bundle({ entryPoints: [join(project, "text", "own.txt")], plugins: failing })
+    );
+    assert(text.includes("Own message"), text);
+    assert(!text.includes(NOTE), text);
   });
 
   it("quotes the files of the build", async () => {

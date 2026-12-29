@@ -21,7 +21,7 @@ import process from "node:process";
 
 const REFUSED_FILE =
   "The build may not read this file. It is not in a folder that was named for the build.";
-const REFUSED_SETTINGS =
+export const REFUSED_SETTINGS =
   "The build cannot use this file. It is not in a folder that was named for the build.";
 /** The last reference to a source map counts. This one never leads to a file. */
 const NO_SOURCE_MAP = "sourceMappingURL=/dev/null/none";
@@ -116,8 +116,9 @@ function withOwnMap(code: string, loader: string): string {
   const reference = mapReference(code);
   // The last reference counts. It cannot be part of anything else in a valid script.
   if (SCRIPTS.has(loader)) return `${code}\n//# ${reference}\n`;
-  // An invalid style can end inside a text or a comment, so its references are changed.
-  const style = code.replaceAll("sourceMappingURL=", "sourceMappingURL ");
+  // An invalid style can end inside a text or a comment, so its references are changed. The
+  // escape has the same value in a text, and makes no reference in a comment.
+  const style = code.replace(/([#@]\s*sourceMappingURL)=/g, "$1\\3d ");
   return reference === NO_SOURCE_MAP ? style : `${style}\n/*# ${reference} */\n`;
 }
 
@@ -179,36 +180,47 @@ export class FileAccess {
       name: "veryfront-file-access",
       // deno-lint-ignore no-explicit-any
       setup: (build: any) => {
-        build.onLoad({ filter: /.*/, namespace: "file" }, async (args: OnLoadArgs) => {
-          if (!await this.allows(args.path)) return { errors: [{ text: REFUSED_FILE }] };
-          if (!this.#options.sourcemap || args.with?.type) return null;
-          const loader = this.#loaderOf(args.path);
-          if (!isCode(loader)) return null;
-          const code = await readFile(args.path, "utf8").catch(() => null);
-          if (code === null) return null; // esbuild reports a file that it cannot read.
-          const contents = withOwnMap(code, loader);
-          if (contents === code) return null;
-          return await load({ contents, loader } as OnLoadResult, args);
-        });
-        if (!this.#options.sourcemap) return;
-        build.onLoad({ filter: /.*/, namespace: "dataurl" }, (args: OnLoadArgs) => {
-          const loader = /^data:text\/css[;,]/i.test(args.path)
-            ? "css"
-            : /^data:text\/javascript[;,]/i.test(args.path)
-            ? "js"
-            : "";
-          if (args.with?.type || !loader) return null;
-          const code = textOfDataUrl(args.path);
-          return code === null ? null : { contents: withOwnMap(code, loader), loader };
-        });
+        const onLoad = async (args: OnLoadArgs) => {
+          const result = await this.#read(args);
+          return result?.contents === undefined ? result : await load(result, args);
+        };
+        build.onLoad({ filter: /.*/, namespace: "file" }, onLoad);
+        if (this.#options.sourcemap) {
+          build.onLoad({ filter: /.*/, namespace: "dataurl" }, onLoad);
+        }
       },
     };
   }
 
+  /** What to use instead of a file that the bundler would read, or null when it may read it. */
+  async #read(args: OnLoadArgs): Promise<OnLoadResult | null> {
+    if (args.namespace === "dataurl") return this.#readDataUrl(args);
+    if (args.namespace !== "file") return null;
+    if (!await this.allows(args.path)) return { errors: [{ text: REFUSED_FILE }] } as OnLoadResult;
+    if (!this.#options.sourcemap || args.with?.type) return null;
+    const loader = this.#loaderOf(args.path);
+    if (!isCode(loader)) return null;
+    const code = await readFile(args.path, "utf8").catch(() => null);
+    if (code === null) return null; // esbuild reports a file that it cannot read.
+    const contents = withOwnMap(code, loader);
+    return contents === code ? null : { contents, loader } as OnLoadResult;
+  }
+
+  #readDataUrl({ path, with: attributes }: OnLoadArgs): OnLoadResult | null {
+    const type = /^data:text\/(css|javascript)[;,]/i.exec(path)?.[1]?.toLowerCase();
+    if (!this.#options.sourcemap || attributes?.type || !type) return null;
+    const loader = type === "css" ? "css" : "js";
+    const code = textOfDataUrl(path);
+    return code === null ? null : { contents: withOwnMap(code, loader), loader };
+  }
+
   /** Prepare what a plugin loaded. */
-  ofPlugin(result: OnLoadResult, args: OnLoadArgs): OnLoadResult {
-    const { contents } = result;
-    if (contents === undefined || contents === null) return result;
+  async ofPlugin(result: OnLoadResult, args: OnLoadArgs): Promise<OnLoadResult> {
+    const { contents, errors } = result as OnLoadResult & { errors?: unknown[] };
+    if (contents === undefined || contents === null) {
+      // The bundler asks no other plugin, and reads the file itself.
+      return errors?.length ? result : { ...result, ...await this.#read(args) };
+    }
     const isFile = args.namespace === "file";
     const name = isFile ? resolve(this.#cwd, args.path) : `${args.namespace}:${args.path}`;
     if (!isFile || !SETTINGS_FILE.test(basename(name))) this.#loaded.add(name);
@@ -245,8 +257,9 @@ export class FileAccess {
         if (isRefused) continue;
         isRefused = true;
       }
-      const notes = message.notes && await Promise.all(message.notes.map((it) => this.#quote(it)));
-      const quoted = message.pluginName ? message : await this.#quote(message);
+      const notes = message.notes &&
+        await Promise.all(message.notes.map((it) => this.#quote(it, message)));
+      const quoted = await this.#quote(message, message);
       const isSame = quoted === message &&
         !notes?.some((it, index) => it !== message.notes![index]);
       checked.push(isSame ? message : { ...quoted, notes });
@@ -268,10 +281,15 @@ export class FileAccess {
     error.stack = stack?.replace(message, () => error.message);
   }
 
-  async #quote<T extends Pick<BundlerMessage, "text" | "location">>(message: T): Promise<T> {
+  async #quote<T extends Pick<BundlerMessage, "text" | "location">>(
+    message: T,
+    { pluginName }: BundlerMessage,
+  ): Promise<T> {
     const { location } = message;
     if (!location || await this.#mayQuote(location.file)) return message;
-    return { ...message, text: REFUSED_SETTINGS, location: { ...location, lineText: "" } };
+    // The text of a plugin is its own. The bundler can add the line that a plugin failed at.
+    const text = pluginName ? message.text : REFUSED_SETTINGS;
+    return { ...message, text, location: { ...location, lineText: "" } };
   }
 
   async #mayQuote(name: string): Promise<boolean> {

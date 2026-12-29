@@ -804,8 +804,12 @@ function mapOptions(
     };
   }
   const pluginDisposals = createPluginDisposalBarrier(scope);
-  const shortLines = new ShortLines({ ...options, ...mapped }, () => getEsbuildCommand(esbuild));
   const fileAccess = new FileAccess(options);
+  const shortLines = new ShortLines(
+    { ...options, ...mapped },
+    () => getEsbuildCommand(esbuild),
+    (path) => fileAccess.allows(path),
+  );
   // esbuild answers every build from one long-lived process, whose messages
   // arrive in the context of the build that started it. Plugins run in the
   // context of their own build instead.
@@ -817,7 +821,8 @@ function mapOptions(
         plugin,
         runInOperationScope,
         pluginDisposals.wrap,
-        (result, args) => shortLines.ofPlugin(fileAccess.ofPlugin(result, args), args),
+        async (result, args) =>
+          await shortLines.ofPlugin(await fileAccess.ofPlugin(result, args), args),
         (path) => shortLines.onResolved(path),
         (messages) => fileAccess.messages(messages),
       )
@@ -844,15 +849,19 @@ async function prepareStdin(
 /** Print the messages of a build, as esbuild does. */
 async function printMessages(
   esbuild: EsbuildModule,
-  { logLevel = "warning" }: BundleOptions,
+  options: BundleOptions,
   errors: BundlerMessage[],
   warnings: BundlerMessage[],
 ): Promise<void> {
+  const { logLevel = "warning", logLimit } = options as BundleOptions & { logLimit?: number };
   const kinds = [["error", errors], ["warning", logLevel === "error" ? [] : warnings]] as const;
   for (const [kind, messages] of kinds) {
     if (logLevel === "silent" || messages.length === 0) continue;
     const color = process.stderr.isTTY === true;
-    const lines = await esbuild.formatMessages(messages, { kind, color }) as string[];
+    const lines = await esbuild.formatMessages(messages.slice(0, logLimit || undefined), {
+      kind,
+      color,
+    }) as string[];
     process.stderr.write(lines.join(""));
   }
 }

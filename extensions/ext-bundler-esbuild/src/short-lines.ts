@@ -8,6 +8,7 @@
  */
 
 import type { BundleOptions, OnLoadArgs, OnLoadResult } from "veryfront/extensions/bundler";
+import { REFUSED_SETTINGS } from "./file-access.ts";
 import { Buffer } from "node:buffer";
 import { access, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -82,7 +83,14 @@ export class ShortLines {
   #messageSize = 0;
   #hasLargeFiles = false;
 
-  constructor(options: BundleOptions, getCommand: () => Promise<readonly string[]>) {
+  readonly #mayRead: (path: string) => Promise<boolean>;
+
+  constructor(
+    options: BundleOptions,
+    getCommand: () => Promise<readonly string[]>,
+    mayRead: (path: string) => Promise<boolean>,
+  ) {
+    this.#mayRead = mayRead;
     this.#settings = options;
     this.#getCommand = getCommand;
   }
@@ -178,7 +186,14 @@ export class ShortLines {
       return null;
     }
     this.#hasLargeFiles = true;
-    let contents = loader === "json" ? shortJson(code) : await this.#print(file);
+    let contents = loader === "json"
+      ? shortJson(code)
+      : await this.#print(file).catch(async (error: unknown) => {
+        // The text of an error about a settings file can quote it.
+        const settings = error instanceof SourceCheckError && error.settingsFile;
+        if (!settings || await this.#mayRead(settings)) throw error;
+        throw new SourceCheckError(REFUSED_SETTINGS, file.path);
+      });
     // A TypeScript file stays a module when all it imports and exports are types.
     if (
       loader.startsWith("ts") && MODULE_SYNTAX.test(code) && !MODULE_SYNTAX.test(contents) &&
