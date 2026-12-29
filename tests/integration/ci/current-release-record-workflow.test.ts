@@ -399,6 +399,7 @@ describe("current release record", () => {
       "veryfront-studio",
       "veryfront-agent",
       "veryfront-operator",
+      "veryfront-e2e",
     ]);
     assert(Array.isArray(job.steps));
     const steps = job.steps.map((step) => asRecord(step, "pin dispatch step"));

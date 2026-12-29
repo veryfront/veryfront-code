@@ -2,11 +2,13 @@ import "#veryfront/schemas/_test-setup.ts";
 import { installMockFetch, restoreMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import {
   assertEquals,
+  assertExists,
   assertInstanceOf,
   assertRejects,
   assertThrows,
 } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { withCwd } from "#veryfront/testing/cwd.ts";
 import { makeTempDirWithOptions } from "#veryfront/testing/deno-compat.ts";
 import { clearProjectAgentRuntimeRegistries } from "../../../src/agent/project/agent-runtime.ts";
 import { _resetEnvironmentConfig } from "#veryfront/config/environment-config.ts";
@@ -14,7 +16,7 @@ import { stop as stopEsbuild } from "veryfront/extensions/bundler";
 import { VeryfrontError } from "veryfront/errors";
 import type { CreateScheduleRunFromSourceResult, VeryfrontRunsClient } from "veryfront/runs";
 import type { ScheduleDefinition } from "veryfront/schedule";
-import { cliLogger } from "#cli/utils";
+import { cliLogger, isQuiet, setQuietMode } from "#cli/utils";
 import { parseCliArgs } from "../../shared/args.ts";
 import { setJsonMode } from "../../shared/json-output.ts";
 import type { ParsedArgs } from "../../shared/types.ts";
@@ -461,6 +463,7 @@ describe("schedule command", () => {
     const dir = await makeTempDirWithOptions({ prefix: "vf-schedule-status-" });
     const requests: string[] = [];
     const output: string[] = [];
+    const stdout: string[] = [];
     const info = cliLogger.info;
     try {
       await Deno.writeTextFile(
@@ -473,7 +476,11 @@ describe("schedule command", () => {
       Deno.env.set("XDG_CONFIG_HOME", dir);
       _resetEnvironmentConfig();
       setJsonMode(json);
-      console.log = (...args: unknown[]) => output.push(args.map(String).join(" "));
+      console.log = (...args: unknown[]) => {
+        const line = args.map(String).join(" ");
+        stdout.push(line);
+        output.push(line);
+      };
       cliLogger.info = (message) => output.push(String(message));
       installMockFetch(
         (async (input: string | URL | Request, init?: RequestInit) => {
@@ -486,14 +493,18 @@ describe("schedule command", () => {
           return response instanceof Response ? response : jsonResponse(response);
         }) as typeof fetch,
       );
-      await handleScheduleCommand({
+      const args = {
         ...parseCliArgs(["schedule", action, id, ...flags]),
-        "project-dir": dir,
         json,
         yes,
         ...(cursor === undefined ? {} : { cursor }),
-      });
-      return { requests, output };
+      };
+      if (action === "runs") {
+        await withCwd(dir, () => handleScheduleCommand(args));
+      } else {
+        await handleScheduleCommand({ ...args, "project-dir": dir });
+      }
+      return { requests, output, stdout };
     } finally {
       cliLogger.info = info;
       await Deno.remove(dir, { recursive: true });
@@ -658,9 +669,10 @@ describe("schedule command", () => {
     );
   });
 
-  it("reads a stored UUID directly and shows the runtime destination", async () => {
+  it("shows the runtime destination and omits a null timezone warning for a stored UUID", async () => {
     const result = await statusCommand("get", [{
       ...detail,
+      timezone_warning: null,
       definition_source: "manual",
       source_trigger_id: null,
       runtime_target_kind: "environment",
@@ -683,6 +695,7 @@ describe("schedule command", () => {
     ...detail,
     status: "paused",
     next_run_at: null,
+    timezone_warning: "\x1b[31mUnsupported timezone\x1b[0m",
     paused_reason: "\x1b[31mToo many failures\x1b[0m",
     last_failure_at: "2026-12-29T07:00:00.000Z",
     last_failure_code: "\x1b[31mRUN_TIMEOUT\x1b[0m",
@@ -690,11 +703,14 @@ describe("schedule command", () => {
   };
 
   for (const action of ["get", "update"]) {
-    it(`sanitizes the pause reason and latest failure in schedule ${action}`, async () => {
+    it(`sanitizes warnings, pause reasons and failures in schedule ${action}`, async () => {
       const result = await statusCommand(action, [pausedDetail], {
         id: scheduleId,
         flags: action === "update" ? ["--name", pausedDetail.name] : [],
       });
+      assertEquals(result.output.filter((line) => line.startsWith("Timezone warning:")), [
+        "Timezone warning: Unsupported timezone",
+      ]);
       assertEquals(result.output.slice(-2), [
         "Paused: Too many failures",
         "Last failure: 2026-12-29T07:00:00.000Z (RUN_TIMEOUT)",
@@ -883,8 +899,75 @@ describe("schedule command", () => {
       `2026-12-28T10:00:00Z  completed  ${runId}`,
       "not started  pending  run_task",
       "2026-12-28T09:00:00Z  running  run_workflow",
-      "More runs are available. Use --json to read the next cursor, then pass it with --cursor <value>.",
+      "veryfront schedule runs weekday-digest --cursor another-page",
     ]);
+  });
+
+  it("reads the next page with the printed status and limit filters", async () => {
+    const schedulePage = { data: [stored], page_info: { next: null } };
+    const first = await statusCommand("runs", [
+      schedulePage,
+      { data: [{ run_id: "run_first", status: "failed" }], page_info: { next: "page-two" } },
+    ], { flags: ["-d", ".", "--status", "failed", "--status", "cancelled", "--limit", "1"] });
+    // A logger prefix would make the copied line invalid in a shell.
+    const command = first.stdout.at(-1);
+    assertExists(command);
+    assertEquals(first.output.at(-1), command);
+    assertEquals(
+      command,
+      "veryfront schedule runs weekday-digest --cursor page-two --status failed,cancelled --limit 1 --dir .",
+    );
+
+    const [, , action, id, ...flags] = command.split(" ");
+    assertExists(action);
+    assertExists(id);
+    const second = await statusCommand(action, [
+      schedulePage,
+      { data: [{ run_id: "run_second", status: "cancelled" }], page_info: { next: null } },
+    ], { id, flags });
+    assertEquals(second.requests, [
+      lookup,
+      `GET ${runsUrl}&cursor=page-two&status=failed&status=cancelled&limit=1`,
+    ]);
+    assertEquals(second.output, ["not started  cancelled  run_second"]);
+  });
+
+  for (const flag of ["--dir", "-d", "--project-dir"]) {
+    it(`keeps the explicit ${flag} directory in the next-page command`, async () => {
+      const result = await statusCommand("runs", [
+        { data: [stored], page_info: { next: null } },
+        { data: [], page_info: { next: "page-two" } },
+      ], { flags: [flag, "project files", "--limit", "3"] });
+      assertEquals(
+        result.stdout.at(-1),
+        "veryfront schedule runs weekday-digest --cursor page-two --limit 3 --dir 'project files'",
+      );
+    });
+  }
+
+  it("suppresses the next-page command in quiet mode", async () => {
+    const quiet = isQuiet();
+    try {
+      setQuietMode(true);
+      const result = await statusCommand("runs", [
+        { data: [stored], page_info: { next: null } },
+        { data: [{ run_id: "run_first", status: "failed" }], page_info: { next: "page-two" } },
+      ]);
+      assertEquals(result.stdout, []);
+    } finally {
+      setQuietMode(quiet);
+    }
+  });
+
+  it("quotes shell punctuation and keeps a leading dash in the cursor value", async () => {
+    const result = await statusCommand("runs", [
+      { data: [stored], page_info: { next: null } },
+      { data: [], page_info: { next: "-page+/=?&'x" } },
+    ]);
+    assertEquals(
+      result.output.at(-1),
+      "veryfront schedule runs weekday-digest --cursor='-page+/=?&'\\''x'",
+    );
   });
 
   for (const json of [false, true]) {
@@ -970,6 +1053,7 @@ describe("schedule command", () => {
       const flags of [
         ["--limit", "0"],
         ["--limit", "101"],
+        ["--limit", "500"],
         ["--limit", "nope"],
         ["--limit", "1.5"],
         ["--limit", "-1"],
@@ -980,7 +1064,9 @@ describe("schedule command", () => {
       const error = await assertRejects(
         () => statusCommand("runs", [], { flags }),
         VeryfrontError,
-        "--limit must be a whole number from 1 to 100",
+        `Invalid --limit ${
+          JSON.stringify(flags[1] ?? (flags[0] === "--limit=" ? "" : "true"))
+        }. Use a whole number from 1 to 100.`,
       );
       assertInstanceOf(error, VeryfrontError);
       assertEquals(error.slug, "invalid-argument");
@@ -1011,18 +1097,22 @@ describe("schedule command", () => {
 
   it("rejects unknown and missing status values before looking up the schedule", async () => {
     for (
-      const flags of [
-        ["--status", "failed,unknown"],
-        ["--status", "unknown", "--status", "failed"],
-        ["--status", "failed,"],
-        ["--status"],
-        ["--status="],
-      ]
+      const [flags, rejected] of [
+        [["--status", "failed,done"], "done"],
+        [["--status", "failed,unknown"], "unknown"],
+        [["--status", "unknown", "--status", "failed"], "unknown"],
+        [["--status", "failed", "--status", "done"], "done"],
+        [["--status", "failed,"], ""],
+        [["--status"], "true"],
+        [["--status="], ""],
+      ] as const
     ) {
       await assertRejects(
-        () => statusCommand("runs", [], { flags }),
-        Error,
-        "pending, running, waiting, completed, failed, cancelled",
+        () => statusCommand("runs", [], { flags: [...flags] }),
+        VeryfrontError,
+        `Invalid --status ${
+          JSON.stringify(rejected)
+        }. Choose from pending, running, waiting, completed, failed, cancelled.`,
       );
     }
   });
@@ -1084,11 +1174,7 @@ describe("schedule command", () => {
       ]);
       assertEquals(result.output, [
         'No recent runs found for schedule "weekday-digest".',
-        ...(next
-          ? [
-            "More runs are available. Use --json to read the next cursor, then pass it with --cursor <value>.",
-          ]
-          : []),
+        ...(next ? ["veryfront schedule runs weekday-digest --cursor next-page"] : []),
       ]);
     }
   });
@@ -1327,8 +1413,10 @@ describe("schedule command", () => {
 
   it("lists stored schedule commands in schedule help", () => {
     const notes = scheduleHelp.notes?.join(" ");
+    assertEquals(notes?.includes("Timezone warning:"), true);
     assertEquals(notes?.includes("Paused:"), true);
     assertEquals(notes?.includes("Last failure:"), true);
+    assertEquals(notes?.includes("the same --status, --limit and --dir values"), true);
     assertEquals(
       scheduleHelp.usage,
       "veryfront schedule <list|get|update|run|runs|activate|pause|resume|delete> [options]",

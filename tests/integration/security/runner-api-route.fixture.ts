@@ -52,6 +52,11 @@ const internal = Deno.serve({ hostname: "127.0.0.1", port: 0, onListen() {} }, (
   });
 });
 const internalOrigin = `http://127.0.0.1:${internal.addr.port}`;
+if (scenario === "runner-text") {
+  // Count any npm lookup without contacting a public registry.
+  Deno.env.set("HOME", outsideDir);
+  await Deno.writeTextFile(`${outsideDir}/.npmrc`, `@vf-runner-test:registry=${internalOrigin}/\n`);
+}
 const siblingSocket = `${outsideDir}/control.sock`;
 let siblingConnections = 0;
 const sibling = Deno.listen({ transport: "unix", path: siblingSocket });
@@ -64,6 +69,10 @@ void (async () => {
 
 // What each text answers when a route runs it, as part of its error.
 const TEXT_ANSWERS: Record<string, { text: string; error: string }> = {
+  "download an uncached npm package": {
+    text: `return import("npm:@vf-runner-test/absent@1.0.0")`,
+    error: "cached-only",
+  },
   "import from another host": {
     text: `return import("https://modules.example.com/value.js")`,
     error: "Requires import access",

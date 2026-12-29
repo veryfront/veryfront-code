@@ -8,9 +8,9 @@ import {
   trace,
 } from "#veryfront/observability/tracing/api-shim.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
-import { prepareAgentRuntimeStep } from "#veryfront/agent/runtime/agent-runtime-step.ts";
+import { prepareTracedAgentRuntimeStep } from "#veryfront/agent/runtime/agent-runtime-step.ts";
 
-it("traces step state and tool loading inside preparation on success and failure", async () => {
+it("traces complete step preparation and its child phases on success and failure", async () => {
   const records: { name: string; parent?: Span; span: Span; ended: number }[] = [];
   try {
     setGlobalTracerProvider({
@@ -46,7 +46,7 @@ it("traces step state and tool loading inside preparation on success and failure
     for (const failure of [undefined, "state", "tools"] as const) {
       records.length = 0;
       const error = new Error("step preparation failed");
-      const input: Parameters<typeof prepareAgentRuntimeStep>[0] = {
+      const input: Parameters<typeof prepareTracedAgentRuntimeStep>[0] = {
         agentId: "test",
         activeSkillToolAvailability: undefined,
         allowedRemoteToolNames: undefined,
@@ -66,24 +66,30 @@ it("traces step state and tool loading inside preparation on success and failure
       };
       if (failure) {
         assertStrictEquals(
-          await assertRejects(() => withSpan("test.step", () => prepareAgentRuntimeStep(input))),
+          await assertRejects(() =>
+            withSpan("test.step", () => prepareTracedAgentRuntimeStep(input))
+          ),
           error,
         );
       } else {
-        assertEquals((await withSpan("test.step", () => prepareAgentRuntimeStep(input))).tools, []);
+        assertEquals(
+          (await withSpan("test.step", () => prepareTracedAgentRuntimeStep(input))).tools,
+          [],
+        );
       }
       assertEquals(
         records.map((record) => record.name),
         failure === "state"
-          ? ["test.step", "chat.resolveStepState"]
-          : ["test.step", "chat.resolveStepState", "chat.loadStepTools"],
+          ? ["test.step", "chat.prepareStep", "chat.resolveStepState"]
+          : ["test.step", "chat.prepareStep", "chat.resolveStepState", "chat.loadStepTools"],
       );
       assertEquals(records.every((record) => record.ended === 1), true);
-      for (const child of records.slice(1)) assertStrictEquals(child.parent, records[0]!.span);
+      assertStrictEquals(records[1]!.parent, records[0]!.span);
+      for (const child of records.slice(2)) assertStrictEquals(child.parent, records[1]!.span);
       if (!failure) {
         records.length = 0;
         await withSpan("test.step", () =>
-          prepareAgentRuntimeStep({
+          prepareTracedAgentRuntimeStep({
             ...input,
             supportsToolCalling: false,
             getAvailableTools: () => {
@@ -92,6 +98,7 @@ it("traces step state and tool loading inside preparation on success and failure
           }));
         assertEquals(records.map((record) => record.name), [
           "test.step",
+          "chat.prepareStep",
           "chat.resolveStepState",
         ]);
         assertEquals(records.every((record) => record.ended === 1), true);

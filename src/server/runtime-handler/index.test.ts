@@ -1,3 +1,4 @@
+import { setApplicationErrorReporter } from "#veryfront/observability/application-errors.ts";
 import { createManagedBrokerHandler } from "#veryfront/agent/service/managed-broker-handler.ts";
 import { BrokerIngressError } from "#veryfront/agent/service/broker-ingress.ts";
 import {
@@ -1510,6 +1511,14 @@ describe("server/runtime-handler/index", () => {
     ]
   ) {
     it(scenario.name, async () => {
+      const captures: unknown[] = [];
+      setApplicationErrorReporter({
+        capture(error) {
+          captures.push(error);
+          return "event-id";
+        },
+        flush: () => Promise.resolve(true),
+      });
       const originalHandle = SSRHandler.prototype.handle;
       let renderCalls = 0;
       let middlewareCalls = 0;
@@ -1545,6 +1554,7 @@ describe("server/runtime-handler/index", () => {
         );
 
         assertEquals(response.status, scenario.status, await response.clone().text());
+        assertEquals(captures, []);
         assertEquals(renderCalls, scenario.calls);
         assertEquals(middlewareCalls, scenario.middleware ? 1 : 0);
         assertEquals(createSnapshot().requests, 1);
@@ -1569,6 +1579,7 @@ describe("server/runtime-handler/index", () => {
           assertEquals(response.headers.get("retry-after"), scenario.method === "GET" ? "1" : null);
         }
       } finally {
+        setApplicationErrorReporter(undefined);
         logs.restore();
         SSRHandler.prototype.handle = originalHandle;
       }

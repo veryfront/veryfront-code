@@ -4,17 +4,22 @@ import { INVALID_ARGUMENT } from "veryfront/errors";
 import { createSuccessEnvelope, isJsonMode, outputJson } from "../../shared/json-output.ts";
 import { suggestCommand } from "../../shared/suggest.ts";
 import {
+  createEnvironment,
+  type EnvironmentCreateDependencies,
   type EnvironmentListDependencies,
   type EnvironmentRenameDependencies,
   type EnvironmentTokenDependencies,
   type EnvironmentWriteDependencies,
+  getEnvironmentVariable,
   listEnvironments,
   listEnvironmentVariables,
   mintEnvironmentAccessToken,
+  parseEnvironmentCreateArgs,
   parseEnvironmentListArgs,
   parseEnvironmentRenameArgs,
   parseEnvironmentTokenArgs,
   parseEnvironmentVariablesArgs,
+  parseGetVariableArgs,
   parseRenameVariableArgs,
   parseSetVariableArgs,
   renameEnvironment,
@@ -23,8 +28,10 @@ import {
 } from "./command.ts";
 import {
   deleteEnvironment,
+  deleteEnvironmentVariable,
   type EnvironmentDeleteDependencies,
   parseEnvironmentDeleteArgs,
+  parseEnvironmentVariableDeleteArgs,
 } from "./delete.ts";
 import { ENV_SUBCOMMANDS } from "./subcommands.ts";
 
@@ -35,13 +42,14 @@ export async function handleEnvCommand(
     & EnvironmentListDependencies
     & EnvironmentWriteDependencies
     & EnvironmentRenameDependencies
-    & EnvironmentDeleteDependencies = {},
+    & EnvironmentDeleteDependencies
+    & EnvironmentCreateDependencies = {},
 ): Promise<void> {
   const subcommand = args._[1];
   if (typeof subcommand !== "string" || subcommand.length === 0) {
     throw INVALID_ARGUMENT.create({
       detail:
-        "Environment subcommand is required. Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env vars set|rename ... | veryfront env delete <name> | veryfront env rename <name> <new-name>",
+        "Environment subcommand is required. Usage: veryfront env create <name> | veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env vars get|set|rename|delete ... | veryfront env delete <name> | veryfront env rename <name> <new-name>",
     });
   }
   if (!ENV_SUBCOMMANDS.some((command) => command === subcommand)) {
@@ -49,8 +57,24 @@ export async function handleEnvCommand(
     throw INVALID_ARGUMENT.create({
       detail: `Unknown env subcommand: ${subcommand}. ` +
         (suggestion ? `Did you mean ${suggestion}? ` : "") +
-        "Usage: veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env vars set|rename ... | veryfront env delete <name> | veryfront env rename <name> <new-name>",
+        "Usage: veryfront env create <name> | veryfront env list | veryfront env token --env <name> | veryfront env vars --env <name> | veryfront env vars get|set|rename|delete ... | veryfront env delete <name> | veryfront env rename <name> <new-name>",
     });
+  }
+
+  if (subcommand === "create") {
+    if (args._.length !== 3) {
+      throw INVALID_ARGUMENT.create({
+        detail: "Usage: veryfront env create <name> [--project <ref>]",
+      });
+    }
+    const options = parseArgsOrThrow(parseEnvironmentCreateArgs, "env create", args);
+    const environment = await createEnvironment(options, dependencies);
+    if (isJsonMode()) {
+      await outputJson(createSuccessEnvelope("env", { environment }));
+      return;
+    }
+    console.log(`${environment.name}  ${environment.id}`);
+    return;
   }
 
   if (subcommand === "delete") {
@@ -115,6 +139,39 @@ export async function handleEnvCommand(
   }
 
   if (subcommand === "vars") {
+    if (args._[2] === "delete") {
+      if (args._.length !== 4) {
+        throw INVALID_ARGUMENT.create({
+          detail: "Usage: veryfront env vars delete <KEY> --env <name> [--yes]",
+        });
+      }
+      const options = parseArgsOrThrow(parseEnvironmentVariableDeleteArgs, "env vars delete", args);
+      await deleteEnvironmentVariable(options, dependencies);
+      return;
+    }
+    if (args._[2] === "get") {
+      if (args._.length !== 4) {
+        throw INVALID_ARGUMENT.create({
+          detail: "Usage: veryfront env vars get <KEY> --env <name>",
+        });
+      }
+      const options = parseArgsOrThrow(parseGetVariableArgs, "env vars get", args);
+      const variable = await getEnvironmentVariable(options, dependencies);
+      if (isJsonMode()) {
+        await outputJson(createSuccessEnvelope("env", variable));
+        return;
+      }
+      console.log(
+        [
+          variable.key,
+          `has_value=${variable.has_value}`,
+          `value=${variable.value}`,
+          variable.created_at && `created_at=${variable.created_at}`,
+          variable.updated_at && `updated_at=${variable.updated_at}`,
+        ].filter(Boolean).join("  "),
+      );
+      return;
+    }
     if (args._[2] === "rename") {
       if (args._.length !== 5) {
         throw INVALID_ARGUMENT.create({
@@ -155,7 +212,11 @@ export async function handleEnvCommand(
       return;
     }
     if (variables.length === 0 && missing.length === 0) {
-      console.log("No variables.");
+      console.log(
+        options.search === undefined
+          ? "No variables."
+          : `No variables matching ${JSON.stringify(options.search)}.`,
+      );
       return;
     }
     for (const variable of variables) {

@@ -78425,6 +78425,113 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "telegram__get_chat",
+      "name": "Get Chat",
+      "description": "Get current chat details",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.telegram.org/bot{{auth.token}}/getChat",
+        "params": {
+          "chat_id": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Target chat ID as a string, or supergroup or channel username in the form @username",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "telegram__get_chat_member",
+      "name": "Get Chat Member",
+      "description": "Get a chat member",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.telegram.org/bot{{auth.token}}/getChatMember",
+        "params": {
+          "chat_id": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Target chat ID as a string, or supergroup or channel username in the form @username",
+            "required": true,
+          },
+          "user_id": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Telegram user ID. Results for other users are guaranteed only when the bot is a chat administrator.",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "telegram__get_chat_administrators",
+      "name": "Get Chat Administrators",
+      "description": "List chat administrators",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.telegram.org/bot{{auth.token}}/getChatAdministrators",
+        "params": {
+          "chat_id": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Target chat ID as a string, or supergroup or channel username in the form @username",
+            "required": true,
+          },
+          "return_bots": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Include other bots that are chat administrators",
+          },
+        },
+      },
+    }, {
+      "id": "telegram__get_chat_member_count",
+      "name": "Get Chat Member Count",
+      "description": "Get the number of chat members",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.telegram.org/bot{{auth.token}}/getChatMemberCount",
+        "params": {
+          "chat_id": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Target chat ID as a string, or supergroup or channel username in the form @username",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "telegram__get_file",
+      "name": "Get File",
+      "description": "Get file metadata",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.telegram.org/bot{{auth.token}}/getFile",
+        "params": {
+          "file_id": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Telegram file identifier from a received message. Returns metadata and a relative file path, without downloading file contents or constructing a download URL that embeds the bot credential.",
+            "required": true,
+          },
+        },
+      },
     }],
     "category": "communication",
     "setupGuide": {

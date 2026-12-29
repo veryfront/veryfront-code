@@ -9,6 +9,16 @@ import {
 } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import {
+  createAgUiEncoderState,
+  mapRuntimeStreamEventToAgUiEvents,
+} from "#veryfront/agent/ag-ui/encoder.ts";
+import {
+  captureOperatorFailureCodes,
+  type OperatorFailureCapture,
+} from "#veryfront/observability/operator-failure-code.test-helpers.ts";
+import { RuntimeEmptyResponseError } from "./empty-response-recovery.ts";
+import { UnknownConfiguredToolsError } from "./tool-helpers.ts";
+import {
   _resetShimForTests,
   type AttributeValue,
   setGlobalTracerProvider,
@@ -1179,6 +1189,8 @@ describe("chat-stream-handler", () => {
 
       const processing = processStream(result, state, controller, encoder, "t", {
         localToolInputIdleTimeoutMs: 10,
+        // The timer is driven manually below; keep its deadline clock manual too.
+        streamLifecyclePolicy: { clock: new ManualMonotonicClock() },
         setTimeoutFn: ((callback: () => void, timeoutMs?: number) => {
           const id = ++nextTimerId;
           pendingTimers.set(id, { callback, timeoutMs: timeoutMs ?? 0 });
@@ -5868,5 +5880,78 @@ describe("stream first-token timing", () => {
 
     assertEquals(typeof attributes["stream.time_to_first_chunk_ms"], "number");
     assertEquals(attributes["gen_ai.server.time_to_first_token"], undefined);
+  });
+});
+
+describe("operator codes for run failures without a public code", () => {
+  let capture: OperatorFailureCapture | undefined;
+  afterEach(() => capture?.restore());
+
+  function callerRunErrors(event: Record<string, unknown>) {
+    return mapRuntimeStreamEventToAgUiEvents(createAgUiEncoderState(), event as never)
+      .filter(({ event: type }) => type === "RunError")
+      .map(({ payload }) => {
+        // Timing stamps vary per call; the caller-visible error is everything else.
+        const { elapsedMs: _elapsedMs, emittedAt: _emittedAt, timestamp: _timestamp, ...error } =
+          payload as Record<string, unknown>;
+        return error;
+      });
+  }
+
+  it("gives an unrecognized provider failure a code that callers never see", () => {
+    capture = captureOperatorFailureCodes();
+    const privateDetail = "upstream said PRIVATE_DETAIL_TOKEN";
+    const event = resolveRuntimeExecutionErrorEvent(
+      createRuntimeProviderStreamFailure(new Error(privateDetail)),
+    );
+
+    assertEquals(event, { type: "error", error: "Provider stream failed" });
+    assertEquals(callerRunErrors(event), [{ message: "Provider stream failed" }]);
+    assertEquals(capture.codes(), ["PROVIDER_FAILURE_UNCLASSIFIED"]);
+    assertEquals(JSON.stringify(capture.logs).includes("PROVIDER_FAILURE_UNCLASSIFIED"), true);
+    assertEquals(JSON.stringify(capture).includes("PRIVATE_DETAIL_TOKEN"), false);
+  });
+
+  it("gives the fallback a code chosen from the error class, not its text", () => {
+    capture = captureOperatorFailureCodes();
+    const event = resolveRuntimeExecutionErrorEvent(new Error("NOT_A_CODE_FROM_TEXT"));
+
+    assertEquals(event, { type: "error", error: "NOT_A_CODE_FROM_TEXT" });
+    assertEquals(callerRunErrors(event), [{ message: "NOT_A_CODE_FROM_TEXT" }]);
+    assertEquals(capture.codes(), ["RUNTIME_FAILURE_UNCLASSIFIED"]);
+  });
+
+  it("gives an unconfigured tool failure its own code", () => {
+    capture = captureOperatorFailureCodes();
+    const error = new UnknownConfiguredToolsError("Unknown tools: private_tool");
+
+    const expected = { type: "error", error: "An agent tool is not configured correctly." };
+    assertEquals(resolveRuntimeExecutionErrorEvent(error), expected);
+    assertEquals(resolveRuntimeStreamErrorEvent(error), expected);
+    assertEquals(callerRunErrors(expected), [{ message: expected.error }]);
+    assertEquals(capture.codes(), ["AGENT_TOOLS_NOT_CONFIGURED", "AGENT_TOOLS_NOT_CONFIGURED"]);
+    assertEquals(JSON.stringify(capture).includes("private_tool"), false);
+  });
+
+  it("labels an unrecognized provider error part as a provider failure", async () => {
+    capture = captureOperatorFailureCodes();
+    const { events, controller, encoder } = createSSECollector();
+    const result = createMockResult([
+      { type: "error", error: new Error("Provider timeout") },
+      { type: "finish", finishReason: "error", totalUsage: null },
+    ]);
+
+    await processStream(result, createStreamState(), controller, encoder, "t");
+
+    assertEquals(events, [{ type: "error", error: "Provider timeout" }]);
+    assertEquals(capture.codes(), ["PROVIDER_FAILURE_UNCLASSIFIED"]);
+  });
+
+  it("records nothing for a failure that already carries a public code", () => {
+    capture = captureOperatorFailureCodes();
+    const event = resolveRuntimeExecutionErrorEvent(new RuntimeEmptyResponseError());
+
+    assertEquals(typeof event.code, "string");
+    assertEquals(capture.codes(), []);
   });
 });

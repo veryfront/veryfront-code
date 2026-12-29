@@ -304,36 +304,58 @@ async function getReadyManifestAsync(
     markManifestDecision("invalid_release_id");
     return null;
   }
-  const activeFetcher = fetcherRegistry.get(releaseId);
-  if (!activeFetcher) {
-    markManifestDecision("no_fetcher");
-    return null;
-  }
-
-  const best = findCachedReadyEntry(releaseId, activeFetcher.token);
-  if (best) {
-    markManifestDecision("cached_ready");
-    maybeScheduleReadyRefresh(releaseId, best);
-    return best.manifest;
-  }
-
-  const now = Date.now();
-  const plain = manifestCache.get(cacheKey(releaseId));
-  if (
-    plain &&
-    plain.ownerToken === activeFetcher.token &&
-    plain.expiresAt > now
-  ) {
-    if (options.refreshCachedNull && (plain.refreshAfter ?? plain.expiresAt) <= now) {
-      markManifestDecision("cached_null_refresh");
-      return await fetchManifest(releaseId);
+  const generation = cacheGeneration;
+  const deadline = Date.now() + MANIFEST_FETCH_TIMEOUT_MS;
+  while (generation === cacheGeneration) {
+    const activeFetcher = fetcherRegistry.get(releaseId);
+    if (!activeFetcher) {
+      markManifestDecision("no_fetcher");
+      return null;
     }
 
-    markManifestDecision("cached_null");
-    return null;
-  }
+    const best = findCachedReadyEntry(releaseId, activeFetcher.token);
+    if (best) {
+      markManifestDecision("cached_ready");
+      maybeScheduleReadyRefresh(releaseId, best);
+      return best.manifest;
+    }
 
-  return await fetchManifest(releaseId);
+    const now = Date.now();
+    const plain = manifestCache.get(cacheKey(releaseId));
+    if (
+      plain &&
+      plain.ownerToken === activeFetcher.token &&
+      plain.expiresAt > now
+    ) {
+      if (options.refreshCachedNull && (plain.refreshAfter ?? plain.expiresAt) <= now) {
+        markManifestDecision("cached_null_refresh");
+        // Continue below so owner changes share the original wait deadline.
+      } else {
+        markManifestDecision("cached_null");
+        return null;
+      }
+    }
+
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) return null;
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    let result: ReleaseAssetManifest | null;
+    try {
+      result = await Promise.race([
+        fetchManifest(releaseId),
+        new Promise<null>((resolve) => {
+          timeoutId = setTimeout(() => resolve(null), remainingMs);
+        }),
+      ]);
+    } finally {
+      if (timeoutId !== undefined) clearTimeout(timeoutId);
+    }
+    if (generation !== cacheGeneration) return null;
+    if (fetcherRegistry.get(releaseId)?.token === activeFetcher.token) return result;
+    // An adapter replaced the fetcher while this read was waiting. Read the
+    // current owner's cache or join its fetch instead of returning a false miss.
+  }
+  return null;
 }
 
 /** Await a ready manifest for rendering. */

@@ -107,6 +107,60 @@ describe("server/shared/browser-module-boundary", () => {
     }
   });
 
+  it("refuses a file that imports the server-only marker", async () => {
+    for (
+      const statement of [
+        `import "server-only";`,
+        `import "npm:server-only";`,
+        `import "server-only@0.0.1";`,
+        `export * from "server-only";`,
+      ]
+    ) {
+      assertEquals(
+        await inspectBrowserModuleBoundary(`${statement}\nexport const a = 1;`, "/p/app/a.ts"),
+        { kind: "server-marker" },
+      );
+    }
+    assertEquals(
+      await inspectBrowserModuleBoundary(`export const a = "server-only";`, "/p/app/a.ts"),
+      null,
+    );
+  });
+
+  it("keeps erased marker imports and exports browser-safe", async () => {
+    for (
+      const statement of [
+        'import type {} from "server-only";',
+        'import type { T } from "server-only";',
+        'export type { T } from "server-only";',
+        'export type * from "server-only";',
+        'import { type T } from "server-only";',
+        'export { type T } from "server-only";',
+      ]
+    ) {
+      assertEquals(
+        await inspectBrowserModuleBoundary(`${statement} export default "VIEW";`, "/p/view.ts"),
+        null,
+        statement,
+      );
+    }
+    for (
+      const statement of [
+        'import "server-only";',
+        'import {} from "server-only";',
+        'export {} from "server-only";',
+        'import { type T, value } from "server-only";',
+        'export { type T, value } from "server-only";',
+      ]
+    ) {
+      assertEquals(
+        await inspectBrowserModuleBoundary(`${statement} export default "VIEW";`, "/p/view.ts"),
+        { kind: "server-marker" },
+        statement,
+      );
+    }
+  });
+
   it("ignores directive-like text outside a function directive prologue", async () => {
     const sources = [
       `export function save() { /* "use server" */ return true; }`,

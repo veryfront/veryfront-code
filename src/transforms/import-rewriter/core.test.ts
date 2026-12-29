@@ -561,6 +561,28 @@ describe("route import Adapter", () => {
     );
   });
 
+  it("prepares exact npm entrypoints without collecting imports inside strings", async () => {
+    const packages = new Set<string>();
+    const code = [
+      'import client from "pkg/client";',
+      'export { default as mapped } from "npm:@scope/mapped@2/client";',
+      'const lazy = import("npm:lazy@3/subpath");',
+      `const text = 'import("npm:unselected@1")';`,
+    ].join("\n");
+    await rewriteDenoNpmDependencyImportsForRoute(
+      code,
+      "/srv/app",
+      { readTextFile: () => Promise.reject(new Error("not installed")) },
+      new Map([["pkg", "1"]]),
+      packages,
+    );
+    assertEquals([...packages].sort(), [
+      "npm:@scope/mapped@2/client",
+      "npm:lazy@3/subpath",
+      "npm:pkg@1/client",
+    ]);
+  });
+
   it("preserves Deno npm installed-version fallback to the declared range", async () => {
     const fs = createFileSystem();
     const projectDir = await Deno.makeTempDir({ prefix: "vf-route-adapter-" });

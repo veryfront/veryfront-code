@@ -7264,7 +7264,7 @@ describe("agent stream handler application-error reporting", () => {
   // A branch edit landing while agents are discovered is expected on a mutable
   // source. The 503 is correct (the control plane retries the run on the next
   // generation), but it is not a framework fault and must not page as one.
-  it("reports a branch source change during discovery as a tagged warning", async () => {
+  it("logs a branch source change during discovery without reporting an exception", async () => {
     const entries: LogEntry[] = [];
     const previousLogLevel = Deno.env.get("LOG_LEVEL");
     const { captures, restore } = stubApplicationErrorReporter();
@@ -7313,12 +7313,7 @@ describe("agent stream handler application-error reporting", () => {
       assertEquals(result.response.status, 503);
       assertEquals(result.response.headers.get("x-veryfront-runtime-id"), null);
 
-      assertEquals(captures.length, 1);
-      const captured = captures[0];
-      assertExists(captured);
-      assertEquals(captured.context.boundary, "agent.stream.request");
-      assertEquals(captured.context.level, "warning");
-      assertEquals(captured.context.errorClass, "source-snapshot-changed");
+      assertEquals(captures, []);
 
       const logged = entries.filter(
         (entry) => entry.message === "Internal agent stream request failed",

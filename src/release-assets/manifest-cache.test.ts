@@ -10,6 +10,7 @@ import {
   getReadyManifestForRenderAsync,
   registerManifestFetcherForRelease,
 } from "./manifest-cache.ts";
+import { FakeTime } from "#std/testing/time";
 import type { ReleaseAssetManifest } from "./manifest-schema.ts";
 import { RELEASE_ASSET_MANIFEST_SCHEMA_VERSION } from "./constants.ts";
 
@@ -223,6 +224,110 @@ describe("release asset manifest fetcher ownership", () => {
     assertEquals((await newerRead)?.manifestVersion, 2);
     await olderRead;
     assertEquals((await getReadyManifestForRenderAsync("release-1"))?.manifestVersion, 2);
+  });
+
+  it("hands parallel cold reads to the replacement fetcher", async () => {
+    const started = Promise.withResolvers<void>();
+    const oldResult = Promise.withResolvers<ReturnType<typeof readyManifestResponse>>();
+    let oldSignal: AbortSignal | undefined;
+    registerManifestFetcherForRelease("release-1", (_id, { signal }) => {
+      oldSignal = signal;
+      started.resolve();
+      return oldResult.promise;
+    });
+    const reads = Array.from(
+      { length: 60 },
+      (_, i) =>
+        i % 2 === 0
+          ? getReadyManifestForBrowserModuleAdmission("release-1")
+          : getReadyManifestForRenderAsync("release-1"),
+    );
+    await started.promise;
+
+    let replacementCalls = 0;
+    registerManifestFetcherForRelease("release-1", () => {
+      replacementCalls++;
+      return Promise.resolve(readyManifestResponse("release-1", 2));
+    });
+    reads.push(getReadyManifestForBrowserModuleAdmission("release-1"));
+    assertEquals(oldSignal?.aborted, true);
+    const results = await Promise.all(reads);
+    assertEquals(results.map((value) => value?.manifestVersion), Array(61).fill(2));
+    assertEquals(replacementCalls, 1);
+
+    oldResult.resolve(readyManifestResponse("release-1", 1));
+    assertEquals((await getReadyManifestForRenderAsync("release-1"))?.manifestVersion, 2);
+  });
+
+  it("keeps one deadline across successive owner handoffs", async () => {
+    using time = new FakeTime();
+    const firstStarted = Promise.withResolvers<void>();
+    const secondStarted = Promise.withResolvers<void>();
+    const thirdStarted = Promise.withResolvers<void>();
+    registerManifestFetcherForRelease("release-1", () => {
+      firstStarted.resolve();
+      return new Promise(() => undefined);
+    });
+    const pending = getReadyManifestForBrowserModuleAdmission("release-1");
+    await firstStarted.promise;
+    await time.tickAsync(4_000);
+    registerManifestFetcherForRelease("release-1", () => {
+      secondStarted.resolve();
+      return new Promise(() => undefined);
+    });
+    await secondStarted.promise;
+    await time.tickAsync(4_000);
+    registerManifestFetcherForRelease("release-1", () => {
+      thirdStarted.resolve();
+      return new Promise(() => undefined);
+    });
+    await thirdStarted.promise;
+    let settled = false;
+    void pending.then(() => {
+      settled = true;
+    });
+    await time.tickAsync(1_999);
+    assertEquals(settled, false);
+    await time.tickAsync(1);
+    await time.tickAsync(0);
+    assertEquals(settled, true);
+    assertEquals(await pending, null);
+    // The shared successor fetch has its own consumers and lifetime.
+    clearReleaseAssetManifestCache();
+  });
+
+  it("returns null when the replacement registration is removed", async () => {
+    const started = Promise.withResolvers<void>();
+    const cleanup = registerManifestFetcherForRelease("release-1", () => {
+      started.resolve();
+      return new Promise(() => undefined);
+    });
+    const pending = getReadyManifestForBrowserModuleAdmission("release-1");
+    await started.promise;
+    cleanup();
+    assertEquals(await pending, null);
+  });
+
+  it("keeps replacement reads closed when the new manifest is unavailable", async () => {
+    registerManifestFetcherForRelease("release-1", () => new Promise(() => undefined));
+    const pending = getReadyManifestForBrowserModuleAdmission("release-1");
+    registerManifestFetcherForRelease("release-1", () => Promise.resolve(null));
+    assertEquals(await pending, null);
+  });
+
+  it("does not follow a replacement across a cache clear", async () => {
+    registerManifestFetcherForRelease("release-1", () => new Promise(() => undefined));
+    const pending = getReadyManifestForBrowserModuleAdmission("release-1");
+    clearCachedReleaseAssetManifests();
+    registerManifestFetcherForRelease(
+      "release-1",
+      () => Promise.resolve(readyManifestResponse("release-1", 2)),
+    );
+    assertEquals(await pending, null);
+    assertEquals(
+      (await getReadyManifestForBrowserModuleAdmission("release-1"))?.manifestVersion,
+      2,
+    );
   });
 
   it("aborts a pending fetch when its cache generation is cleared", async () => {
