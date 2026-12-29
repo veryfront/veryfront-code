@@ -188,6 +188,17 @@ and then the `source` outcome. The build server also logs the reason.
 The staging and production ramp is tracked separately in
 veryfront/veryfront-issue-inbox#5798.
 
+## JSON module rollout
+
+Manifest v2 readers accept `.json` source keys for JavaScript assets. This
+reader support does not cause builders to publish additional files.
+
+Deploy reader support to all serving runtimes before enabling builders to
+emit JSON module entries. The API manifest schema already accepts these keys.
+After a JSON-bearing release exists, keep reader support when rolling back:
+reverting only builder emission is safe, but an older reader rejects the
+entire manifest. Existing releases without JSON entries remain compatible.
+
 ## Manifest limits
 
 `RELEASE_ASSET_MANIFEST_LIMITS` is the single producer-and-consumer source for
