@@ -170,9 +170,11 @@ export async function preserveBrowserComputedImports(
     const resolvePart = (part: string[]) => {
       if (part.length === 1) return [{ specifier: part[0], path: part[0] }];
       if (!/^\.\.?\//.test(part[0] ?? "")) return [];
-      // A suffix-free import may refer to a script beside unrelated assets.
-      // Retain runtime module serving instead of bundling every file there.
-      if (!commonJS && !attributes && part.at(-1) === "") return [];
+      // An open-ended suffix-free import (`./widgets/${name}`) may refer to a
+      // script beside unrelated assets. Retain runtime module serving instead of
+      // bundling every file there. A literal filename prefix (`./texts/pl${name}`)
+      // names its targets, so those files are bundled.
+      if (!commonJS && !attributes && part.at(-1) === "" && part.at(-2)!.endsWith("/")) return [];
       const exact = commonJS || !!attributes || !/\.(?:[cm]?[jt]sx?)$/.test(part.at(-1)!);
       return resolvePattern!(part, exact);
     };
