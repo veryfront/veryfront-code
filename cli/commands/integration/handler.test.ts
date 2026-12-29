@@ -934,7 +934,7 @@ describe("integration discovery output", () => {
         label: "no matching writes",
         flags: { kind: "write", search: "user" },
         expectedTools: [],
-        rows: ["No tools found."],
+        rows: ["No tools match --search user --kind write."],
       },
     ];
     for (const { label, flags, expectedTools, rows } of catalogCases) {
@@ -1282,7 +1282,10 @@ describe("integration tools kind filter", () => {
                   2,
                 ),
               ]
-              : ["No tools found.", "Excluded 1 tool with unknown read/write classification."],
+              : [
+                `No tools match --kind ${kind}.`,
+                "Excluded 1 tool with unknown read/write classification.",
+              ],
           );
         } finally {
           console.log = prior;

@@ -3,6 +3,8 @@ import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { parseCliArgs } from "#cli/shared/args";
 import { INTEGRATION_SUBCOMMANDS, parseIntegrationArgs } from "./command.ts";
+import type { IntegrationClient } from "veryfront/integrations";
+import { setJsonMode } from "../../shared/json-output.ts";
 import { handleIntegrationCommand } from "./handler.ts";
 
 describe("integration list category filter", () => {
@@ -41,5 +43,81 @@ describe("integration list category filter", () => {
         "--category is not supported by this integration operation",
       );
     });
+  }
+});
+
+describe("integration empty listing output", () => {
+  const cases = [
+    { command: "list", flags: [], message: "No integrations found." },
+    { command: "list", flags: ["--search", "zzz"], message: "No integrations match --search zzz." },
+    {
+      command: "list",
+      flags: ["--category", "zzz"],
+      message: "No integrations match --category zzz.",
+    },
+    {
+      command: "list",
+      flags: ["--search", "zzz", "--category", "zzz"],
+      message: "No integrations match --search zzz --category zzz.",
+    },
+    { command: "tools", flags: [], message: "No tools found." },
+    { command: "tools", flags: ["--search", "zzz"], message: "No tools match --search zzz." },
+    { command: "tools", flags: ["--kind", "write"], message: "No tools match --kind write." },
+    { command: "tools", flags: ["--kind", "read"], message: "No tools match --kind read." },
+    {
+      command: "tools",
+      flags: ["--search", "zzz", "--kind", "write"],
+      message: "No tools match --search zzz --kind write.",
+    },
+    {
+      command: "list",
+      flags: ["--search", "two\nwords"],
+      message: "No integrations match --search two words.",
+    },
+  ];
+  for (const { command, flags, message } of cases) {
+    for (const json of [false, true]) {
+      it(`renders ${command} ${flags.join(" ")} (json=${json})`, async () => {
+        const output: string[] = [];
+        const prior = console.log;
+        console.log = (value) => output.push(String(value));
+        setJsonMode(json);
+        try {
+          await handleIntegrationCommand(
+            parseCliArgs([
+              "integration",
+              command,
+              ...(command === "tools" ? ["github"] : []),
+              ...flags,
+            ]),
+            {
+              resolveConfig: () =>
+                Promise.resolve({
+                  apiUrl: "https://api.example.test",
+                  apiToken: "synthetic-token",
+                  projectSlug: "example",
+                }),
+              createClient: () =>
+                Promise.resolve({
+                  listIntegrations: async function* () {},
+                  listTools: async function* () {},
+                  getIntegration: () => Promise.resolve({ tools: [] }),
+                } as unknown as IntegrationClient),
+              registerSignals: () => () => {},
+            },
+          );
+          const data = command === "list" ? { integrations: [] } : { tools: [] };
+          assertEquals(
+            output,
+            json
+              ? [JSON.stringify({ success: true, command: "integration", data }, null, 2)]
+              : [message],
+          );
+        } finally {
+          console.log = prior;
+          setJsonMode(false);
+        }
+      });
+    }
   }
 });
