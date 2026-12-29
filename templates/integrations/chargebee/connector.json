@@ -461,7 +461,7 @@
           "site": {
             "type": "string",
             "in": "path",
-            "description": "Chargebee site name (subdomain), e.g. acme or acme-test — same value as CHARGEBEE_SITE",
+            "description": "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
             "required": true
           },
           "customerId": {
@@ -486,7 +486,7 @@
           "site": {
             "type": "string",
             "in": "path",
-            "description": "Chargebee site name (subdomain), e.g. acme or acme-test — same value as CHARGEBEE_SITE",
+            "description": "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
             "required": true
           },
           "itemId": {
@@ -511,7 +511,7 @@
           "site": {
             "type": "string",
             "in": "path",
-            "description": "Chargebee site name (subdomain), e.g. acme or acme-test — same value as CHARGEBEE_SITE",
+            "description": "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
             "required": true
           },
           "itemFamilyId": {
@@ -536,7 +536,7 @@
           "site": {
             "type": "string",
             "in": "path",
-            "description": "Chargebee site name (subdomain), e.g. acme or acme-test — same value as CHARGEBEE_SITE",
+            "description": "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
             "required": true
           },
           "itemPriceId": {
@@ -561,7 +561,7 @@
           "site": {
             "type": "string",
             "in": "path",
-            "description": "Chargebee site name (subdomain), e.g. acme or acme-test — same value as CHARGEBEE_SITE",
+            "description": "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
             "required": true
           },
           "couponId": {
@@ -586,7 +586,7 @@
           "site": {
             "type": "string",
             "in": "path",
-            "description": "Chargebee site name (subdomain), e.g. acme or acme-test — same value as CHARGEBEE_SITE",
+            "description": "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
             "required": true
           },
           "creditNoteId": {
@@ -611,7 +611,7 @@
           "site": {
             "type": "string",
             "in": "path",
-            "description": "Chargebee site name (subdomain), e.g. acme or acme-test — same value as CHARGEBEE_SITE",
+            "description": "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
             "required": true
           },
           "eventId": {
@@ -636,7 +636,7 @@
           "site": {
             "type": "string",
             "in": "path",
-            "description": "Chargebee site name (subdomain), e.g. acme or acme-test — same value as CHARGEBEE_SITE",
+            "description": "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
             "required": true
           },
           "limit": {
@@ -666,7 +666,7 @@
           "site": {
             "type": "string",
             "in": "path",
-            "description": "Chargebee site name (subdomain), e.g. acme or acme-test — same value as CHARGEBEE_SITE",
+            "description": "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
             "required": true
           },
           "limit": {
@@ -696,7 +696,7 @@
           "site": {
             "type": "string",
             "in": "path",
-            "description": "Chargebee site name (subdomain), e.g. acme or acme-test — same value as CHARGEBEE_SITE",
+            "description": "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
             "required": true
           },
           "limit": {
@@ -726,7 +726,7 @@
           "site": {
             "type": "string",
             "in": "path",
-            "description": "Chargebee site name (subdomain), e.g. acme or acme-test — same value as CHARGEBEE_SITE",
+            "description": "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
             "required": true
           },
           "limit": {
@@ -756,7 +756,7 @@
           "site": {
             "type": "string",
             "in": "path",
-            "description": "Chargebee site name (subdomain), e.g. acme or acme-test — same value as CHARGEBEE_SITE",
+            "description": "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
             "required": true
           },
           "entity_type": {
@@ -796,7 +796,7 @@
           "site": {
             "type": "string",
             "in": "path",
-            "description": "Chargebee site name (subdomain), e.g. acme or acme-test — same value as CHARGEBEE_SITE",
+            "description": "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
             "required": true
           },
           "limit": {
@@ -826,7 +826,7 @@
           "site": {
             "type": "string",
             "in": "path",
-            "description": "Chargebee site name (subdomain), e.g. acme or acme-test — same value as CHARGEBEE_SITE",
+            "description": "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
             "required": true
           },
           "customer_id[is]": {

@@ -14214,7 +14214,7 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "path",
             "description":
-              "Chargebee site name (subdomain), e.g. acme or acme-test — same value as CHARGEBEE_SITE",
+              "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
             "required": true,
           },
           "customerId": {
@@ -14239,7 +14239,7 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "path",
             "description":
-              "Chargebee site name (subdomain), e.g. acme or acme-test — same value as CHARGEBEE_SITE",
+              "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
             "required": true,
           },
           "itemId": {
@@ -14264,7 +14264,7 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "path",
             "description":
-              "Chargebee site name (subdomain), e.g. acme or acme-test — same value as CHARGEBEE_SITE",
+              "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
             "required": true,
           },
           "itemFamilyId": {
@@ -14289,7 +14289,7 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "path",
             "description":
-              "Chargebee site name (subdomain), e.g. acme or acme-test — same value as CHARGEBEE_SITE",
+              "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
             "required": true,
           },
           "itemPriceId": {
@@ -14314,7 +14314,7 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "path",
             "description":
-              "Chargebee site name (subdomain), e.g. acme or acme-test — same value as CHARGEBEE_SITE",
+              "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
             "required": true,
           },
           "couponId": {
@@ -14339,7 +14339,7 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "path",
             "description":
-              "Chargebee site name (subdomain), e.g. acme or acme-test — same value as CHARGEBEE_SITE",
+              "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
             "required": true,
           },
           "creditNoteId": {
@@ -14364,7 +14364,7 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "path",
             "description":
-              "Chargebee site name (subdomain), e.g. acme or acme-test — same value as CHARGEBEE_SITE",
+              "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
             "required": true,
           },
           "eventId": {
@@ -14389,7 +14389,7 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "path",
             "description":
-              "Chargebee site name (subdomain), e.g. acme or acme-test — same value as CHARGEBEE_SITE",
+              "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
             "required": true,
           },
           "limit": {
@@ -14419,7 +14419,7 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "path",
             "description":
-              "Chargebee site name (subdomain), e.g. acme or acme-test — same value as CHARGEBEE_SITE",
+              "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
             "required": true,
           },
           "limit": {
@@ -14449,7 +14449,7 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "path",
             "description":
-              "Chargebee site name (subdomain), e.g. acme or acme-test — same value as CHARGEBEE_SITE",
+              "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
             "required": true,
           },
           "limit": {
@@ -14479,7 +14479,7 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "path",
             "description":
-              "Chargebee site name (subdomain), e.g. acme or acme-test — same value as CHARGEBEE_SITE",
+              "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
             "required": true,
           },
           "limit": {
@@ -14509,7 +14509,7 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "path",
             "description":
-              "Chargebee site name (subdomain), e.g. acme or acme-test — same value as CHARGEBEE_SITE",
+              "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
             "required": true,
           },
           "entity_type": {
@@ -14550,7 +14550,7 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "path",
             "description":
-              "Chargebee site name (subdomain), e.g. acme or acme-test — same value as CHARGEBEE_SITE",
+              "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
             "required": true,
           },
           "limit": {
@@ -14580,7 +14580,7 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "path",
             "description":
-              "Chargebee site name (subdomain), e.g. acme or acme-test — same value as CHARGEBEE_SITE",
+              "Chargebee site name (subdomain), e.g. acme or acme-test, same value as CHARGEBEE_SITE",
             "required": true,
           },
           "customer_id[is]": {
