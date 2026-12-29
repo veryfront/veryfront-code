@@ -68,17 +68,29 @@ function toolListingMarker(requiresWrite: unknown): string | undefined {
   return undefined;
 }
 
-async function toolListingMarkers(
+function catalogSummary(description: unknown): string {
+  return typeof description === "string" ? line(description) : "";
+}
+
+interface ToolListingMetadata {
+  markers: Map<string, string>;
+  summaries: Map<string, string>;
+}
+
+async function toolListingMetadata(
   client: Awaited<ReturnType<typeof createIntegrationClient>>,
   target: string,
-): Promise<Map<string, string>> {
+): Promise<ToolListingMetadata> {
   const markers = new Map<string, string>();
+  const summaries = new Map<string, string>();
   let catalog: IntegrationDetails;
   try {
     catalog = await client.getIntegration(target);
   } catch (error) {
     // Registered MCP servers are discoverable without a catalog entry.
-    if (error instanceof IntegrationApiError && error.httpStatus === 404) return markers;
+    if (error instanceof IntegrationApiError && error.httpStatus === 404) {
+      return { markers, summaries };
+    }
     throw error;
   }
   for (const tool of Array.isArray(catalog.tools) ? catalog.tools : []) {
@@ -87,8 +99,10 @@ async function toolListingMarkers(
     const name = catalogToolName(target, tool.id);
     const marker = toolListingMarker(tool.requires_write);
     if (marker !== undefined) markers.set(name, marker);
+    const summary = catalogSummary(tool.description);
+    if (summary) summaries.set(name, summary);
   }
-  return markers;
+  return { markers, summaries };
 }
 
 function outputConnections(
@@ -139,8 +153,7 @@ function requiredArgumentsHint(schema: unknown): string {
 }
 
 function formatListingRow(name: string, description: string, suffix: string): string {
-  const text = line(description);
-  return (text ? `${name} - ${text}` : name) + suffix;
+  return (description ? `${name} - ${description}` : name) + suffix;
 }
 
 function catalogListingRows(target: string, tools: Record<string, unknown>[]): string[] {
@@ -149,7 +162,7 @@ function catalogListingRows(target: string, tools: Record<string, unknown>[]): s
     if (typeof tool.id === "string" && tool.id.trim()) name = catalogToolName(target, tool.id);
     const displayName = line(name);
     if (!displayName) return [];
-    const description = typeof tool.description === "string" ? tool.description : "";
+    const description = catalogSummary(tool.description);
     const marker = toolListingMarker(tool.requires_write) ?? " [unknown]";
     return [
       formatListingRow(displayName, description, requiredArgumentsHint(tool.input_schema) + marker),
@@ -391,19 +404,20 @@ export async function handleIntegrationCommand(
       }
       return;
     }
-    let filteredMarkers: Map<string, string> | undefined;
+    const toolListing = options.subcommand === "tools"
+      ? result as { tools: IntegrationClientTool[] }
+      : undefined;
+    const metadata = toolListing?.tools.length && (options.kind || !isJsonMode())
+      ? await toolListingMetadata(client, requireIntegrationTarget(options))
+      : undefined;
     let unclassifiedCount = 0;
-    if (options.subcommand === "tools" && options.kind) {
-      const listing = result as { tools: { name: string; description: string }[] };
-      const markers = listing.tools.length > 0
-        ? await toolListingMarkers(client, requireIntegrationTarget(options))
-        : new Map<string, string>();
-      filteredMarkers = markers;
+    if (toolListing && options.kind && metadata) {
+      const { markers } = metadata;
       const selectedMarker = options.kind === "write" ? " [write]" : "";
-      unclassifiedCount = listing.tools.filter((tool) => !markers.has(tool.name)).length;
+      unclassifiedCount = toolListing.tools.filter((tool) => !markers.has(tool.name)).length;
       result = {
-        ...listing,
-        tools: listing.tools.filter((tool) => markers.get(tool.name) === selectedMarker),
+        ...toolListing,
+        tools: toolListing.tools.filter((tool) => markers.get(tool.name) === selectedMarker),
       };
     }
     if (isJsonMode()) await outputJson(createSuccessEnvelope("integration", result));
@@ -480,17 +494,15 @@ export async function handleIntegrationCommand(
           }
         }
       }
-      const markers = options.subcommand === "tools" && rows.length > 0
-        ? filteredMarkers ?? await toolListingMarkers(client, requireIntegrationTarget(options))
-        : new Map<string, string>();
       for (const row of rows) {
         const category = options.subcommand === "list" && typeof row.category === "string"
           ? line(row.category)
           : "";
         const name = line(row.name) + (category ? ` (${category})` : "");
-        const marker = options.subcommand === "tools" ? markers.get(row.name) ?? " [unknown]" : "";
+        const marker = metadata ? metadata.markers.get(row.name) ?? " [unknown]" : "";
         const hint = options.subcommand === "tools" ? requiredArgumentsHint(row.inputSchema) : "";
-        console.log(formatListingRow(name, row.description, hint + marker));
+        const description = metadata?.summaries.get(row.name) ?? line(row.description);
+        console.log(formatListingRow(name, description, hint + marker));
       }
       if (unclassifiedCount > 0) {
         const noun = unclassifiedCount === 1 ? "tool" : "tools";

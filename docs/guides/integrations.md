@@ -156,8 +156,9 @@ veryfront integration list --search gmail --project "$VERYFRONT_PROJECT" --json
 veryfront integration tools gmail --project "$VERYFRONT_PROJECT" --json
 ```
 
-Without `--json`, `integration tools` prints one line per tool. Each line lists any
-required argument names, including catalog tools shown before you connect. If you see
+Without `--json`, `integration tools` prints one line per tool before and after you
+connect. Each line shows the catalog summary and any required argument names.
+If the catalog has no summary, the CLI uses the tool's own description. If you see
 `(requires labelId)`, include `labelId` in the JSON object you pass to
 `integration call` with `--args`. Use `--json` for the full input schema.
 
