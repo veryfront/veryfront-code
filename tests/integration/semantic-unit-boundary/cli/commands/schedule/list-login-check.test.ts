@@ -319,6 +319,54 @@ describe("schedule and webhook listings skip the linked-login check", () => {
       ]);
     });
 
+    it(`${command} shows timezone warnings and preserves nullable warnings in JSON`, async () => {
+      const dir = await linkedProject(["invalid", "missing", "supported", "unsupported"]);
+      const invalid = { ...stored("invalid", "active"), timezone_warning: 123 };
+      const missing = stored("missing", "active");
+      const supported = { ...stored("supported", "active"), timezone_warning: null };
+      const unsupported = {
+        ...stored("unsupported", "active"),
+        timezone_warning: "Unsupported timezone.\nUse an IANA timezone.",
+        health_status: { state: "healthy" },
+        next_run_at: null,
+      };
+      installMockFetch(
+        (() =>
+          Promise.resolve(Response.json({
+            data: [invalid, missing, supported, unsupported],
+            page_info: { next: null },
+          }))) as typeof fetch,
+      );
+
+      const lines: string[] = [];
+      cliLogger.info = (line) => lines.push(String(line));
+      await list(dir);
+      assertEquals(lines, [
+        "invalid -> task:digest (0 8 * * *) [stored: active]",
+        "missing -> task:digest (0 8 * * *) [stored: active]",
+        "supported -> task:digest (0 8 * * *) [stored: active]",
+        "unsupported -> task:digest (0 8 * * *) [stored: active, health: healthy, next run: none, timezone warning: Unsupported timezone. Use an IANA timezone.]",
+      ]);
+
+      const output: string[] = [];
+      setJsonMode(true);
+      console.log = (line) => output.push(line);
+      await list(dir);
+      const { data } = JSON.parse(output[0]!);
+      assertEquals(data.items.map((item: { storedSchedule: unknown }) => item.storedSchedule), [
+        { id: invalid.id, status: "active" },
+        { id: missing.id, status: "active" },
+        { id: supported.id, status: "active", timezone_warning: null },
+        {
+          id: unsupported.id,
+          status: "active",
+          health_status: unsupported.health_status,
+          next_run_at: null,
+          timezone_warning: unsupported.timezone_warning,
+        },
+      ]);
+    });
+
     for (const health_status of [null, { state: "degraded" }, "invalid", { last_run_at: 123 }]) {
       it(`${command} keeps stored status when optional health is ${JSON.stringify(health_status)}`, async () => {
         const dir = await linkedProject(["daily", "weekly"]);

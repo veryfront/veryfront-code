@@ -21,6 +21,7 @@ export const schedulesHelp: CommandHelp = {
     'Each line also shows the next fire time in UTC when available, or "none" if Cloud reports none.',
     "In JSON, storedSchedule includes next_run_at when available; it is null for a paused, deleting or completed schedule, when the run limit is reached, or when no next fire can be calculated.",
     "Listings show the system pause reason when Veryfront reports one. In JSON, storedSchedule.paused_reason is null or omitted when no reason is available.",
+    "Listings show the timezone warning when Veryfront reports one. In JSON, storedSchedule.timezone_warning is null for a supported timezone and omitted when unavailable.",
     "The CLI returns null for storedSchedule if no match exists and omits it if the lookup is unavailable.",
   ],
   examples: [

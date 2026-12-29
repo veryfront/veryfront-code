@@ -20,6 +20,7 @@ const getStoredPage = defineSchema((v) =>
       health_status: v.unknown().optional(),
       next_run_at: v.unknown().optional(),
       paused_reason: v.unknown().optional(),
+      timezone_warning: v.unknown().optional(),
       definition_source: v.enum(["manual", "source"] as const),
       source_trigger_id: v.string().nullable(),
       runtime_target_kind: v.enum(["main_branch", "environment", "preview_branch"] as const),
@@ -42,6 +43,7 @@ type StoredSchedule = Pick<StoredPage["data"][number], "id" | "status"> & {
   health_status?: InferSchema<ReturnType<typeof getStoredHealth>>;
   next_run_at?: string | null;
   paused_reason?: string | null;
+  timezone_warning?: string | null;
 };
 type ListedSchedule = ScheduleDefinition & { storedSchedule?: StoredSchedule | null };
 
@@ -76,12 +78,14 @@ function indexSourceSchedules(
       const health = getStoredHealth().safeParse(row.health_status);
       const nextRunAt = getNullableString().safeParse(row.next_run_at);
       const pausedReason = getNullableString().safeParse(row.paused_reason);
+      const timezoneWarning = getNullableString().safeParse(row.timezone_warning);
       stored.set(id, {
         id: row.id,
         status: row.status,
         ...(health.success ? { health_status: health.data } : {}),
         ...(nextRunAt.success ? { next_run_at: nextRunAt.data } : {}),
         ...(pausedReason.success ? { paused_reason: pausedReason.data } : {}),
+        ...(timezoneWarning.success ? { timezone_warning: timezoneWarning.data } : {}),
       });
     }
   }
@@ -131,7 +135,10 @@ function formatSchedule(schedule: ListedSchedule): string {
   const paused = typeof stored.paused_reason === "string"
     ? `, paused: ${sanitizeLogText(stored.paused_reason)}`
     : "";
-  return `${local} [stored: ${stored.status}${health}${lastRun}${nextRun}${paused}]`;
+  const timezoneWarning = typeof stored.timezone_warning === "string"
+    ? `, timezone warning: ${sanitizeLogText(stored.timezone_warning)}`
+    : "";
+  return `${local} [stored: ${stored.status}${health}${lastRun}${nextRun}${paused}${timezoneWarning}]`;
 }
 
 export async function handleSchedulesCommand(
