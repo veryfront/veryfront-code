@@ -1,11 +1,12 @@
 import { assert } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import { waitForIntegrationBatch } from "../../../../../scripts/test/run-deno-suite.ts";
 
 describe("integration batch shutdown", () => {
   for (const partialOutput of [false, true]) {
     it(`reports a failed render before a blocked step (partial output: ${partialOutput})`, async () => {
-      const root = await Deno.makeTempDir();
+      const root = await makeTempDir();
       try {
         await Deno.writeTextFile(
           root + "/render.test.ts",
