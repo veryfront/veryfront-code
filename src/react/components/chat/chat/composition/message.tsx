@@ -728,17 +728,24 @@ export interface MessageProps extends Omit<MessageRootProps, "children"> {
   children?: React.ReactNode;
   /** Handle a source selection in the default `Message.Sources` anatomy. */
   onSourceClick?: (source: Source, index: number) => void;
+  /**
+   * The turn's working status ("Thinking...", "Still working..."), drawn under
+   * the content and above the action row in the default anatomy, so the first
+   * step lands where the status was.
+   */
+  status?: React.ReactNode;
 }
 
 /** The default anatomy rendered when `<Message>` gets no children. */
 function MessageDefault(
-  { onSourceClick }: Pick<MessageProps, "onSourceClick">,
+  { onSourceClick, status }: Pick<MessageProps, "onSourceClick" | "status">,
 ): React.ReactElement {
   return (
     <>
       <MessageHeader />
       <MessageContent />
       <MessageSources onSourceClick={onSourceClick} />
+      {status}
       <div className="mt-1 flex h-6 items-center gap-0.5">
         <MessageActionsWrapper />
         <MessageTokens />
@@ -748,11 +755,11 @@ function MessageDefault(
 }
 
 function MessageComponent(
-  { children, onSourceClick, ref, ...root }: MessageProps,
+  { children, onSourceClick, status, ref, ...root }: MessageProps,
 ): React.ReactElement {
   return (
     <MessageRoot ref={ref} {...root}>
-      {children ?? <MessageDefault onSourceClick={onSourceClick} />}
+      {children ?? <MessageDefault onSourceClick={onSourceClick} status={status} />}
     </MessageRoot>
   );
 }

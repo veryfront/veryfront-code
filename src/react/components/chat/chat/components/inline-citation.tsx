@@ -304,7 +304,7 @@ function InlineCitationCardBody(): React.ReactElement | null {
     <div
       className={cn(
         // A long passage scrolls inside the card: the card never runs off a short screen or fills a phone.
-        "flex max-h-[min(24rem,60vh,var(--floating-available-height,100vh))] flex-col rounded-lg bg-[var(--popover)] p-3.5 text-left shadow-sm",
+        "flex max-h-[min(24rem,60vh,var(--floating-available-height,100vh))] flex-col rounded-md bg-[var(--popover)] p-3.5 text-left shadow-sm",
         "group-data-[placement=sheet]/citation:max-h-[70vh]",
         "group-data-[placement=sheet]/citation:rounded-b-none group-data-[placement=sheet]/citation:rounded-t-2xl",
         "group-data-[placement=sheet]/citation:border-t group-data-[placement=sheet]/citation:border-[var(--outline-border)]",

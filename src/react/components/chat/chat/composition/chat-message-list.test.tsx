@@ -127,6 +127,17 @@ describe("ChatMessageList", () => {
     }
   });
 
+  it("says Thinking under the streaming reply's header, above its action row, as Studio does", () => {
+    const reply: ChatMessage = { id: "reply-1", role: "assistant", parts: [], metadata: {} };
+    const html = renderToString(<ChatMessageList messages={[message, reply]} isLoading />);
+
+    const row = html.indexOf('data-message-id="reply-1"');
+    const thinking = html.indexOf("Thinking...");
+    const actionRow = html.indexOf("mt-1 flex h-6", row);
+    assert(row >= 0 && thinking > row, "the status is inside the reply");
+    assert(actionRow > thinking, "the status sits above the reply's action row");
+  });
+
   it("draws no notice without an error", () => {
     const html = renderToString(<ChatMessageList messages={[message]} error={null} />);
     assert(!html.includes('role="alert"'));

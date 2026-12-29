@@ -210,8 +210,8 @@ export function SourcePill(
       {/* Hover preview */}
       {showPreview && source.snippet && (
         <div className="absolute bottom-full left-0 mb-2 z-50 w-64 pointer-events-none animate-in fade-in duration-150">
-          <div className="rounded-lg border border-[var(--outline-border)] bg-[var(--popover)] px-3 py-2 text-left shadow-md">
-            <p className="text-xs text-[var(--foreground)] line-clamp-3 leading-relaxed">
+          <div className="rounded-md bg-[var(--primary)] px-2.5 py-1 text-left">
+            <p className="text-xs font-medium text-[var(--primary-foreground)] line-clamp-3 leading-relaxed">
               {source.snippet}
             </p>
           </div>
