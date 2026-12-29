@@ -52,6 +52,7 @@ The CLI groups commands by category. Each command supports `--help` for its full
 
 | Command               | Description                                                   |
 | --------------------- | ------------------------------------------------------------- |
+| `veryfront api-keys`  | List API keys for the linked project                          |
 | `veryfront config`    | Show effective project configuration                          |
 | `veryfront demo`      | Interactive guided tour of Veryfront CLI                      |
 | `veryfront init`      | Initialize a new Veryfront project                            |

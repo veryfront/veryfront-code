@@ -518,9 +518,12 @@ function parseRunStatuses(value: unknown): string[] {
   if (value === undefined) return [];
   const values = Array.isArray(value) ? value : [value];
   const statuses = values.flatMap((entry) => String(entry).split(",").map((s) => s.trim()));
-  if (statuses.some((status) => !REMOTE_SCHEDULE_RUN_STATUSES.has(status))) {
+  const invalidStatus = statuses.find((status) => !REMOTE_SCHEDULE_RUN_STATUSES.has(status));
+  if (invalidStatus !== undefined) {
     throw INVALID_ARGUMENT.create({
-      detail: `Invalid --status. Choose from ${SCHEDULE_RUN_STATUSES.join(", ")}.`,
+      detail: `Invalid --status ${JSON.stringify(invalidStatus)}. Choose from ${
+        SCHEDULE_RUN_STATUSES.join(", ")
+      }.`,
     });
   }
   return [...new Set(statuses)];
@@ -530,7 +533,9 @@ function parseRunLimit(value: unknown): number | undefined {
   if (value === undefined) return undefined;
   const limit = typeof value === "string" || typeof value === "number" ? Number(value) : NaN;
   if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
-    throw INVALID_ARGUMENT.create({ detail: "--limit must be a whole number from 1 to 100." });
+    throw INVALID_ARGUMENT.create({
+      detail: `Invalid --limit ${JSON.stringify(String(value))}. Use a whole number from 1 to 100.`,
+    });
   }
   return limit;
 }
