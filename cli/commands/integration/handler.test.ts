@@ -786,6 +786,23 @@ describe("integration discovery output", () => {
       }
     });
   }
+  const catalogTools = [
+    {
+      id: tool.name,
+      name: "Get Current User",
+      description: tool.description,
+      requires_write: false,
+    },
+    {
+      id: "create_issue",
+      name: "Create Issue",
+      description: " Create\nissue\t ",
+      requires_write: true,
+    },
+    { id: "github__other", name: "Other", description: "" },
+    { name: "Unnamed ID", description: null, requires_write: false },
+    { description: "Missing identifier" },
+  ];
   function registerDiscoveryTests(json: boolean) {
     for (const subcommand of ["list", "tools"] as const) {
       for (const empty of [false, true]) {
@@ -890,7 +907,7 @@ describe("integration discovery output", () => {
       }
     }
     for (const kind of [undefined, "read", "write"]) {
-      it(`preserves the unconnected tools next step (json=${json}, kind=${kind})`, async () => {
+      it(`renders unconnected catalog tools and next step (json=${json}, kind=${kind})`, async () => {
         const output: string[] = [];
         const prior = console.log;
         console.log = (value) => output.push(String(value));
@@ -916,7 +933,7 @@ describe("integration discovery output", () => {
                 getIntegration: () =>
                   Promise.resolve({
                     credential_requirement: { mode: "oauth_connection" },
-                    tools: [tool],
+                    tools: catalogTools,
                   }),
               } as unknown as IntegrationClient),
             registerSignals: () => () => {},
@@ -929,15 +946,22 @@ describe("integration discovery output", () => {
                   {
                     success: true,
                     command: "integration",
-                    data: { tools: [], connected: false, catalog_tools: [tool], next_step: next },
+                    data: {
+                      tools: [],
+                      connected: false,
+                      catalog_tools: catalogTools,
+                      next_step: next,
+                    },
                   },
                   null,
                   2,
                 ),
               ]
               : [
-                "No tools found.",
-                "Catalog tools are available. Use --json to inspect catalog_tools before connecting.",
+                "github__get_current_user - Get the current user",
+                "github__create_issue - Create issue [write]",
+                "github__other [unknown]",
+                "Unnamed ID",
                 next,
               ],
           );

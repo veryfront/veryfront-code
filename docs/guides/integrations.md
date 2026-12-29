@@ -170,8 +170,10 @@ count. An empty filtered array does not prove that unclassified tools are read-o
 List tools without `--kind` to see all discovery rows, or use
 `integration get <integration> --json` to inspect catalog write flags.
 
-For an unconnected integration, `--kind` leaves `catalog_tools`, `connected`, and
-`next_step` unchanged. The filter applies only to discovered `tools`.
+For an unconnected integration, readable output lists the catalog tools with the
+same read/write markers, followed by the command to connect. The `--kind` filter
+applies only to discovered `tools` and leaves `catalog_tools`, `connected`, and
+`next_step` unchanged.
 
 Before you connect Gmail, `integration tools gmail --json` returns `tools: []` under `data`
 because the project lists only tools from connected integrations. Look for
