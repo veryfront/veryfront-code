@@ -499,6 +499,34 @@ describe("tools for an unconnected integration", () => {
     assertEquals(result.catalog_tools, [catalogTools[1]]);
   });
 
+  for (const kind of ["read", "write"] as const) {
+    for (const search of [undefined, "slack__", "send"]) {
+      it(`filters unconnected catalog tools by ${kind} and search ${search}`, async () => {
+        const client = {
+          listTools: none,
+          listConnections: none,
+          getIntegration: () =>
+            Promise.resolve({
+              credential_requirement: { mode: "oauth_connection" },
+              tools: [
+                ...catalogTools,
+                { id: "slack__unknown" },
+                { id: "slack__null", requires_write: null },
+                { id: "slack__string", requires_write: "false" },
+              ],
+            }),
+        } as unknown as IntegrationClient;
+        const result = await runIntegrationOperation({ ...options, kind, search }, client) as {
+          catalog_tools: unknown[];
+        };
+        assertEquals(
+          result.catalog_tools,
+          search === "send" && kind === "read" ? [] : [catalogTools[kind === "read" ? 0 : 1]],
+        );
+      });
+    }
+  }
+
   it("keeps an empty list unchanged when a connection exists", async () => {
     async function* connected() {
       yield {

@@ -145,6 +145,7 @@ async function describeUnconnectedTools(
   const needle = search?.toLowerCase();
   const catalogTools = (Array.isArray(details.tools) ? details.tools : []).filter((tool) => {
     if (!tool || typeof tool !== "object" || Array.isArray(tool)) return false;
+    if (options.kind && tool.requires_write !== (options.kind === "write")) return false;
     if (!needle) return true;
     const { id, name } = tool as Record<string, unknown>;
     return [id, name].some((value) =>
