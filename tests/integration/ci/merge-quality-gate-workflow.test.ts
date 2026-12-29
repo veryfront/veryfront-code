@@ -254,6 +254,8 @@ describe("merge quality gate workflow", () => {
     assertStringIncludes(String(run.run), 'passthroughArgs: ["--frozen"]');
     assertEquals(String(run.run).includes("--no-lock"), false);
     assertStringIncludes(String(run.run), "buildTestProcessEnv(Deno.env.toObject(), profile.env)");
+    assertStringIncludes(String(run.run), 'stdout: "piped"');
+    assertStringIncludes(String(run.run), "const status = await waitForIntegrationBatch(child)");
     assertStringIncludes(String(run.run), "if (!status.success) Deno.exit(status.code)");
     const aggregate = asRecord(jobs.tests, "integration aggregate");
     assertEquals(aggregate.name, "tests (integration)");
