@@ -15,6 +15,7 @@ import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/
 import { DEFAULT_DASHBOARD_PORT, rendererLogger } from "#veryfront/utils";
 import { rewriteNpmImports } from "#veryfront/transforms/npm-import-rewrites.ts";
 import { dirname, isAbsolute, join } from "#veryfront/compat/path/index.ts";
+import { isPathContainedBy } from "#veryfront/platform/adapters/path-containment.ts";
 import { cwd } from "#veryfront/platform/compat/process.ts";
 import { createError, RENDER_ERROR, toError } from "#veryfront/errors";
 import { flattenRouteParams } from "#veryfront/routing";
@@ -182,6 +183,7 @@ async function resolveAppComponentPath(
     : APP_COMPONENT_EXTENSIONS.map((ext) => `components/app${ext}`);
   for (const path of paths) {
     const candidate = isAbsolute(path) ? path : join(projectDir, path);
+    if (!isPathContainedBy(candidate, projectDir)) continue;
     if (await adapter.fs.exists(candidate)) return candidate;
   }
   return undefined;

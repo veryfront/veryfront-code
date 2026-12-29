@@ -497,7 +497,10 @@ describe("script-page-handling helpers", () => {
 
     it("follows the app setting", async () => {
       for (
-        const [app, expected] of [[false, []], ["components/shell.tsx", ["shell.tsx"]]] as const
+        const [app, expected] of [[false, []], ["components/shell.tsx", ["shell.tsx"]], [
+          "../components/outside.tsx",
+          [],
+        ]] as const
       ) {
         const probed: string[] = [];
         await renderScriptPage(`export default "<main>App setting</main>";`, {

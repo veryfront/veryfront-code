@@ -35,8 +35,15 @@ const MAX_DEPTH = 100;
 /** How many addresses are put together for one file, and how much text in all. */
 const MAX_ADDRESSES = 10_000;
 const MAX_JOINED_LENGTH = 20_000_000;
-/** An address in code whose path ends inside the same string. */
-const WHOLE_ADDRESS = /\/_vf_modules\/[^"'`$?#\s]*[^"'`$?#\s/](?:[?#]|["'`](?!\s*(?:\+|\.)))/;
+/** The rest of an address in code whose path ends inside the same string. */
+const WHOLE_REST = /^[^"'`$?#\s]*[^"'`$?#\s/](?:[?#]|["'`](?!\s*(?:\+|\.)))/;
+
+/** Whether every address in a piece of code has a path that ends inside the same string. */
+function hasOnlyWholeAddresses(code: string): boolean {
+  const rests = code.split("/_vf_modules/").slice(1);
+  return rests.length > 0 && rests.every((rest) => WHOLE_REST.test(rest));
+}
+
 const MAX_WRAPPERS = 5;
 /** Methods such as `trim` are only run on a few short texts. */
 const MAX_METHOD_TEXTS = 100;
@@ -624,7 +631,7 @@ export class CodeValues {
       this.#skipsCalls = false;
     }
     const address = this.#inlineTexts(join, this.#listFixedParts(join, []));
-    if (WHOLE_ADDRESS.test(address)) yield address;
+    if (hasOnlyWholeAddresses(address)) yield address;
   }
 
   /** Write what a call passes into an address, once for each fixed name that it can choose. */
@@ -638,7 +645,7 @@ export class CodeValues {
     try {
       for (const address of this.#inlineChoices(join, fixed, names)) {
         // A passed folder counts only together with the whole name of a file.
-        if (WHOLE_ADDRESS.test(address)) yield address;
+        if (hasOnlyWholeAddresses(address)) yield address;
       }
     } finally {
       this.#context = outer;
@@ -708,6 +715,13 @@ export class CodeValues {
     return node.start! >= owner.start! && node.end! <= owner.end!;
   }
 
+  /** Whether a part can also be missing or have a value that the code does not write. */
+  #canBeOther(name: ASTNode): boolean {
+    const { texts, sources, canBeEmpty, picks = [] } = this.#read(name, []);
+    return canBeEmpty === true || sources.length + picks.length > 0 ||
+      [...texts].some((text) => text.includes(UNKNOWN));
+  }
+
   /** Write an address for each of the fixed names that a call can choose. */
   *#inlineChoices(
     join: ASTNode,
@@ -727,7 +741,7 @@ export class CodeValues {
     const count = Math.max(...texts.map((choice) => choice.length));
     // A name that some calls leave out does not belong to every folder.
     const canBeLeftOut = names.some((name, at) =>
-      texts[at]!.length === 1 && name && this.#read(name, []).canBeEmpty
+      texts[at]!.length === 1 && name && this.#canBeOther(name)
     );
     if (count > 1 && canBeLeftOut) return;
     for (let index = 0; index < count; index++) {
