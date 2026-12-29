@@ -182,6 +182,21 @@ function outputIntegrationDetails(details: IntegrationDetails, client: Integrati
     ).filter(Boolean);
     if (names.length) console.log(`Environment variables: ${names.join(", ")}`);
   }
+  for (
+    const [label, counts] of [
+      ["Project connections", details.project_connections],
+      ["Your connections", details.project_user_connections],
+    ] as const
+  ) {
+    if (!counts || typeof counts !== "object" || Array.isArray(counts)) continue;
+    if (
+      typeof counts.connected !== "number" || typeof counts.expired !== "number" ||
+      typeof counts.disconnected !== "number"
+    ) continue;
+    console.log(
+      `${label}: ${counts.connected} connected, ${counts.expired} expired, ${counts.disconnected} disconnected`,
+    );
+  }
   const count = Array.isArray(details.tools) ? details.tools.length : 0;
   const project = projectFlag(client.project?.slug);
   console.log(`Tools: ${count}. Run veryfront integration tools ${name}${project} to list tools.`);

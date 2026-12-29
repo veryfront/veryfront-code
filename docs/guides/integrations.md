@@ -125,6 +125,8 @@ override is needed, and other outbound requests keep their existing restrictions
 
 Use `veryfront integration get gmail --project "$VERYFRONT_PROJECT"` to read
 its description, setup step titles, environment variable names and tool count.
+When the response includes connection counts, it also prints separate project and
+user summaries with connected, expired and disconnected counts.
 Add `--json` for full catalog details, including setup instructions and tool metadata.
 
 Tool discovery works before any connection exists. The response lists each
