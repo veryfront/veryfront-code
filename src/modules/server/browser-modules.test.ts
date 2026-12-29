@@ -2712,6 +2712,8 @@ describe("browser modules", () => {
         "pages/index.tsx":
           "export default ({ n }) => <i onClick={() => import(`../components/${n}.js`)} />;",
         "Button.ts": `export {};`,
+        "rows.json": `{}`,
+        "lib/components/rows.json": `{}`,
         "db.ts": `export {};`,
         "ui/other.ts": `export {};`,
         "tools/find.ts": `import "../db"; export default 1;`,

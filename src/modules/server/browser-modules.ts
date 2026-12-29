@@ -1336,6 +1336,7 @@ class BrowserModuleCollector {
   readonly #starts = new Map<string, ReadonlySet<string>>();
   /** Files that such an import can find in another folder. */
   readonly #otherFolders: LooseFile[] = [];
+  readonly #otherFolderKeys = new Set<string>();
   #hasTakenScripts = false;
   /** Imports that name no known file, by browser file. */
   readonly #unresolved = new Map<string, Set<string>>();
@@ -1947,9 +1948,12 @@ class BrowserModuleCollector {
     // A lookup finds a name that is missing in this folder in some other folders.
     for (const stem of listModuleSourceStems(start).slice(1)) {
       for (const path of findImportable(this.#sortedPaths, stem)) {
-        if (stem === "" && path.includes("/")) continue;
+        if (!SCRIPT_FILE.test(path) || (stem === "" && path.includes("/"))) continue;
         // The browser resolves the imports of the file from the address it asked for.
         const folder = parentFolder(start + path.slice(stem.length));
+        const fileKey = `${path}\0${folder}`;
+        if (this.#otherFolderKeys.has(fileKey)) continue;
+        this.#otherFolderKeys.add(fileKey);
         this.#otherFolders.push({ path, folder });
       }
     }
