@@ -654,7 +654,15 @@ export class HTMLGenerator {
     const title = metadataTitle === DEFAULT_DOCUMENT_TITLE
       ? layoutDocument?.title || metadataTitle
       : metadataTitle;
-    const completeManagedHeadPayload = buildManagedHeadPayload(metadata, title, emissionHead);
+    const authoredViewport = layoutDocument?.head
+      .find(({ singletonKey }) => singletonKey === "meta:viewport")
+      ?.attributes.find(([name]) => name === "content")?.[1];
+    const completeManagedHeadPayload = buildManagedHeadPayload(
+      { ...metadata, viewport: metadata.viewport ?? authoredViewport },
+      title,
+      emissionHead,
+      layoutDocument?.head,
+    );
 
     // The metadata of a layout's own document goes next to the layout's tags below.
     const [shellFrontmatter, shellLayoutFrontmatter] = layoutDocument

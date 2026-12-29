@@ -111,11 +111,38 @@ describe("a layout that renders its own document", () => {
     assertStringIncludes(html, `href="/own.svg"`);
   });
 
-  it("tells the browser the title that the page shows", async () => {
-    const html = await render(page("<title>Caf&#x27;s &amp; more</title>"));
+  it("tells the browser which head the page shows", async () => {
+    const html = await render(
+      page(
+        `<title>Caf&#x27;s &amp; more</title><meta name="description" content="layout"/>` +
+          `<meta name="viewport" content="width=500"/>`,
+      ),
+      { pageBundle: { frontmatter: { description: "page" } } as never },
+    );
     const payload = html.match(/"managedHeadPayload":"([^"]+)"/)?.[1] ?? "";
-    const title = deserializeManagedHeadPayload(payload).find(({ tagName }) => tagName === "title");
-    assertEquals(title?.content, "Caf's & more");
+    const entries = Object.fromEntries(
+      deserializeManagedHeadPayload(payload).map((entry) => [
+        entry.singletonKey,
+        entry.content ?? Object.fromEntries(entry.attributes),
+      ]),
+    );
+    assertEquals(entries, {
+      title: "Caf's & more",
+      "meta:description": { name: "description", content: "page" },
+      "meta:viewport": { name: "viewport", content: "width=500" },
+    });
+  });
+
+  it("does not take a page with many entries over the limit", async () => {
+    const metas = (name: string, length: number) =>
+      Array.from({ length }, (_, index) => ({ property: `og:${name}${index}`, content: "x" }));
+    const authored = metas("a", 200)
+      .map(({ property }) => `<meta property="${property}" content="x"/>`).join("");
+    const html = await render(page(authored), {
+      pageBundle: { frontmatter: { meta: metas("b", 100) } } as never,
+    });
+    assertStringIncludes(html, "og:a199");
+    assertStringIncludes(html, "og:b99");
   });
 
   it("is left as it is when it is not one complete document", async () => {

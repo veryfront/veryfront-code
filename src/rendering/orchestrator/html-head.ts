@@ -18,6 +18,7 @@ import {
   type ManagedHeadAttribute,
   managedHeadContentHash,
   type ManagedHeadDescriptor,
+  MAX_MANAGED_HEAD_ENTRIES,
   normalizeManagedHeadString,
   scriptIdentityKeysFromRecord,
   serializeManagedHeadPayload,
@@ -429,16 +430,23 @@ export function buildCollectedHeadDescriptors(
   return descriptors;
 }
 
-/** Describe the whole head of a page for navigation in the browser. */
+/**
+ * Describe the whole head of a page for navigation in the browser. The page's
+ * metadata and `<Head>` entries replace the `authored` tags of its layout.
+ */
 export function buildManagedHeadPayload(
   metadata: HTMLMetadata,
   title: string,
   head: CollectedHead | undefined,
+  authored: readonly ManagedHeadDescriptor[] = [],
 ): string {
-  return serializeManagedHeadPayload([
+  const own = [
     ...buildStructuredManagedHeadDescriptors(metadata, title),
     ...buildCollectedHeadDescriptors(head),
-  ]);
+  ];
+  // The layout's tags must not take the page over the limit.
+  const room = Math.max(0, MAX_MANAGED_HEAD_ENTRIES - own.length);
+  return serializeManagedHeadPayload([...authored.slice(0, room), ...own]);
 }
 
 function hasPlaceholder(template: string, name: string): boolean {
@@ -477,12 +485,28 @@ export function decodeAttribute(value: string): string {
   );
 }
 
-/** Keys of an element that another element with the same key replaces. */
-function headElementKeys({ tagName, attributes }: DocumentHeadElement): readonly string[] {
-  if (tagName === "title") return ["title"];
-  const record = Object.fromEntries(
+function headElementRecord({ attributes }: DocumentHeadElement): Record<string, string> {
+  return Object.fromEntries(
     Object.entries(attributes).map(([name, value]) => [name, decodeAttribute(value)]),
   );
+}
+
+/** Describe the author's metadata and links that a page can replace. */
+export function describeAuthoredHead(
+  elements: readonly DocumentHeadElement[],
+): ManagedHeadDescriptor[] {
+  return elements
+    .filter(({ tagName }) => tagName === "meta" || tagName === "link")
+    .map((element) => descriptorFromManagedHeadRecord(element.tagName, headElementRecord(element)))
+    .filter((descriptor) => descriptor !== null)
+    .filter((descriptor) => descriptor.singletonKey !== undefined);
+}
+
+/** Keys of an element that another element with the same key replaces. */
+function headElementKeys(element: DocumentHeadElement): readonly string[] {
+  const { tagName } = element;
+  if (tagName === "title") return ["title"];
+  const record = headElementRecord(element);
   if (tagName === "script") return scriptIdentityKeysFromRecord(record);
   let key: string | undefined;
   if (tagName === "meta") key = headMetaSingletonKeyFromRecord(record);
@@ -557,13 +581,18 @@ export function applyHeadToDocument(
   }
   const replacedKeys = new Set(tags.flatMap(({ keys }) => keys));
 
+  const importMapEnd =
+    headElements.find(({ tagName, attributes }) =>
+      tagName === "script" && attributes.type?.toLowerCase() === "importmap"
+    )?.end ?? html.length;
+
   let result = "";
   let index = 0;
   for (const { element, keys } of authored) {
     const { tagName, start, end } = element;
     if (keys.some((key) => replacedKeys.has(key))) {
       const takesPosition = (tag: typeof tags[number]) =>
-        !tag.isModule && tag.keys.some((key) => keys.includes(key));
+        (!tag.isModule || importMapEnd <= start) && tag.keys.some((key) => keys.includes(key));
       result += html.slice(index, start) +
         tags.filter(takesPosition).map((tag) => tag.html).join("\n");
       tags = tags.filter((tag) => !takesPosition(tag));

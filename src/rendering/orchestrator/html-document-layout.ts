@@ -5,7 +5,8 @@ import {
   readTagAttributes,
 } from "#veryfront/html/document-structure.ts";
 import { getHostEnv } from "#veryfront/platform/compat/process.ts";
-import { decodeAttribute } from "./html-head.ts";
+import type { ManagedHeadDescriptor } from "#veryfront/html/managed-head-protocol.ts";
+import { decodeAttribute, describeAuthoredHead } from "./html-head.ts";
 
 /** Server setting: merge a document that a layout renders into the framework's document. */
 export const LAYOUT_DOCUMENTS_ENV = "VERYFRONT_LAYOUT_DOCUMENTS";
@@ -17,6 +18,8 @@ export interface LayoutDocument {
   readonly headContent: string;
   readonly bodyContent: string;
   readonly title: string | undefined;
+  /** Tags that the browser keeps when it navigates between pages. */
+  readonly head: readonly ManagedHeadDescriptor[];
 }
 
 /** Metadata that goes into the head next to the layout's own tags. */
@@ -71,6 +74,7 @@ export function readLayoutDocument(content: string): LayoutDocument | undefined 
     headContent,
     bodyContent: html.slice(bodyTag.end, bodyEnd),
     title: titleText && decodeAttribute(titleText),
+    head: describeAuthoredHead(headElements),
   };
 }
 
