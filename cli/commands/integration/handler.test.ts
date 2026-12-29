@@ -877,15 +877,22 @@ describe("integration discovery output", () => {
       id: tool.name,
       name: "Get Current User",
       description: tool.description,
+      input_schema: { required: [] },
       requires_write: false,
     },
     {
       id: "create_issue",
       name: "Create Issue",
       description: " Create\nissue\t ",
+      input_schema: { required: ["owner", "repo", "title"] },
       requires_write: true,
     },
-    { id: "github__other", name: "Other", description: "" },
+    {
+      id: "github__other",
+      name: "Other",
+      description: "",
+      input_schema: { required: ["repo", "issue\nnumber", null, " "] },
+    },
     { name: "Unnamed ID", description: null, requires_write: false },
     { description: "Missing identifier" },
   ];
@@ -1000,13 +1007,18 @@ describe("integration discovery output", () => {
       }
     }
     const readRow = "github__get_current_user - Get the current user";
-    const writeRow = "github__create_issue - Create issue [write]";
+    const writeRow = "github__create_issue - Create issue (requires owner, repo, title) [write]";
     const catalogCases = [
       {
         label: "all",
         flags: {},
         expectedTools: catalogTools,
-        rows: [readRow, writeRow, "github__other [unknown]", "Unnamed ID"],
+        rows: [
+          readRow,
+          writeRow,
+          "github__other (requires repo, issue number) [unknown]",
+          "Unnamed ID",
+        ],
       },
       {
         label: "read",
@@ -1095,28 +1107,48 @@ describe("integration get output", () => {
   const cases = [
     {
       minimal: false,
+      connections: {
+        project_connections: { connected: 2, expired: 3, disconnected: 4 },
+        project_user_connections: { connected: 1, expired: 0, disconnected: 5 },
+      },
+      summaries: [
+        "Project connections: 2 connected, 3 expired, 4 disconnected",
+        "Your connections: 1 connected, 0 expired, 5 disconnected",
+      ],
       slug: "my-app",
       hint: "Tools: 2. Run veryfront integration tools github --project my-app to list tools.",
     },
     {
       minimal: false,
+      connections: { project_connections: { connected: 0, expired: 0, disconnected: 0 } },
+      summaries: ["Project connections: 0 connected, 0 expired, 0 disconnected"],
       slug: "../my-app",
       hint: "Tools: 2. Run veryfront integration tools github to list tools.",
     },
     {
       minimal: true,
+      connections: {},
+      summaries: [],
+      slug: undefined,
+      hint: "Tools: 0. Run veryfront integration tools github to list tools.",
+    },
+    {
+      minimal: true,
+      connections: { project_user_connections: { connected: 0, expired: 2, disconnected: 0 } },
+      summaries: ["Your connections: 0 connected, 2 expired, 0 disconnected"],
       slug: undefined,
       hint: "Tools: 0. Run veryfront integration tools github to list tools.",
     },
   ];
   for (const json of [false, true]) {
-    for (const { minimal, slug, hint } of cases) {
+    for (const { minimal, slug, hint, connections, summaries } of cases) {
       for (const mode of ["oauth_connection", "project_credentials", undefined]) {
         it(`summarizes catalog details (json=${json}, slug=${slug}, mode=${mode})`, async () => {
           const details = minimal
-            ? { name: "github", auth: {}, credential_requirement: { mode } }
+            ? { name: "github", auth: {}, credential_requirement: { mode }, ...connections }
             : {
               name: "github",
+              ...connections,
               description: " Browse\nrepositories\x07 ",
               auth: {},
               credential_requirement: { mode },
@@ -1153,12 +1185,13 @@ describe("integration get output", () => {
                 } as unknown as IntegrationClient),
               registerSignals: () => () => {},
             });
-            const text = minimal ? ["github", hint] : [
+            const text = minimal ? ["github", ...summaries, hint] : [
               "github - Browse repositories",
               "Setup:",
               "1. Create a token",
               "2. Configure [2J access",
               "Environment variables: GITHUB_TOKEN",
+              ...summaries,
               hint,
             ];
             if (mode === "oauth_connection") {
