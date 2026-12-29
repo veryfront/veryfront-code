@@ -538,6 +538,59 @@ describe("modules that pages import", () => {
     }
   });
 
+  it("invalidates bundles when computed asset imports gain a matching file", async () => {
+    const projectDir = await Deno.realPath(await makeTempDir({ prefix: "vf-page-imports-" }));
+    const options = { adapter: denoAdapter, projectDir };
+    try {
+      await Deno.mkdir(`${projectDir}/texts`);
+      await Deno.writeTextFile(`${projectDir}/texts/intro.txt`, "INTRO_TEXT");
+      const entryPath = `${projectDir}/Entry.tsx`;
+      for (
+        const expression of [
+          "import(`./texts/${name}.txt`)",
+          "require(`./texts/${name}.txt`)",
+          "import('./texts/' + name + '.txt')",
+          "import(`./texts/${name}.txt`, { with: { type: 'text' } })",
+        ]
+      ) {
+        await Deno.writeTextFile(
+          entryPath,
+          `"use client"; export const load = (name) => ${expression};`,
+        );
+        const bundle = await bundleBrowserModuleWithMetadata(entryPath, options);
+        assertStringIncludes(bundle.source, "INTRO_TEXT");
+        await Deno.writeTextFile(`${projectDir}/texts/new.txt`, "NEW_TEXT");
+        assertEquals(await validateBrowserModuleBundle(bundle, options), false, expression);
+        const rebuilt = await bundleBrowserModuleWithMetadata(entryPath, options);
+        assertStringIncludes(rebuilt.source, "NEW_TEXT");
+        await Deno.remove(`${projectDir}/texts/new.txt`);
+      }
+    } finally {
+      await Deno.remove(projectDir, { recursive: true });
+    }
+  });
+
+  it("reuses bundles whose computed imports use only the runtime loader", async () => {
+    const projectDir = await Deno.realPath(await makeTempDir({ prefix: "vf-page-imports-" }));
+    const options = { adapter: denoAdapter, projectDir };
+    try {
+      await Deno.mkdir(`${projectDir}/texts`);
+      const entryPath = `${projectDir}/Entry.tsx`;
+      await Deno.writeTextFile(
+        entryPath,
+        `"use client"; export const load = (name) => import('./texts/' + name);`,
+      );
+      const bundle = await bundleBrowserModuleWithMetadata(entryPath, options);
+      assertEquals(await validateBrowserModuleBundle(bundle, options), true);
+      await Deno.writeTextFile(`${projectDir}/texts/new.txt`, "NEW_TEXT");
+      assertEquals(await validateBrowserModuleBundle(bundle, options), true);
+      const rebuilt = await bundleBrowserModuleWithMetadata(entryPath, options);
+      assertEquals(rebuilt.source, bundle.source);
+    } finally {
+      await Deno.remove(projectDir, { recursive: true });
+    }
+  });
+
   it("removes data functions from every computed script match", async () => {
     const projectDir = await Deno.realPath(await makeTempDir({ prefix: "vf-page-imports-" }));
     try {
