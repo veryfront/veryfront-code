@@ -2,7 +2,10 @@ import "#veryfront/schemas/_test-setup.ts";
 import type { Agent } from "#veryfront/agent/types.ts";
 import { AGENT_NOT_FOUND, isVeryfrontError, VeryfrontError } from "#veryfront/errors";
 import { defineSchema } from "#veryfront/schemas/index.ts";
-import { OutputSchemaValidationError } from "#veryfront/schemas/validation-errors.ts";
+import {
+  OutputSchemaValidationError,
+  UncompilableOutputSchemaValidationError,
+} from "#veryfront/schemas/validation-errors.ts";
 import { assert, assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { Tool, ToolExecutionContext } from "#veryfront/tool/types.ts";
@@ -705,6 +708,13 @@ describe("errors in messages", () => {
     const error = roundTrip(new OutputSchemaValidationError("bad output", errors));
     assert(error instanceof OutputSchemaValidationError);
     assertEquals(error.detail.errors, errors);
+  });
+
+  it("keeps an uncompilable output schema failure across a worker boundary", () => {
+    const error = roundTrip(new UncompilableOutputSchemaValidationError("cannot compile"));
+    assert(error instanceof OutputSchemaValidationError);
+    assertEquals(error.code, "OUTPUT_VALIDATION_FAILED");
+    assertEquals(error.detail, { reason: "schema_uncompilable", errors: [] });
   });
 
   it("keeps small fields beside one that is too large", () => {

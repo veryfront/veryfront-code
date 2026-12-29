@@ -26,9 +26,7 @@ import {
   tryCompileJsonSchemaValidator,
 } from "#veryfront/schemas/json-schema.ts";
 import { AGENT_ERROR, getErrorMessage } from "#veryfront/errors";
-import { logger as baseLogger } from "#veryfront/utils";
-
-const logger = baseLogger.component("agent-output-schema");
+import { UncompilableOutputSchemaValidationError } from "#veryfront/schemas/validation-errors.ts";
 
 const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const isSameValue = Object.is;
@@ -46,8 +44,8 @@ export interface ResolvedAgentOutputSchema {
   readonly responseFormat: RuntimeResponseFormat;
   /**
    * `enforced` when `parseOutput` validates against the schema. `schema_uncompilable` when the
-   * schema is a raw JSON Schema that the registered validator cannot compile: the output then
-   * passes through unvalidated and must never be reported as enforced.
+   * legacy parser reports an uncompilable raw JSON Schema. Resolution now rejects such schemas
+   * before calling the model.
    */
   readonly enforcement: "enforced" | "schema_uncompilable";
   /** Parse and validate model text, or throw naming the failure. */
@@ -144,21 +142,22 @@ export function resolveAgentOutputSchema(
 
   const jsonSchema = snapshotJsonSchemaObject(outputSchema);
   if (jsonSchema && isInferredJsonSchemaObject(jsonSchema)) {
-    // A raw JSON Schema is validated only when the registered validator
-    // extension implements the optional JSON Schema compilation capability.
-    const validate = tryCompileJsonSchemaValidator(jsonSchema);
+    let validate: ReturnType<typeof tryCompileJsonSchemaValidator>;
+    try {
+      validate = tryCompileJsonSchemaValidator(jsonSchema);
+    } catch {
+      validate = undefined;
+    }
     if (!validate) {
-      logger.warn("Agent outputSchema is not enforced: no validator can compile it", {
-        agentId,
-        reason: "schema_uncompilable",
-      });
+      throw new UncompilableOutputSchemaValidationError(
+        `Agent "${agentId}" outputSchema could not be compiled`,
+      );
     }
     return {
       responseFormat: buildResponseFormat(jsonSchema),
-      enforcement: validate ? "enforced" : "schema_uncompilable",
+      enforcement: "enforced",
       async parseOutput(text: string): Promise<unknown> {
         const value = parseOutputJson(text, agentId);
-        if (!validate) return value;
         const result = await validate(value);
         if (result.success) return result.value;
         outputSchemaError(

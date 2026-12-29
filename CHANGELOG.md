@@ -6,6 +6,20 @@ versions are listed at
 
 ## Unreleased
 
+### Reject uncompilable agent output schemas
+
+Agents now reject a raw `outputSchema` before calling the model when the registered
+validator has no JSON Schema compiler or compilation throws. The error code is
+`OUTPUT_VALIDATION_FAILED` with `detail.reason: "schema_uncompilable"`. Install a
+validator with JSON Schema compilation support or use a materialized schema.
+Workflow workers preserve this code and reason. Compilable schemas keep their
+existing behavior.
+
+The API terminal writer enforces `OUTPUT_SCHEMA_IDENTITY_MISMATCH` when a
+successful task or workflow response omits or changes its pinned output schema
+identity. Such runs fail with no stored output. Deploy the corresponding API
+enforcement change with this runtime contract.
+
 ### Breaking: Task and direct tool schemas fail invalid runs
 
 A task with invalid legacy config input now fails before `run()` with
