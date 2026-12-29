@@ -28,7 +28,10 @@ import {
   type BrowserModules,
   collectBrowserModules,
 } from "#veryfront/modules/server/browser-modules.ts";
-import { bundleBrowserModuleWithMetadata } from "#veryfront/server/shared/browser-module-bundler.ts";
+import {
+  bundleBrowserModuleWithMetadata,
+  validateBrowserModuleBundle,
+} from "#veryfront/server/shared/browser-module-bundler.ts";
 import { serveModule } from "#veryfront/modules/server/module-server.ts";
 import { parseImports } from "#veryfront/transforms/esm/lexer.ts";
 import { compileContent } from "#veryfront/transforms/mdx/compiler/index.ts";
@@ -502,6 +505,53 @@ describe("modules that pages import", () => {
           [code, true],
         );
       }
+    } finally {
+      await Deno.remove(projectDir, { recursive: true });
+    }
+  });
+
+  it("keeps the bytes of a file that isn't text", async () => {
+    const projectDir = await Deno.realPath(await makeTempDir({ prefix: "vf-page-imports-" }));
+    const options = { adapter: denoAdapter, projectDir };
+    try {
+      await Deno.mkdir(`${projectDir}/fonts`);
+      const font = `${projectDir}/fonts/plain.bin`;
+      await Deno.writeFile(font, new Uint8Array([0, 128, 255]));
+      const entryPath = `${projectDir}/Entry.tsx`;
+      await Deno.writeTextFile(
+        entryPath,
+        `"use client"; export const load = (name) =>
+          import(\`./fonts/\${name}.bin\`, { with: { type: "bytes" } });`,
+      );
+      const bundle = await bundleBrowserModuleWithMetadata(entryPath, options);
+      assertStringIncludes(bundle.source, `"AID/"`);
+      assertEquals(
+        bundle.dependencies.map(({ path, byteLength, bytes }) => ({ path, byteLength, bytes }))
+          .filter(({ path }) => path === font),
+        [{ path: font, byteLength: 3, bytes: true }],
+      );
+      assertEquals(await validateBrowserModuleBundle(bundle, options), true);
+      const total = bundle.dependencies.reduce((sum, file) => sum + file.byteLength, 0);
+      await assertRejects(
+        () =>
+          bundleBrowserModuleWithMetadata(entryPath, {
+            ...options,
+            limits: { maxAggregateInputBytes: total - 1 },
+          }),
+        Error,
+        "aggregate byte limit",
+      );
+      await assertRejects(
+        () =>
+          bundleBrowserModuleWithMetadata(entryPath, {
+            ...options,
+            limits: { maxDependencies: 1 },
+          }),
+        Error,
+        "dependency limit",
+      );
+      await Deno.writeFile(font, new Uint8Array([0, 128, 254]));
+      assertEquals(await validateBrowserModuleBundle(bundle, options), false);
     } finally {
       await Deno.remove(projectDir, { recursive: true });
     }
