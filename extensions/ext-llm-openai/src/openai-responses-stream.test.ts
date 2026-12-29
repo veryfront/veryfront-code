@@ -225,6 +225,43 @@ describe("ext-llm-openai/openai-responses-stream", () => {
     }
   });
 
+  it("retains fixed diagnostics for malformed initial message content", async () => {
+    const error = await assertRejects(
+      () =>
+        collectParts(streamFromText(data({
+          type: "response.output_item.added",
+          item: { id: "msg_invalid", type: "message", role: "assistant", content: [null] },
+        }))),
+      ProviderStreamProtocolError,
+    );
+    const causes = summarizeErrorCausesForLog(createRuntimeProviderStreamFailure(error));
+    assertEquals(
+      causes?.find((cause) => cause.streamIssue)?.streamIssue,
+      "added message content part was not an object",
+    );
+  });
+
+  it("rejects populated content-part additions even when they repeat an item snapshot", async () => {
+    const part = { type: "output_text", text: "Hello", annotations: [] };
+    await assertRejects(
+      () =>
+        collectParts(streamFromText([
+          data({
+            type: "response.output_item.added",
+            item: { id: "msg_repeat", type: "message", role: "assistant", content: [part] },
+          }),
+          data({
+            type: "response.content_part.added",
+            item_id: "msg_repeat",
+            content_index: 0,
+            part,
+          }),
+        ].join(""))),
+      ProviderStreamProtocolError,
+      "added message content part was not empty",
+    );
+  });
+
   it("retains only allowlisted streamed rejection diagnostics through nested telemetry", async () => {
     for (const known of [true, false]) {
       const fields = {
