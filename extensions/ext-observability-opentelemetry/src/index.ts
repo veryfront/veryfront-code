@@ -251,6 +251,7 @@ export interface ResolvedOtlpExtensionConfig {
   llmObservabilityHeaders: Record<string, string>;
   metricsExportIntervalMillis: number;
   metricsTemporalityPreference: "delta" | "cumulative" | "lowmemory";
+  metricsServiceInstanceId?: string;
 }
 
 function readEnv(name: string): string | undefined {
@@ -655,6 +656,7 @@ export function resolveOtlpExtensionConfig(
     metricsExportIntervalMillis: Number.isFinite(metricsExportIntervalMillis)
       ? metricsExportIntervalMillis
       : 60_000,
+    metricsServiceInstanceId: resourceAttributes["service.instance.id"] || undefined,
     metricsTemporalityPreference: resolveMetricsTemporalityPreference(
       read("OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE"),
       metricsEndpoint,
@@ -996,8 +998,15 @@ class OtlpTracingExporter implements TracingExporter {
         exportIntervalMillis: cfg.metricsExportIntervalMillis,
       });
 
+      // Each cumulative exporter has its own running totals. Keep its stream distinct.
+      const instanceId = cfg.metricsServiceInstanceId ??
+        (cfg.metricsTemporalityPreference === "cumulative" ? crypto.randomUUID() : undefined);
       this.meterProvider = new otel.sdkMetrics.MeterProvider({
-        resource,
+        resource: instanceId
+          ? resource.merge(
+            otel.resources.resourceFromAttributes({ "service.instance.id": instanceId }),
+          )
+          : resource,
         readers: [metricReader],
       });
       otel.api.metrics.setGlobalMeterProvider(this.meterProvider);

@@ -77,27 +77,29 @@ For workflow, model-usage, and application-outcome panels in Grafana or Langfuse
 
 The extension reads the standard OpenTelemetry env vars at setup time:
 
-| Variable                                                  | Required         | Description                                                       |
-| --------------------------------------------------------- | ---------------- | ----------------------------------------------------------------- |
-| `OTEL_EXPORTER_OTLP_ENDPOINT`                             | Yes (for export) | Base collector URL, e.g. `http://localhost:4318`                  |
-| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`                      | No               | Trace-specific OTLP HTTP URL                                      |
-| `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`                     | No               | Metric-specific OTLP HTTP URL                                     |
-| `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`                        | No               | Log-specific OTLP HTTP URL                                        |
-| `OTEL_EXPORTER_OTLP_HEADERS`                              | No               | Comma-separated `key=value` pairs (commonly used for auth tokens) |
-| `OTEL_EXPORTER_OTLP_TRACES_HEADERS`                       | No               | Trace-specific headers merged over global headers                 |
-| `OTEL_EXPORTER_OTLP_METRICS_HEADERS`                      | No               | Metric-specific headers merged over global headers                |
-| `OTEL_EXPORTER_OTLP_LOGS_HEADERS`                         | No               | Log-specific headers merged over global headers                   |
-| `OTEL_SERVICE_NAME`                                       | No               | Service name attached to telemetry                                |
-| `OTEL_TRACES_ENABLED` / `OTEL_TRACES_EXPORTER=otlp`       | No               | Enables trace export                                              |
-| `OTEL_METRICS_ENABLED` / `OTEL_METRICS_EXPORTER=otlp`     | No               | Enables metric export                                             |
-| `OTEL_LOGS_ENABLED` / `OTEL_LOGS_EXPORTER=otlp`           | No               | Enables log export                                                |
-| `OTEL_METRIC_EXPORT_INTERVAL`                             | No               | Metric export interval in milliseconds                            |
-| `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE`       | No               | Choose `delta`, `cumulative`, or `lowmemory`.                       |
+| Variable                                              | Required         | Description                                                       |
+| ----------------------------------------------------- | ---------------- | ----------------------------------------------------------------- |
+| `OTEL_EXPORTER_OTLP_ENDPOINT`                         | Yes (for export) | Base collector URL, e.g. `http://localhost:4318`                  |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`                  | No               | Trace-specific OTLP HTTP URL                                      |
+| `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`                 | No               | Metric-specific OTLP HTTP URL                                     |
+| `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`                    | No               | Log-specific OTLP HTTP URL                                        |
+| `OTEL_EXPORTER_OTLP_HEADERS`                          | No               | Comma-separated `key=value` pairs (commonly used for auth tokens) |
+| `OTEL_EXPORTER_OTLP_TRACES_HEADERS`                   | No               | Trace-specific headers merged over global headers                 |
+| `OTEL_EXPORTER_OTLP_METRICS_HEADERS`                  | No               | Metric-specific headers merged over global headers                |
+| `OTEL_EXPORTER_OTLP_LOGS_HEADERS`                     | No               | Log-specific headers merged over global headers                   |
+| `OTEL_SERVICE_NAME`                                   | No               | Service name attached to telemetry                                |
+| `OTEL_TRACES_ENABLED` / `OTEL_TRACES_EXPORTER=otlp`   | No               | Enables trace export                                              |
+| `OTEL_METRICS_ENABLED` / `OTEL_METRICS_EXPORTER=otlp` | No               | Enables metric export                                             |
+| `OTEL_LOGS_ENABLED` / `OTEL_LOGS_EXPORTER=otlp`       | No               | Enables log export                                                |
+| `OTEL_METRIC_EXPORT_INTERVAL`                         | No               | Metric export interval in milliseconds                            |
+| `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE`   | No               | Choose `delta`, `cumulative`, or `lowmemory`.                     |
 
 Platform metrics default to `cumulative` for direct Grafana Cloud OTLP gateways
 (`otlp-gateway-*.grafana.net`) and `delta` elsewhere. The metrics endpoint takes
 precedence over the base endpoint. An explicit preference overrides the default.
-The dedicated Node service still defaults to `delta`.
+Platform metrics honor `service.instance.id` in `OTEL_RESOURCE_ATTRIBUTES`.
+Cumulative export generates a distinct ID for each exporter when unset, so replicas
+have independent metric streams. The dedicated Node service still defaults to `delta`.
 
 Platform export reads process `OTEL_*` environment variables. Hosted application trace export uses a separate authenticated project environment snapshot, as described below. The extension does not accept `ctx.config.otel` overrides for the platform exporter.
 

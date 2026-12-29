@@ -1,3 +1,4 @@
+import { metrics as otelMetrics } from "npm:@opentelemetry/api@1.9.1";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { bootstrapProd } from "#veryfront/server/bootstrap.ts";
@@ -44,37 +45,64 @@ describe("server OpenTelemetry metrics", () => {
         OTEL_METRIC_EXPORT_INTERVAL: "60000",
         OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: hosted.metricsTemporalityPreference,
         OTEL_SERVICE_NAME: "veryfront-server-build",
+        OTEL_RESOURCE_ATTRIBUTES: undefined,
         OTEL_EXPORTER_OTLP_HEADERS: undefined,
         OTEL_EXPORTER_OTLP_METRICS_HEADERS: undefined,
         OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: `http://127.0.0.1:${collector.addr.port}/v1/metrics`,
       });
       try {
-        await withTempProjectDir("metrics", async (dir) => {
-          const server = await bootstrapProd(dir, await runtime.get());
+        const instanceIds: (string | undefined)[] = [];
+        const configuredIds = enabled ? [undefined, undefined, "explicit-replica"] : [undefined];
+        for (const configuredId of configuredIds) {
+          const restoreIdentity = withEnvOverrides({
+            OTEL_RESOURCE_ATTRIBUTES: configuredId && `service.instance.id=${configuredId}`,
+          });
           try {
-            recordReleaseAssetBuild({
-              dependencyMode: "source",
-              outcome: "success",
-              durationMs: 42,
-              dependencyCount: 2,
+            await withTempProjectDir("metrics", async (dir) => {
+              const server = await bootstrapProd(dir, await runtime.get());
+              try {
+                recordReleaseAssetBuild({
+                  dependencyMode: "source",
+                  outcome: "success",
+                  durationMs: 42,
+                  dependencyCount: 2,
+                });
+              } finally {
+                // Shutdown flushes the real periodic exporter.
+                await server.dispose?.();
+                // Model independent processes instead of reusing the SDK global.
+                otelMetrics.disable();
+              }
             });
           } finally {
-            // Shutdown flushes the real periodic exporter.
-            await server.dispose?.();
+            restoreIdentity();
           }
-        });
-        assertEquals(isMetricsEnabled(), false);
-        const services = deliveries.flatMap((payload) =>
+          assertEquals(isMetricsEnabled(), false);
+        }
+        const resources = deliveries.flatMap((payload) =>
           payload.resourceMetrics.filter((resource) =>
             resource.scopeMetrics.some((scope) =>
               scope.metrics.some((metric) => metric.name === "veryfront.release_asset.builds")
             )
-          ).map((resource) =>
-            resource.resource.attributes.find((entry) => entry.key === "service.name")?.value
-              .stringValue
           )
         );
-        assertEquals(services, enabled ? ["veryfront-server-build"] : []);
+        for (const resource of resources) {
+          assertEquals(
+            resource.resource.attributes.find((entry) => entry.key === "service.name")?.value
+              .stringValue,
+            "veryfront-server-build",
+          );
+          instanceIds.push(
+            resource.resource.attributes.find((entry) => entry.key === "service.instance.id")
+              ?.value.stringValue,
+          );
+        }
+        assertEquals(resources.length, enabled ? 3 : 0);
+        if (enabled) {
+          assertEquals(instanceIds.every((id) => typeof id === "string" && id.length > 0), true);
+          assertEquals(new Set(instanceIds).size, 3);
+          assertEquals(instanceIds[2], "explicit-replica");
+        }
         const metrics = deliveries.flatMap((payload) =>
           payload.resourceMetrics.flatMap((resource) =>
             resource.scopeMetrics.flatMap((scope) => scope.metrics)
