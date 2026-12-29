@@ -6,6 +6,12 @@ versions are listed at
 
 ## Unreleased
 
+### Fixed: Integration flag guidance
+
+When you use an integration flag on an unsupported subcommand, the error now names
+the subcommands that accept it. For example, `integration tools github --status
+connected` points you to `connections`.
+
 ### Added: Filter integration connections by status
 
 Use `veryfront integration connections github --status expired,disconnected` to

@@ -216,7 +216,7 @@ describe("integration CLI envelopes", () => {
           },
         }),
       Error,
-      "--connection",
+      "--connection is not supported by this integration operation. Supported subcommands: call, status, disconnect.",
     );
     assertEquals(resolutions, 0);
   });
@@ -1457,7 +1457,7 @@ describe("integration connection status filter", () => {
             subcommand,
             ...(subcommand === "list" ? [] : [target]),
             "--status",
-            "expired",
+            "connected",
           ]),
           {
             resolveConfig: () => {
@@ -1469,7 +1469,12 @@ describe("integration connection status filter", () => {
       );
       assertInstanceOf(error, VeryfrontError);
       assertEquals(error.slug, "invalid-argument");
-      assertEquals(error.message.includes("not supported by this integration operation"), true);
+      assertEquals(
+        error.message.includes(
+          "--status is not supported by this integration operation. Supported subcommands: connections.",
+        ),
+        true,
+      );
       assertEquals(calls, 0);
     });
   }

@@ -238,7 +238,8 @@ export async function handleIntegrationCommand(
   const allowed = (present: boolean, commands: string[], flag: string) => {
     if (present && !commands.includes(options.subcommand)) {
       throw INVALID_ARGUMENT.create({
-        detail: `${flag} is not supported by this integration operation.`,
+        detail: `${flag} is not supported by this integration operation. ` +
+          `Supported subcommands: ${commands.join(", ")}.`,
       });
     }
   };
