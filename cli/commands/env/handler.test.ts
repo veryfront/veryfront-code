@@ -1013,6 +1013,7 @@ describe("veryfront env vars set", () => {
     it(`suppresses a problem that echoes ${JSON.stringify(value)}`, async () => {
       const { calls, run } = fixture(undefined, `Invalid body ${JSON.stringify({ value })}`);
       const error = await assertRejects(() => run([...args, "--value", value]));
+      assertInstanceOf(error, Error);
       assertEquals(error.message, "Environment variable write failed (HTTP 503).");
       assertEquals((error as Error & { status: number }).status, 503);
       assertEquals(calls.length, 2);
