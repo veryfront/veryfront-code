@@ -4,7 +4,10 @@
  * @module server/handlers/request/project-run/eval-execution
  */
 
-import { type AgUiRuntimeRestrictions, createAgUiHandler } from "#veryfront/agent/ag-ui/handler.ts";
+import {
+  type AgUiRuntimeRestrictions,
+  createLocalEvalHandler,
+} from "#veryfront/agent/ag-ui/handler.ts";
 import { agentRegistry } from "#veryfront/agent/composition/index.ts";
 import { resolveConversationRunTargets } from "#veryfront/agent/conversation/durable-contracts.ts";
 import { getHostedChatRuntimeOverridesSchema } from "#veryfront/agent/hosted/chat-request.ts";
@@ -425,7 +428,7 @@ function createLocalEvalAgentFetch(input: {
       input.runtimeRestrictions,
       request,
     );
-    const handler = createAgUiHandler({
+    const handler = createLocalEvalHandler({
       agent,
       context: { runIdBindsToolAuthorization: false },
       ...(runtimeRestrictions ? { runtimeRestrictions } : {}),

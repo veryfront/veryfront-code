@@ -5,10 +5,7 @@ import type {
   AgUiRunFinishedMetadata,
   AgUiRuntimeStreamEvent,
 } from "./encoder.ts";
-import {
-  type AgUiRuntimeEventEncoder,
-  createAgUiRuntimeEventEncoder,
-} from "./runtime-event-encoder.ts";
+import { type AgUiRuntimeEventEncoder, createRuntimeEncoder } from "./runtime-event-encoder.ts";
 import type { AgentResponse } from "../types.ts";
 
 /** Public API contract for AG-UI chunk encoder. */
@@ -106,10 +103,18 @@ function mergeMetadata(
 export function createAgUiChunkEncoder<TChunk>(
   options: CreateAgUiChunkEncoderOptions<TChunk>,
 ): AgUiChunkEncoder<TChunk> {
-  const runtimeEventEncoder: AgUiRuntimeEventEncoder = createAgUiRuntimeEventEncoder({
+  return createChunkEncoder(options, "client");
+}
+
+/** @internal */
+export function createChunkEncoder<TChunk>(
+  options: CreateAgUiChunkEncoderOptions<TChunk>,
+  audience: "client" | "eval",
+): AgUiChunkEncoder<TChunk> {
+  const runtimeEventEncoder: AgUiRuntimeEventEncoder = createRuntimeEncoder({
     initialMetadata: options.initialMetadata,
     ...(options.timing === undefined ? {} : { timing: options.timing }),
-  });
+  }, audience);
 
   return {
     state: runtimeEventEncoder.state,

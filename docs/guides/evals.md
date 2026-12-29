@@ -782,6 +782,13 @@ calls as `record.trace.toolCalls`, captures tool call IDs, status, streamed
 arguments, result payloads, and denied/error state when the AG-UI endpoint emits
 them, and puts the parsed text at `record.output.text`.
 
+For knowledge metrics, run the eval as a project task. The local task reads the
+in-process agent stream and the hosted task reads the durable run events. Both
+retain search arguments and hits for scoring. An adapter pointed at an app's
+public chat route sees only the hit count, even with eval metadata in the
+request. That count cannot establish recall or precision. If you use a custom
+adapter, supply the retrieved passages in `retrievedContext`.
+
 If request construction, transport, response reading, or result processing throws,
 the agent-service adapter adds `record.output.agUi.failure`. Its `stage` is
 `request-build`, `request-fetch`, `response-read`, or `result-processing`.

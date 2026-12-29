@@ -4,11 +4,13 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
   createStreamTransformState,
   finalizeRunEvents,
-  mapRuntimeEventToAgUi,
+  mapRuntimeEventToClient,
 } from "#veryfront/internal-agents/ag-ui-sse.ts";
 import { createChatUiMessageStreamFromDataStream } from "../streaming/chat-ui-message-stream.ts";
 import type { Agent } from "../types.ts";
-import { createAgUiHandler } from "./handler.ts";
+import { datasets, evalAgent, metrics, runEval } from "veryfront/eval";
+import { createAgentServiceEvalAdapter } from "veryfront/eval/agent-service";
+import { createAgUiHandler, createLocalEvalHandler } from "./handler.ts";
 import { createAgUiRuntimeEventEncoder } from "./runtime-event-encoder.ts";
 import { createAgUiRuntimeHandler } from "./runtime-handler.ts";
 
@@ -168,6 +170,8 @@ async function runAgUiHandler(events: RuntimeEvent[]): Promise<Frame[]> {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         runId: HANDLER_RUN_ID,
+        // A public caller cannot select the server-side eval transport.
+        forwardedProps: { audience: "eval", veryfront: { audience: "eval" } },
         messages: [{ id: "user-1", role: "user", parts: [{ type: "text", text: "How?" }] }],
       }),
     }),
@@ -209,12 +213,43 @@ async function runHostedPath(events: RuntimeEvent[]): Promise<Frame[]> {
 function runMappedRuntimeEvents(events: RuntimeEvent[]): Frame[] {
   const state = createStreamTransformState();
   return [
-    ...events.flatMap((event) => mapRuntimeEventToAgUi(state, event)),
+    ...events.flatMap((event) => mapRuntimeEventToClient(state, event)),
     ...finalizeRunEvents(state, null),
   ];
 }
 
 describe("agent/ag-ui passage citations", () => {
+  it("preserves recall and the original search trace for an in-process eval", async () => {
+    const handler = createLocalEvalHandler({ agent: createAgent(QUOTING_RUN) });
+    const adapter = createAgentServiceEvalAdapter({
+      endpoint: "http://127.0.0.1/api/ag-ui",
+      authToken: "fixture",
+      fetch: (url, init) => handler(new Request(url, init)),
+    });
+    const definition = evalAgent({
+      id: "eval:book",
+      target: "agent:book-agent",
+      dataset: datasets.inline([{ id: "q1", input: "How?" }]),
+    });
+    const report = await runEval(definition, { adapters: { agent: adapter } });
+    const record = report.records[0]!;
+    assertEquals(record.completed, true);
+    const recall = metrics.knowledge.recallAtK({
+      k: 5,
+      expected: [SEARCH_RESULT.data[0]!.path],
+    }).gate({ min: 1 });
+    assertEquals((await recall.evaluate(record)).score, 1);
+    assertEquals(record.trace.toolCalls[0]?.input, SEARCH_EVENTS[1]!.input);
+    assertEquals(record.trace.toolCalls[0]?.output, SEARCH_RESULT);
+  });
+
+  it("withholds unidentifiable results when resuming without the tool start", async () => {
+    const resumed = [SEARCH_EVENTS[0]!, SEARCH_EVENTS[2]!, { type: "message-finish" }];
+    for (const frames of [...await runAllPaths(resumed), await runAgUiRuntimeHandler(resumed)]) {
+      assertEquals(JSON.stringify(frames).includes("knowledge/"), false);
+    }
+  });
+
   it("cites a quoted search passage on the AG-UI handler stream", async () => {
     const answer = readAnswer(await runAgUiHandler(QUOTING_RUN));
 

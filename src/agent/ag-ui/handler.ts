@@ -45,10 +45,7 @@ import {
 import { createChatUiMessageStreamFromDataStream } from "../streaming/chat-ui-message-stream.ts";
 import { streamDataStreamEvents } from "../streaming/data-stream.ts";
 import { createMirroredStepChunk, getStepIdentity } from "../streaming/step-identity.ts";
-import {
-  type AgUiChatUiChunkEncoder,
-  createAgUiChatUiChunkEncoder,
-} from "./chat-ui-chunk-encoder.ts";
+import { type AgUiChatUiChunkEncoder, createChatChunkEncoder } from "./chat-ui-chunk-encoder.ts";
 import type { ChatMessageMetadata, ChatUiMessageChunk } from "#veryfront/chat/protocol.ts";
 import { type AgUiRunEventRecording, createAgUiRunEventRecording } from "./run-event-recording.ts";
 import {
@@ -549,6 +546,7 @@ async function createAgUiStreamResponse(
     request: AgUiRequest;
     runId: string;
     threadId: string;
+    audience: "client" | "eval";
     upstreamBody: ReadableStream<Uint8Array> | null;
     upstreamStatus: number;
     upstreamStatusText?: string;
@@ -661,7 +659,7 @@ async function createAgUiStreamResponse(
           return;
         }
 
-        const encoder = createAgUiChatUiChunkEncoder({ modelId: agentModelId });
+        const encoder = createChatChunkEncoder({ modelId: agentModelId }, options.audience);
         recording = createAgUiRunEventRecording(runId, createRunChunkMirror);
         if (
           !(await pumpAgUiChatStreamEvents(
@@ -859,6 +857,7 @@ function devApprovalContext(
 }
 
 async function createAgUiDirectStreamResponse(
+  audience: "client" | "eval",
   agent: Agent,
   request: AgUiRequest,
   rawRequest: Request,
@@ -956,6 +955,7 @@ async function createAgUiDirectStreamResponse(
     }
 
     return await createAgUiStreamResponse({
+      audience,
       agentId: agent.id,
       agentName: agent.config.name ?? agent.id,
       agentAvatarUrl: readAgentAvatarUrl(agent.config),
@@ -1122,6 +1122,7 @@ async function createAgUiInjectedToolsStreamResponse(
     }
 
     return await createAgUiStreamResponse({
+      audience: "client",
       agentId: agent.id,
       agentName: agent.config.name ?? agent.id,
       agentAvatarUrl: readAgentAvatarUrl(agent.config),
@@ -1339,6 +1340,19 @@ export function createAgUiHandler(
   agentIdOrConfig?: string | AgUiHandlerConfigWithAgent | AgUiHandlerOptions,
   options?: AgUiHandlerOptions,
 ) {
+  return buildAgUiHandler("client", agentIdOrConfig, options);
+}
+
+/** @internal For local eval execution only. No HTTP request can select this mode. */
+export function createLocalEvalHandler(config: AgUiHandlerConfigWithAgent) {
+  return buildAgUiHandler("eval", config);
+}
+
+function buildAgUiHandler(
+  audience: "client" | "eval",
+  agentIdOrConfig?: string | AgUiHandlerConfigWithAgent | AgUiHandlerOptions,
+  options?: AgUiHandlerOptions,
+) {
   // `createAgUiHandler(options)`: an object without an `agent` names no agent,
   // so it is the options, and the route resolves its agent per request.
   if (
@@ -1458,6 +1472,7 @@ export function createAgUiHandler(
         : options?.context ?? {};
 
       return await createAgUiDirectStreamResponse(
+        audience,
         agent,
         parsed,
         applicationRequest,
