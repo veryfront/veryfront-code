@@ -261,6 +261,7 @@ import {
   getProjectRunObservationAbortReason,
   PROJECT_RUN_OBSERVATION_APPEND_TIMEOUT_MS,
   readRejectionCode,
+  recordGenericObservationFailureCode,
   requireProjectRunObservationParent,
   withProjectRunObservationDeadline,
 } from "./project-run/observation-request.ts";
@@ -388,6 +389,7 @@ function resolveProjectRunObservationError(
       };
     }
   }
+  recordGenericObservationFailureCode(payload.code);
   return { message: "Provider stream failed" };
 }
 /**

@@ -40,7 +40,7 @@ The CLI groups commands by category. Each command supports `--help` for its full
 | Command                 | Description                                                                              |
 | ----------------------- | ---------------------------------------------------------------------------------------- |
 | `veryfront deploy`      | Promote a branch to an environment                                                       |
-| `veryfront env`         | Create, list or rename environments, check or set variables, or mint a short-lived token |
+| `veryfront env`         | Create, list or rename environments, check, set or rename variables, or mint a short-lived token |
 | `veryfront integration` | Connect or disconnect integrations and inspect or call tools                             |
 | `veryfront lock`        | Manage remote import lockfile for reproducible builds                                    |
 | `veryfront merge`       | Merge a branch into main (or another branch)                                             |
@@ -97,4 +97,4 @@ The CLI groups commands by category. Each command supports `--help` for its full
 | `veryfront logout` | Clear stored authentication credentials |
 | `veryfront whoami` | Show the current authenticated identity |
 
-`veryfront whoami` validates an API key by listing projects (`GET /projects`), because the current user endpoint (`GET /me`) accepts only sign-in sessions. For an API key, `whoami` reports the credential type, not a user.
+`veryfront whoami` uses `GET /api-keys/self` to show the key name, prefix, type, scopes and expiry. Personal keys have no project or account restriction. Project and account keys show the ID they are restricted to. Use `--json` to include the key ID, scope, project and account IDs, and status. If the endpoint returns 404, the CLI checks `GET /projects` and reports only that you use an API key and where it came from.

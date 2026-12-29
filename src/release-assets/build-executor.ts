@@ -3671,6 +3671,8 @@ async function runBuildInner(
   const clientTrustedPaths = new Set<string>();
   const moduleQueue: string[] = [];
   const queuedModules = new Set<string>();
+  // Reject over-budget sources before browser discovery sends them to the compiler.
+  const importedCssPaths = scanModuleCssImports(sourceByPath, projectImportAliases, knownPaths);
   const browserModules = await collectBrowserModules({
     sources: { paths: knownPaths, read: (path) => Promise.resolve(sourceByPath.get(path)!) },
     config: releaseConfig,
@@ -3881,11 +3883,7 @@ async function runBuildInner(
     pushGap(gaps, `stylesheet-missing:${stylesheetPath}`);
     assertCompleteReleaseAssetCoverage(gaps, moduleGaps, failureReasons);
   }
-  const stylesheet = await mergeModuleCssImports(
-    sourceByPath,
-    resolvedStylesheet,
-    projectImportAliases,
-  );
+  const stylesheet = mergeModuleCssImports(sourceByPath, resolvedStylesheet, importedCssPaths);
   assertCompleteReleaseAssetCoverage(gaps, moduleGaps, failureReasons);
   const cssRequested = candidates.size > 0 || stylesheet !== undefined;
   if (cssRequested) {
@@ -4323,23 +4321,12 @@ function collectModuleCssPaths(
   }
 }
 
-/**
- * Merge plain CSS files imported by project modules (`import "./styles.css"`
- * in a layout or component) into the resolved stylesheet. The production SSR
- * pipeline includes these imports per page at render time; release assets are
- * compiled once per release, so the merge happens here instead — mirroring the
- * dev /_vf_styles route.
- *
- * CSS Module selectors are rewritten with the same project-relative identity
- * used by the transform and HTML aggregation paths.
- */
-async function mergeModuleCssImports(
+function scanModuleCssImports(
   sourceByPath: Map<string, string>,
-  stylesheet: { content: string; path: string } | undefined,
   projectImportAliases: ReadonlyMap<string, string>,
-): Promise<string | undefined> {
+  knownPaths: Set<string>,
+): Set<string> {
   const importedPaths = new Set<string>();
-  const knownPaths = new Set(sourceByPath.keys());
   for (const [path, content] of sourceByPath) {
     if (!CSS_IMPORTING_SOURCE_EXTENSIONS.some((ext) => path.endsWith(ext))) continue;
     const specifiers = collectModuleCssSpecifiers(path, content, projectImportAliases, knownPaths);
@@ -4352,7 +4339,24 @@ async function mergeModuleCssImports(
       importedPaths,
     );
   }
+  return importedPaths;
+}
 
+/**
+ * Merge plain CSS files imported by project modules (`import "./styles.css"`
+ * in a layout or component) into the resolved stylesheet. The production SSR
+ * pipeline includes these imports per page at render time; release assets are
+ * compiled once per release, so the merge happens here instead — mirroring the
+ * dev /_vf_styles route.
+ *
+ * CSS Module selectors are rewritten with the same project-relative identity
+ * used by the transform and HTML aggregation paths.
+ */
+function mergeModuleCssImports(
+  sourceByPath: Map<string, string>,
+  stylesheet: { content: string; path: string } | undefined,
+  importedPaths: ReadonlySet<string>,
+): string | undefined {
   const segments: string[] = [];
   let moduleCount = 0;
   let regularCount = 0;

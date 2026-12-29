@@ -6181,6 +6181,7 @@ export default defineConfig({ react: { version: "19.2.1" } });`,
       () => 'import {} from "x.css";',
     ).join("\n");
     const files = [
+      { path: "pages/index.tsx", content: "export default () => null;" },
       { path: "app/live.css", content: ".live { color: green; }" },
       {
         path: "app/layout.tsx",
@@ -6189,8 +6190,12 @@ export default defineConfig({ react: { version: "19.2.1" } });`,
       },
     ];
 
+    const transformed: string[] = [];
     const result = await runReleaseAssetBuild(
-      baseInput(makeClient(files, rec), () => Promise.resolve("export default null;")),
+      baseInput(makeClient(files, rec), (_source, path) => {
+        transformed.push(path);
+        return Promise.resolve("export default null;");
+      }),
       await tmp(),
     );
 
@@ -6199,6 +6204,9 @@ export default defineConfig({ react: { version: "19.2.1" } });`,
       result.error ?? "",
       "Release CSS import scan exceeds 50000 matches",
     );
+    assertEquals(transformed, []);
+    assertEquals(rec.uploads, []);
+    assertEquals(rec.manifest, null);
   });
 
   it("merges module CSS imported with a query or fragment suffix", async () => {
