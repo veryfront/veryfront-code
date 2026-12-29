@@ -6,6 +6,18 @@ import {
 } from "./integration-durations.ts";
 
 describe("integration timing refresh", () => {
+  it("preserves subsecond costs instead of inflating near-empty batches", () => {
+    assertEquals(
+      parseIntegrationTimingLogs([
+        "./tests/integration/fast.test.ts => fast ... ok (20ms)\n" +
+        "./tests/integration/tiny.test.ts => tiny ... ok (1ms)",
+      ]),
+      {
+        "tests/integration/fast.test.ts": 0.02,
+        "tests/integration/tiny.test.ts": 0.01,
+      },
+    );
+  });
   it("rejects partial refreshes before replacing the timing table", () => {
     assertThrows(() => validateTimingCoverage({ a: 1 }, ["a", "b", "c"]));
     assertThrows(() => validateTimingCoverage({}, []));
@@ -20,7 +32,10 @@ describe("integration timing refresh", () => {
         "./tests/integration/a.test.ts => second ... ok (3s)\n" +
         "./tests/integration/a.test.ts => outer => nested ... ok (8s)",
       ]),
-      { "tests/integration/a.test.ts": 239, "tests/integration/b.test.ts": 1 },
+      {
+        "tests/integration/a.test.ts": 239,
+        "tests/integration/b.test.ts": 0.5,
+      },
     );
   });
 
@@ -38,8 +53,8 @@ describe("integration timing refresh", () => {
         "./cli/a.integration.test.ts => group ... ok (10s)",
       ]),
       {
-        "cli/a.integration.test.ts": 60.3,
-        "cli/ignored.integration.test.ts": 1,
+        "cli/a.integration.test.ts": 60.25,
+        "cli/ignored.integration.test.ts": 0.01,
       },
     );
   });

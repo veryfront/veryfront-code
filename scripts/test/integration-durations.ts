@@ -58,7 +58,7 @@ export function parseIntegrationTimingLogs(
     for (const [file, seconds] of parseTimingLog(log)) {
       durations[file] = Math.max(
         durations[file] ?? 0,
-        Math.max(1, Math.round(seconds * 10) / 10),
+        Math.max(0.01, Math.round(seconds * 100) / 100),
       );
     }
   }

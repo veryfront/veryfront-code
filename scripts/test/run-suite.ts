@@ -384,15 +384,18 @@ export function estimateIntegrationProfileSeconds(
       const work = times.reduce((a, b) => a + b, 0);
       const serial = batch.length === 1 && isProcessIsolatedTestFile(batch[0]!);
       // Observed parallel throughput is 2.2 test seconds per wall second.
-      // Startup costs about one second, including for near-empty isolated files.
+      // Process startup costs one second; parallel module loading adds about
+      // 0.4 test-seconds per file (50 near-empty files take about 11 seconds).
       return sum + 1 +
-        (serial ? work : Math.max(Math.max(...times), work / 2.2));
+        (serial
+          ? work
+          : Math.max(Math.max(...times), (work + batch.length * 0.4) / 2.2));
     }, 0);
 }
 
 /**
  * Allocate both integration profiles using their actual batch boundaries.
- * Measurements: successful CI run 52434453036 (2026-12-29). Refresh with
+ * Measurements: successful CI run 52439869472 (2026-12-29). Refresh with
  * scripts/test/integration-durations.ts and all three successful shard logs.
  */
 export async function planIntegrationShard(
