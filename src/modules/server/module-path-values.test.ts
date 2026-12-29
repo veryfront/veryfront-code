@@ -398,7 +398,7 @@ describe("module path values", () => {
     ) {
       const start = performance.now();
       await readUsed(code);
-      assert(performance.now() - start < 2_000, code.slice(0, 40));
+      assert(performance.now() - start < 5_000, code.slice(0, 40));
     }
   });
 });

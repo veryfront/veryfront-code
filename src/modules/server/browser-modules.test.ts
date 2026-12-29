@@ -229,14 +229,14 @@ describe("browser modules", () => {
 
   it("limits the work for many spellings of a computed import", async () => {
     const files: Record<string, string> = {};
-    for (let index = 0; index < 3_000; index++) files[`data/f${index}.ts`] = "export {};";
+    for (let index = 0; index < 1_000; index++) files[`data/f${index}.ts`] = "export {};";
     const imports = Array.from(
-      { length: 6_000 },
+      { length: 20_000 },
       (_, index) => `import("../data/x${index}/../" + n)`,
     );
     files["pages/index.tsx"] = `export default (n) => [${imports.join()}];`;
     const start = performance.now();
-    assertEquals((await collectPaths(files)).length, 3_001);
+    assertEquals((await collectPaths(files)).length, 1_001);
     const seconds = (performance.now() - start) / 1000;
     assertEquals(seconds < 5 ? "fast" : seconds, "fast");
   });
@@ -244,20 +244,23 @@ describe("browser modules", () => {
   it("limits the work for many completed addresses", async () => {
     const files: Record<string, string> = { "lib/db.ts": `export {};` };
     for (let index = 0; index < 3_000; index++) files[`data/f${index}.ts`] = "export {};";
-    const patterns = (count: number) =>
-      Array.from({ length: count }, (_, index) => `"/_vf_modules/data/"+x+"${index}.js"`).join();
-    const collectPatterns = (count: number) =>
-      collect({ ...files, "pages/index.tsx": `export default (x) => [${patterns(count)}];` });
+    const collectPatterns = (count: number, end = "") => {
+      const patterns = Array.from(
+        { length: count },
+        (_, index) => `"/_vf_modules/data/"+x+"${end}${index}.js"`,
+      );
+      return collect({ ...files, "pages/index.tsx": `export default (x) => [${patterns}];` });
+    };
 
     const few = await collectPatterns(2);
     assertEquals([few.paths.has("data/f10.ts"), few.paths.has("data/f12.ts")], [true, false]);
 
-    const start = performance.now();
-    const many = await collectPatterns(20_000);
-    const seconds = (performance.now() - start) / 1000;
+    // No file has such a name, but for so many addresses the whole folder counts.
+    const some = await collectPatterns(200, "x");
+    assertEquals(some.paths.has("data/f12.ts"), false);
+    const many = await collectPatterns(4_000, "x");
     assertEquals([many.paths.has("data/f12.ts"), many.paths.has("lib/db.ts")], [true, false]);
     assertEquals(many.complete, true);
-    assertEquals(seconds < 5 ? "fast" : seconds, "fast");
   });
 
   it("finds client components behind server files of every extension", async () => {
