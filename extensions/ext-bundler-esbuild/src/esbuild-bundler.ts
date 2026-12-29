@@ -103,7 +103,8 @@ interface OperationScope {
 interface MappedBundleOptions {
   fileAccess: FileAccess;
   options: Record<string, unknown>;
-  activatePluginDisposals: () => void;
+  /** After the service was lost, esbuild itself schedules no callback. */
+  activatePluginDisposals: (isServiceLost?: boolean) => void;
   disposePluginGeneration: () => Promise<void>;
   shortLines: ShortLines;
   importPatterns: ImportPatterns;
@@ -303,7 +304,7 @@ function leaveStopBarrier(): void {
 
 function createPluginDisposalBarrier(scope: OperationScope): {
   wrap: (callback: () => unknown) => () => void;
-  activate: () => void;
+  activate: (isServiceLost?: boolean) => void;
   dispose: () => Promise<void>;
 } {
   const callbacks: Array<{
@@ -395,7 +396,7 @@ function createPluginDisposalBarrier(scope: OperationScope): {
         else state.scheduled = true;
       };
     },
-    activate() {
+    activate(isServiceLost = false) {
       if (activated) return;
       activated = true;
       if (callbacks.length === 0 || callbacks.every((callback) => callback.settled)) return;
@@ -410,7 +411,7 @@ function createPluginDisposalBarrier(scope: OperationScope): {
       // that started async cleanup retain the operation until they settle.
       setTimeout(() => {
         for (const callback of callbacks) {
-          if (callback.scheduled) start(callback);
+          if (callback.scheduled || isServiceLost) start(callback);
           else if (!callback.started) settle(callback);
         }
         releaseIfSettled();
@@ -988,14 +989,9 @@ async function retryAfterRefusedAnswer<T>(work: () => Promise<T>): Promise<T> {
 async function finalizePluginDisposals(mapped: MappedBundleOptions): Promise<void> {
   await mapped.importPatterns.dispose();
   const service = esbuildService;
-  if (
-    esbuildServiceLost ||
-    (service && !service.expectedClose && !isLiveService(service))
-  ) {
-    await mapped.disposePluginGeneration();
-    return;
-  }
-  mapped.activatePluginDisposals();
+  const isServiceLost = esbuildServiceLost ||
+    (service !== null && !service.expectedClose && !isLiveService(service));
+  mapped.activatePluginDisposals(isServiceLost);
 }
 
 /**

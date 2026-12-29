@@ -322,6 +322,17 @@ describe("source maps that a build reads", () => {
     assert(styles[1]!.includes(styles[0]!.trim()), styles[1]);
   });
 
+  it("keeps the value of a custom property", async () => {
+    const value = "#sourceMappingURL=a @sourceMappingURL=b";
+    const contents = `a { --note: ${value}; color: red }`;
+    const text = await bundle({
+      stdin: { contents, loader: "css" },
+      outdir: root,
+      sourcemap: "external",
+    });
+    assert(text.includes(`--note: ${value};`), text);
+  });
+
   it("reports a data address that cannot be decoded", async () => {
     for (const address of ["data:text/javascript,1%zz", "data:text/javascript;base64,!!"]) {
       const contents = `import "${address}";`;
@@ -658,6 +669,29 @@ describe("folders of a project", () => {
     const folders = await projectFolders(app);
     for (const folder of [app, workspace, linked, nested]) assert(folders.includes(folder), folder);
     for (const folder of [other, root, "/"]) assert(!folders.includes(folder), folder);
+  });
+
+  it("reads a package that a package of the workspace links to", async () => {
+    const workspace = join(root, "linking");
+    const app = join(workspace, "apps", "web");
+    const shared = join(workspace, "packages", "shared");
+    const outside = join(root, "outside");
+    await write(join(workspace, "package.json"), `{"workspaces":["apps/*","packages/*"]}`);
+    await write(join(app, "package.json"), "{}");
+    await write(join(shared, "package.json"), `{"name":"shared","main":"index.js"}`);
+    await write(join(shared, "index.js"), `export { value } from "outside";`);
+    await write(join(outside, "package.json"), `{"name":"outside","main":"index.js"}`);
+    await write(join(outside, "index.js"), `export const value = "from outside";`);
+    await mkdir(join(app, "node_modules"), { recursive: true });
+    await mkdir(join(shared, "node_modules"), { recursive: true });
+    await symlink(shared, join(app, "node_modules", "shared"));
+    await symlink(outside, join(shared, "node_modules", "outside"));
+
+    const text = await bundle({
+      stdin: { contents: `import { value } from "shared"; console.log(value);`, resolveDir: app },
+      readableFolders: await projectFolders(app),
+    });
+    assert(text.includes("from outside"), text);
   });
 
   it("reads the settings of a workspace with comments", async () => {

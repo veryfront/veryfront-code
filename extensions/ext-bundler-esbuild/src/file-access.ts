@@ -122,9 +122,9 @@ function withOwnMap(code: string, loader: string): string {
   const reference = mapReference(code);
   // The last reference counts. It cannot be part of anything else in a valid script.
   if (SCRIPTS.has(loader)) return `${code}\n//# ${reference}\n`;
-  // An invalid style can end inside a text or a comment, so its references are changed. The
-  // escape has the same value in a text, and makes no reference in a comment.
-  const style = code.replace(/([#@]\s*sourceMappingURL)=/g, "$1\\3d ");
+  // An invalid style can end inside a text or a comment, so its references are changed. Each of
+  // them starts a comment. The escape has the same value in a text.
+  const style = code.replace(/(\/\*[#@]\s*sourceMappingURL)=/g, "$1\\3d ");
   return reference === NO_SOURCE_MAP ? style : `${style}\n/*# ${reference} */\n`;
 }
 
