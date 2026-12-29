@@ -4,8 +4,8 @@ import { withEnv } from "#veryfront/testing/index.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { clearProductionStartupCaches } from "../../../cli/commands/serve/command.ts";
 
-describe("production startup dependency seed", () => {
-  it("retains a declared seed and clears it when the seed declaration is absent", async () => {
+describe("production startup caches", () => {
+  it("keeps downloaded HTTP bundles and clears derived caches, with or without a seed", async () => {
     const { makeTempDir, readTextFile, writeTextFile, exists, remove } = await import(
       "#veryfront/compat/fs.ts"
     );
@@ -19,16 +19,20 @@ describe("production startup dependency seed", () => {
         await getLocalFs().mkdir(join(dependency, ".."), { recursive: true });
         await writeTextFile(dependency, "export const seeded = true;");
         const derived = join(await getMdxEsmSsrCacheDir("19.2.4", "source"), "stale.mjs");
-        await getLocalFs().mkdir(join(derived, ".."), { recursive: true });
-        await writeTextFile(derived, "export const stale = true;");
-        await withEnv(
-          { VERYFRONT_RUNTIME_CACHE_SEED: "materialized-dependencies" },
-          () => clearProductionStartupCaches(),
-        );
-        assertEquals(await exists(derived), false);
-        assertEquals(await readTextFile(dependency), "export const seeded = true;");
-        await withEnv({ VERYFRONT_RUNTIME_CACHE_SEED: "" }, () => clearProductionStartupCaches());
-        assertEquals(await exists(dependency), false);
+        for (const seed of ["materialized-dependencies", ""]) {
+          await getLocalFs().mkdir(join(derived, ".."), { recursive: true });
+          await writeTextFile(derived, "export const stale = true;");
+          await withEnv(
+            { VERYFRONT_RUNTIME_CACHE_SEED: seed },
+            () => clearProductionStartupCaches(),
+          );
+          assertEquals(await exists(derived), false, `derived cache kept with seed "${seed}"`);
+          assertEquals(
+            await readTextFile(dependency),
+            "export const seeded = true;",
+            `HTTP bundle removed with seed "${seed}"`,
+          );
+        }
       });
     } finally {
       await remove(root, { recursive: true });

@@ -57,12 +57,17 @@ type ProductionSentryModule = {
   initializeSentryFromEnv: () => Promise<unknown>;
 };
 
-/** Clear generated startup state while retaining a declared dependency seed. @internal */
-export async function clearProductionStartupCaches(
-  cacheSeed = getEnv("VERYFRONT_RUNTIME_CACHE_SEED"),
-): Promise<void> {
+/**
+ * Clear generated startup state but keep downloaded HTTP dependency bundles.
+ *
+ * Bundles are keyed by their URL, React version and import map, and a bundle
+ * that is degraded or missing a dependency is fetched again when read. Keeping
+ * them lets a restarted server render its first page without downloading React
+ * again. @internal
+ */
+export async function clearProductionStartupCaches(): Promise<void> {
   const { clearAllLocalCaches } = await import("veryfront/transforms/mdx-cache");
-  await clearAllLocalCaches({ preserveHttpBundles: Boolean(cacheSeed?.trim()) });
+  await clearAllLocalCaches({ preserveHttpBundles: true });
 }
 
 export interface ServeOptions {
