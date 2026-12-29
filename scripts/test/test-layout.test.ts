@@ -83,6 +83,37 @@ describe("test path executable classification", () => {
   });
 });
 
+describe("test layout cache isolation", () => {
+  it("excludes generated startup copies while retaining repository tests", async () => {
+    // Concurrent CLI startup copies must not become repository test inventory.
+    const root = await Deno.makeTempDir();
+    try {
+      await writeFixture(root, "src/owned.test.ts");
+      await writeFixture(
+        root,
+        ".cache/cli-startup-copies/case/cli/generated.test.ts",
+      );
+      await writeFixture(
+        root,
+        ".cache/cli-startup-copies/case/cli/generated.spec.ts",
+      );
+      // A dangling entry proves discovery does not descend into transient copies.
+      await ensureDir(join(root, ".cache/cli-startup-copies/case/cli"));
+      await Deno.symlink(
+        join(root, "removed.test.ts"),
+        join(root, ".cache/cli-startup-copies/case/cli/removed.test.ts"),
+      );
+      const result = await discoverTests({ root });
+      assertEquals(result.inventory.map((entry) => entry.path), [
+        "src/owned.test.ts",
+      ]);
+      assertEquals(result.violations, []);
+    } finally {
+      await Deno.remove(root, { recursive: true });
+    }
+  });
+});
+
 describe("test layout path ownership", () => {
   it("classifies approved canonical unit roots as unit leaf ownership", () => {
     // Production break caught: colocated unit roots are kept in the migration
