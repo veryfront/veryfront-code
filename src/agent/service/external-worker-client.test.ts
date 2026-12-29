@@ -647,6 +647,36 @@ for (const exact of [false, true]) {
   });
 }
 
+for (const method of ["claimRun", "claimExactRun"] as const) {
+  for (
+    const [status, body, context] of [
+      [400, '{"code":"WORKER_DISABLED"}', { httpStatus: 400, code: "WORKER_DISABLED" }],
+      [429, '{"code":"RATE_LIMITED"}', { httpStatus: 429, code: "RATE_LIMITED" }],
+      [429, "Too many requests", { httpStatus: 429 }],
+      [400, '{"code":42}', { httpStatus: 400 }],
+    ] as const
+  ) {
+    it(`${method} exposes HTTP ${status} and any string problem code for ${body}`, async () => {
+      let requests = 0;
+      const client = createExternalAgentWorkerClient({
+        apiUrl: "https://api.example.test",
+        authToken: "owner",
+        fetch: () => {
+          requests++;
+          return Promise.resolve(new Response(body, { status }));
+        },
+      });
+      const error = await assertRejects(() => client[method](input), VeryfrontError);
+      assertInstanceOf(error, VeryfrontError);
+      assertEquals(error.slug, NETWORK_ERROR.slug);
+      assertEquals(error.status, NETWORK_ERROR.status);
+      assertEquals(error.detail, body);
+      assertEquals(error.context, context);
+      assertEquals(requests, 1);
+    });
+  }
+}
+
 for (const method of ["updateRunSession", "recordSession"] as const) {
   it(`${method} exposes a structured lost-lease code`, async () => {
     const client = createExternalAgentWorkerClient({
@@ -712,4 +742,5 @@ it("other worker operations keep NETWORK_ERROR for a lost-lease problem", async 
   assertInstanceOf(error, VeryfrontError);
   assertEquals(error.slug, NETWORK_ERROR.slug);
   assertEquals(error.message, NETWORK_ERROR.create({ detail: body }).message);
+  assertEquals(error.context, { httpStatus: 400, code: "RUN_LEASE_LOST" });
 });
