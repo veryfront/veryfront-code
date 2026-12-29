@@ -355,11 +355,16 @@ describe("Completions Command", () => {
       assertStringIncludes(branch, "--sort");
     });
 
-    it("offers schedule actions only at the second argument", () => {
+    it("offers schedule actions only at the second argument and completes --input files", () => {
       const branch = /schedule\)(.*?) ;;/s.exec(generateBashCompletions())?.[1] ?? "";
       assertStringIncludes(branch, "if [[ $COMP_CWORD -eq 2 ]]");
       assertStringIncludes(branch, 'subcommands="list get run runs activate pause resume delete"');
-      assertStringIncludes(branch, 'compgen -W "$subcommands --input');
+      const afterFlag =
+        branch.split('if [[ "${COMP_WORDS[COMP_CWORD-1]}" == --input ]]; then')[1] ?? "";
+      const action = afterFlag.split("fi\n")[0]!;
+      assertStringIncludes(action, 'compgen -f -- "${cur}"');
+      assertStringIncludes(action, "return");
+      assertStringIncludes(afterFlag, 'compgen -W "$subcommands --input');
       assertStringIncludes(branch, "--cursor");
     });
 
@@ -420,12 +425,12 @@ describe("Completions Command", () => {
       assertStringIncludes(branch, "--sort[");
     });
 
-    it("offers schedule actions only at the second argument", () => {
+    it("offers schedule actions only at the second argument and completes --input files", () => {
       const branch = /schedule\)(.*?) ;;/s.exec(generateZshCompletions())?.[1] ?? "";
       assertStringIncludes(branch, "if (( CURRENT == 2 ))");
       assertStringIncludes(branch, 'subcommands="list get run runs activate pause resume delete"');
       assertStringIncludes(branch, `_arguments "1:subcommand:($subcommands)" '*:arg:()'`);
-      assertStringIncludes(branch, "--input[");
+      assertMatch(branch, /--input\[[^\]\n]*\]:input:_files/);
       assertStringIncludes(branch, "--cursor[");
     });
 
@@ -485,13 +490,13 @@ describe("Completions Command", () => {
       assertStringIncludes(script, "(commandline -opc)[3] list' -l 'sort'");
     });
 
-    it("offers schedule actions only at the second argument", () => {
+    it("offers schedule actions only at the second argument and completes --input files", () => {
       const script = generateFishCompletions();
       assertStringIncludes(
         script,
         "-n '__fish_seen_subcommand_from schedule; and test (count (commandline -opc)) -eq 2' -f -a 'list get run runs activate pause resume delete'",
       );
-      assertStringIncludes(script, "-n '__fish_seen_subcommand_from schedule' -l 'input'");
+      assertStringIncludes(script, "-n '__fish_seen_subcommand_from schedule' -l 'input' -r -F");
       assertStringIncludes(script, "-n '__fish_seen_subcommand_from schedule' -l 'cursor'");
     });
 
