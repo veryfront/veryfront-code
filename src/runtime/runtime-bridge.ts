@@ -42,6 +42,7 @@ import { buildRuntimeEventRecordedEvent } from "#veryfront/agent/ag-ui/native-ru
 import { chainPrivatePromise, resolvePrivatePromise } from "#veryfront/security/private-promise.ts";
 import { snapshotProviderJsonValue } from "#veryfront/provider/runtime-loader/json-snapshot.ts";
 import { recordErrorCount } from "#veryfront/observability/metrics/index.ts";
+import { recordOperatorFailureCode } from "#veryfront/observability/operator-failure-code.ts";
 import { serverLogger } from "#veryfront/utils";
 import { readCacheWrite1hShare } from "#veryfront/provider/runtime-usage.ts";
 import type {
@@ -1103,11 +1104,31 @@ function runWithModelCallCapture<T>(
   );
 }
 
+/** Operator code for a model call failure from the provider with no curated provider diagnostic. */
+const MODEL_CALL_PROVIDER_FAILURE_UNCLASSIFIED_CODE = "MODEL_CALL_PROVIDER_FAILURE_UNCLASSIFIED";
+/** Operator code for a model call failure with no provider provenance and no curated diagnostic. */
+const MODEL_CALL_FAILURE_UNCLASSIFIED_CODE = "MODEL_CALL_FAILURE_UNCLASSIFIED";
+
+/**
+ * The durable observation keeps the generic message with no code. Operators get a platform code,
+ * chosen from the failure's provenance only, never from its text.
+ */
 function resolveGenerateFailureObservation(error: unknown): AgentRunRuntimeEventRecordedEvent {
   const providerFailure = readRuntimeProviderStreamFailureCause(error);
   const knownProviderError = resolveKnownProviderTerminalError(
     providerFailure.found ? providerFailure.cause : error,
   );
+  if (!knownProviderError) {
+    recordOperatorFailureCode(
+      providerFailure.found
+        ? MODEL_CALL_PROVIDER_FAILURE_UNCLASSIFIED_CODE
+        : MODEL_CALL_FAILURE_UNCLASSIFIED_CODE,
+      {
+        logMessage: "[runtime-bridge] Model call failure recorded without a public code",
+        spanEvent: "agent_run.model_call_unclassified_failure",
+      },
+    );
+  }
   const durable = buildRuntimeEventRecordedEvent({
     runtime: "veryfront",
     kind: "agent_error",

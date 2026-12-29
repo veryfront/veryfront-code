@@ -14,6 +14,7 @@ import { CheckRetries } from "./check-retries.ts";
 import { type ChildProcess, spawn } from "node:child_process";
 import process from "node:process";
 import { resolve as resolvePath } from "node:path";
+import { compiledCheck } from "./compiled-check.ts";
 import { runCheckSupervisor } from "./check-supervisor.mjs";
 import { isDeno, isDenoCompiled } from "./runtime.ts";
 
@@ -260,8 +261,6 @@ export interface CheckRun {
 }
 
 function supervisorCommand(command: readonly string[], inputBytes: number): string[] {
-  // Compiled consumers have arbitrary entry points and cannot dispatch our protocol.
-  // Keep their existing direct execution until a standalone supervisor is packaged.
   if (isDenoCompiled) return [...command];
   const source = `import process from "node:process";
 import { resolve as resolvePath } from "node:path"; await (${runCheckSupervisor.toString()})(typeof Deno !== "undefined" ? Deno.args : process.argv.slice(1), ${inputBytes}, ${process.pid});`;
@@ -323,13 +322,15 @@ export async function runCheck(run: CheckRun): Promise<string> {
   let child: ChildProcess | undefined;
   let abort: (() => void) | undefined;
   let closed: Promise<void> | undefined;
+  const compiledSupervisor = isDenoCompiled && process.platform !== "win32";
+  let cleanupInput: (() => void) | undefined;
   let checkPid: number | undefined;
   let exited = false;
   let cleaningUp = false;
   const stop = () => {
     if (!child?.pid) return;
     try {
-      if (process.platform !== "win32" && !isDenoCompiled) process.kill(-child.pid, "SIGKILL");
+      if (process.platform !== "win32") process.kill(-child.pid, "SIGKILL");
       else if (checkPid) process.kill(checkPid, "SIGKILL");
     } catch { /* The check has already ended. */ }
     if (!exited) child.kill("SIGKILL");
@@ -356,14 +357,18 @@ export async function runCheck(run: CheckRun): Promise<string> {
       };
       const tooSlow = () =>
         reject(new SourceCheckError("The file takes too long to compile.", file));
-      const [supervisor, ...args] = supervisorCommand([
+      const command = [
         executable!,
         ...prefix,
         "--log-level=error",
         "--log-limit=1",
         "--color=false",
         ...run.args,
-      ], Buffer.byteLength(run.code ?? ""));
+      ];
+      const compiled = compiledSupervisor ? compiledCheck(command, run.code ?? "") : undefined;
+      cleanupInput = compiled?.cleanup;
+      const [supervisor, ...args] = compiled?.command ??
+        supervisorCommand(command, Buffer.byteLength(run.code ?? ""));
       child = spawn(
         supervisor!,
         args,
@@ -371,7 +376,7 @@ export async function runCheck(run: CheckRun): Promise<string> {
           cwd: run.cwd,
           windowsHide: true,
           // Keep the check addressable even if its supervisor exits first.
-          detached: process.platform !== "win32" && !isDenoCompiled,
+          detached: process.platform !== "win32",
           stdio: ["pipe", "pipe", "pipe"],
         },
       );
@@ -407,7 +412,7 @@ export async function runCheck(run: CheckRun): Promise<string> {
       child.stdout?.on("data", (chunk: Uint8Array) => {
         if (refusedOutput) return;
         let data = Buffer.from(chunk);
-        if (!isDenoCompiled && !checkPid) {
+        if ((!isDenoCompiled || compiledSupervisor) && !checkPid) {
           const end = data.indexOf(10);
           if (ready.length + (end < 0 ? data.length : end) > MAX_READY_MESSAGE) {
             refuseOutput("Invalid source check readiness.");
@@ -482,8 +487,9 @@ export async function runCheck(run: CheckRun): Promise<string> {
         if (named && !sources.includes(named)) error.settingsFile = named;
         reject(error);
       });
-      if (isDenoCompiled) child.stdin?.end(run.code ?? "");
-      else child.stdin?.write(run.code ?? "");
+      if (isDenoCompiled && !compiledSupervisor) child.stdin?.end(run.code ?? "");
+      // Establish lazy runtime pipes without ending the lifetime control stream.
+      else child.stdin?.write(compiledSupervisor ? " " : run.code ?? "");
     });
     if (printed === undefined) signal!.throwIfAborted();
     return printed!;
@@ -495,10 +501,11 @@ export async function runCheck(run: CheckRun): Promise<string> {
     // Closing the control pipe asks the supervisor to kill and reap the check.
     // Killing the supervisor directly would leave its compiler behind.
     child?.stdin?.destroy();
-    if (isDenoCompiled) stop();
+    if (isDenoCompiled && !compiledSupervisor) stop();
     const fallback = setTimeout(stop, 500);
     const release = () => {
       clearTimeout(fallback);
+      cleanupInput?.();
       if (isSlow) slowChecks -= 1;
       if (hasPlace) leavePlace();
     };

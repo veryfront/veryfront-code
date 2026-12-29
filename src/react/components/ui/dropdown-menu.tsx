@@ -167,9 +167,9 @@ export function DropdownMenuItem<T extends HTMLElement = HTMLElement>({
     throw new Error("DropdownMenuItem must be used within <DropdownMenu>");
   }
   const itemClassName = cn(
-    "relative flex w-full cursor-pointer select-none items-center gap-2.5 rounded-md px-3 h-[36px] text-base font-normal text-left text-[var(--foreground)] outline-none transition-colors",
+    "relative flex w-full cursor-pointer select-none items-center gap-2.5 rounded-md px-3 h-8 text-sm font-normal text-left text-[var(--foreground)] outline-none transition-colors",
     "hover:bg-[var(--tertiary)] focus:bg-[var(--tertiary)] dark:hover:bg-[var(--accent)] dark:focus:bg-[var(--accent)]",
-    "disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-3.5 [&_svg]:shrink-0",
+    "disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0",
     className,
   );
   const handleClick = (event: React.MouseEvent<HTMLElement>): void => {

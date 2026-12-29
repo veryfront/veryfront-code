@@ -268,6 +268,14 @@ describe("BareStrategy", () => {
       const result = bareStrategy.rewrite(makeInfo("npm:zod@4.0.0"), makeCtx({ target: "ssr" }));
       assertEquals(result.specifier, null);
     });
+
+    for (const specifier of ["server-only", "npm:server-only", "server-only@0.0.1"]) {
+      it(`resolves ${specifier} to an empty module on the SSR target`, async () => {
+        const result = bareStrategy.rewrite(makeInfo(specifier), makeCtx({ target: "ssr" }));
+        const mod = await import(result.specifier as string);
+        assertEquals(Object.keys(mod), ["default"]);
+      });
+    }
   });
 
   describe("rewrite: flag-off regression — behavior byte-identical to original when VERYFRONT_DEPENDENCY_PINNING is unset", () => {
