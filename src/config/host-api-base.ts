@@ -1,4 +1,5 @@
 import {
+  getHostApiOriginExcludingEnvFile,
   getHostBootEnv,
   getHostEnvExcludingEnvFile,
 } from "#veryfront/platform/compat/process/env.ts";
@@ -57,6 +58,27 @@ export function isHostHttpApiOrigin(value: string): boolean {
     }
   }
   return false;
+}
+
+/** Exact host-owned internal origin captured before project code runs, for source reads only. */
+export function isHostInternalSourceApiOrigin(value: string): boolean {
+  const configured = getHostApiOriginExcludingEnvFile("VERYFRONT_API_INTERNAL_URL");
+  if (!configured) return false;
+  try {
+    const host = new NativeURL(configured);
+    const target = new NativeURL(value);
+    const protocol = applyIntrinsic(urlProtocol, host, []);
+    return (protocol === "http:" || protocol === "https:") &&
+      applyIntrinsic(urlUsername, host, []) === "" &&
+      applyIntrinsic(urlPassword, host, []) === "" &&
+      applyIntrinsic(urlSearch, host, []) === "" &&
+      applyIntrinsic(urlHash, host, []) === "" &&
+      applyIntrinsic(urlUsername, target, []) === "" &&
+      applyIntrinsic(urlPassword, target, []) === "" &&
+      applyIntrinsic(urlOrigin, target, []) === applyIntrinsic(urlOrigin, host, []);
+  } catch {
+    return false;
+  }
 }
 
 /** Require HTTPS or an explicitly authorized HTTP API before attaching host credentials. */
