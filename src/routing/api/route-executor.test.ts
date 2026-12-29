@@ -30,6 +30,9 @@ import {
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
 import { normalizeSourceIntegrationPolicy } from "#veryfront/integrations/source-policy.ts";
 import type { ApplicationIdentity } from "#veryfront/security/application-auth/types.ts";
+import { serverLogger } from "#veryfront/utils";
+import { __registerLogRecordEmitter, type LogEntry } from "#veryfront/utils/logger/logger.ts";
+import { runWithRequestContext } from "#veryfront/utils/logger/request-context.ts";
 
 function makeAdapter(mode = "development"): RuntimeAdapter {
   const envMap = new Map<string, string>([["MODE", mode]]);
@@ -1416,6 +1419,172 @@ describe("routing/api/route-executor", () => {
 
       assertEquals(response.status, 204);
       assertEquals(response.body, null);
+    });
+  });
+
+  describe("log of a route's own server error", () => {
+    const OWN_ERROR = "API route answered with a server error";
+    const match = makeMatch("/api/orders/[id]", "/test/project/handler.ts", { id: "private-42" });
+    const pathname = "/api/orders/private-42";
+
+    afterEach(async () => {
+      __registerLogRecordEmitter(null);
+      Deno.env.delete("WORKER_ISOLATION_ENABLED");
+      Deno.env.delete("WORKER_ISOLATION_API");
+      await __resetPoolForTests();
+    });
+
+    /** Run a route as part of a project's request and return its status and log lines. */
+    async function run(
+      execute: (request: Request) => Promise<Response>,
+      projectSlug = "shop",
+    ): Promise<{ status: number; own: LogEntry[]; entries: LogEntry[] }> {
+      const entries: LogEntry[] = [];
+      __registerLogRecordEmitter((entry) => entries.push(entry));
+      const logger = serverLogger.child({
+        projectSlug,
+        pathname,
+        request_url: `http://localhost${pathname}?code=private-42`,
+      });
+      const response = await runWithRequestContext(
+        { logger, requestId: "request-1", projectSlug },
+        () => execute(new Request(`http://localhost${pathname}`)),
+      );
+      await response.text();
+      return {
+        status: response.status,
+        own: entries.filter((entry) => entry.message === OWN_ERROR),
+        entries,
+      };
+    }
+
+    function assertOwnError({ own }: { own: LogEntry[] }, status: number, projectSlug = "shop") {
+      assertEquals(own.length, 1);
+      assertEquals(own[0]!.level, "warn");
+      assertEquals(own[0]!.project_slug, projectSlug);
+      assertEquals(own[0]!.request_url, "/api/orders/[id]");
+      assertEquals(own[0]!.context, {
+        route: "/api/orders/[id]",
+        pathname: "/api/orders/[id]",
+        status,
+      });
+      const line = JSON.stringify(own[0]);
+      assertEquals(line.includes("private-42"), false);
+      assertEquals(line.includes("secret body"), false);
+    }
+
+    const answer = (status: number) => () => new Response("secret body", { status });
+    const boom = () => {
+      throw new Error("boom");
+    };
+
+    it("names the route when its handler answers with a server error", async () => {
+      const app = (GET: () => Response) =>
+        run((request) => executeAppRoute({ GET }, request, match, pathname, makeAdapter()));
+      const pages = (GET: () => Response) =>
+        run((request) => executePagesRoute({ GET }, request, match, pathname, makeAdapter()));
+      for (const execute of [app, pages]) {
+        assertOwnError(await execute(answer(500)), 500);
+        assertOwnError(await execute(answer(503)), 503);
+        assertEquals((await execute(answer(200))).own, []);
+        assertEquals((await execute(answer(404))).own, []);
+        const thrown = await execute(boom);
+        assertEquals(thrown.status, 500);
+        assertEquals(thrown.own, []);
+        assertEquals(
+          thrown.entries.some((entry) => entry.message.startsWith("API route error in")),
+          true,
+        );
+      }
+    });
+
+    it("stores each line under its own project when requests overlap", async () => {
+      Deno.env.set("WORKER_ISOLATION_ENABLED", "1");
+      Deno.env.set("WORKER_ISOLATION_API", "1");
+      await __resetPoolForTests();
+      const entries: LogEntry[] = [];
+      __registerLogRecordEmitter((entry) => entries.push(entry));
+      const slow = (delay: number, status: number) =>
+        `export async function GET() {
+          await new Promise((resolve) => setTimeout(resolve, ${delay}));
+          return new Response(null, { status: ${status} });
+        }`;
+      const request = async (projectSlug: string, delay: number, status: number) => {
+        const options = await preparedRouteOptions(slow(delay, status), `overlap-${projectSlug}`);
+        const logger = serverLogger.child({ project_slug: projectSlug, project_id: projectSlug });
+        await runWithRequestContext(
+          { logger, requestId: projectSlug, projectSlug },
+          () =>
+            runWithExactSourceIntegrationPolicy(
+              normalizeSourceIntegrationPolicy({ allow: {} }),
+              () =>
+                executePreparedAppRoute(
+                  new Request(`http://localhost${pathname}`),
+                  match,
+                  pathname,
+                  options,
+                ),
+            ),
+        );
+      };
+      await Promise.all([request("shop", 300, 500), request("blog", 50, 503)]);
+      const lines = entries.filter((entry) => entry.message === OWN_ERROR)
+        .map((entry) => [entry.project_slug, entry.project_id, entry.context?.status]);
+      assertEquals(lines.toSorted(), [["blog", "blog", 503], ["shop", "shop", 500]]);
+    });
+
+    it("reads the status of the response itself after project code changed the getter", async () => {
+      const original = Object.getOwnPropertyDescriptor(Response.prototype, "status")!;
+      const GET = () => {
+        Object.defineProperty(Response.prototype, "status", { ...original, get: () => 200 });
+        return new Response(null, { status: 500 });
+      };
+      const entries: LogEntry[] = [];
+      __registerLogRecordEmitter((entry) => entries.push(entry));
+      try {
+        await executeAppRoute({ GET }, new Request("http://localhost/"), match, "/", makeAdapter());
+      } finally {
+        Object.defineProperty(Response.prototype, "status", original);
+      }
+      const own = entries.filter((entry) => entry.message === OWN_ERROR);
+      assertEquals(own.map((entry) => entry.context?.status), [500]);
+    });
+
+    it("names the route when it answers from the worker", async () => {
+      Deno.env.set("WORKER_ISOLATION_ENABLED", "1");
+      Deno.env.set("WORKER_ISOLATION_API", "1");
+      await __resetPoolForTests();
+      const execute = async (code: string, kind: "app" | "pages", projectSlug?: string) => {
+        const options = await preparedRouteOptions(code, `own-error-${kind}-${projectSlug}`);
+        const prepared = kind === "app" ? executePreparedAppRoute : executePreparedPagesRoute;
+        return await run((request) =>
+          runWithExactSourceIntegrationPolicy(
+            normalizeSourceIntegrationPolicy({ allow: {} }),
+            () => prepared(request, match, pathname, options),
+          ), projectSlug);
+      };
+      const fails =
+        "export function GET() { return new Response('secret body', { status: 500 }); }";
+      const streams = `export function GET() {
+        return new Response(new ReadableStream({
+          async start(controller) {
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            controller.enqueue(new TextEncoder().encode("secret body"));
+            controller.close();
+          },
+        }), { status: 502 });
+      }`;
+      for (const kind of ["app", "pages"] as const) {
+        assertOwnError(await execute(fails, kind, "shop"), 500);
+        assertOwnError(await execute(fails, kind, "blog"), 500, "blog");
+        assertOwnError(await execute(streams, kind, "shop"), 502);
+        const thrown = await execute(
+          "export function GET() { throw new Error('boom'); }",
+          kind,
+          "shop",
+        );
+        assertEquals([thrown.status, thrown.own], [500, []]);
+      }
     });
   });
 
