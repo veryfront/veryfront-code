@@ -10,6 +10,7 @@ import { jsonForInlineScript } from "#veryfront/security/client/html-sanitizer.t
 import { isLayoutDocumentsEnabled } from "../layout-documents-setting.ts";
 import {
   HEAD_SHELL_PROVENANCE_ATTRIBUTE,
+  type ManagedHeadAttribute,
   type ManagedHeadDescriptor,
 } from "#veryfront/html/managed-head-protocol.ts";
 import { decodeAttribute, describeAuthoredHead, headElementKeys } from "./html-head.ts";
@@ -186,23 +187,83 @@ export function mergeLayoutDocument(
   };
 }
 
+/** A layout's head tag that the page's metadata or `Head` replaced on the server. */
+export interface OverriddenLayoutTag {
+  readonly tagName: string;
+  /** The layout's own attributes, which React adds again in the browser. */
+  readonly layout: readonly ManagedHeadAttribute[];
+  /** The attributes that won on the server. */
+  readonly winner: readonly ManagedHeadAttribute[];
+}
+
+/** Attributes that only the server adds, which the browser script ignores too. */
+const SERVER_ONLY_ATTRIBUTES = new Set([HEAD_SHELL_PROVENANCE_ATTRIBUTE, "nonce", "itemprop"]);
+
+function comparableAttributes(
+  descriptor: ManagedHeadDescriptor,
+): readonly ManagedHeadAttribute[] {
+  return descriptor.attributes.filter(([name]) => !SERVER_ONLY_ATTRIBUTES.has(name));
+}
+
+/**
+ * The layout's singleton tags (description, viewport, canonical and the like)
+ * whose value lost to the page in the finished `document`.
+ */
+export function findOverriddenLayoutTags(
+  layout: LayoutDocument,
+  document: string,
+): OverriddenLayoutTag[] {
+  const final = describeAuthoredHead(readDocumentStructure(document).headElements);
+  const overridden: OverriddenLayoutTag[] = [];
+  for (const own of layout.head) {
+    if (final.some(({ signature }) => signature === own.signature)) continue;
+    const winner = final.find(({ singletonKey }) => singletonKey === own.singletonKey);
+    if (winner === undefined) continue;
+    overridden.push({
+      tagName: own.tagName,
+      layout: comparableAttributes(own),
+      winner: comparableAttributes(winner),
+    });
+  }
+  return overridden;
+}
+
 /**
  * A layout that also runs in the browser adds its head tags again there. This
  * removes the server's copy of each while React starts the page, and keeps the
  * page's title before the layout's. React would write the layout's title into
  * the first title it finds, except into one with an itemprop attribute. A tag
- * that React uses always stays. The script has to be the last element of the head.
+ * that React uses always stays. When React adds a layout tag whose value the
+ * page replaced, React's tag takes the page's value and the server's copy
+ * goes, so the page's value still wins and appears once. The script has to be
+ * the last element of the head.
  */
-export function buildLayoutHeadScript(layout: LayoutDocument, nonce: string | undefined): string {
+export function buildLayoutHeadScript(
+  layout: LayoutDocument,
+  nonce: string | undefined,
+  overridden: readonly OverriddenLayoutTag[] = [],
+): string {
   return `<script${buildNonceAttribute(nonce)}>
 (function(){
   var head=document.head,own=[].slice.call(head.children),title=head.querySelector("title"),layoutTitle=${
     jsonForInlineScript(layout.title ?? null)
-  };
+  },overridden=${jsonForInlineScript(overridden)};
   function plain(e){var c=e.cloneNode(true);c.removeAttribute("${HEAD_SHELL_PROVENANCE_ATTRIBUTE}");c.removeAttribute("nonce");c.removeAttribute("itemprop");return c}
   function usedByReact(e){return Object.keys(e).some(function(key){return key.indexOf("__react")===0})}
+  function make(tag,attributes){var e=document.createElement(tag);attributes.forEach(function(a){e.setAttribute(a[0],a[1])});return e}
+  function takeWinner(node){
+    overridden.forEach(function(o){
+      if(node.tagName.toLowerCase()!==o.tagName||!plain(node).isEqualNode(make(o.tagName,o.layout)))return;
+      var winner=make(o.tagName,o.winner),server=own.filter(function(e){return !usedByReact(e)&&e.tagName===node.tagName&&plain(e).isEqualNode(winner)})[0];
+      if(!server)return;
+      [].slice.call(node.attributes).forEach(function(a){node.removeAttribute(a.name)});
+      o.winner.forEach(function(a){node.setAttribute(a[0],a[1])});
+      server.remove();own=own.filter(function(e){return e!==server});
+    });
+  }
   function added(node){
     if(!/^(TITLE|META|LINK|STYLE)$/.test(node.tagName)||node.rel==="stylesheet"||own.indexOf(node)>=0)return;
+    if(usedByReact(node))takeWinner(node);
     own=own.filter(function(e){if(usedByReact(e)||e.tagName!==node.tagName||!plain(e).isEqualNode(plain(node)))return true;e.remove();return false});
     if(node.tagName==="TITLE"&&node.text===layoutTitle&&title&&title.parentNode===head)head.insertBefore(title,head.querySelector("title"));
   }

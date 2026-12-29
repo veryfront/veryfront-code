@@ -320,6 +320,43 @@ describe("a layout that renders its own document", () => {
       pageInfo: { entity: { path: "/project/pages/index.tsx", frontmatter: {} } },
     } as never;
 
+    it("tells its script which of the layout's tags the page replaced", async () => {
+      const html = await render(
+        page(
+          `<title>Layout</title><meta name="description" content="layout"/>` +
+            `<link rel="canonical" href="/layout"/><meta name="author" content="kept"/>`,
+        ),
+        {
+          ...(overrides as object),
+          pageBundle: {
+            frontmatter: { description: "page", links: [{ rel: "canonical", href: "/page" }] },
+          },
+        } as never,
+      );
+      const script = html.slice(html.indexOf("layoutTitle"), html.indexOf("</head>"));
+      type Tag = { tagName: string; layout: string[][]; winner: string[][] };
+      // Attribute order is not part of the comparison in the browser either.
+      const overridden = (JSON.parse(/overridden=(\[.*?\]);/.exec(script)?.[1] ?? "[]") as Tag[])
+        .map(({ tagName, layout, winner }) => ({
+          tagName,
+          layout: Object.fromEntries(layout),
+          winner: Object.fromEntries(winner),
+        }));
+
+      assertEquals(overridden, [
+        {
+          tagName: "meta",
+          layout: { name: "description", content: "layout" },
+          winner: { name: "description", content: "page" },
+        },
+        {
+          tagName: "link",
+          layout: { rel: "canonical", href: "/layout" },
+          winner: { rel: "canonical", href: "/page" },
+        },
+      ]);
+    });
+
     it("gets a script that text in the title can't end", async () => {
       const head = `<title>&lt;/script&gt;</title>`;
       const html = await render(page(head), overrides);

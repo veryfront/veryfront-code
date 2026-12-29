@@ -4,7 +4,11 @@ import { JSDOM } from "npm:jsdom@28.0.0";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { installComponentDom } from "#veryfront/testing/dom-globals.ts";
-import { buildLayoutHeadScript } from "#veryfront/rendering/orchestrator/html-document-layout.ts";
+import {
+  buildLayoutHeadScript,
+  type OverriddenLayoutTag,
+} from "#veryfront/rendering/orchestrator/html-document-layout.ts";
+import { HEAD_SHELL_PROVENANCE_ATTRIBUTE } from "#veryfront/html/managed-head-protocol.ts";
 
 const TAGS = [
   React.createElement("title", { key: "title" }, "Layout"),
@@ -18,17 +22,24 @@ describe("the head of a layout that also runs in the browser", () => {
 
   beforeEach(() => start(`<title>Page</title><meta name="a" content="b">`));
 
-  async function start(head: string): Promise<void> {
-    const script = buildLayoutHeadScript({
-      htmlTag: "<html>",
-      bodyTag: "<body>",
-      headContent: "",
-      browserHeadContent: "",
-      bodyContent: "",
-      title: "Layout",
-      isIsland: false,
-      head: [],
-    }, undefined);
+  async function start(
+    head: string,
+    overridden: readonly OverriddenLayoutTag[] = [],
+  ): Promise<void> {
+    const script = buildLayoutHeadScript(
+      {
+        htmlTag: "<html>",
+        bodyTag: "<body>",
+        headContent: "",
+        browserHeadContent: "",
+        bodyContent: "",
+        title: "Layout",
+        isIsland: false,
+        head: [],
+      },
+      undefined,
+      overridden,
+    );
     dom = new JSDOM(
       `<head>${head}${script}</head><div id="root"></div>`,
       { runScripts: "dangerously" },
@@ -101,6 +112,38 @@ describe("the head of a layout that also runs in the browser", () => {
     Object.assign(link, { rel: "preload", __reactMarker$a: true });
     await render(TAGS);
     assertEquals(counts(), [2, 1]);
+  });
+
+  it("keeps the page's value when React adds a layout tag that the page replaced", async () => {
+    await stop();
+    const managed = `${HEAD_SHELL_PROVENANCE_ATTRIBUTE}="true"`;
+    await start(
+      `<title>Page</title><link rel="canonical" href="/page" ${managed}>` +
+        `<meta name="description" content="page" ${managed}>`,
+      [
+        {
+          tagName: "link",
+          layout: [["rel", "canonical"], ["href", "/layout"]],
+          winner: [["rel", "canonical"], ["href", "/page"]],
+        },
+        {
+          tagName: "meta",
+          layout: [["name", "description"], ["content", "layout"]],
+          winner: [["name", "description"], ["content", "page"]],
+        },
+      ],
+    );
+    await render([
+      TAGS[0],
+      React.createElement("link", { key: "canonical", rel: "canonical", href: "/layout" }),
+      React.createElement("meta", { key: "description", name: "description", content: "layout" }),
+    ]);
+
+    const { document } = dom.window;
+    const canonicals = [...document.head.querySelectorAll('link[rel="canonical"]')];
+    const descriptions = [...document.head.querySelectorAll('meta[name="description"]')];
+    assertEquals(canonicals.map((link) => link.getAttribute("href")), ["/page"]);
+    assertEquals(descriptions.map((meta) => meta.getAttribute("content")), ["page"]);
   });
 
   it("keeps a tag that React already uses", async () => {

@@ -63,6 +63,7 @@ import {
 } from "./html-head.ts";
 import {
   buildLayoutHeadScript,
+  findOverriddenLayoutTags,
   type LayoutDocument,
   mergeLayoutDocument,
   readLayoutDocument,
@@ -746,7 +747,11 @@ export class HTMLGenerator {
           startsInBrowser
             ? insertAtHeadEnd(
               document,
-              buildLayoutHeadScript(layoutDocument, context.options?.nonce),
+              buildLayoutHeadScript(
+                layoutDocument,
+                context.options?.nonce,
+                findOverriddenLayoutTags(layoutDocument, document),
+              ),
             )
             : document,
           context.options?.colorScheme,
